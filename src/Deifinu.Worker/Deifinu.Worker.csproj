@@ -19,7 +19,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="System.ValueTuple" Version="4.6.2" />
+    <PackageReference Include="System.ValueTuple" Version="4.6.2" GeneratePathProperty="true" />
     <ProjectReference Include="..\Deifinu.Contracts\Deifinu.Contracts.csproj" />
   </ItemGroup>
 
@@ -29,7 +29,7 @@
   -->
   <ItemGroup>
     <None
-      Include="$(NuGetPackageRoot)system.valuetuple\4.6.2\lib\net47\System.ValueTuple.dll"
+      Include="$(PkgSystem_ValueTuple)\lib\net47\System.ValueTuple.dll"
       Link="System.ValueTuple.dll"
       CopyToOutputDirectory="PreserveNewest"
     />
