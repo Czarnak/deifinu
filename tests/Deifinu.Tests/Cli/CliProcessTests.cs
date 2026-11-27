@@ -43,12 +43,13 @@ public sealed class CliProcessTests : IDisposable
     public async Task RedirectedStandardErrorIsUtf8()
     {
         // A copy of the CLI without its worker\ folder names its own folder in the error.
+        // Every DLL goes along: a package newer than the runtime's copy is loaded from this folder.
         foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory))
         {
             var name = Path.GetFileName(file);
             if (
                 name.StartsWith("deifinu-cli.", StringComparison.OrdinalIgnoreCase)
-                || name is "Deifinu.Core.dll" or "Deifinu.Contracts.dll"
+                || name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
             )
             {
                 File.Copy(file, Path.Combine(_folder, name));
