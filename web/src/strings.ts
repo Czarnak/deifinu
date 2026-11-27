@@ -69,6 +69,8 @@ export const strings = {
       `must be one of ${allowed.join(", ")}`,
     empty: "must not be empty",
     emptyTagName: "contains an empty tag name",
+    more: (count: number) =>
+      count === 1 ? "and 1 more problem" : `and ${String(count)} more problems`,
     tooShort: (limit: string) => `must be at least ${limit} characters long`,
     duplicates: (first: string, second: string) =>
       `must not contain duplicates (items ${first} and ${second} are the same)`,

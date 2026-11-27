@@ -96,7 +96,13 @@ function describeError(error: AjvError): string {
   }
 }
 
-/** Converts Ajv errors into short, de-duplicated, human-readable lines: `<path>: <problem>`. */
+/** A broken file can produce an error per value; more lines than this are summed up. */
+const MAX_ERROR_LINES = 50;
+
+/**
+ * Converts Ajv errors into short, de-duplicated, human-readable lines: `<path>: <problem>`. Past the
+ * limit, a last line says how many more there are.
+ */
 export function formatValidationErrors(
   errors: readonly AjvError[] | null | undefined,
 ): string[] {
@@ -107,7 +113,11 @@ export function formatValidationErrors(
       (error) => `${readablePath(error.instancePath)}: ${describeError(error)}`,
     );
   const unique = [...new Set(lines)];
-  return unique.length > 0 ? unique : [`${text.root}: ${text.notValid}`];
+  if (unique.length === 0) return [`${text.root}: ${text.notValid}`];
+  const hidden = unique.length - MAX_ERROR_LINES;
+  return hidden > 0
+    ? [...unique.slice(0, MAX_ERROR_LINES), text.more(hidden)]
+    : unique;
 }
 
 function run<T>(

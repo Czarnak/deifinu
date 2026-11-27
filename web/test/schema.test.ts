@@ -179,6 +179,32 @@ describe("scenario validation", () => {
     ).toEqual(["values: contains an empty tag name"]);
   });
 
+  function brokenValues(count: number): string[] {
+    return scenarioErrors(
+      (s) =>
+        (s.values = Object.fromEntries(
+          Array.from({ length: count }, (_, i) => [`Demo.Tag${i}`, null]),
+        )),
+    );
+  }
+
+  it("lists up to 50 problems of one file in full", () => {
+    const errors = brokenValues(50);
+    expect(errors).toHaveLength(50);
+    expect(errors.at(-1)).toBe(
+      'values["Demo.Tag49"]: must be number, boolean or string',
+    );
+  });
+
+  it.each([
+    [51, "and 1 more problem"],
+    [5000, "and 4950 more problems"],
+  ])("cuts a list of %i problems after 50", (count, summary) => {
+    const errors = brokenValues(count);
+    expect(errors).toHaveLength(51);
+    expect(errors.at(-1)).toBe(summary);
+  });
+
   it("reports a missing values object", () => {
     expect(scenarioErrors((s) => delete s.values)).toContain(
       '(root): missing required property "values"',
