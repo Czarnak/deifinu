@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dotnet:
+    name: .NET (Windows, reference stubs)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET from global.json
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # No TIA Portal on the runner: everything compiles against the committed stubs.
+      - name: Build reference stubs
+        run: dotnet build reference-stubs/Deifinu.ReferenceStubs.slnx -c Release
+
+      - name: Verify reference stubs
+        run: pwsh -NoProfile -File scripts/verify-reference-stubs.ps1 -Configuration Release
+
+      - name: Build
+        run: dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
+
+      # dotnet reads these two variables as MSBuild properties, so a TRX file is written
+      # for the upload step while the command stays the same as in CONTRIBUTING.md.
+      - name: Test
+        env:
+          VSTestLogger: trx
+          VSTestResultsDirectory: ${{ github.workspace }}/TestResults
+        run: dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dotnet-test-results
+          path: TestResults/
+          if-no-files-found: warn
+          retention-days: 14
+
+  web:
+    name: Web (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  guard:
+    name: Private-data guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for private data
+        run: pwsh -NoProfile -File scripts/check-private-data.ps1
