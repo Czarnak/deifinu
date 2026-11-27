@@ -1,0 +1,28 @@
+# Normalize text to LF in the repository and on checkout, on every platform.
+* text=auto eol=lf
+
+# PowerShell and Windows command scripts are checked out CRLF everywhere.
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary files: never convert, never diff as text.
+*.dll binary
+*.exe binary
+*.pdb binary
+*.snk binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+
+# Generated content is collapsed in GitHub diffs.
+/ref/** linguist-generated
+/web/package-lock.json linguist-generated

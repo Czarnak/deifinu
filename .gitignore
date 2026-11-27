@@ -1,1 +1,17 @@
 priv/**
+
+# Private data stays out of Git: the first line above is enforced by
+# scripts/check-private-data.ps1 (it fails when anything under priv/ is tracked).
+
+# .NET build output
+bin/
+obj/
+TestResults/
+
+# Web
+node_modules/
+web/dist/
+
+# IDE / user state
+.vs/
+*.user
