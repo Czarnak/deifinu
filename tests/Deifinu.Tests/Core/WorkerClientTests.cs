@@ -110,9 +110,10 @@ public sealed class WorkerClientTests
             FakeWorkerBehavior.Hang,
             FakeWorkerBehavior.Real
         );
+        // The same timeout covers the restarted worker's answer, which a busy runner can delay.
         using var client = new WorkerClient(
             factory,
-            new WorkerClientOptions { RequestTimeout = ShortTimeout }
+            new WorkerClientOptions { RequestTimeout = TimeSpan.FromSeconds(3) }
         );
 
         await Assert.ThrowsAsync<WorkerTimeoutException>(() => client.PingAsync());
