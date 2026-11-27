@@ -1,0 +1,9 @@
+<!-- Adapted from tia-portal-mcp (MIT, same author): reference-stubs/Siemens.Engineering.WinCCUnified/Siemens.Engineering.WinCCUnified.csproj -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Siemens.Engineering.WinCCUnified</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Siemens.Engineering.Base\Siemens.Engineering.Base.csproj" />
+  </ItemGroup>
+</Project>

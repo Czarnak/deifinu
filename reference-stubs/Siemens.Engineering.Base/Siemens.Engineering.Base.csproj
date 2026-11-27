@@ -1,0 +1,6 @@
+<!-- Adapted from tia-portal-mcp (MIT, same author): reference-stubs/Siemens.Engineering.Base/Siemens.Engineering.Base.csproj -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>Siemens.Engineering.Base</AssemblyName>
+  </PropertyGroup>
+</Project>

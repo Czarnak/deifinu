@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Siemens.Engineering.Base/Siemens.Engineering.Base.csproj" />
+  <Project Path="Siemens.Engineering.WinCCUnified/Siemens.Engineering.WinCCUnified.csproj" />
+</Solution>

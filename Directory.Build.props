@@ -1,0 +1,14 @@
+<!-- Adapted from tia-portal-mcp (MIT, same author): Directory.Build.props -->
+<Project>
+  <PropertyGroup>
+    <TiaPortalV21Dir Condition="'$(TiaPortalV21Dir)' == ''">C:\Program Files\Siemens\Automation\Portal V21\PublicAPI\V21\net48</TiaPortalV21Dir>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>0.0.1</Version>
+    <Authors>Deifinu contributors</Authors>
+    <Product>Deifinu</Product>
+    <Copyright>Copyright (c) Deifinu contributors. MIT License.</Copyright>
+  </PropertyGroup>
+</Project>
