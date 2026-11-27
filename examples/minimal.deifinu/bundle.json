@@ -1,0 +1,19 @@
+{
+  "$schema": "../../schema/bundle.schema.json",
+  "schemaVersion": "0.1",
+  "name": "Minimal example",
+  "createdAt": "2026-11-27T08:00:00Z",
+  "source": {
+    "tiaVersion": "V21",
+    "project": "DemoProject",
+    "hmiDevice": "HMI_RT_1",
+    "deviceType": "PcRuntime"
+  },
+  "languages": ["en-US", "de-DE"],
+  "registry": null,
+  "contents": {
+    "screens": [],
+    "faceplates": [],
+    "scenarios": ["scenarios/all-off.json", "scenarios/all-on.json"]
+  }
+}

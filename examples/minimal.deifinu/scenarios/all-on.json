@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../schema/scenario.schema.json",
+  "schemaVersion": "0.1",
+  "name": "All on",
+  "description": "Every demo device running, open or full.",
+  "values": {
+    "Demo.Motor1.Running": true,
+    "Demo.Motor1.Speed": 1450.5,
+    "Demo.Valve1.Open": true,
+    "Demo.Tank1.Level": 100,
+    "Demo.Line.Mode": "Automatic"
+  }
+}

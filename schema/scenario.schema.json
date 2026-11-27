@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deifinu.dev/schema/v0/scenario.schema.json",
+  "title": "Scenario",
+  "description": "A named set of simulated tag values that can be applied to the screens of a bundle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "name", "values"],
+  "properties": {
+    "$schema": {
+      "description": "Optional reference to this schema, for editor support.",
+      "type": "string"
+    },
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/schemaVersion" },
+    "name": {
+      "description": "Display name of the scenario.",
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "description": "Optional explanation of what the scenario shows.",
+      "type": "string"
+    },
+    "values": {
+      "title": "ScenarioValues",
+      "description": "Tag values keyed by HMI tag name.",
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": {
+        "title": "TagValue",
+        "type": ["number", "boolean", "string"]
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deifinu.dev/schema/v0/common.schema.json",
+  "title": "Deifinu common definitions",
+  "description": "Shared definitions used by the other Deifinu bundle schemas.",
+  "$defs": {
+    "schemaVersion": {
+      "title": "SchemaVersion",
+      "description": "Version of the Deifinu bundle format.",
+      "const": "0.1"
+    },
+    "cultureName": {
+      "title": "CultureName",
+      "description": "Culture name as used by TIA Portal project languages, for example \"en-US\" or \"de-DE\".",
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$"
+    },
+    "relativePath": {
+      "title": "RelativePath",
+      "description": "Path relative to the bundle root: forward slashes only, no leading slash, no drive letter, no \"..\" segments.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![A-Za-z]:)(?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))(?!.*//).+$"
+    },
+    "semverLike": {
+      "title": "SemverLike",
+      "description": "Dotted numeric version with two to four parts, for example \"1.0\" or \"1.0.2\".",
+      "type": "string",
+      "pattern": "^[0-9]+(\\.[0-9]+){1,3}$"
+    }
+  }
+}

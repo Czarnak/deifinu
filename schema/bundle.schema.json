@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deifinu.dev/schema/v0/bundle.schema.json",
+  "title": "Bundle",
+  "description": "The bundle.json manifest at the root of a .deifinu bundle folder.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "name", "createdAt", "source", "languages", "registry", "contents"],
+  "properties": {
+    "$schema": {
+      "description": "Optional reference to this schema, for editor support.",
+      "type": "string"
+    },
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/schemaVersion" },
+    "name": {
+      "description": "Display name of the bundle.",
+      "type": "string",
+      "minLength": 1
+    },
+    "createdAt": {
+      "description": "When the bundle was created (RFC 3339 date-time with time zone).",
+      "type": "string",
+      "format": "date-time"
+    },
+    "source": { "$ref": "#/$defs/source" },
+    "languages": {
+      "description": "Project languages contained in the bundle.",
+      "type": "array",
+      "items": { "$ref": "common.schema.json#/$defs/cultureName" },
+      "uniqueItems": true
+    },
+    "registry": {
+      "description": "Name of the faceplate registry this bundle resolves against, or null.",
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "contents": { "$ref": "#/$defs/contents" }
+  },
+  "$defs": {
+    "source": {
+      "title": "BundleSource",
+      "description": "Where the bundle was read from.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tiaVersion", "project", "hmiDevice", "deviceType"],
+      "properties": {
+        "tiaVersion": {
+          "description": "TIA Portal version the bundle was read from.",
+          "const": "V21"
+        },
+        "project": {
+          "description": "TIA Portal project name, or null when unknown.",
+          "type": ["string", "null"]
+        },
+        "hmiDevice": {
+          "description": "HMI device name, or null when unknown.",
+          "type": ["string", "null"]
+        },
+        "deviceType": {
+          "title": "DeviceType",
+          "description": "Kind of WinCC Unified device, or null when unknown.",
+          "enum": ["PcRuntime", "UnifiedComfortPanel", "UnifiedBasicPanel", null]
+        }
+      }
+    },
+    "contents": {
+      "title": "BundleContents",
+      "description": "Files contained in the bundle, as paths relative to the bundle root.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["screens", "faceplates", "scenarios"],
+      "properties": {
+        "screens": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/relativePath" },
+          "uniqueItems": true
+        },
+        "faceplates": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/faceplateRef" }
+        },
+        "scenarios": {
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/relativePath" },
+          "uniqueItems": true
+        }
+      }
+    },
+    "faceplateRef": {
+      "title": "FaceplateRef",
+      "description": "A faceplate type contained in the bundle.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "path"],
+      "properties": {
+        "type": {
+          "description": "Faceplate type name.",
+          "type": "string",
+          "minLength": 1
+        },
+        "version": { "$ref": "common.schema.json#/$defs/semverLike" },
+        "path": { "$ref": "common.schema.json#/$defs/relativePath" }
+      }
+    }
+  }
+}

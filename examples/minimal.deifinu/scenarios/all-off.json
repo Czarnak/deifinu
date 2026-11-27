@@ -1,0 +1,13 @@
+{
+  "$schema": "../../../schema/scenario.schema.json",
+  "schemaVersion": "0.1",
+  "name": "All off",
+  "description": "Every demo device stopped, closed or empty.",
+  "values": {
+    "Demo.Motor1.Running": false,
+    "Demo.Motor1.Speed": 0,
+    "Demo.Valve1.Open": false,
+    "Demo.Tank1.Level": 0,
+    "Demo.Line.Mode": "Manual"
+  }
+}
