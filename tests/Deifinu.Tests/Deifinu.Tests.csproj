@@ -25,6 +25,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="Core\**;Worker\**" />
+    <Compile Remove="Core\**" />
+  </ItemGroup>
+
+  <!-- The worker is net48 and cannot be referenced; its Siemens-free dispatch sources are compiled in here. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Deifinu.Worker\Dispatch\*.cs" Link="WorkerDispatch\%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

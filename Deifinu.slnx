@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Deifinu.Contracts/Deifinu.Contracts.csproj" />
+    <Project Path="src/Deifinu.Worker/Deifinu.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Deifinu.Tests/Deifinu.Tests.csproj" />
