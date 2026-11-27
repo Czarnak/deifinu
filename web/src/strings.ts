@@ -34,6 +34,8 @@ export const strings = {
   systemCheck: {
     heading: "System check",
     running: "Checking this computer…",
+    finished: (problems: number, warnings: number) =>
+      `System check finished. Problems: ${String(problems)}, warnings: ${String(warnings)}.`,
     failed: (detail: string) => `The system check could not run. ${detail}`,
     invalidReport: "The desktop app sent a report this version cannot read.",
     status: { pass: "OK", warn: "Warning", fail: "Problem" },

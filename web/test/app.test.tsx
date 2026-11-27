@@ -79,6 +79,41 @@ describe("SystemCheck", () => {
     expect(html.match(/How to fix/g)).toHaveLength(2);
   });
 
+  it("keeps one status region that says when the check runs and what it found", () => {
+    const check = (id: string, status: "pass" | "warn" | "fail") => ({
+      id,
+      title: id,
+      status,
+      detail: "",
+      fix: null,
+    });
+    const region = (state: Parameters<typeof SystemCheck>[0]["state"]) =>
+      renderToStaticMarkup(<SystemCheck state={state} />).match(
+        /<p role="status">([^<]*)<\/p>/g,
+      );
+
+    expect(region({ status: "idle" })).toEqual([
+      '<p role="status">Checking this computer…</p>',
+    ]);
+    expect(region({ status: "loading" })).toEqual([
+      '<p role="status">Checking this computer…</p>',
+    ]);
+    expect(
+      region({
+        status: "ready",
+        checks: [check("a", "fail"), check("b", "warn"), check("c", "warn")],
+      }),
+    ).toEqual([
+      '<p role="status">System check finished. Problems: 1, warnings: 2.</p>',
+    ]);
+    expect(region({ status: "ready", checks: [check("a", "pass")] })).toEqual([
+      '<p role="status">System check finished. Problems: 0, warnings: 0.</p>',
+    ]);
+    expect(region({ status: "error", message: "No answer." })).toEqual([
+      '<p role="status"></p>',
+    ]);
+  });
+
   it("announces a check that could not run", () => {
     const html = renderToStaticMarkup(
       <SystemCheck state={{ status: "error", message: "No answer." }} />,
