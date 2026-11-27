@@ -133,6 +133,34 @@ public class WorkerDispatcherTests
         Assert.Equal(ErrorCodes.InvalidRequest, response.Error!.Code);
     }
 
+    // Valid enough for the JSON reader, but not text: an unpaired surrogate, escaped or raw.
+    [Theory]
+    [InlineData("{\"id\":\"\\ud800\",\"method\":\"ping\"}", "")]
+    [InlineData("{\"id\":\"7\",\"method\":\"\\udc00\"}", "7")]
+    [InlineData("{\"id\":\"8\",\"method\":\"ping\",\"\\ud800\":1}", "")]
+    public void AnUnpairedSurrogateIsAnInvalidRequest(string line, string id)
+    {
+        var dispatcher = new WorkerDispatcher(new FakePortalLister());
+
+        var response = ProtocolJson.ParseResponse(dispatcher.HandleLine(line));
+
+        Assert.Equal(id, response.Id);
+        Assert.Equal(ErrorCodes.InvalidRequest, response.Error!.Code);
+    }
+
+    [Fact]
+    public void ARawUnpairedSurrogateIsAnInvalidRequest()
+    {
+        // Built here: an attribute argument cannot carry an unpaired surrogate.
+        var line = "{\"id\":\"" + '\ud800' + "\",\"method\":\"ping\"}";
+        var dispatcher = new WorkerDispatcher(new FakePortalLister());
+
+        var response = ProtocolJson.ParseResponse(dispatcher.HandleLine(line));
+
+        Assert.Equal(string.Empty, response.Id);
+        Assert.Equal(ErrorCodes.InvalidRequest, response.Error!.Code);
+    }
+
     [Fact]
     public void LoopAnswersEveryNonBlankLineUntilEndOfInput()
     {

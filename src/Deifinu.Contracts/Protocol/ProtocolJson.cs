@@ -1,3 +1,4 @@
+using System;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -40,7 +41,7 @@ public static class ProtocolJson
 
         JsonElement? parameters = null;
         if (
-            root.TryGetProperty("params", out var element)
+            TryGetMember(root, "params", out var element)
             && element.ValueKind != JsonValueKind.Null
         )
         {
@@ -64,7 +65,7 @@ public static class ProtocolJson
         var root = ParseObject(line);
         var id = ReadString(root, "id") ?? throw Invalid("A response needs a string \"id\".");
         if (
-            !root.TryGetProperty("ok", out var ok)
+            !TryGetMember(root, "ok", out var ok)
             || ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
         )
         {
@@ -73,7 +74,7 @@ public static class ProtocolJson
 
         if (ok.ValueKind == JsonValueKind.True)
         {
-            return root.TryGetProperty("result", out var result)
+            return TryGetMember(root, "result", out var result)
                 ? new RpcResponse
                 {
                     Id = id,
@@ -83,7 +84,7 @@ public static class ProtocolJson
                 : throw Invalid("A successful response needs a \"result\".");
         }
 
-        if (!root.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object)
+        if (!TryGetMember(root, "error", out var error) || error.ValueKind != JsonValueKind.Object)
         {
             throw Invalid("A failed response needs an \"error\" object.");
         }
@@ -152,7 +153,8 @@ public static class ProtocolJson
                 ? document.RootElement.Clone()
                 : throw Invalid("The line is not a JSON object.");
         }
-        catch (JsonException exception)
+        // ArgumentException: the line itself holds an unpaired surrogate.
+        catch (Exception exception) when (exception is JsonException or ArgumentException)
         {
             throw new ProtocolException(
                 ErrorCodes.InvalidRequest,
@@ -162,10 +164,43 @@ public static class ProtocolJson
         }
     }
 
-    private static string? ReadString(JsonElement owner, string name) =>
-        owner.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
+    // The reader accepts an escaped unpaired surrogate and only fails once the string holding it is
+    // decoded, which a property lookup does for property names.
+    private static bool TryGetMember(JsonElement owner, string name, out JsonElement value)
+    {
+        try
+        {
+            return owner.TryGetProperty(name, out value);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw NotText(exception);
+        }
+    }
+
+    private static string? ReadString(JsonElement owner, string name)
+    {
+        if (!TryGetMember(owner, name, out var value) || value.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        try
+        {
+            return value.GetString();
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw NotText(exception);
+        }
+    }
+
+    private static ProtocolException NotText(InvalidOperationException exception) =>
+        new(
+            ErrorCodes.InvalidRequest,
+            "The line holds a string that is not valid text.",
+            exception
+        );
 
     private static ProtocolException Invalid(string message) =>
         new(ErrorCodes.InvalidRequest, message);

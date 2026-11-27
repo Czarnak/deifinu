@@ -75,6 +75,8 @@ public sealed class HostBridgeTests
     [InlineData("{\"id\":\"3\",\"method\":\"ping\"}", "3", ErrorCodes.UnknownMethod)]
     [InlineData("{\"id\":\"4\"}", "4", ErrorCodes.InvalidRequest)]
     [InlineData("\"{\\\"id\\\":\\\"5\\\"}\"", "", ErrorCodes.InvalidRequest)]
+    [InlineData("{\"id\":\"\\ud800\",\"method\":\"host.info\"}", "", ErrorCodes.InvalidRequest)]
+    [InlineData("{\"id\":\"8\",\"method\":\"\\udc00\"}", "8", ErrorCodes.InvalidRequest)]
     public void BadRequestsGetAnErrorResponse(string message, string id, string code)
     {
         var response = Send(message);
