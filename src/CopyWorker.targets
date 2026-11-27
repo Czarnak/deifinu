@@ -2,14 +2,15 @@
 <Project>
   <ItemGroup>
     <!--
-      The worker is built the same way whatever the importing project is published for:
-      a runtime identifier or platform would move its output away from the folder copied below.
+      The worker is a net48 program of its own: what the importing project is published for
+      does not apply to it. OutputItemType reports where it was built.
     -->
     <ProjectReference
       Include="$(MSBuildThisFileDirectory)Deifinu.Worker\Deifinu.Worker.csproj"
       ReferenceOutputAssembly="false"
+      OutputItemType="DeifinuWorkerAssembly"
       SkipGetTargetFrameworkProperties="true"
-      UndefineProperties="RuntimeIdentifier;SelfContained;Platform"
+      UndefineProperties="RuntimeIdentifier;SelfContained"
       Private="false"
     />
   </ItemGroup>
@@ -21,8 +22,13 @@
     BeforeTargets="AssignTargetPaths"
   >
     <PropertyGroup>
-      <DeifinuWorkerOutput>$(MSBuildThisFileDirectory)Deifinu.Worker\bin\$(Configuration)\net48\</DeifinuWorkerOutput>
+      <DeifinuWorkerOutput>@(DeifinuWorkerAssembly->'%(RootDir)%(Directory)')</DeifinuWorkerOutput>
     </PropertyGroup>
+    <!-- An empty folder would make the wildcard below pick up unrelated files. -->
+    <Error
+      Condition="'$(DeifinuWorkerOutput)' == ''"
+      Text="The build did not report where Deifinu.Worker was built."
+    />
     <ItemGroup>
       <!-- Siemens assemblies are never redistributed. -->
       <DeifinuWorkerFile
