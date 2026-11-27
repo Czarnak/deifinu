@@ -63,7 +63,8 @@ function Get-GitRecords([string]$Top, [string[]]$Arguments) {
 
 function Get-PublishableFiles([string]$Top) {
     $arguments = 'ls-files', '-z', '--cached', '--others', '--exclude-standard'
-    return @(Get-GitRecords $Top $arguments | Sort-Object -Unique)
+    # Case-sensitive: Git paths that differ only by case are different files.
+    return @(Get-GitRecords $Top $arguments | Sort-Object -Unique -CaseSensitive)
 }
 
 # Index entries whose staged content the working-tree scan cannot see: the file on disk

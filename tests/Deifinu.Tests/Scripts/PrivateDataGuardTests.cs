@@ -83,6 +83,21 @@ public sealed class PrivateDataGuardTests : IDisposable
         Assert.DoesNotContain("(staged content)", output);
     }
 
+    [Fact]
+    public void PathsThatDifferOnlyByCaseAreBothChecked()
+    {
+        Write("seed.txt", "synthetic example");
+        var objectId = Git("hash-object", "-w", "--", "seed.txt").Trim();
+        File.Delete(Path.Combine(_repository, "seed.txt"));
+        Git("update-index", "--add", "--cacheinfo", $"100644,{objectId},docs/Notes.md");
+        Git("update-index", "--add", "--cacheinfo", $"100644,{objectId},docs/notes.md");
+
+        var (exitCode, output) = RunGuard();
+
+        Assert.True(exitCode == 0, output);
+        Assert.Contains("2 file(s) checked", output);
+    }
+
     public void Dispose()
     {
         // Git marks its object files read-only, which blocks a plain recursive delete on Windows.
