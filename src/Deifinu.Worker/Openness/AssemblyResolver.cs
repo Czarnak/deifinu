@@ -2,7 +2,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Reflection;
 using Microsoft.Win32;
 
@@ -16,7 +15,6 @@ internal static class AssemblyResolver
     private const string StandardOpennessPath =
         @"C:\Program Files\Siemens\Automation\Portal V21\PublicAPI\V21\net48";
     private const string PublicApiSuffix = @"PublicAPI\V21\net48";
-    private const string RequiredAssembly = "Siemens.Engineering.Base.dll";
 
     public static void Register() => AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
 
@@ -28,7 +26,8 @@ internal static class AssemblyResolver
             return null;
         }
 
-        var path = Path.Combine(FindOpennessDirectory(), requested.Name + ".dll");
+        var directory = OpennessDirectory.Select(CandidateDirectories(), File.Exists);
+        var path = Path.Combine(directory, requested.Name + ".dll");
         if (!File.Exists(path))
         {
             return null;
@@ -44,17 +43,6 @@ internal static class AssemblyResolver
             : throw new FileNotFoundException(
                 "The TIA Portal Openness version does not match the requested assembly.",
                 path
-            );
-    }
-
-    private static string FindOpennessDirectory()
-    {
-        var candidates = CandidateDirectories().ToList();
-        return candidates.FirstOrDefault(path => File.Exists(Path.Combine(path, RequiredAssembly)))
-            ?? throw new FileNotFoundException(
-                "TIA Portal V21 Openness assemblies were not found. Checked: "
-                    + string.Join("; ", candidates)
-                    + ". Set TiaPortalV21Dir to the folder that contains the Siemens.Engineering.*.dll files."
             );
     }
 

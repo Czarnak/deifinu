@@ -35,6 +35,10 @@
       Include="..\..\src\Deifinu.Worker\Dispatch\*.cs"
       Link="WorkerDispatch\%(Filename)%(Extension)"
     />
+    <Compile
+      Include="..\..\src\Deifinu.Worker\Openness\OpennessDirectory.cs"
+      Link="WorkerOpenness\OpennessDirectory.cs"
+    />
     <Compile Include="..\..\src\Deifinu.App\Bridge\*.cs" Link="AppBridge\%(Filename)%(Extension)" />
   </ItemGroup>
 
