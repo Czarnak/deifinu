@@ -17,10 +17,10 @@
     },
     "relativePath": {
       "title": "RelativePath",
-      "description": "Path relative to the bundle root: forward slashes only, no leading slash, no drive letter, no \"..\" segments.",
+      "description": "Path of a file relative to the bundle root: forward slashes only, no leading or trailing slash, no drive letter, no \".\" or \"..\" segments.",
       "type": "string",
       "minLength": 1,
-      "pattern": "^(?![A-Za-z]:)(?!/)(?!.*\\\\)(?!(.*/)?\\.\\.(/|$))(?!.*//).+$"
+      "pattern": "^(?![A-Za-z]:)(?!/)(?!.*\\\\)(?!(.*/)?\\.\\.?(/|$))(?!.*//)(?!.*/$).+$"
     },
     "semverLike": {
       "title": "SemverLike",

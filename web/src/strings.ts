@@ -73,7 +73,7 @@ export const strings = {
     dateTime:
       'must be a date and time with a time zone, for example "2026-01-31T12:00:00Z"',
     relativePath:
-      'must be a relative path inside the bundle (forward slashes, no leading "/", no "..")',
+      'must be a relative path to a file inside the bundle (forward slashes, no leading or trailing "/", no "." or ".." segments)',
     cultureName: 'must be a culture name such as "en-US"',
     semverLike: 'must be a version such as "1.0.2"',
     pattern: "has an invalid format",

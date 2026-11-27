@@ -113,10 +113,15 @@ describe("bundle manifest validation", () => {
     "C:/drive.json",
     "a//b.json",
     "a/../b.json",
-  ])("rejects the unsafe relative path %s", (badPath) => {
+    ".",
+    "./x.json",
+    "a/./b.json",
+    "a/.",
+    "scenarios/",
+  ])("rejects the unusable relative path %s", (badPath) => {
     const errors = bundleErrors((b) => (contents(b).scenarios = [badPath]));
     expect(errors).toEqual([
-      'contents.scenarios[0]: must be a relative path inside the bundle (forward slashes, no leading "/", no "..")',
+      'contents.scenarios[0]: must be a relative path to a file inside the bundle (forward slashes, no leading or trailing "/", no "." or ".." segments)',
     ]);
   });
 
