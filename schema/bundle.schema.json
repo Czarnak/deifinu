@@ -5,7 +5,15 @@
   "description": "The bundle.json manifest at the root of a .deifinu bundle folder.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "name", "createdAt", "source", "languages", "registry", "contents"],
+  "required": [
+    "schemaVersion",
+    "name",
+    "createdAt",
+    "source",
+    "languages",
+    "registry",
+    "contents"
+  ],
   "properties": {
     "$schema": {
       "description": "Optional reference to this schema, for editor support.",
@@ -59,7 +67,12 @@
         "deviceType": {
           "title": "DeviceType",
           "description": "Kind of WinCC Unified device, or null when unknown.",
-          "enum": ["PcRuntime", "UnifiedComfortPanel", "UnifiedBasicPanel", null]
+          "enum": [
+            "PcRuntime",
+            "UnifiedComfortPanel",
+            "UnifiedBasicPanel",
+            null
+          ]
         }
       }
     },

@@ -7,11 +7,11 @@ truth: the web app generates its TypeScript types and its validators from them
 `$id` base: `https://deifinu.dev/schema/v0/`. Cross-file references are relative
 (`common.schema.json#/$defs/...`) so they resolve both against the `$id` and on disk.
 
-| File | Describes |
-| --- | --- |
-| `common.schema.json` | Shared `$defs`: `schemaVersion`, `cultureName`, `relativePath`, `semverLike` |
-| `bundle.schema.json` | The `bundle.json` manifest at the root of a `.deifinu` bundle folder |
-| `scenario.schema.json` | A scenario: a named set of simulated tag values |
+| File                   | Describes                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------- |
+| `common.schema.json`   | Shared `$defs`: `schemaVersion`, `cultureName`, `relativePath`, `semverLike` |
+| `bundle.schema.json`   | The `bundle.json` manifest at the root of a `.deifinu` bundle folder         |
+| `scenario.schema.json` | A scenario: a named set of simulated tag values                              |
 
 Schemas for screens, faceplates and faceplate registry entries are added in milestone M1.
 
