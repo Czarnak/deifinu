@@ -129,11 +129,18 @@ describe("WebView2Transport", () => {
   it("times out after 10 seconds and ignores a late response", async () => {
     vi.useFakeTimers();
     const pending = transport.request("host.doctor");
-    const outcome = pending.catch((e: unknown) => e);
+    let isSettled = false;
+    const outcome = pending
+      .catch((e: unknown) => e)
+      .finally(() => {
+        isSettled = true;
+      });
 
     await vi.advanceTimersByTimeAsync(9_999);
     webview.emit({ id: "other", ok: true, result: null });
+    expect(isSettled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
+    expect(isSettled).toBe(true);
 
     const error = await outcome;
     expect(error).toBeInstanceOf(HostError);
