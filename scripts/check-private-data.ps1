@@ -5,7 +5,8 @@
 
 .DESCRIPTION
     Scans every file Git would publish (tracked files plus untracked files that are not
-    ignored, i.e. `git ls-files --cached --others --exclude-standard`) and fails with exit
+    ignored, i.e. `git ls-files --cached --others --exclude-standard`), both as it is on
+    disk and, where that differs or the file is gone, as it is staged. Fails with exit
     code 1 when:
       - a path under priv/ is tracked or not ignored, or
       - a file name or file content contains the reserved private token (case-sensitive,
@@ -47,16 +48,56 @@ function Get-RepositoryTop([string]$Directory) {
     return [IO.Path]::GetFullPath($top.Trim())
 }
 
-function Get-PublishableFiles([string]$Top) {
+# Runs a Git command that prints NUL-terminated records (pass -z) and returns the records.
+function Get-GitRecords([string]$Top, [string[]]$Arguments) {
     $previous = [Console]::OutputEncoding
     try {
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        $raw = (& git -C $Top ls-files -z --cached --others --exclude-standard) -join ''
-        if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
+        $raw = (& git -C $Top @Arguments) -join ''
+        if ($LASTEXITCODE -ne 0) { throw "git $($Arguments[0]) failed" }
     } finally {
         [Console]::OutputEncoding = $previous
     }
-    return @($raw.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries) | Sort-Object -Unique)
+    return $raw.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
+}
+
+function Get-PublishableFiles([string]$Top) {
+    $arguments = 'ls-files', '-z', '--cached', '--others', '--exclude-standard'
+    return @(Get-GitRecords $Top $arguments | Sort-Object -Unique)
+}
+
+# Index entries whose staged content the working-tree scan cannot see: the file on disk
+# differs from what was staged, or is gone.
+function Get-HiddenIndexEntries([string]$Top) {
+    $changed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($path in Get-GitRecords $Top 'diff-files', '-z', '--name-only') { [void]$changed.Add($path) }
+
+    foreach ($record in Get-GitRecords $Top 'ls-files', '-z', '--stage') {
+        # <mode> <object id> <stage>TAB<path>
+        $details, $path = $record.Split("`t", 2)
+        $mode, $objectId = $details.Split(' ')[0, 1]
+        if ($mode -eq '160000') { continue }  # submodule
+        $onDisk = Test-Path -LiteralPath (Join-Path $Top $path) -PathType Leaf
+        if ($onDisk -and -not $changed.Contains($path)) { continue }
+        [pscustomobject]@{ Path = $path; ObjectId = $objectId }
+    }
+}
+
+# Reads a blob as bytes; PowerShell's own pipeline would decode it as text.
+function Read-Blob([string]$Top, [string]$ObjectId) {
+    $start = [Diagnostics.ProcessStartInfo]::new('git')
+    foreach ($argument in '-C', $Top, 'cat-file', 'blob', $ObjectId) { $start.ArgumentList.Add($argument) }
+    $start.RedirectStandardOutput = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $content = [IO.MemoryStream]::new()
+        $process.StandardOutput.BaseStream.CopyTo($content)
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "git cat-file failed for $ObjectId" }
+        return , $content.ToArray()
+    } finally {
+        $process.Dispose()
+    }
 }
 
 function Test-IsBinary([byte[]]$Bytes) {
@@ -81,6 +122,11 @@ function Find-TokenInBinary([string]$RelativePath, [byte[]]$Bytes) {
     }
 }
 
+function Find-TokenInContent([string]$RelativePath, [byte[]]$Bytes) {
+    if (Test-IsBinary $Bytes) { Find-TokenInBinary $RelativePath $Bytes }
+    else { Find-TokenInText $RelativePath $Bytes }
+}
+
 function Get-Violations([string]$Top, [string[]]$Files, [string]$SelfRelative) {
     foreach ($relative in $Files) {
         if ($relative -ceq $SelfRelative) { continue }
@@ -92,17 +138,27 @@ function Get-Violations([string]$Top, [string[]]$Files, [string]$SelfRelative) {
 
         $full = Join-Path $Top $relative
         if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }  # deleted or submodule
-        $bytes = [IO.File]::ReadAllBytes($full)
-        if (Test-IsBinary $bytes) { Find-TokenInBinary $relative $bytes }
-        else { Find-TokenInText $relative $bytes }
+        Find-TokenInContent $relative ([IO.File]::ReadAllBytes($full))
+    }
+}
+
+# The same content scan for what is staged for the next commit but no longer what is on disk.
+function Get-IndexViolations([string]$Top, [string]$SelfRelative) {
+    foreach ($entry in Get-HiddenIndexEntries $Top) {
+        # Paths under priv/ are already reported above; their content is never read.
+        if ($entry.Path -ceq $SelfRelative -or
+            $entry.Path.StartsWith($PrivatePrefix, [StringComparison]::Ordinal)) { continue }
+        $bytes = Read-Blob $Top $entry.ObjectId
+        foreach ($violation in Find-TokenInContent $entry.Path $bytes) { "$violation (staged content)" }
     }
 }
 
 try {
     $top = Get-RepositoryTop ([IO.Path]::GetFullPath($Root))
-    $files = Get-PublishableFiles $top
+    $files = @(Get-PublishableFiles $top)  # keeps .Count valid for zero or one file
     $selfRelative = [IO.Path]::GetRelativePath($top, $PSCommandPath).Replace('\', '/')
-    $violations = @(Get-Violations $top $files $selfRelative)
+    $violations = @(Get-Violations $top $files $selfRelative) +
+        @(Get-IndexViolations $top $selfRelative)
 } catch {
     Write-Error "Private-data guard could not run: $($_.Exception.Message)" -ErrorAction Continue
     exit 2

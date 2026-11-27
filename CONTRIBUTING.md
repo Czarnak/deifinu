@@ -81,8 +81,9 @@ Deifinu is developed against real projects, but **no real project data may enter
     pwsh -NoProfile -File scripts/check-private-data.ps1
     ```
 
-    It checks every tracked and not-ignored file, fails if anything under `priv/` is tracked or if the token appears
-    in a file name or file content, and prints only `file:line` locations. CI runs the same check.
+    It checks every tracked and not-ignored file, both on disk and as staged, fails if anything under `priv/` is
+    tracked or if the token appears in a file name or file content, and prints only `file:line` locations. CI runs
+    the same check.
 
 ## Commits
 
