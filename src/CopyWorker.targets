@@ -1,0 +1,36 @@
+<!-- Imported by projects that start the worker: builds it and places it in worker\ next to their output. -->
+<Project>
+  <ItemGroup>
+    <ProjectReference
+      Include="$(MSBuildThisFileDirectory)Deifinu.Worker\Deifinu.Worker.csproj"
+      ReferenceOutputAssembly="false"
+      SkipGetTargetFrameworkProperties="true"
+      Private="false"
+    />
+  </ItemGroup>
+
+  <!-- A target, because the worker output does not exist yet when the project is evaluated. -->
+  <Target
+    Name="IncludeDeifinuWorker"
+    AfterTargets="ResolveProjectReferences"
+    BeforeTargets="AssignTargetPaths"
+  >
+    <PropertyGroup>
+      <DeifinuWorkerOutput>$(MSBuildThisFileDirectory)Deifinu.Worker\bin\$(Configuration)\net48\</DeifinuWorkerOutput>
+    </PropertyGroup>
+    <ItemGroup>
+      <!-- Siemens assemblies are never redistributed. -->
+      <DeifinuWorkerFile
+        Include="$(DeifinuWorkerOutput)**\*"
+        Exclude="$(DeifinuWorkerOutput)**\Siemens.*"
+      />
+      <None
+        Include="@(DeifinuWorkerFile)"
+        Link="worker\%(RecursiveDir)%(Filename)%(Extension)"
+        CopyToOutputDirectory="PreserveNewest"
+        CopyToPublishDirectory="PreserveNewest"
+        Visible="false"
+      />
+    </ItemGroup>
+  </Target>
+</Project>

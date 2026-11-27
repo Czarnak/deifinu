@@ -22,14 +22,17 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Deifinu.Contracts\Deifinu.Contracts.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <Compile Remove="Core\**" />
+    <ProjectReference Include="..\..\src\Deifinu.Core\Deifinu.Core.csproj" />
   </ItemGroup>
 
   <!-- The worker is net48 and cannot be referenced; its Siemens-free dispatch sources are compiled in here. -->
   <ItemGroup>
-    <Compile Include="..\..\src\Deifinu.Worker\Dispatch\*.cs" Link="WorkerDispatch\%(Filename)%(Extension)" />
+    <Compile
+      Include="..\..\src\Deifinu.Worker\Dispatch\*.cs"
+      Link="WorkerDispatch\%(Filename)%(Extension)"
+    />
   </ItemGroup>
+
+  <!-- Copies the real worker to bin\...\worker\ so an end-to-end ping test can start it. -->
+  <Import Project="..\..\src\CopyWorker.targets" />
 </Project>
