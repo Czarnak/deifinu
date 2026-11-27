@@ -1,0 +1,131 @@
+import type { Bundle, Scenario } from "../generated/types";
+import {
+  validateBundle,
+  validateScenario,
+  type AjvError,
+  type GeneratedValidator,
+} from "../generated/validators";
+import { strings } from "../strings";
+
+const text = strings.validation;
+
+export type ValidationResult<T> =
+  { ok: true; value: T } | { ok: false; errors: string[] };
+
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/** Friendly messages for the `pattern` keyword, keyed by the shared definition that owns the pattern. */
+const PATTERN_MESSAGES: ReadonlyArray<readonly [string, string]> = [
+  ["/$defs/relativePath/", text.relativePath],
+  ["/$defs/cultureName/", text.cultureName],
+  ["/$defs/semverLike/", text.semverLike],
+];
+
+const FORMAT_MESSAGES: Readonly<Record<string, string>> = {
+  "date-time": text.dateTime,
+};
+
+function decodePointerSegment(segment: string): string {
+  return segment.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
+/** Turns a JSON pointer such as /contents/scenarios/0 into contents.scenarios[0]. */
+export function readablePath(instancePath: string): string {
+  if (instancePath === "") return text.root;
+  return instancePath
+    .slice(1)
+    .split("/")
+    .map(decodePointerSegment)
+    .reduce((path, segment) => {
+      if (/^\d+$/.test(segment)) return `${path}[${segment}]`;
+      if (IDENTIFIER.test(segment))
+        return path === "" ? segment : `${path}.${segment}`;
+      return `${path}[${JSON.stringify(segment)}]`;
+    }, "");
+}
+
+function describeType(type: unknown): string {
+  const types = Array.isArray(type)
+    ? type.map(String)
+    : String(type).split(",");
+  if (types.length <= 1) return types.join("");
+  return text.alternatives(types.slice(0, -1), types.at(-1) ?? "");
+}
+
+function formatValue(value: unknown): string {
+  return value === undefined ? "undefined" : JSON.stringify(value);
+}
+
+function describeError(error: AjvError): string {
+  const params = error.params;
+  switch (error.keyword) {
+    case "required":
+      return text.missingProperty(formatValue(params.missingProperty));
+    case "additionalProperties":
+      return text.unexpectedProperty(formatValue(params.additionalProperty));
+    case "const":
+      return text.mustBe(formatValue(params.allowedValue));
+    case "enum": {
+      const allowed = Array.isArray(params.allowedValues)
+        ? params.allowedValues
+        : [];
+      return text.oneOf(allowed.map(formatValue));
+    }
+    case "type":
+      return text.mustBe(describeType(params.type));
+    case "minLength":
+      return params.limit === 1
+        ? text.empty
+        : text.tooShort(String(params.limit));
+    case "uniqueItems":
+      return text.duplicates(String(params.j), String(params.i));
+    case "format":
+      return (
+        FORMAT_MESSAGES[String(params.format)] ??
+        text.format(String(params.format))
+      );
+    case "pattern":
+      return (
+        PATTERN_MESSAGES.find(([key]) => error.schemaPath.includes(key))?.[1] ??
+        text.pattern
+      );
+    default:
+      return error.message ?? text.failed(error.keyword);
+  }
+}
+
+/** Converts Ajv errors into short, de-duplicated, human-readable lines: `<path>: <problem>`. */
+export function formatValidationErrors(
+  errors: readonly AjvError[] | null | undefined,
+): string[] {
+  const lines = (errors ?? [])
+    // propertyNames reports the offending key once more as a nested error; the nested one is enough.
+    .filter((error) => error.keyword !== "propertyNames")
+    .map(
+      (error) => `${readablePath(error.instancePath)}: ${describeError(error)}`,
+    );
+  const unique = [...new Set(lines)];
+  return unique.length > 0 ? unique : [`${text.root}: ${text.notValid}`];
+}
+
+function run<T>(
+  validator: GeneratedValidator<T>,
+  data: unknown,
+): ValidationResult<T> {
+  if (validator(data)) return { ok: true, value: data };
+  return { ok: false, errors: formatValidationErrors(validator.errors) };
+}
+
+/** Validates the contents of a bundle.json manifest against schema/bundle.schema.json. */
+export function validateBundleManifest(
+  data: unknown,
+): ValidationResult<Bundle> {
+  return run(validateBundle, data);
+}
+
+/** Validates a scenario file against schema/scenario.schema.json. */
+export function validateScenarioFile(
+  data: unknown,
+): ValidationResult<Scenario> {
+  return run(validateScenario, data);
+}

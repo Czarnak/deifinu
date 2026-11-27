@@ -1,0 +1,182 @@
+import { describe, expect, it } from "vitest";
+import {
+  validateBundleManifest,
+  validateScenarioFile,
+} from "../src/schema/validate";
+import { clone, readExampleJson } from "./helpers";
+
+type Json = Record<string, unknown>;
+
+const exampleBundle = readExampleJson("bundle.json") as Json;
+const exampleScenario = readExampleJson("scenarios/all-on.json") as Json;
+
+function bundleErrors(mutate: (bundle: Json) => void): string[] {
+  const bundle = clone(exampleBundle);
+  mutate(bundle);
+  const result = validateBundleManifest(bundle);
+  expect(result.ok).toBe(false);
+  return result.ok ? [] : result.errors;
+}
+
+function scenarioErrors(mutate: (scenario: Json) => void): string[] {
+  const scenario = clone(exampleScenario);
+  mutate(scenario);
+  const result = validateScenarioFile(scenario);
+  expect(result.ok).toBe(false);
+  return result.ok ? [] : result.errors;
+}
+
+function contents(bundle: Json): Json {
+  return bundle.contents as Json;
+}
+
+describe("example bundle", () => {
+  it("bundle.json is a valid manifest", () => {
+    const result = validateBundleManifest(exampleBundle);
+    expect(result).toEqual({ ok: true, value: exampleBundle });
+  });
+
+  it.each(["scenarios/all-off.json", "scenarios/all-on.json"])(
+    "%s is a valid scenario",
+    (path) => {
+      const result = validateScenarioFile(readExampleJson(path));
+      expect(result.ok).toBe(true);
+    },
+  );
+});
+
+describe("bundle manifest validation", () => {
+  it("reports a missing required property", () => {
+    expect(bundleErrors((b) => delete b.name)).toContain(
+      '(root): missing required property "name"',
+    );
+  });
+
+  it("reports an empty name", () => {
+    expect(bundleErrors((b) => (b.name = ""))).toContain(
+      "name: must not be empty",
+    );
+  });
+
+  it("reports an unexpected property", () => {
+    expect(bundleErrors((b) => (b.extra = 1))).toContain(
+      '(root): unexpected property "extra"',
+    );
+  });
+
+  it("reports a wrong schema version", () => {
+    expect(bundleErrors((b) => (b.schemaVersion = "1.0"))).toContain(
+      'schemaVersion: must be "0.1"',
+    );
+  });
+
+  it("reports a date that is not an RFC 3339 date-time", () => {
+    const errors = bundleErrors((b) => (b.createdAt = "yesterday"));
+    expect(errors).toEqual([
+      expect.stringMatching(
+        /^createdAt: must be a date and time .*2026-01-31T12:00:00Z/,
+      ),
+    ]);
+  });
+
+  it("reports an unknown device type with the allowed values", () => {
+    const errors = bundleErrors(
+      (b) => ((b.source as Json).deviceType = "Panel"),
+    );
+    expect(errors).toEqual([
+      'source.deviceType: must be one of "PcRuntime", "UnifiedComfortPanel", "UnifiedBasicPanel", null',
+    ]);
+  });
+
+  it("reports a wrong type", () => {
+    expect(bundleErrors((b) => ((b.source as Json).project = 5))).toContain(
+      "source.project: must be string or null",
+    );
+  });
+
+  it("reports an invalid culture name", () => {
+    expect(bundleErrors((b) => (b.languages = ["english"]))).toContain(
+      'languages[0]: must be a culture name such as "en-US"',
+    );
+  });
+
+  it("reports duplicate languages", () => {
+    expect(bundleErrors((b) => (b.languages = ["en-US", "en-US"]))).toContain(
+      "languages: must not contain duplicates (items 0 and 1 are the same)",
+    );
+  });
+
+  it.each([
+    "../outside.json",
+    "/absolute.json",
+    "scenarios\\windows.json",
+    "C:/drive.json",
+    "a//b.json",
+    "a/../b.json",
+  ])("rejects the unsafe relative path %s", (badPath) => {
+    const errors = bundleErrors((b) => (contents(b).scenarios = [badPath]));
+    expect(errors).toEqual([
+      'contents.scenarios[0]: must be a relative path inside the bundle (forward slashes, no leading "/", no "..")',
+    ]);
+  });
+
+  it("accepts safe relative paths with dots in names", () => {
+    const bundle = clone(exampleBundle);
+    contents(bundle).screens = [
+      "screens/Main..v2.json",
+      "screens/.hidden/x.json",
+      "a.b/c.json",
+    ];
+    expect(validateBundleManifest(bundle).ok).toBe(true);
+  });
+
+  it("reports an invalid faceplate version and a missing faceplate path", () => {
+    const errors = bundleErrors(
+      (b) => (contents(b).faceplates = [{ type: "Motor", version: "v1" }]),
+    );
+    expect(errors).toContain(
+      'contents.faceplates[0]: missing required property "path"',
+    );
+    expect(errors).toContain(
+      'contents.faceplates[0].version: must be a version such as "1.0.2"',
+    );
+  });
+
+  it("reports every problem at once", () => {
+    const errors = bundleErrors((b) => {
+      delete b.name;
+      b.registry = 3;
+    });
+    expect(errors).toHaveLength(2);
+  });
+
+  it("rejects values that are not objects", () => {
+    expect(validateBundleManifest(null)).toEqual({
+      ok: false,
+      errors: ["(root): must be object"],
+    });
+  });
+});
+
+describe("scenario validation", () => {
+  it("reports a tag value that is an object, quoting dotted tag names", () => {
+    const errors = scenarioErrors(
+      (s) => ((s.values as Json)["Demo.Motor1.Running"] = { on: true }),
+    );
+    expect(errors).toEqual([
+      'values["Demo.Motor1.Running"]: must be number, boolean or string',
+    ]);
+  });
+
+  it("reports a missing values object", () => {
+    expect(scenarioErrors((s) => delete s.values)).toContain(
+      '(root): missing required property "values"',
+    );
+  });
+
+  it("accepts an optional description", () => {
+    const scenario = clone(exampleScenario);
+    delete scenario.description;
+    expect(validateScenarioFile(scenario).ok).toBe(true);
+  });
+});
