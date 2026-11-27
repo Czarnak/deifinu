@@ -23,6 +23,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Deifinu.Contracts\Deifinu.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Deifinu.Core\Deifinu.Core.csproj" />
+    <ProjectReference Include="..\..\src\Deifinu.Cli\Deifinu.Cli.csproj" />
   </ItemGroup>
 
   <!-- The worker is net48 and cannot be referenced; its Siemens-free dispatch sources are compiled in here. -->

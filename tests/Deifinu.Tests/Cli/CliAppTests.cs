@@ -1,0 +1,153 @@
+using Deifinu.Cli;
+using Deifinu.Contracts.Host;
+using Deifinu.Contracts.Worker;
+using Deifinu.Tests.Core;
+using Deifinu.Worker.Dispatch;
+using Xunit;
+
+namespace Deifinu.Tests.Cli;
+
+public sealed class CliAppTests : IDisposable
+{
+    private readonly StringWriter _output = new();
+    private readonly StringWriter _error = new();
+    private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
+    private DoctorResult _doctor = Report(DoctorStatus.Pass);
+
+    [Fact]
+    public async Task HelpGoesToStandardOutput()
+    {
+        Assert.Equal(0, await Run("--help"));
+
+        Assert.Contains("deifinu-cli doctor [--json]", _output.ToString());
+        Assert.Contains("deifinu-cli worker list-portals", _output.ToString());
+        Assert.Empty(_error.ToString());
+    }
+
+    [Fact]
+    public async Task AUsageErrorExitsWithTwoAndExplainsItself()
+    {
+        Assert.Equal(2, await Run("explode"));
+
+        Assert.Contains("deifinu-cli doctor [--json]", _error.ToString());
+        Assert.Empty(_output.ToString());
+        Assert.Equal(0, _workers.Starts);
+    }
+
+    [Theory]
+    [InlineData(DoctorStatus.Pass, 0)]
+    [InlineData(DoctorStatus.Warn, 0)]
+    [InlineData(DoctorStatus.Fail, 1)]
+    public async Task DoctorExitsWithOneOnlyWhenACheckFails(DoctorStatus status, int exitCode)
+    {
+        _doctor = Report(status);
+
+        Assert.Equal(exitCode, await Run("doctor"));
+    }
+
+    [Fact]
+    public async Task DoctorPrintsStatusDetailAndFix()
+    {
+        _doctor = Report(DoctorStatus.Fail);
+
+        await Run("doctor");
+
+        var text = _output.ToString();
+        Assert.Contains("[FAIL] Demo check: Something to see.", text);
+        Assert.Contains("Fix: Do the thing.", text);
+    }
+
+    [Fact]
+    public async Task DoctorJsonPrintsTheHostDoctorShape()
+    {
+        await Run("doctor", "--json");
+
+        Assert.Equal(
+            "{\"checks\":[{\"id\":\"demo\",\"title\":\"Demo check\",\"status\":\"pass\","
+                + "\"detail\":\"Something to see.\",\"fix\":null}]}",
+            _output.ToString().TrimEnd()
+        );
+    }
+
+    [Fact]
+    public async Task WorkerPingPrintsTheWorkerVersion()
+    {
+        Assert.Equal(0, await Run("worker", "ping"));
+
+        Assert.Contains("protocol 0.1", _output.ToString());
+        Assert.Contains("64-bit", _output.ToString());
+    }
+
+    [Fact]
+    public async Task ListPortalsPrintsOneLinePerPortal()
+    {
+        _workers.Lister.Result = new ListPortalsResult
+        {
+            Portals =
+            {
+                new PortalInfo
+                {
+                    ProcessId = 42,
+                    ProjectPath = @"C:\Demo\Demo.ap21",
+                    Mode = "WithUserInterface",
+                },
+                new PortalInfo
+                {
+                    ProcessId = 43,
+                    ProjectPath = null,
+                    Mode = "WithoutUserInterface",
+                },
+            },
+        };
+
+        Assert.Equal(0, await Run("worker", "list-portals"));
+
+        var lines = _output
+            .ToString()
+            .Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(@"42  WithUserInterface  C:\Demo\Demo.ap21", lines[0]);
+        Assert.Equal("43  WithoutUserInterface  (no project open)", lines[1]);
+    }
+
+    [Fact]
+    public async Task ListPortalsSaysWhenNothingRuns()
+    {
+        Assert.Equal(0, await Run("worker", "list-portals"));
+
+        Assert.Contains("No running TIA Portal was found.", _output.ToString());
+    }
+
+    [Fact]
+    public async Task AWorkerErrorExitsWithOneAndShowsItsCode()
+    {
+        _workers.Lister.Failure = new OpennessUnavailableException("Openness is missing.");
+
+        Assert.Equal(1, await Run("worker", "list-portals"));
+
+        Assert.Contains("openness_unavailable", _error.ToString());
+        Assert.Contains("Openness is missing.", _error.ToString());
+        Assert.Empty(_output.ToString());
+    }
+
+    public void Dispose() => _workers.Dispose();
+
+    private Task<int> Run(params string[] args) =>
+        new CliApp(() => _doctor, _workers, _output, _error).RunAsync(args);
+
+    private static DoctorResult Report(DoctorStatus status) =>
+        new()
+        {
+            Checks =
+            {
+                new DoctorCheck
+                {
+                    Id = "demo",
+                    Title = "Demo check",
+                    Status = status,
+                    Detail = "Something to see.",
+                    Fix = status == DoctorStatus.Pass ? null : "Do the thing.",
+                },
+            },
+        };
+}
