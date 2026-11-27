@@ -173,6 +173,12 @@ describe("scenario validation", () => {
     ]);
   });
 
+  it("reports an empty tag name as such", () => {
+    expect(
+      scenarioErrors((s) => (s.values = { "": 1, "Demo.Motor1.Speed": 2 })),
+    ).toEqual(["values: contains an empty tag name"]);
+  });
+
   it("reports a missing values object", () => {
     expect(scenarioErrors((s) => delete s.values)).toContain(
       '(root): missing required property "values"',

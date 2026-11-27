@@ -98,6 +98,8 @@ function buildValidatorTypes() {
     "  schemaPath: string;",
     "  keyword: string;",
     "  params: Record<string, unknown>;",
+    "  /** Set when the error is about a property name rather than a value. */",
+    "  propertyName?: string;",
     "  message?: string;",
     "}",
     "",

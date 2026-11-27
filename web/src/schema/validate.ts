@@ -58,6 +58,8 @@ function formatValue(value: unknown): string {
 
 function describeError(error: AjvError): string {
   const params = error.params;
+  // The only property names the schemas constrain are the tag names of a scenario.
+  if (error.propertyName === "") return text.emptyTagName;
   switch (error.keyword) {
     case "required":
       return text.missingProperty(formatValue(params.missingProperty));
