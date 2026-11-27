@@ -1,0 +1,98 @@
+# Contributing to Deifinu
+
+Deifinu is not open for outside contributions yet. This guide is for the maintainer and invited collaborators: how
+to build, test and keep the repository clean. The design is described in [`docs/architecture.md`](docs/architecture.md).
+
+## Prerequisites
+
+| Tool                                                 | Needed for                                                                         |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Windows 10/11 x64                                    | The .NET parts (worker, desktop app, CLI).                                         |
+| [.NET 10 SDK](https://dotnet.microsoft.com/download) | Building and testing the .NET parts. `global.json` asks for 10.0.400 or newer.     |
+| [Node.js 24](https://nodejs.org/) (with npm)         | Building and testing the web UI. Works on Windows, macOS and Linux.                |
+| PowerShell 7 (`pwsh`)                                | The repository scripts in `scripts/`.                                              |
+| TIA Portal V21 with Openness _(optional)_            | Running against a real TIA Portal. Not needed to build or test.                    |
+
+## Build and test
+
+All commands run from the repository root unless noted. CI runs the stub build, the web commands and the private-data
+guard with exactly these commands.
+
+### .NET without TIA Portal (reference stubs)
+
+This is how CI builds. The code compiles against compile-only stubs of the Openness API in `ref/`; no Siemens
+software is needed.
+
+```powershell
+dotnet build reference-stubs/Deifinu.ReferenceStubs.slnx -c Release
+pwsh -NoProfile -File scripts/verify-reference-stubs.ps1 -Configuration Release
+dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
+dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
+```
+
+The second command checks that the committed stub DLLs in `ref/` match the sources in `reference-stubs/`.
+
+### .NET with TIA Portal V21 installed
+
+Leave out the stubs flag and the build uses the real Openness assemblies of your local TIA Portal V21 installation:
+
+```powershell
+dotnet build Deifinu.slnx -c Release
+dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
+```
+
+Never commit or redistribute Siemens assemblies.
+
+### Web UI (any OS)
+
+```sh
+cd web
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run build            # output: web/dist
+```
+
+`npm run build` writes the UI to `web/dist`. The desktop app copies it into its `wwwroot` folder at build time if
+`web/dist/index.html` exists; otherwise the app window shows "UI not built: run npm run build in web/".
+
+### Web dev server
+
+```sh
+cd web
+npm run dev
+```
+
+This serves the UI in Deifinu Web mode (no desktop host). Open the printed local URL in a browser and use
+"Open bundle" with `examples/minimal.deifinu/`.
+
+## The private-data rule
+
+Deifinu is developed against real projects, but **no real project data may enter the repository**.
+
+- Private material lives only in `priv/`, which is git-ignored. Never copy, quote or reference anything from it:
+  no faceplate names, screen names, tag names or other data from real projects.
+- Use synthetic examples only (for example `Demo.Motor1.Running`, faceplate `Motor` version `V1.0.2`).
+- A reserved private token must never appear in any file. The guard script knows it; run the guard before every
+  commit:
+
+    ```powershell
+    pwsh -NoProfile -File scripts/check-private-data.ps1
+    ```
+
+    It checks every tracked and not-ignored file, fails if anything under `priv/` is tracked or if the token appears
+    in a file name or file content, and prints only `file:line` locations. CI runs the same check.
+
+## Commits
+
+Commit messages use the format `<type>: <description>`, for example `feat: add listPortals worker method`.
+
+Types: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`.
+
+## Code style
+
+- `.editorconfig` defines indentation and line endings; `.gitattributes` normalizes line endings in Git.
+- PowerShell and Windows command scripts use CRLF line endings; all other text files use LF.
+- .NET projects build with warnings as errors.
+- Write tests first where there is logic.
