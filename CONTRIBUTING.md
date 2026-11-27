@@ -5,13 +5,13 @@ to build, test and keep the repository clean. The design is described in [`docs/
 
 ## Prerequisites
 
-| Tool                                                 | Needed for                                                                         |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Windows 10/11 x64                                    | The .NET parts (worker, desktop app, CLI).                                         |
-| [.NET 10 SDK](https://dotnet.microsoft.com/download) | Building and testing the .NET parts. `global.json` asks for 10.0.400 or newer.     |
-| [Node.js 24](https://nodejs.org/) (with npm)         | Building and testing the web UI. Works on Windows, macOS and Linux.                |
-| PowerShell 7 (`pwsh`)                                | The repository scripts in `scripts/`.                                              |
-| TIA Portal V21 with Openness _(optional)_            | Running against a real TIA Portal. Not needed to build or test.                    |
+| Tool                                                 | Needed for                                                                     |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Windows 10/11 x64                                    | The .NET parts (worker, desktop app, CLI).                                     |
+| [.NET 10 SDK](https://dotnet.microsoft.com/download) | Building and testing the .NET parts. `global.json` asks for 10.0.400 or newer. |
+| [Node.js 24](https://nodejs.org/) (with npm)         | Building and testing the web UI. Works on Windows, macOS and Linux.            |
+| PowerShell 7 (`pwsh`)                                | The repository scripts in `scripts/`.                                          |
+| TIA Portal V21 with Openness _(optional)_            | Running against a real TIA Portal. Not needed to build or test.                |
 
 ## Build and test
 
