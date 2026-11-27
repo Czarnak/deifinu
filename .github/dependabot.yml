@@ -1,0 +1,78 @@
+# Dependabot version updates: major and minor only.
+#
+# Policy
+#   - Every ecosystem ignores patch-level version updates for all dependencies
+#     (dependency-name "*" + update-types version-update:semver-patch).
+#   - Minor updates are grouped into one pull request per ecosystem.
+#   - Major updates match no group, so each one gets its own pull request.
+#
+# Verified behaviour (checked 2026-11-27)
+#   [1] https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+#   [2] https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/manage-your-dependency-security/controlling-dependencies-updated
+#   [3] https://github.com/dependabot/dependabot-core/blob/a20e318cfe210c5ae3b4fde622dbf170c134ec65/common/lib/dependabot/config/ignore_condition.rb
+#
+#   - ignore [1]: "Dependabot checks for all allowed dependencies and then filters out any
+#     ignored dependencies or versions." update-types supported values are
+#     version-update:semver-patch, version-update:semver-minor, version-update:semver-major.
+#   - ignore and security updates [1][2]: `ignore` as a whole is documented as applying to
+#     version updates AND security updates.
+#   - update-types and security updates: the patch ignore below does NOT suppress security
+#     fixes, even when the fix is a patch release. The docs say so only in the `allow`
+#     context [2]: "update-types only affects version updates, not security updates.
+#     Security updates will always be created regardless of the update-types setting."
+#     For `ignore` the docs do not say; Dependabot's own code does [3]: for security
+#     updates it applies only the `versions` ranges of an ignore rule
+#     ("return versions if security_updates_only").
+#   - Therefore do not add `versions` ignores here: they DO block security fixes.
+#   - groups [1]: applies-to defaults to version updates; group update-types takes
+#     patch / minor / major; dependencies that match no group rule are updated in
+#     individual pull requests.
+#   - commit-message.prefix [1]: Dependabot inserts a colon after a prefix that ends with a
+#     letter, so "ci" / "chore" yield "ci: ..." / "chore: ...".
+version: 2
+
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions-minor:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-patch"]
+
+  - package-ecosystem: "nuget"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+    groups:
+      nuget-minor:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-patch"]
+
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+    groups:
+      npm-minor:
+        applies-to: version-updates
+        patterns: ["*"]
+        update-types: ["minor"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-patch"]
