@@ -1,0 +1,167 @@
+:root {
+  --text: #1b2430;
+  --muted: #4f5d6e;
+  --surface: #ffffff;
+  --background: #f3f5f7;
+  --border: #c5ced8;
+  --accent: #0b5cad;
+  --accent-soft: #e6f0fa;
+  --pass: #1d6b34;
+  --warn: #7a4d00;
+  --fail: #a4161a;
+
+  color-scheme: light;
+  font-family: system-ui, "Segoe UI", sans-serif;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--background);
+}
+
+body {
+  margin: 0;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+}
+
+h3 {
+  margin-bottom: 0.25rem;
+  font-size: 1rem;
+}
+
+main {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0 1rem 2rem;
+  overflow-wrap: anywhere;
+}
+
+button {
+  padding: 0.5rem 1.25rem;
+  font: inherit;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--accent);
+  border: 0;
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.badge {
+  padding: 0 0.6rem;
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+}
+
+.drop-zone {
+  padding: 1.5rem 1rem;
+  text-align: center;
+  background: var(--surface);
+  border: 2px dashed var(--border);
+  border-radius: 0.5rem;
+}
+
+.drop-zone.is-dragging {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.drop-zone p {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+}
+
+.alert {
+  padding: 0.25rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--fail);
+  border-left-width: 0.4rem;
+  border-radius: 0.25rem;
+}
+
+.cards {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.cards li {
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+}
+
+.cards p {
+  margin: 0.25rem 0 0;
+}
+
+.status {
+  margin-right: 0.25rem;
+  font-weight: 700;
+}
+
+.status-pass {
+  color: var(--pass);
+}
+
+.status-warn {
+  color: var(--warn);
+}
+
+.status-fail {
+  color: var(--fail);
+}
+
+dl {
+  margin: 0;
+}
+
+dl div {
+  display: grid;
+  grid-template-columns: minmax(9rem, 1fr) 3fr;
+  gap: 0.5rem;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

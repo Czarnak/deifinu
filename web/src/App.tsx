@@ -1,0 +1,52 @@
+import { useEffect } from "react";
+import { BundleView } from "./components/BundleView";
+import { OpenBundle } from "./components/OpenBundle";
+import { SystemCheck } from "./components/SystemCheck";
+import { useAppStore } from "./store";
+import { strings } from "./strings";
+import type { HostTransport } from "./transport";
+
+const text = strings.app;
+
+/** A folder dropped beside the drop zone would otherwise make the browser leave the app to open it. */
+function useIgnoreStrayDrops(): void {
+  useEffect(() => {
+    const ignore = (event: Event): void => event.preventDefault();
+    window.addEventListener("dragover", ignore);
+    window.addEventListener("drop", ignore);
+    return () => {
+      window.removeEventListener("dragover", ignore);
+      window.removeEventListener("drop", ignore);
+    };
+  }, []);
+}
+
+export function App({ transport }: { transport: HostTransport }) {
+  const bundle = useAppStore((state) => state.bundle);
+  const doctor = useAppStore((state) => state.doctor);
+  const openBundle = useAppStore((state) => state.openBundle);
+  const runSystemCheck = useAppStore((state) => state.runSystemCheck);
+  const isDesktop = transport.mode === "desktop";
+
+  useEffect(() => {
+    if (isDesktop) void runSystemCheck(transport);
+  }, [isDesktop, transport, runSystemCheck]);
+  useIgnoreStrayDrops();
+
+  return (
+    <>
+      <header>
+        <h1>{text.title}</h1>
+        <span className="badge">
+          <span className="visually-hidden">{text.modeLabel}: </span>
+          {text.mode[transport.mode]}
+        </span>
+      </header>
+      <main>
+        {isDesktop && <SystemCheck state={doctor} />}
+        <OpenBundle onOpen={(entries) => void openBundle(entries)} />
+        <BundleView state={bundle} />
+      </main>
+    </>
+  );
+}
