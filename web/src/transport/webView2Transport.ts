@@ -1,0 +1,135 @@
+import { errorMessage } from "../errorMessage";
+import { strings } from "../strings";
+import {
+  HostError,
+  type HostResponse,
+  type HostTransport,
+  type WebViewLike,
+  type WebViewMessageEvent,
+} from "./types";
+
+export const DEFAULT_TIMEOUT_MS = 10_000;
+
+export interface WebView2TransportOptions {
+  /** Milliseconds to wait for a response before rejecting with code `timeout`. */
+  timeoutMs?: number;
+  /** Request id factory; defaults to random UUIDs. */
+  createId?: () => string;
+}
+
+interface Pending {
+  resolve: (value: unknown) => void;
+  reject: (error: HostError) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+function defaultId(): string {
+  return crypto.randomUUID();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/** Accepts messages posted by the host either as JSON (PostWebMessageAsJson) or as a JSON string. */
+export function parseHostResponse(data: unknown): HostResponse | null {
+  let value = data;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(value) || typeof value.id !== "string") return null;
+  if (value.ok === true)
+    return { id: value.id, ok: true, result: value.result };
+  if (value.ok === false) {
+    const error = isRecord(value.error) ? value.error : {};
+    return {
+      id: value.id,
+      ok: false,
+      error: {
+        code: typeof error.code === "string" ? error.code : "internal_error",
+        message:
+          typeof error.message === "string"
+            ? error.message
+            : strings.host.errorWithoutDetails,
+      },
+    };
+  }
+  return null;
+}
+
+/** Host transport for the Deifinu desktop app: WebView2 web messages correlated by request id. */
+export class WebView2Transport implements HostTransport {
+  readonly mode = "desktop" as const;
+  private readonly pending = new Map<string, Pending>();
+  private readonly timeoutMs: number;
+  private readonly createId: () => string;
+  private disposed = false;
+
+  constructor(
+    private readonly webview: WebViewLike,
+    options: WebView2TransportOptions = {},
+  ) {
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.createId = options.createId ?? defaultId;
+    this.webview.addEventListener("message", this.onMessage);
+  }
+
+  request<T>(method: string, params?: unknown): Promise<T> {
+    if (this.disposed) {
+      return Promise.reject(new HostError("disposed", strings.host.closed));
+    }
+    const id = this.createId();
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        const seconds = this.timeoutMs / 1000;
+        reject(new HostError("timeout", strings.host.timeout(method, seconds)));
+      }, this.timeoutMs);
+      this.pending.set(id, {
+        resolve: resolve as (value: unknown) => void,
+        reject,
+        timer,
+      });
+      try {
+        this.webview.postMessage({ id, method, params: params ?? null });
+      } catch (error: unknown) {
+        const message = strings.host.postFailed(method, errorMessage(error));
+        this.settle(id)?.reject(new HostError("post_failed", message));
+      }
+    });
+  }
+
+  /** Stops listening and rejects every request still waiting for an answer. */
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.webview.removeEventListener("message", this.onMessage);
+    for (const id of [...this.pending.keys()]) {
+      this.settle(id)?.reject(
+        new HostError("disposed", strings.host.closedWhileWaiting),
+      );
+    }
+  }
+
+  private settle(id: string): Pending | undefined {
+    const entry = this.pending.get(id);
+    if (!entry) return undefined;
+    clearTimeout(entry.timer);
+    this.pending.delete(id);
+    return entry;
+  }
+
+  private readonly onMessage = (event: WebViewMessageEvent): void => {
+    const response = parseHostResponse(event.data);
+    if (!response) return;
+    const entry = this.settle(response.id);
+    if (!entry) return;
+    if (response.ok) entry.resolve(response.result);
+    else
+      entry.reject(new HostError(response.error.code, response.error.message));
+  };
+}

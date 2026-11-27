@@ -1,0 +1,217 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  HostError,
+  WebOnlyTransport,
+  WebView2Transport,
+  createTransport,
+  type WebViewLike,
+  type WebViewMessageEvent,
+} from "../src/transport";
+
+/** Minimal stand-in for window.chrome.webview. */
+class FakeWebView implements WebViewLike {
+  readonly posted: unknown[] = [];
+  private readonly listeners = new Set<(event: WebViewMessageEvent) => void>();
+
+  postMessage(message: unknown): void {
+    this.posted.push(message);
+  }
+
+  addEventListener(
+    _type: "message",
+    listener: (event: WebViewMessageEvent) => void,
+  ): void {
+    this.listeners.add(listener);
+  }
+
+  removeEventListener(
+    _type: "message",
+    listener: (event: WebViewMessageEvent) => void,
+  ): void {
+    this.listeners.delete(listener);
+  }
+
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
+
+  /** Simulates the host sending a message to the page. */
+  emit(data: unknown): void {
+    for (const listener of [...this.listeners]) listener({ data });
+  }
+}
+
+function sequentialIds(): () => string {
+  let next = 0;
+  return () => `req-${++next}`;
+}
+
+describe("WebView2Transport", () => {
+  let webview: FakeWebView;
+  let transport: WebView2Transport;
+
+  beforeEach(() => {
+    webview = new FakeWebView();
+    transport = new WebView2Transport(webview, { createId: sequentialIds() });
+  });
+
+  afterEach(() => {
+    transport.dispose();
+    vi.useRealTimers();
+  });
+
+  it("reports desktop mode", () => {
+    expect(transport.mode).toBe("desktop");
+  });
+
+  it("posts a request envelope and resolves with the matching result", async () => {
+    const pending = transport.request<{ appVersion: string }>("host.info");
+    expect(webview.posted).toEqual([
+      { id: "req-1", method: "host.info", params: null },
+    ]);
+
+    webview.emit({ id: "req-1", ok: true, result: { appVersion: "0.0.1" } });
+
+    await expect(pending).resolves.toEqual({ appVersion: "0.0.1" });
+  });
+
+  it("passes params through", () => {
+    // Never answered: dispose() rejects it after the test.
+    transport.request("demo.echo", { value: 1 }).catch(() => undefined);
+    expect(webview.posted).toEqual([
+      { id: "req-1", method: "demo.echo", params: { value: 1 } },
+    ]);
+  });
+
+  it("correlates responses that arrive out of order", async () => {
+    const first = transport.request("a");
+    const second = transport.request("b");
+
+    webview.emit({ id: "req-2", ok: true, result: "second" });
+    webview.emit({ id: "req-1", ok: true, result: "first" });
+
+    await expect(first).resolves.toBe("first");
+    await expect(second).resolves.toBe("second");
+  });
+
+  it("accepts responses posted as JSON strings", async () => {
+    const pending = transport.request("host.info");
+    webview.emit(JSON.stringify({ id: "req-1", ok: true, result: 42 }));
+    await expect(pending).resolves.toBe(42);
+  });
+
+  it("rejects with the host error code and message", async () => {
+    const pending = transport.request("nope");
+    webview.emit({
+      id: "req-1",
+      ok: false,
+      error: { code: "unknown_method", message: "Unknown method nope" },
+    });
+
+    const error = await pending.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HostError);
+    expect(error).toMatchObject({
+      code: "unknown_method",
+      message: "Unknown method nope",
+    });
+  });
+
+  it("ignores unrelated and malformed messages", async () => {
+    const pending = transport.request("host.info");
+    webview.emit({ id: "other", ok: true, result: "wrong" });
+    webview.emit("not json");
+    webview.emit(null);
+    webview.emit({ id: "req-1" });
+    webview.emit({ id: "req-1", ok: true, result: "right" });
+    await expect(pending).resolves.toBe("right");
+  });
+
+  it("times out after 10 seconds and ignores a late response", async () => {
+    vi.useFakeTimers();
+    const pending = transport.request("host.doctor");
+    const outcome = pending.catch((e: unknown) => e);
+
+    await vi.advanceTimersByTimeAsync(9_999);
+    webview.emit({ id: "other", ok: true, result: null });
+    await vi.advanceTimersByTimeAsync(1);
+
+    const error = await outcome;
+    expect(error).toBeInstanceOf(HostError);
+    expect(error).toMatchObject({ code: "timeout" });
+    expect((error as Error).message).toContain("host.doctor");
+
+    expect(() =>
+      webview.emit({ id: "req-1", ok: true, result: "late" }),
+    ).not.toThrow();
+  });
+
+  it("clears the timer once a response arrives", async () => {
+    vi.useFakeTimers();
+    const pending = transport.request("host.info");
+    webview.emit({ id: "req-1", ok: true, result: "done" });
+    await expect(pending).resolves.toBe("done");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("dispose rejects pending requests, removes the listener and refuses new requests", async () => {
+    const pending = transport.request("host.info").catch((e: unknown) => e);
+    expect(webview.listenerCount).toBe(1);
+
+    transport.dispose();
+
+    expect(await pending).toMatchObject({ code: "disposed" });
+    expect(webview.listenerCount).toBe(0);
+    await expect(transport.request("host.info")).rejects.toMatchObject({
+      code: "disposed",
+    });
+  });
+
+  it("rejects when posting fails", async () => {
+    const broken: WebViewLike = {
+      postMessage: () => {
+        throw new Error("bridge down");
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const t = new WebView2Transport(broken);
+    await expect(t.request("host.info")).rejects.toMatchObject({
+      code: "post_failed",
+    });
+    t.dispose();
+  });
+});
+
+describe("WebOnlyTransport", () => {
+  it("reports web mode and rejects host methods with a clear error", async () => {
+    const transport = new WebOnlyTransport();
+    expect(transport.mode).toBe("web");
+
+    const error = await transport
+      .request("host.doctor")
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(HostError);
+    expect(error).toMatchObject({ code: "host_unavailable" });
+    expect((error as Error).message).toContain("host.doctor");
+    expect((error as Error).message).toContain("desktop app");
+  });
+});
+
+describe("createTransport", () => {
+  it("uses WebView2 when window.chrome.webview exists", () => {
+    const transport = createTransport({
+      chrome: { webview: new FakeWebView() },
+    });
+    expect(transport).toBeInstanceOf(WebView2Transport);
+    expect(transport.mode).toBe("desktop");
+  });
+
+  it.each([undefined, {}, { chrome: {} }])(
+    "falls back to web mode for %j",
+    (win) => {
+      const transport = createTransport(win);
+      expect(transport).toBeInstanceOf(WebOnlyTransport);
+      expect(transport.mode).toBe("web");
+    },
+  );
+});
