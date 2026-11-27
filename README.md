@@ -1,10 +1,10 @@
 # Deifinu
 
-*Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards.*
+_Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 
-**A browser-based designer and debugger for WinCC Unified screens.** Build and test HMI visualisations in a normal browser, without TIA Portal, then write them back into your TIA project.
+**A viewer, debugger and (later) designer for WinCC Unified screens.** Read screens and faceplates out of TIA Portal once, then render and debug them in the Deifinu desktop app or in a normal browser, without TIA Portal. Writing back into your TIA project comes later.
 
-> **Status: concept / planning.** There is no code yet. This README describes the intended design. The next step is a feasibility spike (see [Roadmap](#roadmap)).
+> **Status: M0 foundations in progress.** The repository skeleton, build, CI and data contracts are being set up. Nothing is usable yet. See [Roadmap](#roadmap).
 
 ---
 
@@ -16,52 +16,64 @@ Engineering WinCC Unified HMIs in TIA Portal takes a lot of time:
 - Every property, tag binding and faceplate interface has to be **connected by hand**.
 - **Every debug cycle** means compiling and restarting the simulated runtime, which takes minutes.
 
-Deifinu moves the build and debug loop into the browser: edit, reload in under a second, set tag values by hand, see the result. TIA Portal is only needed at the start (importing the faceplate library and tags) and at the end (writing the finished screens back).
+Deifinu moves the debug loop out of TIA Portal: open a bundle, set tag values by hand, see the result in under a second. TIA Portal is only needed at the start (reading screens, faceplates and tags) and, later, at the end (writing finished screens back).
 
 ---
 
 ## How it works
 
 ```
-   Excel generator / AI agent / browser editor
-                    │
-                    ▼
+   TIA Portal V21 (Unified device)
+        │  Openness, read-only in M1
+        ▼
+   Reader (C# net48 worker) ──► Faceplate registry (shared, reused across projects)
+        │                              │
+        ▼                              ▼
    ┌────────────────────────────────────────┐
-   │  Screen & faceplate model (JSON)       │◄──── Reader (C# Openness)
-   │  - Openness names & types              │            ▲
-   │  - lossless attribute storage          │            │
-   │  - device profile reference            │            │
-   └────────────────────────────────────────┘            │
-          │                         │                      │
-          ▼                         ▼                      │
-   Browser renderer           Writer (C# Openness) ──────► TIA Portal
-   + mock HMIRuntime          diff → create / update /     (Unified device)
-   + mock Faceplate API       delete → Validate()
-   + tag simulator
+   │  Bundle folder (JSON, optional .zip)   │
+   │  - Openness names & types              │
+   │  - lossless attribute storage          │
+   │  - tag scenarios                       │
+   └────────────────────────────────────────┘
+        │
+        ▼
+   Renderer + debugger (TypeScript)
+   - dynamization engine, tag simulator
+   - script runner with mock HMIRuntime / Faceplate API
+   runs in: Deifinu desktop app (WPF + WebView2)  or  Deifinu Web (any browser)
+
+   Later: Writer (C# Openness) ──► TIA Portal   (diff → create / update / delete → Validate())
 ```
 
-**Core idea:** Deifinu **never translates HTML back into TIA**. What you see in the browser is only a rendering of a neutral JSON model. That model uses the TIA Portal Openness vocabulary (type names, property names, dynamization kinds, event types), and the model is what gets written back. Writing back is therefore a mechanical mapping, not a translation.
+**Core idea:** Deifinu **never translates HTML back into TIA**. What you see is only a rendering of a neutral JSON model. That model uses the TIA Portal Openness vocabulary (type names, property names, dynamization kinds, event types), and the model is what gets written back. Writing back is therefore a mechanical mapping, not a translation.
+
+The full design is in [`docs/architecture.md`](docs/architecture.md).
 
 ### Why this is feasible
 
 - **WinCC Unified Runtime is already a web application** (HTML5/SVG). Screen geometry in device-independent units (DIU) maps almost 1:1 to pixels.
 - **Unified scripts are already JavaScript.** They run unchanged in the browser against a mock of the runtime API (`HMIRuntime`, `Screen`, `Faceplate`) and go back to TIA word for word. No script translation is needed.
+- **Screens are readable through Openness** by walking the object tree. There is no Openness file export for Unified screens; object groups and layers, which the object tree does not expose fully, are recovered from the compiled runtime files.
+- **Faceplate type contents are decoded from the compiled runtime files** of an HMI device. Openness does not export them, so this needs a compiled HMI and the WinCC Unified tools installed. This path is read-only, which is fine: Deifinu never writes faceplate types.
 - **The TIA Portal V21 Openness object model for Unified is writable:** screens, screen items, faceplate instances, dynamizations and event handlers can all be created and set through the API. Its reflection support (`GetAttributeInfos()`) lets the model schema be generated instead of written by hand.
 
 ---
 
 ## Planned features
 
-### MVP
+### First release (0.1)
 
-- **Reader (TIA → model):** faceplate library types, HMI tags, global script modules, device profiles.
-- **Renderer:** basic shapes and widgets, faceplates as web components, mock `HMIRuntime` and `Faceplate` APIs.
+- **Reader (TIA → bundle):** screens, faceplate types, HMI tags, global script modules, device profiles.
+- **Faceplate registry:** several named registries in folders you choose. A faceplate type read once is reused by every project with a compatible device type.
+- **Bundle format:** a plain folder of JSON files (optionally zipped) that holds everything needed to render and debug screens without TIA Portal.
+- **Renderer:** basic shapes and widgets, faceplates as components, mock `HMIRuntime` and `Faceplate` APIs.
 - **Tag simulator:** set any HMI tag value by hand; save and switch between named **scenarios** (e.g. "motor faulted", "all OK").
-- **Editor:** place faceplate instances and basic items; bind faceplate interface properties to tags.
-- **Writer (model → TIA):** create new screens, or overwrite whole screens managed by Deifinu. `Validate()` checks the result before anything is committed.
+- **Deifinu desktop app** (Windows) and **Deifinu Web**, the same UI as a static web app that opens bundles in any modern browser on any OS.
 
-### After the MVP
+### After 0.1
 
+- **Writer (model → TIA):** create new screens, or overwrite whole screens managed by Deifinu. `Validate()` checks the result before anything is committed. Known limitation: objects created inside an Openness transaction get no layer, which crashes the V21 Update 3 editor, so the writer never uses transactions. Written objects land on `Layer_0` and object groups are flattened.
+- **Editor:** a drag-and-drop canvas to place faceplate instances and basic items and bind faceplate interface properties to tags.
 - **Data-driven generation** (e.g. from Excel): IO overview screens with addresses and tag names, multilingual where needed.
 - **Two-way sync:** bring changes made in TIA back into the model, with merge and conflict detection against the last-sync snapshot.
 - **Live data** from PLCSIM Advanced or a real PLC via OPC UA, including mapping the PLC-name prefixes that HMI tags carry in multi-PLC projects.
@@ -76,11 +88,11 @@ Deifinu moves the build and debug loop into the browser: edit, reload in under a
 
 ## Target devices
 
-| Target | Status |
-|---|---|
-| WinCC Unified PC Runtime | Planned |
+| Target                         | Status  |
+| ------------------------------ | ------- |
+| WinCC Unified PC Runtime       | Planned |
 | SIMATIC Unified Comfort Panels | Planned |
-| SIMATIC Unified Basic Panels | Planned |
+| SIMATIC Unified Basic Panels   | Planned |
 
 Devices differ in supported item types, controls and properties. Deifinu handles this with **device profiles**: one schema per device type, generated by reflection from TIA Portal. The editor offers only what the target device supports.
 
@@ -92,7 +104,9 @@ The initial engineering target is **TIA Portal V21**.
 
 Faceplate libraries are large and keep growing, so faceplates are **translated automatically**:
 
-- Each faceplate type becomes a **web component**, keyed by name + version (e.g. `Motor V 1.0.2`), because instances in TIA reference an exact version.
+- Faceplate type contents are **decoded from the compiled runtime files** of an HMI device (Openness does not export them). The faceplate library itself is assumed to exist in your TIA project; Deifinu only reads it and never writes faceplate types.
+- Each faceplate type becomes a **component**, keyed by name + version. Instances in TIA reference an exact version through `ContainedType`, in the format `V<version>\<TypeName>` (e.g. `V1.0.2\Motor`).
+- Decoded types are stored in a **faceplate registry** so they are read once and reused across projects with compatible device types. If two types share a name and version but differ in content, both are kept and the conflict is flagged.
 - The faceplate **interface** becomes the component's inputs. The type's tag interface and property interface decide whether an instance value is a tag name or a constant.
 - Dynamizations inside the faceplate are bound to its interface properties.
 - **Nested faceplates** are resolved recursively.
@@ -124,58 +138,61 @@ An **API usage inventory** parses every script in the library and lists which ru
 
 ---
 
-## Planned tech stack
+## Tech stack
 
-| Part | Technology |
-|---|---|
-| Reader / writer | C# (.NET), TIA Portal Openness |
-| Model | JSON + JSON Schema generated by reflection |
-| Renderer, mock runtime, tag simulator, editor | TypeScript |
+| Part                                          | Technology                                                    |
+| --------------------------------------------- | ------------------------------------------------------------- |
+| Reader / writer worker                        | C# on .NET Framework 4.8 (x64), TIA Portal Openness V21       |
+| Desktop app and CLI                           | C# on .NET 10: WPF + WebView2 app, `deifinu-cli` console tool |
+| Renderer, mock runtime, tag simulator, editor | TypeScript, React, Vite                                       |
+| Bundle and data contracts                     | JSON + JSON Schema (draft 2020-12)                            |
 
-*The stack is not final yet.*
+No Python in the shipped product.
 
-### Planned requirements
+### Requirements
 
-- **Designing and debugging:** a modern web browser. No TIA Portal needed.
-- **Import / write-back:** Windows with TIA Portal V21 and TIA Portal Openness installed, and the user in the "Siemens TIA Openness" group.
+- **Viewing and debugging:** the Deifinu desktop app on Windows 10/11 x64, or Deifinu Web in any modern browser on any OS. No TIA Portal needed.
+- **Reading from TIA (and later writing back):** Windows with TIA Portal V21 and TIA Portal Openness installed, and the user in the "Siemens TIA Openness" group.
+- **Reading faceplate types:** additionally a compiled HMI device and the WinCC Unified tools installed.
+
+`deifinu-cli doctor` (and the System check panel in the desktop app) checks these requirements and tells you how to fix what is missing.
 
 ---
 
 ## Roadmap
 
-0. **Feasibility spike (go/no-go)**
-   - a. Read a real Unified screen fully into JSON by reflection.
-   - b. Rebuild it on an empty screen from that JSON and compare it attribute by attribute.
-   - c. Create a faceplate instance and bind its interface properties to tags and constants.
-   - d. Read faceplate type contents (screen items, interface, scripts) from a library export.
-   - e. Generate device profiles for PC Runtime, Comfort Panels and Basic Panels.
-   - f. Measure how long reading and writing large screens takes.
-1. **MVP:** reader, renderer, tag simulator, editor, writer.
-2. **Data-driven generation** (Excel).
-3. **Two-way sync.**
-4. **Live data** via OPC UA.
+- **M0 – Foundations** _(in progress)_: repository skeleton, .NET worker / app / CLI, web UI shell, bundle schema v0, CI.
+- **M1 – Reader, registry and bundle:** read screens and faceplate types from TIA into a bundle; faceplate registry.
+- **M2 – Static renderer:** draw screens and faceplates as they look at rest.
+- **M3 – Dynamizations and tag simulator:** tag-driven properties, scenarios.
+- **M4 – Script runner:** run Unified scripts against the mock runtime API.
+- **M5 – Release 0.1.** The project stays private until the maintainer decides to publish it.
+- **Later:** writer back to TIA, drag-and-drop editor, data-driven generators, two-way sync, live data via OPC UA.
 
 ---
 
 ## Open questions
 
-- **Screen export path:** the V21 Openness reference shows file Export/Import for tags, script modules, text lists and graphic lists, but not for Unified screens. Unless another format exists, screens are read by walking the object tree.
-- **Faceplate type contents:** expected to be available through library export. To be verified.
 - **Graphics and dynamic SVGs** used in faceplates and screens: how to export them.
 - **Scripting on Unified Basic Panels:** what is supported.
-- **Editor scope for the MVP:** a drag-and-drop canvas, or "edit the JSON and see it live in the browser" first.
 
-The detailed design notes are in [`docs/design-summary.md`](docs/design-summary.md).
+### Resolved
+
+- **Screen export path:** there is no Openness file export for Unified screens. Screens are read by walking the object tree; object groups and layers are recovered from the compiled runtime files.
+- **Faceplate type contents:** not exported by Openness. They are decoded from the compiled runtime files of an HMI device (needs a compiled HMI and the WinCC Unified tools). Read-only by design.
+- **Editor scope:** the first release is a viewer and debugger; the drag-and-drop editor comes after 0.1.
+
+The design write-up is in [`docs/architecture.md`](docs/architecture.md).
 
 ---
 
 ## Contributing
 
-Not open for contributions yet. The project is still in the planning phase.
+Not open for outside contributions yet. Build, test and repository rules are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## License
 
-To be decided.
+MIT, see [`LICENSE`](LICENSE).
 
 ---
 
@@ -187,4 +204,4 @@ HMI screens operate real machinery. Screens designed or tested in Deifinu's brow
 
 ---
 
-*Created with Claude AI*
+_Created with Claude AI_
