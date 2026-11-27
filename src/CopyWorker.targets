@@ -1,10 +1,15 @@
 <!-- Imported by projects that start the worker: builds it and places it in worker\ next to their output. -->
 <Project>
   <ItemGroup>
+    <!--
+      The worker is built the same way whatever the importing project is published for:
+      a runtime identifier or platform would move its output away from the folder copied below.
+    -->
     <ProjectReference
       Include="$(MSBuildThisFileDirectory)Deifinu.Worker\Deifinu.Worker.csproj"
       ReferenceOutputAssembly="false"
       SkipGetTargetFrameworkProperties="true"
+      UndefineProperties="RuntimeIdentifier;SelfContained;Platform"
       Private="false"
     />
   </ItemGroup>
