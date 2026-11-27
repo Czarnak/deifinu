@@ -1,0 +1,296 @@
+import { describe, expect, it } from "vitest";
+import {
+  entriesFromDataTransfer,
+  entriesFromFileList,
+  readBundle,
+} from "../src/bundle";
+import type { DroppedEntry } from "../src/bundle/fromDrop";
+import { exampleEntries, memoryEntries } from "./helpers";
+
+function withFile(
+  files: Record<string, string>,
+  path: string,
+  text: string,
+): Record<string, string> {
+  return { ...files, [path]: text };
+}
+
+async function expectErrors(files: Record<string, string>): Promise<string[]> {
+  const result = await readBundle(memoryEntries(files));
+  if (result.ok) throw new Error("expected the bundle to be rejected");
+  return result.errors;
+}
+
+describe("readBundle", () => {
+  it("opens the example bundle selected as a folder", async () => {
+    const result = await readBundle(memoryEntries(exampleEntries()));
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.bundle.rootName).toBe("minimal.deifinu");
+    expect(result.bundle.manifest.name).toBe("Minimal example");
+    expect(
+      result.bundle.scenarios.map((s) => [s.path, s.scenario.name]),
+    ).toEqual([
+      ["scenarios/all-off.json", "All off"],
+      ["scenarios/all-on.json", "All on"],
+    ]);
+  });
+
+  it("opens a bundle whose files are not inside a folder", async () => {
+    const result = await readBundle(memoryEntries(exampleEntries("")));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.bundle.rootName).toBeNull();
+  });
+
+  it("finds the bundle inside a parent folder and normalises backslashes", async () => {
+    const files = Object.fromEntries(
+      Object.entries(exampleEntries("exports\\minimal.deifinu\\")).map(
+        ([p, t]) => [p, t],
+      ),
+    );
+    const result = await readBundle(memoryEntries(files));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.bundle.rootName).toBe("minimal.deifinu");
+  });
+
+  it("ignores bundle.json files nested deeper than the bundle root", async () => {
+    const files = withFile(
+      exampleEntries(),
+      "minimal.deifinu/scenarios/old/bundle.json",
+      "{ broken",
+    );
+    const result = await readBundle(memoryEntries(files));
+    expect(result.ok).toBe(true);
+  });
+
+  it("reports a folder without bundle.json", async () => {
+    expect(await expectErrors({ "folder/readme.txt": "hello" })).toEqual([
+      "No bundle.json found. Choose a Deifinu bundle folder (it contains a bundle.json file).",
+    ]);
+  });
+
+  it("reports an empty selection", async () => {
+    expect(await expectErrors({})).toEqual([
+      "No bundle.json found. Choose a Deifinu bundle folder (it contains a bundle.json file).",
+    ]);
+  });
+
+  it("reports several bundles at the same level", async () => {
+    const files = { ...exampleEntries("a/"), ...exampleEntries("b/") };
+    expect(await expectErrors(files)).toEqual([
+      "Several bundle.json files found (a/bundle.json, b/bundle.json). Choose a single bundle folder.",
+    ]);
+  });
+
+  it("reports bundle.json that is not valid JSON", async () => {
+    const errors = await expectErrors(
+      withFile(exampleEntries(), "minimal.deifinu/bundle.json", "{ nope"),
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/^bundle\.json: not valid JSON \(.+\)$/);
+  });
+
+  it("reports schema errors in bundle.json with the file name", async () => {
+    const manifest = JSON.parse(
+      exampleEntries()["minimal.deifinu/bundle.json"]!,
+    ) as Record<string, unknown>;
+    delete manifest.name;
+    const errors = await expectErrors(
+      withFile(
+        exampleEntries(),
+        "minimal.deifinu/bundle.json",
+        JSON.stringify(manifest),
+      ),
+    );
+    expect(errors).toEqual([
+      'bundle.json: (root): missing required property "name"',
+    ]);
+  });
+
+  it("reports listed files that are missing", async () => {
+    const files = exampleEntries();
+    delete files["minimal.deifinu/scenarios/all-on.json"];
+    expect(await expectErrors(files)).toEqual([
+      'bundle.json: contents.scenarios[1]: file "scenarios/all-on.json" is listed but missing from the bundle folder',
+    ]);
+  });
+
+  it("reports listed screens and faceplates that are missing", async () => {
+    const manifest = JSON.parse(
+      exampleEntries()["minimal.deifinu/bundle.json"]!,
+    ) as {
+      contents: Record<string, unknown>;
+    };
+    manifest.contents.screens = ["screens/Main.json"];
+    manifest.contents.faceplates = [
+      { type: "Motor", version: "1.0.2", path: "faceplates/Motor.json" },
+    ];
+    const errors = await expectErrors(
+      withFile(
+        exampleEntries(),
+        "minimal.deifinu/bundle.json",
+        JSON.stringify(manifest),
+      ),
+    );
+    expect(errors).toEqual([
+      'bundle.json: contents.screens[0]: file "screens/Main.json" is listed but missing from the bundle folder',
+      'bundle.json: contents.faceplates[0].path: file "faceplates/Motor.json" is listed but missing from the bundle folder',
+    ]);
+  });
+
+  it("reports invalid scenarios with their path", async () => {
+    const files = withFile(
+      exampleEntries(),
+      "minimal.deifinu/scenarios/all-on.json",
+      JSON.stringify({
+        schemaVersion: "0.1",
+        name: "Broken",
+        values: { "Demo.Motor1.Running": [1] },
+      }),
+    );
+    expect(await expectErrors(files)).toEqual([
+      'scenarios/all-on.json: values["Demo.Motor1.Running"]: must be number, boolean or string',
+    ]);
+  });
+
+  it("reports scenarios that are not valid JSON", async () => {
+    const files = withFile(
+      exampleEntries(),
+      "minimal.deifinu/scenarios/all-off.json",
+      "",
+    );
+    const errors = await expectErrors(files);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/^scenarios\/all-off\.json: not valid JSON/);
+  });
+
+  it("reports files that cannot be read", async () => {
+    const entries = memoryEntries(exampleEntries()).map((entry) =>
+      entry.path.endsWith("all-off.json")
+        ? {
+            path: entry.path,
+            read: () => Promise.reject(new Error("permission denied")),
+          }
+        : entry,
+    );
+    const result = await readBundle(entries);
+    expect(result).toEqual({
+      ok: false,
+      errors: ["scenarios/all-off.json: could not be read (permission denied)"],
+    });
+  });
+});
+
+describe("entriesFromFileList", () => {
+  it("uses webkitRelativePath when the browser provides it", async () => {
+    const file = new File(["{}"], "bundle.json");
+    Object.defineProperty(file, "webkitRelativePath", {
+      value: "minimal.deifinu/bundle.json",
+    });
+    const plain = new File(["x"], "loose.txt");
+
+    const entries = entriesFromFileList([file, plain]);
+
+    expect(entries.map((e) => e.path)).toEqual([
+      "minimal.deifinu/bundle.json",
+      "loose.txt",
+    ]);
+    await expect(entries[0]!.read()).resolves.toBe("{}");
+  });
+
+  it("opens the example bundle from File objects", async () => {
+    const files = Object.entries(exampleEntries()).map(([path, text]) => {
+      const file = new File([text], path.split("/").pop()!);
+      Object.defineProperty(file, "webkitRelativePath", { value: path });
+      return file;
+    });
+    const result = await readBundle(entriesFromFileList(files));
+    expect(result.ok).toBe(true);
+  });
+});
+
+describe("entriesFromDataTransfer", () => {
+  function fileEntry(name: string, text: string): DroppedEntry {
+    return {
+      isFile: true,
+      isDirectory: false,
+      name,
+      file: (onSuccess) => onSuccess(new File([text], name)),
+    };
+  }
+
+  /** A directory whose reader returns its children in batches, like Chromium does for large folders. */
+  function dirEntry(
+    name: string,
+    children: DroppedEntry[],
+    batchSize = 2,
+  ): DroppedEntry {
+    return {
+      isFile: false,
+      isDirectory: true,
+      name,
+      createReader: () => {
+        let offset = 0;
+        return {
+          readEntries: (onSuccess) => {
+            const batch = children.slice(offset, offset + batchSize);
+            offset += batch.length;
+            onSuccess(batch);
+          },
+        };
+      },
+    };
+  }
+
+  it("walks a dropped folder recursively", async () => {
+    const example = exampleEntries();
+    const dropped = dirEntry("minimal.deifinu", [
+      fileEntry("bundle.json", example["minimal.deifinu/bundle.json"]!),
+      dirEntry("scenarios", [
+        fileEntry(
+          "all-off.json",
+          example["minimal.deifinu/scenarios/all-off.json"]!,
+        ),
+        fileEntry(
+          "all-on.json",
+          example["minimal.deifinu/scenarios/all-on.json"]!,
+        ),
+      ]),
+      fileEntry("notes.txt", "x"),
+    ]);
+
+    const entries = await entriesFromDataTransfer([
+      { webkitGetAsEntry: () => dropped },
+    ]);
+
+    expect(entries.map((e) => e.path).sort()).toEqual([
+      "minimal.deifinu/bundle.json",
+      "minimal.deifinu/notes.txt",
+      "minimal.deifinu/scenarios/all-off.json",
+      "minimal.deifinu/scenarios/all-on.json",
+    ]);
+    expect((await readBundle(entries)).ok).toBe(true);
+  });
+
+  it("skips items that are not files or folders", async () => {
+    const entries = await entriesFromDataTransfer([
+      { webkitGetAsEntry: () => null },
+    ]);
+    expect(entries).toEqual([]);
+  });
+
+  it("rejects when a folder cannot be read", async () => {
+    const broken: DroppedEntry = {
+      isFile: false,
+      isDirectory: true,
+      name: "broken",
+      createReader: () => ({
+        readEntries: (_ok, onError) => onError?.(new Error("denied")),
+      }),
+    };
+    await expect(
+      entriesFromDataTransfer([{ webkitGetAsEntry: () => broken }]),
+    ).rejects.toThrow("denied");
+  });
+});
