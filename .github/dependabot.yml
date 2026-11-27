@@ -76,3 +76,7 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
+      # typescript-eslint accepts only typescript <6.1.0, so npm ci fails on 7.
+      # Remove once its peer range includes the new major.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
