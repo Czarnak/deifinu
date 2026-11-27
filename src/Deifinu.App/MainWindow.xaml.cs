@@ -1,0 +1,109 @@
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using Deifinu.App.Bridge;
+using Deifinu.Core.Doctor;
+using Microsoft.Web.WebView2.Core;
+
+namespace Deifinu.App;
+
+public partial class MainWindow : Window
+{
+    private const string UiNotBuilt = "UI not built: run npm run build in web/";
+
+    private readonly HostBridge _bridge = new(
+        AppVersion(),
+        () => DoctorRunner.CreateDefault().Run()
+    );
+    private bool _closed;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        Loaded += OnLoaded;
+        Closed += (_, _) => _closed = true;
+    }
+
+    private static string AppVersion() =>
+        typeof(MainWindow)
+            .Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion.Split('+')[0]
+        ?? "unknown";
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        var webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        if (!File.Exists(Path.Combine(webRoot, "index.html")))
+        {
+            ShowMessage(UiNotBuilt);
+            return;
+        }
+
+        try
+        {
+            await StartBrowserAsync(webRoot);
+        }
+        catch (Exception exception)
+        {
+            // Last chance handler of an async event: show the problem instead of ending the app.
+            ShowMessage(
+                "The user interface could not start. Check that the Microsoft Edge WebView2 Runtime "
+                    + $"is installed.\n\n{exception.Message}"
+            );
+        }
+    }
+
+    private async Task StartBrowserAsync(string webRoot)
+    {
+        // The default user data folder is next to the exe, which may be read only.
+        var userData = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Deifinu",
+            "WebView2"
+        );
+        var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData);
+        await Browser.EnsureCoreWebView2Async(environment);
+
+        var web = Browser.CoreWebView2;
+        web.SetVirtualHostNameToFolderMapping(
+            AppOrigin.HostName,
+            webRoot,
+            CoreWebView2HostResourceAccessKind.DenyCors
+        );
+
+        // The window shows the app and nothing else.
+        web.NavigationStarting += BlockForeignNavigation;
+        web.FrameNavigationStarting += BlockForeignNavigation;
+        web.NewWindowRequested += (_, args) => args.Handled = true;
+        web.WebMessageReceived += OnWebMessageReceived;
+        web.Navigate(AppOrigin.StartPage);
+    }
+
+    private static void BlockForeignNavigation(
+        object? sender,
+        CoreWebView2NavigationStartingEventArgs e
+    ) => e.Cancel = !AppOrigin.IsAppUri(e.Uri);
+
+    private async void OnWebMessageReceived(
+        object? sender,
+        CoreWebView2WebMessageReceivedEventArgs e
+    )
+    {
+        var source = e.Source;
+        var message = e.WebMessageAsJson;
+
+        // The system check reads the registry and the disk: keep that off the UI thread.
+        var response = await Task.Run(() => _bridge.Handle(source, message));
+        if (response is not null && !_closed)
+        {
+            Browser.CoreWebView2.PostWebMessageAsJson(response);
+        }
+    }
+
+    private void ShowMessage(string text)
+    {
+        Browser.Visibility = Visibility.Collapsed;
+        Message.Text = text;
+        Message.Visibility = Visibility.Visible;
+    }
+}

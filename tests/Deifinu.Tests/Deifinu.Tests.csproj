@@ -26,12 +26,16 @@
     <ProjectReference Include="..\..\src\Deifinu.Cli\Deifinu.Cli.csproj" />
   </ItemGroup>
 
-  <!-- The worker is net48 and cannot be referenced; its Siemens-free dispatch sources are compiled in here. -->
+  <!--
+    The worker is net48 and cannot be referenced; its Siemens-free dispatch sources are compiled in here.
+    The same goes for the WPF app's bridge, which needs no window to be tested.
+  -->
   <ItemGroup>
     <Compile
       Include="..\..\src\Deifinu.Worker\Dispatch\*.cs"
       Link="WorkerDispatch\%(Filename)%(Extension)"
     />
+    <Compile Include="..\..\src\Deifinu.App\Bridge\*.cs" Link="AppBridge\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <!-- Copies the real worker to bin\...\worker\ so an end-to-end ping test can start it. -->
