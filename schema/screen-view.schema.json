@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deifinu.dev/schema/v0/screen-view.schema.json",
+  "title": "ScreenView",
+  "description": "Inspector and wireframe data for a screen in a 0.2 bundle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "sourcePath", "width", "height", "root", "diagnostics"],
+  "properties": {
+    "name": { "type": "string", "minLength": 1 },
+    "sourcePath": {
+      "description": "Original relative screen path. The corresponding bundle file is under source/.",
+      "$ref": "common.schema.json#/$defs/relativePath"
+    },
+    "width": { "type": "number", "exclusiveMinimum": 0 },
+    "height": { "type": "number", "exclusiveMinimum": 0 },
+    "root": { "$ref": "#/$defs/screenNode" },
+    "diagnostics": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "screenNode": {
+      "title": "ScreenNode",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "objectType",
+        "kind",
+        "visible",
+        "faceplateType",
+        "properties",
+        "geometry",
+        "children"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "objectType": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["screen", "layer", "group", "item"] },
+        "visible": { "type": "boolean" },
+        "faceplateType": { "type": ["string", "null"] },
+        "properties": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "geometry": {
+          "anyOf": [
+            { "$ref": "#/$defs/screenGeometry" },
+            { "type": "null" }
+          ]
+        },
+        "children": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/screenNode" }
+        }
+      }
+    },
+    "screenGeometry": {
+      "title": "ScreenGeometry",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "x", "y", "width", "height", "points"],
+      "properties": {
+        "kind": { "enum": ["box", "ellipse", "polyline", "polygon", "line", "arc"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 },
+        "points": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/screenPoint" }
+        }
+      }
+    },
+    "screenPoint": {
+      "title": "ScreenPoint",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" }
+      }
+    }
+  }
+}

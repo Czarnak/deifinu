@@ -22,6 +22,11 @@ public sealed class CliApp(
           deifinu-cli worker ping           Start the TIA Portal worker and ask for its version.
           deifinu-cli worker list-portals   List the running TIA Portal instances (read only).
           deifinu-cli vci inventory <workspace> [--json]   Inspect an exported Unified VCI folder offline.
+          deifinu-cli vci bundle <workspace> <destination> [--screen <name-or-relative-path>]...
+              [--exclude <name-or-relative-path>]...       Write an offline session bundle.
+
+        VCI bundles include all screens by default. Use --screen to select specific screens.
+        With --screen, use --exclude to omit automatically added screens.
 
         Exit codes: 0 ok, 1 a check or command failed, 2 usage error.
         """;
@@ -39,6 +44,9 @@ public sealed class CliApp(
                 return await WithWorkerAsync(ListPortalsAsync);
             case CliCommandKind.VciInventory when command.WorkspacePath is { } workspacePath:
                 return VciInventory(workspacePath, command.Json);
+            case CliCommandKind.VciBundle
+                when command is { WorkspacePath: { } source, BundleOptions: { } options }:
+                return WriteVciBundle(source, options);
             case CliCommandKind.Help:
                 output.WriteLine(Usage);
                 return Success;
@@ -78,9 +86,7 @@ public sealed class CliApp(
         {
             workspace = VciWorkspaceReader.Read(workspacePath);
         }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException
-        )
+        catch (Exception exception) when (IsFileError(exception))
         {
             error.WriteLine($"Error reading VCI workspace: {exception.Message}");
             return Failure;
@@ -113,6 +119,28 @@ public sealed class CliApp(
 
         return workspace.Diagnostics.Count == 0 ? Success : Failure;
     }
+
+    private int WriteVciBundle(string workspacePath, VciBundleOptions options)
+    {
+        try
+        {
+            var document = VciSessionDocument.Read(workspacePath);
+            var selected = options.Selected.Count > 0
+                ? options.Selected
+                : document.Screens.Select(screen => screen.Path).ToArray();
+            var bundle = document.Write(options.Destination, selected, options.Excluded);
+            output.WriteLine($"Bundle written to {bundle.DirectoryPath}");
+            return Success;
+        }
+        catch (Exception exception) when (IsFileError(exception))
+        {
+            error.WriteLine($"Error creating VCI bundle: {exception.Message}");
+            return Failure;
+        }
+    }
+
+    private static bool IsFileError(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
     private async Task<int> WithWorkerAsync(Func<WorkerClient, Task> run)
     {

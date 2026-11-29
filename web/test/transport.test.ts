@@ -160,6 +160,18 @@ describe("WebView2Transport", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("allows a native dialog to stay open beyond the default deadline", async () => {
+    vi.useFakeTimers();
+    const pending = transport.request("host.vci.pickWorkspace", undefined, {
+      timeoutMs: null,
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(vi.getTimerCount()).toBe(0);
+    webview.emit({ id: "req-1", ok: true, result: { workspace: null } });
+    await expect(pending).resolves.toEqual({ workspace: null });
+  });
+
   it("dispose rejects pending requests, removes the listener and refuses new requests", async () => {
     const pending = transport.request("host.info").catch((e: unknown) => e);
     expect(webview.listenerCount).toBe(1);

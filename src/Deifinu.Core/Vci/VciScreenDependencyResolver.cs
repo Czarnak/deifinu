@@ -1,0 +1,425 @@
+using System.Globalization;
+using System.Text;
+using YamlDotNet.RepresentationModel;
+
+namespace Deifinu.Core.Vci;
+
+internal static class VciScreenDependencyResolver
+{
+    private const string ScreenWindow = "Screen window";
+    private const string PopUp = "Pop-up";
+
+    public static IReadOnlyList<VciSessionScreen> Resolve(IReadOnlyList<VciScreenPackage> packages)
+    {
+        var screens = packages.Select(ReadScreen).OfType<Screen>().ToArray();
+        var byScope = screens.GroupBy(screen => screen.Scope, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group.ToLookup(screen => screen.Name, StringComparer.OrdinalIgnoreCase),
+                StringComparer.OrdinalIgnoreCase
+            );
+        return screens.Select(screen => Resolve(screen, byScope[screen.Scope])).ToArray();
+    }
+
+    private static Screen? ReadScreen(VciScreenPackage package)
+    {
+        var entries = VciSourceReader.Mapping(package.Screen.Document, "Screens")?.Children;
+        if (entries is not { Count: 1 } ||
+            entries.Single() is not { Key: YamlScalarNode { Value: { Length: > 0 } name }, Value: YamlMappingNode screen })
+        {
+            return null;
+        }
+
+        // When the path has several Screens directories, the device prefix chosen
+        // by the workspace reader may identify an ancestor of several devices.
+        var directories = package.Screen.Path[..(package.Screen.Path.LastIndexOf('/') + 1)];
+        var hasAmbiguousBoundary = directories.Split('/').Count(segment =>
+            segment.Equals("Screens", StringComparison.OrdinalIgnoreCase)
+        ) > 1;
+        var scope = !hasAmbiguousBoundary && package.DevicePath is { } device
+            ? "device:" + device
+            : "folder:" + directories;
+        return new(package, name, scope, screen);
+    }
+
+    private static VciSessionScreen Resolve(Screen screen, ILookup<string, Screen> byName)
+    {
+        var dependencies = new HashSet<VciScreenDependency>();
+        var diagnostics = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var reference in References(screen))
+        {
+            if (reference.Target is null)
+            {
+                diagnostics.Add($"{reference.Reason} target is computed or unsupported. Select the target screen manually.");
+                continue;
+            }
+
+            var matches = byName[reference.Target].Take(2).ToArray();
+            if (matches.Length == 0)
+            {
+                diagnostics.Add($"{reference.Reason} target “{reference.Target}” was not found in the source device or folder.");
+            }
+            else if (matches.Length > 1)
+            {
+                diagnostics.Add($"{reference.Reason} target “{reference.Target}” is ambiguous. Select the target screen manually.");
+            }
+            else if (matches[0].Package.Screen.Path != screen.Package.Screen.Path)
+            {
+                dependencies.Add(new(matches[0].Package.Screen.Path, reference.Reason));
+            }
+        }
+
+        return new(
+            screen.Package.Screen.Path,
+            screen.Name,
+            dependencies.OrderBy(dependency => dependency.Path, StringComparer.Ordinal)
+                .ThenBy(dependency => dependency.Reason, StringComparer.Ordinal).ToArray(),
+            diagnostics.Order(StringComparer.Ordinal).ToArray()
+        );
+    }
+
+    private static IEnumerable<Reference> References(Screen screen)
+    {
+        foreach (var reference in WindowReferences(screen.Properties))
+        {
+            yield return reference;
+        }
+        foreach (var module in new[] { screen.Package.EventModule, screen.Package.TriggerModule })
+        {
+            if (module is not null)
+            {
+                foreach (var reference in PopUpReferences(Encoding.UTF8.GetString(module.Content.Span)))
+                {
+                    yield return reference;
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<Reference> WindowReferences(YamlMappingNode node)
+    {
+        if ((VciSourceReader.Property(node, "ObjectType") as YamlScalarNode)?.Value == "HmiScreenWindow")
+        {
+            var target = VciSourceReader.Property(node, "Screen");
+            if (target is YamlScalarNode { Value: { Length: > 0 } name })
+            {
+                yield return new(name, ScreenWindow);
+            }
+            else if (target is not null and not YamlScalarNode)
+            {
+                yield return new(null, ScreenWindow);
+            }
+        }
+
+        foreach (var section in new[] { "Layers", "Items" })
+        {
+            if (VciSourceReader.Mapping(node, section) is { } children)
+            {
+                foreach (var child in children.Children.Values.OfType<YamlMappingNode>())
+                {
+                    foreach (var reference in WindowReferences(child))
+                    {
+                        yield return reference;
+                    }
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<Reference> PopUpReferences(string script)
+    {
+        var reader = new ScriptReader(script);
+        var previous = default(Token);
+        while (reader.Read(out var token))
+        {
+            var call = reader;
+            if (!previous.Is(script, ".") && IsPopUpCall(token, script, ref call))
+            {
+                yield return new(ReadPopUpTarget(call, script), PopUp);
+            }
+            previous = token;
+        }
+    }
+
+    // Siemens' OpenScreenInPopup and OpenScreenInPopupAsync take the screen name second.
+    private static bool IsPopUpCall(Token head, string script, ref ScriptReader reader)
+    {
+        if (head.Is(script, "HMIRuntime"))
+        {
+            if (!reader.Take(".") || !reader.Take("UI"))
+            {
+                return false;
+            }
+        }
+        else if (!head.Is(script, "UI"))
+        {
+            return false;
+        }
+
+        return reader.Take(".")
+            && reader.Take("SysFct")
+            && reader.Take(".")
+            && reader.Read(out var name)
+            && (name.Is(script, "OpenScreenInPopup") || name.Is(script, "OpenScreenInPopupAsync"))
+            && reader.Take("(");
+    }
+
+    private static string? ReadPopUpTarget(ScriptReader reader, string script)
+    {
+        // The first argument may itself be a call or a compound expression.
+        Span<char> closers = stackalloc char[64];
+        var depth = 0;
+        for (var count = 0; count < 2048 && reader.Read(out var token); count++)
+        {
+            if (token.Kind != TokenKind.Punctuation)
+            {
+                continue;
+            }
+            var character = script[token.Start];
+            if (character == ',' && depth == 0)
+            {
+                return reader.Read(out var value)
+                    && value.Kind == TokenKind.String
+                    && reader.Read(out var end)
+                    && (end.Is(script, ",") || end.Is(script, ")"))
+                    ? DecodeString(script.AsSpan(value.Start + 1, value.Length - 2))
+                    : null;
+            }
+            if (character is '(' or '[' or '{')
+            {
+                if (depth == closers.Length)
+                {
+                    return null;
+                }
+                closers[depth++] = character == '(' ? ')' : character == '[' ? ']' : '}';
+            }
+            else if (character is ')' or ']' or '}')
+            {
+                if (depth == 0 || closers[--depth] != character)
+                {
+                    return null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string? DecodeString(ReadOnlySpan<char> value)
+    {
+        if (value.IsEmpty)
+        {
+            return null;
+        }
+        if (!value.Contains('\\'))
+        {
+            return value.ToString();
+        }
+
+        var result = new StringBuilder(value.Length);
+        for (var index = 0; index < value.Length; index++)
+        {
+            var current = value[index];
+            if (current != '\\')
+            {
+                result.Append(current);
+                continue;
+            }
+            if (++index == value.Length)
+            {
+                return null;
+            }
+            var escape = value[index];
+            if (escape is '\\' or '\'' or '"')
+            {
+                result.Append(escape);
+                continue;
+            }
+            var width = escape == 'u' ? 4 : escape == 'x' ? 2 : 0;
+            if (width == 0 || index + width >= value.Length ||
+                !ushort.TryParse(value.Slice(index + 1, width), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var code))
+            {
+                return null;
+            }
+            result.Append((char)code);
+            index += width;
+        }
+        return result.ToString();
+    }
+
+    private enum TokenKind { Punctuation, Word, String, Other }
+
+    private readonly record struct Token(int Start, int Length, TokenKind Kind)
+    {
+        public bool Is(string script, string text) =>
+            script.AsSpan(Start, Length).SequenceEqual(text);
+    }
+
+    // Reads only enough JavaScript syntax to recognize direct system calls. Strings,
+    // templates, comments and regular expressions cannot contribute call tokens.
+    private struct ScriptReader(string script)
+    {
+        private int _position;
+        private bool _afterValue;
+
+        public bool Take(string value) => Read(out var token) && token.Is(script, value);
+
+        public bool Read(out Token token)
+        {
+            while (_position < script.Length)
+            {
+                if (char.IsWhiteSpace(script[_position]) || script[_position] == '\uFEFF')
+                {
+                    _position++;
+                }
+                else if (At("//"))
+                {
+                    while (_position < script.Length && script[_position] is not '\r' and not '\n')
+                    {
+                        _position++;
+                    }
+                }
+                else if (At("/*"))
+                {
+                    var close = script.IndexOf("*/", _position + 2, StringComparison.Ordinal);
+                    _position = close < 0 ? script.Length : close + 2;
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (_position == script.Length)
+            {
+                token = default;
+                return false;
+            }
+
+            var start = _position++;
+            var first = script[start];
+            var kind = TokenKind.Punctuation;
+            if (first is '\'' or '"')
+            {
+                kind = SkipQuoted(first) ? TokenKind.String : TokenKind.Other;
+            }
+            else if (first == (char)96)
+            {
+                SkipTemplate(0);
+                kind = TokenKind.Other;
+            }
+            else if (first == '/' && !_afterValue && SkipRegularExpression())
+            {
+                kind = TokenKind.Other;
+            }
+            else if (WordCharacter(first))
+            {
+                while (_position < script.Length && WordCharacter(script[_position]))
+                {
+                    _position++;
+                }
+                kind = TokenKind.Word;
+            }
+
+            token = new(start, _position - start, kind);
+            _afterValue = kind switch
+            {
+                TokenKind.Word => !token.Is(script, "return") && !token.Is(script, "throw") && !token.Is(script, "case"),
+                TokenKind.Punctuation => first is ')' or ']' or '}',
+                _ => true,
+            };
+            return true;
+        }
+
+        private bool At(string text) => script.AsSpan(_position).StartsWith(text, StringComparison.Ordinal);
+
+        private static bool WordCharacter(char value) => char.IsLetterOrDigit(value) || value is '_' or '$';
+
+        private bool SkipQuoted(char quote)
+        {
+            while (_position < script.Length)
+            {
+                var current = script[_position++];
+                if (current == quote)
+                {
+                    return true;
+                }
+                if (current == '\\' && _position < script.Length)
+                {
+                    _position++;
+                }
+            }
+            return false;
+        }
+
+        private bool SkipRegularExpression()
+        {
+            var inSet = false;
+            for (var index = _position; index < script.Length && script[index] is not '\r' and not '\n'; index++)
+            {
+                var current = script[index];
+                if (current == '\\')
+                {
+                    index++;
+                }
+                else if (current == '[')
+                {
+                    inSet = true;
+                }
+                else if (current == ']')
+                {
+                    inSet = false;
+                }
+                else if (current == '/' && !inSet)
+                {
+                    _position = index + 1;
+                    while (_position < script.Length && char.IsLetter(script[_position]))
+                    {
+                        _position++;
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void SkipTemplate(int depth)
+        {
+            if (depth == 32)
+            {
+                _position = script.Length;
+                return;
+            }
+            while (_position < script.Length)
+            {
+                var current = script[_position++];
+                if (current == (char)96)
+                {
+                    return;
+                }
+                if (current == '\\' && _position < script.Length)
+                {
+                    _position++;
+                }
+                else if (current == '$' && _position < script.Length && script[_position] == '{')
+                {
+                    _position++;
+                    var braces = 1;
+                    while (_position < script.Length && braces > 0)
+                    {
+                        current = script[_position++];
+                        switch (current)
+                        {
+                            case '{': braces++; break;
+                            case '}': braces--; break;
+                            case '\'': case '"': SkipQuoted(current); break;
+                            case (char)96: SkipTemplate(depth + 1); break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private sealed record Screen(VciScreenPackage Package, string Name, string Scope, YamlMappingNode Properties);
+    private sealed record Reference(string? Target, string Reason);
+}

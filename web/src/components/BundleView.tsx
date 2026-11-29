@@ -1,6 +1,7 @@
 import type { BundleState } from "../store";
 import { strings } from "../strings";
 import { BundleSummary } from "./BundleSummary";
+import { ScreenInspector } from "./ScreenInspector";
 
 const text = strings.open;
 
@@ -29,6 +30,9 @@ export function BundleView({ state }: { state: BundleState }) {
         </div>
       )}
       {state.status === "ready" && <BundleSummary bundle={state.bundle} />}
+      {state.status === "ready" && state.bundle.screens.length > 0 && (
+        <ScreenInspector screens={state.bundle.screens} />
+      )}
     </>
   );
 }

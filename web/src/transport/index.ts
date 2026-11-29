@@ -13,6 +13,7 @@ export {
   type HostErrorBody,
   type HostMode,
   type HostRequest,
+  type HostRequestOptions,
   type HostResponse,
   type HostTransport,
   type HostWindow,

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { BundleView } from "./components/BundleView";
 import { OpenBundle } from "./components/OpenBundle";
+import { OpenVciWorkspace } from "./components/OpenVciWorkspace";
 import { SystemCheck } from "./components/SystemCheck";
 import { useAppStore } from "./store";
 import { strings } from "./strings";
@@ -44,6 +45,7 @@ export function App({ transport }: { transport: HostTransport }) {
       </header>
       <main>
         {isDesktop && <SystemCheck state={doctor} />}
+        {isDesktop && <OpenVciWorkspace transport={transport} onOpen={openBundle} />}
         <OpenBundle onOpen={(entries) => void openBundle(entries)} />
         <BundleView state={bundle} />
       </main>

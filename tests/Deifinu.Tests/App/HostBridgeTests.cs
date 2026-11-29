@@ -107,6 +107,88 @@ public sealed class HostBridgeTests
         Assert.Equal(0, _doctorRuns);
     }
 
+    [Fact]
+    public void VciFolderCanOnlyBeProvidedByTheNativePicker()
+    {
+        var picks = 0;
+        using var bridge = new HostBridge("1.2.3", () => new DoctorResult(), () =>
+        {
+            picks++;
+            return null;
+        });
+        var request = RpcRequest.Create("vci", HostMethods.PickVciWorkspace);
+
+        Assert.Null(bridge.Handle("https://example.com/", ProtocolJson.SerializeLine(request)));
+        var injectedPath = Send(bridge, HostMethods.PickVciWorkspace, new { path = "some-folder" });
+        Assert.Equal(ErrorCodes.InvalidRequest, injectedPath.Error?.Code);
+        Assert.Equal(0, picks);
+
+        var canceled = Send(bridge, HostMethods.PickVciWorkspace);
+        Assert.True(canceled.Ok);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, canceled.Result!.Value.GetProperty("workspace").ValueKind);
+        Assert.Equal(1, picks);
+    }
+
+    [Fact]
+    public void VciSessionServesViewerJsonAndRefusesSourceFiles()
+    {
+        const string relativeScreen = "Station/Panel/Screens/Example.screen.hmi.yml";
+        var directory = Directory.CreateTempSubdirectory("deifinu-bridge-test-");
+        try
+        {
+            var source = Path.Combine(directory.FullName, relativeScreen);
+            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
+            File.WriteAllText(source, """
+                #Version: 2.0
+                #DirectExport
+                Screens:
+                  Example:
+                    ObjectType: HmiScreen
+                    Width: 120
+                    Height: 80
+                """);
+            using var bridge = new HostBridge("1.2.3", () => new DoctorResult(), () => directory.FullName);
+            var picked = Send(bridge, HostMethods.PickVciWorkspace);
+            Assert.True(picked.Ok, picked.Error?.Message);
+            var workspaceId = picked.Result!.Value.GetProperty("workspace").GetProperty("workspaceId").GetGuid();
+            var selection = new { workspaceId, selected = new[] { relativeScreen }, excluded = Array.Empty<string>() };
+
+            var preview = Send(bridge, HostMethods.PlanVciSession, selection);
+            Assert.True(preview.Ok, preview.Error?.Message);
+            Assert.Single(preview.Result!.Value.GetProperty("screens").EnumerateArray());
+            var built = Send(bridge, HostMethods.BuildVciSession, selection);
+            Assert.True(built.Ok, built.Error?.Message);
+            var sessionId = built.Result!.Value.GetProperty("sessionId").GetGuid();
+            var sessionEntries = built.Result.Value.GetProperty("entries").EnumerateArray().Select(entry => entry.GetString()!).ToArray();
+            var viewPath = Assert.Single(sessionEntries, path => path.StartsWith("screens/", StringComparison.Ordinal));
+            var sourcePath = Assert.Single(sessionEntries, path => path.StartsWith("source/", StringComparison.Ordinal));
+
+            Assert.True(Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = "bundle.json" }).Ok);
+            Assert.True(Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = viewPath }).Ok);
+            Assert.Equal(ErrorCodes.InvalidRequest,
+                Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = sourcePath }).Error?.Code);
+            Assert.Equal(ErrorCodes.InvalidRequest,
+                Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = "screens/../bundle.json" }).Error?.Code);
+            Assert.Equal(ErrorCodes.InvalidRequest,
+                Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId = Guid.NewGuid(), path = viewPath }).Error?.Code);
+
+            var repicked = Send(bridge, HostMethods.PickVciWorkspace);
+            Assert.True(repicked.Ok, repicked.Error?.Message);
+            Assert.NotEqual(workspaceId, repicked.Result!.Value.GetProperty("workspace").GetProperty("workspaceId").GetGuid());
+            Assert.Equal(ErrorCodes.InvalidRequest,
+                Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = viewPath }).Error?.Code);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static RpcResponse Send(HostBridge bridge, string method, object? parameters = null) =>
+        ProtocolJson.ParseResponse(
+            bridge.Handle(Source, ProtocolJson.SerializeLine(RpcRequest.Create("vci", method, parameters)))!
+        );
+
     private RpcResponse Send(string message) =>
         ProtocolJson.ParseResponse(Bridge().Handle(Source, message)!);
 

@@ -1,7 +1,8 @@
-import type { Bundle, Scenario } from "../generated/types";
+import type { Bundle, Scenario, ScreenView } from "../generated/types";
 import {
   validateBundle,
   validateScenario,
+  validateScreen,
   type AjvError,
   type GeneratedValidator,
 } from "../generated/validators";
@@ -140,4 +141,29 @@ export function validateScenarioFile(
   data: unknown,
 ): ValidationResult<Scenario> {
   return run(validateScenario, data);
+}
+
+/** Validates the inspector projection of a screen in a 0.2 bundle. */
+export function validateScreenView(data: unknown): ValidationResult<ScreenView> {
+  let result;
+  try {
+    result = run(validateScreen, data);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return { ok: false, errors: ["The screen object tree exceeds the supported depth."] };
+  }
+  if (!result.ok) return result;
+
+  const ids = new Set<string>();
+  const pending = [result.value.root];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node) break;
+    if (ids.has(node.id)) {
+      return { ok: false, errors: ["The screen object tree contains duplicate node IDs."] };
+    }
+    ids.add(node.id);
+    for (const child of node.children) pending.push(child);
+  }
+  return result;
 }

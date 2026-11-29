@@ -1,8 +1,9 @@
-import type { Bundle, Scenario } from "../generated/types";
+import type { Bundle, Scenario, ScreenView } from "../generated/types";
 
 /** One file of a selected or dropped folder. `path` includes the folders the browser reports. */
 export interface BundleEntry {
   path: string;
+  byteLength?(): Promise<number>;
   read(): Promise<string>;
 }
 
@@ -17,6 +18,7 @@ export interface OpenedBundle {
   rootName: string | null;
   manifest: Bundle;
   scenarios: BundleScenario[];
+  screens: ScreenView[];
 }
 
 export type BundleResult =

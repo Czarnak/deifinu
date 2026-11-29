@@ -4,7 +4,16 @@ export type HostMode = "desktop" | "web";
 /** Talks to the host application. Same envelope as the worker protocol: `{id, method, params}`. */
 export interface HostTransport {
   readonly mode: HostMode;
-  request<T>(method: string, params?: unknown): Promise<T>;
+  request<T>(
+    method: string,
+    params?: unknown,
+    options?: HostRequestOptions,
+  ): Promise<T>;
+}
+
+export interface HostRequestOptions {
+  /** Use null for a request that waits for a native dialog to close. */
+  timeoutMs?: number | null;
 }
 
 export interface HostRequest {

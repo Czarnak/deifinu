@@ -2,6 +2,7 @@ import { errorMessage } from "../errorMessage";
 import { strings } from "../strings";
 import {
   HostError,
+  type HostRequestOptions,
   type HostResponse,
   type HostTransport,
   type WebViewLike,
@@ -20,7 +21,7 @@ export interface WebView2TransportOptions {
 interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: HostError) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 function defaultId(): string {
@@ -78,17 +79,30 @@ export class WebView2Transport implements HostTransport {
     this.webview.addEventListener("message", this.onMessage);
   }
 
-  request<T>(method: string, params?: unknown): Promise<T> {
+  request<T>(
+    method: string,
+    params?: unknown,
+    options?: HostRequestOptions,
+  ): Promise<T> {
     if (this.disposed) {
       return Promise.reject(new HostError("disposed", strings.host.closed));
     }
     const id = this.createId();
+    const timeoutMs =
+      options?.timeoutMs === null ? null : options?.timeoutMs ?? this.timeoutMs;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        const seconds = this.timeoutMs / 1000;
-        reject(new HostError("timeout", strings.host.timeout(method, seconds)));
-      }, this.timeoutMs);
+      const timer =
+        timeoutMs === null
+          ? undefined
+          : setTimeout(() => {
+              this.pending.delete(id);
+              reject(
+                new HostError(
+                  "timeout",
+                  strings.host.timeout(method, timeoutMs / 1000),
+                ),
+              );
+            }, timeoutMs);
       this.pending.set(id, {
         resolve: resolve as (value: unknown) => void,
         reject,

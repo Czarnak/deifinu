@@ -117,6 +117,54 @@ public sealed class CliAppTests : IDisposable
         Assert.Equal(0, _workers.Starts);
     }
 
+    [Theory]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    public async Task VciBundleWritesTheSelectedScreensWithoutStartingAWorker(
+        bool selectOne,
+        int screenCount
+    )
+    {
+        var temporary = Directory.CreateTempSubdirectory("deifinu-cli-bundle-");
+        try
+        {
+            var workspace = temporary.CreateSubdirectory("workspace");
+            var screens = workspace.CreateSubdirectory(Path.Combine("Station", "Panel", "Screens"));
+            foreach (var name in new[] { "Overview", "Detail" })
+            {
+                File.WriteAllText(
+                    Path.Combine(screens.FullName, $"{name}.screen.hmi.yml"),
+                    $"""
+                    #Version: 2.0
+                    Screens:
+                      {name}:
+                        ObjectType: HmiScreen
+                        Width: 100
+                        Height: 80
+                    """
+                );
+            }
+            var destination = Path.Combine(temporary.FullName, "bundle");
+            string[] args = selectOne
+                ? ["vci", "bundle", workspace.FullName, destination, "--screen", "Overview"]
+                : ["vci", "bundle", workspace.FullName, destination];
+
+            Assert.Equal(0, await Run(args));
+
+            using var manifest = JsonDocument.Parse(
+                File.ReadAllText(Path.Combine(destination, "bundle.json"))
+            );
+            var selected = manifest.RootElement.GetProperty("contents").GetProperty("screens");
+            Assert.Equal(screenCount, selected.GetArrayLength());
+            Assert.Empty(_error.ToString());
+            Assert.Equal(0, _workers.Starts);
+        }
+        finally
+        {
+            temporary.Delete(recursive: true);
+        }
+    }
+
     [Fact]
     public async Task WorkerPingPrintsTheWorkerVersion()
     {

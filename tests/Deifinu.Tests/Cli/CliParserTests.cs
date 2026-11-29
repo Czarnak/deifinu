@@ -18,6 +18,30 @@ public sealed class CliParserTests
         Assert.Equal(new CliCommand(kind, json), CliParser.Parse(args));
     }
 
+    [Fact]
+    public void VciBundleParsesRepeatedScreenAndExclusionOptions()
+    {
+        var command = CliParser.Parse(
+            [
+                "vci", "bundle", "sample workspace", "output",
+                "--screen", "Overview",
+                "--exclude", "Popup",
+                "--screen", "Station/Panel/Screens/Detail.screen.hmi.yml",
+                "--exclude", "Status",
+            ]
+        );
+
+        Assert.Equal(CliCommandKind.VciBundle, command.Kind);
+        Assert.Equal("sample workspace", command.WorkspacePath);
+        var options = Assert.IsType<VciBundleOptions>(command.BundleOptions);
+        Assert.Equal("output", options.Destination);
+        Assert.Equal(
+            new[] { "Overview", "Station/Panel/Screens/Detail.screen.hmi.yml" },
+            options.Selected
+        );
+        Assert.Equal(new[] { "Popup", "Status" }, options.Excluded);
+    }
+
     [Theory]
     [InlineData]
     [InlineData("")]
@@ -33,6 +57,11 @@ public sealed class CliParserTests
     [InlineData("vci", "inventory", "")]
     [InlineData("vci", "inventory", "--json")]
     [InlineData("vci", "inventory", "sample", "--xml")]
+    [InlineData("vci", "bundle", "workspace")]
+    [InlineData("vci", "bundle", "workspace", "output", "--screen")]
+    [InlineData("vci", "bundle", "workspace", "output", "--exclude", "Detail")]
+    [InlineData("vci", "bundle", "workspace", "output", "--screen", "--exclude")]
+    [InlineData("vci", "bundle", "workspace", "output", "--extra", "Overview")]
     public void EverythingElseIsAUsageError(params string[] args)
     {
         Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(args).Kind);

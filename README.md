@@ -4,7 +4,7 @@ _Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 
 **A viewer, debugger and (later) designer for WinCC Unified screens.** Read screens and faceplates out of TIA Portal once, then render and debug them in the Deifinu desktop app or in a normal browser, without TIA Portal. Writing back into your TIA project comes later.
 
-> **Status: M1 reader in progress.** The CLI can inventory an existing WinCC Unified V21.1 VCI export offline. See [Roadmap](#roadmap).
+> **Status: M1 reader in progress.** Deifinu can open offline sessions from an existing WinCC Unified V21.1 VCI export. See [Roadmap](#roadmap).
 
 ---
 
@@ -162,6 +162,12 @@ No Python in the shipped product.
 Run `deifinu-cli vci inventory "<workspace-folder>"` on an exported WinCC Unified SIMATIC SD workspace. Add `--json` for machine-readable counts and diagnostics. The command reads the export in place and runs without a TIA Portal connection.
 
 Counts include all recognized packages. Device counts use the standard English workspace folder names. Other layouts retain their package paths and leave the device unassigned where the folder structure is ambiguous.
+
+### Inspect screens offline
+
+In the desktop app, pick an existing VCI export and select screens for a session. The selection includes resolved screen-window and pop-up targets, which you can deselect. The tree and wireframe share the selection and show the same source properties and faceplate references.
+
+You can also write a bundle folder with `deifinu-cli vci bundle "<workspace-folder>" "<new-bundle-folder>" --screen "<screen-name>"`. Repeat `--screen` to select more screens, and use `--exclude` to omit an automatically selected dependency. Open the resulting folder in Deifinu Web or the desktop app. The bundle contains the selected screen packages and their companion files, so store it with the same access restrictions as the original export.
 
 ---
 

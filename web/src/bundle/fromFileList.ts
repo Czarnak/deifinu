@@ -6,6 +6,7 @@ export function entriesFromFileList(
 ): BundleEntry[] {
   return Array.from(files, (file) => ({
     path: file.webkitRelativePath || file.name,
+    byteLength: () => Promise.resolve(file.size),
     read: () => file.text(),
   }));
 }

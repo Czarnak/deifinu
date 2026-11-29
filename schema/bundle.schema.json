@@ -19,7 +19,10 @@
       "description": "Optional reference to this schema, for editor support.",
       "type": "string"
     },
-    "schemaVersion": { "$ref": "common.schema.json#/$defs/schemaVersion" },
+    "schemaVersion": {
+      "title": "BundleSchemaVersion",
+      "enum": ["0.1", "0.2"]
+    },
     "name": {
       "description": "Display name of the bundle.",
       "type": "string",
@@ -44,6 +47,35 @@
     },
     "contents": { "$ref": "#/$defs/contents" }
   },
+  "if": {
+    "properties": { "schemaVersion": { "const": "0.2" } },
+    "required": ["schemaVersion"]
+  },
+  "then": {
+    "properties": {
+      "source": {
+        "type": "object",
+        "properties": { "tiaVersion": { "const": "V21.1" } }
+      },
+      "contents": {
+        "type": "object",
+        "properties": { "sources": true },
+        "required": ["sources"]
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "source": {
+        "type": "object",
+        "properties": { "tiaVersion": { "const": "V21" } }
+      },
+      "contents": {
+        "type": "object",
+        "properties": { "sources": false, "inventory": false }
+      }
+    }
+  },
   "$defs": {
     "source": {
       "title": "BundleSource",
@@ -54,7 +86,7 @@
       "properties": {
         "tiaVersion": {
           "description": "TIA Portal version the bundle was read from.",
-          "const": "V21"
+          "enum": ["V21", "V21.1"]
         },
         "project": {
           "description": "TIA Portal project name, or null when unknown.",
@@ -96,6 +128,16 @@
           "type": "array",
           "items": { "$ref": "common.schema.json#/$defs/relativePath" },
           "uniqueItems": true
+        },
+        "sources": {
+          "description": "Verbatim source files used to build a 0.2 bundle.",
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/relativePath" },
+          "uniqueItems": true
+        },
+        "inventory": {
+          "description": "Optional path to the inventory report in a 0.2 bundle.",
+          "$ref": "common.schema.json#/$defs/relativePath"
         }
       }
     },

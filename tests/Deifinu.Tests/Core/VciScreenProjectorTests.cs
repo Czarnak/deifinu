@@ -1,0 +1,198 @@
+using Deifinu.Core.Vci;
+using Xunit;
+using YamlDotNet.RepresentationModel;
+
+namespace Deifinu.Tests.Core;
+
+public sealed class VciScreenProjectorTests
+{
+    [Fact]
+    public void ProjectPreservesLayersAndOverlappingItemsInExportOrder()
+    {
+        var view = Project(
+            """
+            Screens:
+              Example:
+                ObjectType: HmiScreen
+                Width: 320
+                Height: 240
+                Layers:
+                  Layer_4:
+                    ObjectType: HmiLayerPart
+                    Items:
+                      Back:
+                        ObjectType: HmiRectangle
+                        Left: 5
+                        Width: 30
+                        Height: 20
+                      Front:
+                        ObjectType: HmiRectangle
+                        Left: 5
+                        Width: 30
+                        Height: 20
+                  Layer_2:
+                    ObjectType: HmiLayerPart
+            """
+        );
+
+        Assert.Equal("Example", view.Name);
+        Assert.Equal(320d, view.Width);
+        Assert.Equal(240d, view.Height);
+        Assert.Equal(["Layer_4", "Layer_2"], view.Root.Children.Select(layer => layer.Name));
+        var items = view.Root.Children[0].Children;
+        Assert.Equal(["Back", "Front"], items.Select(item => item.Name));
+        Assert.NotEqual(items[0].Id, items[1].Id);
+        Assert.Equal(items[0].Geometry, items[1].Geometry);
+        Assert.Equal(new VciScreenGeometry("box", 5, 0, 30, 20, null), items[0].Geometry);
+        Assert.DoesNotContain("Top", items[0].Properties.Keys);
+        Assert.Empty(view.Diagnostics);
+    }
+
+    [Fact]
+    public void ProjectKeepsHiddenGroupAndAppliesParentOffsetsToFaceplate()
+    {
+        var view = Project(
+            """
+            Screens:
+              Example:
+                ObjectType: HmiScreen
+                Width: 320
+                Height: 240
+                Layers:
+                  Layer_0:
+                    Items:
+                      Group:
+                        ObjectType: HmiGroup
+                        Left: 10
+                        Top: 20
+                        Width: 100
+                        Height: 80
+                        Visible: false
+                        Items:
+                          Instance:
+                            ObjectType: HmiFaceplateContainer
+                            ContainedType: Sample of version 2
+                            Left: 3
+                            Top: -4
+                            Width: 30
+                            Height: 20
+                            Visible: true
+                            ExtraValues:
+                              Empty: ''
+                              Null: null
+            """
+        );
+
+        var group = Assert.Single(Assert.Single(view.Root.Children).Children);
+        var instance = Assert.Single(group.Children);
+        Assert.Equal("group", group.Kind);
+        Assert.False(group.Visible);
+        Assert.False(instance.Visible);
+        Assert.Equal("Sample of version 2", instance.FaceplateType);
+        Assert.Equal(new VciScreenGeometry("box", 13, 16, 30, 20, null), instance.Geometry);
+        Assert.Equal(true, instance.Properties["Visible"]);
+        var values = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(instance.Properties["ExtraValues"]);
+        Assert.Equal(string.Empty, values["Empty"]);
+        Assert.Null(values["Null"]);
+        Assert.DoesNotContain("Items", group.Properties.Keys);
+    }
+
+    [Fact]
+    public void ProjectBuildsLinePolylineAndArcFromTheirOwnCoordinateFields()
+    {
+        var view = Project(
+            """
+            Screens:
+              Example:
+                ObjectType: HmiScreen
+                Width: 320
+                Height: 240
+                Layers:
+                  Layer_0:
+                    Items:
+                      Line:
+                        ObjectType: HmiLine
+                        Left: 10
+                        Top: 20
+                        X1: 0
+                        Y1: 5
+                        X2: 10
+                        Y2: 0
+                      Track:
+                        ObjectType: HmiPolyline
+                        Left: 20
+                        Top: 25
+                        Points:
+                          - '0,0'
+                          - '15,30'
+                      Arc:
+                        ObjectType: HmiEllipticalArc
+                        CenterX: 100
+                        CenterY: 50
+                        RadiusX: 20
+                        RadiusY: 10
+                        StartAngle: 0
+                        AngleRange: 90
+                        RotationAngle: 90
+            """
+        );
+
+        var items = Assert.Single(view.Root.Children).Children;
+        var line = Assert.IsType<VciScreenGeometry>(items[0].Geometry);
+        Assert.Equal("line", line.Kind);
+        Assert.Equal([new(10, 25), new VciScreenPoint(20, 20)], line.Points);
+        var polyline = Assert.IsType<VciScreenGeometry>(items[1].Geometry);
+        Assert.Equal("polyline", polyline.Kind);
+        Assert.Equal([new(20, 25), new VciScreenPoint(35, 55)], polyline.Points);
+        var arc = Assert.IsType<VciScreenGeometry>(items[2].Geometry);
+        Assert.Equal("arc", arc.Kind);
+        var arcPoints = Assert.IsAssignableFrom<IReadOnlyList<VciScreenPoint>>(arc.Points);
+        Assert.Equal(100d, arcPoints[0].X, 6);
+        Assert.Equal(70d, arcPoints[0].Y, 6);
+        Assert.Equal(90d, arcPoints[^1].X, 6);
+        Assert.Equal(50d, arcPoints[^1].Y, 6);
+        Assert.Empty(view.Diagnostics);
+    }
+
+    [Fact]
+    public void ProjectKeepsUnknownItemWithItsPropertiesAndReportsMissingGeometry()
+    {
+        var view = Project(
+            """
+            Screens:
+              Example:
+                ObjectType: HmiScreen
+                Width: 320
+                Height: 240
+                Layers:
+                  Layer_0:
+                    Items:
+                      Future:
+                        ObjectType: FutureWidget
+                        ExampleProperty: retained
+            """
+        );
+
+        var item = Assert.Single(Assert.Single(view.Root.Children).Children);
+        Assert.Equal("FutureWidget", item.ObjectType);
+        Assert.Equal("retained", item.Properties["ExampleProperty"]);
+        Assert.Null(item.Geometry);
+        Assert.Contains(view.Diagnostics, message => message.Contains("FutureWidget", StringComparison.Ordinal));
+        Assert.Contains(view.Diagnostics, message => message.Contains("geometry", StringComparison.Ordinal));
+    }
+
+    private static VciScreenView Project(string yaml)
+    {
+        using var reader = new StringReader(yaml);
+        var stream = new YamlStream();
+        stream.Load(reader);
+        var source = new VciSource(
+            "Station/Panel/Screens/Example.screen.hmi.yml",
+            ReadOnlyMemory<byte>.Empty,
+            "2.0",
+            true,
+            (YamlMappingNode)stream.Documents[0].RootNode
+        );
+        return VciScreenProjector.Project(new VciScreenPackage("Station/Panel", source, null, null, null, null));
+    }
+}

@@ -4,8 +4,16 @@ using Deifinu.Contracts.Protocol;
 namespace Deifinu.App.Bridge;
 
 /// <summary>Answers the web messages of the UI. Same envelope as the worker protocol.</summary>
-public sealed class HostBridge(string appVersion, Func<DoctorResult> runDoctor)
+public sealed class HostBridge(
+    string appVersion,
+    Func<DoctorResult> runDoctor,
+    Func<string?>? pickVciWorkspace = null
+) : IDisposable
 {
+    private readonly VciSessionBridge? _vci = pickVciWorkspace is null
+        ? null
+        : new VciSessionBridge(pickVciWorkspace);
+
     /// <summary>
     /// Returns the response JSON, or null when the message does not come from the app origin and is
     /// ignored.
@@ -32,6 +40,10 @@ public sealed class HostBridge(string appVersion, Func<DoctorResult> runDoctor)
             {
                 HostMethods.Info => RpcResponse.Success(request.Id, Info()),
                 HostMethods.Doctor => RpcResponse.Success(request.Id, runDoctor()),
+                HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
+                HostMethods.PlanVciSession when _vci is not null => _vci.Plan(request),
+                HostMethods.BuildVciSession when _vci is not null => _vci.Build(request),
+                HostMethods.ReadVciSessionFile when _vci is not null => _vci.ReadFile(request),
                 _ => RpcResponse.Failure(
                     request.Id,
                     ErrorCodes.UnknownMethod,
@@ -46,6 +58,8 @@ public sealed class HostBridge(string appVersion, Func<DoctorResult> runDoctor)
             return RpcResponse.Failure(request.Id, ErrorCodes.InternalError, exception.Message);
         }
     }
+
+    public void Dispose() => _vci?.Dispose();
 
     private HostInfoResult Info() =>
         new()

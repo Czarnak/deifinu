@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Windows;
 using Deifinu.App.Bridge;
 using Deifinu.Core.Doctor;
+using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
 
 namespace Deifinu.App;
@@ -11,17 +12,33 @@ public partial class MainWindow : Window
 {
     private const string UiNotBuilt = "UI not built: run npm run build in web/";
 
-    private readonly HostBridge _bridge = new(
-        AppVersion(),
-        () => DoctorRunner.CreateDefault().Run()
-    );
+    private readonly HostBridge _bridge;
     private bool _closed;
 
     public MainWindow()
     {
         InitializeComponent();
+        _bridge = new(
+            AppVersion(),
+            () => DoctorRunner.CreateDefault().Run(),
+            () => Dispatcher.Invoke(PickVciWorkspace)
+        );
         Loaded += OnLoaded;
-        Closed += (_, _) => _closed = true;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _bridge.Dispose();
+        };
+    }
+
+    private string? PickVciWorkspace()
+    {
+        if (_closed)
+        {
+            return null;
+        }
+        var dialog = new OpenFolderDialog { Title = "Open WinCC Unified VCI workspace" };
+        return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
     private static string AppVersion() =>
@@ -92,7 +109,7 @@ public partial class MainWindow : Window
         var source = e.Source;
         var message = e.WebMessageAsJson;
 
-        // The system check reads the registry and the disk: keep that off the UI thread.
+        // Keep the system check and offline session file access off the UI thread.
         var response = await Task.Run(() => _bridge.Handle(source, message));
         if (response is not null && !_closed)
         {

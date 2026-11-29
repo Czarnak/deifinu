@@ -57,8 +57,15 @@ async function walk(
   parent: string,
 ): Promise<BundleEntry[]> {
   const path = parent + entry.name;
-  if (entry.isFile)
-    return [{ path, read: async () => (await fileOf(entry)).text() }];
+  if (entry.isFile) {
+    let file: Promise<File> | undefined;
+    const getFile = () => (file ??= fileOf(entry));
+    return [{
+      path,
+      byteLength: async () => (await getFile()).size,
+      read: async () => (await getFile()).text(),
+    }];
+  }
   const children = await childrenOf(entry);
   const nested = await Promise.all(
     children.map((child) => walk(child, `${path}/`)),
