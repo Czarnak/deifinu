@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Deifinu.Cli;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Worker;
@@ -67,6 +68,53 @@ public sealed class CliAppTests : IDisposable
                 + "\"detail\":\"Something to see.\",\"fix\":null}]}",
             _output.ToString().TrimEnd()
         );
+    }
+
+    [Fact]
+    public async Task VciInventoryPrintsOnlySummaryAndDiagnosticsWithoutStartingAWorker()
+    {
+        var workspace = Directory.CreateTempSubdirectory("deifinu-cli-vci-");
+        try
+        {
+            var screens = workspace.CreateSubdirectory(Path.Combine("Station", "Panel", "Screens"));
+            const string source = """
+                #Version: 2.0
+                Screens:
+                  SyntheticScreen:
+                    ObjectType: HmiScreen
+                    UnknownProperty: SyntheticContent
+                """;
+            File.WriteAllText(Path.Combine(screens.FullName, "SyntheticScreen.screen.hmi.yml"), source);
+
+            Assert.Equal(0, await Run("vci", "inventory", workspace.FullName, "--json"));
+
+            using var json = JsonDocument.Parse(_output.ToString());
+            var inventory = json.RootElement.GetProperty("inventory");
+            Assert.Equal(1, inventory.GetProperty("devices").GetInt32());
+            Assert.Equal(1, inventory.GetProperty("screens").GetInt32());
+            Assert.Equal(0, inventory.GetProperty("textLibraries").GetInt32());
+            Assert.Equal(0, json.RootElement.GetProperty("diagnostics").GetArrayLength());
+            Assert.DoesNotContain("SyntheticScreen", _output.ToString());
+            Assert.DoesNotContain("SyntheticContent", _output.ToString());
+            Assert.Empty(_error.ToString());
+            Assert.Equal(0, _workers.Starts);
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task VciInventoryReportsAnUnreadableWorkspaceWithoutStartingAWorker()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+
+        Assert.Equal(1, await Run("vci", "inventory", missing));
+
+        Assert.Contains("VCI workspace", _error.ToString());
+        Assert.Empty(_output.ToString());
+        Assert.Equal(0, _workers.Starts);
     }
 
     [Fact]

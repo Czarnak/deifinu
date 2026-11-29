@@ -29,6 +29,10 @@ public sealed class CliParserTests
     [InlineData("worker", "attach")]
     [InlineData("worker", "ping", "--json")]
     [InlineData("worker", "list-portals", "extra")]
+    [InlineData("vci", "inventory")]
+    [InlineData("vci", "inventory", "")]
+    [InlineData("vci", "inventory", "--json")]
+    [InlineData("vci", "inventory", "sample", "--xml")]
     public void EverythingElseIsAUsageError(params string[] args)
     {
         Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(args).Kind);
