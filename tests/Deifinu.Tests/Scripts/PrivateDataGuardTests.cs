@@ -98,6 +98,56 @@ public sealed class PrivateDataGuardTests : IDisposable
         Assert.Contains("2 file(s) checked", output);
     }
 
+    [Fact]
+    public void ACommitRangeFindsEarlierFilesAndMessagesWithoutPrintingTheirText()
+    {
+        Write("notes.txt", "synthetic example");
+        Git("add", "--", "notes.txt");
+        var before = Commit("test: add synthetic note");
+
+        var path = $"hidden_{Token}.txt";
+        Write(path, $"first line\n{Token} synthetic file payload");
+        Directory.CreateDirectory(Path.Combine(_repository, "priv"));
+        Write("priv/synthetic.txt", "synthetic example");
+        Git("add", "--", path, "priv/synthetic.txt");
+        var bad = Commit($"test: write synthetic note\n\n{Token} synthetic message payload");
+
+        Git("rm", "--", path, "priv/synthetic.txt");
+        Commit("test: remove synthetic note");
+
+        var (exitCode, output) = RunGuard("-CommitRange", $"{before}..HEAD");
+
+        Assert.True(exitCode == 1, output);
+        Assert.Contains($"commit {bad} message:3: private token found", output);
+        Assert.Contains($"commit {bad} hidden_<private>.txt:2: private token found", output);
+        Assert.Contains($"commit {bad} hidden_<private>.txt: private token found in file path", output);
+        Assert.Contains($"commit {bad} priv/<private>: path under priv/ is committed", output);
+        Assert.Contains("2 commit(s) checked", output);
+        Assert.DoesNotContain(Token, output);
+        Assert.DoesNotContain("synthetic file payload", output);
+        Assert.DoesNotContain("synthetic message payload", output);
+        Assert.DoesNotContain("priv/synthetic.txt", output);
+    }
+
+    [Fact]
+    public void AnOmittedBaseIncludesTheRootCommit()
+    {
+        Write("notes.txt", "synthetic example");
+        Git("add", "--", "notes.txt");
+        var root = Commit($"test: synthetic {Token} message");
+        Write("notes.txt", "updated synthetic example");
+        Git("add", "--", "notes.txt");
+        Commit("test: update synthetic note");
+
+        var (allExitCode, allOutput) = RunGuard("-CommitRange", "..HEAD");
+        var (narrowExitCode, narrowOutput) = RunGuard("-CommitRange", $"{root}..HEAD");
+
+        Assert.True(allExitCode == 1, allOutput);
+        Assert.Contains($"commit {root} message:1: private token found", allOutput);
+        Assert.True(narrowExitCode == 0, narrowOutput);
+        Assert.Contains("1 commit(s) checked", narrowOutput);
+    }
+
     public void Dispose()
     {
         // Git marks its object files read-only, which blocks a plain recursive delete on Windows.
@@ -121,8 +171,19 @@ public sealed class PrivateDataGuardTests : IDisposable
         return output;
     }
 
-    private (int ExitCode, string Output) RunGuard() =>
-        Run("pwsh", ["-NoProfile", "-File", FindScript(), "-Root", _repository]);
+    private string Commit(string message)
+    {
+        Git(
+            "-c", "user.name=Guard Test",
+            "-c", "user.email=guard@example.invalid",
+            "-c", "commit.gpgsign=false",
+            "commit", "--quiet", "-m", message
+        );
+        return Git("rev-parse", "HEAD").Trim();
+    }
+
+    private (int ExitCode, string Output) RunGuard(params string[] arguments) =>
+        Run("pwsh", ["-NoProfile", "-File", FindScript(), "-Root", _repository, .. arguments]);
 
     private static string FindScript()
     {

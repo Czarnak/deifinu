@@ -101,7 +101,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Check for private data
-        run: pwsh -NoProfile -File scripts/check-private-data.ps1
+        shell: pwsh
+        env:
+          GUARD_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GUARD_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: |
+          if ($env:GUARD_HEAD -match '^0+$') {
+              # A deleted ref has no newly published commits.
+              pwsh -NoProfile -File scripts/check-private-data.ps1
+              exit $LASTEXITCODE
+          }
+          $base = $env:GUARD_BASE
+          if ($base -match '^0+$') { $base = '' }
+          if ($base -and $env:GITHUB_EVENT_NAME -eq 'push') {
+              git cat-file -e "$base^{commit}" 2>$null
+              # A force-push can leave the old tip unreachable by checkout.
+              if ($LASTEXITCODE -ne 0) { $base = '' }
+          }
+          pwsh -NoProfile -File scripts/check-private-data.ps1 -CommitRange "$base..${env:GUARD_HEAD}"
+          exit $LASTEXITCODE

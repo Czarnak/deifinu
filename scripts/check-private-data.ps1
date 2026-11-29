@@ -12,9 +12,10 @@
       - a file name or file content contains the reserved private token (case-sensitive,
         not part of a longer letter/digit run, so "Foo_<token>" and "<token>.Lib" also match).
 
-    Only file:line locations are printed, never the matching text, so the guard does not
-    copy private data into CI logs. This script is excluded from its own scan, and it
-    assembles the token from parts so the literal never appears in the tree.
+    With -CommitRange, also scans the paths and contents changed in every included
+    commit and the complete commit messages. This catches data removed by a later commit.
+    Only locations are printed, with private tokens redacted from path names. This script
+    is excluded from its own scan and assembles the token from parts.
 
     Exit codes: 0 clean, 1 violations found, 2 environment error (for example, not a Git
     repository). Runs on Windows and Linux PowerShell 7.
@@ -23,12 +24,20 @@
     Any directory inside the repository to scan. Defaults to the repository that contains
     this script.
 
+.PARAMETER CommitRange
+    A two-dot Git range (<base>..<head>) with both endpoints available locally. Use
+    ..<head> to scan all ancestors of the head, including the root commit.
+
 .EXAMPLE
     pwsh -NoProfile -File scripts/check-private-data.ps1
+
+.EXAMPLE
+    pwsh -NoProfile -File scripts/check-private-data.ps1 -CommitRange 'origin/main..HEAD'
 #>
 [CmdletBinding()]
 param(
-    [string]$Root = (Join-Path $PSScriptRoot '..')
+    [string]$Root = (Join-Path $PSScriptRoot '..'),
+    [string]$CommitRange
 )
 
 Set-StrictMode -Version Latest
@@ -48,16 +57,31 @@ function Get-RepositoryTop([string]$Directory) {
     return [IO.Path]::GetFullPath($top.Trim())
 }
 
+# Reads Git output byte-for-byte and keeps Git errors from echoing a private path or message.
+function Read-GitBytes([string]$Top, [string[]]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new('git')
+    foreach ($argument in '-C', $Top) { $start.ArgumentList.Add($argument) }
+    foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
+    $content = [IO.MemoryStream]::new()
+    try {
+        $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $process.StandardOutput.BaseStream.CopyTo($content)
+        $null = $stderr.GetAwaiter().GetResult()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "git $($Arguments[0]) failed" }
+        return , $content.ToArray()
+    } finally {
+        $content.Dispose()
+        $process.Dispose()
+    }
+}
+
 # Runs a Git command that prints NUL-terminated records (pass -z) and returns the records.
 function Get-GitRecords([string]$Top, [string[]]$Arguments) {
-    $previous = [Console]::OutputEncoding
-    try {
-        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        $raw = (& git -C $Top @Arguments) -join ''
-        if ($LASTEXITCODE -ne 0) { throw "git $($Arguments[0]) failed" }
-    } finally {
-        [Console]::OutputEncoding = $previous
-    }
+    $raw = [Text.Encoding]::UTF8.GetString((Read-GitBytes $Top $Arguments))
     return $raw.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
 }
 
@@ -84,21 +108,14 @@ function Get-HiddenIndexEntries([string]$Top) {
     }
 }
 
-# Reads a blob as bytes; PowerShell's own pipeline would decode it as text.
-function Read-Blob([string]$Top, [string]$ObjectId) {
-    $start = [Diagnostics.ProcessStartInfo]::new('git')
-    foreach ($argument in '-C', $Top, 'cat-file', 'blob', $ObjectId) { $start.ArgumentList.Add($argument) }
-    $start.RedirectStandardOutput = $true
-    $process = [Diagnostics.Process]::Start($start)
-    try {
-        $content = [IO.MemoryStream]::new()
-        $process.StandardOutput.BaseStream.CopyTo($content)
-        $process.WaitForExit()
-        if ($process.ExitCode -ne 0) { throw "git cat-file failed for $ObjectId" }
-        return , $content.ToArray()
-    } finally {
-        $process.Dispose()
+function Format-PathLocation([string]$RelativePath) {
+    if ($RelativePath.StartsWith($PrivatePrefix, [StringComparison]::Ordinal)) {
+        return "$PrivatePrefix<private>"
     }
+    # Escape control characters and prevent a path from forming a CI log command.
+    $location = $TokenPattern.Replace($RelativePath, '<private>') -creplace '[\p{Cc}\p{Cf}]', '?'
+    if ($location.StartsWith('::') -or $location.StartsWith('##[')) { return "./$location" }
+    return $location
 }
 
 function Test-IsBinary([byte[]]$Bytes) {
@@ -131,15 +148,16 @@ function Find-TokenInContent([string]$RelativePath, [byte[]]$Bytes) {
 function Get-Violations([string]$Top, [string[]]$Files, [string]$SelfRelative) {
     foreach ($relative in $Files) {
         if ($relative -ceq $SelfRelative) { continue }
+        $location = Format-PathLocation $relative
         if ($relative.StartsWith($PrivatePrefix, [StringComparison]::Ordinal)) {
-            "${relative}: path under $PrivatePrefix is tracked or not ignored"
+            "${location}: path under $PrivatePrefix is tracked or not ignored"
             continue
         }
-        if ($TokenPattern.IsMatch($relative)) { "${relative}: private token found in file path" }
+        if ($TokenPattern.IsMatch($relative)) { "${location}: private token found in file path" }
 
         $full = Join-Path $Top $relative
         if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }  # deleted or submodule
-        Find-TokenInContent $relative ([IO.File]::ReadAllBytes($full))
+        Find-TokenInContent $location ([IO.File]::ReadAllBytes($full))
     }
 }
 
@@ -149,8 +167,55 @@ function Get-IndexViolations([string]$Top, [string]$SelfRelative) {
         # Paths under priv/ are already reported above; their content is never read.
         if ($entry.Path -ceq $SelfRelative -or
             $entry.Path.StartsWith($PrivatePrefix, [StringComparison]::Ordinal)) { continue }
-        $bytes = Read-Blob $Top $entry.ObjectId
-        foreach ($violation in Find-TokenInContent $entry.Path $bytes) { "$violation (staged content)" }
+        $bytes = Read-GitBytes $Top 'cat-file', 'blob', $entry.ObjectId
+        $location = Format-PathLocation $entry.Path
+        foreach ($violation in Find-TokenInContent $location $bytes) { "$violation (staged content)" }
+    }
+}
+
+function Resolve-Commit([string]$Top, [string]$Revision) {
+    $bytes = Read-GitBytes $Top 'rev-parse', '--verify', '--end-of-options', "$Revision^{commit}"
+    return [Text.Encoding]::ASCII.GetString($bytes).Trim()
+}
+
+function Get-RangeCommits([string]$Top, [string]$Range) {
+    $parts = $Range.Split('..')
+    if ($parts.Count -ne 2 -or $parts[0].EndsWith('.') -or $parts[1].StartsWith('.') -or
+        [string]::IsNullOrWhiteSpace($parts[1])) {
+        throw 'CommitRange must be a two-dot range (<base>..<head>).'
+    }
+    $tip = Resolve-Commit $Top $parts[1]
+    $arguments = @($tip)
+    if ($parts[0] -ne '') { $arguments += '^' + (Resolve-Commit $Top $parts[0]) }
+    $history = Read-GitBytes $Top ('rev-list', '--reverse' + $arguments)
+    return [Text.Encoding]::ASCII.GetString($history).Split("`n", [StringSplitOptions]::RemoveEmptyEntries)
+}
+
+function Get-CommitViolations([string]$Top, [string]$Commit, [string]$SelfRelative) {
+    $message = Read-GitBytes $Top 'show', '--no-patch', '--no-notes', '--no-show-signature', '--format=format:%B', '--encoding=UTF-8', $Commit, '--'
+    Find-TokenInText "commit $Commit message" $message
+
+    # A merge is compared to each parent. Disable rename pairing so a renamed file
+    # is scanned at its new path, even when the content did not change.
+    $records = @(Get-GitRecords $Top 'diff-tree', '--root', '-m', '-r', '-z', '--no-commit-id', '--no-renames', '--diff-filter=AMT', $Commit, '--')
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    for ($i = 0; $i -lt $records.Count; $i += 2) {
+        $header = $records[$i]
+        if ($i + 1 -ge $records.Count -or $header -cnotmatch '^:[0-7]{6} ([0-7]{6}) [a-f0-9]+ ([a-f0-9]+) [AMT]$') {
+            throw "Unexpected git diff-tree output for commit $Commit"
+        }
+        $mode, $objectId = $Matches[1], $Matches[2]
+        $path = $records[$i + 1]
+        if ($path -ceq $SelfRelative -or -not $seen.Add("$objectId`0$path")) { continue }
+        $location = "commit $Commit $(Format-PathLocation $path)"
+        if ($path.StartsWith($PrivatePrefix, [StringComparison]::Ordinal)) {
+            "${location}: path under $PrivatePrefix is committed"
+            continue
+        }
+        if ($TokenPattern.IsMatch($path)) { "${location}: private token found in file path" }
+        if ($mode -ne '160000') {
+            Find-TokenInContent $location (Read-GitBytes $Top 'cat-file', 'blob', $objectId)
+        }
     }
 }
 
@@ -158,15 +223,23 @@ try {
     $top = Get-RepositoryTop ([IO.Path]::GetFullPath($Root))
     $files = @(Get-PublishableFiles $top)  # keeps .Count valid for zero or one file
     $selfRelative = [IO.Path]::GetRelativePath($top, $PSCommandPath).Replace('\', '/')
+    $commits = @()
+    if ($PSBoundParameters.ContainsKey('CommitRange')) { $commits = @(Get-RangeCommits $top $CommitRange) }
     $violations = @(Get-Violations $top $files $selfRelative) +
         @(Get-IndexViolations $top $selfRelative)
+    if ($commits.Count -gt 0) {
+        $violations += @(foreach ($commit in $commits) { Get-CommitViolations $top $commit $selfRelative })
+    }
 } catch {
-    Write-Error "Private-data guard could not run: $($_.Exception.Message)" -ErrorAction Continue
+    Write-Error "Private-data guard could not run: $(Format-PathLocation $_.Exception.Message)" -ErrorAction Continue
     exit 2
 }
 
 foreach ($line in $violations) { Write-Output $line }
 Write-Output "Private-data guard: $($files.Count) file(s) checked, $($violations.Count) violation(s)."
+if ($PSBoundParameters.ContainsKey('CommitRange')) {
+    Write-Output "Private-data guard: $($commits.Count) commit(s) checked."
+}
 if ($violations.Count -gt 0) {
     Write-Output 'Remove private names and data from these files (use synthetic examples), and keep priv/ ignored.'
     exit 1

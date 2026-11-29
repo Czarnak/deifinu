@@ -82,8 +82,11 @@ Deifinu is developed against real projects, but **no real project data may enter
     ```
 
     It checks every tracked and not-ignored file, both on disk and as staged, fails if anything under `priv/` is
-    tracked or if the token appears in a file name or file content, and prints only `file:line` locations. CI runs
-    the same check.
+    tracked or if the token appears in a file name or file content. The guard prints only locations and redacts
+    the token when it appears in a path.
+
+    To review committed changes before pushing, add `-CommitRange 'origin/main..HEAD'`. This also checks the
+    changed paths, file contents, and messages in each included commit. CI passes the pushed or pull request range.
 
 ## Commits
 
