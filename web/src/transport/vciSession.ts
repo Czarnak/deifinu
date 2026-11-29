@@ -70,3 +70,18 @@ export async function buildVciSession(
     },
   }));
 }
+
+export async function exportVciSession(
+  transport: HostTransport,
+  workspaceId: string,
+  selection: VciSelection,
+): Promise<string | null> {
+  const result = await transport.request<{
+    archive: { fileName: string } | null;
+  }>(
+    "host.vci.exportSession",
+    { workspaceId, ...selection },
+    { timeoutMs: null },
+  );
+  return result.archive?.fileName ?? null;
+}

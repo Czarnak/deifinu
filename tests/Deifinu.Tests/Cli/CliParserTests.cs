@@ -42,6 +42,39 @@ public sealed class CliParserTests
         Assert.Equal(new[] { "Popup", "Status" }, options.Excluded);
     }
 
+    [Fact]
+    public void VciBundleAcceptsZipAndRegistryInAnyOrder()
+    {
+        var command = CliParser.Parse(
+            ["vci", "bundle", "workspace", "offline.deifinu", "--zip", "--screen", "Overview", "--registry", "shared faceplates"]
+        );
+
+        Assert.Equal(CliCommandKind.VciBundle, command.Kind);
+        var options = Assert.IsType<VciBundleOptions>(command.BundleOptions);
+        Assert.True(options.Zip);
+        Assert.Equal("shared faceplates", options.RegistryDirectory);
+        Assert.Equal(new[] { "Overview" }, options.Selected);
+    }
+
+    [Fact]
+    public void FaceplateCommandsKeepTheRegistryAndCapturePathsSeparate()
+    {
+        var add = CliParser.Parse(["faceplates", "add", "registry", "capture"]);
+        var list = CliParser.Parse(["faceplates", "list", "registry", "--json"]);
+        var select = CliParser.Parse(["faceplates", "select", "registry", "Demo_V_1_0", "hash"]);
+
+        Assert.Equal(CliCommandKind.FaceplatesAdd, add.Kind);
+        Assert.Equal(new FaceplateOptions("registry", CaptureDirectory: "capture"), add.FaceplateOptions);
+        Assert.Equal(CliCommandKind.FaceplatesList, list.Kind);
+        Assert.True(list.Json);
+        Assert.Equal(new FaceplateOptions("registry"), list.FaceplateOptions);
+        Assert.Equal(CliCommandKind.FaceplatesSelect, select.Kind);
+        Assert.Equal(
+            new FaceplateOptions("registry", ContainedType: "Demo_V_1_0", ContentHash: "hash"),
+            select.FaceplateOptions
+        );
+    }
+
     [Theory]
     [InlineData]
     [InlineData("")]
@@ -62,6 +95,13 @@ public sealed class CliParserTests
     [InlineData("vci", "bundle", "workspace", "output", "--exclude", "Detail")]
     [InlineData("vci", "bundle", "workspace", "output", "--screen", "--exclude")]
     [InlineData("vci", "bundle", "workspace", "output", "--extra", "Overview")]
+    [InlineData("vci", "bundle", "workspace", "output", "--zip", "--zip")]
+    [InlineData("vci", "bundle", "workspace", "output", "--screen", "--zip")]
+    [InlineData("vci", "bundle", "workspace", "output", "--registry", "--zip")]
+    [InlineData("vci", "bundle", "workspace", "output", "--registry", "one", "--registry", "two")]
+    [InlineData("faceplates", "list", "--json")]
+    [InlineData("faceplates", "add", "registry")]
+    [InlineData("faceplates", "select", "registry", "type")]
     public void EverythingElseIsAUsageError(params string[] args)
     {
         Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(args).Kind);

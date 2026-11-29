@@ -59,3 +59,38 @@
   flex-wrap: wrap;
   gap: 0.75rem;
 }
+
+.vci-registry {
+  margin-top: 0.75rem;
+}
+
+.vci-registry summary {
+  cursor: pointer;
+}
+
+.vci-registry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.vci-registry-conflicts {
+  min-width: 0;
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.vci-registry-conflicts label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.vci-registry-conflicts select {
+  max-width: 100%;
+  padding: 0.3rem;
+  font: inherit;
+}

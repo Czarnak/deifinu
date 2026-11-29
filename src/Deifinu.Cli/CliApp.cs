@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Faceplates;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Worker;
 
@@ -23,10 +25,15 @@ public sealed class CliApp(
           deifinu-cli worker list-portals   List the running TIA Portal instances (read only).
           deifinu-cli vci inventory <workspace> [--json]   Inspect an exported Unified VCI folder offline.
           deifinu-cli vci bundle <workspace> <destination> [--screen <name-or-relative-path>]...
-              [--exclude <name-or-relative-path>]...       Write an offline session bundle.
+              [--exclude <name-or-relative-path>]... [--registry <registry-directory>] [--zip]
+              Write an offline session bundle.
+          deifinu-cli faceplates add <registry-directory> <capture-directory>
+          deifinu-cli faceplates list <registry-directory> [--json]
+          deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
 
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
+        Use --zip with a new .deifinu file path. Folder export is the default.
 
         Exit codes: 0 ok, 1 a check or command failed, 2 usage error.
         """;
@@ -47,6 +54,15 @@ public sealed class CliApp(
             case CliCommandKind.VciBundle
                 when command is { WorkspacePath: { } source, BundleOptions: { } options }:
                 return WriteVciBundle(source, options);
+            case CliCommandKind.FaceplatesAdd
+                when command.FaceplateOptions is { CaptureDirectory: { } capture } add:
+                return WithFaceplateRegistry(add.RegistryDirectory, registry => AddFaceplates(registry, capture));
+            case CliCommandKind.FaceplatesList
+                when command.FaceplateOptions is { } list:
+                return WithFaceplateRegistry(list.RegistryDirectory, registry => ListFaceplates(registry, command.Json));
+            case CliCommandKind.FaceplatesSelect
+                when command.FaceplateOptions is { ContainedType: { } type, ContentHash: { } hash } select:
+                return WithFaceplateRegistry(select.RegistryDirectory, registry => SelectFaceplate(registry, type, hash));
             case CliCommandKind.Help:
                 output.WriteLine(Usage);
                 return Success;
@@ -128,8 +144,13 @@ public sealed class CliApp(
             var selected = options.Selected.Count > 0
                 ? options.Selected
                 : document.Screens.Select(screen => screen.Path).ToArray();
-            var bundle = document.Write(options.Destination, selected, options.Excluded);
-            output.WriteLine($"Bundle written to {bundle.DirectoryPath}");
+            var registry = options.RegistryDirectory is { } directory
+                ? FaceplateRegistry.Open(directory)
+                : null;
+            var destination = options.Zip
+                ? VciBundleArchive.Write(document, options.Destination, selected, options.Excluded, registry)
+                : document.Write(options.Destination, selected, options.Excluded, registry).DirectoryPath;
+            output.WriteLine($"Bundle written to {destination}");
             return Success;
         }
         catch (Exception exception) when (IsFileError(exception))
@@ -140,7 +161,66 @@ public sealed class CliApp(
     }
 
     private static bool IsFileError(Exception exception) =>
-        exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+        exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException
+            or InvalidDataException or JsonException;
+
+    private int WithFaceplateRegistry(string directory, Func<FaceplateRegistry, int> run)
+    {
+        try
+        {
+            return run(FaceplateRegistry.Open(directory));
+        }
+        catch (Exception exception) when (IsFileError(exception))
+        {
+            error.WriteLine($"Error managing faceplate registry: {exception.Message}");
+            return Failure;
+        }
+    }
+
+    private int AddFaceplates(FaceplateRegistry registry, string captureDirectory)
+    {
+        var result = registry.Import(FaceplateCapture.Read(captureDirectory));
+        output.WriteLine(
+            $"Registry {registry.Name}: {result.Added} added, {result.Existing} already present, {result.Conflicts} conflicts."
+        );
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            error.WriteLine($"Error in {diagnostic.Path}: {diagnostic.Message}");
+        }
+        return result.Diagnostics.Count == 0 ? Success : Failure;
+    }
+
+    private int ListFaceplates(FaceplateRegistry registry, bool json)
+    {
+        var entries = registry.Entries.Select(entry => new
+        {
+            entry.Type,
+            entry.Version,
+            entry.ContainedType,
+            entry.ContentHash,
+            entry.VersionGuid,
+            entry.MissingGraphics,
+        }).ToArray();
+        if (json)
+        {
+            output.WriteLine(ProtocolJson.Serialize(new { registry.Name, Entries = entries }));
+            return Success;
+        }
+
+        output.WriteLine($"Registry {registry.Name}: {entries.Length} entries.");
+        foreach (var entry in entries)
+        {
+            output.WriteLine($"{entry.ContainedType}  {entry.ContentHash}");
+        }
+        return Success;
+    }
+
+    private int SelectFaceplate(FaceplateRegistry registry, string containedType, string contentHash)
+    {
+        registry.Select(containedType, contentHash);
+        output.WriteLine($"Selected {containedType} at {contentHash}.");
+        return Success;
+    }
 
     private async Task<int> WithWorkerAsync(Func<WorkerClient, Task> run)
     {

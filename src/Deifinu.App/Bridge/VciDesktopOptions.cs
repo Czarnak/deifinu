@@ -1,0 +1,8 @@
+namespace Deifinu.App.Bridge;
+
+public sealed record VciDesktopOptions(
+    Func<string?> PickRegistryFolder,
+    Func<string?> PickCaptureFolder,
+    Func<string?> PickArchivePath,
+    string? DefaultRegistryFile = null
+);

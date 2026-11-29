@@ -4,12 +4,14 @@ import { errorMessage } from "../errorMessage";
 import type { HostTransport } from "../transport";
 import {
   buildVciSession,
+  exportVciSession,
   pickVciWorkspace,
   planVciSession,
   type VciSelection,
   type VciSessionPlan,
   type VciWorkspace,
 } from "../transport/vciSession";
+import { VciRegistryControls } from "./VciRegistryControls";
 import "./openVciWorkspace.css";
 
 const EMPTY_SELECTION: VciSelection = { selected: [], excluded: [] };
@@ -31,8 +33,9 @@ export function OpenVciWorkspace({
   const [selection, setSelection] = useState(EMPTY_SELECTION);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [filter, setFilter] = useState("");
-  const [busy, setBusy] = useState<"picking" | "building" | null>(null);
+  const [busy, setBusy] = useState<"picking" | "building" | "exporting" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [savedArchive, setSavedArchive] = useState<string | null>(null);
 
   useEffect(() => {
     if (!workspace || selection.selected.length === 0) return;
@@ -55,6 +58,7 @@ export function OpenVciWorkspace({
   const pick = async (): Promise<void> => {
     setBusy("picking");
     setProblem(null);
+    setSavedArchive(null);
     try {
       const picked = await pickVciWorkspace(transport);
       if (picked) {
@@ -63,6 +67,20 @@ export function OpenVciWorkspace({
         setPreview(null);
         setFilter("");
       }
+    } catch (error: unknown) {
+      setProblem(errorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveArchive = async (): Promise<void> => {
+    if (!workspace) return;
+    setBusy("exporting");
+    setProblem(null);
+    setSavedArchive(null);
+    try {
+      setSavedArchive(await exportVciSession(transport, workspace.workspaceId, selection));
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -122,6 +140,7 @@ export function OpenVciWorkspace({
       <button type="button" disabled={busy !== null} onClick={() => void pick()}>
         {busy === "picking" ? "Opening workspace…" : "Open VCI workspace"}
       </button>
+      <VciRegistryControls transport={transport} />
       {error && <p role="alert" className="alert">{error}</p>}
       {workspace && (
         <div className="vci-selection">
@@ -203,6 +222,21 @@ export function OpenVciWorkspace({
                       ? "Checking referenced screens…"
                       : ""}
                 </span>
+              </div>
+              <div>
+                <p id="vci-export-contents" className="muted">
+                  The ZIP includes the available resources for each selected HMI device,
+                  selected screen sources, and resolved faceplate definitions with their graphics.
+                </p>
+                <button
+                  type="button"
+                  aria-describedby="vci-export-contents"
+                  disabled={busy !== null || !currentPreview || !("plan" in currentPreview)}
+                  onClick={() => void saveArchive()}
+                >
+                  {busy === "exporting" ? "Saving archive…" : "Save as .deifinu ZIP"}
+                </button>
+                {savedArchive && <p role="status">Saved {savedArchive}.</p>}
               </div>
             </fieldset>
           )}

@@ -1,9 +1,69 @@
+import type { BundleInventory, BundleResourceCoverage } from "../bundle/types";
 import type { BundleState } from "../store";
 import { strings } from "../strings";
 import { BundleSummary } from "./BundleSummary";
 import { ScreenInspector } from "./ScreenInspector";
 
 const text = strings.open;
+
+const resourceScopes: Record<BundleResourceCoverage["scope"], string> = {
+  wholeDevice: "Whole-device capture",
+  partial: "Partial device capture",
+  unknown: "Device scope unknown",
+};
+
+function humanize(value: string): string {
+  const words = value.replace(/([a-z])([A-Z])/g, "$1 $2");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function Resources({ coverage }: { coverage: BundleResourceCoverage }) {
+  return (
+    <section aria-labelledby="resources-heading">
+      <h2 id="resources-heading">Resource coverage</h2>
+      <p>
+        {resourceScopes[coverage.scope]} · {coverage.referenceIssues}{" "}
+        {coverage.referenceIssues === 1 ? "reference issue" : "reference issues"}
+      </p>
+      {coverage.languages.length > 0 && (
+        <p>Resource languages · {coverage.languages.join(", ")}</p>
+      )}
+      <dl>
+        {coverage.categories.map(({ kind, status, count, detail }) => (
+          <div key={kind}>
+            <dt>{humanize(kind)}</dt>
+            <dd>
+              {humanize(status)}
+              {count === null ? "" : ` · ${String(count)}`}
+              {detail && <p className="muted">{detail}</p>}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
+function Report({ inventory }: { inventory: BundleInventory }) {
+  const { resources, faceplates } = inventory;
+  return (
+    <>
+      {faceplates !== null && (
+        <section aria-labelledby="faceplate-coverage-heading">
+          <h2 id="faceplate-coverage-heading">Faceplate coverage</h2>
+          <dl>
+            <div><dt>Resolved instances</dt><dd>{faceplates.resolved}</dd></div>
+            <div><dt>Missing instances</dt><dd>{faceplates.missing}</dd></div>
+            <div><dt>Conflicts</dt><dd>{faceplates.conflicts}</dd></div>
+            <div><dt>Embedded definitions</dt><dd>{faceplates.types}</dd></div>
+            <div><dt>Missing graphics</dt><dd>{faceplates.missingGraphics}</dd></div>
+          </dl>
+        </section>
+      )}
+      {resources !== null && <Resources coverage={resources} />}
+    </>
+  );
+}
 
 function statusMessage(state: BundleState): string {
   if (state.status === "loading") return text.loading;
@@ -29,9 +89,17 @@ export function BundleView({ state }: { state: BundleState }) {
           </ul>
         </div>
       )}
-      {state.status === "ready" && <BundleSummary bundle={state.bundle} />}
-      {state.status === "ready" && state.bundle.screens.length > 0 && (
-        <ScreenInspector screens={state.bundle.screens} />
+      {state.status === "ready" && (
+        <>
+          <BundleSummary bundle={state.bundle} />
+          {state.bundle.screens.length > 0 && (
+            <ScreenInspector
+              screens={state.bundle.screens}
+              faceplates={state.bundle.faceplates}
+            />
+          )}
+          {state.bundle.inventory !== null && <Report inventory={state.bundle.inventory} />}
+        </>
       )}
     </>
   );

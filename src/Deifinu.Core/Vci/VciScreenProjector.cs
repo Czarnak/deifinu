@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -23,7 +24,13 @@ public sealed record VciScreenNode(
     IReadOnlyDictionary<string, object?> Properties,
     VciScreenGeometry? Geometry,
     IReadOnlyList<VciScreenNode> Children
-);
+)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VciFaceplateLink? Faceplate { get; init; }
+}
+
+public sealed record VciFaceplateLink(string Status, string? Path, string? ContentHash);
 
 public sealed record VciScreenPoint(double X, double Y);
 

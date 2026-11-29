@@ -29,7 +29,9 @@ internal sealed class VciSourceReader
         }
         _remainingBytes -= bytes.Length;
 
-        if (!path.EndsWith(".hmi.yml", StringComparison.OrdinalIgnoreCase))
+        var libraryMetadata = path.EndsWith(".libinfo", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith(".libint", StringComparison.OrdinalIgnoreCase);
+        if (!path.EndsWith(".hmi.yml", StringComparison.OrdinalIgnoreCase) && !libraryMetadata)
         {
             return new VciSource(path, bytes, null, false, null);
         }
@@ -43,7 +45,7 @@ internal sealed class VciSourceReader
             using var reader = new StreamReader(stream, new UTF8Encoding(false, true));
             var yaml = reader.ReadToEnd();
             (version, directExport) = ReadHeader(yaml);
-            if (version != SupportedVersion)
+            if (!libraryMetadata && version != SupportedVersion)
             {
                 diagnostics.Add(
                     new(

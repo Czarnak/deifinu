@@ -1,5 +1,5 @@
 import { errorMessage } from "../errorMessage";
-import type { Bundle, ScreenView } from "../generated/types";
+import type { Bundle, FaceplateRef, ScreenView } from "../generated/types";
 import {
   validateBundleManifest,
   validateScenarioFile,
@@ -7,12 +7,19 @@ import {
   type ValidationResult,
 } from "../schema/validate";
 import { strings } from "../strings";
-import type { BundleEntry, BundleResult, BundleScenario } from "./types";
+import type {
+  BundleEntry,
+  BundleFaceplate,
+  BundleInventory,
+  BundleResourceCoverage,
+  BundleResult,
+  BundleScenario,
+} from "./types";
 
 const MANIFEST = "bundle.json";
 const MIB = 1024 * 1024;
 const MAX_JSON_FILE_SIZE = 16 * MIB;
-const MAX_SCREEN_JSON_SIZE = 64 * MIB;
+const MAX_PROJECTION_JSON_SIZE = 64 * MIB;
 
 type FileResult<T> =
   | { ok: true; value: T }
@@ -30,7 +37,7 @@ async function readJsonFile<T>(
     ok: false,
     errors: [
       limit < MAX_JSON_FILE_SIZE
-        ? `${name}: screen JSON exceeds the 64 MiB bundle limit`
+        ? `${name}: projection JSON exceeds the 64 MiB bundle limit`
         : `${name}: JSON exceeds the 16 MiB file limit`,
     ],
     sizeLimit: true,
@@ -98,16 +105,23 @@ function listedFiles({ contents }: Bundle): { where: string; path: string }[] {
       where: `contents.screens[${String(i)}]`,
       path,
     })),
-    ...contents.faceplates.map(({ path }, i) => ({
-      where: `contents.faceplates[${String(i)}].path`,
-      path,
-    })),
+    ...contents.faceplates.flatMap(({ path, files }, i) => [
+      { where: `contents.faceplates[${String(i)}].path`, path },
+      ...(files ?? []).map((path, fileIndex) => ({
+        where: `contents.faceplates[${String(i)}].files[${String(fileIndex)}]`,
+        path,
+      })),
+    ]),
     ...contents.scenarios.map((path, i) => ({
       where: `contents.scenarios[${String(i)}]`,
       path,
     })),
     ...(contents.sources ?? []).map((path, i) => ({
       where: `contents.sources[${String(i)}]`,
+      path,
+    })),
+    ...(contents.resources ?? []).map((path, i) => ({
+      where: `contents.resources[${String(i)}]`,
       path,
     })),
     ...(contents.inventory === undefined
@@ -133,6 +147,94 @@ async function readListedJson<T>(
     if (!file.ok && file.sizeLimit) break;
   }
   return loaded;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validateFaceplateDefinition(
+  value: unknown,
+): ValidationResult<Readonly<Record<string, unknown>>> {
+  return isRecord(value)
+    ? { ok: true, value }
+    : { ok: false, errors: ["expected a faceplate definition object"] };
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function readResourceCoverage(value: unknown): BundleResourceCoverage | null {
+  if (!isRecord(value)) return null;
+  const { scope, languages, categories, referenceIssues } = value;
+  if (
+    (scope !== "wholeDevice" && scope !== "partial" && scope !== "unknown") ||
+    !Array.isArray(languages) ||
+    !languages.every((language: unknown) => typeof language === "string") ||
+    !Array.isArray(categories) ||
+    !Array.isArray(referenceIssues)
+  ) return null;
+
+  const coverage: BundleResourceCoverage = {
+    scope,
+    languages,
+    categories: [],
+    referenceIssues: referenceIssues.filter(
+      (issue: unknown) => !isRecord(issue) ||
+        (issue.status !== "empty" && issue.status !== "builtIn"),
+    ).length,
+  };
+  for (const entry of categories as unknown[]) {
+    if (!isRecord(entry)) return null;
+    const { kind, status, count, detail } = entry;
+    if (typeof kind !== "string" || typeof status !== "string" ||
+        (count !== null && !isCount(count)) ||
+        (detail !== null && typeof detail !== "string")) return null;
+    coverage.categories.push({ kind, status, count, detail });
+  }
+  return coverage;
+}
+
+function validateInventory(value: unknown): ValidationResult<BundleInventory> {
+  if (!isRecord(value)) return { ok: false, errors: ["expected an inventory report object"] };
+  const resources = readResourceCoverage(value.resources);
+  if (value.resources != null && resources === null)
+    return { ok: false, errors: ["invalid resource coverage"] };
+
+  let faceplates: BundleInventory["faceplates"] = null;
+  if (value.faceplates != null) {
+    if (!isRecord(value.faceplates)) return { ok: false, errors: ["invalid faceplate coverage"] };
+    const { resolved, missing, conflicts, types, missingGraphics } = value.faceplates;
+    if (!isCount(resolved) || !isCount(missing) || !isCount(conflicts) ||
+        !isCount(types) || !isCount(missingGraphics))
+      return { ok: false, errors: ["invalid faceplate coverage counts"] };
+    faceplates = { resolved, missing, conflicts, types, missingGraphics };
+  }
+  return { ok: true, value: { resources, faceplates } };
+}
+
+function validateFaceplateLinks(
+  screen: ScreenView,
+  faceplates: ReadonlyMap<string, BundleFaceplate>,
+): string[] {
+  const pending = [screen.root];
+  const problems = new Set<string>();
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!node) break;
+    const resolution = node.faceplate;
+    if (resolution?.status === "resolved") {
+      const embedded = resolution.path === null ? undefined : faceplates.get(resolution.path);
+      if (embedded === undefined)
+        problems.add(`missing embedded definition ${JSON.stringify(resolution.path)}`);
+      else if (resolution.contentHash !== null && embedded.reference.contentHash !== undefined &&
+          resolution.contentHash.toLowerCase() !== embedded.reference.contentHash.toLowerCase())
+        problems.add(`content hash differs for definition ${JSON.stringify(resolution.path)}`);
+    }
+    for (const child of node.children) pending.push(child);
+  }
+  return [...problems];
 }
 
 /** Opens a bundle and validates the manifest, its listed files and the supported JSON payloads. */
@@ -172,12 +274,13 @@ export async function readBundle(
   const loadedScenarios = await readListedJson(
     contents.scenarios, files, root, validateScenarioFile,
   );
+  const budget = { remaining: MAX_PROJECTION_JSON_SIZE };
   const loadedScreens = await readListedJson(
     schemaVersion === "0.2" ? contents.screens : [],
     files,
     root,
     validateScreenView,
-    { remaining: MAX_SCREEN_JSON_SIZE },
+    budget,
   );
 
   const scenarios: BundleScenario[] = [];
@@ -186,6 +289,36 @@ export async function readBundle(
     if (item.file.ok)
       scenarios.push({ path: item.path, scenario: item.file.value });
     else invalid.push(...item.file.errors);
+  }
+
+  const faceplateRefs = new Map<string, FaceplateRef>();
+  if (schemaVersion === "0.2") {
+    for (const reference of contents.faceplates) {
+      if (faceplateRefs.has(reference.path))
+        invalid.push(`bundle.json: duplicate faceplate definition path ${JSON.stringify(reference.path)}`);
+      else
+        faceplateRefs.set(reference.path, reference);
+    }
+  }
+  const loadedFaceplates = await readListedJson(
+    [...faceplateRefs.keys()], files, root, validateFaceplateDefinition, budget,
+  );
+  const faceplates = new Map<string, BundleFaceplate>();
+  for (const { path, file } of loadedFaceplates) {
+    const reference = faceplateRefs.get(path);
+    if (!file.ok) invalid.push(...file.errors);
+    else if (reference !== undefined)
+      faceplates.set(path, { reference, definition: file.value });
+  }
+
+  let inventory: BundleInventory | null = null;
+  if (schemaVersion === "0.2" && contents.inventory !== undefined) {
+    const entry = files.get(root + contents.inventory);
+    if (entry !== undefined) {
+      const result = await readJsonFile(entry, contents.inventory, validateInventory, budget);
+      if (!result.ok) invalid.push(...result.errors);
+      else inventory = result.value;
+    }
   }
 
   const screens: ScreenView[] = [];
@@ -207,6 +340,8 @@ export async function readBundle(
     } else {
       screens.push(screen);
       screenSources.add(screen.sourcePath);
+      for (const problem of validateFaceplateLinks(screen, faceplates))
+        invalid.push(strings.bundleErrors.invalid(path, problem));
     }
   }
 
@@ -219,6 +354,8 @@ export async function readBundle(
       manifest: manifest.value,
       scenarios,
       screens,
+      faceplates,
+      inventory,
     },
   };
 }

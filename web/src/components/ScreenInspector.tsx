@@ -1,7 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
+import type { BundleFaceplate } from "../bundle";
 import type { ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
+import { FaceplateDefinition } from "./FaceplateDefinition";
 import "./screenInspector.css";
+
+const noFaceplates: ReadonlyMap<string, BundleFaceplate> = new Map();
 
 interface IndexedNode {
   node: ScreenNode;
@@ -161,7 +165,12 @@ function Wireframe({ screen, nodes, selected, showHidden, onSelect }: WireframeP
   );
 }
 
-function Properties({ node }: { node: ScreenNode }) {
+function Properties({ node, faceplates }: {
+  node: ScreenNode;
+  faceplates: ReadonlyMap<string, BundleFaceplate>;
+}) {
+  const resolution = node.faceplate;
+  const embedded = resolution?.path ? faceplates.get(resolution.path) : undefined;
   return (
     <div className="screen-inspector__properties">
       <p className="screen-inspector__selected-name" aria-live="polite">{node.name}</p>
@@ -176,7 +185,7 @@ function Properties({ node }: { node: ScreenNode }) {
         </div>
         {node.faceplateType !== null && (
           <div className="screen-inspector__property">
-            <dt>Faceplate type</dt>
+            <dt>Contained type</dt>
             <dd><code>{node.faceplateType}</code></dd>
           </div>
         )}
@@ -190,11 +199,21 @@ function Properties({ node }: { node: ScreenNode }) {
       {node.kind === "item" && node.geometry === null && (
         <p className="muted">No wireframe geometry available.</p>
       )}
+      {resolution && (
+        <FaceplateDefinition
+          key={resolution.path ?? resolution.status}
+          resolution={resolution}
+          embedded={embedded}
+        />
+      )}
     </div>
   );
 }
 
-function ScreenDocument({ screen }: { screen: ScreenView }) {
+function ScreenDocument({ screen, faceplates }: {
+  screen: ScreenView;
+  faceplates: ReadonlyMap<string, BundleFaceplate>;
+}) {
   const indexed = useMemo(() => indexNodes(screen.root), [screen.root]);
   const [selectedId, setSelectedId] = useState(screen.root.id);
   const [expanded, setExpanded] = useState(() => new Set(indexed
@@ -208,7 +227,11 @@ function ScreenDocument({ screen }: { screen: ScreenView }) {
   const selected = indexed.find(({ node }) => node.id === selectedId)?.node ?? screen.root;
   const items = indexed.filter(({ node }) => node.kind === "item");
   const groups = indexed.filter(({ node }) => node.kind === "group");
-  const faceplates = items.filter(({ node }) => node.faceplateType !== null);
+  const references = items.filter(({ node }) => node.faceplateType !== null);
+  const hasResolution = references.some(({ node }) => node.faceplate !== undefined);
+  const resolved = references.filter(({ node }) =>
+    node.faceplate?.status === "resolved" && node.faceplate.path !== null && faceplates.has(node.faceplate.path),
+  );
 
   useEffect(() => {
     if (!reveal || !tree.current) return;
@@ -238,7 +261,10 @@ function ScreenDocument({ screen }: { screen: ScreenView }) {
   return (
     <>
       <div className="screen-inspector__view-controls">
-        <p className="muted">{items.length} objects · {groups.length} groups · {faceplates.length} faceplate references</p>
+        <p className="muted">
+          {items.length} objects · {groups.length} groups · {references.length} faceplate references
+          {hasResolution && <> · {resolved.length} resolved</>}
+        </p>
         <label>
           <input
             type="checkbox"
@@ -281,7 +307,7 @@ function ScreenDocument({ screen }: { screen: ScreenView }) {
         </section>
         <section className="screen-inspector__panel" aria-label="Object properties">
           <h3>Properties</h3>
-          <Properties node={selected} />
+          <Properties node={selected} faceplates={faceplates} />
         </section>
       </div>
       {screen.diagnostics.length > 0 && (
@@ -296,7 +322,10 @@ function ScreenDocument({ screen }: { screen: ScreenView }) {
   );
 }
 
-export function ScreenInspector({ screens }: { screens: readonly ScreenView[] }) {
+export function ScreenInspector({ screens, faceplates = noFaceplates }: {
+  screens: readonly ScreenView[];
+  faceplates?: ReadonlyMap<string, BundleFaceplate>;
+}) {
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
@@ -325,7 +354,7 @@ export function ScreenInspector({ screens }: { screens: readonly ScreenView[] })
           </label>
         )}
       </div>
-      <ScreenDocument screen={active} key={active.sourcePath} />
+      <ScreenDocument screen={active} faceplates={faceplates} key={active.sourcePath} />
     </section>
   );
 }

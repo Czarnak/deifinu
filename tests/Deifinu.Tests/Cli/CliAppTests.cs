@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text.Json;
 using Deifinu.Cli;
 using Deifinu.Contracts.Host;
@@ -118,10 +119,12 @@ public sealed class CliAppTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, 2)]
-    [InlineData(true, 1)]
+    [InlineData(false, false, 2)]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 1)]
     public async Task VciBundleWritesTheSelectedScreensWithoutStartingAWorker(
         bool selectOne,
+        bool zip,
         int screenCount
     )
     {
@@ -144,16 +147,24 @@ public sealed class CliAppTests : IDisposable
                     """
                 );
             }
-            var destination = Path.Combine(temporary.FullName, "bundle");
-            string[] args = selectOne
-                ? ["vci", "bundle", workspace.FullName, destination, "--screen", "Overview"]
-                : ["vci", "bundle", workspace.FullName, destination];
+            var destination = Path.Combine(temporary.FullName, "bundle.deifinu");
+            List<string> args = ["vci", "bundle", workspace.FullName, destination];
+            if (selectOne)
+            {
+                args.AddRange(["--screen", "Overview"]);
+            }
+            if (zip)
+            {
+                args.Add("--zip");
+            }
 
-            Assert.Equal(0, await Run(args));
+            Assert.Equal(0, await Run(args.ToArray()));
 
-            using var manifest = JsonDocument.Parse(
-                File.ReadAllText(Path.Combine(destination, "bundle.json"))
-            );
+            using var archive = zip ? ZipFile.OpenRead(destination) : null;
+            using var manifestFile = archive is not null
+                ? archive.GetEntry("bundle.json")!.Open()
+                : File.OpenRead(Path.Combine(destination, "bundle.json"));
+            using var manifest = JsonDocument.Parse(manifestFile);
             var selected = manifest.RootElement.GetProperty("contents").GetProperty("screens");
             Assert.Equal(screenCount, selected.GetArrayLength());
             Assert.Empty(_error.ToString());

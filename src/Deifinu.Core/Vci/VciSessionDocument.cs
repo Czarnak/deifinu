@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Deifinu.Core.Faceplates;
 using YamlDotNet.RepresentationModel;
 
 namespace Deifinu.Core.Vci;
@@ -112,7 +113,8 @@ public sealed class VciSessionDocument
     public VciSessionBundle Write(
         string outputDirectory,
         IReadOnlyList<string> selected,
-        IReadOnlyList<string> excluded
+        IReadOnlyList<string> excluded,
+        FaceplateRegistry? registry = null
     )
     {
         var selection = Select(selected, excluded);
@@ -128,7 +130,7 @@ public sealed class VciSessionDocument
         var stage = Directory.CreateDirectory(Path.Combine(parent, $".deifinu-{Guid.NewGuid():N}"));
         try
         {
-            var entries = WriteBundle(stage.FullName, selection);
+            var entries = WriteBundle(stage.FullName, selection, registry);
             Directory.Move(stage.FullName, output);
             return new VciSessionBundle(output, entries);
         }
@@ -142,7 +144,11 @@ public sealed class VciSessionDocument
         }
     }
 
-    private IReadOnlyList<string> WriteBundle(string stage, VciSessionSelection selection)
+    private IReadOnlyList<string> WriteBundle(
+        string stage,
+        VciSessionSelection selection,
+        FaceplateRegistry? registry
+    )
     {
         const string inventoryPath = "reports/inventory.json";
         const string manifestPath = "bundle.json";
@@ -151,6 +157,23 @@ public sealed class VciSessionDocument
         var diagnostics = new List<VciDiagnostic>();
         var languages = new SortedSet<string>(StringComparer.Ordinal);
         var devices = new HashSet<string>(PathComparer);
+        var selectedPackages = selection.Screens.Select(picked => _packages[picked.Path]).ToArray();
+        var resources = VciDeviceResources.Collect(
+            _workspace,
+            selectedPackages.Select(VciDeviceResources.ScreenDevice).Distinct(PathComparer).ToArray(),
+            selectedPackages
+        );
+        languages.UnionWith(resources.Report.Languages.Where(language => LanguageCode.IsMatch(language)));
+        var resourcePaths = resources.Sources.Select(source =>
+        {
+            var path = "source/" + source.Path;
+            using var file = CreateFile(stage, path);
+            file.Write(source.Content.Span);
+            return path;
+        }).ToArray();
+        var resourceSet = resources.Sources.Select(source => source.Path).ToHashSet(PathComparer);
+        diagnostics.AddRange(Diagnostics.Where(diagnostic => resourceSet.Contains(diagnostic.Path)));
+        var faceplates = new FaceplateBundle(stage, registry);
         long screenJsonBytes = 0;
         foreach (var picked in selection.Screens)
         {
@@ -182,6 +205,7 @@ public sealed class VciSessionDocument
                 viewPath,
                 view with
                 {
+                    Root = faceplates.Link(view.Root),
                     Diagnostics = view.Diagnostics
                         .Concat(_catalog[picked.Path].Diagnostics)
                         .Concat(fileDiagnostics.Select(diagnostic => diagnostic.Message))
@@ -196,7 +220,12 @@ public sealed class VciSessionDocument
             views.Add(viewPath);
         }
 
-        WriteJson(stage, inventoryPath, new { selection.Screens, Diagnostics = diagnostics });
+        WriteJson(
+            stage,
+            inventoryPath,
+            new { selection.Screens, Diagnostics = diagnostics, Resources = resources.Report, Faceplates = faceplates.Report },
+            MaximumJsonFileBytes
+        );
         WriteJson(
             stage,
             manifestPath,
@@ -213,22 +242,23 @@ public sealed class VciSessionDocument
                     DeviceType = (string?)null,
                 },
                 Languages = languages,
-                Registry = (string?)null,
+                Registry = registry?.Name,
                 Contents = new
                 {
                     Screens = views,
                     Sources = rawPaths,
+                    Resources = resourcePaths,
                     Inventory = inventoryPath,
-                    Faceplates = Array.Empty<object>(),
+                    Faceplates = faceplates.References,
                     Scenarios = Array.Empty<string>(),
                 },
             },
             MaximumJsonFileBytes
         );
-        return [manifestPath, .. views, .. rawPaths, inventoryPath];
+        return [manifestPath, .. views, .. rawPaths, .. resourcePaths, .. faceplates.Paths, inventoryPath];
     }
 
-    private void ValidateOutput(string output)
+    internal void ValidateOutput(string output)
     {
         var parent = Path.GetDirectoryName(output);
         if (parent is null)
@@ -340,5 +370,108 @@ public sealed class VciSessionDocument
             throw new IOException("A bundle JSON file exceeds the 16 MiB limit.");
         }
         return file.Length;
+    }
+
+    private sealed record FaceplateReference(
+        string Type,
+        string Version,
+        string ContainedType,
+        string ContentHash,
+        string? VersionGuid,
+        string Path,
+        IReadOnlyList<string> Files
+    );
+
+    private sealed record FaceplateReport(int Resolved, int Missing, int Conflicts, int Types, int MissingGraphics);
+
+    private sealed class FaceplateBundle(string stage, FaceplateRegistry? registry)
+    {
+        private readonly Dictionary<string, VciFaceplateLink> _links = new(StringComparer.Ordinal);
+        private readonly List<FaceplateReference> _references = [];
+        private int _resolved;
+        private int _missing;
+        private int _conflicts;
+        private int _missingGraphics;
+
+        public IReadOnlyList<FaceplateReference> References => _references;
+
+        public IEnumerable<string> Paths =>
+            _references.SelectMany(reference => reference.Files.Prepend(reference.Path));
+
+        public FaceplateReport Report => new(_resolved, _missing, _conflicts, _references.Count, _missingGraphics);
+
+        public VciScreenNode Link(VciScreenNode node)
+        {
+            var link = node.FaceplateType is { } token ? Resolve(token) : null;
+            switch (link?.Status)
+            {
+                case "resolved": _resolved++; break;
+                case "conflict": _conflicts++; break;
+                case "missing": _missing++; break;
+            }
+            return node with
+            {
+                Faceplate = link,
+                Children = node.Children.Count == 0 ? node.Children : node.Children.Select(Link).ToArray(),
+            };
+        }
+
+        private VciFaceplateLink Resolve(string token)
+        {
+            if (_links.TryGetValue(token, out var existing))
+            {
+                return existing;
+            }
+
+            var resolution = registry?.Resolve(token);
+            var link = resolution?.Entry is { } entry
+                ? Embed(entry)
+                : new VciFaceplateLink(
+                    resolution?.Status == FaceplateResolutionStatus.Conflict ? "conflict" : "missing",
+                    null,
+                    null
+                );
+            _links.Add(token, link);
+            return link;
+        }
+
+        private VciFaceplateLink Embed(FaceplateEntry entry)
+        {
+            var index = (_references.Count + 1).ToString("D4", CultureInfo.InvariantCulture);
+            var folder = $"faceplates/{index}/{entry.ContentHash}";
+            var definition = $"{folder}/definition.json";
+            var assets = new List<string>();
+            foreach (var source in entry.Files)
+            {
+                var isDefinition = source.RelativePath == "definition.json";
+                if (!isDefinition && !source.RelativePath.StartsWith("graphics/", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                if (isDefinition && source.Content.Length > MaximumJsonFileBytes)
+                {
+                    throw new IOException("A faceplate definition exceeds the 16 MiB JSON limit.");
+                }
+                var path = $"{folder}/{source.RelativePath}";
+                using var file = CreateFile(stage, path);
+                file.Write(source.Content.Span);
+                if (!isDefinition)
+                {
+                    assets.Add(path);
+                }
+            }
+            if (!File.Exists(Path.Combine(stage, definition)))
+            {
+                throw new IOException("A selected registry entry is missing its faceplate definition.");
+            }
+            _references.Add(
+                new FaceplateReference(
+                    entry.Type, entry.Version, entry.ContainedType, entry.ContentHash,
+                    entry.VersionGuid?.ToString(), definition, assets
+                )
+            );
+            _missingGraphics += entry.MissingGraphics.Count;
+            return new VciFaceplateLink("resolved", definition, entry.ContentHash);
+        }
     }
 }

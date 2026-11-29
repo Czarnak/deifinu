@@ -72,7 +72,7 @@
       },
       "contents": {
         "type": "object",
-        "properties": { "sources": false, "inventory": false }
+        "properties": { "sources": false, "inventory": false, "resources": false }
       }
     }
   },
@@ -138,6 +138,12 @@
         "inventory": {
           "description": "Optional path to the inventory report in a 0.2 bundle.",
           "$ref": "common.schema.json#/$defs/relativePath"
+        },
+        "resources": {
+          "description": "Captured resource files in a 0.2 bundle.",
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/relativePath" },
+          "uniqueItems": true
         }
       }
     },
@@ -154,7 +160,16 @@
           "minLength": 1
         },
         "version": { "$ref": "common.schema.json#/$defs/semverLike" },
-        "path": { "$ref": "common.schema.json#/$defs/relativePath" }
+        "path": { "$ref": "common.schema.json#/$defs/relativePath" },
+        "containedType": { "type": "string", "minLength": 1 },
+        "contentHash": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
+        "versionGuid": { "type": ["string", "null"], "minLength": 1 },
+        "files": {
+          "description": "Packaged source companions and assets for this definition.",
+          "type": "array",
+          "items": { "$ref": "common.schema.json#/$defs/relativePath" },
+          "uniqueItems": true
+        }
       }
     }
   }

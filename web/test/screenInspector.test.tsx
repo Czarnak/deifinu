@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { FaceplateDefinition } from "../src/components/FaceplateDefinition";
 import { ScreenInspector } from "../src/components/ScreenInspector";
 import type { ScreenNode, ScreenView } from "../src/generated/types";
 
@@ -67,5 +68,44 @@ describe("ScreenInspector", () => {
     expect(html).toContain("No geometry for VendorObject.");
     expect(html).toContain("&lt;b&gt;Literal&lt;/b&gt;");
     expect(html).not.toContain("<b>Literal</b>");
+  });
+});
+
+describe("FaceplateDefinition", () => {
+  const path = "faceplates/Demo/definition.json";
+
+  it("shows the exact embedded version, content hash and inspectable capture sections", () => {
+    const html = renderToStaticMarkup(
+      <FaceplateDefinition
+        resolution={{ status: "resolved", path, contentHash: "hash-test" }}
+        embedded={{
+          reference: { type: "Demo", version: "1.2.3", path },
+          definition: {
+            interface: [{ name: "Input", tagType: "Bool" }],
+            screenItems: [{ type: "Button" }, { type: "Text" }],
+          },
+        }}
+      />,
+    );
+
+    expect(html).toContain("Resolved");
+    expect(html).toContain("<code>Demo</code>");
+    expect(html).toContain("<code>1.2.3</code>");
+    expect(html).toContain("hash-test");
+    expect(html).toContain("Interface (1)");
+    expect(html).toContain("Screen objects (2)");
+    expect(html).toContain("Raw definition");
+  });
+
+  it.each([
+    ["missing", "Definition missing"],
+    ["conflict", "Conflicting definitions"],
+  ] as const)("reports a %s definition without inventing a version", (status, label) => {
+    const html = renderToStaticMarkup(
+      <FaceplateDefinition resolution={{ status, path: null, contentHash: null }} />,
+    );
+
+    expect(html).toContain(label);
+    expect(html).not.toContain("<dt>Version</dt>");
   });
 });

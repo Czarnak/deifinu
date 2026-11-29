@@ -41,6 +41,8 @@ public static class VciWorkspaceReader
             )
             .Where(file =>
                 IsSimaticSd(file.Path)
+                || HasSuffix(file.Path, ".libinfo")
+                || HasSuffix(file.Path, ".libint")
                 || file.Path.Equals(LanguagePath, StringComparison.OrdinalIgnoreCase)
                 || file.Path.Equals(ExportFormatsPath, StringComparison.OrdinalIgnoreCase)
             )

@@ -43,6 +43,12 @@
         "kind": { "enum": ["screen", "layer", "group", "item"] },
         "visible": { "type": "boolean" },
         "faceplateType": { "type": ["string", "null"] },
+        "faceplate": {
+          "anyOf": [
+            { "$ref": "#/$defs/faceplateResolution" },
+            { "type": "null" }
+          ]
+        },
         "properties": {
           "type": "object",
           "additionalProperties": true
@@ -56,6 +62,25 @@
         "children": {
           "type": "array",
           "items": { "$ref": "#/$defs/screenNode" }
+        }
+      }
+    },
+    "faceplateResolution": {
+      "title": "FaceplateResolution",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "path", "contentHash"],
+      "properties": {
+        "status": { "enum": ["resolved", "missing", "conflict"] },
+        "path": {
+          "anyOf": [
+            { "$ref": "common.schema.json#/$defs/relativePath" },
+            { "type": "null" }
+          ]
+        },
+        "contentHash": {
+          "type": ["string", "null"],
+          "pattern": "^[A-Fa-f0-9]{64}$"
         }
       }
     },

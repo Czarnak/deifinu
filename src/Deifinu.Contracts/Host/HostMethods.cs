@@ -9,4 +9,11 @@ public static class HostMethods
     public const string PlanVciSession = "host.vci.planSession";
     public const string BuildVciSession = "host.vci.buildSession";
     public const string ReadVciSessionFile = "host.vci.readSessionFile";
+    public const string ExportVciSession = "host.vci.exportSession";
+    public const string GetFaceplateRegistry = "host.faceplates.registry";
+    public const string PickFaceplateRegistry = "host.faceplates.pickRegistry";
+    public const string ImportFaceplateCapture = "host.faceplates.importCapture";
+    public const string RememberFaceplateRegistry = "host.faceplates.rememberRegistry";
+    public const string ClearFaceplateRegistry = "host.faceplates.clearRegistry";
+    public const string ChooseFaceplateContent = "host.faceplates.chooseContent";
 }

@@ -75,6 +75,68 @@ function sessionFiles(): Record<string, string> {
   };
 }
 
+const faceplatePath = "faceplates/Example/1.0.0/definition.json";
+const assetPath = "faceplates/Example/1.0.0/assets/Example.svg";
+const resourcePath = "source/Panel/HMI tags/Example.hmi.yml";
+const hash = "ab".repeat(32);
+const faceplateReference = {
+  type: "Example",
+  version: "1.0.0",
+  path: faceplatePath,
+  containedType: "Example_V_1_0_0",
+  contentHash: hash,
+  versionGuid: null,
+  files: [assetPath],
+};
+const faceplateDefinition = { name: "Example", width: 100, height: 50 };
+
+function enrichedSessionFiles(
+  resolutionPath = faceplatePath,
+  contentHash = hash,
+): Record<string, string> {
+  return {
+    ...sessionFiles(),
+    "bundle.json": JSON.stringify({
+      ...manifest,
+      contents: {
+        ...manifest.contents,
+        faceplates: [faceplateReference],
+        resources: [resourcePath],
+      },
+    }),
+    [screenViewPath]: JSON.stringify({
+      ...screen,
+      root: {
+        ...screen.root,
+        children: screen.root.children.map((node) => ({
+          ...node,
+          objectType: "HmiFaceplateContainer",
+          faceplateType: faceplateReference.containedType,
+          faceplate: { status: "resolved", path: resolutionPath, contentHash },
+        })),
+      },
+    }),
+    [faceplatePath]: JSON.stringify(faceplateDefinition),
+    [assetPath]: "<svg/>",
+    [resourcePath]: "#Version: 2.0",
+    [inventoryPath]: JSON.stringify({
+      resources: {
+        scope: "partial",
+        languages: ["en-US"],
+        categories: [{
+          kind: "tagTables",
+          status: "available",
+          count: 1,
+          files: ["Panel/HMI tags/Example.hmi.yml"],
+          detail: null,
+        }],
+        referenceIssues: [{ target: "ExampleReference" }],
+      },
+      faceplates: { resolved: 1, missing: 0, conflicts: 0, types: 1, missingGraphics: 0 },
+    }),
+  };
+}
+
 async function expectErrors(files: Record<string, string>): Promise<string[]> {
   const result = await readBundle(memoryEntries(files));
   if (result.ok) throw new Error("expected the session bundle to be rejected");
@@ -212,5 +274,59 @@ describe("VCI session bundles", () => {
 
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.bundle.screens).toEqual([]);
+  });
+});
+
+describe("embedded faceplates and resources", () => {
+  it("loads faceplate definitions and summarizes inventory without reading resource assets", async () => {
+    const entries = memoryEntries(enrichedSessionFiles()).map((entry) =>
+      entry.path === assetPath || entry.path === resourcePath
+        ? { ...entry, read: () => { throw new Error("assets are file metadata only"); } }
+        : entry,
+    );
+    const result = await readBundle(entries);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.bundle.faceplates.get(faceplatePath)).toEqual({
+      reference: faceplateReference,
+      definition: faceplateDefinition,
+    });
+    expect(result.bundle.inventory).toEqual({
+      resources: {
+        scope: "partial",
+        languages: ["en-US"],
+        categories: [{ kind: "tagTables", status: "available", count: 1, detail: null }],
+        referenceIssues: 1,
+      },
+      faceplates: { resolved: 1, missing: 0, conflicts: 0, types: 1, missingGraphics: 0 },
+    });
+  });
+
+  it.each([
+    [assetPath, "contents.faceplates[0].files[0]"],
+    [resourcePath, "contents.resources[0]"],
+  ])("requires listed file %s", async (file, location) => {
+    const files = enrichedSessionFiles();
+    delete files[file];
+
+    expect(await expectErrors(files)).toContain(
+      `bundle.json: ${location}: file "${file}" is listed but missing from the bundle folder`,
+    );
+  });
+
+  it("rejects a resolved faceplate whose content hash differs from the embedded definition", async () => {
+    expect(
+      await expectErrors(enrichedSessionFiles(faceplatePath, "cd".repeat(32))),
+    ).toContain(`${screenViewPath}: content hash differs for definition "${faceplatePath}"`);
+  });
+
+  it("rejects an array instead of a faceplate definition object", async () => {
+    const files = enrichedSessionFiles();
+    files[faceplatePath] = "[]";
+
+    expect(await expectErrors(files)).toContain(
+      `${faceplatePath}: expected a faceplate definition object`,
+    );
   });
 });

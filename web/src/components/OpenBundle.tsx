@@ -4,6 +4,7 @@ import {
   entriesFromFileList,
   type BundleEntry,
 } from "../bundle";
+import { entriesFromArchive } from "../bundle/fromArchive";
 import { strings } from "../strings";
 
 const text = strings.open;
@@ -15,9 +16,10 @@ interface OpenBundleProps {
   onOpen: (entries: BundleEntry[] | Promise<BundleEntry[]>) => void;
 }
 
-/** The "Open bundle" button and the drop zone around it. The button does everything dropping does. */
+/** Opens a bundle folder or a portable ZIP archive from the picker or drop zone. */
 export function OpenBundle({ onOpen }: OpenBundleProps) {
   const input = useRef<HTMLInputElement>(null);
+  const archiveInput = useRef<HTMLInputElement>(null);
   const [isDragging, setDragging] = useState(false);
 
   const dragOver = (event: DragEvent): void => {
@@ -33,7 +35,17 @@ export function OpenBundle({ onOpen }: OpenBundleProps) {
   const drop = (event: DragEvent): void => {
     event.preventDefault();
     setDragging(false);
-    onOpen(entriesFromDataTransfer(event.dataTransfer.items));
+    const { files, items } = event.dataTransfer;
+    const file = files.length === 1 ? files[0] : undefined;
+    if (
+      file
+      && /\.(deifinu|zip)$/i.test(file.name)
+      && items[0]?.webkitGetAsEntry()?.isDirectory !== true
+    ) {
+      onOpen(entriesFromArchive(file));
+    } else {
+      onOpen(entriesFromDataTransfer(items));
+    }
   };
 
   return (
@@ -48,6 +60,9 @@ export function OpenBundle({ onOpen }: OpenBundleProps) {
         <button type="button" onClick={() => input.current?.click()}>
           {text.button}
         </button>
+        <button type="button" onClick={() => archiveInput.current?.click()}>
+          {text.archiveButton}
+        </button>
         <p>{text.dropHint}</p>
         <input
           ref={input}
@@ -60,6 +75,18 @@ export function OpenBundle({ onOpen }: OpenBundleProps) {
             if (files) onOpen(entriesFromFileList(files));
             // Lets the same folder be chosen again, for example after fixing a file in it.
             event.target.value = "";
+          }}
+        />
+        <input
+          ref={archiveInput}
+          type="file"
+          hidden
+          aria-label={text.archiveInputLabel}
+          accept=".deifinu,.zip,application/zip"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            if (file) onOpen(entriesFromArchive(file));
+            event.currentTarget.value = "";
           }}
         />
       </div>

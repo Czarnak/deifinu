@@ -7,6 +7,9 @@ public enum CliCommandKind
     WorkerListPortals,
     VciInventory,
     VciBundle,
+    FaceplatesAdd,
+    FaceplatesList,
+    FaceplatesSelect,
     Help,
     Invalid,
 }
@@ -15,13 +18,23 @@ public sealed record CliCommand(
     CliCommandKind Kind,
     bool Json = false,
     string? WorkspacePath = null,
-    VciBundleOptions? BundleOptions = null
+    VciBundleOptions? BundleOptions = null,
+    FaceplateOptions? FaceplateOptions = null
 );
 
 public sealed record VciBundleOptions(
     string Destination,
     IReadOnlyList<string> Selected,
-    IReadOnlyList<string> Excluded
+    IReadOnlyList<string> Excluded,
+    bool Zip = false,
+    string? RegistryDirectory = null
+);
+
+public sealed record FaceplateOptions(
+    string RegistryDirectory,
+    string? CaptureDirectory = null,
+    string? ContainedType = null,
+    string? ContentHash = null
 );
 
 public static class CliParser
@@ -33,18 +46,31 @@ public static class CliParser
             ["doctor", "--json"] => new(CliCommandKind.Doctor, Json: true),
             ["worker", "ping"] => new(CliCommandKind.WorkerPing),
             ["worker", "list-portals"] => new(CliCommandKind.WorkerListPortals),
-            ["vci", "inventory", var path] when IsWorkspacePath(path) =>
+            ["vci", "inventory", var path] when IsPathArgument(path) =>
                 new(CliCommandKind.VciInventory, WorkspacePath: path),
-            ["vci", "inventory", var path, "--json"] when IsWorkspacePath(path) =>
+            ["vci", "inventory", var path, "--json"] when IsPathArgument(path) =>
                 new(CliCommandKind.VciInventory, Json: true, WorkspacePath: path),
             ["vci", "bundle", var source, var destination, .. var options]
-                when IsWorkspacePath(source) && IsWorkspacePath(destination) =>
+                when IsPathArgument(source) && IsPathArgument(destination) =>
                     ParseVciBundle(source, destination, options),
+            ["faceplates", "add", var registry, var capture]
+                when IsPathArgument(registry) && IsPathArgument(capture) =>
+                    new(CliCommandKind.FaceplatesAdd, FaceplateOptions: new(registry, CaptureDirectory: capture)),
+            ["faceplates", "list", var registry] when IsPathArgument(registry) =>
+                new(CliCommandKind.FaceplatesList, FaceplateOptions: new(registry)),
+            ["faceplates", "list", var registry, "--json"] when IsPathArgument(registry) =>
+                new(CliCommandKind.FaceplatesList, Json: true, FaceplateOptions: new(registry)),
+            ["faceplates", "select", var registry, var containedType, var contentHash]
+                when IsPathArgument(registry) && IsPathArgument(containedType) && IsPathArgument(contentHash) =>
+                    new(
+                        CliCommandKind.FaceplatesSelect,
+                        FaceplateOptions: new(registry, ContainedType: containedType, ContentHash: contentHash)
+                    ),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };
 
-    private static bool IsWorkspacePath(string path) =>
+    private static bool IsPathArgument(string path) =>
         !string.IsNullOrWhiteSpace(path) && !path.StartsWith('-');
 
     private static CliCommand ParseVciBundle(
@@ -55,26 +81,40 @@ public static class CliParser
     {
         var selected = new List<string>();
         var excluded = new List<string>();
-        for (var i = 0; i < options.Count; i += 2)
+        var zip = false;
+        string? registry = null;
+        for (var i = 0; i < options.Count; i++)
         {
-            if (i + 1 == options.Count)
+            var option = options[i];
+            if (option == "--zip")
+            {
+                if (zip)
+                {
+                    return new(CliCommandKind.Invalid);
+                }
+                zip = true;
+                continue;
+            }
+
+            if (++i == options.Count)
             {
                 return new(CliCommandKind.Invalid);
             }
-
-            var selector = options[i + 1];
-            if (string.IsNullOrWhiteSpace(selector) || selector is "--screen" or "--exclude")
+            var value = options[i];
+            if (string.IsNullOrWhiteSpace(value) || value is "--screen" or "--exclude" or "--zip" or "--registry")
             {
                 return new(CliCommandKind.Invalid);
             }
-
-            switch (options[i])
+            switch (option)
             {
                 case "--screen":
-                    selected.Add(selector);
+                    selected.Add(value);
                     break;
                 case "--exclude":
-                    excluded.Add(selector);
+                    excluded.Add(value);
+                    break;
+                case "--registry" when registry is null && IsPathArgument(value):
+                    registry = value;
                     break;
                 default:
                     return new(CliCommandKind.Invalid);
@@ -86,7 +126,7 @@ public static class CliParser
             : new(
                 CliCommandKind.VciBundle,
                 WorkspacePath: source,
-                BundleOptions: new(destination, selected, excluded)
+                BundleOptions: new(destination, selected, excluded, zip, registry)
             );
     }
 }

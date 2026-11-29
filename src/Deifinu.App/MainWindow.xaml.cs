@@ -21,7 +21,17 @@ public partial class MainWindow : Window
         _bridge = new(
             AppVersion(),
             () => DoctorRunner.CreateDefault().Run(),
-            () => Dispatcher.Invoke(PickVciWorkspace)
+            () => Dispatcher.Invoke(() => PickFolder("Open WinCC Unified VCI workspace")),
+            new VciDesktopOptions(
+                () => Dispatcher.Invoke(() => PickFolder("Choose local faceplate registry")),
+                () => Dispatcher.Invoke(() => PickFolder("Import faceplate capture")),
+                () => Dispatcher.Invoke(PickVciArchivePath),
+                Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Deifinu",
+                    "default-faceplate-registry.json"
+                )
+            )
         );
         Loaded += OnLoaded;
         Closed += (_, _) =>
@@ -31,14 +41,31 @@ public partial class MainWindow : Window
         };
     }
 
-    private string? PickVciWorkspace()
+    private string? PickFolder(string title)
     {
         if (_closed)
         {
             return null;
         }
-        var dialog = new OpenFolderDialog { Title = "Open WinCC Unified VCI workspace" };
+        var dialog = new OpenFolderDialog { Title = title };
         return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
+    }
+
+    private string? PickVciArchivePath()
+    {
+        if (_closed)
+        {
+            return null;
+        }
+        var dialog = new SaveFileDialog
+        {
+            Title = "Save Deifinu bundle",
+            Filter = "Deifinu bundle (*.deifinu)|*.deifinu",
+            DefaultExt = ".deifinu",
+            AddExtension = true,
+            OverwritePrompt = false,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
     private static string AppVersion() =>
