@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -26,6 +27,8 @@ public interface IFileSystem
     bool FileExists(string path);
 
     bool DirectoryExists(string path);
+
+    AssemblyName GetAssemblyName(string path);
 }
 
 public interface IIdentityService

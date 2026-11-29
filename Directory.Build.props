@@ -1,7 +1,14 @@
 <!-- Adapted from tia-portal-mcp (MIT, same author): Directory.Build.props -->
 <Project>
   <PropertyGroup>
-    <TiaPortalV21Dir Condition="'$(TiaPortalV21Dir)' == ''">C:\Program Files\Siemens\Automation\Portal V21\PublicAPI\V21\net48</TiaPortalV21Dir>
+    <TiaOpennessAssemblyVersion>21.1.0.0</TiaOpennessAssemblyVersion>
+    <TiaOpennessPublicKeyToken>29bfe5fdf4ba5d3b</TiaOpennessPublicKeyToken>
+    <_DefaultV211Api>C:\Program Files\Siemens\Automation\Portal V21.1\PublicAPI\V21.1\net48</_DefaultV211Api>
+    <_LocationV211Api Condition="'$(TiaPortalLocation)' != ''">$(TiaPortalLocation)\PublicAPI\V21.1\net48</_LocationV211Api>
+    <TiaPortalV21_1Dir Condition="'$(TiaPortalV21_1Dir)' == '' and '$(_LocationV211Api)' != '' and Exists('$(_LocationV211Api)\Siemens.Engineering.Base.dll') and Exists('$(_LocationV211Api)\Siemens.Engineering.WinCCUnified.dll')">$(_LocationV211Api)</TiaPortalV21_1Dir>
+    <TiaPortalV21_1Dir Condition="'$(TiaPortalV21_1Dir)' == '' and Exists('$(_DefaultV211Api)\Siemens.Engineering.Base.dll') and Exists('$(_DefaultV211Api)\Siemens.Engineering.WinCCUnified.dll')">$(_DefaultV211Api)</TiaPortalV21_1Dir>
+    <TiaPortalV21_1Dir Condition="'$(TiaPortalV21_1Dir)' == ''">$(TiaPortalV21Dir)</TiaPortalV21_1Dir>
+    <TiaPortalV21_1Dir Condition="'$(TiaPortalV21_1Dir)' == ''">$(_DefaultV211Api)</TiaPortalV21_1Dir>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <Deterministic>true</Deterministic>

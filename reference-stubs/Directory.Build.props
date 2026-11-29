@@ -5,9 +5,9 @@
     <TargetFramework>net48</TargetFramework>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
-    <Version>21.0.0.0</Version>
-    <AssemblyVersion>21.0.0.0</AssemblyVersion>
-    <FileVersion>21.0.0.0</FileVersion>
+    <Version>$(TiaOpennessAssemblyVersion)</Version>
+    <AssemblyVersion>$(TiaOpennessAssemblyVersion)</AssemblyVersion>
+    <FileVersion>$(TiaOpennessAssemblyVersion)</FileVersion>
     <Deterministic>true</Deterministic>
     <PathMap>$(MSBuildThisFileDirectory)=/_/reference-stubs/</PathMap>
     <ProduceReferenceAssembly>true</ProduceReferenceAssembly>

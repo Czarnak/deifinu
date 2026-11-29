@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -29,4 +30,6 @@ public sealed class SystemFileSystem : IFileSystem
     public bool FileExists(string path) => File.Exists(path);
 
     public bool DirectoryExists(string path) => Directory.Exists(path);
+
+    public AssemblyName GetAssemblyName(string path) => AssemblyName.GetAssemblyName(path);
 }

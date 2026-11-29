@@ -3,7 +3,7 @@ using Deifinu.Contracts.Host;
 
 namespace Deifinu.Core.Doctor;
 
-/// <summary>Checks whether this machine can read screens from TIA Portal V21 and show the UI.</summary>
+/// <summary>Checks whether this machine can read screens from TIA Portal V21.1 and show the UI.</summary>
 public sealed class DoctorRunner(
     ISystemEnvironment environment,
     IRegistryReader registry,
@@ -30,7 +30,7 @@ public sealed class DoctorRunner(
             {
                 Guard("os", "Windows version", machine.OperatingSystem),
                 Guard("netfx48", ".NET Framework 4.8", machine.NetFramework48),
-                Guard("tia-v21", "TIA Portal V21", tia.Installation),
+                Guard("tia-v21", "TIA Portal V21.1", tia.Installation),
                 Guard("openness-assemblies", "TIA Openness files", tia.OpennessAssemblies),
                 Guard("openness-group", "TIA Openness user group", machine.OpennessGroup),
                 Guard("rdf2xml", "WinCC Unified faceplate tool", tia.FaceplateTool),

@@ -6,16 +6,16 @@
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>Deifinu.Worker</AssemblyName>
     <RootNamespace>Deifinu.Worker</RootNamespace>
-    <!-- Use the installed V21 assemblies when present, the committed compile-only stubs otherwise. -->
+    <!-- Use the installed V21.1 assemblies when present, the committed compile-only stubs otherwise. -->
     <UseTiaPortalReferenceStubs
-      Condition="'$(UseTiaPortalReferenceStubs)' == '' and Exists('$(TiaPortalV21Dir)\Siemens.Engineering.Base.dll') and Exists('$(TiaPortalV21Dir)\Siemens.Engineering.WinCCUnified.dll')"
+      Condition="'$(UseTiaPortalReferenceStubs)' == '' and Exists('$(TiaPortalV21_1Dir)\Siemens.Engineering.Base.dll') and Exists('$(TiaPortalV21_1Dir)\Siemens.Engineering.WinCCUnified.dll')"
       >false</UseTiaPortalReferenceStubs>
     <UseTiaPortalReferenceStubs Condition="'$(UseTiaPortalReferenceStubs)' == ''"
       >true</UseTiaPortalReferenceStubs>
     <TiaOpennessReferenceDir Condition="'$(UseTiaPortalReferenceStubs)' == 'true'"
       >$(MSBuildProjectDirectory)\..\..\ref</TiaOpennessReferenceDir>
     <TiaOpennessReferenceDir Condition="'$(UseTiaPortalReferenceStubs)' != 'true'"
-      >$(TiaPortalV21Dir)</TiaOpennessReferenceDir>
+      >$(TiaPortalV21_1Dir)</TiaOpennessReferenceDir>
   </PropertyGroup>
 
   <ItemGroup>
@@ -47,14 +47,24 @@
     </Reference>
   </ItemGroup>
 
-  <Target Name="ValidateTiaOpennessReferences" BeforeTargets="ResolveReferences">
+  <Target Name="ValidateTiaOpennessReferences" BeforeTargets="ResolveAssemblyReferences">
     <Message
       Importance="High"
       Text="TIA Openness compile references: $(TiaOpennessReferenceDir) (UseTiaPortalReferenceStubs=$(UseTiaPortalReferenceStubs))"
     />
     <Error
       Condition="!Exists('$(TiaOpennessReferenceDir)\Siemens.Engineering.Base.dll') or !Exists('$(TiaOpennessReferenceDir)\Siemens.Engineering.WinCCUnified.dll')"
-      Text="TIA Portal V21 Openness reference assemblies were not found in '$(TiaOpennessReferenceDir)'. Install TIA Portal V21, set TiaPortalV21Dir, or build with /p:UseTiaPortalReferenceStubs=true."
+      Text="TIA Portal V21.1 Openness reference assemblies were not found in '$(TiaOpennessReferenceDir)'. Install TIA Portal V21.1, set TiaPortalV21_1Dir, or build with /p:UseTiaPortalReferenceStubs=true."
+    />
+    <GetAssemblyIdentity AssemblyFiles="$(TiaOpennessReferenceDir)\Siemens.Engineering.Base.dll">
+      <Output TaskParameter="Assemblies" ItemName="_TiaBaseIdentity" />
+    </GetAssemblyIdentity>
+    <GetAssemblyIdentity AssemblyFiles="$(TiaOpennessReferenceDir)\Siemens.Engineering.WinCCUnified.dll">
+      <Output TaskParameter="Assemblies" ItemName="_TiaUnifiedIdentity" />
+    </GetAssemblyIdentity>
+    <Error
+      Condition="'@(_TiaBaseIdentity)' != 'Siemens.Engineering.Base, Version=$(TiaOpennessAssemblyVersion), Culture=neutral, PublicKeyToken=$(TiaOpennessPublicKeyToken)' or '@(_TiaUnifiedIdentity)' != 'Siemens.Engineering.WinCCUnified, Version=$(TiaOpennessAssemblyVersion), Culture=neutral, PublicKeyToken=$(TiaOpennessPublicKeyToken)'"
+      Text="The Openness references in '$(TiaOpennessReferenceDir)' must be Siemens Engineering Base and WinCCUnified with assembly version $(TiaOpennessAssemblyVersion). Point TiaPortalV21_1Dir at PublicAPI\V21.1\net48."
     />
   </Target>
 </Project>

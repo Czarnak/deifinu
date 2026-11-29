@@ -1,20 +1,18 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/Openness/Infrastructure/AssemblyResolver.cs
 using System;
-using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
+using Deifinu.Openness;
 using Microsoft.Win32;
 
 namespace Deifinu.Worker.Openness;
 
-/// <summary>Loads Siemens.Engineering.* assemblies from the local TIA Portal V21 installation.</summary>
+/// <summary>Loads Siemens.Engineering.* assemblies from one local V21.1 Openness folder.</summary>
 internal static class AssemblyResolver
 {
-    private const string RegistrySubKey =
-        @"SOFTWARE\Siemens\Automation\InstalledApps\Totally Integrated Automation Portal V21";
-    private const string StandardOpennessPath =
-        @"C:\Program Files\Siemens\Automation\Portal V21\PublicAPI\V21\net48";
-    private const string PublicApiSuffix = @"PublicAPI\V21\net48";
+    private static readonly object DirectoryLock = new();
+    private static string? _selectedDirectory;
 
     public static void Register() => AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
 
@@ -26,50 +24,43 @@ internal static class AssemblyResolver
             return null;
         }
 
-        var directory = OpennessDirectory.Select(CandidateDirectories(), File.Exists);
+        var directory = SelectDirectory();
         var path = Path.Combine(directory, requested.Name + ".dll");
         if (!File.Exists(path))
         {
             return null;
         }
 
-        var loaded = Assembly.LoadFrom(path);
         return string.Equals(
             requested.FullName,
-            loaded.GetName().FullName,
-            StringComparison.Ordinal
+            AssemblyName.GetAssemblyName(path).FullName,
+            StringComparison.OrdinalIgnoreCase
         )
-            ? loaded
+            ? Assembly.LoadFrom(path)
             : throw new FileNotFoundException(
                 "The TIA Portal Openness version does not match the requested assembly.",
                 path
             );
     }
 
-    private static IEnumerable<string> CandidateDirectories()
+    private static string SelectDirectory()
     {
-        var explicitDirectory = Environment.GetEnvironmentVariable("TiaPortalV21Dir");
-        if (!string.IsNullOrWhiteSpace(explicitDirectory))
+        lock (DirectoryLock)
         {
-            yield return explicitDirectory!.Trim().Trim('"');
+            // Once one Siemens module loads, keep its installation for every subsequent request.
+            return _selectedDirectory ??= OpennessDirectory.Select(
+                OpennessDirectory.Candidates(Environment.GetEnvironmentVariable, ReadInstallPath)
+                    .Select(candidate => candidate.ApiDirectory),
+                File.Exists,
+                AssemblyName.GetAssemblyName
+            );
         }
+    }
 
-        var roots = new List<string?> { Environment.GetEnvironmentVariable("TiaPortalLocation") };
-        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
-        {
-            using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
-            using var key = machine.OpenSubKey(RegistrySubKey);
-            roots.Add(key?.GetValue("INSTALLPATH") as string);
-        }
-
-        foreach (var root in roots)
-        {
-            if (!string.IsNullOrWhiteSpace(root))
-            {
-                yield return Path.Combine(root!.Trim().Trim('"'), PublicApiSuffix);
-            }
-        }
-
-        yield return StandardOpennessPath;
+    private static string? ReadInstallPath(RegistryView view)
+    {
+        using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+        using var key = machine.OpenSubKey(OpennessDirectory.RegistrySubKey);
+        return key?.GetValue("INSTALLPATH") as string;
     }
 }

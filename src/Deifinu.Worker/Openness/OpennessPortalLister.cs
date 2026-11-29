@@ -24,7 +24,7 @@ internal sealed class OpennessPortalLister : IPortalLister
             )
         {
             throw new OpennessUnavailableException(
-                "TIA Portal V21 Openness could not be loaded: " + exception.Message,
+                "TIA Portal V21.1 Openness could not be loaded: " + exception.Message,
                 exception
             );
         }

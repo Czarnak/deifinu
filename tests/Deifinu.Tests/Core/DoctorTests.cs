@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Runtime.InteropServices;
 using Deifinu.Contracts.Host;
 using Deifinu.Core.Doctor;
@@ -19,15 +20,15 @@ public sealed class DoctorTests
         "webview2",
     ];
 
-    private const string PortalRoot = @"C:\Program Files\Siemens\Automation\Portal V21";
-    private const string ApiDirectory = PortalRoot + @"\PublicAPI\V21\net48";
+    private const string PortalRoot = @"C:\Program Files\Siemens\Automation\Portal V21.1";
+    private const string ApiDirectory = PortalRoot + @"\PublicAPI\V21.1\net48";
     private const string BaseDll = ApiDirectory + @"\Siemens.Engineering.Base.dll";
     private const string UnifiedDll = ApiDirectory + @"\Siemens.Engineering.WinCCUnified.dll";
     private const string Rdf2Xml =
         @"C:\Program Files\Siemens\Automation\WinCCUnified\bin\RdfXmlTool\Tools\RDF2XML.exe";
     private const string NetFxKey = @"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full";
     private const string TiaKey =
-        @"SOFTWARE\Siemens\Automation\InstalledApps\Totally Integrated Automation Portal V21";
+        @"SOFTWARE\Siemens\Automation\InstalledApps\Totally Integrated Automation Portal V21.1";
     private const string WebViewClient =
         @"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     private const string WebViewMachineKey = @"SOFTWARE\" + WebViewClient;
@@ -131,12 +132,12 @@ public sealed class DoctorTests
     [InlineData(RegistryView.Registry32)]
     public void ACustomInstallationIsFoundThroughTheRegistry(RegistryView view)
     {
-        const string root = @"D:\TIA\Portal V21";
+        const string root = @"D:\TIA\Portal V21.1";
         _system.Directories.Clear();
         _system.Files.Clear();
         _system.Directories.Add(root);
-        _system.Files.Add(root + @"\PublicAPI\V21\net48\Siemens.Engineering.Base.dll");
-        _system.Files.Add(root + @"\PublicAPI\V21\net48\Siemens.Engineering.WinCCUnified.dll");
+        _system.Files.Add(root + @"\PublicAPI\V21.1\net48\Siemens.Engineering.Base.dll");
+        _system.Files.Add(root + @"\PublicAPI\V21.1\net48\Siemens.Engineering.WinCCUnified.dll");
         _system.SetRegistry(RegistryHive.LocalMachine, view, TiaKey, "INSTALLPATH", root);
 
         Assert.Contains(root, _system.Check("tia-v21").Detail);
@@ -145,8 +146,8 @@ public sealed class DoctorTests
     }
 
     [Theory]
-    [InlineData("TiaPortalLocation", @"E:\Portal", @"E:\Portal\PublicAPI\V21\net48")]
-    [InlineData("TiaPortalV21Dir", "\"E:\\Api\"", @"E:\Api")]
+    [InlineData("TiaPortalLocation", @"E:\Portal", @"E:\Portal\PublicAPI\V21.1\net48")]
+    [InlineData("TiaPortalV21_1Dir", "\"E:\\Api\"", @"E:\Api")]
     public void EnvironmentVariablesPointToTheInstallation(
         string name,
         string value,
@@ -175,6 +176,18 @@ public sealed class DoctorTests
         Assert.Contains("Siemens.Engineering.WinCCUnified.dll", check.Detail);
         Assert.DoesNotContain("Siemens.Engineering.Base.dll", check.Detail);
         Assert.Equal(DoctorStatus.Pass, _system.Check("tia-v21").Status);
+    }
+
+    [Fact]
+    public void CompatibilityAssembliesDoNotSatisfyTheV211Check()
+    {
+        _system.AssemblyVersions[UnifiedDll] = "21.0.0.0";
+
+        var check = _system.Check("openness-assemblies");
+
+        Assert.Equal(DoctorStatus.Fail, check.Status);
+        Assert.Contains("21.1.0.0", check.Detail);
+        Assert.Contains("21.0.0.0", check.Detail);
     }
 
     [Theory]
@@ -297,6 +310,8 @@ public sealed class DoctorTests
 
         public HashSet<string> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+        public Dictionary<string, string> AssemblyVersions { get; } = new(StringComparer.OrdinalIgnoreCase);
+
         public HashSet<string> Directories { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public Dictionary<(RegistryHive, RegistryView, string, string), object?> Registry { get; } =
@@ -348,6 +363,11 @@ public sealed class DoctorTests
         public bool FileExists(string path) => Files.Contains(path);
 
         public bool DirectoryExists(string path) => Directories.Contains(path);
+
+        public AssemblyName GetAssemblyName(string path) =>
+            new(
+                $"{Path.GetFileNameWithoutExtension(path)}, Version={AssemblyVersions.GetValueOrDefault(path, "21.1.0.0")}, Culture=neutral, PublicKeyToken=29bfe5fdf4ba5d3b"
+            );
 
         public GroupMembership GetGroupMembership(string groupName)
         {

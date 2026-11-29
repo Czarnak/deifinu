@@ -78,7 +78,9 @@ public sealed class CliProcessTests : IDisposable
             // A console of its own, so chcp does not change the one running the tests.
             CreateNoWindow = true,
         };
-        start.Environment["TiaPortalV21Dir"] = _folder;
+        start.Environment.Remove("TiaPortalV21Dir");
+        start.Environment.Remove("TiaPortalV21_1Dir");
+        start.Environment["TiaPortalLocation"] = _folder;
 
         using var process = Process.Start(start)!;
         using var output = new MemoryStream();

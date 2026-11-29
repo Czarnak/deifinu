@@ -78,7 +78,7 @@ internal sealed class MachineChecks(
             ),
             GroupMembership.GroupMissing => CheckOutcome.Fail(
                 $"The Windows group {group} does not exist.",
-                "Install TIA Portal V21 with the Openness option, which creates this group, then add your user to it and sign in again."
+                "Install TIA Portal V21.1 with the Openness option, which creates this group, then add your user to it and sign in again."
             ),
             _ => CheckOutcome.Warn(
                 $"Windows could not tell whether your user is in the group {group}.",
