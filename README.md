@@ -4,7 +4,7 @@ _Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 
 **A viewer, debugger and (later) designer for WinCC Unified screens.** Read screens and faceplates out of TIA Portal once, then render and debug them in the Deifinu desktop app or in a normal browser, without TIA Portal. Writing back into your TIA project comes later.
 
-> **Status: M1 offline workflow.** Deifinu can open, inspect, resolve faceplates, and export portable bundles from an existing WinCC Unified V21.1 VCI export. See [Roadmap](#roadmap).
+> **M1 complete for offline delivery.** Deifinu can inspect existing WinCC Unified V21.1 VCI exports, resolve faceplates, and export portable bundles. Live TIA Portal verification is pending. See [Roadmap](#roadmap).
 
 ---
 
@@ -23,10 +23,10 @@ Deifinu moves the debug loop out of TIA Portal: open a bundle, set tag values by
 ## How it works
 
 ```
-   TIA Portal V21.1 (Unified device)
-        │  Openness, read-only in M1
+   Existing WinCC Unified V21.1 VCI export
+        │
         ▼
-   Reader (C# net48 worker) ──► Faceplate registry (shared, reused across projects)
+   Offline reader ◄──────────── Faceplate registry (shared, reused across projects)
         │                              │
         ▼                              ▼
    ┌────────────────────────────────────────┐
@@ -53,7 +53,7 @@ The full design is in [`docs/architecture.md`](docs/architecture.md).
 
 - **WinCC Unified Runtime is already a web application** (HTML5/SVG). Screen geometry in device-independent units (DIU) maps almost 1:1 to pixels.
 - **Unified scripts are already JavaScript.** They run unchanged in the browser against a mock of the runtime API (`HMIRuntime`, `Screen`, `Faceplate`) and go back to TIA word for word. No script translation is needed.
-- **Screens are readable through Openness** by walking the object tree. There is no Openness file export for Unified screens; object groups and layers, which the object tree does not expose fully, are recovered from the compiled runtime files.
+- **WinCC Unified V21.1 VCI exports provide screen files** that Deifinu inspects offline, including group and layer data. Direct acquisition through Openness is pending live verification.
 - **Faceplate type contents are decoded from the compiled runtime files** of an HMI device. Openness does not export them, so this needs a compiled HMI and the WinCC Unified tools installed. This path is read-only, which is fine: Deifinu never writes faceplate types.
 - **The TIA Portal V21 Openness object model for Unified is writable:** screens, screen items, faceplate instances, dynamizations and event handlers can all be created and set through the API. Its reflection support (`GetAttributeInfos()`) lets the model schema be generated instead of written by hand.
 
@@ -181,13 +181,15 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 
 ## Roadmap
 
-- **M0 – Foundations** _(in progress)_: repository skeleton, .NET worker / app / CLI, web UI shell, bundle schema v0, CI.
-- **M1 – Reader, registry and bundle:** read screens and faceplate types from TIA into a bundle; faceplate registry.
+- **M0 – Foundations** _(complete)_. Repository skeleton, .NET worker, desktop app, CLI, web UI shell, bundle schema v0, and CI.
+- **M1 – Reader, registry and bundle** _(offline delivery complete)_. Read existing VCI exports, resolve exact faceplate versions from local captures, and create portable bundles.
 - **M2 – Static renderer:** draw screens and faceplates as they look at rest.
 - **M3 – Dynamizations and tag simulator:** tag-driven properties, scenarios.
 - **M4 – Script runner:** run Unified scripts against the mock runtime API.
 - **M5 – Release 0.1.** The project stays private until the maintainer decides to publish it.
 - **Later:** writer back to TIA, drag-and-drop editor, data-driven generators, two-way sync, live data via OPC UA.
+
+Live M1 verification of project attachment and resource exports is deferred until the TIA Portal V21.1 installation is rebuilt. Development of the rest of the app continues offline, without live TIA operations during that interval.
 
 ---
 
@@ -198,7 +200,7 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 
 ### Resolved
 
-- **Screen export path:** there is no Openness file export for Unified screens. Screens are read by walking the object tree; object groups and layers are recovered from the compiled runtime files.
+- **Offline screen acquisition** uses existing WinCC Unified V21.1 VCI exports.
 - **Faceplate type contents:** not exported by Openness. They are decoded from the compiled runtime files of an HMI device (needs a compiled HMI and the WinCC Unified tools). Read-only by design.
 - **Editor scope:** the first release is a viewer and debugger; the drag-and-drop editor comes after 0.1.
 

@@ -1,8 +1,8 @@
 # Deifinu architecture
 
-This document describes the approved design of Deifinu: the parts, how data flows between them, and the
-contracts they share. It is the public companion to the [README](../README.md). Status: milestone M0
-(foundations) is in progress, so most of what follows is design, not yet code.
+This document describes Deifinu's components, data flows, and contracts. It is the companion to the
+[README](../README.md). M1 is complete for offline delivery. Live verification against TIA Portal V21.1
+is deferred until the installation is rebuilt. Work on the rest of the app continues offline.
 
 All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
@@ -18,9 +18,10 @@ All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
 ```mermaid
 flowchart LR
-    subgraph Windows["Windows machine with TIA Portal V21"]
-        TIA["TIA Portal V21<br/>(Openness API)"]
-        RT["Compiled HMI runtime files<br/>+ WinCC Unified tools"]
+    subgraph Windows["Windows machine with optional TIA Portal V21.1"]
+        TIA["TIA Portal V21.1<br/>(Openness API)"]
+        VCI["Existing WinCC Unified VCI export"]
+        Capture["Existing decoded faceplate captures"]
         Worker["Deifinu.Worker<br/>net48 x64, NDJSON over stdio"]
         Core["Deifinu.Core<br/>worker client, doctor checks"]
         App["Deifinu desktop app<br/>WPF + WebView2"]
@@ -36,13 +37,14 @@ flowchart LR
         Web["Renderer + debugger<br/>React, Vite"]
     end
 
-    TIA -- "Openness (read)" --> Worker
-    RT -- "faceplate type decoding (read)" --> Worker
+    TIA -. "Live acquisition pending verification" .-> Worker
+    VCI --> Core
+    Capture --> Core
     Worker <-- "stdio NDJSON" --> Core
     Core --> App
     Core --> Cli
-    Worker -- "M1: write" --> Bundle
-    Worker -- "M1: write" --> Registry
+    Core --> Bundle
+    Core --> Registry
     App -- "WebView2 messages" --> Web
     Bundle -- "opened from a folder or zip" --> Web
     Registry --> Web
@@ -134,9 +136,9 @@ set of screens without TIA Portal. Its manifest is `bundle.json`:
 
 ## Reading from TIA Portal
 
-- **Screens:** there is no Openness file export for Unified screens. The reader walks the Openness object tree and
-  stores every attribute (lossless model, Openness vocabulary). Object groups and layers are recovered from the
-  compiled runtime files.
+- **Screens** are read from existing WinCC Unified V21.1 VCI exports. The reader preserves the native source
+  packages and projects screen items, groups, and layers for offline inspection. Live screen and HMI resource
+  acquisition through Openness is pending verification.
 - **Faceplate types:** Openness does not export faceplate type contents. They are decoded from the compiled runtime
   files of an HMI device, which needs a compiled HMI and the WinCC Unified tools (including the RDF to XML converter)
   installed. The `rdf2xml` doctor check warns when that tool is missing.
