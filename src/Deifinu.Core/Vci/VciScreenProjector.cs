@@ -369,11 +369,22 @@ public static class VciScreenProjector
         {
             if (key is YamlScalarNode { Value: { } name } && name != excluded)
             {
-                values.TryAdd(name, PropertyValue(value));
+                values.TryAdd(
+                    name,
+                    value is YamlScalarNode scalar && NameKeys.Contains(name)
+                        ? NameScalar(scalar)
+                        : PropertyValue(value)
+                );
             }
         }
         return values;
     }
+
+    // Tag and list names are free text: a tag may be named True, 1 or null.
+    private static readonly HashSet<string> NameKeys = new(StringComparer.Ordinal) { "Tag", "ResourceList" };
+
+    private static string? NameScalar(YamlScalarNode node) =>
+        node.Style == ScalarStyle.Plain && node.Value is null or "" or "~" ? null : node.Value;
 
     private static object? PropertyValue(YamlNode node) => node switch
     {

@@ -59,6 +59,10 @@ Screens:
             Top: 80
             Width: 100
             Height: 60
+            .CustomProperties:
+              .State:
+                ObjectType: HmiFaceplateTagProperty
+                Tag: True
 `);
     await write(join(workspace, screenPath.replace(/\.hmi\.yml$/, ".TextLibrary.hmi.yml")), `#Version: 2.0
 TextLibraries:
@@ -89,6 +93,9 @@ TagTables:
         ObjectType: HmiSimpleTag
         DataType: DWord
         InitialValue: 0xFF112233
+      True:
+        ObjectType: HmiSimpleTag
+        DataType: Bool
 `);
     await write(join(version, "ExampleValve.json"), JSON.stringify({
       type: "ExampleValve",
@@ -109,7 +116,10 @@ TagTables:
     expect(bundle.manifest.languages).toEqual(["en-US", "pl-PL"]);
     expect(bundle.screens).toHaveLength(1);
     expect(bundle.screens[0]).toMatchObject({ name: "Overview", width: 400, height: 300 });
-    expect(bundle.screens[0]?.root.children[0]?.children[1]?.faceplate?.status).toBe("resolved");
+    const valve = bundle.screens[0]?.root.children[0]?.children[1];
+    expect(valve?.faceplate?.status).toBe("resolved");
+    // A tag named True must stay a tag name, not become a JSON boolean.
+    expect(valve?.properties?.[".CustomProperties"]).toMatchObject({ ".State": { Tag: "True" } });
     expect(bundle.faceplates.size).toBe(1);
     const [faceplate] = bundle.faceplates.values();
     expect(faceplate?.definition).toMatchObject({ type: "ExampleValve", version: "1.0", compiledName });
@@ -132,7 +142,10 @@ TagTables:
     expect(bundle.tagTables).toEqual([{
       path: `source/${tagPath}`,
       name: "Demo",
-      tags: [{ name: "LampColor", dataType: "DWord", startValue: "0xFF112233", members: [] }],
+      tags: [
+        { name: "LampColor", dataType: "DWord", startValue: "0xFF112233", members: [] },
+        { name: "True", dataType: "Bool", members: [] },
+      ],
     }]);
   } finally {
     await rm(root, { recursive: true, force: true });

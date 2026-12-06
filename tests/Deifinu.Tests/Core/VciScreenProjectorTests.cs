@@ -218,6 +218,61 @@ public sealed class VciScreenProjectorTests
         Assert.Contains(view.Diagnostics, message => message.Contains("geometry", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void ProjectKeepsTagAndResourceListNamesThatLookLikeOtherScalarsAsText()
+    {
+        // Catches tag names such as True, 1 or null being turned into JSON booleans, numbers or null.
+        var view = Project(
+            """
+            Screens:
+              Example:
+                ObjectType: HmiScreen
+                Width: 320
+                Height: 240
+                Layers:
+                  Layer_0:
+                    Items:
+                      Instance:
+                        ObjectType: HmiFaceplateContainer
+                        Width: 30
+                        Height: 20
+                        Visible: true
+                        .CustomProperties:
+                          .State:
+                            ObjectType: HmiFaceplateTagProperty
+                            Tag: True
+                          .Count:
+                            ObjectType: HmiFaceplateTagProperty
+                            Tag: 1
+                          .Unset:
+                            ObjectType: HmiFaceplateTagProperty
+                            Tag:
+                        Dynamics:
+                          Visible:
+                            ObjectType: HmiTagDynamic
+                            Tag: null
+                          Graphic:
+                            ObjectType: HmiResourceListDynamic
+                            ResourceList: False
+                            Tag: 007
+            """
+        );
+
+        var instance = Assert.Single(Assert.Single(view.Root.Children).Children);
+        Assert.Equal(true, instance.Properties["Visible"]);
+        var custom = Map(instance.Properties[".CustomProperties"]);
+        Assert.Equal("True", Map(custom[".State"])["Tag"]);
+        Assert.Equal("1", Map(custom[".Count"])["Tag"]);
+        Assert.Null(Map(custom[".Unset"])["Tag"]);
+        var dynamics = Map(instance.Properties["Dynamics"]);
+        Assert.Equal("null", Map(dynamics["Visible"])["Tag"]);
+        Assert.Equal("False", Map(dynamics["Graphic"])["ResourceList"]);
+        Assert.Equal("007", Map(dynamics["Graphic"])["Tag"]);
+    }
+
+    private static IReadOnlyDictionary<string, object?> Map(object? value) =>
+        Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(value);
+
     private static VciScreenView Project(string yaml)
     {
         using var reader = new StringReader(yaml);
