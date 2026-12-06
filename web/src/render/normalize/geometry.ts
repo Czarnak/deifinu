@@ -11,6 +11,16 @@ const ellipseKinds = new Set<RenderKind>([
 const arcKinds = new Set<RenderKind>([
   "circular-arc", "elliptical-arc", "circular-segment", "elliptical-segment",
 ]);
+const geometryProperties = new Set([
+  "Left", "Top", "Width", "Height", "Points", "X1", "Y1", "X2", "Y2", "CenterX", "CenterY",
+  "Radius", "RadiusX", "RadiusY", "StartAngle", "AngleRange", "RotationAngle",
+  "RotationCenterX", "RotationCenterY", "RotationCenterPlacement",
+]);
+const radiusProperties = ["Radius", "RadiusX", "RadiusY"];
+
+export function hasGeometryProperty(keys: readonly string[]): boolean {
+  return keys.some((key) => geometryProperties.has(key));
+}
 
 function size(value: unknown): number | undefined {
   const parsed = numberValue(value);
@@ -62,9 +72,17 @@ function segmentPoints(props: RenderProperties, kind: RenderKind): readonly Rend
 
 function ellipseBox(props: RenderProperties, kind: RenderKind): RenderBox | undefined {
   if (!ellipseKinds.has(kind)) return undefined;
-  const { raw, overrides } = props;
-  const hasRadii = ["RadiusX", "RadiusY", "Radius"].some((key) => Object.hasOwn(overrides, key) || Object.hasOwn(raw, key));
+  const { raw, overrides, effective, provenance, resetProperties } = props;
+  const hasRadii = radiusProperties.some((key) =>
+    Object.hasOwn(overrides, key) || Object.hasOwn(raw, key) || effective[key] !== undefined);
   if (!hasRadii) return undefined;
+  if (radiusProperties.some((key) => Object.hasOwn(overrides, key) || resetProperties?.has(key))) {
+    for (const derived of ["RadiusX", "RadiusY", "CenterX", "CenterY"]) {
+      if (provenance[derived] !== "fallback") continue;
+      delete effective[derived];
+      delete provenance[derived];
+    }
+  }
   const radius = props.take("Radius", size, undefined);
   const radiusX = props.take("RadiusX", size, radius);
   const radiusY = props.take("RadiusY", size, radius);
@@ -97,7 +115,7 @@ export function normalizeGeometry(props: RenderProperties, kind: RenderKind, pro
     props.diagnostics.push({ code: "missing-points", property: "Points", message: "There are too few points to draw this shape." });
   }
   if (kind !== "group" && kind !== "line" && kind !== "polyline" && kind !== "polygon" &&
-    !ellipse && !projected && !Object.hasOwn(props.raw, "Width") && !Object.hasOwn(props.raw, "Height")) {
+    !ellipse && !projected && props.provenance.Width === "fallback" && props.provenance.Height === "fallback") {
     props.diagnostics.push({ code: "missing-geometry", message: "The item has no exported dimensions." });
   }
   const transform = rotation(props, box);

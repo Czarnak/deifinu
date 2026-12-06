@@ -103,6 +103,55 @@ describe("render models", () => {
     });
   });
 
+  it("recalculates placed shapes after linked geometry values change", () => {
+    const model = normalizeScreen(screen([
+      node("line", "HmiLine", { Left: 10, Top: 20, X1: -5, X2: 15, Y1: 5, Y2: 10, RotationAngle: 90 }),
+      node("circle", "HmiCircle", { Radius: 10 }),
+    ]), languages);
+    const linkedLine = applyRenderProperties(model.items[0]!, { Left: 30, X2: 5, RotationAngle: 0 });
+    expect(linkedLine.box).toEqual({ x: 25, y: 25, width: 10, height: 5 });
+    expect(linkedLine.points).toEqual([{ x: 0, y: 0 }, { x: 10, y: 5 }]);
+    expect(linkedLine.transform).toBeUndefined();
+    expect(linkedLine.provenance.Left).toBe("binding");
+    expect(linkedLine.raw.Left).toBe(10);
+
+    const linkedCircle = applyRenderProperties(model.items[1]!, { Radius: 12 });
+    expect(linkedCircle.box).toEqual({ x: 0, y: 0, width: 24, height: 24 });
+
+    const radiusFromPrototype = normalizeScreen(screen([
+      node("circle", "HmiCircle", { Left: 2, Top: 3, Width: 12, Height: 16 }),
+    ]), languages, undefined, undefined, () => ({ overrides: { Radius: 10 } })).items[0]!;
+    const unresolvedCircle = applyRenderProperties(radiusFromPrototype, {}, [], {
+      Radius: { status: "unresolved", message: "Tag unavailable." },
+    });
+    expect(unresolvedCircle.box).toEqual({ x: 2, y: 3, width: 12, height: 16 });
+  });
+
+  it("updates linked window references and diagnoses sizing that uses the viewer setting", () => {
+    const model = normalizeScreen(screen([
+      node("window", "HmiScreenWindow", { Left: 10, Top: 10, Width: 100, Height: 80, Screen: "Start", Adaption: 2 }),
+    ]), languages);
+    const linked = applyRenderProperties(model.items[0]!, { Screen: "Details", Adaption: 1 });
+    expect(linked.window).toEqual({ screenName: "Details", adaption: "WindowToScreen" });
+    expect(linked.diagnostics).toContainEqual(expect.objectContaining({ code: "adaption-preview" }));
+    expect(linked.provenance).toMatchObject({ Screen: "binding", Adaption: "binding" });
+  });
+
+  it("does not reuse a faceplate definition after a linked type change", () => {
+    const container = node("faceplate", "HmiFaceplateContainer", {
+      Left: 4, Top: 5, Width: 30, Height: 20, ContainedType: "Synthetic",
+    });
+    container.faceplateType = "Synthetic";
+    container.faceplate = {
+      status: "resolved", path: "faceplates/Test/1.0/definition.json", contentHash: "a".repeat(64),
+    };
+    const render = normalizeScreen(screen([container]), languages).items[0]!;
+    const linked = applyRenderProperties(render, { ContainedType: "Other" });
+    expect(linked.faceplate).toMatchObject({ type: "Other" });
+    expect(linked.faceplate?.definitionPath).toBeUndefined();
+    expect(linked.diagnostics).toContainEqual(expect.objectContaining({ code: "faceplate-reference-changed" }));
+  });
+
   it("resolves per-language resources and preserves previous at-rest overrides", () => {
     const properties = { Left: 2, Top: 3, Width: 100, Height: 25, Text: "TextLibrary.Label",
       Font: { Description: "FontLibrary.Label" }, ForeColor: "Black", HorizontalTextAlignment: 2 };

@@ -2,7 +2,8 @@ import type { OpenedBundle } from "../../bundle";
 import type { ScreenNode, ScreenView } from "../../generated/types";
 import { createAtRestResolver } from "../bindings";
 import { localizedText, normalizeAppearance, type ScreenResources } from "./appearance";
-import { normalizeGeometry } from "./geometry";
+import { normalizeContainer, normalizeWindow } from "./embedding";
+import { hasGeometryProperty, normalizeGeometry } from "./geometry";
 import { RenderProperties } from "./properties";
 import type {
   RawProperties, RenderBox, RenderDiagnostic, RenderDialect, RenderItem, RenderKind, RenderModel, RenderScreen,
@@ -141,18 +142,13 @@ function normalizeItem(input: ItemInput, context: NormalizeContext): RenderItem 
   };
   if (kind === "faceplate") {
     const type = input.faceplateType ?? stringValue(raw.ContainedType) ?? "";
-    const adaption = props.take("Adaption", stringValue, "Fit");
     const interfaceValues = containerProperties(raw, context);
-    item.faceplate = {
-      type, adaption, interface: interfaceValues,
+    item.faceplate = normalizeContainer(props, {
+      type, interface: interfaceValues,
       ...(input.definitionPath ? { definitionPath: input.definitionPath } : {}),
-    };
+    });
   }
-  if (kind === "window") {
-    const screenName = props.take("Screen", stringValue, "");
-    const adaption = props.take("Adaption", stringValue, "Fit");
-    item.window = { screenName, adaption };
-  }
+  if (kind === "window") item.window = normalizeWindow(props);
   return item;
 }
 
@@ -164,16 +160,34 @@ export function applyRenderProperties(
   if (Object.keys(overrides).length === 0 && diagnostics.length === 0 && !results) return item;
   const reset = new Set(Object.entries(results ?? {}).flatMap(([property, result]) =>
     result.status === "unresolved" ? [property] : []));
-  const previousDiagnostics = item.diagnostics.filter(({ code, property }) =>
-    property === undefined || !results || !Object.hasOwn(results, property)
-      || (code !== "unresolved-tag" && code !== "binding-not-evaluated"));
+  const changed = new Set([...Object.keys(overrides), ...reset]);
+  const geometryChanged = hasGeometryProperty([...changed]);
+  const windowChanged = item.window && (changed.has("Screen") || changed.has("Adaption"));
+  const faceplate = item.faceplate;
+  const faceplateChanged = faceplate && (changed.has("ContainedType") || changed.has("Adaption"));
+  const previousDiagnostics = item.diagnostics.filter(({ code, property }) => {
+    if (geometryChanged && (code === "missing-geometry" || code === "missing-points")) return false;
+    if ((windowChanged || faceplateChanged) && code === "adaption-preview") return false;
+    return property === undefined || !results || !Object.hasOwn(results, property)
+      || (code !== "unresolved-tag" && code !== "binding-not-evaluated");
+  });
   const props = new RenderProperties(item.raw, overrides, [...previousDiagnostics, ...diagnostics], item, reset);
   const appearance = normalizeAppearance(props, item.kind, { languages: Object.keys(item.text ?? {}) }, item);
   const visible = props.take("Visible", booleanValue, true) && !item.hiddenByLayer;
-  return {
+  const updated: RenderItem = {
     ...item, ...appearance, visible, effective: props.effective, provenance: props.provenance,
     diagnostics: props.diagnostics, ...(results ? { bindingResults: { ...item.bindingResults, ...results } } : {}),
   };
+  if (geometryChanged) {
+    const geometry = normalizeGeometry(props, item.kind);
+    if (!geometry.points) delete updated.points;
+    if (!geometry.arc) delete updated.arc;
+    if (!geometry.transform) delete updated.transform;
+    Object.assign(updated, geometry);
+  }
+  if (windowChanged) updated.window = normalizeWindow(props);
+  if (faceplateChanged) updated.faceplate = normalizeContainer(props, faceplate);
+  return updated;
 }
 
 function screenBackground(props: RenderProperties, dialect: RenderDialect): string {
