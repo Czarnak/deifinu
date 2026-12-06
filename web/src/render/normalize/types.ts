@@ -80,9 +80,14 @@ interface AtRestTag {
   ref?: TagRef;
 }
 
-export type RenderBindingResult =
-  | { status: "resolved"; value: unknown; message: string; strategy?: string; tag?: AtRestTag }
-  | { status: "unresolved"; code?: string; message: string; tag?: AtRestTag };
+export type RenderBindingResult = {
+  tag?: AtRestTag;
+  reads?: readonly AtRestTag[];
+  matched?: number | "default" | "first";
+} & (
+  | { status: "resolved"; value: unknown; message: string; strategy?: string }
+  | { status: "unresolved"; code?: string; message: string }
+);
 
 export interface RenderItem {
   id: string;

@@ -1,8 +1,12 @@
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readBundle } from "../src/bundle";
 import type { ScreenNode } from "../src/generated/types";
 import { createLiveResolver } from "../src/render/bindings";
 import { TagStore } from "../src/render/bindings/tagStore";
-import { normalizeScreen } from "../src/render/normalize";
+import { normalizeBundle, normalizeScreen } from "../src/render/normalize";
 import { buildViewScene, updateViewScene } from "../src/render/view";
 
 function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
@@ -46,5 +50,35 @@ describe("live scene dependency updates", () => {
     store.setLanguage("pl-PL");
     expect(scene.byId.get("language")?.item.field?.value).toBe(1045);
     expect(scene).toEqual(full());
+  });
+
+  it("re-evaluates an expression and a compiled property link against the same scenario tags", async () => {
+    const folder = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
+    const files = await readdir(folder, { recursive: true, withFileTypes: true });
+    const opened = await readBundle(files.filter((file) => file.isFile()).map((file) => {
+      const path = join(file.parentPath, file.name);
+      return { path: relative(folder, path).replaceAll("\\", "/"), read: () => readFile(path, "utf8") };
+    }));
+    if (!opened.ok) throw new Error(opened.errors.join("\n"));
+    const { bundle } = opened;
+    const model = normalizeBundle(bundle);
+    const screen = model.screens.find(({ name }) => name === "Dynamics")!;
+    const store = new TagStore(bundle.tagTables, "en-US");
+    const resolver = createLiveResolver(store);
+    let scene = buildViewScene(screen, model, bundle.entries, undefined, undefined, { resolver });
+    store.subscribe((refs) => { scene = updateViewScene(scene, model, bundle.entries, undefined, resolver, refs); });
+    const byName = (name: string) => [...scene.byId.values()].find((node) => node.item.name === name)?.item;
+
+    expect(byName("Expression status")?.bindingResults?.BackColor).toMatchObject({
+      status: "resolved", matched: 0, reads: [{ name: "DemoBit", value: true }, { name: "DemoRange", value: 3 }],
+    });
+    expect(byName("Linked panel")?.bindingResults?.BackColor).toMatchObject({
+      status: "resolved", matched: 0, tag: { name: "DemoRange", value: 3 },
+    });
+    expect(store.applyScenario(store.screenScope(screen.sourcePath), { DemoRange: 12, DemoBit: false })).toEqual({ ok: true });
+    expect(byName("Expression status")?.bindingResults?.BackColor).toMatchObject({ status: "resolved", matched: "default" });
+    expect(byName("Linked panel")?.bindingResults?.BackColor).toMatchObject({
+      status: "resolved", matched: "default", tag: { name: "DemoRange", value: 12 },
+    });
   });
 });

@@ -1,7 +1,9 @@
 import type { BundleTagTable } from "../../bundle/types";
 import type { RawProperties, RenderBindingInput, RenderDiagnostic, ResolvedRenderProperties } from "../normalize/types";
 import { evaluateBinding, integerValue } from "./evaluate";
-import type { Binding, BindingEvaluation, Converter, RangeRow, SingleBitRow, TagLookup } from "./evaluate";
+import type { Binding, BindingEvaluation, Converter, InterfaceValue, RangeRow, SingleBitRow, TagLookup } from "./evaluate";
+import { bindingField as field, readExpressionTable, readExpressionValue } from "./expressionBindings";
+import { createExpressionTagResolver, expressionPropertyName } from "./expressionTags";
 import { createFaceplateTagValues, createScreenTagLookup, record, stringValue } from "./tagValues";
 import type { TagRef, TagStore } from "./tagStore";
 
@@ -19,44 +21,50 @@ export type AtRestResolver = (input: RenderBindingInput, instance?: FaceplateTag
 export interface LiveResolver {
   readonly store: TagStore;
   resolve(input: RenderBindingInput, instance: FaceplateTagContext | undefined,
-    onRead: (ref: TagRef) => void): ResolvedRenderProperties;
+    onRead: (ref: TagRef) => void, readInterface?: ReadInterface): ResolvedRenderProperties;
+  readInterface(input: RenderBindingInput, upstreamScope: string, name: string, value: unknown,
+    dataType: string | undefined, onRead: (ref: TagRef) => void): InterfaceValue | undefined;
 }
+
+export type ReadInterface = (name: string, onRead: (ref: TagRef) => void) => InterfaceValue | undefined;
 
 interface CompiledProperty {
   property: string;
   binding: Binding;
 }
 
-function compileProperties({ raw, dialect, converters }: RenderBindingInput): readonly CompiledProperty[] {
+function compileProperties({ raw, dialect, converters }: RenderBindingInput, live: boolean): readonly CompiledProperty[] {
   const compiled = dialect === "faceplate";
   const dynamics = record(compiled ? raw.dynamics : raw.Dynamics);
   return Object.entries(dynamics ?? {}).flatMap(([key, value]) => {
     const definition = record(value);
     if (!definition) return [];
     const name = compiled ? undefined : stringValue(definition.Property)?.replace(/^\./, "");
-    const binding = readBinding(definition, converters, compiled);
+    const binding = readBinding(definition, converters, compiled, live);
     return binding ? [{ property: name || key, binding }] : [];
   });
 }
 
-function bindingCompiler() {
+function bindingCompiler(live = false) {
   const cache = new WeakMap<RenderBindingInput["raw"], readonly CompiledProperty[]>();
   return (input: RenderBindingInput) => {
     const existing = cache.get(input.raw);
     if (existing) return existing;
-    const properties = compileProperties(input);
+    const properties = compileProperties(input, live);
     cache.set(input.raw, properties);
     return properties;
   };
 }
 
-function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLookup, live = false): ResolvedRenderProperties {
+function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLookup, live = false,
+  readInterface?: (name: string) => InterfaceValue | undefined): ResolvedRenderProperties &
+    { results?: Readonly<Record<string, BindingEvaluation>> } {
   if (!properties.length) return { overrides: {} };
   const overrides = new Map<string, unknown>();
   const results = new Map<string, BindingEvaluation>();
   const diagnostics: RenderDiagnostic[] = [];
   for (const { property, binding } of properties) {
-    const result = evaluateBinding(binding, tags, live);
+    const result = evaluateBinding(binding, tags, live, readInterface);
     results.set(property, result);
     if (result.status === "resolved") overrides.set(property, result.value);
     else {
@@ -68,18 +76,62 @@ function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLooku
 }
 
 export function createLiveResolver(store: TagStore): LiveResolver {
-  const compile = bindingCompiler();
-  return {
+  const compile = bindingCompiler(true);
+  const expressionTags = new WeakMap<readonly unknown[], (reference: string) => string | undefined>();
+  const interfaceBindings = new WeakMap<RawProperties, RawProperties>();
+  const tagSample = (scope: string, path: string, onRead: (ref: TagRef) => void) => {
+    const ref = store.resolve({ scope, path });
+    onRead(ref);
+    return store.read(ref);
+  };
+  const resolver: LiveResolver = {
     store,
-    resolve(input, instance, onRead) {
+    resolve(input, instance, onRead, readInterface) {
       const scope = instance?.scope ?? store.screenScope(input.sourcePath);
-      return resolveCompiled(compile(input), { get(path) {
-        const ref = store.resolve({ scope, path });
-        onRead(ref);
-        return store.read(ref);
-      } }, true);
+      let tagPath: (reference: string) => string | undefined = (reference) => reference;
+      if (input.localTags) {
+        tagPath = expressionTags.get(input.localTags) ?? createExpressionTagResolver(input.localTags);
+        expressionTags.set(input.localTags, tagPath);
+      }
+      const interfaceValue = readInterface && ((name: string) => readInterface(name, onRead));
+      return resolveCompiled(compile(input), { get(reference) {
+        const property = input.dialect === "faceplate" && expressionPropertyName(reference);
+        if (property) {
+          const sample = interfaceValue?.(property);
+          if (!sample || !["boolean", "number", "string"].includes(typeof sample.value)) return undefined;
+          return { name: property, dataType: sample.dataType ?? "", source: sample.tag?.source ?? "start",
+            value: sample.value as boolean | number | string, ...(sample.tag?.ref && { ref: sample.tag.ref }) };
+        }
+        const path = tagPath(reference);
+        return path === undefined ? undefined : tagSample(scope, path, onRead);
+      } }, true, interfaceValue);
+    },
+    readInterface(input, upstreamScope, name, value, dataType, onRead) {
+      const custom = record(record(input.raw[".CustomProperties"])?.[`.${name}`]);
+      if (custom && record(custom.Dynamics)) {
+        const raw = interfaceBindings.get(custom) ?? { Dynamics: custom.Dynamics };
+        interfaceBindings.set(custom, raw);
+        const result = resolveCompiled(compile({ ...input, raw }), {
+          get: (path) => tagSample(upstreamScope, path, onRead),
+        }, true).results?.[name];
+        if (result?.status === "resolved") {
+          const tag = result.tag;
+          return { value: result.value, ...(tag && { tag }), dataType: dataType ?? tag?.dataType ?? "" };
+        }
+        return undefined;
+      }
+      const direct = stringValue(record(value)?.tag);
+      if (direct) {
+        const tag = tagSample(upstreamScope, direct, onRead);
+        return tag && { value: tag.value, tag, dataType: tag.dataType };
+      }
+      if (value != null) return { value, ...(dataType && { dataType }) };
+      if (!dataType) return undefined;
+      const defaultValue = /bool$/i.test(dataType) ? false : /(?:string|char)(?:\[\d+\])?$/i.test(dataType) ? "" : 0;
+      return { value: defaultValue, dataType };
     },
   };
+  return resolver;
 }
 
 export function createAtRestResolver(tables: readonly BundleTagTable[]): AtRestResolver {
@@ -111,55 +163,88 @@ export function createAtRestResolver(tables: readonly BundleTagTable[]): AtRestR
   };
 }
 
-function readBinding(raw: RawProperties, converters: RawProperties, compiled: boolean): Binding | undefined {
+function readBinding(raw: RawProperties, converters: RawProperties, compiled: boolean, live: boolean): Binding | undefined {
   const type = stringValue(compiled ? raw.dynamicType : raw.ObjectType)?.replace(/^Hmi/, "");
   switch (type) {
     case "TagDynamic": {
       const tag = record(raw.tagDynamic);
       const indirect = raw.Indirect === true || raw.Indirect === 1 || /^(?:true|1)$/i.test(stringValue(raw.Indirect) ?? "");
       if (compiled ? tag?.isDirect === false : indirect) {
-        return { kind: "unsupported", reason: "Indirect tag addressing is unavailable at rest." };
+        return { kind: "unsupported", reason: live ? "Indirect tag addressing is not supported."
+          : "Indirect tag addressing is unavailable at rest." };
       }
       const name = stringValue(compiled ? record(tag?.tag)?.name : raw.Tag) ?? "";
-      return readTagBinding(name, compiled ? raw.valueConverter : raw.ValueConverter, converters, compiled);
+      return readTagBinding(name, compiled ? raw.valueConverter : raw.ValueConverter, converters, compiled, live);
     }
     case "FlashingDynamic":
       return { kind: "flashing", first: compiled ? record(raw.flashingDynamic)?.value ?? raw.value : field(raw, "Value") };
     case "ExpressionDynamic":
-      return { kind: "unsupported", reason: "Expression bindings keep their static value." };
+      return live ? expressionDefinition(raw, converters, compiled)
+        : { kind: "unsupported", reason: "Expression bindings keep their static value." };
     case "ResourceListDynamic":
       return { kind: "unsupported", reason: "Resource list bindings keep their static value." };
-    case "PropertyLinkDynamic":
-      // The drawing graph resolves interface links in the context of each faceplate instance.
-      return undefined;
+    case "PropertyLinkDynamic": {
+      if (!live) return undefined;
+      const name = stringValue(record(record(raw.propertyLinkDynamic)?.optionalName)?.name) ?? "";
+      const conversion = readTagBinding(name, raw.valueConverter, converters, compiled, true);
+      return conversion.kind === "tag" ? { ...conversion, kind: "property-link" } : conversion;
+    }
+    case "ScriptDynamic":
+      return { kind: "unsupported", reason: "Script dynamization is not run (M4)." };
     default:
       return { kind: "unsupported", reason: `Unrecognized binding type ${type ?? "(unspecified)"}.` };
   }
 }
 
-function readTagBinding(name: string, value: unknown, converters: RawProperties, compiled: boolean): Binding {
+function mappingTable(value: unknown, converters: RawProperties, compiled: boolean): RawProperties | undefined {
   const ref = stringValue(value);
-  const converter = compiled ? record(record(value)?.mappingTable)
+  return compiled ? record(record(value)?.mappingTable)
     : ref ? record(Object.hasOwn(converters, ref) ? converters[ref] : undefined) : record(value);
+}
+
+function expressionDefinition(raw: RawProperties, converters: RawProperties, compiled: boolean): Binding {
+  const definition = compiled ? raw.valueConverter : raw.ValueConverter;
+  const table = mappingTable(definition, converters, compiled);
+  if (table) return readExpressionTable(converterRows(table, compiled),
+    compiled ? table.defaultValue : field(table, "Default"), compiled);
+  return readExpressionValue(compiled ? record(definition)?.expression ?? record(raw.expressionDynamic)?.expression
+    : field(raw, "Expression"));
+}
+
+function readTagBinding(name: string, value: unknown, converters: RawProperties, compiled: boolean, live: boolean): Binding {
+  const ref = stringValue(value);
+  const converter = mappingTable(value, converters, compiled);
   if (!converter && !compiled && ref) {
     return { kind: "unsupported", reason: `Value converter ${ref} is unavailable.` };
   }
-  if (compiled ? record(value)?.expression : converter?.Expression) {
-    return { kind: "unsupported", reason: "Expression converters keep their static value." };
+  const expression = compiled ? record(value)?.expression : converter?.Expression;
+  if (expression != null) {
+    return live ? readExpressionValue(expression) : { kind: "unsupported", reason: "Expression converters keep their static value." };
   }
   const condition = stringValue(compiled ? converter?.conditionType : converter?.ConditionType)?.toLowerCase();
   if (!converter || !condition || condition === "undefined" || condition === "none") return { kind: "tag", name };
+  if (live && condition === "expression") {
+    return readExpressionTable(converterRows(converter, compiled),
+      compiled ? converter.defaultValue : field(converter, "Default"), compiled);
+  }
+  if (live && condition === "multiplebits") {
+    return { kind: "unsupported", reason: "Multiple-bit converters are not supported." };
+  }
 
   const parsed = readConverter(condition, converter, compiled);
   return parsed ? { kind: "tag", name, converter: parsed }
     : { kind: "unsupported", reason: `Unsupported or malformed value converter ${condition}.` };
 }
 
+function converterRows(converter: RawProperties, compiled: boolean): readonly unknown[] {
+  const entries = compiled ? converter.mappingEntry : converter.Entries;
+  return Array.isArray(entries) ? entries :
+    compiled ? entries == null ? [] : [entries] : Object.values(record(entries) ?? {});
+}
+
 function readConverter(condition: string, converter: RawProperties, compiled: boolean): Converter | undefined {
   const otherwise = compiled ? converter.defaultValue : field(converter, "Default");
-  const entries = compiled ? converter.mappingEntry : converter.Entries;
-  const rows: readonly unknown[] = Array.isArray(entries) ? entries :
-    compiled ? entries == null ? [] : [entries] : Object.values(record(entries) ?? {});
+  const rows = converterRows(converter, compiled);
 
   if (condition === "range") {
     const ranges = rows.map((row) => readRange(record(row), compiled));
@@ -202,16 +287,4 @@ function readSingleBit(row: RawProperties | undefined, compiled: boolean): Singl
   if (!pattern || pattern[0].length > 65) return undefined;
   const mask = 1n << BigInt(pattern[3]?.length ?? 0);
   return { mask, condition: pattern[2] === "1" ? mask : 0n, value };
-}
-
-function field(raw: RawProperties, name: string): unknown {
-  if (Object.hasOwn(raw, name)) return raw[name];
-  const typed = Object.entries(raw).find(([key]) => key.startsWith(`${name} AS `));
-  if (!typed) return undefined;
-  const [key, value] = typed;
-  if (key === `${name} AS Bool` && typeof value === "string") {
-    if (/^(?:true|1)$/i.test(value)) return true;
-    if (/^(?:false|0)$/i.test(value)) return false;
-  }
-  return value;
 }

@@ -1,5 +1,5 @@
 import type { BundleEntry } from "../../bundle";
-import type { AtRestResolver, FaceplateTagContext, LiveResolver } from "../bindings";
+import type { AtRestResolver, FaceplateTagContext, LiveResolver, ReadInterface } from "../bindings";
 import { tagRefKey, type TagRef } from "../bindings/tagStore";
 import { styleDefaults } from "../defaults";
 import {
@@ -90,6 +90,7 @@ const maxEmbeddedItems = 12_000;
 interface FaceplateScope {
   interfaceValues: RawProperties;
   tags?: { context: FaceplateTagContext; localTags: readonly unknown[] };
+  read?: ReadInterface;
 }
 
 interface ScreenInstance {
@@ -107,18 +108,24 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
   live?: { resolver: LiveResolver; scope: string; upstreamScope?: string | undefined }): FaceplateScope {
   const interfaceValues: RawProperties = { ...definition.interfaceDefaults, ...container.faceplate?.interface };
   const aliases = new Map<string, string>();
+  const dataTypes = new Map<string, string>();
   for (const raw of definition.interfaceDefinitions ?? []) {
-    const { name, localTagName } = record(raw);
-    if (typeof name !== "string" || typeof localTagName !== "string") continue;
+    const { name, localTagName, dataType } = record(raw);
+    if (typeof name !== "string") continue;
+    if (typeof dataType === "string") dataTypes.set(name, dataType);
+    if (typeof localTagName !== "string") continue;
     const tag = record(interfaceValues[name]).tag;
     if (typeof tag === "string" && tag) aliases.set(localTagName, tag);
   }
   const tagAliases = Object.fromEntries(aliases);
   if (live) {
     const store = live.resolver.store;
-    store.registerInstance(live.scope, definition.localTags ?? [],
-      live.upstreamScope ?? store.screenScope(owner.sourcePath), tagAliases);
-    return { interfaceValues,
+    const upstream = live.upstreamScope ?? store.screenScope(owner.sourcePath);
+    store.registerInstance(live.scope, definition.localTags ?? [], upstream, tagAliases);
+    const input = bindingInput(container);
+    const read: ReadInterface = (name, onRead) => live.resolver.readInterface(input, upstream, name,
+      Object.hasOwn(interfaceValues, name) ? interfaceValues[name] : undefined, dataTypes.get(name), onRead);
+    return { interfaceValues, read,
       tags: { localTags: definition.localTags ?? [], context: { sourcePath: owner.sourcePath, scope: live.scope, tagAliases } } };
   }
   if (!definition.localTags?.length || !aliases.size) return { interfaceValues };
@@ -138,6 +145,7 @@ function applyInterface(item: RenderItem, scope: FaceplateScope, resolveAtRest?:
   for (const [property, rawLink] of Object.entries(record(item.raw.dynamics))) {
     const link = record(rawLink);
     if (link.dynamicType !== "PropertyLinkDynamic") continue;
+    if (liveResult?.results && Object.hasOwn(liveResult.results, property)) continue;
     const name = record(record(link.propertyLinkDynamic).optionalName).name;
     if (link.valueConverter != null) {
       diagnostics.push({ code: "unsupported-property-link", property, message: "The property link has a converter." });
@@ -148,14 +156,7 @@ function applyInterface(item: RenderItem, scope: FaceplateScope, resolveAtRest?:
     }
   }
   if (!overrides.size && !diagnostics.length && !rest?.results) return item;
-  const previous = !rest?.results ? item : {
-    ...item,
-    diagnostics: item.diagnostics.filter(({ code, property }) => {
-      return !property || !Object.hasOwn(rest.results ?? {}, property)
-        || (code !== "binding-not-evaluated" && code !== "unresolved-tag");
-    }),
-  };
-  return applyRenderProperties(previous, Object.fromEntries(overrides), diagnostics, rest?.results);
+  return applyRenderProperties(item, Object.fromEntries(overrides), diagnostics, rest?.results);
 }
 
 function relativePath(value: string) {
@@ -276,7 +277,7 @@ export function buildViewScene(
         } else if (original.bindings.length) {
           const reads: TagRef[] = [];
           const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
-            scope?.tags?.context, (ref) => reads.push(ref));
+            scope?.tags?.context, (ref) => reads.push(ref), scope?.read);
           rememberReads(id, reads);
           item = scope ? applyInterface(original, scope, undefined, resolved)
             : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);

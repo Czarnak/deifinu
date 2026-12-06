@@ -1,4 +1,5 @@
 import type { TagRef } from "./tagStore";
+import { evaluateExpressionBinding, type ExpressionBinding } from "./expressionBindings";
 
 export type TagValue = boolean | number | string | { readonly [member: string]: TagValue };
 
@@ -32,16 +33,41 @@ export type Converter =
 export type Binding =
   | { kind: "tag"; name: string; converter?: Converter }
   | { kind: "flashing"; first: unknown }
-  | { kind: "unsupported"; reason: string };
+  | { kind: "property-link"; name: string; converter?: Converter }
+  | ExpressionBinding;
 
-type Strategy = "direct" | "range" | "single-bit" | "converter-default" | "first-flash-state";
+type Strategy = "direct" | "range" | "single-bit" | "converter-default" | "first-flash-state" | "expression" | "property-link";
 
-export type BindingEvaluation =
-  | { status: "resolved"; value: unknown; strategy: Strategy; message: string; tag?: TagSample }
-  | { status: "unresolved"; code: "unresolved-tag" | "binding-not-evaluated"; message: string; tag?: TagSample };
+export interface InterfaceValue {
+  value: unknown;
+  tag?: TagSample;
+  dataType?: string;
+}
 
-export function evaluateBinding(binding: Binding, tags: TagLookup, live = false): BindingEvaluation {
+type BindingTrace = { tag?: TagSample; reads?: readonly TagSample[]; matched?: number | "default" };
+
+export type BindingEvaluation = BindingTrace & (
+  | { status: "resolved"; value: unknown; strategy: Strategy; message: string }
+  | { status: "unresolved"; code: string; message: string }
+);
+
+export function evaluateBinding(binding: Binding, tags: TagLookup, live = false,
+  readInterface?: (name: string) => InterfaceValue | undefined): BindingEvaluation {
   if (binding.kind === "unsupported") return notEvaluated(binding.reason);
+  if (binding.kind === "expression" || binding.kind === "expression-value") {
+    const result = evaluateExpressionBinding(binding, tags);
+    if (result.status === "unresolved") return { ...result, code: "binding-not-evaluated" };
+    return { ...result, strategy: "expression", message: "Expression value" };
+  }
+  if (binding.kind === "property-link") {
+    const property = readInterface?.(binding.name);
+    if (!property) return { status: "unresolved", code: "unresolved-property-link",
+      message: `Interface property ${binding.name} has no current value.` };
+    return binding.converter
+      ? evaluateConverter(binding.converter, property.value, property.dataType ?? "", binding.name, property.tag)
+      : { status: "resolved", strategy: "property-link", value: property.value,
+        message: `Interface property ${binding.name}`, ...(property.tag && { tag: property.tag }) };
+  }
   if (binding.kind === "flashing") {
     return binding.first == null
       ? notEvaluated("The flashing binding has no first value.")
@@ -56,29 +82,36 @@ export function evaluateBinding(binding: Binding, tags: TagLookup, live = false)
 
   const source = { start: "start value", zero: "typed zero", simulated: "simulated value" }[tag.source];
   const label = `${tag.name} · ${source}`;
-  const converter = binding.converter;
-  if (!converter) return { status: "resolved", value: tag.value, strategy: "direct", message: label, tag };
+  return binding.converter ? evaluateConverter(binding.converter, tag.value, tag.dataType, label, tag)
+    : { status: "resolved", value: tag.value, strategy: "direct", message: label, tag };
+}
 
+function evaluateConverter(converter: Converter, input: unknown, dataType: string, label: string,
+  sample: TagSample | undefined): BindingEvaluation {
+  const trace = sample ? { tag: sample } : {};
   if (converter.kind === "single-bit") {
-    const bits = integerValue(tag.value);
-    if (bits === undefined) return notEvaluated("SingleBit requires a whole number or Boolean value.", tag);
-    const row = converter.rows.find(({ mask, condition }) => (bits & mask) === condition);
+    const bits = integerValue(input);
+    if (bits === undefined) return notEvaluated("SingleBit requires a whole number or Boolean value.", sample);
+    const matched = converter.rows.findIndex(({ mask, condition }) => (bits & mask) === condition);
+    const row = converter.rows[matched];
     if (row && row.value != null) {
-      return { status: "resolved", value: row.value, strategy: "single-bit", message: `${label} · SingleBit match`, tag };
+      return { status: "resolved", value: row.value, strategy: "single-bit", message: `${label} · SingleBit match`,
+        matched, ...trace };
     }
   } else {
-    const value = rangeValue(tag.value, tag.dataType);
-    if (value === undefined) return notEvaluated("Range requires a comparable scalar tag value.", tag);
-    const row = converter.rows.find((entry) => matchesRange(value, entry));
+    const value = rangeValue(input, dataType);
+    if (value === undefined) return notEvaluated("Range requires a comparable scalar tag value.", sample);
+    const matched = converter.rows.findIndex((entry) => matchesRange(value, entry));
+    const row = converter.rows[matched];
     if (row && row.value != null) {
-      return { status: "resolved", value: row.value, strategy: "range", message: `${label} · Range match`, tag };
+      return { status: "resolved", value: row.value, strategy: "range", message: `${label} · Range match`, matched, ...trace };
     }
   }
 
-  if (converter.otherwise == null) return notEvaluated("The converter has no matching value or default.", tag);
+  if (converter.otherwise == null) return notEvaluated("The converter has no matching value or default.", sample);
   return {
     status: "resolved", value: converter.otherwise, strategy: "converter-default",
-    message: `${label} · converter default`, tag,
+    message: `${label} · converter default`, matched: "default", ...trace,
   };
 }
 
@@ -98,7 +131,7 @@ function rangeBound(bound: RangeRow["from"], value: string | number): string | n
   return typeof value === "string" ? String(bound) : rangeValue(bound, "");
 }
 
-function rangeValue(value: TagValue, dataType: string): string | number | undefined {
+function rangeValue(value: unknown, dataType: string): string | number | undefined {
   if (typeof value === "string" && isTextType(dataType)) return value;
   const numeric = numberValue(value);
   return numeric === undefined ? undefined : Math.floor(numeric);
