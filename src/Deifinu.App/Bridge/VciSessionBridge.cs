@@ -378,6 +378,10 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         }
 
         Add(manifestPath);
+        if (contents.TryGetProperty("lists", out var lists) && lists.GetString() == ResourceListsIndex.RelativePath)
+        {
+            Add(ResourceListsIndex.RelativePath);
+        }
         if (contents.TryGetProperty("graphics", out var graphics) && graphics.GetString() == GraphicsIndex.RelativePath)
         {
             Add(GraphicsIndex.RelativePath);

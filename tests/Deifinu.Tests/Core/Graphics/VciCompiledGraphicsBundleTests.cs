@@ -53,9 +53,59 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
     }
 
     [Fact]
+    public void TextListsAloneUseSchema04AndJoinTranslationsByReference()
+    {
+        var saved = PrepareCompiledProject();
+        File.Delete(Path.Combine(saved, "graphics", "imageLibrary_127.rdf"));
+        Put("project/IM/HMI/I/2/Saved/general/textListLibrary.rdf", ListLibrary(17, """
+            <entry><flags>0</flags><value>5</value><refElementID>42</refElementID></entry>
+            <entry><flags>1</flags><value>7</value><valueRange1>7</valueRange1><valueRange2>9</valueRange2><refElementID>41</refElementID></entry>
+            <entry><flags>128</flags><refElementID>41</refElementID></entry>
+            """));
+        Put("project/IM/HMI/I/2/Saved/general/textLibrary_2_1033.rdf", TextLibrary("Idle", "Open"));
+        Put("project/IM/HMI/I/2/Saved/general/textLibrary_2_1031.rdf", TextLibrary("Bereit", "Offen"));
+        Put("project/IM/HMI/I/2/Saved/general/textLibrary_137_1033.rdf", TextLibrary("wrong", "font"));
+
+        var archivePath = Path.Combine(_tool.Root, "lists.deifinu");
+        var doc = VciSessionDocument.Read(Workspace);
+        VciBundleArchive.WriteWithReport(doc, archivePath, ["Overview"], [], registry: null,
+            new VciCompiledGraphicsOptions(saved, _tool.CreateDecoder()));
+
+        using var archive = ZipFile.OpenRead(archivePath);
+        using var manifest = JsonDocument.Parse(archive.GetEntry("bundle.json")!.Open());
+        Assert.Equal("0.4", manifest.RootElement.GetProperty("schemaVersion").GetString());
+        Assert.Contains("de-DE", manifest.RootElement.GetProperty("languages").EnumerateArray().Select(value => value.GetString()));
+        var contents = manifest.RootElement.GetProperty("contents");
+        Assert.False(contents.TryGetProperty("graphics", out _));
+        Assert.Equal("lists/index.json", contents.GetProperty("lists").GetString());
+        using var index = JsonDocument.Parse(archive.GetEntry("lists/index.json")!.Open());
+        var list = index.RootElement.GetProperty("textLists").GetProperty("list-17");
+        Assert.Equal(17, list.GetProperty("id").GetInt32());
+        Assert.Equal(473, list.GetProperty("objectId").GetInt32());
+        Assert.Equal("value", list.GetProperty("mode").GetString());
+        var entries = list.GetProperty("entries");
+        Assert.Equal(5, entries[0].GetProperty("value").GetInt32());
+        Assert.Equal("Open", entries[0].GetProperty("text").GetProperty("en-US").GetString());
+        Assert.Equal("Offen", entries[0].GetProperty("text").GetProperty("de-DE").GetString());
+        Assert.False(entries[1].TryGetProperty("value", out _));
+        Assert.Equal(7, entries[1].GetProperty("from").GetInt32());
+        Assert.Equal(9, entries[1].GetProperty("to").GetInt32());
+        Assert.Equal("Idle", list.GetProperty("default").GetProperty("text").GetProperty("en-US").GetString());
+        using var inventory = JsonDocument.Parse(archive.GetEntry("reports/inventory.json")!.Open());
+        var categories = inventory.RootElement.GetProperty("resources").GetProperty("categories");
+        var coverage = Assert.Single(categories.EnumerateArray(), category => category.GetProperty("kind").GetString() == "Text lists");
+        Assert.Equal("included", coverage.GetProperty("status").GetString());
+        Assert.Equal(1, coverage.GetProperty("count").GetInt32());
+    }
+
+    [Fact]
     public void DesktopUsesTheNativeCompiledFolderAndServesIndexAndBinaryGraphics()
     {
         var source = PrepareCompiledProject();
+        Put("project/IM/HMI/I/2/Saved/graphics/graphicListLibrary.rdf", ListLibrary(17, """
+            <entry><flags>0</flags><value>1</value><refElementID>2</refElementID></entry>
+            <entry><flags>128</flags><refElementID>1</refElementID></entry>
+            """, dataType: "GraphicList", collection: 270, resourceCollection: 257));
         using var bridge = new HostBridge("test", () => new DoctorResult(), () => Workspace,
             new VciDesktopOptions(() => null, () => null, () => null,
                 PickCompiledGraphicsFolder: () => source, CompiledGraphicsDecoder: _tool.CreateDecoder()));
@@ -70,6 +120,13 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
         var indexResult = Call(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = GraphicsIndex.RelativePath });
         using var index = JsonDocument.Parse(indexResult.GetProperty("content").GetString()!);
         Assert.Equal(3, index.RootElement.GetProperty("graphics").GetArrayLength());
+
+        var lists = Call(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = ResourceListsIndex.RelativePath });
+        using var listIndex = JsonDocument.Parse(lists.GetProperty("content").GetString()!);
+        var graphicList = listIndex.RootElement.GetProperty("graphicLists").GetProperty("MarkerState");
+        Assert.Equal(270, graphicList.GetProperty("objectId").GetInt32());
+        Assert.Equal("marker/blue", graphicList.GetProperty("entries")[0].GetProperty("graphic").GetString());
+        Assert.Equal("graphic-1", graphicList.GetProperty("default").GetProperty("graphic").GetString());
 
         const string graphicPath = "graphics/marker-blue.png";
         Assert.Equal(ErrorCodes.InvalidRequest, Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = graphicPath }).Error?.Code);
@@ -107,6 +164,9 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
               <subcatalog>
                 <element><data xsi:type="ObjectMap"><objectId>1</objectId><objectTypeId>Screen,0x00060003</objectTypeId><objectName>Overview</objectName></data></element>
                 <element><data xsi:type="ObjectMap"><objectId>2</objectId><objectTypeId>Screen,0x00060003</objectTypeId><objectName>Other</objectName></data></element>
+                <element><data xsi:type="ElementMap"><chromTypeId>270</chromTypeId>
+                  <element><elementId>17</elementId><name>MarkerState</name></element>
+                </data></element>
               </subcatalog>
             </RDF>
             """);
@@ -153,6 +213,25 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
           <elementID>{id}</elementID><format>PNG,5</format><resource xsi:type="xsd:base64Binary">{bytes}</resource>
         </data></element>
         """);
+
+    private static string ListLibrary(int id, string entries, string dataType = "TextList", int collection = 473,
+        int resourceCollection = 2) => FormattableString.Invariant($"""
+        <RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <subcatalog instanceID="{collection}">
+            <element><data xsi:type="{dataType}">
+              <elementId>{id}</elementId><refObjectId>{resourceCollection}</refObjectId>
+              <name/><userId>0</userId><rangeType>0</rangeType>{entries}
+            </data></element>
+          </subcatalog>
+        </RDF>
+        """);
+
+    private static string TextLibrary(string idle, string open) => $"""
+        <RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <element><data xsi:type="TextResourceLibraryEntry"><elementID>41</elementID><text>{idle}</text><static>0</static></data></element>
+          <element><data xsi:type="TextResourceLibraryEntry"><elementID>42</elementID><text>{open}</text><static>0</static></data></element>
+        </RDF>
+        """;
 
     private void Put(string relativePath, string content)
     {

@@ -731,6 +731,219 @@
               "points": null
             },
             "children": []
+          },
+          {
+            "id": "22",
+            "name": "Localized status label",
+            "objectType": "HmiTextItem",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiTextItem",
+              "Left": "20",
+              "Top": "298",
+              "Width": "208",
+              "Height": "22",
+              "Text": "List text",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 20,
+              "y": 298,
+              "width": 208,
+              "height": 22,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "23",
+            "name": "Localized status",
+            "objectType": "HmiTextItem",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiTextItem",
+              "Left": "20",
+              "Top": "323",
+              "Width": "208",
+              "Height": "56",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "HorizontalTextAlignment": "Center",
+              "VerticalTextAlignment": "Center",
+              "Font": "Arial;16;0;0;0;700",
+              "Text": "Ready",
+              "Dynamics": {
+                "Text": {
+                  "ObjectType": "HmiResourceListDynamic",
+                  "Property": ".Text",
+                  "Tag": "DemoRange",
+                  "ResourceList": "@Default.Mixer messages"
+                }
+              }
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 20,
+              "y": 323,
+              "width": 208,
+              "height": 56,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "24",
+            "name": "Symbolic status label",
+            "objectType": "HmiTextItem",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiTextItem",
+              "Left": "256",
+              "Top": "298",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Symbolic I/O",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 256,
+              "y": 298,
+              "width": 208,
+              "height": 22,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "25",
+            "name": "Symbolic status",
+            "objectType": "HmiSymbolicIOField",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiSymbolicIOField",
+              "Left": "256",
+              "Top": "323",
+              "Width": "208",
+              "Height": "56",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "HorizontalTextAlignment": "Center",
+              "VerticalTextAlignment": "Center",
+              "Font": "Arial;16;0;0;0;700",
+              "IOFieldType": "Output",
+              "ProcessValue": "3",
+              "ResourceList": "@Default.Mixer messages",
+              "Dynamics": {
+                "ProcessValue": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Property": ".ProcessValue",
+                  "Tag": "DemoRange",
+                  "Direction": "toTag"
+                }
+              }
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 256,
+              "y": 323,
+              "width": 208,
+              "height": 56,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "26",
+            "name": "Status symbol label",
+            "objectType": "HmiTextItem",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiTextItem",
+              "Left": "492",
+              "Top": "298",
+              "Width": "208",
+              "Height": "22",
+              "Text": "List graphic",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 492,
+              "y": 298,
+              "width": 208,
+              "height": 22,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "27",
+            "name": "Status symbol",
+            "objectType": "HmiGraphicView",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiGraphicView",
+              "Left": "492",
+              "Top": "323",
+              "Width": "208",
+              "Height": "56",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "HorizontalTextAlignment": "Center",
+              "VerticalTextAlignment": "Center",
+              "Font": "Arial;16;0;0;0;700",
+              "Graphic": "GraphicCollection.Pump badge",
+              "GraphicStretchMode": "Uniform",
+              "Dynamics": {
+                "Graphic": {
+                  "ObjectType": "HmiResourceListDynamic",
+                  "Property": ".Graphic",
+                  "Tag": "DemoBit",
+                  "ResourceList": "@Default.Mixer symbols"
+                }
+              }
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 492,
+              "y": 323,
+              "width": 208,
+              "height": 56,
+              "points": null
+            },
+            "children": []
           }
         ]
       }

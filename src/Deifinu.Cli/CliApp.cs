@@ -37,7 +37,7 @@ public sealed class CliApp(
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
         Use --zip with a new .deifinu file path. Folder export is the default.
-        Use --compiled to include graphics for the selected VCI HMI device.
+        Use --compiled to include graphics and resource lists for the selected VCI HMI device.
 
         Exit codes: 0 ok, 1 a check or command failed, 2 usage error.
         """;
@@ -172,6 +172,10 @@ public sealed class CliApp(
             {
                 var skipped = graphics.Truncated ? $"at least {graphics.Skipped}" : $"{graphics.Skipped}";
                 output.WriteLine($"Graphics: {graphics.Written} written, {graphics.Named} named, {graphics.Unnamed} unnamed, {skipped} skipped, {graphics.Diagnostics} diagnostics.");
+            }
+            if (graphics?.Lists is { } lists)
+            {
+                output.WriteLine($"Resource lists: {lists.TextLists} text, {lists.GraphicLists} graphic, {lists.Diagnostics} diagnostics.");
             }
             return Success;
         }

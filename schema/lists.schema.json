@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deifinu.dev/schema/v0/lists.schema.json",
+  "title": "ListsIndex",
+  "description": "Device text and graphic lists, keyed by their name or a compile-local list-<id>.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "textLists", "graphicLists"],
+  "properties": {
+    "schemaVersion": { "const": "0.4" },
+    "textLists": {
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "$ref": "#/$defs/textList" }
+    },
+    "graphicLists": {
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "$ref": "#/$defs/graphicList" }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "mode": {
+      "enum": ["value", "bit", "bit-number"]
+    },
+    "selection": {
+      "type": "object",
+      "description": "An exact value (or bit index), or an inclusive range.",
+      "oneOf": [
+        {
+          "required": ["value"],
+          "properties": {
+            "value": true,
+            "from": false,
+            "to": false
+          }
+        },
+        {
+          "required": ["from", "to"],
+          "properties": {
+            "value": false,
+            "from": true,
+            "to": true
+          }
+        }
+      ]
+    },
+    "text": {
+      "type": "object",
+      "propertyNames": { "$ref": "common.schema.json#/$defs/cultureName" },
+      "additionalProperties": { "type": "string" },
+      "minProperties": 1
+    },
+    "graphic": {
+      "description": "Exact name from the graphics index or graphic-<id> for an unnamed image.",
+      "type": "string",
+      "minLength": 1
+    },
+    "textList": {
+      "title": "TextList",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "entries"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "objectId": { "$ref": "#/$defs/id" },
+        "mode": { "$ref": "#/$defs/mode" },
+        "entries": {
+          "type": "array",
+          "items": {
+            "title": "TextListEntry",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text"],
+            "properties": {
+              "value": { "type": "number" },
+              "from": { "type": "number" },
+              "to": { "type": "number" },
+              "text": { "$ref": "#/$defs/text" }
+            },
+            "allOf": [
+              { "$ref": "#/$defs/selection" }
+            ]
+          }
+        },
+        "default": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text"],
+          "properties": {
+            "text": { "$ref": "#/$defs/text" }
+          }
+        }
+      }
+    },
+    "graphicList": {
+      "title": "GraphicList",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "entries"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "objectId": { "$ref": "#/$defs/id" },
+        "mode": { "$ref": "#/$defs/mode" },
+        "entries": {
+          "type": "array",
+          "items": {
+            "title": "GraphicListEntry",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["graphic"],
+            "properties": {
+              "value": { "type": "number" },
+              "from": { "type": "number" },
+              "to": { "type": "number" },
+              "graphic": { "$ref": "#/$defs/graphic" }
+            },
+            "allOf": [
+              { "$ref": "#/$defs/selection" }
+            ]
+          }
+        },
+        "default": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["graphic"],
+          "properties": {
+            "graphic": { "$ref": "#/$defs/graphic" }
+          }
+        }
+      }
+    }
+  }
+}

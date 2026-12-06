@@ -12,12 +12,15 @@ public sealed record CompiledHmiDevice(
 )
 {
     public IReadOnlyList<CompiledGraphicName> GraphicNames { get; init; } = [];
+    internal IReadOnlyList<CompiledElementName> ElementNames { get; init; } = [];
 
     public string ScreenPath(int id) =>
         Path.Combine(SavedDirectory, "screens", FormattableString.Invariant($"screen_{id}.rdf"));
 }
 
 public sealed record CompiledGraphicName(int Id, string Name);
+
+internal sealed record CompiledElementName(int ObjectId, int ElementId, string Name);
 
 public sealed record CompiledGraphicsProbe(CompiledHmiDevice Device, int ImageCount);
 
@@ -148,10 +151,10 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
 
         using var decoded = await decoder.DecodeAsync(ChromIdentificationPath(savedPath), cancellationToken).ConfigureAwait(false);
         var screens = new Dictionary<int, string>();
-        var graphicNames = new List<CompiledGraphicName>();
+        var elementNames = new List<CompiledElementName>();
         var device = new CompiledHmiDevice(savedPath, $"I/{deviceDirectory.Name}", compiledAt, screens)
         {
-            GraphicNames = graphicNames.AsReadOnly(),
+            ElementNames = elementNames.AsReadOnly(),
         };
         using var reader = OpenXml(decoded.FilePath);
         while (reader.Read())
@@ -175,18 +178,22 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
             }
             else if (IsRdfData(reader, "ElementMap"))
             {
-                ReadGraphicNames(reader, graphicNames, cancellationToken);
+                ReadElementNames(reader, elementNames, cancellationToken);
             }
         }
-        return device;
+        return device with
+        {
+            GraphicNames = elementNames.Where(entry => entry.ObjectId == 257)
+                .Select(entry => new CompiledGraphicName(entry.ElementId, entry.Name)).ToArray(),
+        };
     }
 
-    private static void ReadGraphicNames(XmlReader reader, List<CompiledGraphicName> names, CancellationToken cancellationToken)
+    private static void ReadElementNames(XmlReader reader, List<CompiledElementName> names, CancellationToken cancellationToken)
     {
         using var map = reader.ReadSubtree();
         map.MoveToContent();
         if (!map.ReadToDescendant("chromTypeId", RdfNamespace) || map.Depth != 1
-            || map.ReadElementContentAsString().Trim() != "257")
+            || !int.TryParse(map.ReadElementContentAsString().Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var objectId))
         {
             return;
         }
@@ -204,7 +211,7 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
                 if (!string.IsNullOrEmpty(name)
                     && int.TryParse((string?)entry.Element(ns + "elementId"), NumberStyles.None, CultureInfo.InvariantCulture, out var id))
                 {
-                    names.Add(new(id, name));
+                    names.Add(new(objectId, id, name));
                 }
             }
         } while (map.Read());

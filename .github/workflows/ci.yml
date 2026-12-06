@@ -64,6 +64,7 @@ jobs:
         working-directory: web
         env:
           DEIFINU_CONTRACT_CLI: ${{ github.workspace }}/src/Deifinu.Cli/bin/Release/net10.0-windows/deifinu-cli.dll
+          DEIFINU_CONTRACT_RDF2XML: ${{ github.workspace }}/tests/Deifinu.FakeRdf2Xml/bin/Release/net10.0/Deifinu.FakeRdf2Xml.exe
         run: npm test -- test/producerBundle.contract.test.ts
 
       - name: Upload test results

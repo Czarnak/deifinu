@@ -9,6 +9,7 @@ export { readBundle } from "./readBundle";
 export type {
   BundleEntry,
   BundleFaceplate,
+  BundleListsIndex,
   BundleResult,
   BundleScenario,
   BundleScreenLibraries,

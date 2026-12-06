@@ -5,6 +5,7 @@ import {
   readBundle,
 } from "../src/bundle";
 import type { DroppedEntry } from "../src/bundle/fromDrop";
+import type { Bundle } from "../src/generated/types";
 import { exampleEntries, memoryEntries } from "./helpers";
 
 function withFile(
@@ -19,6 +20,16 @@ async function expectErrors(files: Record<string, string>): Promise<string[]> {
   const result = await readBundle(memoryEntries(files));
   if (result.ok) throw new Error("expected the bundle to be rejected");
   return result.errors;
+}
+
+function listsBundle() {
+  const files = exampleEntries("");
+  const manifest = JSON.parse(files["bundle.json"]!) as Bundle;
+  manifest.schemaVersion = "0.4";
+  manifest.source.tiaVersion = "V21.1";
+  manifest.contents = { ...manifest.contents, lists: "lists/index.json", sources: [] };
+  files["bundle.json"] = JSON.stringify(manifest);
+  return files;
 }
 
 describe("readBundle", () => {
@@ -41,6 +52,31 @@ describe("readBundle", () => {
     const result = await readBundle(memoryEntries(exampleEntries("")));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.bundle.rootName).toBeNull();
+  });
+
+  it("opens a 0.4 bundle with text lists and no graphics index", async () => {
+    const index = {
+      schemaVersion: "0.4",
+      textLists: { Status: { mode: "bit", entries: [{ value: 1, text: { "en-US": "On" } }] } },
+      graphicLists: {},
+    };
+    const files = withFile(listsBundle(), "lists/index.json", JSON.stringify(index));
+    const result = await readBundle(memoryEntries(files));
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    expect(result.bundle.lists).toEqual(index);
+    expect(result.bundle.entries.has("lists/index.json")).toBe(true);
+    expect(result.bundle.graphics).toBeUndefined();
+  });
+
+  it.each([undefined, "{ broken"])("opens a 0.4 bundle with an index diagnostic for %s", async (payload) => {
+    const files = listsBundle();
+    if (payload !== undefined) files["lists/index.json"] = payload;
+    const result = await readBundle(memoryEntries(files));
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    expect(result.bundle.lists).toBeNull();
+    expect(result.bundle.listDiagnostics).toHaveLength(1);
+    expect(result.bundle.listDiagnostics?.[0]?.path).toBe("lists/index.json");
+    expect(result.bundle.listDiagnostics?.[0]?.message).toMatch(/missing|not valid JSON/);
   });
 
   it("finds the bundle inside a parent folder and normalises backslashes", async () => {

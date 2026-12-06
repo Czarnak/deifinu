@@ -13,7 +13,8 @@ truth: the web app generates its TypeScript types and its validators from them
 | `bundle.schema.json`                | The `bundle.json` manifest at the root of a `.deifinu` bundle folder |
 | `scenario.schema.json`              | A scenario containing named simulated tag values |
 | `screen-view.schema.json`           | Hierarchy, properties, and wireframe geometry for a 0.2 screen |
-| `graphics.schema.json`              | Project graphic names, assets, source details and diagnostics for a 0.3 bundle |
+| `graphics.schema.json`              | Project graphic names, assets, source details and diagnostics |
+| `lists.schema.json`                 | Text and graphic lists with ordered entries and optional defaults |
 | `faceplate-definition.schema.json`  | A decoded faceplate definition, copied verbatim from the registry into a VCI session bundle |
 | `inventory-report.schema.json`      | The `reports/inventory.json` selection, diagnostics and resource coverage of a VCI session |
 
@@ -31,9 +32,19 @@ byte count and SHA-256 digest. The index's `source` records how the assets were 
 Entries with a null name remain in the bundle and can be inspected by ID. The optional
 inventory report records written, named, unnamed and skipped image counts.
 
-Version 0.1 manifests remain supported. Bundles without a compiled graphics source
-continue to use schema 0.2. A scenario file may state any version the manifest accepts;
-the scenario format is the same in all of them.
+Version 0.4 adds `contents.lists` pointing to `lists/index.json`. The two maps in the
+index hold text and graphic lists by project name when available, or a compile-local
+key. Compiled lists record their collection and element IDs as `objectId` and `id`.
+Unqualified fallback keys use `list-<id>`, and keys for elements whose IDs repeat
+use `list-<objectId>-<id>`. Values and inclusive ranges are evaluated in entry order.
+The format also represents bit and bit-number lists. Default entries have the same
+text or graphic payload as regular entries. Text payloads hold translations by
+culture, and graphic payloads use the project name or a compile-local `graphic-<id>`.
+
+The presence of the lists index selects version 0.4. A 0.4 bundle can include a
+graphics index. Bundles with graphics and no lists use 0.3, and VCI bundles with
+neither use 0.2. Version 0.1 manifests remain supported. A scenario file uses the
+same format across all supported versions and may state any of those versions.
 
 An example bundle that validates against these schemas lives in `examples/minimal.deifinu/`.
-`examples/render-demo.deifinu/` includes two synthetic project graphics and the schema 0.3 index.
+`examples/render-demo.deifinu/` includes synthetic project graphics and lists.

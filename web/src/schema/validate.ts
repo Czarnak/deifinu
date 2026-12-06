@@ -1,9 +1,10 @@
-import type { Bundle, FaceplateDefinition, GraphicsIndex, InventoryReport, Scenario, ScreenView } from "../generated/types";
+import type { Bundle, FaceplateDefinition, GraphicsIndex, InventoryReport, ListsIndex, Scenario, ScreenView } from "../generated/types";
 import {
   validateBundle,
   validateFaceplate,
   validateGraphics,
   validateInventory,
+  validateLists,
   validateScenario,
   validateScreen,
   type AjvError,
@@ -177,6 +178,23 @@ export function validateGraphicsIndex(data: unknown): ValidationResult<GraphicsI
     if (ids.has(graphic.id)) return { ok: false, errors: ["Duplicate graphic element ID."] };
     files.add(file);
     ids.add(graphic.id);
+  }
+  return result;
+}
+
+export function validateListsIndex(data: unknown): ValidationResult<ListsIndex> {
+  const result = run(validateLists, data);
+  if (!result.ok) return result;
+  const { textLists, graphicLists } = result.value;
+  for (const [kind, lists] of [["textLists", textLists], ["graphicLists", graphicLists]] as const) {
+    const identities = new Set<string>();
+    for (const name of Object.keys(lists)) {
+      const list = lists[name];
+      if (list?.id === undefined) continue;
+      const identity = `${list.objectId ?? ""}:${list.id}`;
+      if (identities.has(identity)) return { ok: false, errors: [`${kind} contains a duplicate list identity.`] };
+      identities.add(identity);
+    }
   }
   return result;
 }

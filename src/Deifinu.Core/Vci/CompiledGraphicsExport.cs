@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using System.Text.Json.Serialization;
 using System.Xml;
 using Deifinu.Core.Graphics;
 
@@ -11,7 +12,13 @@ public sealed record VciCompiledGraphicsOptions(
     CancellationToken CancellationToken = default
 );
 
-public sealed record VciGraphicsReport(int Written, int Named, int Unnamed, int Skipped, int Diagnostics, bool Truncated = false);
+public sealed record VciGraphicsReport(int Written, int Named, int Unnamed, int Skipped, int Diagnostics, bool Truncated = false)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public VciListsReport? Lists { get; init; }
+}
+
+public sealed record VciListsReport(int TextLists, int GraphicLists, int Diagnostics);
 
 internal sealed record CompiledGraphicsExport(
     GraphicsIndex Index,
@@ -19,6 +26,10 @@ internal sealed record CompiledGraphicsExport(
     VciGraphicsReport Report
 )
 {
+    public CompiledListIndex? Lists { get; init; }
+    public IReadOnlyList<VciDiagnostic> ListDiagnostics { get; init; } = [];
+    public bool OmitGraphicsIndex { get; init; }
+
     private static readonly Regex UnsafeName = new("[^a-zA-Z0-9._-]+", RegexOptions.CultureInvariant);
     private static readonly Regex ReservedName = new(
         @"\A(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\.|\z)",
@@ -101,7 +112,33 @@ internal sealed record CompiledGraphicsExport(
             issue.Code, issue.Message, issue.Id,
             issue.GraphicName ?? (issue.Id is { } id ? joined.Names.GetValueOrDefault(id) : null)
         )).ToArray();
-        return Build(new("compiled", device.Device, device.CompiledAt, $"RDF2XML {decoder.Version}"), images, joined.Names, indexDiagnostics, skipped, truncated);
+        var export = Build(new("compiled", device.Device, device.CompiledAt, $"RDF2XML {decoder.Version}"), images,
+            joined.Names, indexDiagnostics, skipped, truncated);
+        var lists = await new CompiledListLibraryReader(decoder)
+            .ReadAsync(device, joined.Names, images.Select(image => image.Id).ToHashSet(), cancellationToken).ConfigureAwait(false);
+        var listDiagnostics = lists.Diagnostics.ToList();
+        if (lists.Index is null && listDiagnostics.Count == 0 && VciDeviceResources.HasListReferences(screens))
+        {
+            listDiagnostics.Add(new("resource-list-library-missing", ResourceListsIndex.RelativePath,
+                "The compiled device has no readable list entries for its VCI list references."));
+        }
+        if (lists.Index is not null && device.CompiledAt is { } listCompilation && listCompilation < exportedAt)
+        {
+            listDiagnostics.Add(new("stale-compiled-lists", ResourceListsIndex.RelativePath,
+                "The compiled resource lists are older than the VCI screen export."));
+        }
+        return export with
+        {
+            Lists = lists.Index,
+            ListDiagnostics = listDiagnostics,
+            OmitGraphicsIndex = lists.Index is not null && files.NeutralPath is null,
+            Report = export.Report with
+            {
+                Lists = lists.Index is not null || listDiagnostics.Count > 0
+                    ? new(lists.Index?.TextLists.Count ?? 0, lists.Index?.GraphicLists.Count ?? 0, listDiagnostics.Count)
+                    : null,
+            },
+        };
     }
 
     internal static CompiledGraphicsExport Build(

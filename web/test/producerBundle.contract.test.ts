@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { readBundle } from "../src/bundle";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
 
 const cli = process.env.DEIFINU_CONTRACT_CLI;
+const rdf2xml = process.env.DEIFINU_CONTRACT_RDF2XML;
 const screenPath = "Demo/Panel/Screens/Overview.screen.hmi.yml";
 const tagPath = "Demo/Panel/HMI tags/Demo.hmi.yml";
 const compiledName = "ExampleValve_V_1_0";
@@ -147,6 +148,82 @@ TagTables:
         { name: "True", dataType: "Bool", members: [] },
       ],
     }]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 35_000);
+
+it.skipIf(!cli || !rdf2xml)("validates the 0.3 and 0.4 CLI producer contracts with a synthetic compiled device", async () => {
+  if (!cli || !rdf2xml) throw new Error("The contract test needs the CLI and the fake converter.");
+  const root = await mkdtemp(join(tmpdir(), "deifinu-lists-contract-"));
+  const workspace = join(root, "workspace");
+  const saved = join(root, "project", "IM", "HMI", "I", "1", "Saved");
+  const tools = join(root, "Decoder", "Tools");
+  const rdf = (body: string) =>
+    `<RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${body}</RDF>`;
+  const buildBundle = async (archiveName: string) => {
+    const archive = join(root, archiveName);
+    execFileSync("dotnet", [resolve(cli), "vci", "bundle", workspace, archive, "--compiled", saved, "--zip"], {
+      env: { ...process.env, DEIFINU_RDF2XML_PATH: join(tools, basename(rdf2xml)) },
+      timeout: 15_000,
+    });
+    const entries = await entriesFromArchive(new Blob([new Uint8Array(await readFile(archive))]));
+    const result = await readBundle(entries);
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    return result.bundle;
+  };
+  try {
+    await mkdir(join(root, "Decoder", "Plugins"), { recursive: true });
+    await cp(dirname(resolve(rdf2xml)), tools, { recursive: true });
+    await write(join(workspace, screenPath), `#Version: 2.0
+Screens:
+  Overview:
+    ObjectType: HmiScreen
+    Width: 100
+    Height: 100
+`);
+    await write(join(saved, "general", "ChromIdentification.rdf"), rdf(`
+      <subcatalog>
+        <element><data xsi:type="ObjectMap">
+          <objectId>1</objectId><objectTypeId>Screen,0x00060003</objectTypeId><objectName>Overview</objectName>
+        </data></element>
+        <element><data xsi:type="ElementMap"><chromTypeId>473</chromTypeId>
+          <element><elementId>12</elementId><name>Mode</name></element>
+        </data></element>
+      </subcatalog>
+    `));
+    await write(join(saved, "screens", "screen_1.rdf"), rdf(""));
+
+    const graphicsBundle = await buildBundle("graphics.deifinu");
+    expect(graphicsBundle.manifest.schemaVersion).toBe("0.3");
+    expect(graphicsBundle.manifest.contents.graphics).toBe("graphics/index.json");
+
+    await write(join(saved, "general", "textListLibrary.rdf"), rdf(`
+      <subcatalog instanceID="473">
+        <element><data xsi:type="TextList">
+          <elementId>12</elementId><refObjectId>2</refObjectId><rangeType>0</rangeType>
+          <entry><flags>0</flags><value>1</value><refElementID>42</refElementID></entry>
+        </data></element>
+      </subcatalog>
+    `));
+    await write(join(saved, "general", "textLibrary_2_1033.rdf"), rdf(`
+      <element><data xsi:type="TextResourceLibraryEntry"><elementID>42</elementID><text>Automatic</text></data></element>
+    `));
+    const listsBundle = await buildBundle("lists.deifinu");
+    expect(listsBundle.manifest.schemaVersion).toBe("0.4");
+    expect(listsBundle.manifest.contents.graphics).toBeUndefined();
+    expect(listsBundle.manifest.contents.lists).toBe("lists/index.json");
+    expect(listsBundle.listDiagnostics ?? []).toEqual([]);
+    expect(listsBundle.lists).toEqual({
+      schemaVersion: "0.4",
+      graphicLists: {},
+      textLists: {
+        Mode: { objectId: 473, id: 12, mode: "value", entries: [{ value: 1, text: { "en-US": "Automatic" } }] },
+      },
+    });
+    expect(listsBundle.inventory?.resources?.categories).toContainEqual(
+      expect.objectContaining({ kind: "Text lists", status: "included", count: 1 }),
+    );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

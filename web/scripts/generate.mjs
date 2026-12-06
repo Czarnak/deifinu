@@ -21,6 +21,7 @@ const VALIDATORS = {
   validateScreen: "screen-view.schema.json",
   validateFaceplate: "faceplate-definition.schema.json",
   validateGraphics: "graphics.schema.json",
+  validateLists: "lists.schema.json",
   validateInventory: "inventory-report.schema.json",
 };
 
@@ -95,7 +96,7 @@ function buildValidators(schemas) {
 function buildValidatorTypes() {
   return [
     BANNER,
-    'import type { Bundle, FaceplateDefinition, GraphicsIndex, InventoryReport, Scenario, ScreenView } from "./types";',
+    'import type { Bundle, FaceplateDefinition, GraphicsIndex, InventoryReport, ListsIndex, Scenario, ScreenView } from "./types";',
     "",
     "export interface AjvError {",
     "  instancePath: string;",
@@ -117,6 +118,7 @@ function buildValidatorTypes() {
     "export declare const validateScreen: GeneratedValidator<ScreenView>;",
     "export declare const validateFaceplate: GeneratedValidator<FaceplateDefinition>;",
     "export declare const validateGraphics: GeneratedValidator<GraphicsIndex>;",
+    "export declare const validateLists: GeneratedValidator<ListsIndex>;",
     "export declare const validateInventory: GeneratedValidator<InventoryReport>;",
     "",
   ].join("\n");

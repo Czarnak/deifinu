@@ -45,7 +45,7 @@
     "contents": { "$ref": "#/$defs/contents" }
   },
   "if": {
-    "properties": { "schemaVersion": { "enum": ["0.2", "0.3"] } },
+    "properties": { "schemaVersion": { "enum": ["0.2", "0.3", "0.4"] } },
     "required": ["schemaVersion"]
   },
   "then": {
@@ -85,8 +85,27 @@
         }
       },
       "else": {
+        "if": { "properties": { "schemaVersion": { "enum": ["0.1", "0.2"] } } },
+        "then": {
+          "properties": {
+            "contents": { "type": "object", "properties": { "graphics": false } }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "schemaVersion": { "const": "0.4" } },
+        "required": ["schemaVersion"]
+      },
+      "then": {
         "properties": {
-          "contents": { "type": "object", "properties": { "graphics": false } }
+          "contents": { "type": "object", "properties": { "lists": true }, "required": ["lists"] }
+        }
+      },
+      "else": {
+        "properties": {
+          "contents": { "type": "object", "properties": { "lists": false } }
         }
       }
     }
@@ -161,8 +180,12 @@
           "uniqueItems": true
         },
         "graphics": {
-          "description": "Path to the device graphics index in a 0.3 bundle.",
+          "description": "Path to the device graphics index in a 0.3 or 0.4 bundle.",
           "const": "graphics/index.json"
+        },
+        "lists": {
+          "description": "Path to the device text and graphic list index in a 0.4 bundle.",
+          "const": "lists/index.json"
         }
       }
     },

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   validateBundleManifest,
   validateGraphicsIndex,
+  validateListsIndex,
   validateScenarioFile,
 } from "../src/schema/validate";
 import { clone, readExampleJson } from "./helpers";
@@ -67,7 +68,7 @@ describe("bundle manifest validation", () => {
 
   it("reports a wrong schema version", () => {
     expect(bundleErrors((b) => (b.schemaVersion = "1.0"))).toContain(
-      'schemaVersion: must be one of "0.1", "0.2", "0.3"',
+      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4"',
     );
   });
 
@@ -86,6 +87,23 @@ describe("bundle manifest validation", () => {
     contents(bundle).graphics = "graphics/other.json";
     expect(validateBundleManifest(bundle).ok).toBe(false);
     delete contents(bundle).graphics;
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+  });
+
+  it("requires the fixed list index path for 0.4 and permits optional graphics", () => {
+    const bundle = clone(exampleBundle);
+    bundle.schemaVersion = "0.4";
+    (bundle.source as Json).tiaVersion = "V21.1";
+    const files = contents(bundle);
+    files.sources = [];
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+    files.lists = "lists/other.json";
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+    files.lists = "lists/index.json";
+    expect(validateBundleManifest(bundle).ok).toBe(true);
+    files.graphics = "graphics/index.json";
+    expect(validateBundleManifest(bundle).ok).toBe(true);
+    bundle.schemaVersion = "0.3";
     expect(validateBundleManifest(bundle).ok).toBe(false);
   });
 
@@ -283,8 +301,8 @@ describe("scenario validation", () => {
     );
   });
 
-  // Catches scenarios being pinned to 0.1 while the bundles that carry them are 0.2 or 0.3.
-  it.each(["0.1", "0.2", "0.3"])("accepts schema version %s, like the bundle manifest", (version) => {
+  // Catches scenarios being pinned to 0.1 while the bundles that carry them support later versions.
+  it.each(["0.1", "0.2", "0.3", "0.4"])("accepts schema version %s, like the bundle manifest", (version) => {
     const scenario = clone(exampleScenario);
     scenario.schemaVersion = version;
     expect(validateScenarioFile(scenario).ok).toBe(true);
@@ -292,7 +310,7 @@ describe("scenario validation", () => {
 
   it("reports an unknown schema version", () => {
     expect(scenarioErrors((s) => (s.schemaVersion = "9.9"))).toContain(
-      'schemaVersion: must be one of "0.1", "0.2", "0.3"',
+      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4"',
     );
   });
 
@@ -300,5 +318,24 @@ describe("scenario validation", () => {
     const scenario = clone(exampleScenario);
     delete scenario.description;
     expect(validateScenarioFile(scenario).ok).toBe(true);
+  });
+});
+
+describe("list index validation", () => {
+  const index = { schemaVersion: "0.4", textLists: {}, graphicLists: {} };
+
+  it("rejects a row that gives an exact value and a range at once", () => {
+    expect(validateListsIndex({
+      ...index,
+      graphicLists: {
+        Status: { mode: "value", entries: [{ value: 1, from: 0, to: 2, graphic: "Motor" }] },
+      },
+    }).ok).toBe(false);
+  });
+
+  it("rejects duplicate compiled identities but allows the same ID in a different object", () => {
+    const list = { id: 8, objectId: 1, mode: "bit", entries: [{ value: 0, text: { "en-US": "Off" } }] };
+    expect(validateListsIndex({ ...index, textLists: { First: list, Duplicate: list } }).ok).toBe(false);
+    expect(validateListsIndex({ ...index, textLists: { First: list, Second: { ...list, objectId: 2 } } }).ok).toBe(true);
   });
 });

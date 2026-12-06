@@ -168,7 +168,8 @@ public sealed class VciSessionDocument
         var resources = VciDeviceResources.Collect(
             _workspace,
             selectedPackages.Select(VciDeviceResources.ScreenDevice).Distinct(PathComparer).ToArray(),
-            selectedPackages
+            selectedPackages,
+            graphics?.Lists
         );
         languages.UnionWith(resources.Report.Languages.Where(language => LanguageCode.IsMatch(language)));
         var resourcePaths = resources.Sources.Select(source =>
@@ -236,7 +237,23 @@ public sealed class VciSessionDocument
             ["faceplates"] = faceplates.References,
             ["scenarios"] = Array.Empty<string>(),
         };
-        var graphicPaths = new List<string>();
+        var compiledPaths = new List<string>();
+        if (graphics?.Lists is { } lists)
+        {
+            WriteJson(stage, ResourceListsIndex.RelativePath, lists, MaximumJsonFileBytes);
+            contents.Add("lists", ResourceListsIndex.RelativePath);
+            compiledPaths.Add(ResourceListsIndex.RelativePath);
+            languages.UnionWith(lists.Languages.Where(language => LanguageCode.IsMatch(language)));
+        }
+        if (graphics is not null)
+        {
+            diagnostics.AddRange(graphics.ListDiagnostics);
+        }
+        foreach (var issue in resources.Report.ReferenceIssues.Where(issue => issue.Kind == "Resource list"))
+        {
+            diagnostics.Add(new("resource-list-" + issue.Status, ResourceListsIndex.RelativePath,
+                $"Could not resolve resource list '{issue.Reference}' ({issue.Count} references)."));
+        }
         object report = new { selection.Screens, Diagnostics = diagnostics, Resources = resources.Report, Faceplates = faceplates.Report };
         if (graphics is not null)
         {
@@ -244,11 +261,14 @@ public sealed class VciSessionDocument
             {
                 using var file = CreateFile(stage, asset.File);
                 file.Write(data);
-                graphicPaths.Add(asset.File);
+                compiledPaths.Add(asset.File);
             }
-            WriteJson(stage, GraphicsIndex.RelativePath, graphics.Index, MaximumJsonFileBytes);
-            graphicPaths.Add(GraphicsIndex.RelativePath);
-            contents.Add("graphics", GraphicsIndex.RelativePath);
+            if (!graphics.OmitGraphicsIndex)
+            {
+                WriteJson(stage, GraphicsIndex.RelativePath, graphics.Index, MaximumJsonFileBytes);
+                compiledPaths.Add(GraphicsIndex.RelativePath);
+                contents.Add("graphics", GraphicsIndex.RelativePath);
+            }
             report = new { selection.Screens, Diagnostics = diagnostics, Resources = resources.Report, Faceplates = faceplates.Report, Graphics = graphics.Report };
         }
         WriteJson(
@@ -262,7 +282,7 @@ public sealed class VciSessionDocument
             manifestPath,
             new
             {
-                SchemaVersion = graphics is null ? "0.2" : "0.3",
+                SchemaVersion = graphics?.Lists is not null ? "0.4" : graphics is not null ? "0.3" : "0.2",
                 Name = "Unified VCI session",
                 CreatedAt = DateTimeOffset.UtcNow,
                 Source = new
@@ -278,7 +298,7 @@ public sealed class VciSessionDocument
             },
             MaximumJsonFileBytes
         );
-        return [manifestPath, .. views, .. rawPaths, .. resourcePaths, .. faceplates.Paths, .. graphicPaths, inventoryPath];
+        return [manifestPath, .. views, .. rawPaths, .. resourcePaths, .. faceplates.Paths, .. compiledPaths, inventoryPath];
     }
 
     private CompiledGraphicsExport PrepareGraphics(VciSessionSelection selection, VciCompiledGraphicsOptions options)

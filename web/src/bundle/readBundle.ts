@@ -5,6 +5,7 @@ import {
   validateFaceplateDefinition,
   validateGraphicsIndex,
   validateInventoryReport,
+  validateListsIndex,
   validateScenarioFile,
   validateScreenView,
   type ValidationResult,
@@ -222,6 +223,27 @@ async function readGraphics(
   return { graphics: result.value, graphicsDiagnostics };
 }
 
+async function readLists(
+  path: string,
+  root: string,
+  files: ReadonlyMap<string, BundleEntry>,
+  declaredEntries: Map<string, BundleEntry>,
+  budget: { remaining: number },
+): Promise<Pick<OpenedBundle, "lists" | "listDiagnostics">> {
+  const index = files.get(root + path);
+  if (!index) {
+    return {
+      lists: null,
+      listDiagnostics: [{ path, message: "The resource lists index is missing from this bundle." }],
+    };
+  }
+  const result = await readJsonFile(index, path, validateListsIndex, budget);
+  if (!result.ok) return { lists: null, listDiagnostics: result.errors.map((message) => ({ path, message })) };
+
+  declaredEntries.set(path, retainEntry(path, index));
+  return { lists: result.value };
+}
+
 function validateFaceplateLinks(
   screen: ScreenView,
   faceplates: ReadonlyMap<string, BundleFaceplate>,
@@ -364,6 +386,9 @@ export async function readBundle(
   const graphics = contents.graphics === undefined
     ? {}
     : await readGraphics(contents.graphics, root, files, declaredEntries, budget);
+  const lists = contents.lists === undefined
+    ? {}
+    : await readLists(contents.lists, root, files, declaredEntries, budget);
   return {
     ok: true,
     bundle: {
@@ -375,6 +400,7 @@ export async function readBundle(
       inventory,
       entries: declaredEntries,
       ...graphics,
+      ...lists,
       ...await readSources(manifest.value, screens, declaredEntries),
     },
   };

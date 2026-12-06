@@ -383,6 +383,117 @@
               "BackColor": "0x00000000",
               "HorizontalTextAlignment": "Left",
               "Font": "Arial;14;0;0;0;400"
+            },
+            "Localized status label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "20",
+              "Top": "298",
+              "Width": "208",
+              "Height": "22",
+              "Text": "List text",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Localized status": {
+              "ObjectType": "HmiTextItem",
+              "Left": "20",
+              "Top": "323",
+              "Width": "208",
+              "Height": "56",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "HorizontalTextAlignment": "Center",
+              "VerticalTextAlignment": "Center",
+              "Font": "Arial;16;0;0;0;700",
+              "Text": "Ready",
+              "Dynamics": {
+                "Text": {
+                  "ObjectType": "HmiResourceListDynamic",
+                  "Property": ".Text",
+                  "Tag": "DemoRange",
+                  "ResourceList": "@Default.Mixer messages"
+                }
+              }
+            },
+            "Symbolic status label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "256",
+              "Top": "298",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Symbolic I/O",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Symbolic status": {
+              "ObjectType": "HmiSymbolicIOField",
+              "Left": "256",
+              "Top": "323",
+              "Width": "208",
+              "Height": "56",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "HorizontalTextAlignment": "Center",
+              "VerticalTextAlignment": "Center",
+              "Font": "Arial;16;0;0;0;700",
+              "IOFieldType": "Output",
+              "ProcessValue": "3",
+              "ResourceList": "@Default.Mixer messages",
+              "Dynamics": {
+                "ProcessValue": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Property": ".ProcessValue",
+                  "Tag": "DemoRange",
+                  "Direction": "toTag"
+                }
+              }
+            },
+            "Status symbol label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "492",
+              "Top": "298",
+              "Width": "208",
+              "Height": "22",
+              "Text": "List graphic",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Status symbol": {
+              "ObjectType": "HmiGraphicView",
+              "Left": "492",
+              "Top": "323",
+              "Width": "208",
+              "Height": "56",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "HorizontalTextAlignment": "Center",
+              "VerticalTextAlignment": "Center",
+              "Font": "Arial;16;0;0;0;700",
+              "Graphic": "GraphicCollection.Pump badge",
+              "GraphicStretchMode": "Uniform",
+              "Dynamics": {
+                "Graphic": {
+                  "ObjectType": "HmiResourceListDynamic",
+                  "Property": ".Graphic",
+                  "Tag": "DemoBit",
+                  "ResourceList": "@Default.Mixer symbols"
+                }
+              }
             }
           }
         }

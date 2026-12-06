@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "0.4",
+  "textLists": {
+    "Mixer messages": {
+      "id": 200,
+      "mode": "value",
+      "entries": [
+        {
+          "from": 0,
+          "to": 5,
+          "text": {
+            "en-US": "Ready",
+            "pl-PL": "Gotowy"
+          }
+        },
+        {
+          "value": 12,
+          "text": {
+            "en-US": "Needs attention",
+            "pl-PL": "Wymaga uwagi"
+          }
+        }
+      ],
+      "default": {
+        "text": {
+          "en-US": "Unknown status",
+          "pl-PL": "Stan nieznany"
+        }
+      }
+    }
+  },
+  "graphicLists": {
+    "Mixer symbols": {
+      "id": 201,
+      "mode": "bit",
+      "entries": [
+        { "value": 0, "graphic": "Valve indicator" },
+        { "value": 1, "graphic": "Pump badge" }
+      ]
+    }
+  }
+}

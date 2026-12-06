@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Deifinu.Core.Graphics;
 using YamlDotNet.RepresentationModel;
 
 namespace Deifinu.Core.Vci;
@@ -35,10 +36,15 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
             ? null
             : screen.DevicePath;
 
+    public static bool HasListReferences(IEnumerable<VciScreenPackage> screens) => screens.Any(screen =>
+        screen.Screen.Document is { } document && Properties(document).Any(property =>
+            property.Key == "ResourceList" && property.Node is YamlScalarNode { Value.Length: > 0 }));
+
     public static VciDeviceResources Collect(
         VciWorkspace workspace,
         IReadOnlyCollection<string?> selectedDevicePaths,
-        IReadOnlyCollection<VciScreenPackage> selectedScreens
+        IReadOnlyCollection<VciScreenPackage> selectedScreens,
+        CompiledListIndex? lists = null
     )
     {
         var selected = selectedDevicePaths.OfType<string>().ToHashSet(PathComparer);
@@ -125,10 +131,10 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
             missingTypeCompanions > 0 ? "Some definitions lack an unambiguous exported library companion set." : null
         );
 
-        foreach (var category in new[] { "Connections", "Text lists", "Graphic lists", "Project graphics" })
-        {
-            Add(category, 0, []);
-        }
+        Add("Connections", 0, []);
+        AddLists("Text lists", lists?.TextLists.Count);
+        AddLists("Graphic lists", lists?.GraphicLists.Count);
+        Add("Project graphics", 0, []);
         var scripts = workspace.GlobalScripts.Where(package => InSelectedDevice(package.Metadata)).ToArray();
         Add(
             "Global scripts",
@@ -177,9 +183,9 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
                 {
                     Note("Project graphic", "unavailable", value);
                 }
-                else if (key == "ResourceList" && value.Length > 0)
+                else if (key == "ResourceList" && value.Length > 0 && lists?.Contains(value) != true)
                 {
-                    Note("Resource list", "unavailable", value);
+                    Note("Resource list", lists is null ? "unavailable" : "unresolved", value);
                 }
             }
         }
@@ -217,6 +223,18 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
                 files.Select(source => source.Path).ToArray(),
                 files.Length == 0 ? "No supported source for this category in the selected device export." : detail
             ));
+        }
+
+        void AddLists(string category, int? count)
+        {
+            if (count is > 0)
+            {
+                categories.Add(new(category, "included", count, [ResourceListsIndex.RelativePath], null));
+            }
+            else
+            {
+                Add(category, 0, []);
+            }
         }
 
         void Note(string kind, string status, string reference)

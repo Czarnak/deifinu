@@ -1,4 +1,6 @@
-import type { Bundle, FaceplateRef, GraphicsIndex, Scenario, ScreenView } from "../generated/types";
+import type { Bundle, FaceplateRef, GraphicsIndex, ListsIndex, Scenario, ScreenView } from "../generated/types";
+
+export type BundleListsIndex = ListsIndex;
 
 /** One file of a selected or dropped folder. `path` includes the folders the browser reports. */
 export interface BundleEntry {
@@ -80,9 +82,12 @@ export interface OpenedBundle {
   /** Embedded faceplate definitions keyed by their manifest path. */
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   inventory: BundleInventory | null;
-  /** Device graphics for a 0.3 bundle, if the index could be read. */
+  /** Device graphics for a 0.3 or 0.4 bundle, if the index could be read. */
   graphics?: GraphicsIndex | null;
   graphicsDiagnostics?: readonly BundleSourceDiagnostic[];
+  /** Device text and graphic lists for a 0.4 bundle, if the index could be read. */
+  lists?: BundleListsIndex | null;
+  listDiagnostics?: readonly BundleSourceDiagnostic[];
   /** Declared files retained for lazy asset lookup. The key is bundle-relative. */
   entries: ReadonlyMap<string, BundleEntry>;
   /** Libraries are scoped to a screen's sourcePath because exports reuse library and entry names. */
