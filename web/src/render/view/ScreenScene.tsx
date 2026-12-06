@@ -200,7 +200,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
     height,
     minWidth: !group && width === 0 ? 1 : undefined,
     minHeight: !group && height === 0 ? 1 : undefined,
-    opacity: visible ? item.style.opacity : undefined,
+    opacity: visible ? node.previewOpacity ?? item.style.opacity : undefined,
     transform: item.transform ? `rotate(${item.transform.angle}deg)` : undefined,
     transformOrigin: item.transform ? `${item.transform.pivotX}px ${item.transform.pivotY}px` : undefined,
   };

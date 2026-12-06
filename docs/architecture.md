@@ -180,9 +180,10 @@ and unevaluated bindings appear in Problems. The viewer draws window and facepla
 clipping and cycle and depth limits. Saving the render model is an explicit debugging action.
 
 The screen inspector opens in **Editor** preview and draws objects hidden at rest. **At rest** applies exported
-and evaluated visibility. Other binding values are evaluated at rest in both previews. The object tree can show or
-hide a layer, group, or individual object in either view. Hiding an ancestor hides its descendants and preserves
-each descendant's setting. **Reset visibility** restores the current preview defaults for the screen.
+and evaluated visibility. Both previews evaluate bindings using at-rest tag values. When an opacity binding
+would make an object fully transparent, **Editor** draws it with its configured or default opacity. The object
+tree can show or hide a layer, group, or individual object in either view. Hiding an ancestor hides its descendants
+and preserves each descendant's setting. **Reset visibility** restores the current preview defaults for the screen.
 
 When horizontal alignment is omitted, the renderer centers screen text items, faceplate text items and text boxes,
 and numeric I/O field values. Explicit alignment and supported bindings take precedence.

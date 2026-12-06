@@ -12,6 +12,11 @@ export function numberValue(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+export function parseOpacity(value: unknown): number | undefined {
+  const parsed = numberValue(value);
+  return parsed !== undefined && parsed >= 0 && parsed <= 1 ? parsed : undefined;
+}
+
 export function booleanValue(value: unknown): boolean | undefined {
   if (typeof value === "boolean") return value;
   if (value === 1 || typeof value === "string" && /^(?:true|1)$/i.test(value.trim())) return true;

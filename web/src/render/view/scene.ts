@@ -1,5 +1,6 @@
 import type { BundleEntry } from "../../bundle";
 import type { AtRestResolver, FaceplateTagContext } from "../bindings";
+import { styleDefaults } from "../defaults";
 import {
   applyRenderProperties,
   type RawProperties,
@@ -8,6 +9,7 @@ import {
   type RenderModel,
   type RenderScreen,
 } from "../normalize";
+import { parseOpacity } from "../normalize/values";
 import { supportsIoFormat } from "./formatIo";
 
 export interface ViewIssue {
@@ -26,6 +28,7 @@ export interface ViewNode {
   ownVisible: boolean;
   visible: boolean;
   hiddenByOverride?: true;
+  previewOpacity?: number;
   children: readonly ViewNode[];
   embed?: { screen: RenderScreen; nodes: readonly ViewNode[] };
   placeholder?: ViewIssue;
@@ -241,6 +244,9 @@ export function buildViewScene(
       const atRest = layer ? item.ownVisible ?? item.visible : item.visible;
       const state = resolveVisibility(id, atRest, gate);
       const { own, visible, hiddenByOverride } = state;
+      const previewOpacity = editor && item.style.opacity === 0 && item.provenance.Opacity === "binding"
+        ? parseOpacity(item.raw.Opacity) ?? styleDefaults(item.kind).opacity
+        : undefined;
       const node: ViewNode = {
         id,
         parentId,
@@ -249,6 +255,7 @@ export function buildViewScene(
         ownVisible: own,
         visible,
         ...(hiddenByOverride ? { hiddenByOverride } : {}),
+        ...(previewOpacity !== undefined ? { previewOpacity } : {}),
         children: materialize(item.children, instance, id, state),
       };
       byId.set(id, node);

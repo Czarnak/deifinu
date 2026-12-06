@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenNode } from "../src/generated/types";
 import { createAtRestResolver } from "../src/render/bindings";
-import { normalizeScreen } from "../src/render/normalize";
+import { normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
 import type { RenderItem, RenderModel, RenderScreen } from "../src/render/normalize";
 import { buildViewScene, ScreenScene } from "../src/render/view";
 import { embedTransform } from "../src/render/view/ScreenScene";
@@ -230,6 +230,57 @@ describe("static screen view", () => {
     expect(rectangle?.querySelector("rect")).toBe(outline);
     expect(title?.dataset.renderSelected).toBe("true");
     expect(title?.classList.contains("render-item--fallback")).toBe(true);
+  });
+
+  it.each([
+    { exported: undefined, bound: "0", editorOpacity: "1" },
+    { exported: "0.6", bound: "0", editorOpacity: "0.6" },
+    { exported: "0", bound: "0", editorOpacity: "0" },
+    { exported: "0.6", bound: "0.25", editorOpacity: "0.25" },
+  ])("paints a nested polygon in Editor with opacity $editorOpacity (exported $exported, bound $bound)", ({
+    exported, bound, editorOpacity,
+  }) => {
+    const definitionPath = "faceplates/indicator/definition.json";
+    const definition = normalizeFaceplate({
+      faceplate: { properties: { Width: 60, Height: 40 } },
+      interface: [{ name: "Input", localTagName: "Level" }],
+      localTags: [{ name: "Level", dataType: "Real" }],
+      screenItems: [
+        { type: "HmiGroup", elementId: 1, properties: { Visible: false, ContainedItems: { item: [2] } } },
+        {
+          type: "HmiPolygon", elementId: 2,
+          properties: {
+            Left: 4, Top: 7, Points: { item: [-2, 0, 14, 0, 6, 12] }, BackColor: 0xff3683ac,
+            ...(exported !== undefined ? { Opacity: exported } : {}),
+          },
+          dynamics: { Opacity: { dynamicType: "TagDynamic", tagDynamic: { tag: { name: "Level" } } } },
+        },
+      ],
+    }, "Indicator", definitionPath, ["en-US"]);
+    const main = screen("Example", [item("instance", "faceplate", {
+      faceplate: { type: "Indicator", definitionPath, interface: { Input: { tag: "Sensor" } } },
+    })], { sourcePath: "Device/Screens/example.screen.hmi.yml" });
+    const model = { screens: [main], faceplates: new Map([[definitionPath, definition]]) };
+    const atRest = createAtRestResolver([{
+      path: "source/Device/HMI Tags/Signals.yml", name: "Signals",
+      tags: [{ name: "Sensor", dataType: "Real", startValue: bound, members: [] }],
+    }]);
+    const editor = buildViewScene(main, model, new Map(), atRest, { mode: "editor", visibility: new Map() });
+    const resting = buildViewScene(main, model, new Map(), atRest, {
+      mode: "at-rest", visibility: new Map([['["instance","1"]', true]]),
+    });
+    const selectItem = vi.fn<(id: string) => void>();
+    const polygonElement = () => host.querySelector<HTMLElement>('[data-render-kind="polygon"]');
+
+    act(() => root.render(<ScreenScene scene={editor} language="en-US" selection={null} selectItem={selectItem} />));
+    expect(editor.byId.get('["instance","2"]')?.item.provenance.Opacity).toBe("binding");
+    expect(editor.byId.get('["instance","2"]')?.item.style.opacity).toBe(Number(bound));
+    expect(polygonElement()?.querySelector("polygon")?.getAttribute("points")).toBe("0,0 16,0 8,12");
+    expect(polygonElement()?.querySelector("polygon")?.getAttribute("fill")).toBe("#3683ac");
+    expect(polygonElement()?.style.opacity).toBe(editorOpacity);
+
+    act(() => root.render(<ScreenScene scene={resting} language="en-US" selection={null} selectItem={selectItem} />));
+    expect(polygonElement()?.style.opacity).toBe(bound);
   });
 
   it("qualifies nested IDs, applies each instance's linked text, and stops a screen cycle", () => {

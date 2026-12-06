@@ -3,7 +3,7 @@ import type { RenderProperties } from "./properties";
 import type { LocalizedText, RawProperties, RenderFont, RenderItem, RenderKind, RenderStyle } from "./types";
 import {
   booleanValue, enumParser, numberValue, parseColor, parseDash, parseFillPattern, parseFont,
-  parseHorizontalAlignment, parseStretch, parseVerticalAlignment, record, stringValue,
+  parseHorizontalAlignment, parseOpacity, parseStretch, parseVerticalAlignment, record, stringValue,
 } from "./values";
 
 export interface ScreenResources {
@@ -113,15 +113,10 @@ function nonnegative(value: unknown): number | undefined {
   return parsed !== undefined && parsed >= 0 ? parsed : undefined;
 }
 
-function opacity(value: unknown): number | undefined {
-  const parsed = nonnegative(value);
-  return parsed !== undefined && parsed <= 1 ? parsed : undefined;
-}
-
 function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKind): void {
   const { raw } = props;
   const isLine = lineObjects.has(kind);
-  style.opacity = props.take("Opacity", opacity, style.opacity);
+  style.opacity = props.take("Opacity", parseOpacity, style.opacity);
   if (!isLine) {
     style.fill = props.take("BackColor", parseColor, style.fill);
     style.fillPattern = props.take("BackFillPattern", parseFillPattern, style.fillPattern);
@@ -159,7 +154,7 @@ export function normalizeAppearance(
   const output: Appearance = { style };
   if (plainBoxes.has(kind)) {
     if (kind === "group" || kind === "window" || kind === "faceplate") {
-      style.opacity = props.take("Opacity", opacity, style.opacity);
+      style.opacity = props.take("Opacity", parseOpacity, style.opacity);
     }
     return output;
   }
