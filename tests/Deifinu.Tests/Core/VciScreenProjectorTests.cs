@@ -155,6 +155,43 @@ public sealed class VciScreenProjectorTests
     }
 
     [Fact]
+    public void ProjectDefaultsOmittedLineCoordinatesButRejectsMalformedCoordinates()
+    {
+        var view = Project(
+            """
+            Screens:
+              Example:
+                Width: 320
+                Height: 240
+                Layers:
+                  Layer_0:
+                    Items:
+                      Horizontal:
+                        ObjectType: HmiLine
+                        Left: 10
+                        Top: 20
+                        X2: 15
+                      Vertical:
+                        ObjectType: HmiLine
+                        Left: 30
+                        Top: 40
+                        Y2: 20
+                      Malformed:
+                        ObjectType: HmiLine
+                        X1: invalid
+                        Y2: 5
+            """
+        );
+
+        var items = Assert.Single(view.Root.Children).Children;
+        Assert.Equal([new(10, 20), new VciScreenPoint(25, 20)], items[0].Geometry?.Points);
+        Assert.Equal([new(30, 40), new VciScreenPoint(30, 60)], items[1].Geometry?.Points);
+        Assert.DoesNotContain("X1", items[0].Properties.Keys);
+        Assert.Null(items[2].Geometry);
+        Assert.Contains("Malformed (HmiLine)", Assert.Single(view.Diagnostics), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ProjectKeepsUnknownItemWithItsPropertiesAndReportsMissingGeometry()
     {
         var view = Project(

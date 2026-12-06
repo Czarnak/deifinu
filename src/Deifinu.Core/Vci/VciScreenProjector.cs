@@ -233,8 +233,8 @@ public static class VciScreenProjector
     private static VciScreenGeometry? Line(YamlMappingNode data)
     {
         if (Coordinate(data, "Left") is not { } left || Coordinate(data, "Top") is not { } top
-            || Number(data, "X1") is not { } x1 || Number(data, "Y1") is not { } y1
-            || Number(data, "X2") is not { } x2 || Number(data, "Y2") is not { } y2)
+            || Coordinate(data, "X1") is not { } x1 || Coordinate(data, "Y1") is not { } y1
+            || Coordinate(data, "X2") is not { } x2 || Coordinate(data, "Y2") is not { } y2)
         {
             return null;
         }
