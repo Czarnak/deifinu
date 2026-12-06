@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
@@ -21,9 +22,25 @@ async function openDemo(page) {
   return scene;
 }
 
-test("renders a local bundle and switches its language offline @smoke", async ({ page }) => {
+test("inspects and compares a locally opened screen offline @smoke", async ({ page }) => {
   const scene = await openDemo(page);
   await expect(scene.getByText(/36\.5\s*rpm/)).toBeVisible();
+  const titleItem = scene.locator('[data-render-kind="text"]').filter({ hasText: "Mixer cell" });
+  const treeTitle = page.getByRole("button", { name: "Heading", exact: true });
+  await titleItem.click();
+  await expect(treeTitle).toHaveAttribute("aria-pressed", "true");
+
+  const properties = page.getByRole("region", { name: "Object properties", exact: true });
+  await expect(properties.getByRole("button", { name: "Render model" })).toHaveAttribute("aria-pressed", "true");
+  await expect(properties.getByText("Mixer cell", { exact: true })).toBeVisible();
+  await properties.getByRole("button", { name: "Exported properties" }).click();
+  await expect(properties.locator("pre")).toContainText('"Text": "TextLibrary.Title"');
+  await properties.getByRole("button", { name: "Render model" }).click();
+
+  await page.getByRole("button", { name: "Rotation label", exact: true }).click();
+  const rotationLabel = scene.locator('[data-render-kind="text"]').filter({ hasText: "Layer overlap" });
+  await expect(rotationLabel).toHaveAttribute("data-render-selected", "true");
+
   await page.getByLabel("Language", { exact: true }).selectOption("pl-PL");
   await expect(scene.getByText("Stanowisko mieszania", { exact: true })).toBeVisible();
 
@@ -36,6 +53,17 @@ test("renders a local bundle and switches its language offline @smoke", async ({
   await expect(page.locator(".screen-inspector__render-content")).toHaveCSS("opacity", "0");
   await page.getByRole("button", { name: "Remove screenshot", exact: true }).click();
   await expect(screenshot).toHaveCount(0);
+
+  await page.getByRole("combobox", { name: "Screen", exact: true }).selectOption({ label: "Detail" });
+  const pendingDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save render model", exact: true }).click();
+  const download = await pendingDownload;
+  expect(download.suggestedFilename()).toBe("Detail-render-model.json");
+  const model = JSON.parse(await readFile(await download.path(), "utf8"));
+  expect(model).toMatchObject({ name: "Detail", width: 260, height: 150 });
+  expect(model.items.length).toBeGreaterThan(0);
+  expect(model).not.toHaveProperty("screens");
+  expect(model).not.toHaveProperty("faceplates");
 });
 
 test("matches both renders at their configured resolutions", async ({ page }) => {
