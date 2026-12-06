@@ -200,6 +200,49 @@ describe("static screen view", () => {
     vi.unstubAllGlobals();
   });
 
+  it("writes a direct InputOutput process value and obeys the dynamized field mode", () => {
+    const ref = { scope: "device", path: "Level" };
+    const renderMode = (mode: number) => {
+      const field = item("Setpoint", "io", {
+        raw: { IOFieldType: "InputOutput" },
+        field: { value: 80, format: "{B8,4}", unit: {} },
+        bindingResults: {
+          ProcessValue: {
+            status: "resolved", strategy: "direct", value: 80, message: "Tag",
+            tag: { name: "Level", dataType: "Byte", source: "start", value: 80, ref },
+          },
+          IOFieldType: { status: "resolved", strategy: "direct", value: mode, message: "Tag" },
+        },
+      });
+      const main = screen("Example", [field]);
+      return buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    };
+    const write = vi.fn<(target: typeof ref, value: string) => { ok: true }>(() => ({ ok: true }));
+    const selectItem = vi.fn<(id: string) => void>();
+    const paint = (scene: ReturnType<typeof renderMode>) => {
+      act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+        selectItem={selectItem} onWriteTag={write} />));
+    };
+
+    paint(renderMode(0));
+    expect(host.querySelector("input")).toBeNull();
+    expect(host.textContent).toContain("0101 0000");
+    paint(renderMode(2));
+    const input = host.querySelector("input")!;
+    expect(input.value).toBe("0101 0000");
+    const type = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    act(() => input.focus());
+    type("0b0102");
+    expect(write).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("binary");
+    type("0b1111");
+    expect(write).toHaveBeenCalledExactlyOnceWith(ref, "15");
+  });
+
   it("uses local geometry, switches language, and selects the original item ID", () => {
     const shape = item("border", "rectangle", { transform: { angle: 30, pivotX: 3, pivotY: 10 } });
     const caption = item("title", "text", {

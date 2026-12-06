@@ -1,24 +1,29 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
-import type { BundleEntry, BundleFaceplate, BundleTagTable } from "../bundle";
-import type { ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
+import type { BundleEntry, BundleFaceplate, BundleScenario, BundleTagTable } from "../bundle";
+import type { Scenario, ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
 import type { LiveResolver } from "../render/bindings";
 import { firstFlashPhases, useFlashClock, type FlashPhases } from "../render/bindings/flashClock";
+import type { TagRef, WriteResult } from "../render/bindings/tagStore";
 import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
 import { booleanValue } from "../render/normalize/values";
 import { buildViewScene, ScreenScene, updateViewScene } from "../render/view";
 import type { ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
+import { findTagUses } from "../render/view/tagUsage";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
 import { RenderProblems } from "./RenderProblems";
 import { RenderProperties } from "./RenderProperties";
 import { RenderViewport } from "./RenderViewport";
+import { SimulatorControls, SimulatorWriteLog } from "./SimulatorControls";
 import { TagsPanel } from "./TagsPanel";
+import { TagUses, type TagUse } from "./TagUses";
 import "./screenInspector.css";
 
 const noFaceplates: ReadonlyMap<string, BundleFaceplate> = new Map();
 const noEntries: ReadonlyMap<string, BundleEntry> = new Map();
 const noTagTables: readonly BundleTagTable[] = [];
+const noScenarios: readonly BundleScenario[] = [];
 const noSourceIssues: readonly { path: string; message: string }[] = [];
 const text = strings.inspector;
 
@@ -351,16 +356,18 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   live?: LiveResolver) {
   let scene = renderScreen && model
     ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && { resolver: live }) : undefined;
-  let snapshot = { scene, language: live?.store.language };
+  let snapshot: { scene: ViewScene | undefined; language: string | undefined; lastUpdateMs?: number } =
+    { scene, language: live?.store.language };
   let phases = firstFlashPhases;
   const listeners = new Set<() => void>();
   return {
-    subscribe(onChange: () => void) {
+    subscribe: (onChange: () => void) => {
       if (!live || !model) return () => {};
       listeners.add(onChange);
       const unsubscribe = live.store.subscribe((refs) => {
+        const start = performance.now();
         scene = scene && updateViewScene(scene, model, entries, preview, live, refs, phases);
-        snapshot = { scene, language: live.store.language };
+        snapshot = { scene, language: live.store.language, lastUpdateMs: performance.now() - start };
         onChange();
       });
       return () => { unsubscribe(); listeners.delete(onChange); };
@@ -379,7 +386,7 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
 }
 
 function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, live, tagTables,
-  previewMode, setPreviewMode, paused, setPaused }: {
+  previewMode, setPreviewMode, paused, setPaused, scenarios, schemaVersion, requestedItem, navigate }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
@@ -392,6 +399,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   setPreviewMode: (mode: ViewPreviewMode) => void;
   paused: boolean;
   setPaused: (paused: boolean) => void;
+  scenarios: readonly BundleScenario[];
+  schemaVersion: Scenario["schemaVersion"];
+  requestedItem?: string | undefined;
+  navigate: (use: TagUse) => void;
 }) {
   const [visibilityOverrides, setVisibilityOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const preview = useMemo((): ViewPreview => ({ mode: previewMode, visibility: visibilityOverrides }), [previewMode, visibilityOverrides]);
@@ -399,7 +410,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === screen.sourcePath);
     return sceneSession(renderScreen, model, entries, preview, resolveProperties, live);
   }, [screen.sourcePath, model, entries, resolveProperties, preview, live]);
-  const { scene, language: bundleLanguage } = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const { scene, language: bundleLanguage, lastUpdateMs } = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const flashing = (scene?.dependencies?.byFlash.size ?? 0) > 0;
   const { phases, reducedMotion } = useFlashClock(flashing, paused);
   useEffect(() => session.setPhases(phases), [session, phases]);
@@ -407,20 +418,21 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   const indexed = useMemo(() => indexNodes(root), [root]);
   const sourceNodes = useMemo(() => indexNodes(screen.root), [screen.root]);
   const treeById = useMemo(() => new Map(indexed.map((entry) => [entry.node.id, entry])), [indexed]);
-  const [selectedId, setSelectedId] = useState(screen.root.id);
-  const [expanded, setExpanded] = useState(() => new Set(indexed
-    .filter(({ node }) => node.kind === "screen" || node.kind === "layer")
-    .map(({ node }) => node.id),
-  ));
+  const [selectedId, setSelectedId] = useState(requestedItem ?? screen.root.id);
+  const [expanded, setExpanded] = useState(() => new Set([
+    ...indexed.filter(({ node }) => node.kind === "screen" || node.kind === "layer").map(({ node }) => node.id),
+    ...treeById.get(requestedItem ?? screen.root.id)?.ancestors ?? [],
+  ]));
   const [showHidden, setShowHidden] = useState(false);
   const [sidebar, setSidebar] = useState<"objects" | "tags">("objects");
+  const [usage, setUsage] = useState<{ tag: TagRef; uses: readonly TagUse[] }>();
   const outlineHidden = previewMode === "at-rest" && showHidden;
   const [wireframe, setWireframe] = useState(false);
   const [highlightFallbacks, setHighlightFallbacks] = useState(false);
   const [stretchEmbeds, setStretchEmbeds] = useState(false);
   const [language, setLanguage] = useState<string>();
   const [imageIssues, setImageIssues] = useState<readonly ViewIssue[]>([]);
-  const [reveal, setReveal] = useState<{ id: string } | null>(null);
+  const [reveal, setReveal] = useState<{ id: string } | null>(requestedItem ? { id: requestedItem } : null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const tree = useRef<HTMLDivElement>(null);
   const selected = treeById.get(selectedId)?.node ?? root;
@@ -464,13 +476,20 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     setVisibilityOverrides((previous) => new Map(previous).set(id, shown));
   }
 
+  const selectionTree = useRef({ treeById, rootId: root.id });
+  useLayoutEffect(() => { selectionTree.current = { treeById, rootId: root.id }; }, [treeById, root.id]);
   const selectRenderItem = useCallback((id: string) => {
-    const entry = treeById.get(id) ?? treeById.get(root.id);
+    const { treeById: nodes, rootId } = selectionTree.current;
+    const entry = nodes.get(id) ?? nodes.get(rootId);
     if (!entry) return;
     setSelectedId(entry.node.id);
     setExpanded((previous) => new Set([...previous, ...entry.ancestors]));
     setReveal({ id: entry.node.id });
-  }, [treeById, root.id]);
+  }, []);
+
+  const writeTag = useCallback((ref: TagRef, value: string): WriteResult =>
+    live?.store.write(ref, value, "io-field") ?? { ok: false, error: "No tag simulator is open." }, [live]);
+  const scope = live?.store.screenScope(screen.sourcePath) ?? "";
 
   const reportImageIssue = useCallback((issue: ViewIssue) => {
     setImageIssues((previous) => [...previous, issue]);
@@ -543,6 +562,8 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
           </>
         )}
       </div>
+      {live && <SimulatorControls store={live.store} scope={scope} scenarios={scenarios}
+        schemaVersion={schemaVersion} lastUpdateMs={lastUpdateMs} />}
       <div className="screen-inspector__layout">
         <section className="screen-inspector__panel" aria-label={text.objectTree}>
           {live ? <div className="screen-inspector__property-choices" role="group" aria-label="Screen sidebar">
@@ -552,7 +573,19 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
             <button type="button" aria-pressed={sidebar === "tags"} onClick={() => setSidebar("tags")}>Tags</button>
           </div> : <h3>{text.objects}</h3>}
           {sidebar === "tags" && live ? (
-            <TagsPanel store={live.store} tables={tagTables} scope={live.store.screenScope(screen.sourcePath)} />
+            <>
+              <TagsPanel store={live.store} tables={tagTables} scope={scope} onWhereUsed={model ? (tag) =>
+                setUsage({ tag, uses: findTagUses(model, entries, live, tag) }) : undefined} />
+              {usage && <TagUses {...usage} onClose={() => setUsage(undefined)}
+                onSelect={(use) => {
+                  if (use.screenPath === screen.sourcePath) {
+                    setSidebar("objects");
+                    selectRenderItem(use.id);
+                  } else {
+                    navigate(use);
+                  }
+                }} />}
+            </>
           ) : <div className="screen-inspector__tree" ref={tree}>
             <ul>
               <ObjectBranch
@@ -578,7 +611,8 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
               overlay={wireframe ? wireframeView(true) : null}>
               <ScreenScene scene={scene} language={activeLanguage} selection={selected.id}
                 selectItem={selectRenderItem} highlightFallbacks={highlightFallbacks}
-                stretchEmbeds={stretchEmbeds} showHidden={outlineHidden} onImageIssue={reportImageIssue} />
+                stretchEmbeds={stretchEmbeds} showHidden={outlineHidden} onImageIssue={reportImageIssue}
+                onWriteTag={live && writeTag} />
             </RenderViewport>
           ) : <div className="screen-inspector__stage">{wireframeView(false)}</div>}
         </section>
@@ -592,6 +626,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
         <RenderProblems scene={scene} imageIssues={imageIssues} selectItem={selectRenderItem}
           sourceIssues={sourceIssues} />
       )}
+      {live && <SimulatorWriteLog store={live.store} />}
       {screen.diagnostics.length > 0 && (
         <details className="screen-inspector__diagnostics">
           <summary>{text.wireframeDiagnostics(screen.diagnostics.length)}</summary>
@@ -616,7 +651,8 @@ function saveModel(screen: RenderScreen) {
 }
 
 export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
-  sourceIssues = noSourceIssues, resolveProperties, live, tagTables = noTagTables }: {
+  sourceIssues = noSourceIssues, resolveProperties, live, tagTables = noTagTables, scenarios = noScenarios,
+  schemaVersion = "0.1" }: {
   screens: readonly ScreenView[];
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
   model?: RenderModel;
@@ -625,9 +661,12 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   resolveProperties?: ResolveRenderProperties;
   live?: LiveResolver;
   tagTables?: readonly BundleTagTable[];
+  scenarios?: readonly BundleScenario[];
+  schemaVersion?: Scenario["schemaVersion"];
 }) {
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
+  const [requestedItem, setRequestedItem] = useState<string>();
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
   const [paused, setPaused] = useState(false);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
@@ -647,7 +686,10 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         {screens.length === 1 ? <p>{active.name}</p> : (
           <label>
             {text.screen}
-            <select aria-label={text.screen} value={active.sourcePath} onChange={(event) => setActivePath(event.currentTarget.value)}>
+            <select aria-label={text.screen} value={active.sourcePath} onChange={(event) => {
+              setActivePath(event.currentTarget.value);
+              setRequestedItem(undefined);
+            }}>
               {screens.map((screen) => (
                 <option value={screen.sourcePath} key={screen.sourcePath}>
                   {ambiguousNames.has(screen.name) ? screen.sourcePath : screen.name}
@@ -663,6 +705,10 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
       <ScreenDocument screen={active} faceplates={faceplates} model={model}
         entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} live={live} tagTables={tagTables}
         previewMode={previewMode}
+        scenarios={scenarios} schemaVersion={schemaVersion} requestedItem={requestedItem} navigate={(use) => {
+          setRequestedItem(use.id);
+          setActivePath(use.screenPath);
+        }}
         setPreviewMode={setPreviewMode} paused={paused} setPaused={setPaused} key={active.sourcePath} />
     </section>
   );

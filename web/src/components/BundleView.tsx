@@ -23,7 +23,8 @@ function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
   ];
   return (
     <ScreenInspector screens={bundle.screens} faceplates={bundle.faceplates} model={model}
-      entries={bundle.entries} sourceIssues={sourceIssues} live={live} tagTables={bundle.tagTables} />
+      entries={bundle.entries} sourceIssues={sourceIssues} live={live} tagTables={bundle.tagTables}
+      scenarios={bundle.scenarios} schemaVersion={bundle.manifest.schemaVersion} />
   );
 }
 

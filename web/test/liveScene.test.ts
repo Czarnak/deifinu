@@ -8,6 +8,7 @@ import { createLiveResolver } from "../src/render/bindings";
 import { TagStore } from "../src/render/bindings/tagStore";
 import { normalizeBundle, normalizeScreen } from "../src/render/normalize";
 import { buildViewScene, updateViewScene } from "../src/render/view";
+import { findTagUses } from "../src/render/view/tagUsage";
 
 function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
   return {
@@ -92,6 +93,10 @@ describe("live scene dependency updates", () => {
     store.setLanguage("pl-PL");
     expect(Object.values(byName("Symbolic status")?.text ?? {})).toEqual(["Wymaga uwagi"]);
     expect(scene.issues.some(({ code }) => code === "missing-text-list")).toBe(false);
+    const uses = findTagUses(model, bundle.entries, resolver, { scope: store.screenScope(screen.sourcePath), path: "DemoRange" });
+    expect(uses.map(({ screenName, name }) => [screenName, name])).toContainEqual(["Dynamics", "Expression status"]);
+    expect(uses.some(({ screenName, name }) => screenName === "Stress" && name !== "Linked panel")).toBe(true);
+    expect(uses.some(({ name }) => name === "Linked panel")).toBe(false);
     const first = byName("Flashing light")?.bindingResults?.BackColor;
     const firstColor = byName("Flashing light")?.style.fill;
     expect(first).toMatchObject({ flash: { rate: "medium", active: false } });

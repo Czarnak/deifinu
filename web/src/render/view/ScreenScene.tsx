@@ -1,8 +1,9 @@
 import {
-  createContext, memo, useContext, useEffect, useMemo, useRef, type CSSProperties, type MouseEvent,
+  createContext, memo, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent,
 } from "react";
+import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderItem, RenderScreen } from "../normalize";
-import { formatIoOutput } from "./formatIo";
+import { formatIoOutput, parseIoInput } from "./formatIo";
 import type { ViewIssue, ViewNode, ViewScene } from "./scene";
 import { viewIssueText } from "./scene";
 import { ScreenShape } from "./shapes";
@@ -19,7 +20,10 @@ type Interaction = {
   showHidden: boolean;
   highlightFallbacks: boolean;
   stretchEmbeds: boolean;
+  onWriteTag?: WriteTag;
 };
+
+type WriteTag = (ref: TagRef, value: string) => WriteResult;
 
 const SceneInteraction = createContext<Interaction>({
   selectItem: () => undefined,
@@ -41,14 +45,88 @@ function localized<T>(values: Readonly<Record<string, T>> | undefined, language:
 const alignVertical = { top: "flex-start", center: "center", bottom: "flex-end" } as const;
 const fontFallback = '"Siemens Sans", Arial, "Liberation Sans", sans-serif';
 
-const ScreenText = memo(function ScreenText({ item }: { item: RenderItem }) {
+function inputTag(item: RenderItem) {
+  const process = item.bindingResults?.ProcessValue;
+  if (item.kind !== "io" || process?.status !== "resolved" || process.strategy !== "direct" || !process.tag?.ref) {
+    return undefined;
+  }
+  const mode = item.bindingResults?.IOFieldType;
+  const value = mode?.status === "resolved" ? mode.value : item.effective.IOFieldType ?? item.raw.IOFieldType
+    ?? Object.entries(item.raw).find(([key]) => key.startsWith("IOFieldType AS "))?.[1];
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  return /^(?:1|2|input|inout|inputoutput)$/i.test(String(value).trim().split(".").at(-1) ?? "") ? process.tag : undefined;
+}
+
+function IoFieldInput({ id, name, formatted, format, language, unit, tag }: {
+  id: string;
+  name: string;
+  formatted: string;
+  format: string;
+  language: string;
+  unit: string | undefined;
+  tag: NonNullable<ReturnType<typeof inputTag>>;
+}) {
+  const { onWriteTag, selectItem } = useContext(SceneInteraction);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string>();
+  const errorId = useId();
+
+  function commit(value: string) {
+    if (!tag.ref || !onWriteTag) return;
+    if (value !== formatted) {
+      const parsed = parseIoInput(value, format, language, tag.dataType);
+      const result = parsed.ok ? onWriteTag(tag.ref, parsed.value) : parsed;
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+    }
+    setDraft(null);
+    setError(undefined);
+  }
+
+  return (
+    <div className="render-io-input">
+      <input
+        type="text"
+        aria-label={name}
+        aria-invalid={Boolean(error)}
+        aria-describedby={error ? errorId : undefined}
+        value={draft ?? formatted}
+        onFocus={() => selectItem(id)}
+        onClick={(event) => event.stopPropagation()}
+        onChange={(event) => {
+          setDraft(event.currentTarget.value);
+          setError(undefined);
+        }}
+        onBlur={(event) => commit(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            commit(event.currentTarget.value);
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            setDraft(null);
+            setError(undefined);
+          }
+        }}
+      />
+      {unit && <span>{unit}</span>}
+      {error && <span className="render-io-input__error" role="alert" id={errorId}>{error}</span>}
+    </div>
+  );
+}
+
+const ScreenText = memo(function ScreenText({ item, nodeId }: { item: RenderItem; nodeId?: string }) {
   const language = useContext(Language);
+  const { onWriteTag } = useContext(SceneInteraction);
   const { field, style } = item;
   const { trim, padding, wrap, multiline } = style;
   const font = localized(item.fonts, language) ?? style.font;
   const unit = localized(field?.unit, language);
   const value = field ? formatIoOutput(field.value, field.format, language) : localized(item.text, language) ?? "";
   const text = unit ? `${value} ${unit}` : value;
+  const writable = field && nodeId && onWriteTag ? inputTag(item) : undefined;
   const whiteSpace = wrap ? (multiline ? "pre-wrap" : "normal") : (multiline ? "pre" : "nowrap");
   const clamp = trim === "ellipsis" && (wrap || multiline);
   const lines = Math.max(1, Math.floor((item.box.height - padding[0] - padding[2]) / (font.size * 1.2)));
@@ -65,10 +143,13 @@ const ScreenText = memo(function ScreenText({ item }: { item: RenderItem }) {
         textAlign: style.horizontalAlign,
         justifyContent: alignVertical[style.verticalAlign],
         padding: padding.map((pixels) => `${pixels}px`).join(" "),
-        overflow: trim === "none" ? "visible" : "hidden",
+        overflow: writable || trim === "none" ? "visible" : "hidden",
       }}
     >
-      <div
+      {writable && writable.ref && nodeId && field ? (
+        <IoFieldInput key={JSON.stringify([writable.ref.scope, writable.ref.path, field.format, language])}
+          id={nodeId} name={item.name} formatted={value} format={field.format} language={language} unit={unit} tag={writable} />
+      ) : <div
         className="render-text__value"
         style={{
           whiteSpace,
@@ -81,7 +162,7 @@ const ScreenText = memo(function ScreenText({ item }: { item: RenderItem }) {
         }}
       >
         {text}
-      </div>
+      </div>}
     </div>
   );
 });
@@ -159,11 +240,12 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
   const { item } = node;
   if (node.placeholder) return <Placeholder issue={node.placeholder} />;
   if (node.embed) return <EmbeddedScreen embed={node.embed} box={item.box} />;
+  if (item.kind === "symbolic-io") return <><ScreenShape item={item} /><ScreenText item={item} /></>;
 
   switch (item.kind) {
     case "text":
     case "io":
-      return <><ScreenShape item={item} /><ScreenText item={item} /></>;
+      return <><ScreenShape item={item} /><ScreenText item={item} nodeId={node.id} /></>;
     case "button":
       return <><ScreenShape item={item} /><ScreenGraphic node={node} />
         {item.alternateText ? <>
@@ -245,13 +327,13 @@ export interface ScreenSceneProps {
   highlightFallbacks?: boolean;
   stretchEmbeds?: boolean;
   showHidden?: boolean;
-  if (item.kind === "symbolic-io") return <><ScreenShape item={item} /><ScreenText item={item} /></>;
   onImageIssue?: (issue: ViewIssue) => void;
+  onWriteTag?: WriteTag | undefined;
 }
 
 export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
-  onImageIssue,
+  onImageIssue, onWriteTag,
 }: ScreenSceneProps) {
   const images = useImages(scene.images);
   const reportedImages = useRef(new WeakMap<ViewScene, Set<string>>());
@@ -267,15 +349,17 @@ export function ScreenScene({
     }
   }, [images, scene, onImageIssue]);
 
-  const interaction = useMemo(() => {
-    const selectedPath = new Set<string>();
-    let id = selection;
-    while (id && !selectedPath.has(id)) {
-      selectedPath.add(id);
-      id = scene.byId.get(id)?.parentId ?? null;
-    }
-    return { selectItem, selection, selectedPath, showHidden, highlightFallbacks, stretchEmbeds };
-  }, [scene, selection, selectItem, showHidden, highlightFallbacks, stretchEmbeds]);
+  const path = new Set<string>();
+  let id = selection;
+  while (id && !path.has(id)) {
+    path.add(id);
+    id = scene.byId.get(id)?.parentId ?? null;
+  }
+  const pathKey = JSON.stringify([...path]);
+  const selectedPath = useMemo(() => new Set(JSON.parse(pathKey) as string[]), [pathKey]);
+  const interaction = useMemo(() => ({
+    selectItem, selection, selectedPath, showHidden, highlightFallbacks, stretchEmbeds, ...(onWriteTag && { onWriteTag }),
+  }), [selection, selectedPath, selectItem, showHidden, highlightFallbacks, stretchEmbeds, onWriteTag]);
   const { screen, nodes } = scene;
   return (
     <div
