@@ -16,3 +16,4 @@ web/dist/
 # IDE / user state
 .vs/
 *.user
+.vscode/
