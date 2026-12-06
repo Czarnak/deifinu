@@ -54,6 +54,22 @@ describe("readBundle", () => {
     if (result.ok) expect(result.bundle.rootName).toBeNull();
   });
 
+  it("finds downloaded scenarios without editing the bundle manifest", async () => {
+    const files = exampleEntries();
+    const payload = JSON.stringify({ schemaVersion: "0.1", name: "Downloaded", values: { MotorSpeed: 3 } });
+    files["minimal.deifinu/scenarios/downloaded.json"] = payload;
+    files["minimal.deifinu/scenarios/backup/ignored.json"] = payload;
+    files["minimal.deifinu/scenarios/damaged.json"] = "{";
+    const result = await readBundle(memoryEntries(files));
+
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    expect(result.bundle.scenarios.map(({ path }) => path)).toEqual([
+      "scenarios/all-off.json", "scenarios/all-on.json", "scenarios/downloaded.json",
+    ]);
+    expect(result.bundle.sourceDiagnostics.find(({ path }) => path === "scenarios/damaged.json")?.message)
+      .toContain("not valid JSON");
+  });
+
   it("opens a 0.4 bundle with text lists and no graphics index", async () => {
     const index = {
       schemaVersion: "0.4",

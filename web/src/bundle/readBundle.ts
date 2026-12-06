@@ -309,6 +309,11 @@ export async function readBundle(
   const loadedScenarios = await readListedJson(
     contents.scenarios, files, root, validateScenarioFile,
   );
+  const declaredScenarios = new Set(contents.scenarios);
+  const downloadedPaths = [...files.keys()].filter((path) => path.startsWith(root))
+    .map((path) => path.slice(root.length))
+    .filter((path) => /^scenarios\/[^/]+\.json$/i.test(path) && !declaredScenarios.has(path)).sort();
+  const downloadedScenarios = await readListedJson(downloadedPaths, files, root, validateScenarioFile);
   const budget = { remaining: MAX_PROJECTION_JSON_SIZE };
   const hasScreenViews = schemaVersion !== "0.1";
   const loadedScreens = await readListedJson(
@@ -325,6 +330,11 @@ export async function readBundle(
     if (item.file.ok)
       scenarios.push({ path: item.path, scenario: item.file.value });
     else invalid.push(...item.file.errors);
+  }
+  const scenarioDiagnostics = [];
+  for (const { path, file } of downloadedScenarios) {
+    if (file.ok) scenarios.push({ path, scenario: file.value });
+    else for (const error of file.errors) scenarioDiagnostics.push({ path, message: error.slice(path.length + 2) });
   }
 
   const faceplateRefs = new Map<string, FaceplateRef>();
@@ -389,6 +399,7 @@ export async function readBundle(
   const lists = contents.lists === undefined
     ? {}
     : await readLists(contents.lists, root, files, declaredEntries, budget);
+  const sources = await readSources(manifest.value, screens, declaredEntries);
   return {
     ok: true,
     bundle: {
@@ -401,7 +412,8 @@ export async function readBundle(
       entries: declaredEntries,
       ...graphics,
       ...lists,
-      ...await readSources(manifest.value, screens, declaredEntries),
+      ...sources,
+      sourceDiagnostics: [...sources.sourceDiagnostics, ...scenarioDiagnostics],
     },
   };
 }
