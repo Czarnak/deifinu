@@ -4,7 +4,7 @@ _Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 
 **A viewer, debugger and (later) designer for WinCC Unified screens.** Read screens and faceplates out of TIA Portal once, then render and debug them in the Deifinu desktop app or in a normal browser, without TIA Portal. Writing back into your TIA project comes later.
 
-> **M2 complete for offline delivery.** Deifinu renders screens, embedded faceplates, and screen windows from portable bundles. Visual comparison with TIA Portal V21.0 remains open. See [Roadmap](#roadmap).
+> **Offline viewer and tag simulator.** Deifinu renders screens, embedded faceplates, and screen windows from portable bundles. Runtime parity checks remain open. See [Roadmap](#roadmap).
 
 ---
 
@@ -16,7 +16,7 @@ Engineering WinCC Unified HMIs in TIA Portal takes a lot of time:
 - Every property, tag binding and faceplate interface has to be **connected by hand**.
 - **Every debug cycle** means compiling and restarting the simulated runtime, which takes minutes.
 
-Deifinu brings screen inspection out of TIA Portal. Open a bundle to see screens rendered at their exported tag start values. Interactive tag simulation and writing screens back to TIA Portal are later milestones.
+Deifinu brings screen inspection out of TIA Portal. Open a bundle to see your screens at their exported tag start values, then enter simulated values to see how the screens respond. Writing screens back to TIA Portal comes later.
 
 ---
 
@@ -37,9 +37,9 @@ Deifinu brings screen inspection out of TIA Portal. Open a bundle to see screens
    └────────────────────────────────────────┘
         │
         ▼
-   Static renderer (TypeScript)
+   Renderer and tag simulator (TypeScript)
    - screens, embedded faceplates, screen windows
-   - supported bindings evaluated at rest
+   - supported bindings update when tags change
    runs in: Deifinu desktop app (WPF + WebView2)  or  Deifinu Web (any browser)
 
    Later: Writer (C# Openness) ──► TIA Portal   (diff → create / update / delete → Validate())
@@ -116,12 +116,13 @@ An **API usage inventory** parses every script in the library and lists which ru
 
 ---
 
-## Tag simulation
+## Simulate tags and scenarios
 
-- The tag list comes from the HMI tag export: names, data types, and the structure of UDT tags.
-- Any tag can be set by hand, the same way debugging works today without a PLC or PLCSIM.
-- **Scenarios** are named sets of tag values stored as JSON, switchable with one click.
-- Tag names stay exactly as they are in the HMI, including PLC-name prefixes in multi-PLC projects.
+1. Open a bundle in either app and choose **Tags** beside **Objects**. Search by an exported tag name and expand structures or arrays to reach their members. Edit a value and the viewer updates the bound items. Use **Where used** to go to a screen item or faceplate that uses the tag.
+2. Select an object to inspect its **Bindings**. The inspector shows the tag values, matching table row or default, and resulting property. Editable I/O fields can write values back to their simulated tags. Recent writes appear below **Problems**.
+3. Use the **Scenario** picker to apply a saved set of values or reset to the exported start values. Saving a scenario downloads JSON. To reuse it, put the file in the bundle's `scenarios/` folder and reopen the bundle.
+
+Try **All OK** and **Faulted** on the **Dynamics** screen in the [synthetic render example](examples/render-demo.deifinu/). Pause flashing from the viewer toolbar at any time. When the system requests reduced motion, flashing items stay still and show an indicator. Event scripts remain available for inspection and run in the upcoming script milestone.
 
 ---
 
@@ -188,7 +189,7 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 - **M0 – Foundations** _(complete)_. Repository skeleton, .NET worker, desktop app, CLI, web UI shell, bundle schema v0, and CI.
 - **M1 – Reader, registry and bundle** _(offline delivery complete)_. Read existing VCI exports, resolve exact faceplate versions from local captures, and create portable bundles.
 - **M2 – Static renderer** _(offline delivery complete)_. Draw screens and faceplates at rest and compare them with local screenshots.
-- **M3 – Dynamizations and tag simulator:** tag-driven properties, scenarios.
+- **M3 – Dynamizations and tag simulator:** tag-driven properties, scenarios, and live binding inspection. Runtime comparison is pending.
 - **M4 – Script runner:** run Unified scripts against the mock runtime API.
 - **M5 – Release 0.1.** The project stays private until the maintainer decides to publish it.
 - **Later:** writer back to TIA, drag-and-drop editor, data-driven generators, two-way sync, live data via OPC UA.

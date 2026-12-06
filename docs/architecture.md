@@ -165,7 +165,7 @@ For offline verification with an installed converter, set `DEIFINU_GRAPHICS_TEST
 `Saved` directory and run the test filtered to `InstalledRdf2XmlTests`. This test is skipped by default. CI
 uses synthetic inputs and a fake converter.
 
-### Static rendering
+### Rendering and tag simulation
 
 The web reader loads text libraries, font libraries, and tag tables directly from the exported YAML in `source/`.
 It retains manifest-declared files for on-demand graphic reads. Desktop sessions serve the same viewer inputs
@@ -173,20 +173,51 @@ through the host bridge. Both transports feed the same TypeScript normalizer and
 Project graphic references resolve by name through the graphics index. The viewer loads PNG and SVG through
 image Blob URLs. Unresolved references retain a placeholder and appear in Problems.
 
-The normalizer derives a render model when a bundle opens. The inspector records whether each rendered value
-came from the export, Siemens documentation, a neutral fallback, or a supported binding evaluated at rest.
-Supported bindings use tag start values and typed zeroes. Unresolved tags, missing resources, unsupported controls,
-and unevaluated bindings appear in Problems. The viewer draws window and faceplate instances recursively with
-clipping and cycle and depth limits. Saving the render model is an explicit debugging action.
+The normalizer derives a render model when a bundle opens. The inspector records whether each rendered value came
+from the export, Siemens documentation, a neutral fallback, or a binding. The viewer draws window and faceplate
+instances recursively with clipping and cycle and depth limits. Saving the render model is an explicit debugging action.
 
 The screen inspector opens in **Editor** preview and draws objects hidden at rest. **At rest** applies exported
-and evaluated visibility. Both previews evaluate bindings using at-rest tag values. When an opacity binding
-would make an object fully transparent, **Editor** draws it with its configured or default opacity. The object
-tree can show or hide a layer, group, or individual object in either view. Hiding an ancestor hides its descendants
+and evaluated visibility. Both previews use the current simulated tag values, which initially come from exported
+start values or a typed zero. When an opacity binding would make an object fully transparent, **Editor** draws it
+with its configured or default opacity. The object tree can show or hide a layer, group, or individual object
+in either view. Hiding an ancestor hides its descendants
 and preserves each descendant's setting. **Reset visibility** restores the current preview defaults for the screen.
+
+The viewer creates one typed tag store per open bundle. The store is shared across screen navigation and embedded
+screen windows. Faceplate local tags are scoped to their instance. Writes through an interface alias target the
+upstream tag or member. Compiled interface metadata supplies types when its upstream alias or member is absent
+from the VCI tag declarations. Manual edits, scenarios, and editable I/O fields use the same validation and write log.
+Changing the viewer language updates `@CurrentLanguage` for bindings that use it.
+
+The scene records dependencies between tag addresses and bound nodes, including faceplate instances. A write evaluates
+affected nodes, updates affected subtrees and visibility, and shares unaffected nodes between scenes. The binding
+evaluator handles tags, range and single-bit tables, expressions, property links, lists, and flashing. Expressions
+use Deifinu's operator evaluator. Binding traces contain the reads, matched row or default, and property result.
+Problems reflect current evaluation failures and unsupported binding kinds. The flash clock supplies the same
+phase for all bindings at a configured rate.
 
 When horizontal alignment is omitted, the renderer centers screen text items, faceplate text items and text boxes,
 and numeric I/O field values. Explicit alignment and supported bindings take precedence.
+
+### Compiled text and graphic lists
+
+The compiled-folder exporter reuses the graphics converter to decode the device's text and graphic list libraries
+and localized text resources. It resolves named list references from screens and element IDs from faceplates.
+When any lists are present, the bundle uses schema 0.4 and declares `lists/index.json`. The index stores list modes,
+entry conditions and defaults. Text values are keyed by locale. Graphic entries reference images by their graphics
+index name. Bundles at 0.2 and 0.3 remain readable. Export warnings identify missing compiled resources.
+
+At render time, list bindings use the simulated tag value to choose an entry. Symbolic I/O fields and text bindings
+also use the viewer language for localization. Missing entries or graphics surface in Problems.
+
+### Offline simulator verification
+
+CI checks the synthetic scenarios and stress screen. For an opt-in corpus check, set `DEIFINU_PRIVATE_CORPUS`
+to a complete local 0.4 bundle folder or archive and run
+`node node_modules/vitest/vitest.mjs run test/privateLiveCorpus.test.ts --disableConsoleIntercept` from `web/`.
+The report prints counts by evaluation status. A list with a tracked tag dependency can be
+evaluated with no matching entry at the current value. The report keeps tag names, values, and images out of the output.
 
 ## Reading from TIA Portal
 
