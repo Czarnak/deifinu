@@ -19,6 +19,8 @@ const VALIDATORS = {
   validateBundle: "bundle.schema.json",
   validateScenario: "scenario.schema.json",
   validateScreen: "screen-view.schema.json",
+  validateFaceplate: "faceplate-definition.schema.json",
+  validateInventory: "inventory-report.schema.json",
 };
 
 /** CommonJS modules the standalone code may require; each must be a key of ajvRuntime (src/schema/ajvRuntime.ts). */
@@ -92,7 +94,7 @@ function buildValidators(schemas) {
 function buildValidatorTypes() {
   return [
     BANNER,
-    'import type { Bundle, Scenario, ScreenView } from "./types";',
+    'import type { Bundle, FaceplateDefinition, InventoryReport, Scenario, ScreenView } from "./types";',
     "",
     "export interface AjvError {",
     "  instancePath: string;",
@@ -112,6 +114,8 @@ function buildValidatorTypes() {
     "export declare const validateBundle: GeneratedValidator<Bundle>;",
     "export declare const validateScenario: GeneratedValidator<Scenario>;",
     "export declare const validateScreen: GeneratedValidator<ScreenView>;",
+    "export declare const validateFaceplate: GeneratedValidator<FaceplateDefinition>;",
+    "export declare const validateInventory: GeneratedValidator<InventoryReport>;",
     "",
   ].join("\n");
 }

@@ -1,6 +1,8 @@
-import type { Bundle, Scenario, ScreenView } from "../generated/types";
+import type { Bundle, FaceplateDefinition, InventoryReport, Scenario, ScreenView } from "../generated/types";
 import {
   validateBundle,
+  validateFaceplate,
+  validateInventory,
   validateScenario,
   validateScreen,
   type AjvError,
@@ -141,6 +143,20 @@ export function validateScenarioFile(
   data: unknown,
 ): ValidationResult<Scenario> {
   return run(validateScenario, data);
+}
+
+export function validateFaceplateDefinition(data: unknown): ValidationResult<FaceplateDefinition> {
+  const result = run(validateFaceplate, data);
+  if (!result.ok) return result;
+  const { type, version, compiledName } = result.value;
+  if (type.trim() === "" || compiledName !== `${type}_V_${version.replaceAll(".", "_")}`) {
+    return { ok: false, errors: ["compiledName must match the faceplate type and version."] };
+  }
+  return result;
+}
+
+export function validateInventoryReport(data: unknown): ValidationResult<InventoryReport> {
+  return run(validateInventory, data);
 }
 
 /** Validates the inspector projection of a screen in a 0.2 bundle. */

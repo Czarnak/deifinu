@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deifinu.dev/schema/v0/faceplate-definition.schema.json",
+  "title": "FaceplateDefinition",
+  "description": "Decoded faceplate definition copied verbatim from the registry into a VCI session bundle. Decoded values and extensions are retained.",
+  "type": "object",
+  "required": ["type", "version", "compiledName"],
+  "properties": {
+    "type": { "type": "string", "minLength": 1 },
+    "version": { "$ref": "common.schema.json#/$defs/semverLike" },
+    "compiledName": { "type": "string", "minLength": 1 }
+  },
+  "additionalProperties": true
+}

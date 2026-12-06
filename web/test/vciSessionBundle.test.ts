@@ -78,6 +78,8 @@ function sessionFiles(): Record<string, string> {
 const faceplatePath = "faceplates/Example/1.0.0/definition.json";
 const assetPath = "faceplates/Example/1.0.0/assets/Example.svg";
 const resourcePath = "source/Panel/HMI tags/Example.hmi.yml";
+const textLibraryPath = "source/Panel/Screens/Station.screen.TextLibrary.hmi.yml";
+const fontLibraryPath = "source/Panel/Screens/Station.screen.FontLibrary.hmi.yml";
 const hash = "ab".repeat(32);
 const faceplateReference = {
   type: "Example",
@@ -88,7 +90,14 @@ const faceplateReference = {
   versionGuid: null,
   files: [assetPath],
 };
-const faceplateDefinition = { name: "Example", width: 100, height: 50 };
+const faceplateDefinition = {
+  type: "Example",
+  version: "1.0.0",
+  compiledName: "Example_V_1_0_0",
+  name: "Example",
+  width: 100,
+  height: 50,
+};
 
 function enrichedSessionFiles(
   resolutionPath = faceplatePath,
@@ -130,7 +139,7 @@ function enrichedSessionFiles(
           files: ["Panel/HMI tags/Example.hmi.yml"],
           detail: null,
         }],
-        referenceIssues: [{ target: "ExampleReference" }],
+        referenceIssues: [{ kind: "tag", status: "unresolved", reference: "ExampleReference", count: 1 }],
       },
       faceplates: { resolved: 1, missing: 0, conflicts: 0, types: 1, missingGraphics: 0 },
     }),
@@ -278,12 +287,17 @@ describe("VCI session bundles", () => {
 });
 
 describe("embedded faceplates and resources", () => {
-  it("loads faceplate definitions and summarizes inventory without reading resource assets", async () => {
+  it("loads faceplate definitions and summarizes inventory while leaving graphics lazy", async () => {
     const entries = memoryEntries(enrichedSessionFiles()).map((entry) =>
-      entry.path === assetPath || entry.path === resourcePath
-        ? { ...entry, read: () => { throw new Error("assets are file metadata only"); } }
+      entry.path === assetPath
+        ? {
+          ...entry,
+          read: () => { throw new Error("the graphic must stay lazy"); },
+          readBytes: () => Promise.resolve(new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
+        }
         : entry,
     );
+    entries.push({ path: "other.png", read: () => Promise.resolve("") });
     const result = await readBundle(entries);
 
     expect(result.ok).toBe(true);
@@ -301,6 +315,9 @@ describe("embedded faceplates and resources", () => {
       },
       faceplates: { resolved: 1, missing: 0, conflicts: 0, types: 1, missingGraphics: 0 },
     });
+    expect(await result.bundle.entries.get(assetPath)?.readBytes?.())
+      .toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+    expect(result.bundle.entries.has("other.png")).toBe(false);
   });
 
   it.each([
@@ -326,7 +343,106 @@ describe("embedded faceplates and resources", () => {
     files[faceplatePath] = "[]";
 
     expect(await expectErrors(files)).toContain(
-      `${faceplatePath}: expected a faceplate definition object`,
+      `${faceplatePath}: (root): must be object`,
     );
+  });
+});
+
+function sourceFiles(): Record<string, string> {
+  return {
+    ...sessionFiles(),
+    "bundle.json": JSON.stringify({
+      ...manifest,
+      languages: ["en-US", "pl-PL"],
+      contents: {
+        ...manifest.contents,
+        sources: [...manifest.contents.sources, textLibraryPath, fontLibraryPath],
+        resources: [resourcePath],
+      },
+    }),
+    [textLibraryPath]: `
+TextLibraries:
+  TextLibrary:
+    Languages: [pl-PL, en-US]
+    DefaultLanguage: en-US
+    Entries:
+      Text_1: { Text: [White 0%, ""] }
+      Text_2: { Text: [0xFF000000] }
+      Text_3: {}
+`,
+    [fontLibraryPath]: `
+FontDescLibraries:
+  FontLibrary:
+    Languages: [en-US, pl-PL]
+    Entries:
+      Font_1:
+        FontDescription: ["Siemens Sans, 14, 0, 0, 0, 0", "Siemens Sans, 15, 0, 0, 0, 0"]
+`,
+    [resourcePath]: `
+TagTables:
+  Example:
+    SimpleTags:
+      Hex: { DataType: DWord, InitialValue: 0xFF000000 }
+      Float: { DataType: Real, InitialValue: 1.20 }
+      Empty: { DataType: String, StartValue: "" }
+      Omitted: { DataType: String }
+    StructureTags:
+      Parent:
+        DataType: Struct
+        .Bit: { DataType: Bool }
+        .Child:
+          DataType: Struct
+          Members:
+            Number: { DataType: Int, InitialValue: 3 }
+`,
+  };
+}
+
+describe("VCI source libraries", () => {
+  it("keeps localized text, font, and tag start values in their source forms", async () => {
+    const result = await readBundle(memoryEntries(sourceFiles()));
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+
+    const libs = result.bundle.screenLibraries.get(screenSourcePath);
+    expect(libs?.texts.get("TextLibrary.Text_1")).toEqual({ "pl-PL": "White 0%", "en-US": "" });
+    expect(libs?.texts.get("TextLibrary.Text_2")).toEqual({ "pl-PL": "0xFF000000" });
+    expect(libs?.texts.has("TextLibrary.Text_3")).toBe(false);
+    expect(libs?.fonts.get("FontLibrary.Font_1")?.["pl-PL"]).toBe("Siemens Sans, 15, 0, 0, 0, 0");
+    expect(result.bundle.tagTables).toEqual([{
+      path: resourcePath,
+      name: "Example",
+      tags: [
+        { name: "Hex", dataType: "DWord", startValue: "0xFF000000", members: [] },
+        { name: "Float", dataType: "Real", startValue: "1.20", members: [] },
+        { name: "Empty", dataType: "String", startValue: "", members: [] },
+        { name: "Omitted", dataType: "String", members: [] },
+        { name: "Parent", dataType: "Struct", members: [
+          { name: "Bit", dataType: "Bool", members: [] },
+          { name: "Child", dataType: "Struct", members: [
+            { name: "Number", dataType: "Int", startValue: "3", members: [] },
+          ] },
+        ] },
+      ],
+    }]);
+  });
+
+  it("reports oversized and invalid optional source YAML without losing the screen", async () => {
+    const files = sourceFiles();
+    files[resourcePath] = "TagTables: &all { Demo: *all }";
+    const entries = memoryEntries(files).map((entry) => entry.path === textLibraryPath
+      ? {
+        ...entry,
+        byteLength: () => Promise.resolve(16 * 1024 * 1024 + 1),
+        read: () => { throw new Error("the oversized file must not be read"); },
+      }
+      : entry);
+    const result = await readBundle(entries);
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+
+    expect(result.bundle.screens).toHaveLength(1);
+    expect(result.bundle.sourceDiagnostics).toEqual([
+      { path: textLibraryPath, message: "YAML exceeds the 16 MiB file limit" },
+      { path: resourcePath, message: "Could not read YAML from the bundle." },
+    ]);
   });
 });

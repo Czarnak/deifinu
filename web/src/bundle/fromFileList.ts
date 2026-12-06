@@ -8,5 +8,6 @@ export function entriesFromFileList(
     path: file.webkitRelativePath || file.name,
     byteLength: () => Promise.resolve(file.size),
     read: () => file.text(),
+    readBytes: async () => new Uint8Array(await file.arrayBuffer()),
   }));
 }

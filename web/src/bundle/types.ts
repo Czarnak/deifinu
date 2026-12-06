@@ -5,6 +5,7 @@ export interface BundleEntry {
   path: string;
   byteLength?(): Promise<number>;
   read(): Promise<string>;
+  readBytes?(): Promise<Uint8Array<ArrayBuffer>>;
 }
 
 export interface BundleScenario {
@@ -45,6 +46,31 @@ export interface BundleInventory {
   faceplates: BundleFaceplateCoverage | null;
 }
 
+export interface BundleScreenLibraries {
+  /** Qualified library entry name, then export culture. */
+  texts: ReadonlyMap<string, Readonly<Record<string, string>>>;
+  fonts: ReadonlyMap<string, Readonly<Record<string, string>>>;
+}
+
+export interface BundleTag {
+  name: string;
+  dataType: string;
+  startValue?: string;
+  members: readonly BundleTag[];
+}
+
+export interface BundleTagTable {
+  /** Manifest path of the original YAML file. */
+  path: string;
+  name: string;
+  tags: readonly BundleTag[];
+}
+
+export interface BundleSourceDiagnostic {
+  path: string;
+  message: string;
+}
+
 export interface OpenedBundle {
   /** Name of the folder that contains bundle.json, or null when the files came without a folder. */
   rootName: string | null;
@@ -54,6 +80,12 @@ export interface OpenedBundle {
   /** Embedded 0.2 definitions keyed by their manifest path. */
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   inventory: BundleInventory | null;
+  /** Manifest-declared files retained for lazy asset lookup. The key is bundle-relative. */
+  entries: ReadonlyMap<string, BundleEntry>;
+  /** Libraries are scoped to a screen's sourcePath because exports reuse library and entry names. */
+  screenLibraries: ReadonlyMap<string, BundleScreenLibraries>;
+  tagTables: readonly BundleTagTable[];
+  sourceDiagnostics: readonly BundleSourceDiagnostic[];
 }
 
 export type BundleResult =

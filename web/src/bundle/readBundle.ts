@@ -1,7 +1,9 @@
 import { errorMessage } from "../errorMessage";
-import type { Bundle, FaceplateRef, ScreenView } from "../generated/types";
+import type { Bundle, FaceplateRef, InventoryReport, ScreenView } from "../generated/types";
 import {
   validateBundleManifest,
+  validateFaceplateDefinition,
+  validateInventoryReport,
   validateScenarioFile,
   validateScreenView,
   type ValidationResult,
@@ -11,15 +13,16 @@ import type {
   BundleEntry,
   BundleFaceplate,
   BundleInventory,
-  BundleResourceCoverage,
   BundleResult,
   BundleScenario,
 } from "./types";
+import { readSources } from "./readSources";
 
 const MANIFEST = "bundle.json";
 const MIB = 1024 * 1024;
 const MAX_JSON_FILE_SIZE = 16 * MIB;
 const MAX_PROJECTION_JSON_SIZE = 64 * MIB;
+const MAX_ASSET_SIZE = 32 * MIB;
 
 type FileResult<T> =
   | { ok: true; value: T }
@@ -149,69 +152,40 @@ async function readListedJson<T>(
   return loaded;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function validateFaceplateDefinition(
-  value: unknown,
-): ValidationResult<Readonly<Record<string, unknown>>> {
-  return isRecord(value)
-    ? { ok: true, value }
-    : { ok: false, errors: ["expected a faceplate definition object"] };
-}
-
-function isCount(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function readResourceCoverage(value: unknown): BundleResourceCoverage | null {
-  if (!isRecord(value)) return null;
-  const { scope, languages, categories, referenceIssues } = value;
-  if (
-    (scope !== "wholeDevice" && scope !== "partial" && scope !== "unknown") ||
-    !Array.isArray(languages) ||
-    !languages.every((language: unknown) => typeof language === "string") ||
-    !Array.isArray(categories) ||
-    !Array.isArray(referenceIssues)
-  ) return null;
-
-  const coverage: BundleResourceCoverage = {
-    scope,
-    languages,
-    categories: [],
-    referenceIssues: referenceIssues.filter(
-      (issue: unknown) => !isRecord(issue) ||
-        (issue.status !== "empty" && issue.status !== "builtIn"),
-    ).length,
+function summarizeInventory({ resources, faceplates }: InventoryReport): BundleInventory {
+  return {
+    resources: resources ? {
+      scope: resources.scope,
+      languages: resources.languages,
+      categories: resources.categories.map(({ kind, status, count, detail }) => ({ kind, status, count, detail })),
+      referenceIssues: resources.referenceIssues.filter(
+        ({ status }) => status !== "empty" && status !== "builtIn",
+      ).length,
+    } : null,
+    faceplates: faceplates ?? null,
   };
-  for (const entry of categories as unknown[]) {
-    if (!isRecord(entry)) return null;
-    const { kind, status, count, detail } = entry;
-    if (typeof kind !== "string" || typeof status !== "string" ||
-        (count !== null && !isCount(count)) ||
-        (detail !== null && typeof detail !== "string")) return null;
-    coverage.categories.push({ kind, status, count, detail });
-  }
-  return coverage;
 }
 
-function validateInventory(value: unknown): ValidationResult<BundleInventory> {
-  if (!isRecord(value)) return { ok: false, errors: ["expected an inventory report object"] };
-  const resources = readResourceCoverage(value.resources);
-  if (value.resources != null && resources === null)
-    return { ok: false, errors: ["invalid resource coverage"] };
-
-  let faceplates: BundleInventory["faceplates"] = null;
-  if (value.faceplates != null) {
-    if (!isRecord(value.faceplates)) return { ok: false, errors: ["invalid faceplate coverage"] };
-    const { resolved, missing, conflicts, types, missingGraphics } = value.faceplates;
-    if (!isCount(resolved) || !isCount(missing) || !isCount(conflicts) ||
-        !isCount(types) || !isCount(missingGraphics))
-      return { ok: false, errors: ["invalid faceplate coverage counts"] };
-    faceplates = { resolved, missing, conflicts, types, missingGraphics };
-  }
-  return { ok: true, value: { resources, faceplates } };
+function retainEntry(path: string, entry: BundleEntry): BundleEntry {
+  const readBytes = entry.readBytes?.bind(entry);
+  return {
+    path,
+    read: () => entry.read(),
+    ...(entry.byteLength && { byteLength: () => entry.byteLength!() }),
+    ...(readBytes && {
+      async readBytes() {
+        const size = await entry.byteLength?.();
+        if (size !== undefined && size > MAX_ASSET_SIZE) {
+          throw new Error("Binary asset exceeds the 32 MiB file limit.");
+        }
+        const bytes = await readBytes();
+        if (bytes.byteLength > MAX_ASSET_SIZE) {
+          throw new Error("Binary asset exceeds the 32 MiB file limit.");
+        }
+        return bytes;
+      },
+    }),
+  };
 }
 
 function validateFaceplateLinks(
@@ -266,9 +240,14 @@ export async function readBundle(
   if (!manifest.ok) return manifest;
 
   const root = manifestPath.slice(0, -MANIFEST.length);
-  const missing = listedFiles(manifest.value)
-    .filter(({ path }) => !files.has(root + path))
-    .map(({ where, path }) => strings.bundleErrors.missingFile(where, path));
+  const declared = listedFiles(manifest.value);
+  const declaredEntries = new Map<string, BundleEntry>();
+  const missing: string[] = [];
+  for (const { where, path } of declared) {
+    const entry = files.get(root + path);
+    if (entry) declaredEntries.set(path, retainEntry(path, entry));
+    else missing.push(strings.bundleErrors.missingFile(where, path));
+  }
 
   const { contents, schemaVersion } = manifest.value;
   const loadedScenarios = await readListedJson(
@@ -315,9 +294,9 @@ export async function readBundle(
   if (schemaVersion === "0.2" && contents.inventory !== undefined) {
     const entry = files.get(root + contents.inventory);
     if (entry !== undefined) {
-      const result = await readJsonFile(entry, contents.inventory, validateInventory, budget);
+    const result = await readJsonFile(entry, contents.inventory, validateInventoryReport, budget);
       if (!result.ok) invalid.push(...result.errors);
-      else inventory = result.value;
+    else inventory = summarizeInventory(result.value);
     }
   }
 
@@ -356,6 +335,8 @@ export async function readBundle(
       screens,
       faceplates,
       inventory,
+      entries: declaredEntries,
+      ...await readSources(manifest.value, screens, declaredEntries),
     },
   };
 }

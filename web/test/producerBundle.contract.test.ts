@@ -1,0 +1,133 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { expect, it } from "vitest";
+import { readBundle } from "../src/bundle";
+import { entriesFromArchive } from "../src/bundle/fromArchive";
+
+const cli = process.env.DEIFINU_CONTRACT_CLI;
+const screenPath = "Demo/Panel/Screens/Overview.screen.hmi.yml";
+const tagPath = "Demo/Panel/HMI tags/Demo.hmi.yml";
+const compiledName = "ExampleValve_V_1_0";
+const fontDescription = "Arial, 16, Normal, Normal, false, false";
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQz5z9HwAEMQIzkqfM6gAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+async function write(path: string, value: string | Buffer): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, value);
+}
+
+it.skipIf(!cli)("opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts", async () => {
+  if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
+  const root = await mkdtemp(join(tmpdir(), "deifinu-producer-contract-"));
+  const workspace = join(root, "workspace");
+  const capture = join(root, "capture");
+  const registry = join(root, "registry");
+  const archive = join(root, "render.deifinu");
+  const version = join(capture, "ExampleValve", "v1.0");
+  const run = (...args: string[]) => execFileSync("dotnet", [resolve(cli), ...args], { timeout: 15_000 });
+
+  try {
+    await write(join(workspace, screenPath), `#Version: 2.0
+#DirectExport
+Screens:
+  Overview:
+    ObjectType: HmiScreen
+    Width: 400
+    Height: 300
+    Layers:
+      Layer_0:
+        ObjectType: HmiLayerPart
+        Items:
+          Label:
+            ObjectType: HmiTextItem
+            Left: 15
+            Top: 20
+            Width: 120
+            Height: 25
+            Text: TextLibrary.Text_1
+            Font:
+              Description: FontLibrary.Font_1
+          Valve:
+            ObjectType: HmiFaceplateContainer
+            ContainedType: ${compiledName}
+            Left: 20
+            Top: 80
+            Width: 100
+            Height: 60
+`);
+    await write(join(workspace, screenPath.replace(/\.hmi\.yml$/, ".TextLibrary.hmi.yml")), `#Version: 2.0
+TextLibraries:
+  TextLibrary:
+    DefaultLanguage: en-US
+    Languages: [en-US, pl-PL]
+    Entries:
+      Text_1:
+        ObjectType: HmiText
+        Text: [Overview, Przegląd]
+`);
+    await write(join(workspace, screenPath.replace(/\.hmi\.yml$/, ".FontLibrary.hmi.yml")), `#Version: 2.0
+FontDescLibraries:
+  FontLibrary:
+    DefaultLanguage: en-US
+    Languages: [en-US, pl-PL]
+    Entries:
+      Font_1:
+        ObjectType: HmiFont
+        FontDescription: ["${fontDescription}", "${fontDescription}"]
+`);
+    await write(join(workspace, tagPath), `#Version: 2.0
+TagTables:
+  Demo:
+    ObjectType: HmiTagTable
+    SimpleTags:
+      LampColor:
+        ObjectType: HmiSimpleTag
+        DataType: DWord
+        InitialValue: 0xFF112233
+`);
+    await write(join(version, "ExampleValve.json"), JSON.stringify({
+      type: "ExampleValve",
+      version: "1.0",
+      compiledName,
+      screenItems: [{ Graphic: { graphic: "graphics/valve.png" } }],
+    }));
+    await write(join(version, "graphics", "valve.png"), png);
+
+    run("faceplates", "add", registry, capture);
+    run("vci", "bundle", workspace, archive, "--screen", screenPath, "--registry", registry, "--zip");
+
+    const entries = await entriesFromArchive(new Blob([new Uint8Array(await readFile(archive))]));
+    const opened = await readBundle(entries);
+    if (!opened.ok) throw new Error(opened.errors.join("\n"));
+    const { bundle } = opened;
+    expect(bundle.manifest.schemaVersion).toBe("0.2");
+    expect(bundle.manifest.languages).toEqual(["en-US", "pl-PL"]);
+    expect(bundle.screens).toHaveLength(1);
+    expect(bundle.screens[0]).toMatchObject({ name: "Overview", width: 400, height: 300 });
+    expect(bundle.screens[0]?.root.children[0]?.children[1]?.faceplate?.status).toBe("resolved");
+    expect(bundle.faceplates.size).toBe(1);
+    const [faceplate] = bundle.faceplates.values();
+    expect(faceplate?.definition).toMatchObject({ type: "ExampleValve", version: "1.0", compiledName });
+    const graphicPath = faceplate?.reference.files?.[0];
+    expect(graphicPath).toMatch(/\/graphics\/valve\.png$/);
+    const asset = bundle.entries.get(graphicPath ?? "");
+    expect(await asset?.readBytes?.()).toEqual(new Uint8Array(png));
+    expect(bundle.inventory?.faceplates).toEqual({ resolved: 1, missing: 0, conflicts: 0, types: 1, missingGraphics: 0 });
+    expect(bundle.inventory?.resources?.categories).toContainEqual(expect.objectContaining({ kind: "HMI tag tables", count: 1 }));
+    const libraries = bundle.screenLibraries.get(screenPath);
+    expect(libraries?.texts.get("TextLibrary.Text_1")).toEqual({ "en-US": "Overview", "pl-PL": "Przegląd" });
+    expect(libraries?.fonts.get("FontLibrary.Font_1")).toEqual({ "en-US": fontDescription, "pl-PL": fontDescription });
+    expect(bundle.tagTables).toEqual([{
+      path: `source/${tagPath}`,
+      name: "Demo",
+      tags: [{ name: "LampColor", dataType: "DWord", startValue: "0xFF112233", members: [] }],
+    }]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 35_000);

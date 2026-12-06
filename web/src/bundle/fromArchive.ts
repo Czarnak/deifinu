@@ -224,7 +224,7 @@ function zipStream(source: Blob): ReadableStream<Uint8Array<ArrayBuffer>> {
   });
 }
 
-async function readEntry(source: Blob, entry: ZipEntry): Promise<string> {
+async function readEntry(source: Blob, entry: ZipEntry): Promise<Uint8Array<ArrayBuffer>> {
   let stream = source.stream();
   if (entry.method === 8) {
     let inflate: DecompressionStream;
@@ -236,20 +236,19 @@ async function readEntry(source: Blob, entry: ZipEntry): Promise<string> {
     stream = zipStream(source).pipeThrough(inflate);
   }
   const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  const text: string[] = [];
+  const bytes = new Uint8Array(entry.size);
   let length = 0;
   let crc = 0xffffffff;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
+      if (length + value.length > entry.size) throw invalidZip();
+      bytes.set(value, length);
       length += value.length;
-      if (length > entry.size) throw invalidZip();
       for (const byte of value) {
         crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff]!;
       }
-      text.push(decoder.decode(value, { stream: true }));
     }
   } catch {
     await reader.cancel().catch(() => undefined);
@@ -258,8 +257,7 @@ async function readEntry(source: Blob, entry: ZipEntry): Promise<string> {
     reader.releaseLock();
   }
   if (length !== entry.size || ((crc ^ 0xffffffff) >>> 0) !== entry.crc) throw invalidZip();
-  text.push(decoder.decode());
-  return text.join("");
+  return bytes;
 }
 
 /** Lists the files in a portable Deifinu ZIP without extracting anything to disk. */
@@ -274,10 +272,12 @@ export async function entriesFromArchive(archive: Blob): Promise<BundleEntry[]> 
   for (const record of records) {
     const location = await locateFile(archive, record, limits.get(record.offset)!);
     if (!record.isDirectory) {
+      const readBytes = () => readEntry(archive.slice(location.start, location.end), record);
       entries.push({
         path: record.path,
         byteLength: () => Promise.resolve(record.size),
-        read: () => readEntry(archive.slice(location.start, location.end), record),
+        read: async () => new TextDecoder().decode(await readBytes()),
+        readBytes,
       });
     }
   }

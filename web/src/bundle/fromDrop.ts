@@ -64,6 +64,7 @@ async function walk(
       path,
       byteLength: async () => (await getFile()).size,
       read: async () => (await getFile()).text(),
+      readBytes: async () => new Uint8Array(await (await getFile()).arrayBuffer()),
     }];
   }
   const children = await childrenOf(entry);

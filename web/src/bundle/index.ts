@@ -11,5 +11,9 @@ export type {
   BundleFaceplate,
   BundleResult,
   BundleScenario,
+  BundleScreenLibraries,
+  BundleSourceDiagnostic,
+  BundleTag,
+  BundleTagTable,
   OpenedBundle,
 } from "./types";

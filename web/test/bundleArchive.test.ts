@@ -5,7 +5,7 @@ import { entriesFromArchive } from "../src/bundle/fromArchive";
 
 type Entry = {
   path: string;
-  text: string;
+  text: string | Uint8Array;
   deflate?: boolean;
   descriptor?: boolean;
   size?: number;
@@ -20,7 +20,7 @@ function archiveOf(entries: readonly Entry[]): Blob {
   let offset = 0;
   for (const entry of entries) {
     const name = encode.encode(entry.path);
-    const text = encode.encode(entry.text);
+    const text = typeof entry.text === "string" ? encode.encode(entry.text) : entry.text;
     const packed = entry.deflate ? deflateRawSync(text) : text;
     const size = entry.size ?? text.length;
     const checksum = entry.crc ?? crc32(text);
@@ -110,6 +110,16 @@ describe("portable ZIP bundle intake", () => {
       await expect(entriesFromArchive(archiveOf([{ path, text: "" }]))).rejects.toThrow("unsafe path");
     },
   );
+
+  it("preserves binary contents for stored and deflated entries", async () => {
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+    const stored = { path: "stored.png", text: bytes };
+    const compressed = { path: "compressed.png", text: bytes, deflate: true, descriptor: true };
+    const entries = await entriesFromArchive(archiveOf([stored, compressed]));
+
+    expect(await Promise.all(entries.map(async (entry) => entry.readBytes?.())))
+      .toEqual([bytes, bytes]);
+  });
 
   it("rejects duplicate paths with different case", async () => {
     const archive = archiveOf([
