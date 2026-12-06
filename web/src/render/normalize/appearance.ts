@@ -17,7 +17,7 @@ interface AppearanceContext extends Pick<RenderItem, "dialect" | "objectType"> {
   graphicPath?: ((name: string) => string | undefined) | undefined;
 }
 
-type Appearance = Pick<RenderItem, "style" | "text" | "fonts" | "image" | "field">;
+type Appearance = Pick<RenderItem, "style" | "text" | "alternateText" | "fonts" | "image" | "field">;
 
 const wrapping = enumParser([[0, "NoWrap", false], [1, "WordWrap", true]]);
 const trimming = enumParser<RenderStyle["trim"]>([[0, "None", "none"], [1, "CharacterEllipsis", "ellipsis"]]);
@@ -167,11 +167,15 @@ export function normalizeAppearance(
 
   const language = context.languages[0];
   const text = (value: unknown) => localizedText(value, context.resources, language);
-  if (kind === "text" || kind === "button") {
+  if (kind === "text" || kind === "button" || kind === "symbolic-io") {
     const raw = props.raw.Text;
     const label = typeof raw === "string" && /^TextLibrary\./i.test(raw) ? { [language ?? ""]: `[${raw}]` } : undefined;
     const value = props.take("Text", text, label, raw);
     if (value) output.text = value;
+    if (kind === "button" && (Object.hasOwn(props.raw, "AlternateText") || Object.hasOwn(props.overrides, "AlternateText"))) {
+      const alternate = props.take("AlternateText", text, undefined);
+      if (alternate) output.alternateText = alternate;
+    }
   }
 
   if (kind === "graphic" || kind === "button" && (Object.hasOwn(props.raw, "Graphic")

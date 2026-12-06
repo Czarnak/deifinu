@@ -57,14 +57,15 @@ describe("live scene dependency updates", () => {
     const files = await readdir(folder, { recursive: true, withFileTypes: true });
     const opened = await readBundle(files.filter((file) => file.isFile()).map((file) => {
       const path = join(file.parentPath, file.name);
-      return { path: relative(folder, path).replaceAll("\\", "/"), read: () => readFile(path, "utf8") };
+      return { path: relative(folder, path).replaceAll("\\", "/"), read: () => readFile(path, "utf8"),
+        readBytes: async () => Uint8Array.from(await readFile(path)) };
     }));
     if (!opened.ok) throw new Error(opened.errors.join("\n"));
     const { bundle } = opened;
     const model = normalizeBundle(bundle);
     const screen = model.screens.find(({ name }) => name === "Dynamics")!;
     const store = new TagStore(bundle.tagTables, "en-US");
-    const resolver = createLiveResolver(store);
+    const resolver = createLiveResolver(store, bundle.lists);
     let scene = buildViewScene(screen, model, bundle.entries, undefined, undefined, { resolver });
     store.subscribe((refs) => { scene = updateViewScene(scene, model, bundle.entries, undefined, resolver, refs); });
     const byName = (name: string) => [...scene.byId.values()].find((node) => node.item.name === name)?.item;
@@ -75,11 +76,22 @@ describe("live scene dependency updates", () => {
     expect(byName("Linked panel")?.bindingResults?.BackColor).toMatchObject({
       status: "resolved", matched: 0, tag: { name: "DemoRange", value: 3 },
     });
+    expect(byName("Localized status")?.text).toEqual({ "en-US": "Ready" });
+    expect(byName("Symbolic status")?.text).toEqual({ "en-US": "Ready" });
+    expect(byName("Status symbol")?.image?.path).toBe("graphics/pump-badge.png");
+    expect(scene.images.has("graphics/pump-badge.png")).toBe(true);
     expect(store.applyScenario(store.screenScope(screen.sourcePath), { DemoRange: 12, DemoBit: false })).toEqual({ ok: true });
     expect(byName("Expression status")?.bindingResults?.BackColor).toMatchObject({ status: "resolved", matched: "default" });
     expect(byName("Linked panel")?.bindingResults?.BackColor).toMatchObject({
       status: "resolved", matched: "default", tag: { name: "DemoRange", value: 12 },
     });
+    expect(byName("Symbolic status")?.text).toEqual({ "en-US": "Needs attention" });
+    expect(byName("Status symbol")?.image?.path).toBe("graphics/valve-indicator.svg");
+    expect(scene.images.has("graphics/valve-indicator.svg")).toBe(true);
+    expect(scene.images.has("graphics/pump-badge.png")).toBe(false);
+    store.setLanguage("pl-PL");
+    expect(Object.values(byName("Symbolic status")?.text ?? {})).toEqual(["Wymaga uwagi"]);
+    expect(scene.issues.some(({ code }) => code === "missing-text-list")).toBe(false);
     const first = byName("Flashing light")?.bindingResults?.BackColor;
     const firstColor = byName("Flashing light")?.style.fill;
     expect(first).toMatchObject({ flash: { rate: "medium", active: false } });

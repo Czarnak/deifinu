@@ -408,6 +408,16 @@
   display: none;
 }
 
+.render-button-base,
+.render-item:active > .render-button-alternate {
+  display: contents;
+}
+
+.render-button-alternate,
+.render-item:active > .render-button-base {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .render-flashing-badge {
     display: block;

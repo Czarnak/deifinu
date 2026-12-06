@@ -165,7 +165,12 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
     case "io":
       return <><ScreenShape item={item} /><ScreenText item={item} /></>;
     case "button":
-      return <><ScreenShape item={item} /><ScreenGraphic node={node} /><ScreenText item={item} /></>;
+      return <><ScreenShape item={item} /><ScreenGraphic node={node} />
+        {item.alternateText ? <>
+          <div className="render-button-base"><ScreenText item={item} /></div>
+          <div className="render-button-alternate"><ScreenText item={{ ...item, text: item.alternateText }} /></div>
+        </> : <ScreenText item={item} />}
+      </>;
     case "graphic":
       return <><ScreenShape item={item} /><ScreenGraphic node={node} /></>;
     case "group":
@@ -240,6 +245,7 @@ export interface ScreenSceneProps {
   highlightFallbacks?: boolean;
   stretchEmbeds?: boolean;
   showHidden?: boolean;
+  if (item.kind === "symbolic-io") return <><ScreenShape item={item} /><ScreenText item={item} /></>;
   onImageIssue?: (issue: ViewIssue) => void;
 }
 

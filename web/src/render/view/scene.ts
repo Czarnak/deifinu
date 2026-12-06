@@ -282,7 +282,7 @@ export function buildViewScene(
         if (reusable && !live.dirty?.has(id)) {
           item = reusable.item;
           rememberReads(id, live.previous?.dependencies?.byNode.get(id) ?? []);
-        } else if (original.bindings.length) {
+        } else if (original.bindings.length || original.kind === "symbolic-io") {
           const reads: TagRef[] = [];
           const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
             scope?.tags?.context, (ref) => reads.push(ref), scope?.read, phases);
@@ -362,8 +362,9 @@ export function buildViewScene(
         } else {
           problem("missing-graphic", item.image?.name, item.kind === "graphic");
         }
-      } else if (item.kind === "symbolic-io") {
-        problem("missing-text-list", typeof item.raw.ResourceList === "string" ? item.raw.ResourceList : undefined);
+      } else if (item.kind === "symbolic-io" && item.bindingResults?.Text?.status !== "resolved") {
+        const code = item.bindingResults?.Text?.code ?? "missing-text-list";
+        problem(code, typeof item.raw.ResourceList === "string" ? item.raw.ResourceList : undefined);
       } else if (item.kind === "unsupported") {
         problem("unsupported-item", item.objectType);
       } else if (item.kind === "io" && item.field && !supportsIoFormat(item.field.format)) {

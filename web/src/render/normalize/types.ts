@@ -110,6 +110,7 @@ export interface RenderItem {
   points?: readonly RenderPoint[];
   arc?: { startAngle: number; angleRange: number };
   text?: LocalizedText;
+  alternateText?: LocalizedText;
   fonts?: Readonly<Record<string, RenderFont>>;
   image?: { name: string; path?: string; stretch: GraphicStretch };
   field?: { value: unknown; format: string; unit: LocalizedText };

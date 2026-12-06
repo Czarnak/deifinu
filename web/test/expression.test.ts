@@ -77,6 +77,13 @@ describe("WinCC Unified expressions", () => {
     expect(resolve("@p<42.VISIBLE>@")).toBeUndefined();
     expect(resolve("@CurrentLanguage")).toBe("@CurrentLanguage");
     expect(resolve("Buffer[3].Count")).toBe("Buffer[3].Count");
+
+    expect(resolve.resolveCompiledTagId({ systemId: 4294967295, objectId: 7, elementId: 1 })).toBe("Run");
+    expect(resolve.resolveCompiledTagId({ systemId: "4294967295", objectId: 9, elementId: 13 })).toBe("Buffer[3].Count");
+    expect(resolve.resolveCompiledTagId({ systemId: 4294967295, objectId: 9, elementId: 1 })).toBeUndefined();
+    expect(resolve.resolveCompiledTagId({ systemId: 4294967295, objectId: 7, elementId: 17 })).toBeUndefined();
+    expect(resolve.resolveCompiledTagId({ systemId: 3, objectId: 7, elementId: 1 })).toBeUndefined();
+    expect(resolve.resolveCompiledTagId({ objectId: 7 })).toBeUndefined();
   });
 
   it("extracts the interface property from a compiled property token", () => {

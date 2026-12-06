@@ -1,9 +1,17 @@
-import { record, stringValue } from "./tagValues";
+import { record, stringValue, tagMemberPath } from "./tagValues";
+
+const localSystemId = "4294967295";
+const rootElementId = "1";
 
 interface ParentTag {
   objectId: string;
   path: string;
-  array: boolean;
+  dataType: string;
+}
+
+export interface ExpressionTagResolver {
+  (reference: string): string | undefined;
+  resolveCompiledTagId(reference: unknown): string | undefined;
 }
 
 export function expressionPropertyName(reference: string): string | undefined {
@@ -14,7 +22,7 @@ export function expressionPropertyName(reference: string): string | undefined {
  * Compiled faceplate conditions use a local system ID and address tags by object ID,
  * optionally with a member element ID. Display names only exist in the local tag tree.
  */
-export function createExpressionTagResolver(localTags: readonly unknown[]): (reference: string) => string | undefined {
+export function createExpressionTagResolver(localTags: readonly unknown[]): ExpressionTagResolver {
   const paths = new Map<string, string | undefined>();
   const index = (raw: unknown, parent?: ParentTag): void => {
     const tag = record(raw);
@@ -23,27 +31,37 @@ export function createExpressionTagResolver(localTags: readonly unknown[]): (ref
     const objectId = parent?.objectId ?? numericId(tag.objectId);
     if (!name || objectId === undefined) return;
 
-    const member = name.replace(/^\./, "");
-    const path = !parent ? name
-      : parent.array && /^\d+$/.test(member) ? `${parent.path}[${member}]` : `${parent.path}.${member}`;
+    const path = parent ? tagMemberPath(parent.path, parent.dataType, name) : name;
     const elementId = parent && numericId(tag.elementId);
     const address = !parent ? objectId : elementId === undefined ? undefined : `${objectId}.${elementId}`;
     if (address !== undefined) paths.set(address, paths.has(address) ? undefined : path);
 
-    const array = /array$/i.test(stringValue(tag.dataType) ?? "");
+    const dataType = stringValue(tag.dataType) ?? "";
     const children = Array.isArray(tag.member) ? tag.member : tag.member == null ? [] : [tag.member];
-    for (const child of children) index(child, { objectId, path, array });
+    for (const child of children) index(child, { objectId, path, dataType });
   };
   for (const tag of localTags) index(tag);
 
-  return (reference) => {
+  const resolve = (reference: string): string | undefined => {
     if (!reference.startsWith("@") || !reference.endsWith(">@")) return reference;
-    const address = /^@t<4294967295::(\d+)(?:\.(\d+))?>@$/i.exec(reference);
-    if (!address) return undefined;
-    const objectId = address[1]!.replace(/^0+(?=\d)/, "");
-    const elementId = numericId(address[2]);
-    return paths.get(elementId === undefined ? objectId : `${objectId}.${elementId}`);
+    const address = /^@t<(\d+)::(\d+)(?:\.(\d+))?>@$/i.exec(reference);
+    if (!address || numericId(address[1]) !== localSystemId) return undefined;
+    return find(numericId(address[2]), numericId(address[3]));
   };
+  function find(objectId: string | undefined, elementId: string | undefined): string | undefined {
+    if (objectId === undefined) return undefined;
+    return paths.get(elementId === undefined ? objectId : `${objectId}.${elementId}`);
+  }
+  return Object.assign(resolve, {
+    resolveCompiledTagId(reference: unknown): string | undefined {
+      const id = record(reference);
+      if (numericId(id?.systemId) !== localSystemId) return undefined;
+      const elementId = numericId(id?.elementId);
+      if (elementId === undefined) return undefined;
+      // TagDynamic records use element 1 for the root; expression tokens omit the element.
+      return find(numericId(id?.objectId), elementId === rootElementId ? undefined : elementId);
+    },
+  });
 }
 
 function numericId(value: unknown): string | undefined {

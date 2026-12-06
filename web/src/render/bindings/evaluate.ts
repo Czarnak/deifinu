@@ -40,7 +40,8 @@ export type Binding =
   | { kind: "property-link"; name: string; converter?: Converter }
   | ExpressionBinding;
 
-type Strategy = "direct" | "range" | "single-bit" | "converter-default" | "first-flash-state" | "expression" | "property-link";
+type Strategy = "direct" | "range" | "single-bit" | "converter-default" | "first-flash-state" | "expression"
+  | "property-link" | "resource-list";
 
 export interface InterfaceValue {
   value: unknown;
@@ -48,7 +49,12 @@ export interface InterfaceValue {
   dataType?: string;
 }
 
-type BindingTrace = { tag?: TagSample; reads?: readonly TagSample[]; matched?: number | "default"; flash?: BindingFlash };
+type BindingTrace = {
+  tag?: TagSample;
+  reads?: readonly TagSample[];
+  matched?: number | "default" | "first";
+  flash?: BindingFlash;
+};
 
 export type BindingEvaluation = BindingTrace & (
   | { status: "resolved"; value: unknown; strategy: Strategy; message: string }

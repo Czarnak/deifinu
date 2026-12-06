@@ -12,11 +12,12 @@ const text = strings.open;
 
 function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
   const live = useMemo(() =>
-    createLiveResolver(new TagStore(bundle.tagTables, bundle.manifest.languages[0])), [bundle]);
+    createLiveResolver(new TagStore(bundle.tagTables, bundle.manifest.languages[0]), bundle.lists), [bundle]);
   const model = useMemo(() => normalizeBundle(bundle), [bundle]);
   const sourceIssues = [
     ...bundle.sourceDiagnostics,
     ...(bundle.graphicsDiagnostics ?? []),
+    ...(bundle.listDiagnostics ?? []),
     ...(bundle.graphics?.diagnostics ?? []).filter(({ code }) => code === "stale-compiled")
       .map(({ message }) => ({ path: "graphics/index.json", message })),
   ];

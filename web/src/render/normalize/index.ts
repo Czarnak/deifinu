@@ -90,7 +90,7 @@ function isRelativePath(path: string): boolean {
 }
 
 function graphicPath(name: string, context: NormalizeContext): string | undefined {
-  if (context.dialect === "screen" && name.startsWith(projectGraphicPrefix)) {
+  if (name.startsWith(projectGraphicPrefix)) {
     const path = context.projectGraphics?.paths.get(name.slice(projectGraphicPrefix.length));
     return path && isRelativePath(path) && context.hasEntry(path) ? path : undefined;
   }
@@ -101,7 +101,7 @@ function graphicPath(name: string, context: NormalizeContext): string | undefine
 }
 
 function missingProjectGraphic(name: string, context: NormalizeContext): string | undefined {
-  if (!name.startsWith(projectGraphicPrefix) || context.dialect !== "screen") return undefined;
+  if (!name.startsWith(projectGraphicPrefix)) return undefined;
   const projectName = name.slice(projectGraphicPrefix.length);
   return context.projectGraphics?.issues.get(projectName) ?? `${name} is missing from this bundle.`;
 }
@@ -212,6 +212,7 @@ export function applyRenderProperties(
   const previousDiagnostics = item.diagnostics.filter(({ code, property }) => {
     if (geometryChanged && (code === "missing-geometry" || code === "missing-points")) return false;
     if ((windowChanged || faceplateChanged) && code === "adaption-preview") return false;
+    if (item.kind === "symbolic-io" && results?.Text && code === "missing-text-list") return false;
     return property === undefined || !results || !Object.hasOwn(results, property)
       || (code !== "unresolved-tag" && code !== "binding-not-evaluated");
   });
@@ -237,6 +238,8 @@ export function applyRenderProperties(
     ...item, ...appearance, visible, ownVisible, effective: props.effective, provenance: props.provenance,
     diagnostics: props.diagnostics, ...(results ? { bindingResults: { ...item.bindingResults, ...results } } : {}),
   };
+  if (changed.has("Text") && !appearance.text) delete updated.text;
+  if (changed.has("AlternateText") && !appearance.alternateText) delete updated.alternateText;
   if (geometryChanged) {
     const geometry = normalizeGeometry(props, item.kind);
     if (!geometry.points) delete updated.points;
@@ -369,6 +372,7 @@ function faceplateItems(elements: unknown, root: RawProperties, context: Normali
 export function normalizeFaceplate(
   definition: RawProperties, name: string, path: string, languages: readonly string[],
   hasEntry: (path: string) => boolean = () => false, resolveProperties?: ResolveRenderProperties,
+  projectGraphics?: ProjectGraphics,
 ): RenderScreen {
   const root = record(definition.faceplate) ?? {};
   const properties = record(root.properties) ?? {};
@@ -381,7 +385,7 @@ export function normalizeFaceplate(
     return [[entry.name, compiledText !== undefined ? localizedText(entry.defaultValue) ?? entry.defaultValue : entry.defaultValue]];
   }));
   const context: NormalizeContext = {
-    sourcePath: path, dialect: "faceplate", hasEntry, languages, converters: {}, localTags, resolveProperties,
+    sourcePath: path, dialect: "faceplate", hasEntry, languages, converters: {}, localTags, resolveProperties, projectGraphics,
   };
   const props = new RenderProperties(properties, {}, []);
   const positive = (value: unknown) => {
@@ -403,8 +407,8 @@ export function normalizeBundle(
   const hasEntry = (path: string) => bundle.entries?.has(path) ?? false;
   const paths = new Map<string, string>();
   const issues = new Map<string, string>();
-  for (const { name, file } of bundle.graphics?.graphics ?? []) {
-    if (name !== null) paths.set(name, file);
+  for (const { id, name, file } of bundle.graphics?.graphics ?? []) {
+    paths.set(name ?? `graphic-${id}`, file);
   }
   for (const { name, message } of bundle.graphics?.diagnostics ?? []) {
     if (name !== undefined && !issues.has(name)) issues.set(name, message);
@@ -412,6 +416,7 @@ export function normalizeBundle(
   const screens = bundle.screens.map((screen) =>
     normalizeScreen(screen, languages, bundle.screenLibraries?.get(screen.sourcePath), hasEntry, resolveProperties, { paths, issues }));
   const faceplates = new Map([...bundle.faceplates].map(([path, faceplate]) =>
-    [path, normalizeFaceplate(faceplate.definition, faceplate.reference.type, path, languages, hasEntry, resolveProperties)]));
+    [path, normalizeFaceplate(faceplate.definition, faceplate.reference.type, path, languages,
+      hasEntry, resolveProperties, { paths, issues })]));
   return { screens, faceplates };
 }
