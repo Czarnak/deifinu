@@ -412,7 +412,8 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === screen.sourcePath);
     return sceneSession(renderScreen, model, entries, preview, resolveProperties, live);
   }, [screen.sourcePath, model, entries, resolveProperties, preview, live]);
-  const { scene, language: bundleLanguage, lastUpdateMs } = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const { scene, language: bundleLanguage, lastUpdateMs } =
+    useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
   const flashing = (scene?.dependencies?.byFlash.size ?? 0) > 0;
   const { phases, reducedMotion } = useFlashClock(flashing, paused);
   useEffect(() => session.setPhases(phases), [session, phases]);

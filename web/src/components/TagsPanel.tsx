@@ -196,7 +196,7 @@ function TagTable({ group, initiallyOpen, ...props }: Omit<TagBranchProps, "node
 }
 
 export function TagsPanel({ store, tables, scope, selectedTag, onWhereUsed }: TagPanelProps) {
-  useSyncExternalStore(store.subscribe, store.getSnapshot);
+  useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [filter, setFilter] = useState("");
   const [resetCount, setResetCount] = useState(0);
   const groups = useMemo((): TagGroup[] => {

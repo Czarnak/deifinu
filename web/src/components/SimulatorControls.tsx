@@ -25,7 +25,7 @@ export function SimulatorControls({ store, scope, scenarios, schemaVersion, last
   schemaVersion: Scenario["schemaVersion"];
   lastUpdateMs?: number | undefined;
 }) {
-  const revision = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const revision = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [applied, setApplied] = useState<{ path: string; scope: string; revision: number }>();
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
@@ -98,7 +98,7 @@ const sourceNames = {
 const pageSize = 100;
 
 export function SimulatorWriteLog({ store }: { store: WriteLogStore }) {
-  useSyncExternalStore(store.subscribe, store.getSnapshot);
+  useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [limit, setLimit] = useState(pageSize);
   const { log } = store;
   return (
