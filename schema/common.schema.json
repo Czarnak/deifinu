@@ -6,8 +6,8 @@
   "$defs": {
     "schemaVersion": {
       "title": "SchemaVersion",
-      "description": "Version of the Deifinu bundle format.",
-      "const": "0.1"
+      "description": "Version of the Deifinu bundle format. Scenario files may use any version the bundle manifest accepts.",
+      "enum": ["0.1", "0.2", "0.3"]
     },
     "cultureName": {
       "title": "CultureName",

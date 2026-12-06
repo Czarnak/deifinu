@@ -19,10 +19,7 @@
       "description": "Optional reference to this schema, for editor support.",
       "type": "string"
     },
-    "schemaVersion": {
-      "title": "BundleSchemaVersion",
-      "enum": ["0.1", "0.2", "0.3"]
-    },
+    "schemaVersion": { "$ref": "common.schema.json#/$defs/schemaVersion" },
     "name": {
       "description": "Display name of the bundle.",
       "type": "string",

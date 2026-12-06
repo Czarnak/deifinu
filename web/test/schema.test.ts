@@ -283,6 +283,19 @@ describe("scenario validation", () => {
     );
   });
 
+  // Catches scenarios being pinned to 0.1 while the bundles that carry them are 0.2 or 0.3.
+  it.each(["0.1", "0.2", "0.3"])("accepts schema version %s, like the bundle manifest", (version) => {
+    const scenario = clone(exampleScenario);
+    scenario.schemaVersion = version;
+    expect(validateScenarioFile(scenario).ok).toBe(true);
+  });
+
+  it("reports an unknown schema version", () => {
+    expect(scenarioErrors((s) => (s.schemaVersion = "9.9"))).toContain(
+      'schemaVersion: must be one of "0.1", "0.2", "0.3"',
+    );
+  });
+
   it("accepts an optional description", () => {
     const scenario = clone(exampleScenario);
     delete scenario.description;
