@@ -1,0 +1,139 @@
+{
+  "name": "Graphics",
+  "sourcePath": "DemoStation/DemoPanel/Screens/Graphics.screen.hmi.yml",
+  "width": 336,
+  "height": 88,
+  "root": {
+    "id": "1",
+    "name": "Graphics",
+    "objectType": "HmiScreen",
+    "kind": "screen",
+    "visible": true,
+    "faceplateType": null,
+    "properties": {
+      "ObjectType": "HmiScreen",
+      "Width": "336",
+      "Height": "88",
+      "BackColor": "0xFFF8FAFC",
+      "ValueConverters": {
+        "Indicator": {
+          "ConditionType": "Range",
+          "Default AS Ref": "GraphicCollection.Unavailable badge",
+          "Entries": {
+            "Entry_0": {
+              "RangeType": "Range",
+              "From AS DInt": "3",
+              "To AS DInt": "3",
+              "Value AS Ref": "GraphicCollection.Valve indicator"
+            }
+          }
+        }
+      }
+    },
+    "geometry": null,
+    "children": [
+      {
+        "id": "2",
+        "name": "Layer_0",
+        "objectType": "HmiLayerPart",
+        "kind": "layer",
+        "visible": true,
+        "faceplateType": null,
+        "properties": {
+          "ObjectType": "HmiLayerPart",
+          "Layer": "0"
+        },
+        "geometry": null,
+        "children": [
+          {
+            "id": "3",
+            "name": "Pump display",
+            "objectType": "HmiButton",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiButton",
+              "Left": "12",
+              "Top": "14",
+              "Width": "96",
+              "Height": "60",
+              "Graphic": "GraphicCollection.Pump badge",
+              "GraphicStretchMode": "Uniform"
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 12,
+              "y": 14,
+              "width": 96,
+              "height": 60,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "4",
+            "name": "Valve status",
+            "objectType": "HmiGraphicView",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiGraphicView",
+              "Left": "120",
+              "Top": "14",
+              "Width": "96",
+              "Height": "60",
+              "Graphic": "GraphicCollection.Unavailable badge",
+              "GraphicStretchMode": "Uniform",
+              "Dynamics": {
+                "Graphic": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Property": ".Graphic",
+                  "Tag": "DemoStatus",
+                  "ValueConverter": "Indicator"
+                }
+              }
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 120,
+              "y": 14,
+              "width": 96,
+              "height": 60,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "5",
+            "name": "Missing image",
+            "objectType": "HmiGraphicView",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiGraphicView",
+              "Left": "228",
+              "Top": "14",
+              "Width": "96",
+              "Height": "60",
+              "Graphic": "GraphicCollection.Unavailable badge",
+              "GraphicStretchMode": "Uniform"
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 228,
+              "y": 14,
+              "width": 96,
+              "height": 60,
+              "points": null
+            },
+            "children": []
+          }
+        ]
+      }
+    ]
+  },
+  "diagnostics": []
+}

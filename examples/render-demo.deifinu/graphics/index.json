@@ -1,0 +1,37 @@
+{
+  "source": {
+    "kind": "compiled",
+    "device": "I/0",
+    "compiledAt": "2026-12-06T08:00:00Z",
+    "tool": "RDF2XML (demo)"
+  },
+  "graphics": [
+    {
+      "name": "Pump badge",
+      "id": 100,
+      "file": "graphics/pump-badge.png",
+      "format": "png",
+      "width": 96,
+      "height": 60,
+      "bytes": 654,
+      "sha256": "47662ff7c47f87655086082977f7e7a5930aba2843d9b347b942e2c30ecc3946"
+    },
+    {
+      "name": "Valve indicator",
+      "id": 101,
+      "file": "graphics/valve-indicator.svg",
+      "format": "svg",
+      "width": 80,
+      "height": 60,
+      "bytes": 431,
+      "sha256": "e9cc111de7c6eec2489543c2d2f44b74bbf1fbc5639c5d98398216a13de27538"
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "missing-reference",
+      "name": "Unavailable badge",
+      "message": "Unavailable badge was not captured in the compiled graphics."
+    }
+  ]
+}

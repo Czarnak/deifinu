@@ -28,6 +28,8 @@ export const strings = {
     none: "None",
     screens: "Screens",
     faceplates: "Faceplates",
+    graphics: "Project graphics",
+    unnamedGraphics: "Unnamed graphics",
     scenarios: "Scenarios",
     noScenarios: "This bundle has no scenarios.",
     tagValues: (count: number) =>

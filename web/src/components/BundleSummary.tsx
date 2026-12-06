@@ -20,6 +20,11 @@ function Facts({ facts }: { facts: [label: string, value: string][] }) {
 export function BundleSummary({ bundle }: { bundle: OpenedBundle }) {
   const { manifest, scenarios } = bundle;
   const { source, contents, languages } = manifest;
+  const graphics = bundle.graphics?.graphics;
+  const graphicCounts: [string, string][] = graphics ? [
+    [text.graphics, String(graphics.length)],
+    [text.unnamedGraphics, String(graphics.filter(({ name }) => name === null).length)],
+  ] : [];
 
   return (
     <section aria-labelledby="bundle-heading">
@@ -41,6 +46,7 @@ export function BundleSummary({ bundle }: { bundle: OpenedBundle }) {
           [text.languages, languages.join(", ") || text.none],
           [text.screens, String(contents.screens.length)],
           [text.faceplates, String(contents.faceplates.length)],
+          ...graphicCounts,
           [text.scenarios, String(contents.scenarios.length)],
         ]}
       />

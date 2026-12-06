@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { cp, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
@@ -8,10 +9,10 @@ const demoImage = fileURLToPath(new URL(
   import.meta.url,
 ));
 
-async function openDemo(page) {
+async function openDemo(page, folder = demoFolder) {
   await page.goto("/");
   await page.context().setOffline(true);
-  await page.locator("input[webkitdirectory]").setInputFiles(demoFolder);
+  await page.locator("input[webkitdirectory]").setInputFiles(folder);
 
   const scene = page.locator("[data-render-screen]").first();
   await expect(scene.getByText("Mixer cell", { exact: true })).toBeVisible();
@@ -64,6 +65,48 @@ test("inspects and compares a locally opened screen offline @smoke", async ({ pa
   expect(model.items.length).toBeGreaterThan(0);
   expect(model).not.toHaveProperty("screens");
   expect(model).not.toHaveProperty("faceplates");
+});
+
+test("renders named PNG and SVG graphics offline and reports a missing reference @smoke", async ({ page }) => {
+  const scene = await openDemo(page);
+  await page.getByRole("combobox", { name: "Screen", exact: true }).selectOption({ label: "Graphics" });
+
+  for (const [name, width] of [["GraphicCollection.Pump badge", 96], ["GraphicCollection.Valve indicator", 80]]) {
+    const image = scene.getByRole("img", { name, exact: true });
+    await expect(image).toBeVisible();
+    await expect(image).toHaveAttribute("src", /^blob:/);
+    await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBe(width);
+  }
+  await expect(scene.locator("img")).toHaveCount(2);
+  await expect(scene.locator("#valve-drawing")).toHaveCount(0);
+
+  const missing = scene.locator(".render-placeholder");
+  await expect(missing).toContainText("GraphicCollection.Unavailable badge");
+  await page.getByText(/^Problems \(/).click();
+  await expect(page.getByRole("button", { name: /Missing image.*Unavailable badge.*was not captured/ })).toBeVisible();
+  await expect(page.getByText("Project graphics", { exact: true }).locator("+ dd")).toHaveText("2");
+  await expect(page.getByText("Unnamed graphics", { exact: true }).locator("+ dd")).toHaveText("0");
+});
+
+test("reports an unreadable project graphic in Problems @smoke", async ({ page }, testInfo) => {
+  const folder = testInfo.outputPath("corrupt-demo");
+  await cp(demoFolder, folder, { recursive: true });
+  const imagePath = join(folder, "graphics", "pump-badge.png");
+  const original = await readFile(imagePath);
+  await writeFile(imagePath, new Uint8Array(original.length));
+
+  const scene = await openDemo(page, folder);
+  const selector = page.getByRole("combobox", { name: "Screen", exact: true });
+  await selector.selectOption({ label: "Graphics" });
+  await expect(scene.locator(".render-placeholder").filter({ hasText: "Pump badge" }))
+    .toContainText("Graphic could not be loaded");
+  await page.getByText(/^Problems \(/).click();
+  await expect(page.getByRole("button", { name: /Pump display.*Graphic could not be loaded.*Pump badge/ })).toBeVisible();
+  await expect(scene.getByRole("img", { name: "GraphicCollection.Valve indicator" })).toBeVisible();
+
+  await selector.selectOption({ label: "Overview" });
+  await page.getByText(/^Problems \(/).click();
+  await expect(page.getByText("Graphic could not be loaded", { exact: false })).toHaveCount(0);
 });
 
 test("matches both renders at their configured resolutions", async ({ page }) => {

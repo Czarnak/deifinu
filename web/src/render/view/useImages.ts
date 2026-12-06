@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { BundleEntry } from "../../bundle";
-import { rasterMime } from "./scene";
+import { imageMime } from "./scene";
 
 type Entries = ReadonlyMap<string, BundleEntry>;
 export type Images = ReadonlyMap<string, string | null>;
@@ -32,7 +32,7 @@ export function useImages(entries: Entries): Images {
           const bytes = await entry.readBytes?.();
           if (!active) return;
           if (!bytes) throw new Error("Missing image bytes.");
-          url = URL.createObjectURL(new Blob([bytes], { type: rasterMime(path) ?? "" }));
+          url = URL.createObjectURL(new Blob([bytes], { type: imageMime(path) ?? "" }));
           urls.add(url);
           const bitmap = new Image();
           bitmap.src = url;

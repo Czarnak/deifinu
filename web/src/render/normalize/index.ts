@@ -43,6 +43,7 @@ interface NormalizeContext {
   resources?: ScreenResources | undefined;
   converters: RawProperties;
   hasEntry: (path: string) => boolean;
+  projectGraphics?: ProjectGraphics | undefined;
   resolveProperties?: ResolveRenderProperties | undefined;
   localTags?: readonly unknown[];
 }
@@ -61,21 +62,38 @@ interface ItemInput {
   children: readonly RenderItem[];
 }
 
-type RenderBundleSource = Pick<OpenedBundle, "manifest" | "screens" | "faceplates"> & {
+type RenderBundleSource = Pick<OpenedBundle, "manifest" | "screens" | "faceplates" | "graphics"> & {
   entries?: ReadonlyMap<string, unknown>;
   screenLibraries?: ReadonlyMap<string, ScreenResources>;
   tagTables?: OpenedBundle["tagTables"];
 };
+
+interface ProjectGraphics {
+  paths: ReadonlyMap<string, string>;
+  issues: ReadonlyMap<string, string>;
+}
+
+const projectGraphicPrefix = "GraphicCollection.";
 
 function isRelativePath(path: string): boolean {
   return !/[\\:\0]/.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
 function graphicPath(name: string, context: NormalizeContext): string | undefined {
+  if (context.dialect === "screen" && name.startsWith(projectGraphicPrefix)) {
+    const path = context.projectGraphics?.paths.get(name.slice(projectGraphicPrefix.length));
+    return path && isRelativePath(path) && context.hasEntry(path) ? path : undefined;
+  }
   if (!isRelativePath(name)) return undefined;
   const directory = context.sourcePath.slice(0, context.sourcePath.lastIndexOf("/") + 1);
   const path = context.dialect === "faceplate" ? directory + name : name;
   return context.hasEntry(path) ? path : undefined;
+}
+
+function missingProjectGraphic(name: string, context: NormalizeContext): string | undefined {
+  if (!name.startsWith(projectGraphicPrefix) || context.dialect !== "screen") return undefined;
+  const projectName = name.slice(projectGraphicPrefix.length);
+  return context.projectGraphics?.issues.get(projectName) ?? `${name} is missing from this bundle.`;
 }
 
 function bindingsOf(raw: RawProperties, dialect: RenderDialect): readonly unknown[] {
@@ -120,6 +138,18 @@ function normalizeItem(input: ItemInput, context: NormalizeContext): RenderItem 
   const appearance = normalizeAppearance(props, kind, {
     languages: context.languages, resources: context.resources, graphicPath: (graphic) => graphicPath(graphic, context),
   });
+  if (appearance.image && !appearance.image.path) {
+    const message = missingProjectGraphic(appearance.image.name, context);
+    if (message) props.diagnostics.push({ code: "missing-graphic", property: "Graphic", message });
+  }
+  if (dialect === "screen" && kind === "button" && (Object.hasOwn(raw, "AlternateGraphic")
+    || Object.hasOwn(resolved?.overrides ?? {}, "AlternateGraphic"))) {
+    const alternate = props.take("AlternateGraphic", stringValue, "");
+    if (alternate && !graphicPath(alternate, context)) {
+      const message = missingProjectGraphic(alternate, context);
+      if (message) props.diagnostics.push({ code: "missing-alternate-graphic", property: "AlternateGraphic", message });
+    }
+  }
   const visible = props.take("Visible", booleanValue, true) && input.layerVisible;
   const layer = props.store("Layer", input.layer, "explicit");
   if (kind === "unsupported") {
@@ -223,10 +253,11 @@ function screenItems(root: ScreenNode, context: NormalizeContext): RenderItem[] 
 export function normalizeScreen(
   screen: ScreenView, languages: readonly string[], resources?: ScreenResources,
   hasEntry: (path: string) => boolean = () => false, resolveProperties?: ResolveRenderProperties,
+  projectGraphics?: ProjectGraphics,
 ): RenderScreen {
   const { root, name, sourcePath, width, height } = screen;
   const context: NormalizeContext = {
-    sourcePath, languages, resources, dialect: "screen", hasEntry, resolveProperties,
+    sourcePath, languages, resources, dialect: "screen", hasEntry, resolveProperties, projectGraphics,
     converters: record(root.properties.ValueConverters) ?? {},
   };
   const props = new RenderProperties(root.properties, {}, []);
@@ -327,8 +358,16 @@ export function normalizeBundle(
 ): RenderModel {
   const { languages } = bundle.manifest;
   const hasEntry = (path: string) => bundle.entries?.has(path) ?? false;
+  const paths = new Map<string, string>();
+  const issues = new Map<string, string>();
+  for (const { name, file } of bundle.graphics?.graphics ?? []) {
+    if (name !== null) paths.set(name, file);
+  }
+  for (const { name, message } of bundle.graphics?.diagnostics ?? []) {
+    if (name !== undefined && !issues.has(name)) issues.set(name, message);
+  }
   const screens = bundle.screens.map((screen) =>
-    normalizeScreen(screen, languages, bundle.screenLibraries?.get(screen.sourcePath), hasEntry, resolveProperties));
+    normalizeScreen(screen, languages, bundle.screenLibraries?.get(screen.sourcePath), hasEntry, resolveProperties, { paths, issues }));
   const faceplates = new Map([...bundle.faceplates].map(([path, faceplate]) =>
     [path, normalizeFaceplate(faceplate.definition, faceplate.reference.type, path, languages, hasEntry, resolveProperties)]));
   return { screens, faceplates };

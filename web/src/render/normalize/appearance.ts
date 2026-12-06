@@ -174,11 +174,12 @@ export function normalizeAppearance(
     if (value) output.text = value;
   }
 
-  if (kind === "graphic") {
+  if (kind === "graphic" || kind === "button" && (Object.hasOwn(props.raw, "Graphic")
+    || Object.hasOwn(props.overrides, "Graphic") || previous?.image !== undefined)) {
     const name = props.take("Graphic", graphicName, "");
     const stretch = props.read("GraphicStretchMode", parseStretch, defaultGraphicStretch());
     const path = context.graphicPath?.(name) ?? (previous?.image?.name === name ? previous.image.path : undefined);
-    output.image = { name, stretch, ...(path !== undefined ? { path } : {}) };
+    if (kind === "graphic" || name) output.image = { name, stretch, ...(path !== undefined ? { path } : {}) };
   }
 
   if (kind === "io") {

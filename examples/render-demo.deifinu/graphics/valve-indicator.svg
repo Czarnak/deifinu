@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60" viewBox="0 0 80 60">
+  <rect x="1" y="1" width="78" height="58" rx="8" fill="#dcebed" stroke="#527c8c" stroke-width="2"/>
+  <g id="valve-drawing" stroke="#22576b" stroke-width="3" stroke-linejoin="round">
+    <path d="M13 38h54M40 36V17" fill="none"/>
+    <path d="m25 27 30 20V27L25 47Z" fill="#64b89c"/>
+    <circle cx="40" cy="17" r="6" fill="#fff"/>
+  </g>
+</svg>

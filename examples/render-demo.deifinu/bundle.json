@@ -1,6 +1,6 @@
 {
   "$schema": "../../schema/bundle.schema.json",
-  "schemaVersion": "0.2",
+  "schemaVersion": "0.3",
   "name": "Mixer cell demo",
   "createdAt": "2026-12-06T08:00:00Z",
   "source": {
@@ -17,7 +17,8 @@
   "contents": {
     "screens": [
       "screens/Overview.json",
-      "screens/Detail.json"
+      "screens/Detail.json",
+      "screens/Graphics.json"
     ],
     "faceplates": [
       {
@@ -35,10 +36,12 @@
       "source/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml",
       "source/DemoStation/DemoPanel/Screens/Overview.screen.TextLibrary.hmi.yml",
       "source/DemoStation/DemoPanel/Screens/Overview.screen.FontLibrary.hmi.yml",
-      "source/DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml"
+      "source/DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml",
+      "source/DemoStation/DemoPanel/Screens/Graphics.screen.hmi.yml"
     ],
     "resources": [
       "source/DemoStation/DemoPanel/HMI tags/Demo.tagtable.hmi.yml"
-    ]
+    ],
+    "graphics": "graphics/index.json"
   }
 }

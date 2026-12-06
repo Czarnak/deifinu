@@ -163,8 +163,9 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
   switch (item.kind) {
     case "text":
     case "io":
-    case "button":
       return <><ScreenShape item={item} /><ScreenText item={item} /></>;
+    case "button":
+      return <><ScreenShape item={item} /><ScreenGraphic node={node} /><ScreenText item={item} /></>;
     case "graphic":
       return <><ScreenShape item={item} /><ScreenGraphic node={node} /></>;
     case "group":

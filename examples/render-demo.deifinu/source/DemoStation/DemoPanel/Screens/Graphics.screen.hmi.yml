@@ -1,0 +1,68 @@
+#Version: 2.0
+{
+  "Screens": {
+    "Graphics": {
+      "ObjectType": "HmiScreen",
+      "Width": "336",
+      "Height": "88",
+      "BackColor": "0xFFF8FAFC",
+      "ValueConverters": {
+        "Indicator": {
+          "ConditionType": "Range",
+          "Default AS Ref": "GraphicCollection.Unavailable badge",
+          "Entries": {
+            "Entry_0": {
+              "RangeType": "Range",
+              "From AS DInt": "3",
+              "To AS DInt": "3",
+              "Value AS Ref": "GraphicCollection.Valve indicator"
+            }
+          }
+        }
+      },
+      "Layers": {
+        "Layer_0": {
+          "ObjectType": "HmiLayerPart",
+          "Layer": "0",
+          "Items": {
+            "Pump display": {
+              "ObjectType": "HmiButton",
+              "Left": "12",
+              "Top": "14",
+              "Width": "96",
+              "Height": "60",
+              "Graphic": "GraphicCollection.Pump badge",
+              "GraphicStretchMode": "Uniform"
+            },
+            "Valve status": {
+              "ObjectType": "HmiGraphicView",
+              "Left": "120",
+              "Top": "14",
+              "Width": "96",
+              "Height": "60",
+              "Graphic": "GraphicCollection.Unavailable badge",
+              "GraphicStretchMode": "Uniform",
+              "Dynamics": {
+                "Graphic": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Property": ".Graphic",
+                  "Tag": "DemoStatus",
+                  "ValueConverter": "Indicator"
+                }
+              }
+            },
+            "Missing image": {
+              "ObjectType": "HmiGraphicView",
+              "Left": "228",
+              "Top": "14",
+              "Width": "96",
+              "Height": "60",
+              "Graphic": "GraphicCollection.Unavailable badge",
+              "GraphicStretchMode": "Uniform"
+            }
+          }
+        }
+      }
+    }
+  }
+}

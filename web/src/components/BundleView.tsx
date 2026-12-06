@@ -12,9 +12,15 @@ const text = strings.open;
 function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
   const resolveProperties = useMemo(() => createAtRestResolver(bundle.tagTables), [bundle.tagTables]);
   const model = useMemo(() => normalizeBundle(bundle, resolveProperties), [bundle, resolveProperties]);
+  const sourceIssues = [
+    ...bundle.sourceDiagnostics,
+    ...(bundle.graphicsDiagnostics ?? []),
+    ...(bundle.graphics?.diagnostics ?? []).filter(({ code }) => code === "stale-compiled")
+      .map(({ message }) => ({ path: "graphics/index.json", message })),
+  ];
   return (
     <ScreenInspector screens={bundle.screens} faceplates={bundle.faceplates} model={model}
-      entries={bundle.entries} sourceIssues={bundle.sourceDiagnostics} resolveProperties={resolveProperties} />
+      entries={bundle.entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} />
   );
 }
 

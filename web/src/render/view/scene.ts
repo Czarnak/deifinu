@@ -118,7 +118,7 @@ function resolveScreen(screens: readonly RenderScreen[], owner: RenderScreen, re
   return local.length === 1 ? local[0] : undefined;
 }
 
-const rasterTypes: Readonly<Record<string, string>> = {
+const imageTypes: Readonly<Record<string, string>> = {
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -127,11 +127,12 @@ const rasterTypes: Readonly<Record<string, string>> = {
   gif: "image/gif",
   avif: "image/avif",
   ico: "image/x-icon",
+  svg: "image/svg+xml",
 };
 
-export function rasterMime(path: string): string | undefined {
+export function imageMime(path: string): string | undefined {
   const extension = path.split(".").at(-1)?.toLowerCase() ?? "";
-  return Object.hasOwn(rasterTypes, extension) ? rasterTypes[extension] : undefined;
+  return Object.hasOwn(imageTypes, extension) ? imageTypes[extension] : undefined;
 }
 
 export function buildViewScene(
@@ -170,8 +171,12 @@ export function buildViewScene(
       for (const diagnostic of item.diagnostics) issues.push({ selectionId: id, ...diagnostic });
 
       const problem = (code: string, detail?: string, placeholder = true) => {
-        const issue: ViewIssue = { code, selectionId: id, ...(detail !== undefined && { detail }) };
-        if (!item.diagnostics.some((diagnostic) => diagnostic.code === code)) issues.push(issue);
+        const existing = item.diagnostics.find((diagnostic) => diagnostic.code === code);
+        const issue: ViewIssue = {
+          code, selectionId: id, ...(detail !== undefined && { detail }),
+          ...(code === "missing-graphic" && existing && { message: existing.message }),
+        };
+        if (!existing) issues.push(issue);
         if (placeholder) node.placeholder = issue;
       };
       if (item.kind === "faceplate" || item.kind === "window") {
@@ -192,13 +197,13 @@ export function buildViewScene(
             nodes: materialize(embedded.items, [...owners, embedded], [...path, item.id], id, visible, nestedScope),
           };
         }
-      } else if (item.kind === "graphic") {
+      } else if (item.kind === "graphic" || item.image) {
         const imagePath = item.image?.path;
         const entry = imagePath ? entries.get(imagePath) : undefined;
-        if (imagePath && entry?.readBytes && rasterMime(imagePath)) {
+        if (imagePath && entry?.readBytes && imageMime(imagePath)) {
           if (visible) images.set(imagePath, entry);
         } else {
-          problem("missing-graphic", item.image?.name);
+          problem("missing-graphic", item.image?.name, item.kind === "graphic");
         }
       } else if (item.kind === "symbolic-io") {
         problem("missing-text-list", typeof item.raw.ResourceList === "string" ? item.raw.ResourceList : undefined);
