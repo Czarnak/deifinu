@@ -124,9 +124,9 @@ describe("graphics bundles", () => {
     if (!result.ok) return;
     expect(result.bundle.screens).toEqual([screen]);
     expect(result.bundle.graphics).toEqual(index);
-    expect(result.bundle.graphicsDiagnostics).toEqual([
-      { path: asset.file, message: expect.stringContaining("missing") },
-    ]);
+    expect(result.bundle.graphicsDiagnostics).toHaveLength(1);
+    expect(result.bundle.graphicsDiagnostics?.[0]?.path).toBe(asset.file);
+    expect(result.bundle.graphicsDiagnostics?.[0]?.message).toContain("missing");
 
     delete files[indexPath];
     const missingIndex = await readBundle(memoryEntries(files));
@@ -134,9 +134,9 @@ describe("graphics bundles", () => {
     if (!missingIndex.ok) return;
     expect(missingIndex.bundle.screens).toEqual([screen]);
     expect(missingIndex.bundle.graphics).toBeNull();
-    expect(missingIndex.bundle.graphicsDiagnostics).toEqual([
-      { path: indexPath, message: expect.stringContaining("missing") },
-    ]);
+    expect(missingIndex.bundle.graphicsDiagnostics).toHaveLength(1);
+    expect(missingIndex.bundle.graphicsDiagnostics?.[0]?.path).toBe(indexPath);
+    expect(missingIndex.bundle.graphicsDiagnostics?.[0]?.message).toContain("missing");
   });
 });
 
