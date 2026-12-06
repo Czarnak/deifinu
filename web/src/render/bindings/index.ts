@@ -2,8 +2,11 @@ import type { BundleTagTable } from "../../bundle/types";
 import type { RawProperties, RenderBindingInput, RenderDiagnostic, ResolvedRenderProperties } from "../normalize/types";
 import { evaluateBinding, integerValue } from "./evaluate";
 import type { Binding, BindingEvaluation, Converter, InterfaceValue, RangeRow, SingleBitRow, TagLookup } from "./evaluate";
-import { bindingField as field, readExpressionTable, readExpressionValue } from "./expressionBindings";
+import { bindingField as field } from "./bindingField";
+import { readExpressionTable, readExpressionValue } from "./expressionBindings";
 import { createExpressionTagResolver, expressionPropertyName } from "./expressionTags";
+import type { FlashPhases } from "./flashClock";
+import { flashPattern, rowFlash } from "./flashValues";
 import { createFaceplateTagValues, createScreenTagLookup, record, stringValue } from "./tagValues";
 import type { TagRef, TagStore } from "./tagStore";
 
@@ -21,7 +24,7 @@ export type AtRestResolver = (input: RenderBindingInput, instance?: FaceplateTag
 export interface LiveResolver {
   readonly store: TagStore;
   resolve(input: RenderBindingInput, instance: FaceplateTagContext | undefined,
-    onRead: (ref: TagRef) => void, readInterface?: ReadInterface): ResolvedRenderProperties;
+    onRead: (ref: TagRef) => void, readInterface?: ReadInterface, phases?: FlashPhases): ResolvedRenderProperties;
   readInterface(input: RenderBindingInput, upstreamScope: string, name: string, value: unknown,
     dataType: string | undefined, onRead: (ref: TagRef) => void): InterfaceValue | undefined;
 }
@@ -57,14 +60,14 @@ function bindingCompiler(live = false) {
 }
 
 function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLookup, live = false,
-  readInterface?: (name: string) => InterfaceValue | undefined): ResolvedRenderProperties &
+  readInterface?: (name: string) => InterfaceValue | undefined, phases?: FlashPhases): ResolvedRenderProperties &
     { results?: Readonly<Record<string, BindingEvaluation>> } {
   if (!properties.length) return { overrides: {} };
   const overrides = new Map<string, unknown>();
   const results = new Map<string, BindingEvaluation>();
   const diagnostics: RenderDiagnostic[] = [];
   for (const { property, binding } of properties) {
-    const result = evaluateBinding(binding, tags, live, readInterface);
+    const result = evaluateBinding(binding, tags, live, readInterface, phases);
     results.set(property, result);
     if (result.status === "resolved") overrides.set(property, result.value);
     else {
@@ -86,7 +89,7 @@ export function createLiveResolver(store: TagStore): LiveResolver {
   };
   const resolver: LiveResolver = {
     store,
-    resolve(input, instance, onRead, readInterface) {
+    resolve(input, instance, onRead, readInterface, phases) {
       const scope = instance?.scope ?? store.screenScope(input.sourcePath);
       let tagPath: (reference: string) => string | undefined = (reference) => reference;
       if (input.localTags) {
@@ -104,7 +107,7 @@ export function createLiveResolver(store: TagStore): LiveResolver {
         }
         const path = tagPath(reference);
         return path === undefined ? undefined : tagSample(scope, path, onRead);
-      } }, true, interfaceValue);
+      } }, true, interfaceValue, phases);
     },
     readInterface(input, upstreamScope, name, value, dataType, onRead) {
       const custom = record(record(input.raw[".CustomProperties"])?.[`.${name}`]);
@@ -176,8 +179,19 @@ function readBinding(raw: RawProperties, converters: RawProperties, compiled: bo
       const name = stringValue(compiled ? record(tag?.tag)?.name : raw.Tag) ?? "";
       return readTagBinding(name, compiled ? raw.valueConverter : raw.ValueConverter, converters, compiled, live);
     }
-    case "FlashingDynamic":
-      return { kind: "flashing", first: compiled ? record(raw.flashingDynamic)?.value ?? raw.value : field(raw, "Value") };
+    case "FlashingDynamic": {
+      const definition = record(raw.flashingDynamic) ?? raw;
+      const first = compiled ? definition.value : field(raw, "Value");
+      if (!live) return { kind: "flashing", first };
+      const condition = stringValue(compiled ? definition.condition : raw.FlashingCondition)?.toLowerCase();
+      if (condition && condition !== "always") {
+        return { kind: "unsupported", reason: "Flashing conditions that require a tag limit are not supported." };
+      }
+      const flash = compiled ? flashPattern(definition.rate, first, definition.alternateValue)
+        : flashPattern(raw.FlashingRate, first, field(raw, "AlternateValue"));
+      return flash ? { kind: "flashing", first, flash }
+        : { kind: "unsupported", reason: "Flashing requires two values and a supported rate." };
+    }
     case "ExpressionDynamic":
       return live ? expressionDefinition(raw, converters, compiled)
         : { kind: "unsupported", reason: "Expression bindings keep their static value." };
@@ -265,7 +279,8 @@ function readRange(row: RawProperties | undefined, compiled: boolean): RangeRow 
   const from = mode !== "to" ? rangeBound(compiled ? row.from : field(row, "From")) : undefined;
   const to = mode !== "from" ? rangeBound(compiled ? row.to : field(row, "To")) : undefined;
   if ((mode !== "to" && from === undefined) || (mode !== "from" && to === undefined)) return undefined;
-  return { value, ...(from !== undefined && { from }), ...(to !== undefined && { to }) };
+  const flash = rowFlash(row, compiled);
+  return { value, ...(from !== undefined && { from }), ...(to !== undefined && { to }), ...(flash && { flash }) };
 }
 
 function rangeBound(value: unknown): RangeRow["from"] {
@@ -275,16 +290,17 @@ function rangeBound(value: unknown): RangeRow["from"] {
 function readSingleBit(row: RawProperties | undefined, compiled: boolean): SingleBitRow | undefined {
   if (!row) return undefined;
   const value = compiled ? row.value : field(row, "Value");
+  const flash = rowFlash(row, compiled);
   if (compiled) {
     const mask = integerValue(row.relevant);
     const condition = integerValue(row.condition);
     return mask !== undefined && mask > 0n && mask < (1n << 64n) && (mask & (mask - 1n)) === 0n
         && (condition === 0n || condition === mask)
-      ? { mask, condition, value } : undefined;
+      ? { mask, condition, value, ...(flash && { flash }) } : undefined;
   }
 
   const pattern = /^b(x*)([01])(x*)$/i.exec(stringValue(row.ConditionPattern) ?? "");
   if (!pattern || pattern[0].length > 65) return undefined;
   const mask = 1n << BigInt(pattern[3]?.length ?? 0);
-  return { mask, condition: pattern[2] === "1" ? mask : 0n, value };
+  return { mask, condition: pattern[2] === "1" ? mask : 0n, value, ...(flash && { flash }) };
 }

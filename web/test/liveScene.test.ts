@@ -80,5 +80,13 @@ describe("live scene dependency updates", () => {
     expect(byName("Linked panel")?.bindingResults?.BackColor).toMatchObject({
       status: "resolved", matched: "default", tag: { name: "DemoRange", value: 12 },
     });
+    const first = byName("Flashing light")?.bindingResults?.BackColor;
+    const firstColor = byName("Flashing light")?.style.fill;
+    expect(first).toMatchObject({ flash: { rate: "medium", active: false } });
+    expect(byName("Flashing range")?.bindingResults?.BackColor).toMatchObject({ flash: { rate: "fast", active: false } });
+    scene = updateViewScene(scene, model, bundle.entries, undefined, resolver, [], { slow: false, medium: true, fast: true });
+    expect(byName("Flashing light")?.bindingResults?.BackColor).toMatchObject({ flash: { rate: "medium", active: true } });
+    expect(byName("Flashing range")?.bindingResults?.BackColor).toMatchObject({ flash: { rate: "fast", active: true } });
+    expect(byName("Flashing light")?.style.fill).not.toEqual(firstColor);
   });
 });

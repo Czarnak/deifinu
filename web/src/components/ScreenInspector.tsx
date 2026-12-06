@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 import type { BundleEntry, BundleFaceplate, BundleTagTable } from "../bundle";
 import type { ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
 import type { LiveResolver } from "../render/bindings";
+import { firstFlashPhases, useFlashClock, type FlashPhases } from "../render/bindings/flashClock";
 import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
 import { booleanValue } from "../render/normalize/values";
 import { buildViewScene, ScreenScene, updateViewScene } from "../render/view";
@@ -351,21 +352,34 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   let scene = renderScreen && model
     ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && { resolver: live }) : undefined;
   let snapshot = { scene, language: live?.store.language };
+  let phases = firstFlashPhases;
+  const listeners = new Set<() => void>();
   return {
     subscribe(onChange: () => void) {
       if (!live || !model) return () => {};
-      return live.store.subscribe((refs) => {
-        scene = scene && updateViewScene(scene, model, entries, preview, live, refs);
+      listeners.add(onChange);
+      const unsubscribe = live.store.subscribe((refs) => {
+        scene = scene && updateViewScene(scene, model, entries, preview, live, refs, phases);
         snapshot = { scene, language: live.store.language };
         onChange();
       });
+      return () => { unsubscribe(); listeners.delete(onChange); };
     },
     getSnapshot: () => snapshot,
+    setPhases(next: FlashPhases) {
+      phases = next;
+      if (!scene || !model || !live) return;
+      const updated = updateViewScene(scene, model, entries, preview, live, [], phases);
+      if (updated === scene) return;
+      scene = updated;
+      snapshot = { ...snapshot, scene };
+      for (const notify of listeners) notify();
+    },
   };
 }
 
 function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, live, tagTables,
-  previewMode, setPreviewMode }: {
+  previewMode, setPreviewMode, paused, setPaused }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
@@ -376,6 +390,8 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   tagTables: readonly BundleTagTable[];
   previewMode: ViewPreviewMode;
   setPreviewMode: (mode: ViewPreviewMode) => void;
+  paused: boolean;
+  setPaused: (paused: boolean) => void;
 }) {
   const [visibilityOverrides, setVisibilityOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const preview = useMemo((): ViewPreview => ({ mode: previewMode, visibility: visibilityOverrides }), [previewMode, visibilityOverrides]);
@@ -384,6 +400,9 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     return sceneSession(renderScreen, model, entries, preview, resolveProperties, live);
   }, [screen.sourcePath, model, entries, resolveProperties, preview, live]);
   const { scene, language: bundleLanguage } = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  const flashing = (scene?.dependencies?.byFlash.size ?? 0) > 0;
+  const { phases, reducedMotion } = useFlashClock(flashing, paused);
+  useEffect(() => session.setPhases(phases), [session, phases]);
   const { root, visibility } = useMemo(() => documentTree(screen.root, scene, preview), [screen.root, scene, preview]);
   const indexed = useMemo(() => indexNodes(root), [root]);
   const sourceNodes = useMemo(() => indexNodes(screen.root), [screen.root]);
@@ -490,6 +509,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
         )}
         {scene && (
           <>
+            {flashing && (
+              reducedMotion ? <span className="muted">Flashing paused by reduced motion</span>
+                : <button type="button" aria-pressed={paused} onClick={() => setPaused(!paused)}>Pause flashing</button>
+            )}
             {scene.screen.languages.length > 0 && (
               <label>
                 {text.render.language}
@@ -606,6 +629,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
+  const [paused, setPaused] = useState(false);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
   if (!active) return null;
   const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === active.sourcePath);
@@ -639,7 +663,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
       <ScreenDocument screen={active} faceplates={faceplates} model={model}
         entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} live={live} tagTables={tagTables}
         previewMode={previewMode}
-        setPreviewMode={setPreviewMode} key={active.sourcePath} />
+        setPreviewMode={setPreviewMode} paused={paused} setPaused={setPaused} key={active.sourcePath} />
     </section>
   );
 }

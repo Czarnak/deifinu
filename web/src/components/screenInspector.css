@@ -404,3 +404,21 @@
     max-height: 16rem;
   }
 }
+.render-flashing-badge {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .render-flashing-badge {
+    display: block;
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    padding: 1px 3px;
+    border-radius: 2px;
+    background: #25344a;
+    color: #fff;
+    font: 10px/1.2 sans-serif;
+    pointer-events: none;
+  }
+}

@@ -1,30 +1,19 @@
+import { bindingField } from "./bindingField";
 import { compileExpression, evaluateExpression, expressionTruth, type CompiledExpression } from "./expression";
 import type { TagLookup, TagSample } from "./evaluate";
-import type { RawProperties } from "../normalize";
+import { rowFlash, type FlashPattern } from "./flashValues";
 import { record, stringValue } from "./tagValues";
 
 export interface ExpressionRow {
   expression: CompiledExpression;
   value: unknown;
-  definition: RawProperties;
+  flash?: FlashPattern;
 }
 
 export type ExpressionBinding =
   | { kind: "expression"; rows: readonly ExpressionRow[]; otherwise: unknown }
   | { kind: "expression-value"; expression: CompiledExpression }
   | { kind: "unsupported"; reason: string };
-
-export function bindingField(raw: RawProperties, name: string): unknown {
-  if (Object.hasOwn(raw, name)) return raw[name];
-  const typed = Object.entries(raw).find(([key]) => key.startsWith(`${name} AS `));
-  if (!typed) return undefined;
-  const [key, value] = typed;
-  if (key === `${name} AS Bool` && typeof value === "string") {
-    if (/^(?:true|1)$/i.test(value)) return true;
-    if (/^(?:false|0)$/i.test(value)) return false;
-  }
-  return value;
-}
 
 function failedExpression(source: unknown, detail: string): ExpressionBinding {
   return { kind: "unsupported", reason: `Cannot evaluate expression ${JSON.stringify(source ?? "")}: ${detail}` };
@@ -47,7 +36,8 @@ export function readExpressionTable(rows: readonly unknown[], otherwise: unknown
     const expression = readExpressionValue(source);
     if (expression.kind !== "expression-value") return expression;
     const value = compiled ? definition.value : bindingField(definition, "Value");
-    expressions.push({ expression: expression.expression, value, definition });
+    const flash = rowFlash(definition, compiled);
+    expressions.push({ expression: expression.expression, value, ...(flash && { flash }) });
   }
   return { kind: "expression", rows: expressions, otherwise };
 }

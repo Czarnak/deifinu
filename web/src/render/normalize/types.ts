@@ -1,4 +1,5 @@
 import type { TagRef } from "../bindings/tagStore";
+import type { BindingFlash } from "../bindings/flashValues";
 
 export type RawProperties = Readonly<Record<string, unknown>>;
 export type LocalizedText = Readonly<Record<string, string>>;
@@ -84,6 +85,7 @@ export type RenderBindingResult = {
   tag?: AtRestTag;
   reads?: readonly AtRestTag[];
   matched?: number | "default" | "first";
+  flash?: BindingFlash;
 } & (
   | { status: "resolved"; value: unknown; message: string; strategy?: string }
   | { status: "unresolved"; code?: string; message: string }

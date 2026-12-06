@@ -1,5 +1,6 @@
 import type { BundleEntry } from "../../bundle";
 import type { AtRestResolver, FaceplateTagContext, LiveResolver, ReadInterface } from "../bindings";
+import { firstFlashPhases, type FlashPhases, type FlashRate } from "../bindings/flashClock";
 import { tagRefKey, type TagRef } from "../bindings/tagStore";
 import { styleDefaults } from "../defaults";
 import {
@@ -71,17 +72,20 @@ export interface ViewScene {
   issues: readonly ViewIssue[];
   images: ReadonlyMap<string, BundleEntry>;
   dependencies?: ViewDependencies;
+  flashPhases?: FlashPhases;
 }
 
 interface ViewDependencies {
   byNode: ReadonlyMap<string, readonly TagRef[]>;
   byTag: ReadonlyMap<string, ReadonlySet<string>>;
+  byFlash: ReadonlyMap<FlashRate, ReadonlySet<string>>;
 }
 
 interface LiveViewOptions {
   resolver: LiveResolver;
   previous?: ViewScene;
   dirty?: ReadonlySet<string>;
+  phases?: FlashPhases;
 }
 
 const maxEmbedDepth = 8;
@@ -208,7 +212,11 @@ export function buildViewScene(
   const issues: ViewIssue[] = [];
   const images = new Map<string, BundleEntry>();
   const editor = preview?.mode === "editor";
-  const dependencies = { byNode: new Map<string, readonly TagRef[]>(), byTag: new Map<string, Set<string>>() };
+  const dependencies = {
+    byNode: new Map<string, readonly TagRef[]>(), byTag: new Map<string, Set<string>>(),
+    byFlash: new Map<FlashRate, Set<string>>(),
+  };
+  const phases = live?.phases ?? firstFlashPhases;
   let embeddedItems = 0;
 
   function rememberReads(id: string, reads: readonly TagRef[]): void {
@@ -277,13 +285,21 @@ export function buildViewScene(
         } else if (original.bindings.length) {
           const reads: TagRef[] = [];
           const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
-            scope?.tags?.context, (ref) => reads.push(ref), scope?.read);
+            scope?.tags?.context, (ref) => reads.push(ref), scope?.read, phases);
           rememberReads(id, reads);
           item = scope ? applyInterface(original, scope, undefined, resolved)
             : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);
         }
       } else if (scope) {
         item = applyInterface(original, scope, resolveAtRest);
+      }
+      if (live && item.bindingResults) {
+        for (const { flash } of Object.values(item.bindingResults)) {
+          if (!flash) continue;
+          const items = dependencies.byFlash.get(flash.rate) ?? new Set<string>();
+          items.add(id);
+          dependencies.byFlash.set(flash.rate, items);
+        }
       }
       const layer = item.layerId === undefined ? undefined : instanceLayers.get(item.layerId);
       const gate: VisibilityGate = layer ? {
@@ -372,14 +388,18 @@ export function buildViewScene(
   }
 
   const nodes = materializeScreen(screen, [screen], [], null, { visible: true });
-  return { screen, nodes, byId, layers, visibility, issues, images, ...(live && { dependencies }) };
+  return { screen, nodes, byId, layers, visibility, issues, images, ...(live && { dependencies, flashPhases: phases }) };
 }
 
 export function updateViewScene(previous: ViewScene, model: RenderModel, entries: ReadonlyMap<string, BundleEntry>,
-  preview: ViewPreview | undefined, resolver: LiveResolver, changed: readonly TagRef[]): ViewScene {
+  preview: ViewPreview | undefined, resolver: LiveResolver, changed: readonly TagRef[],
+  phases = previous.flashPhases ?? firstFlashPhases): ViewScene {
   const dirty = new Set(changed.flatMap((ref) => [...previous.dependencies?.byTag.get(tagRefKey(ref)) ?? []]));
+  for (const [rate, ids] of previous.dependencies?.byFlash ?? []) {
+    if (phases[rate] !== previous.flashPhases?.[rate]) for (const id of ids) dirty.add(id);
+  }
   return dirty.size
-    ? buildViewScene(previous.screen, model, entries, undefined, preview, { resolver, previous, dirty })
+    ? buildViewScene(previous.screen, model, entries, undefined, preview, { resolver, previous, dirty, phases })
     : previous;
 }
 

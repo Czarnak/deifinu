@@ -1,5 +1,7 @@
 import type { TagRef } from "./tagStore";
 import { evaluateExpressionBinding, type ExpressionBinding } from "./expressionBindings";
+import type { FlashPhases } from "./flashClock";
+import { applyFlash, type BindingFlash, type FlashPattern } from "./flashValues";
 
 export type TagValue = boolean | number | string | { readonly [member: string]: TagValue };
 
@@ -18,12 +20,14 @@ export interface RangeRow {
   from?: number | string | boolean;
   to?: number | string | boolean;
   value: unknown;
+  flash?: FlashPattern;
 }
 
 export interface SingleBitRow {
   mask: bigint;
   condition: bigint;
   value: unknown;
+  flash?: FlashPattern;
 }
 
 export type Converter =
@@ -32,7 +36,7 @@ export type Converter =
 
 export type Binding =
   | { kind: "tag"; name: string; converter?: Converter }
-  | { kind: "flashing"; first: unknown }
+  | { kind: "flashing"; first: unknown; flash?: FlashPattern }
   | { kind: "property-link"; name: string; converter?: Converter }
   | ExpressionBinding;
 
@@ -44,7 +48,7 @@ export interface InterfaceValue {
   dataType?: string;
 }
 
-type BindingTrace = { tag?: TagSample; reads?: readonly TagSample[]; matched?: number | "default" };
+type BindingTrace = { tag?: TagSample; reads?: readonly TagSample[]; matched?: number | "default"; flash?: BindingFlash };
 
 export type BindingEvaluation = BindingTrace & (
   | { status: "resolved"; value: unknown; strategy: Strategy; message: string }
@@ -52,26 +56,29 @@ export type BindingEvaluation = BindingTrace & (
 );
 
 export function evaluateBinding(binding: Binding, tags: TagLookup, live = false,
-  readInterface?: (name: string) => InterfaceValue | undefined): BindingEvaluation {
+  readInterface?: (name: string) => InterfaceValue | undefined, phases?: FlashPhases): BindingEvaluation {
   if (binding.kind === "unsupported") return notEvaluated(binding.reason);
   if (binding.kind === "expression" || binding.kind === "expression-value") {
     const result = evaluateExpressionBinding(binding, tags);
     if (result.status === "unresolved") return { ...result, code: "binding-not-evaluated" };
-    return { ...result, strategy: "expression", message: "Expression value" };
+    const flash = binding.kind === "expression" && typeof result.matched === "number"
+      ? binding.rows[result.matched]?.flash : undefined;
+    return { ...result, ...applyFlash(result, flash, phases), strategy: "expression", message: "Expression value" };
   }
   if (binding.kind === "property-link") {
     const property = readInterface?.(binding.name);
     if (!property) return { status: "unresolved", code: "unresolved-property-link",
       message: `Interface property ${binding.name} has no current value.` };
     return binding.converter
-      ? evaluateConverter(binding.converter, property.value, property.dataType ?? "", binding.name, property.tag)
+      ? evaluateConverter(binding.converter, property.value, property.dataType ?? "", binding.name, property.tag, phases)
       : { status: "resolved", strategy: "property-link", value: property.value,
         message: `Interface property ${binding.name}`, ...(property.tag && { tag: property.tag }) };
   }
   if (binding.kind === "flashing") {
     return binding.first == null
       ? notEvaluated("The flashing binding has no first value.")
-      : { status: "resolved", value: binding.first, strategy: "first-flash-state", message: "First flashing value." };
+      : { status: "resolved", ...applyFlash({ value: binding.first }, binding.flash, phases),
+        strategy: "first-flash-state", message: "Flashing value." };
   }
 
   const tag = tags.get(binding.name);
@@ -82,12 +89,12 @@ export function evaluateBinding(binding: Binding, tags: TagLookup, live = false,
 
   const source = { start: "start value", zero: "typed zero", simulated: "simulated value" }[tag.source];
   const label = `${tag.name} · ${source}`;
-  return binding.converter ? evaluateConverter(binding.converter, tag.value, tag.dataType, label, tag)
+  return binding.converter ? evaluateConverter(binding.converter, tag.value, tag.dataType, label, tag, phases)
     : { status: "resolved", value: tag.value, strategy: "direct", message: label, tag };
 }
 
 function evaluateConverter(converter: Converter, input: unknown, dataType: string, label: string,
-  sample: TagSample | undefined): BindingEvaluation {
+  sample: TagSample | undefined, phases?: FlashPhases): BindingEvaluation {
   const trace = sample ? { tag: sample } : {};
   if (converter.kind === "single-bit") {
     const bits = integerValue(input);
@@ -95,7 +102,7 @@ function evaluateConverter(converter: Converter, input: unknown, dataType: strin
     const matched = converter.rows.findIndex(({ mask, condition }) => (bits & mask) === condition);
     const row = converter.rows[matched];
     if (row && row.value != null) {
-      return { status: "resolved", value: row.value, strategy: "single-bit", message: `${label} · SingleBit match`,
+      return { status: "resolved", ...applyFlash(row, row.flash, phases), strategy: "single-bit", message: `${label} · SingleBit match`,
         matched, ...trace };
     }
   } else {
@@ -104,7 +111,8 @@ function evaluateConverter(converter: Converter, input: unknown, dataType: strin
     const matched = converter.rows.findIndex((entry) => matchesRange(value, entry));
     const row = converter.rows[matched];
     if (row && row.value != null) {
-      return { status: "resolved", value: row.value, strategy: "range", message: `${label} · Range match`, matched, ...trace };
+      return { status: "resolved", ...applyFlash(row, row.flash, phases), strategy: "range", message: `${label} · Range match`,
+        matched, ...trace };
     }
   }
 

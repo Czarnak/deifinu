@@ -221,6 +221,9 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
       {visible && <ItemBody node={node} />}
       {!visible && node.embed && <EmbeddedScreen embed={node.embed} box={item.box} hidden />}
       {children.length > 0 && <NodeList nodes={children} />}
+      {visible && Object.values(item.bindingResults ?? {}).some(({ flash }) => flash) && (
+        <span className="render-flashing-badge">Flashing</span>
+      )}
     </div>
   );
 });
