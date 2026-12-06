@@ -6,12 +6,14 @@ type Entries = ReadonlyMap<string, BundleEntry>;
 export type Images = ReadonlyMap<string, string | null>;
 
 const pendingImages: Images = new Map();
+const parallelReads = 4;
 
 export function useImages(entries: Entries): Images {
   const [images, setImages] = useState<{ entries: Entries; values: Images }>();
   useEffect(() => {
     let active = true;
     const urls = new Set<string>();
+    const queue = entries.entries();
 
     function publish(path: string, value: string | null) {
       if (!active) return;
@@ -22,8 +24,9 @@ export function useImages(entries: Entries): Images {
       });
     }
 
-    for (const [path, entry] of entries) {
-      void (async () => {
+    async function readImages() {
+      for (const [path, entry] of queue) {
+        if (!active) return;
         let url: string | undefined;
         try {
           const bytes = await entry.readBytes?.();
@@ -39,7 +42,11 @@ export function useImages(entries: Entries): Images {
           if (url && urls.delete(url)) URL.revokeObjectURL(url);
           publish(path, null);
         }
-      })();
+      }
+    }
+
+    for (let worker = 0; worker < Math.min(parallelReads, entries.size); worker++) {
+      void readImages();
     }
 
     return () => {

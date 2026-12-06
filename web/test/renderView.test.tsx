@@ -207,6 +207,37 @@ describe("static screen view", () => {
     act(() => root.render(<ScreenScene scene={otherScene} language="en-US" selection={null} selectItem={selectItem} />));
     expect(revokeUrl).toHaveBeenCalledWith("blob:http://localhost/graphic");
   });
+
+  it("limits simultaneous bitmap reads and drops the queue on a screen change", async () => {
+    const pending: (() => void)[] = [];
+    const readBytes = vi.fn(() => new Promise<Uint8Array<ArrayBuffer>>((resolve) => {
+      pending.push(() => resolve(Uint8Array.of(0, 1, 2)));
+    }));
+    const entries = new Map(Array.from({ length: 6 }, (_value, index) => {
+      const path = `art/logo-${index}.png`;
+      return [path, { path, read: () => Promise.resolve(""), readBytes }];
+    }));
+    const main = screen("Example", Array.from(entries.keys(), (path) =>
+      item(path, "graphic", { image: { name: path, path, stretch: "uniform" } })
+    ));
+    const next = screen("Other", []);
+    const model = { screens: [main, next], faceplates: new Map() };
+    const mainScene = buildViewScene(main, model, entries);
+    const nextScene = buildViewScene(next, model, entries);
+    const selectItem = vi.fn<(id: string) => void>();
+
+    act(() => root.render(<ScreenScene scene={mainScene} language="en-US" selection={null} selectItem={selectItem} />));
+    expect(readBytes).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      root.render(<ScreenScene scene={nextScene} language="en-US" selection={null} selectItem={selectItem} />);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pending.forEach((complete) => complete());
+      await Promise.resolve();
+    });
+    expect(readBytes).toHaveBeenCalledTimes(4);
+  });
 });
 
 it("centres aspect-ratio embeds and stretches independently when selected", () => {
