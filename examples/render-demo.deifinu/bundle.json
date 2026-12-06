@@ -18,7 +18,9 @@
     "screens": [
       "screens/Overview.json",
       "screens/Detail.json",
-      "screens/Graphics.json"
+      "screens/Graphics.json",
+      "screens/Dynamics.json",
+      "screens/Stress.json"
     ],
     "faceplates": [
       {
@@ -29,15 +31,27 @@
         "files": [
           "faceplates/MixerStatus/1.0/graphics/mixer.png"
         ]
+      },
+      {
+        "type": "MixerSignal",
+        "version": "1.0",
+        "containedType": "MixerSignal_V_1_0",
+        "path": "faceplates/MixerSignal/1.0/definition.json",
+        "files": []
       }
     ],
-    "scenarios": [],
+    "scenarios": [
+      "scenarios/all-ok.json",
+      "scenarios/faulted.json"
+    ],
     "sources": [
       "source/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml",
       "source/DemoStation/DemoPanel/Screens/Overview.screen.TextLibrary.hmi.yml",
       "source/DemoStation/DemoPanel/Screens/Overview.screen.FontLibrary.hmi.yml",
       "source/DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml",
-      "source/DemoStation/DemoPanel/Screens/Graphics.screen.hmi.yml"
+      "source/DemoStation/DemoPanel/Screens/Graphics.screen.hmi.yml",
+      "source/DemoStation/DemoPanel/Screens/Dynamics.screen.hmi.yml",
+      "source/DemoStation/DemoPanel/Screens/Stress.screen.hmi.yml"
     ],
     "resources": [
       "source/DemoStation/DemoPanel/HMI tags/Demo.tagtable.hmi.yml"

@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../schema/scenario.schema.json",
+  "schemaVersion": "0.3",
+  "name": "Faulted",
+  "description": "The range and permissive checks are false and the range row flashes.",
+  "values": {
+    "DemoRange": 12,
+    "DemoBit": false,
+    "DemoSetpoint": 8,
+    "@UserName": "Maintenance"
+  }
+}

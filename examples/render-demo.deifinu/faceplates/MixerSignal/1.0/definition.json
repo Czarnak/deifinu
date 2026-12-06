@@ -1,0 +1,69 @@
+{
+  "type": "MixerSignal",
+  "version": "1.0",
+  "compiledName": "MixerSignal_V_1_0",
+  "faceplate": {
+    "type": "HmiScreen",
+    "elementId": 0,
+    "properties": {
+      "Width": 208,
+      "Height": 38
+    }
+  },
+  "interface": [
+    {
+      "$type": "VCS20FaceplateProperty",
+      "name": "StatusCode",
+      "dataType": "Int",
+      "defaultValue": 3
+    }
+  ],
+  "localTags": [],
+  "scriptModules": [],
+  "screenItems": [
+    {
+      "type": "HmiRectangle",
+      "elementId": 1,
+      "properties": {
+        "Name": "Linked panel",
+        "Left": 0,
+        "Top": 0,
+        "Width": 208,
+        "Height": 38,
+        "BackColor": 4280910942,
+        "BackFillPattern": 65536,
+        "BorderWidth": 0
+      },
+      "dynamics": {
+        "BackColor": {
+          "flags": 0,
+          "dynamicType": "PropertyLinkDynamic",
+          "propertyLinkDynamic": {
+            "sourceScreenItemElemtId": 0,
+            "sourcePropertyId": "_NAMED_PROPERTY_",
+            "flags": 1,
+            "optionalName": {
+              "name": "StatusCode"
+            }
+          },
+          "valueConverter": {
+            "mappingTable": {
+              "conditionType": "Range",
+              "defaultValue": 4290131274,
+              "mappingEntry": [
+                {
+                  "$type": "VCS20RangeMappingEntry",
+                  "rangeType": "Range",
+                  "from": 1,
+                  "to": 5,
+                  "value": 4280910942,
+                  "flashing": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

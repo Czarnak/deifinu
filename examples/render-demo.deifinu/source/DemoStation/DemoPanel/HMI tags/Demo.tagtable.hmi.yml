@@ -11,3 +11,15 @@ TagTables:
         ObjectType: HmiSimpleTag
         DataType: Real
         StartValue: 36.5
+      DemoRange:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 3
+      DemoBit:
+        ObjectType: HmiSimpleTag
+        DataType: Bool
+        StartValue: true
+      DemoSetpoint:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 42

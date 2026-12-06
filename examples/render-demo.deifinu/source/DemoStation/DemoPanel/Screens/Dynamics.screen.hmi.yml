@@ -1,0 +1,392 @@
+#Version: 2.0
+{
+  "Screens": {
+    "Dynamics": {
+      "ObjectType": "HmiScreen",
+      "Width": "720",
+      "Height": "400",
+      "BackColor": "0xFFE7EEF2",
+      "ValueConverters": {
+        "RangeStatus": {
+          "ObjectType": "HmiValueConverter",
+          "ConditionType": "Range",
+          "Default AS Color": "0xFFB6354A",
+          "Entries": {
+            "Entry_0": {
+              "ObjectType": "HmiRangeValueConverterEntry",
+              "RangeType": "Range",
+              "From AS DInt": "1",
+              "To AS DInt": "5",
+              "Value AS Color": "0xFF29845E"
+            }
+          }
+        },
+        "BitStatus": {
+          "ObjectType": "HmiValueConverter",
+          "ConditionType": "SingleBit",
+          "Default AS Color": "0xFFB6354A",
+          "Entries": {
+            "Entry_0": {
+              "ObjectType": "HmiBitValueConverterEntry",
+              "ConditionPattern": "b1",
+              "Value AS Color": "0xFF307AA3"
+            }
+          }
+        },
+        "ExpressionStatus": {
+          "ObjectType": "HmiValueConverter",
+          "ConditionType": "Expression",
+          "Default AS Color": "0xFFB6354A",
+          "Entries": {
+            "Entry_0": {
+              "ObjectType": "HmiSimpleValueConverterEntry",
+              "Condition AS String": "'DemoBit' AND ('DemoRange' < 6)",
+              "Value AS Color": "0xFF735DA5"
+            }
+          }
+        },
+        "FlashingRow": {
+          "ObjectType": "HmiValueConverter",
+          "ConditionType": "Range",
+          "Default AS Color": "0xFF29845E",
+          "Entries": {
+            "Entry_0": {
+              "ObjectType": "HmiRangeValueConverterEntry",
+              "RangeType": "Range",
+              "From AS DInt": "6",
+              "To AS DInt": "32767",
+              "Value AS Color": "0xFFEAB443",
+              "Flashing": "True",
+              "AlternateValue AS Color": "0xFFB6354A",
+              "Rate": "Fast"
+            }
+          }
+        }
+      },
+      "Layers": {
+        "Layer_0": {
+          "ObjectType": "HmiLayerPart",
+          "Layer": "0",
+          "Items": {
+            "Title": {
+              "ObjectType": "HmiTextItem",
+              "Left": "20",
+              "Top": "12",
+              "Width": "680",
+              "Height": "38",
+              "Text": "Mixer cell dynamics",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;25;0;0;0;700"
+            },
+            "Range status": {
+              "ObjectType": "HmiRectangle",
+              "Left": "20",
+              "Top": "75",
+              "Width": "208",
+              "Height": "38",
+              "BackColor": "0xFFB6354A",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0",
+              "Dynamics": {
+                "BackColor": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Tag": "DemoRange",
+                  "Property": "BackColor",
+                  "Indirect": "False",
+                  "Direction": "toTag",
+                  "ValueConverter": "RangeStatus"
+                }
+              }
+            },
+            "Range label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "20",
+              "Top": "52",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Range with default",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Single bit": {
+              "ObjectType": "HmiRectangle",
+              "Left": "256",
+              "Top": "75",
+              "Width": "208",
+              "Height": "38",
+              "BackColor": "0xFFB6354A",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0",
+              "Dynamics": {
+                "BackColor": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Tag": "DemoBit",
+                  "Property": "BackColor",
+                  "Indirect": "False",
+                  "Direction": "toTag",
+                  "ValueConverter": "BitStatus"
+                }
+              }
+            },
+            "Bit label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "256",
+              "Top": "52",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Single bit",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Expression status": {
+              "ObjectType": "HmiRectangle",
+              "Left": "492",
+              "Top": "75",
+              "Width": "208",
+              "Height": "38",
+              "BackColor": "0xFF735DA5",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0",
+              "Dynamics": {
+                "BackColor": {
+                  "ObjectType": "HmiExpressionDynamic",
+                  "ValueConverter": "ExpressionStatus",
+                  "Property": "BackColor"
+                }
+              }
+            },
+            "Expression label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "492",
+              "Top": "52",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Expression",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Flashing light": {
+              "ObjectType": "HmiRectangle",
+              "Left": "20",
+              "Top": "155",
+              "Width": "208",
+              "Height": "38",
+              "BackColor": "0xFFEAB443",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0",
+              "Dynamics": {
+                "BackColor": {
+                  "ObjectType": "HmiFlashingDynamic",
+                  "Value AS Color": "0xFFEAB443",
+                  "AlternateValue AS Color": "0xFF17324A",
+                  "FlashingCondition": "Always",
+                  "FlashingRate": "Medium",
+                  "Property": "BackColor"
+                }
+              }
+            },
+            "Flashing label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "20",
+              "Top": "132",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Flashing binding",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Flashing range": {
+              "ObjectType": "HmiRectangle",
+              "Left": "256",
+              "Top": "155",
+              "Width": "208",
+              "Height": "38",
+              "BackColor": "0xFF29845E",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0",
+              "Dynamics": {
+                "BackColor": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Tag": "DemoRange",
+                  "Property": "BackColor",
+                  "Indirect": "False",
+                  "Direction": "toTag",
+                  "ValueConverter": "FlashingRow"
+                }
+              }
+            },
+            "Flashing range label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "256",
+              "Top": "132",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Flashing table row",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Signal faceplate": {
+              "ObjectType": "HmiFaceplateContainer",
+              "Left": "492",
+              "Top": "155",
+              "Width": "208",
+              "Height": "38",
+              "ContainedType": "MixerSignal_V_1_0",
+              ".CustomProperties": {
+                ".StatusCode": {
+                  "ObjectType": "HmiFaceplateSimpleProperty",
+                  "Value": "3",
+                  "DataType": "Int",
+                  "Dynamics": {
+                    "StatusCode": {
+                      "ObjectType": "HmiTagDynamic",
+                      "Tag": "DemoRange",
+                      "Property": "StatusCode",
+                      "Indirect": "False",
+                      "Direction": "toTag"
+                    }
+                  }
+                }
+              }
+            },
+            "Faceplate label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "492",
+              "Top": "132",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Faceplate property link",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Setpoint": {
+              "ObjectType": "HmiIOField",
+              "Left": "20",
+              "Top": "235",
+              "Width": "208",
+              "Height": "38",
+              "IOFieldType": "InputOutput",
+              "ProcessValue": "42",
+              "OutputFormat": "{I}",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "Font": "Arial;16;0;0;0;700",
+              "Dynamics": {
+                "ProcessValue": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Tag": "DemoSetpoint",
+                  "Property": "ProcessValue",
+                  "Indirect": "False",
+                  "Direction": "biDirectional"
+                }
+              }
+            },
+            "Setpoint label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "20",
+              "Top": "212",
+              "Width": "208",
+              "Height": "22",
+              "Text": "Setpoint (two-way)",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "Language ID": {
+              "ObjectType": "HmiIOField",
+              "Left": "256",
+              "Top": "235",
+              "Width": "208",
+              "Height": "38",
+              "IOFieldType": "Output",
+              "ProcessValue": "1033",
+              "OutputFormat": "{I}",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "Font": "Arial;16;0;0;0;700",
+              "Dynamics": {
+                "ProcessValue": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Tag": "@CurrentLanguage",
+                  "Property": "ProcessValue",
+                  "Indirect": "False",
+                  "Direction": "toTag"
+                }
+              }
+            },
+            "Language label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "256",
+              "Top": "212",
+              "Width": "208",
+              "Height": "22",
+              "Text": "@CurrentLanguage",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            },
+            "User name": {
+              "ObjectType": "HmiIOField",
+              "Left": "492",
+              "Top": "235",
+              "Width": "208",
+              "Height": "38",
+              "IOFieldType": "Output",
+              "ProcessValue": "Operator",
+              "OutputFormat": "{S}",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0xFFFFFFFF",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0xFFB1C6D4",
+              "BorderWidth": "1",
+              "Font": "Arial;16;0;0;0;700",
+              "Dynamics": {
+                "ProcessValue": {
+                  "ObjectType": "HmiTagDynamic",
+                  "Tag": "@UserName",
+                  "Property": "ProcessValue",
+                  "Indirect": "False",
+                  "Direction": "toTag"
+                }
+              }
+            },
+            "User label": {
+              "ObjectType": "HmiTextItem",
+              "Left": "492",
+              "Top": "212",
+              "Width": "208",
+              "Height": "22",
+              "Text": "@UserName",
+              "ForeColor": "0xFF17324A",
+              "BackColor": "0x00000000",
+              "HorizontalTextAlignment": "Left",
+              "Font": "Arial;14;0;0;0;400"
+            }
+          }
+        }
+      }
+    }
+  }
+}

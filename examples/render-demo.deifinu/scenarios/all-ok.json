@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../schema/scenario.schema.json",
+  "schemaVersion": "0.3",
+  "name": "All OK",
+  "description": "The mixer signal is in range and the permissive bit is set.",
+  "values": {
+    "DemoRange": 3,
+    "DemoBit": true,
+    "DemoSetpoint": 42,
+    "@UserName": "Operator"
+  }
+}
