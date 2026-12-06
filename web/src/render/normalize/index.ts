@@ -1,5 +1,6 @@
 import type { OpenedBundle } from "../../bundle";
 import type { ScreenNode, ScreenView } from "../../generated/types";
+import { createAtRestResolver } from "../bindings";
 import { localizedText, normalizeAppearance, type ScreenResources } from "./appearance";
 import { normalizeGeometry } from "./geometry";
 import { RenderProperties } from "./properties";
@@ -62,6 +63,7 @@ interface ItemInput {
 type RenderBundleSource = Pick<OpenedBundle, "manifest" | "screens" | "faceplates"> & {
   entries?: ReadonlyMap<string, unknown>;
   screenLibraries?: ReadonlyMap<string, ScreenResources>;
+  tagTables?: OpenedBundle["tagTables"];
 };
 
 function isRelativePath(path: string): boolean {
@@ -160,7 +162,12 @@ export function applyRenderProperties(
   results?: RenderItem["bindingResults"],
 ): RenderItem {
   if (Object.keys(overrides).length === 0 && diagnostics.length === 0 && !results) return item;
-  const props = new RenderProperties(item.raw, overrides, [...item.diagnostics, ...diagnostics], item);
+  const reset = new Set(Object.entries(results ?? {}).flatMap(([property, result]) =>
+    result.status === "unresolved" ? [property] : []));
+  const previousDiagnostics = item.diagnostics.filter(({ code, property }) =>
+    property === undefined || !results || !Object.hasOwn(results, property)
+      || (code !== "unresolved-tag" && code !== "binding-not-evaluated"));
+  const props = new RenderProperties(item.raw, overrides, [...previousDiagnostics, ...diagnostics], item, reset);
   const appearance = normalizeAppearance(props, item.kind, { languages: Object.keys(item.text ?? {}) }, item);
   const visible = props.take("Visible", booleanValue, true) && !item.hiddenByLayer;
   return {
@@ -300,7 +307,10 @@ export function normalizeFaceplate(
     interfaceDefinitions, items: faceplateItems(definition.screenItems, root, context), provenance: props.provenance };
 }
 
-export function normalizeBundle(bundle: RenderBundleSource, resolveProperties?: ResolveRenderProperties): RenderModel {
+export function normalizeBundle(
+  bundle: RenderBundleSource,
+  resolveProperties: ResolveRenderProperties = createAtRestResolver(bundle.tagTables ?? []),
+): RenderModel {
   const { languages } = bundle.manifest;
   const hasEntry = (path: string) => bundle.entries?.has(path) ?? false;
   const screens = bundle.screens.map((screen) =>

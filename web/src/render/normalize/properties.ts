@@ -13,6 +13,7 @@ export class RenderProperties {
     readonly overrides: RawProperties,
     diagnostics: readonly RenderDiagnostic[],
     previous?: { effective: RawProperties; provenance: Readonly<Record<string, Provenance>> },
+    readonly resetProperties?: ReadonlySet<string>,
   ) {
     this.effective = { ...previous?.effective };
     this.provenance = { ...previous?.provenance };
@@ -26,8 +27,10 @@ export class RenderProperties {
     source: unknown = this.raw[key],
     aliases: readonly string[] = [],
   ): T {
-    const bindingKey = [key, ...aliases].find((candidate) => Object.hasOwn(this.overrides, candidate));
-    if (bindingKey === undefined && Object.hasOwn(this.effective, key)) {
+    const keys = [key, ...aliases];
+    const bindingKey = keys.find((candidate) => Object.hasOwn(this.overrides, candidate));
+    const usePrevious = Object.hasOwn(this.effective, key) && !keys.some((candidate) => this.resetProperties?.has(candidate));
+    if (bindingKey === undefined && usePrevious) {
       return this.effective[key] as T;
     }
 
@@ -44,7 +47,7 @@ export class RenderProperties {
     if (candidate !== undefined && candidate !== null) {
       this.diagnostics.push({ code: "invalid-property", property: key, message: `Cannot render the value of ${key}.` });
     }
-    if (bindingKey !== undefined && Object.hasOwn(this.effective, key)) return this.effective[key] as T;
+    if (bindingKey !== undefined && usePrevious) return this.effective[key] as T;
     return this.store(key, fallback.value, fallback.provenance);
   }
 
