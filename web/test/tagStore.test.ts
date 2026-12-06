@@ -191,6 +191,20 @@ describe("simulator tag store", () => {
     expect(store.read(ref("UnspecifiedArray.2"))?.value).toEqual({ Calibration: 310, Ready: false });
   });
 
+  it("uses the same indexed paths and aggregate keys for bracketed compiled member names", () => {
+    const { store, scope, ref } = fixture();
+    store.registerInstance("instance", [{
+      name: "Flags", dataType: "ChromDataType_BoolArray", member: [
+        { name: "[3]", dataType: "ChromDataType_Bool" },
+        { name: "[-1,2]", dataType: "ChromDataType_Bool" },
+      ],
+    }], scope, { Flags: "Unlisted.Flags" });
+    const alias = { scope: "instance", path: "Flags[3]" };
+    expect(store.read(alias)).toMatchObject({ ref: ref("Unlisted.Flags[3]"), value: false });
+    expect(store.write(alias, true).ok).toBe(true);
+    expect(store.read(ref("Unlisted.Flags"))?.value).toEqual({ 3: true, "-1,2": false });
+  });
+
   it("keeps conflicting inferred types unavailable and leaves explicitly typed device tags authoritative", () => {
     const { store, scope, ref } = fixture();
     const aliasedPath = "Unlisted.Value";

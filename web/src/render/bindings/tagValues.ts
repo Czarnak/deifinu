@@ -90,14 +90,22 @@ export function compiledTag(raw: unknown): BundleTag | undefined {
   return { name, dataType, members, ...(startValue !== undefined && { startValue }) };
 }
 
-export function tagMemberPath(parent: string, dataType: string, member: string): string {
+const arrayIndex = /^-?\d+(?:,-?\d+)*$/;
+const bracketedArrayIndex = /^\[(-?\d+(?:,-?\d+)*)\]$/;
+
+export function tagMemberKey(dataType: string, member: string): string {
   const key = member.replace(/^\./, "");
-  return /array$/i.test(dataType) && /^-?\d+(?:,-?\d+)*$/.test(key) ? `${parent}[${key}]` : `${parent}.${key}`;
+  return /array$/i.test(dataType) ? bracketedArrayIndex.exec(key)?.[1] ?? key : key;
+}
+
+export function tagMemberPath(parent: string, dataType: string, member: string): string {
+  const key = tagMemberKey(dataType, member);
+  return /array$/i.test(dataType) && arrayIndex.test(key) ? `${parent}[${key}]` : `${parent}.${key}`;
 }
 
 export function samples(tag: BundleTag, name = tag.name, forceZero = false): readonly [TagSample, ...TagSample[]] {
   const members = tag.members.map((member) => {
-    const key = member.name.replace(/^\./, "");
+    const key = tagMemberKey(tag.dataType, member.name);
     return { key, values: samples(member, tagMemberPath(name, tag.dataType, key), forceZero) };
   });
   const startValue = forceZero ? undefined : tag.startValue;

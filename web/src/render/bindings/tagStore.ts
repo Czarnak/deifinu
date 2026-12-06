@@ -3,7 +3,7 @@ import type { TagSample, TagValue } from "./evaluate";
 import { languageId } from "./languageId";
 import { coerceTagInput } from "./tagInput";
 import type { ScalarTagValue } from "./tagInput";
-import { compiledTag, deviceScope, record, samples, tagMemberPath } from "./tagValues";
+import { compiledTag, deviceScope, record, samples, tagMemberKey, tagMemberPath } from "./tagValues";
 
 export { tagMemberPath } from "./tagValues";
 
@@ -77,7 +77,7 @@ function addTree(entries: Entries, scope: string, tag: BundleTag, path = tag.nam
     const entry = entryFor({ scope, path: name }, treeSamples.get(name)!, owner);
     entries.set(name, entries.has(name) ? undefined : entry);
     for (const child of member.members) {
-      const key = child.name.replace(/^\./, "");
+      const key = tagMemberKey(member.dataType, child.name);
       entry.children.set(key, add(child, tagMemberPath(name, member.dataType, key), entry));
     }
     return entry;
