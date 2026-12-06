@@ -140,6 +140,23 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
   };
 }
 
+/** Register device aliases before a saved scenario can be applied on any screen. */
+export function prepareBundleTagAliases(model: RenderModel, resolver: LiveResolver): void {
+  for (const screen of model.screens) {
+    const visit = (items: readonly RenderItem[]): void => {
+      for (const item of items) {
+        const path = item.faceplate?.definitionPath;
+        const definition = path && model.faceplates.get(path);
+        if (definition) faceplateScope(definition, item, screen, {
+          resolver, scope: JSON.stringify([screen.id, item.id]),
+        });
+        visit(item.children);
+      }
+    };
+    visit(screen.items);
+  }
+}
+
 function applyInterface(item: RenderItem, scope: FaceplateScope, resolveAtRest?: AtRestResolver,
   liveResult?: ResolvedRenderProperties): RenderItem {
   const { interfaceValues, tags } = scope;

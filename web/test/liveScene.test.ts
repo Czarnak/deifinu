@@ -6,8 +6,9 @@ import { readBundle } from "../src/bundle";
 import type { ScreenNode } from "../src/generated/types";
 import { createLiveResolver } from "../src/render/bindings";
 import { TagStore } from "../src/render/bindings/tagStore";
-import { normalizeBundle, normalizeScreen } from "../src/render/normalize";
+import { normalizeBundle, normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
 import { buildViewScene, updateViewScene } from "../src/render/view";
+import { prepareBundleTagAliases } from "../src/render/view/scene";
 import { findTagUses } from "../src/render/view/tagUsage";
 
 function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
@@ -115,5 +116,27 @@ describe("live scene dependency updates", () => {
     };
     const value = runtime.readInterface(input, store.screenScope(input.sourcePath), "Caption", null, "Ref, 0x1A", () => {});
     expect(value).toEqual({ value: "", dataType: "Ref, 0x1A" });
+  });
+
+  it("can apply a saved scenario for an inferred device alias before visiting its screen", () => {
+    const sourcePath = "source/Station/Panel/Screens/Untouched.screen.hmi.yml";
+    const path = "faceplates/Indicator/1.0/definition.json";
+    const container = node("container", {
+      objectType: "HmiFaceplateContainer", faceplateType: "Indicator",
+      faceplate: { status: "resolved", path, contentHash: null },
+      properties: { ".CustomProperties": { ".Input": { Tag: "UnlistedSignal" } } },
+    });
+    const renderScreen = normalizeScreen({ name: "Untouched", sourcePath, width: 640, height: 480,
+      root: node("root", { kind: "screen", children: [container] }), diagnostics: [] }, ["en-US"]);
+    const definition = normalizeFaceplate({
+      interface: [{ name: "Input", localTagName: "Signal" }],
+      localTags: [{ name: "Signal", dataType: "Bool" }],
+    }, "Indicator", path, ["en-US"]);
+    const store = new TagStore([], "en-US");
+    const resolver = createLiveResolver(store);
+    prepareBundleTagAliases({ screens: [renderScreen], faceplates: new Map([[path, definition]]) }, resolver);
+    const scope = store.screenScope(sourcePath);
+    expect(store.applyScenario(scope, { UnlistedSignal: true })).toEqual({ ok: true });
+    expect(store.read({ scope, path: "UnlistedSignal" })).toMatchObject({ value: true, source: "simulated" });
   });
 });

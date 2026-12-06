@@ -3,6 +3,7 @@ import type { BundleInventory, BundleResourceCoverage, OpenedBundle } from "../b
 import { createLiveResolver } from "../render/bindings";
 import { TagStore } from "../render/bindings/tagStore";
 import { normalizeBundle } from "../render/normalize";
+import { prepareBundleTagAliases } from "../render/view/scene";
 import type { BundleState } from "../store";
 import { strings } from "../strings";
 import { BundleSummary } from "./BundleSummary";
@@ -11,9 +12,12 @@ import { ScreenInspector } from "./ScreenInspector";
 const text = strings.open;
 
 function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
-  const live = useMemo(() =>
-    createLiveResolver(new TagStore(bundle.tagTables, bundle.manifest.languages[0]), bundle.lists), [bundle]);
   const model = useMemo(() => normalizeBundle(bundle), [bundle]);
+  const live = useMemo(() => {
+    const resolver = createLiveResolver(new TagStore(bundle.tagTables, bundle.manifest.languages[0]), bundle.lists);
+    prepareBundleTagAliases(model, resolver);
+    return resolver;
+  }, [bundle, model]);
   const sourceIssues = [
     ...bundle.sourceDiagnostics,
     ...(bundle.graphicsDiagnostics ?? []),

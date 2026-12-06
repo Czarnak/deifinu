@@ -216,12 +216,17 @@ export function TagsPanel({ store, tables, scope, selectedTag, onWhereUsed }: Ta
       ],
     }];
   }, [scope, store, tables]);
-  const selectedSample = selectedTag && !groups.some((group) => group.tags.some((tag) => containsTag(tag, selectedTag)))
+  const inferred = store.inferredTags(scope);
+  const withInferred = inferred.length > 0 ? [...groups, {
+    key: "inferred", name: "Tags from faceplate interfaces",
+    tags: inferred.map(({ ref, dataType }) => ({ ref, name: ref.path, dataType, children: [] })),
+  }] : groups;
+  const selectedSample = selectedTag && !withInferred.some((group) => group.tags.some((tag) => containsTag(tag, selectedTag)))
     ? store.read(selectedTag) : undefined;
-  const available = selectedSample ? [...groups, {
+  const available = selectedSample ? [...withInferred, {
     key: "selected", name: "Faceplate tag",
     tags: [{ ref: selectedSample.ref, name: selectedSample.name, dataType: selectedSample.dataType, children: [] }],
-  }] : groups;
+  }] : withInferred;
   const query = filter.trim().toLowerCase();
   const visible = available.flatMap((group) => {
     const tags = group.name.toLowerCase().includes(query) ? group.tags

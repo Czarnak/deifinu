@@ -20,7 +20,11 @@ function fixture() {
       ]),
       tag("Buffer", "RefArray", undefined, [
         tag("3", "Struct", undefined, [tag("Code", "Int", "2")]),
-        tag("4", "Unknown"),
+        tag("4", "Unknown", undefined, [tag("Calibration", "Int", "37"), tag("Limit", "Int", "52")]),
+      ]),
+      tag("Incomplete", "Unknown", undefined, [tag("Existing", "Int", "81")]),
+      tag("UnspecifiedArray", "Unknown", undefined, [
+        tag("2", "Unknown", undefined, [tag("Calibration", "Int", "185")]),
       ]),
     ],
   }, {
@@ -116,13 +120,100 @@ describe("simulator tag store", () => {
 
   it("supplies the compiled member type for an exported array element that has no member schema", () => {
     const { store, scope, ref } = fixture();
+    expect(store.read(ref("Buffer[4].Calibration"))?.value).toBe(37);
+    expect(store.write(ref("Buffer[4].Limit"), 39).ok).toBe(true);
     store.registerInstance("instance", [{
-      name: "Local", dataType: "ChromDataType_Struct", member: { name: "Ready", dataType: "ChromDataType_Bool" },
+      name: "Local", dataType: "ChromDataType_Struct", member: [
+        { name: "Ready", dataType: "ChromDataType_Bool" },
+        { name: "Calibration", dataType: "ChromDataType_Int" },
+        { name: "Limit", dataType: "ChromDataType_Int" },
+      ],
     }], scope, { Local: "Buffer[4]" });
     const aliased = { scope: "instance", path: "Local.Ready" };
     expect(store.read(aliased)).toMatchObject({ value: false, ref: ref("Buffer[4].Ready") });
     expect(store.write(aliased, true).ok).toBe(true);
     expect(store.read(ref("Buffer[4].Ready"))?.value).toBe(true);
+    expect(store.read(ref("Buffer[4].Calibration"))?.value).toBe(37);
+    expect(store.read(ref("Buffer[4].Limit"))).toMatchObject({ value: 39, source: "simulated" });
+  });
+
+  it("hydrates a partial device structure without masking declared start values or resetting edits", () => {
+    const { store, scope, ref } = fixture();
+    const compiled = [{
+      name: "Local", dataType: "ChromDataType_Struct", member: [
+        { name: "Existing", dataType: "ChromDataType_Int", startValue: "999" },
+        { name: "Ready", dataType: "ChromDataType_Bool", startValue: "True" },
+      ],
+    }];
+    expect(store.write(ref("Incomplete.Existing"), 83).ok).toBe(true);
+    store.registerInstance("instance", compiled, scope, { Local: "Incomplete" });
+    expect(store.read(ref("Incomplete.Existing"))).toMatchObject({ value: 83, source: "simulated" });
+    expect(store.read(ref("Incomplete.Ready"))).toMatchObject({ value: false, source: "zero" });
+    expect(store.read(ref("Incomplete"))?.value).toEqual({ Existing: 83, Ready: false });
+    expect(store.inferredTags(scope)).toEqual([{ ref: ref("Incomplete.Ready"), dataType: "ChromDataType_Bool" }]);
+    store.reset();
+    expect(store.read(ref("Incomplete.Existing"))?.value).toBe(81);
+  });
+
+  it("shares an inferred alias with its exact device path and notifies the newly created parent", () => {
+    const { store, scope, ref } = fixture();
+    store.registerInstance("instance", [{
+      name: "Local", dataType: "ChromDataType_Real", startValue: "11.1",
+    }, {
+      name: "Scalar", dataType: "ChromDataType_Int", startValue: "92",
+    }], scope, { Local: "SyntheticOnly.Header.Speed", Scalar: "MissingScalar" });
+    const path = "SyntheticOnly.Header.Speed";
+    const alias = { scope: "instance", path: "Local" };
+    expect(store.read(alias)).toMatchObject({ ref: ref(path), value: 0, source: "zero" });
+    expect(store.read(ref("MissingScalar"))?.value).toBe(0);
+    const listener = vi.fn<(changed: readonly TagRef[]) => void>();
+    store.subscribe(listener);
+    expect(store.write(alias, 2.5).ok).toBe(true);
+    expect(store.read(ref(path))?.value).toBe(2.5);
+    expect(listener).toHaveBeenLastCalledWith([ref(path), ref("SyntheticOnly.Header"), ref("SyntheticOnly")]);
+    expect(store.applyScenario(scope, { [path]: 3.75 }).ok).toBe(true);
+    expect(store.read(alias)?.value).toBe(3.75);
+  });
+
+  it("keeps the existing device entry for a bracket alias into a partially described array", () => {
+    const { store, scope, ref } = fixture();
+    store.registerInstance("instance", [{
+      name: "Local", dataType: "ChromDataType_Struct", member: [
+        { name: "Calibration", dataType: "ChromDataType_Int" },
+        { name: "Ready", dataType: "ChromDataType_Bool" },
+      ],
+    }], scope, { Local: "UnspecifiedArray[2]" });
+    expect(store.read({ scope: "instance", path: "Local.Calibration" })).toMatchObject({
+      value: 185, ref: ref("UnspecifiedArray.2.Calibration"),
+    });
+    expect(store.read(ref("UnspecifiedArray[2].Ready"))?.value).toBe(false);
+    expect(store.write({ scope: "instance", path: "Local.Calibration" }, 310).ok).toBe(true);
+    expect(store.read(ref("UnspecifiedArray.2"))?.value).toEqual({ Calibration: 310, Ready: false });
+  });
+
+  it("keeps conflicting inferred types unavailable and leaves explicitly typed device tags authoritative", () => {
+    const { store, scope, ref } = fixture();
+    const aliasedPath = "Unlisted.Value";
+    store.registerInstance("first", [{ name: "Local", dataType: "ChromDataType_Bool" }], scope, { Local: aliasedPath });
+    store.registerInstance("second", [{ name: "Local", dataType: "ChromDataType_Int" }], scope, { Local: aliasedPath });
+    store.registerInstance("third", [{ name: "Local", dataType: "ChromDataType_Bool" }], scope, { Local: "Speed" });
+    expect(store.read(ref(aliasedPath))).toBeUndefined();
+    expect(store.read(ref("Unlisted"))?.value).toEqual({});
+    expect(store.write(ref(aliasedPath), 1).ok).toBe(false);
+    expect(store.inferredTags(scope)).toEqual([]);
+    expect(store.read({ scope: "third", path: "Local" })).toMatchObject({ value: 5, dataType: "Int" });
+  });
+
+  it("does not use a local interface type to disambiguate duplicate device declarations", () => {
+    const store = new TagStore([{ path: tagsPath, name: "Demo", tags: [
+      tag("Duplicate", "Bool", "True"), tag("Duplicate", "Int", "1"),
+    ] }]);
+    const scope = store.screenScope(sourcePath);
+    store.registerInstance("instance", [{
+      name: "Local", dataType: "ChromDataType_Bool",
+    }], scope, { Local: "Duplicate" });
+    expect(store.read({ scope: "instance", path: "Local" })).toBeUndefined();
+    expect(store.inferredTags(scope)).toEqual([]);
   });
 
   it("applies a scenario atomically and round-trips the modified scalar paths", () => {

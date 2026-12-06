@@ -36,6 +36,9 @@ interface Entry {
   children: Map<string, Entry>;
   start: TagValue;
   current: TagValue;
+  inferred?: true;
+  inferredLeafType?: string;
+  inferenceConflict?: true;
 }
 
 interface InstanceScope {
@@ -45,6 +48,11 @@ interface InstanceScope {
 
 type Subscriptions = (changed: readonly TagRef[]) => void;
 type Entries = Map<string, Entry | undefined>;
+
+interface PathSegment {
+  path: string;
+  key: string;
+}
 
 const BUNDLE_SCOPE = "";
 const SYSTEM_SCOPE = "\0system";
@@ -78,7 +86,8 @@ function addTree(entries: Entries, scope: string, tag: BundleTag, path = tag.nam
 }
 
 function objectValue(entry: Entry, kind: "start" | "current"): TagValue {
-  return Object.fromEntries([...entry.children].map(([key, child]) => [key, child[kind]]));
+  return Object.fromEntries([...entry.children].flatMap(([key, child]) =>
+    child.inferenceConflict ? [] : [[key, child[kind]] as const]));
 }
 
 function refreshValue(entry: Entry): void {
@@ -87,6 +96,9 @@ function refreshValue(entry: Entry): void {
 }
 
 function planWrite(entry: Entry, rawValue: unknown, writes: Map<Entry, ScalarTagValue>): WriteResult {
+  if (entry.inferenceConflict) {
+    return { ok: false, error: `Tag ${entry.ref.path} has conflicting faceplate tag types.` };
+  }
   if (entry.children.size > 0) {
     const members = record(rawValue);
     if (!members) return { ok: false, error: `${entry.ref.path} requires values keyed by member name or index.` };
@@ -128,6 +140,25 @@ function systemPath(path: string): string | undefined {
   if (key === "@username") return USER_NAME;
 }
 
+function pathSegments(path: string): readonly PathSegment[] {
+  const root = /^[^.[\]]+(?=(?:\.[^.[\]]+|\[-?\d+(?:,\s*-?\d+)*\])*$)/.exec(path)?.[0];
+  if (!root) return [];
+  return [
+    { path: root, key: root },
+    ...[...path.matchAll(/\.([^.[\]]+)|\[(-?\d+(?:,\s*-?\d+)*)\]/g)].map((match) => ({
+      path: path.slice(0, match.index + match[0].length),
+      key: match[1] ?? match[2]!.replaceAll(/\s/g, ""),
+    })),
+  ];
+}
+
+function refreshAncestors(owner: Entry | undefined): void {
+  for (; owner; owner = owner.parent) {
+    owner.start = objectValue(owner, "start");
+    refreshValue(owner);
+  }
+}
+
 export class TagStore {
   private readonly scopes = new Map<string, Entries>();
   private readonly global = new Map<string, Entry | undefined>();
@@ -147,7 +178,7 @@ export class TagStore {
       this.scopes.set(scope, entries);
       for (const tag of table.tags) addTree(entries, scope, tag);
     }
-    this.hasDeviceScopes = [...this.scopes.keys()].some((scope) => scope !== BUNDLE_SCOPE);
+    this.hasDeviceScopes = tables.length === 0 || [...this.scopes.keys()].some((scope) => scope !== BUNDLE_SCOPE);
     for (const entries of this.scopes.values()) {
       for (const [path, entry] of entries) this.global.set(path, this.global.has(path) ? undefined : entry);
     }
@@ -184,12 +215,16 @@ export class TagStore {
     this.scopes.set(scope, entries);
     this.instances.set(scope, { upstream, aliases });
 
+    const visit = (tag: BundleTag, path: string, ref = this.resolve({ scope, path })) => {
+      if (ref.scope !== scope) this.inferAlias(ref, tag);
+      for (const child of tag.members) visit(child, tagMemberPath(path, tag.dataType, child.name));
+    };
     for (const rawTag of localTags) {
       const tag = compiledTag(rawTag);
       if (!tag) continue;
       const ref = this.resolve({ scope, path: tag.name });
       if (ref.scope === scope) addTree(entries, scope, tag);
-      else this.completeArrayMember(ref, tag);
+      visit(tag, tag.name, ref);
     }
   }
 
@@ -203,7 +238,7 @@ export class TagStore {
       if (instance && path !== undefined && path.length > 0 && instance.upstream !== resolved.scope) {
         resolved = { scope: instance.upstream, path };
       } else {
-        return resolved.scope === BUNDLE_SCOPE ? this.global.get(resolved.path)?.ref ?? resolved : resolved;
+        return this.entry(resolved)?.ref ?? resolved;
       }
     }
     return ref;
@@ -211,13 +246,21 @@ export class TagStore {
 
   read(ref: TagRef): StoreTagSample | undefined {
     const entry = this.entry(this.resolve(ref));
-    return entry && {
+    if (!entry || entry.inferenceConflict) return undefined;
+    return {
       ...entry.sample,
       ref: entry.ref,
       name: ref.path,
       value: entry.current,
       source: entry.current === entry.start ? entry.sample.source : "simulated",
     };
+  }
+
+  inferredTags(scope: string): readonly { ref: TagRef; dataType: string }[] {
+    const entries = scope === BUNDLE_SCOPE ? this.global : this.scopes.get(scope);
+    return [...new Set(entries?.values())].flatMap((entry) =>
+      entry?.inferred && entry.inferredLeafType && !entry.inferenceConflict
+        ? [{ ref: entry.ref, dataType: entry.sample.dataType }] : []);
   }
 
   write(ref: TagRef, value: unknown, source: WriteSource = "you"): WriteResult {
@@ -271,7 +314,7 @@ export class TagStore {
   }
 
   private entry(ref: TagRef): Entry | undefined {
-    return this.scopes.get(ref.scope)?.get(ref.path);
+    return ref.scope === BUNDLE_SCOPE ? this.global.get(ref.path) : this.scopes.get(ref.scope)?.get(ref.path);
   }
 
   private scenarioIncludes(scope: string, entry: Entry): boolean {
@@ -288,33 +331,66 @@ export class TagStore {
     return entry ? planWrite(entry, value, writes) : { ok: false, error: `Tag ${ref.path} is unavailable.` };
   }
 
-  private completeArrayMember(ref: TagRef, tag: BundleTag): void {
-    const entry = this.entry(ref);
-    if (!entry || !/\[-?\d+(?:,-?\d+)*\]$/.test(ref.path) || entry.sample.dataType !== "Unknown") return;
-    const entries = this.scopes.get(ref.scope)!;
-    const zeroed = (member: BundleTag): BundleTag => ({
-      name: member.name, dataType: member.dataType, members: member.members.map(zeroed),
-    });
-    const typed = zeroed(tag);
-    entry.sample = samples(typed, ref.path)[0];
-    const addToGlobal = (member: Entry): void => {
-      const { path } = member.ref;
-      this.global.set(path, this.global.has(path) ? undefined : member);
-      for (const child of member.children.values()) addToGlobal(child);
-    };
-    for (const child of typed.members) {
-      const path = tagMemberPath(ref.path, typed.dataType, child.name);
-      const member = addTree(entries, ref.scope, child, path, entry);
-      entry.children.set(child.name.replace(/^\./, ""), member);
-      if (!this.instances.has(ref.scope)) addToGlobal(member);
+  private inferAlias(ref: TagRef, tag: BundleTag): void {
+    if (ref.scope === SYSTEM_SCOPE) return;
+    const type = tag.dataType.replace(/^ChromDataType_/i, "").toLowerCase();
+    const scalar = tag.members.length === 0 && !/(?:array|struct)/i.test(type);
+    if (scalar && type === "unknown") return;
+    const entry = this.entry(ref) ?? this.addAliasPath(ref);
+    if (!entry || entry.inferenceConflict) return;
+    const conflictingType = entry.inferredLeafType && (!scalar || entry.inferredLeafType !== type);
+    if (conflictingType || scalar && entry.inferred && entry.children.size > 0) {
+      entry.inferenceConflict = true;
+      this.modified.delete(entry);
+      entry.current = entry.start;
+      refreshAncestors(entry.parent);
+    } else if (scalar && entry.children.size === 0 && entry.sample.dataType === "Unknown") {
+      // The compiled local schema supplies the type; only the device supplies recorded starts.
+      const { startValue } = entry.sample;
+      const typed = { ...tag, ...(startValue !== undefined ? { startValue } : {}) };
+      entry.sample = samples(typed, entry.ref.path, startValue === undefined)[0];
+      entry.inferredLeafType = type;
+      entry.start = entry.sample.value;
+      entry.current = entry.start;
+      refreshAncestors(entry.parent);
     }
-    entry.start = entry.sample.value;
-    entry.current = entry.start;
-    // The exported parent kept the array index but omitted the definition of its members.
-    for (let parent = entry.parent; parent; parent = parent.parent) {
-      parent.start = objectValue(parent, "start");
-      refreshValue(parent);
+  }
+
+  private addAliasPath(ref: TagRef): Entry | undefined {
+    const segments = pathSegments(ref.path);
+    const root = segments[0];
+    if (!root) return undefined;
+    const globalRoot = ref.scope === BUNDLE_SCOPE ? this.global.get(root.path) : undefined;
+    if (ref.scope === BUNDLE_SCOPE && this.global.has(root.path) && !globalRoot) return undefined;
+    const scope = globalRoot?.ref.scope ?? ref.scope;
+    const entries = this.scopes.get(scope) ?? new Map<string, Entry | undefined>();
+    this.scopes.set(scope, entries);
+    let parent: Entry | undefined;
+    let changed = false;
+    for (const { path, key } of segments) {
+      let entry = entries.get(path);
+      if (entries.has(path) && !entry) return undefined;
+      if (!entry) {
+        entry = parent?.children.get(key);
+        if (!entry) {
+          if (parent?.inferenceConflict || parent?.inferredLeafType || parent
+            && parent.children.size === 0 && parent.sample.dataType !== "Unknown"
+            && !/(?:array|struct)/i.test(parent.sample.dataType)) return undefined;
+          entry = entryFor({ scope, path }, { name: path, dataType: "Unknown", source: "zero", value: 0 }, parent);
+          entry.inferred = true;
+          parent?.children.set(key, entry);
+          changed = true;
+        }
+        entries.set(path, entry);
+        if (!this.instances.has(scope)) {
+          const previous = this.global.get(path);
+          this.global.set(path, this.global.has(path) && previous !== entry ? undefined : entry);
+        }
+      }
+      parent = entry;
     }
+    if (changed) refreshAncestors(parent?.parent);
+    return parent;
   }
 
   private update(writes: ReadonlyMap<Entry, TagValue>, source: WriteSource): void {
