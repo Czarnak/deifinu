@@ -1,7 +1,8 @@
-import type { Bundle, FaceplateDefinition, InventoryReport, Scenario, ScreenView } from "../generated/types";
+import type { Bundle, FaceplateDefinition, GraphicsIndex, InventoryReport, Scenario, ScreenView } from "../generated/types";
 import {
   validateBundle,
   validateFaceplate,
+  validateGraphics,
   validateInventory,
   validateScenario,
   validateScreen,
@@ -159,7 +160,28 @@ export function validateInventoryReport(data: unknown): ValidationResult<Invento
   return run(validateInventory, data);
 }
 
-/** Validates the inspector projection of a screen in a 0.2 bundle. */
+export function validateGraphicsIndex(data: unknown): ValidationResult<GraphicsIndex> {
+  const result = run(validateGraphics, data);
+  if (!result.ok) return result;
+
+  const names = new Set<string>();
+  const ids = new Set<number>();
+  const files = new Set<string>();
+  for (const graphic of result.value.graphics) {
+    if (graphic.name !== null) {
+      if (names.has(graphic.name)) return { ok: false, errors: ["Duplicate project graphic name."] };
+      names.add(graphic.name);
+    }
+    const file = graphic.file.toLowerCase();
+    if (files.has(file)) return { ok: false, errors: ["Duplicate graphics file path."] };
+    if (ids.has(graphic.id)) return { ok: false, errors: ["Duplicate graphic element ID."] };
+    files.add(file);
+    ids.add(graphic.id);
+  }
+  return result;
+}
+
+/** Validates the inspector projection of a screen in a VCI bundle. */
 export function validateScreenView(data: unknown): ValidationResult<ScreenView> {
   let result;
   try {

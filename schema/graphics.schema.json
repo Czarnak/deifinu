@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://deifinu.dev/schema/v0/graphics.schema.json",
+  "title": "GraphicsIndex",
+  "description": "Named and unnamed images contained in the graphics folder of a bundle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["source", "graphics"],
+  "properties": {
+    "source": { "$ref": "#/$defs/source" },
+    "graphics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/entry" }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/diagnostic" }
+    }
+  },
+  "$defs": {
+    "source": {
+      "title": "GraphicsSource",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "device", "compiledAt", "tool"],
+      "properties": {
+        "kind": { "enum": ["compiled", "openness"] },
+        "device": { "type": ["string", "null"], "minLength": 1 },
+        "compiledAt": { "type": ["string", "null"], "format": "date-time" },
+        "tool": { "type": ["string", "null"], "minLength": 1 }
+      }
+    },
+    "entry": {
+      "title": "GraphicsIndexEntry",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "id", "file", "format", "width", "height", "bytes", "sha256"],
+      "properties": {
+        "name": {
+          "description": "Exact name used by project graphics references, or null when unavailable.",
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "id": {
+          "description": "Runtime element ID for this compile. It can change on recompilation.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "file": { "type": "string" },
+        "format": { "enum": ["png", "svg"] },
+        "width": { "type": ["integer", "null"], "minimum": 1 },
+        "height": { "type": ["integer", "null"], "minimum": 1 },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 33554432 },
+        "sha256": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" }
+      },
+      "if": {
+        "properties": { "format": { "const": "png" } },
+        "required": ["format"]
+      },
+      "then": {
+        "properties": {
+          "file": { "type": "string", "pattern": "^graphics/[A-Za-z0-9_.-]+\\.png$" },
+          "width": { "type": "integer" },
+          "height": { "type": "integer" }
+        }
+      },
+      "else": {
+        "properties": { "file": { "type": "string", "pattern": "^graphics/[A-Za-z0-9_.-]+\\.svg$" } }
+      }
+    },
+    "diagnostic": {
+      "title": "GraphicsIndexDiagnostic",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 },
+        "id": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "name": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

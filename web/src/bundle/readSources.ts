@@ -124,7 +124,7 @@ export async function readSources(
   const screenLibraries = new Map<string, BundleScreenLibraries>();
   const tagTables: BundleTagTable[] = [];
   const sourceDiagnostics: BundleSourceDiagnostic[] = [];
-  if (manifest.schemaVersion !== "0.2") return { screenLibraries, tagTables, sourceDiagnostics };
+  if (manifest.schemaVersion === "0.1") return { screenLibraries, tagTables, sourceDiagnostics };
 
   let remaining = MAX_YAML_SOURCE_SIZE;
   async function loadYaml(path: string): Promise<YamlMap | undefined> {

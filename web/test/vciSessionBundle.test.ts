@@ -75,6 +75,71 @@ function sessionFiles(): Record<string, string> {
   };
 }
 
+describe("graphics bundles", () => {
+  const asset = {
+    name: "Gate",
+    id: 7,
+    file: "graphics/Gate.svg",
+    format: "svg",
+    width: null,
+    height: null,
+    bytes: 6,
+    sha256: "72".repeat(32),
+  };
+  const indexPath = "graphics/index.json";
+  const index = {
+    source: { kind: "compiled", device: "I/2", compiledAt: null, tool: "RDF2XML Example" },
+    graphics: [asset],
+  };
+  function graphicsFiles(): Record<string, string> {
+    return {
+      ...sessionFiles(),
+      "bundle.json": JSON.stringify({
+        ...manifest,
+        schemaVersion: "0.3",
+        contents: { ...manifest.contents, graphics: indexPath },
+      }),
+      [indexPath]: JSON.stringify(index),
+      [asset.file]: "<svg/>",
+      "graphics/unlisted.svg": "<svg/>",
+    };
+  }
+
+  it("opens 0.3 screens and retains only listed graphics", async () => {
+    const result = await readBundle(memoryEntries(graphicsFiles()));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.bundle.screens).toEqual([screen]);
+    expect(result.bundle.graphics).toEqual(index);
+    expect(result.bundle.graphicsDiagnostics).toEqual([]);
+    expect(await result.bundle.entries.get(asset.file)?.read()).toBe("<svg/>");
+    expect(result.bundle.entries.has("graphics/unlisted.svg")).toBe(false);
+  });
+
+  it("keeps the screens available and reports missing graphics", async () => {
+    const files = graphicsFiles();
+    delete files[asset.file];
+    const result = await readBundle(memoryEntries(files));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.bundle.screens).toEqual([screen]);
+    expect(result.bundle.graphics).toEqual(index);
+    expect(result.bundle.graphicsDiagnostics).toEqual([
+      { path: asset.file, message: expect.stringContaining("missing") },
+    ]);
+
+    delete files[indexPath];
+    const missingIndex = await readBundle(memoryEntries(files));
+    expect(missingIndex.ok).toBe(true);
+    if (!missingIndex.ok) return;
+    expect(missingIndex.bundle.screens).toEqual([screen]);
+    expect(missingIndex.bundle.graphics).toBeNull();
+    expect(missingIndex.bundle.graphicsDiagnostics).toEqual([
+      { path: indexPath, message: expect.stringContaining("missing") },
+    ]);
+  });
+});
+
 const faceplatePath = "faceplates/Example/1.0.0/definition.json";
 const assetPath = "faceplates/Example/1.0.0/assets/Example.svg";
 const resourcePath = "source/Panel/HMI tags/Example.hmi.yml";

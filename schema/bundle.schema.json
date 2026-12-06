@@ -21,7 +21,7 @@
     },
     "schemaVersion": {
       "title": "BundleSchemaVersion",
-      "enum": ["0.1", "0.2"]
+      "enum": ["0.1", "0.2", "0.3"]
     },
     "name": {
       "description": "Display name of the bundle.",
@@ -48,7 +48,7 @@
     "contents": { "$ref": "#/$defs/contents" }
   },
   "if": {
-    "properties": { "schemaVersion": { "const": "0.2" } },
+    "properties": { "schemaVersion": { "enum": ["0.2", "0.3"] } },
     "required": ["schemaVersion"]
   },
   "then": {
@@ -76,6 +76,24 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "schemaVersion": { "const": "0.3" } },
+        "required": ["schemaVersion"]
+      },
+      "then": {
+        "properties": {
+          "contents": { "type": "object", "properties": { "graphics": true }, "required": ["graphics"] }
+        }
+      },
+      "else": {
+        "properties": {
+          "contents": { "type": "object", "properties": { "graphics": false } }
+        }
+      }
+    }
+  ],
   "$defs": {
     "source": {
       "title": "BundleSource",
@@ -130,20 +148,24 @@
           "uniqueItems": true
         },
         "sources": {
-          "description": "Verbatim source files used to build a 0.2 bundle.",
+          "description": "Verbatim source files used to build a VCI bundle.",
           "type": "array",
           "items": { "$ref": "common.schema.json#/$defs/relativePath" },
           "uniqueItems": true
         },
         "inventory": {
-          "description": "Optional path to the inventory report in a 0.2 bundle.",
+          "description": "Optional path to the inventory report in a VCI bundle.",
           "$ref": "common.schema.json#/$defs/relativePath"
         },
         "resources": {
-          "description": "Captured resource files in a 0.2 bundle.",
+          "description": "Captured resource files in a VCI bundle.",
           "type": "array",
           "items": { "$ref": "common.schema.json#/$defs/relativePath" },
           "uniqueItems": true
+        },
+        "graphics": {
+          "description": "Path to the device graphics index in a 0.3 bundle.",
+          "const": "graphics/index.json"
         }
       }
     },

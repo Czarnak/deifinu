@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   validateBundleManifest,
+  validateGraphicsIndex,
   validateScenarioFile,
 } from "../src/schema/validate";
 import { clone, readExampleJson } from "./helpers";
@@ -66,8 +67,26 @@ describe("bundle manifest validation", () => {
 
   it("reports a wrong schema version", () => {
     expect(bundleErrors((b) => (b.schemaVersion = "1.0"))).toContain(
-      'schemaVersion: must be one of "0.1", "0.2"',
+      'schemaVersion: must be one of "0.1", "0.2", "0.3"',
     );
+  });
+
+  it("only allows the fixed graphics index path for a 0.3 manifest", () => {
+    const bundle = clone(exampleBundle);
+    bundle.schemaVersion = "0.2";
+    (bundle.source as Json).tiaVersion = "V21.1";
+    contents(bundle).sources = [];
+    expect(validateBundleManifest(bundle).ok).toBe(true);
+
+    contents(bundle).graphics = "graphics/index.json";
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+    bundle.schemaVersion = "0.3";
+    expect(validateBundleManifest(bundle).ok).toBe(true);
+
+    contents(bundle).graphics = "graphics/other.json";
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+    delete contents(bundle).graphics;
+    expect(validateBundleManifest(bundle).ok).toBe(false);
   });
 
   it("reports a date that is not an RFC 3339 date-time", () => {
@@ -160,6 +179,59 @@ describe("bundle manifest validation", () => {
       ok: false,
       errors: ["(root): must be object"],
     });
+  });
+});
+
+describe("graphics index validation", () => {
+  const png = {
+    name: "Gate open",
+    id: 1,
+    file: "graphics/Gate-open.png",
+    format: "png",
+    width: 20,
+    height: 10,
+    bytes: 42,
+    sha256: "ab".repeat(32),
+  };
+  const svg = {
+    ...png,
+    name: null,
+    id: 2,
+    file: "graphics/graphic-2.svg",
+    format: "svg",
+    width: null,
+    height: null,
+  };
+  const index = {
+    source: {
+      kind: "compiled",
+      device: "I/2",
+      compiledAt: "2026-01-31T12:00:00Z",
+      tool: "RDF2XML Example",
+    },
+    graphics: [png, svg],
+    diagnostics: [{ code: "unnamed", message: "No project name was recovered.", id: 2 }],
+  };
+
+  it("accepts named PNGs and unnamed SVGs with unknown dimensions", () => {
+    expect(validateGraphicsIndex(index)).toEqual({ ok: true, value: index });
+  });
+
+  it.each([
+    { file: "graphics/../outside.png" },
+    { file: "graphics/mislabeled.svg" },
+    { height: null },
+    { sha256: "not-a-hash" },
+  ])("rejects malformed entries %o", (overrides) => {
+    expect(validateGraphicsIndex({ ...index, graphics: [{ ...png, ...overrides }] }).ok).toBe(false);
+  });
+
+  it.each([
+    { name: png.name, id: 2, file: "graphics/new.png" },
+    { name: "Other", id: png.id, file: "graphics/new.png" },
+    { name: "Other", id: 2, file: "graphics/gate-open.png" },
+  ])("rejects ambiguous indexes with a duplicate name, ID, or path %o", (overrides) => {
+    expect(validateGraphicsIndex({ ...index, graphics: [png, { ...png, ...overrides }] }).ok).toBe(false);
   });
 });
 

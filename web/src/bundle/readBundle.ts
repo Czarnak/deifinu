@@ -3,6 +3,7 @@ import type { Bundle, FaceplateRef, InventoryReport, ScreenView } from "../gener
 import {
   validateBundleManifest,
   validateFaceplateDefinition,
+  validateGraphicsIndex,
   validateInventoryReport,
   validateScenarioFile,
   validateScreenView,
@@ -15,6 +16,7 @@ import type {
   BundleInventory,
   BundleResult,
   BundleScenario,
+  OpenedBundle,
 } from "./types";
 import { readSources } from "./readSources";
 
@@ -188,6 +190,38 @@ function retainEntry(path: string, entry: BundleEntry): BundleEntry {
   };
 }
 
+async function readGraphics(
+  path: string,
+  root: string,
+  files: ReadonlyMap<string, BundleEntry>,
+  declaredEntries: Map<string, BundleEntry>,
+  budget: { remaining: number },
+): Promise<Pick<OpenedBundle, "graphics" | "graphicsDiagnostics">> {
+  const index = files.get(root + path);
+  if (!index) {
+    return {
+      graphics: null,
+      graphicsDiagnostics: [{ path, message: "The graphics index is missing from this bundle." }],
+    };
+  }
+  const result = await readJsonFile(index, path, validateGraphicsIndex, budget);
+  if (!result.ok) {
+    return {
+      graphics: null,
+      graphicsDiagnostics: result.errors.map((message) => ({ path, message })),
+    };
+  }
+
+  declaredEntries.set(path, retainEntry(path, index));
+  const graphicsDiagnostics = [];
+  for (const graphic of result.value.graphics) {
+    const asset = files.get(root + graphic.file);
+    if (asset) declaredEntries.set(graphic.file, retainEntry(graphic.file, asset));
+    else graphicsDiagnostics.push({ path: graphic.file, message: "The image file is missing from this bundle." });
+  }
+  return { graphics: result.value, graphicsDiagnostics };
+}
+
 function validateFaceplateLinks(
   screen: ScreenView,
   faceplates: ReadonlyMap<string, BundleFaceplate>,
@@ -254,8 +288,9 @@ export async function readBundle(
     contents.scenarios, files, root, validateScenarioFile,
   );
   const budget = { remaining: MAX_PROJECTION_JSON_SIZE };
+  const hasScreenViews = schemaVersion !== "0.1";
   const loadedScreens = await readListedJson(
-    schemaVersion === "0.2" ? contents.screens : [],
+    hasScreenViews ? contents.screens : [],
     files,
     root,
     validateScreenView,
@@ -271,7 +306,7 @@ export async function readBundle(
   }
 
   const faceplateRefs = new Map<string, FaceplateRef>();
-  if (schemaVersion === "0.2") {
+  if (hasScreenViews) {
     for (const reference of contents.faceplates) {
       if (faceplateRefs.has(reference.path))
         invalid.push(`bundle.json: duplicate faceplate definition path ${JSON.stringify(reference.path)}`);
@@ -291,12 +326,12 @@ export async function readBundle(
   }
 
   let inventory: BundleInventory | null = null;
-  if (schemaVersion === "0.2" && contents.inventory !== undefined) {
+  if (hasScreenViews && contents.inventory !== undefined) {
     const entry = files.get(root + contents.inventory);
     if (entry !== undefined) {
     const result = await readJsonFile(entry, contents.inventory, validateInventoryReport, budget);
       if (!result.ok) invalid.push(...result.errors);
-    else inventory = summarizeInventory(result.value);
+      else inventory = summarizeInventory(result.value);
     }
   }
 
@@ -326,6 +361,9 @@ export async function readBundle(
 
   const errors = [...missing, ...invalid];
   if (errors.length > 0) return { ok: false, errors };
+  const graphics = contents.graphics === undefined
+    ? {}
+    : await readGraphics(contents.graphics, root, files, declaredEntries, budget);
   return {
     ok: true,
     bundle: {
@@ -336,6 +374,7 @@ export async function readBundle(
       faceplates,
       inventory,
       entries: declaredEntries,
+      ...graphics,
       ...await readSources(manifest.value, screens, declaredEntries),
     },
   };
