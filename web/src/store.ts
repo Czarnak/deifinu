@@ -10,9 +10,9 @@ import {
 
 export type BundleState =
   | { status: "idle" }
-  | { status: "loading" }
+  | { status: "loading"; source?: "vciSession" }
   | { status: "error"; errors: string[] }
-  | { status: "ready"; bundle: OpenedBundle };
+  | { status: "ready"; bundle: OpenedBundle; source?: "vciSession"; openId?: number };
 
 export type DoctorState =
   | { status: "idle" }
@@ -20,19 +20,21 @@ export type DoctorState =
   | { status: "error"; message: string }
   | { status: "ready"; checks: DoctorCheck[] };
 
+type BundleEntries = BundleEntry[] | Promise<BundleEntry[]>;
+
 export interface AppState {
   bundle: BundleState;
   doctor: DoctorState;
   /** Opens the bundle in the chosen files; a promise is accepted while a dropped folder is still being listed. */
-  openBundle: (
-    entries: BundleEntry[] | Promise<BundleEntry[]>,
-  ) => Promise<void>;
+  openBundle: (entries: BundleEntries) => Promise<void>;
+  openVciBundle: (entries: Promise<BundleEntry[]>) => Promise<void>;
+  discardVciBundle: () => void;
   runSystemCheck: (transport: HostTransport) => Promise<void>;
 }
 
 async function loadBundle(
-  entries: BundleEntry[] | Promise<BundleEntry[]>,
-): Promise<BundleState> {
+  entries: BundleEntries,
+): Promise<Extract<BundleState, { status: "ready" | "error" }>> {
   try {
     const result = await readBundle(await entries);
     return result.ok
@@ -57,20 +59,32 @@ async function loadDoctor(transport: HostTransport): Promise<DoctorState> {
   }
 }
 
-export const useAppStore = create<AppState>()((set) => {
+export const useAppStore = create<AppState>()((set, get) => {
   // Only the latest request of each kind may publish its result.
   let latestBundle = 0;
   let latestDoctor = 0;
+
+  const open = async (entries: BundleEntries, source?: "vciSession") => {
+    const request = ++latestBundle;
+    const origin = source === undefined ? {} : { source };
+    set({ bundle: { status: "loading", ...origin } });
+    const bundle = await loadBundle(entries);
+    if (request !== latestBundle) return;
+    set({ bundle: bundle.status === "ready" ? { ...bundle, ...origin, openId: request } : bundle });
+  };
 
   return {
     bundle: { status: "idle" },
     doctor: { status: "idle" },
 
-    openBundle: async (entries) => {
-      const request = ++latestBundle;
-      set({ bundle: { status: "loading" } });
-      const bundle = await loadBundle(entries);
-      if (request === latestBundle) set({ bundle });
+    openBundle: open,
+    openVciBundle: (entries) => open(entries, "vciSession"),
+
+    discardVciBundle: () => {
+      const { bundle } = get();
+      if ((bundle.status !== "loading" && bundle.status !== "ready") || bundle.source !== "vciSession") return;
+      latestBundle++;
+      set({ bundle: { status: "idle" } });
     },
 
     runSystemCheck: async (transport) => {

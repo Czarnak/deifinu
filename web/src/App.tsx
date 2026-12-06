@@ -26,6 +26,8 @@ export function App({ transport }: { transport: HostTransport }) {
   const bundle = useAppStore((state) => state.bundle);
   const doctor = useAppStore((state) => state.doctor);
   const openBundle = useAppStore((state) => state.openBundle);
+  const openVciBundle = useAppStore((state) => state.openVciBundle);
+  const discardVciBundle = useAppStore((state) => state.discardVciBundle);
   const runSystemCheck = useAppStore((state) => state.runSystemCheck);
   const isDesktop = transport.mode === "desktop";
 
@@ -45,7 +47,13 @@ export function App({ transport }: { transport: HostTransport }) {
       </header>
       <main>
         {isDesktop && <SystemCheck state={doctor} />}
-        {isDesktop && <OpenVciWorkspace transport={transport} onOpen={openBundle} />}
+        {isDesktop && (
+          <OpenVciWorkspace
+            transport={transport}
+            onOpen={openVciBundle}
+            onWorkspaceChange={discardVciBundle}
+          />
+        )}
         <OpenBundle onOpen={(entries) => void openBundle(entries)} />
         <BundleView state={bundle} />
       </main>

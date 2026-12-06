@@ -23,11 +23,13 @@ type Preview =
 interface OpenVciWorkspaceProps {
   transport: HostTransport;
   onOpen: (entries: Promise<BundleEntry[]>) => Promise<void>;
+  onWorkspaceChange: () => void;
 }
 
 export function OpenVciWorkspace({
   transport,
   onOpen,
+  onWorkspaceChange,
 }: OpenVciWorkspaceProps) {
   const [workspace, setWorkspace] = useState<VciWorkspace | null>(null);
   const [selection, setSelection] = useState(EMPTY_SELECTION);
@@ -62,6 +64,7 @@ export function OpenVciWorkspace({
     try {
       const picked = await pickVciWorkspace(transport);
       if (picked) {
+        onWorkspaceChange();
         setWorkspace(picked);
         setSelection(EMPTY_SELECTION);
         setPreview(null);

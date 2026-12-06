@@ -13,6 +13,12 @@ function hostAnswering(answer: () => Promise<unknown>): HostTransport {
 
 const state = () => useAppStore.getState();
 
+function deferredEntries() {
+  let resolve: (entries: BundleEntry[]) => void = () => undefined;
+  const promise = new Promise<BundleEntry[]>((finish) => { resolve = finish; });
+  return { promise, resolve };
+}
+
 beforeEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
@@ -63,6 +69,57 @@ describe("openBundle", () => {
     await slow;
 
     expect(state().bundle.status).toBe("ready");
+  });
+
+  it("publishes a new viewer identity each time the same bundle is opened", async () => {
+    const entries = memoryEntries(exampleEntries());
+    await state().openBundle(entries);
+    const first = state().bundle;
+    await state().openBundle(entries);
+    const second = state().bundle;
+
+    if (first.status !== "ready" || second.status !== "ready") throw new Error("Expected both bundles to open");
+    expect(typeof first.openId).toBe("number");
+    expect(typeof second.openId).toBe("number");
+    expect(second.openId).not.toBe(first.openId);
+  });
+
+  it("discards the open VCI session", async () => {
+    await state().openVciBundle(Promise.resolve(memoryEntries(exampleEntries())));
+    state().discardVciBundle();
+    expect(state().bundle).toEqual({ status: "idle" });
+  });
+
+  it("keeps a discarded VCI session from publishing when its pending load finishes", async () => {
+    const entries = deferredEntries();
+    const opening = state().openVciBundle(entries.promise);
+    expect(state().bundle.status).toBe("loading");
+
+    state().discardVciBundle();
+    entries.resolve(memoryEntries(exampleEntries()));
+    await opening;
+
+    expect(state().bundle).toEqual({ status: "idle" });
+  });
+
+  it("keeps a newer portable bundle whether it is still loading or ready", async () => {
+    const session = deferredEntries();
+    const portable = deferredEntries();
+    const openingSession = state().openVciBundle(session.promise);
+    const openingPortable = state().openBundle(portable.promise);
+
+    state().discardVciBundle();
+    expect(state().bundle).toEqual({ status: "loading" });
+
+    portable.resolve(memoryEntries(exampleEntries()));
+    await openingPortable;
+    const opened = state().bundle;
+    expect(opened.status).toBe("ready");
+
+    session.resolve([]);
+    await openingSession;
+    state().discardVciBundle();
+    expect(state().bundle).toBe(opened);
   });
 });
 
