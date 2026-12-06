@@ -4,7 +4,7 @@ _Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 
 **A viewer, debugger and (later) designer for WinCC Unified screens.** Read screens and faceplates out of TIA Portal once, then render and debug them in the Deifinu desktop app or in a normal browser, without TIA Portal. Writing back into your TIA project comes later.
 
-> **M1 complete for offline delivery.** Deifinu can inspect existing WinCC Unified V21.1 VCI exports, resolve faceplates, and export portable bundles. Live TIA Portal verification is pending. See [Roadmap](#roadmap).
+> **M2 complete for offline delivery.** Deifinu renders screens, embedded faceplates, and screen windows from portable bundles. Visual comparison with TIA Portal V21.0 remains open. See [Roadmap](#roadmap).
 
 ---
 
@@ -16,7 +16,7 @@ Engineering WinCC Unified HMIs in TIA Portal takes a lot of time:
 - Every property, tag binding and faceplate interface has to be **connected by hand**.
 - **Every debug cycle** means compiling and restarting the simulated runtime, which takes minutes.
 
-Deifinu moves the debug loop out of TIA Portal: open a bundle, set tag values by hand, see the result in under a second. TIA Portal is only needed at the start (reading screens, faceplates and tags) and, later, at the end (writing finished screens back).
+Deifinu brings screen inspection out of TIA Portal. Open a bundle to see screens rendered at their exported tag start values. Interactive tag simulation and writing screens back to TIA Portal are later milestones.
 
 ---
 
@@ -37,9 +37,9 @@ Deifinu moves the debug loop out of TIA Portal: open a bundle, set tag values by
    └────────────────────────────────────────┘
         │
         ▼
-   Renderer + debugger (TypeScript)
-   - dynamization engine, tag simulator
-   - script runner with mock HMIRuntime / Faceplate API
+   Static renderer (TypeScript)
+   - screens, embedded faceplates, screen windows
+   - supported bindings evaluated at rest
    runs in: Deifinu desktop app (WPF + WebView2)  or  Deifinu Web (any browser)
 
    Later: Writer (C# Openness) ──► TIA Portal   (diff → create / update / delete → Validate())
@@ -165,9 +165,13 @@ Counts include all recognized packages. Device counts use the standard English w
 
 ### Inspect screens offline
 
-In the desktop app, pick an existing VCI export and select screens for a session. The selection includes resolved screen-window and pop-up targets, which you can deselect. The tree and wireframe share the selection and show the same source properties and faceplate references.
+In the desktop app, pick an existing VCI export and select screens for a session. The selection includes resolved screen-window and pop-up targets, which you can deselect.
 
 You can also write a bundle folder with `deifinu-cli vci bundle "<workspace-folder>" "<new-bundle-folder>" --screen "<screen-name>"`. Repeat `--screen` to select more screens, and use `--exclude` to omit an automatically selected dependency. For a ZIP bundle, pass `--zip` and a new file ending in `.deifinu`. The desktop app and Deifinu Web open both formats.
+
+Open [the synthetic render example](examples/render-demo.deifinu/) to try the viewer. Select items in the render, object tree, or Problems list to inspect their exported properties, effective values, and provenance. The viewer can switch languages, show the original wireframe, and highlight items using neutral fallbacks. Faceplates and screen windows keep their aspect ratio by default. **Stretch embedded screens** fills each container instead.
+
+For comparison with TIA Portal V21.0, capture a screen at its configured resolution, open the matching screen in Deifinu, and choose **Compare screenshot**. Adjust the opacity and X and Y offsets. **100%** shows one screen pixel per CSS pixel. The screenshot stays in memory in the current viewer.
 
 ### Resolve faceplates and export a bundle
 
@@ -175,7 +179,7 @@ Choose a local registry in the desktop app and import a captured faceplate set. 
 
 `deifinu-cli faceplates add "<registry-folder>" "<capture-folder>"` imports a capture. Use `faceplates list "<registry-folder>" --json` to inspect the registry, or `faceplates select "<registry-folder>" "<contained-type>" "<content-hash>"` to choose a definition for a conflict. Pass `--registry "<registry-folder>"` when building the bundle.
 
-The bundle includes the selected screen packages, resolved faceplate definitions and their available assets, and resource files for the selected HMI device. Its resource report shows which categories the VCI export supplies. Keep customer captures, registries, and generated bundles outside the repository.
+The bundle includes the selected screen packages, resolved faceplate definitions and their available assets, and resource files for the selected HMI device. Its resource report shows which categories the VCI export supplies. Keep customer captures, registries, and generated bundles in ignored local storage.
 
 ---
 
@@ -183,13 +187,13 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 
 - **M0 – Foundations** _(complete)_. Repository skeleton, .NET worker, desktop app, CLI, web UI shell, bundle schema v0, and CI.
 - **M1 – Reader, registry and bundle** _(offline delivery complete)_. Read existing VCI exports, resolve exact faceplate versions from local captures, and create portable bundles.
-- **M2 – Static renderer:** draw screens and faceplates as they look at rest.
+- **M2 – Static renderer** _(offline delivery complete)_. Draw screens and faceplates at rest and compare them with local screenshots.
 - **M3 – Dynamizations and tag simulator:** tag-driven properties, scenarios.
 - **M4 – Script runner:** run Unified scripts against the mock runtime API.
 - **M5 – Release 0.1.** The project stays private until the maintainer decides to publish it.
 - **Later:** writer back to TIA, drag-and-drop editor, data-driven generators, two-way sync, live data via OPC UA.
 
-Live M1 verification of project attachment and resource exports is deferred until the TIA Portal V21.1 installation is rebuilt. Development of the rest of the app continues offline, without live TIA operations during that interval.
+Live V21.1 verification of project attachment, resource exports, and item defaults remains deferred. M2 uses neutral fallbacks for omitted values that have no documented default, and identifies them in the inspector.
 
 ---
 

@@ -1,7 +1,7 @@
 # Deifinu architecture
 
 This document describes Deifinu's components, data flows, and contracts. It is the companion to the
-[README](../README.md). M1 is complete for offline delivery. Live verification of the V21.1 Openness
+[README](../README.md). M1 and M2 are complete for offline delivery. Live verification of the V21.1 Openness
 integration remains deferred. M2 uses existing VCI exports and can use V21.0 screenshots for visual comparison.
 
 All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
@@ -134,6 +134,20 @@ set of screens without TIA Portal. Its manifest is `bundle.json`:
 - Schema 0.2 bundles can carry projected screens, embedded faceplates, verbatim VCI sources and an inventory report.
   The original 0.1 manifest remains readable.
 - `examples/minimal.deifinu/` is a synthetic example used by tests.
+- `examples/render-demo.deifinu/` exercises the schema 0.2 renderer with synthetic screens, a screen window, and a
+  faceplate with an embedded graphic.
+
+### Static rendering
+
+The web reader loads text libraries, font libraries, and tag tables directly from the exported YAML in `source/`.
+It retains manifest-declared files for on-demand graphic reads. Desktop sessions serve the same viewer inputs
+through the host bridge. Both transports feed the same TypeScript normalizer and renderer.
+
+The normalizer derives a render model when a bundle opens. The inspector records whether each rendered value
+came from the export, Siemens documentation, a neutral fallback, or a supported binding evaluated at rest.
+Supported bindings use tag start values and typed zeroes. Unresolved tags, missing resources, unsupported controls,
+and unevaluated bindings appear in Problems. The viewer draws window and faceplate instances recursively with
+clipping and cycle and depth limits. Saving the render model is an explicit debugging action.
 
 ## Reading from TIA Portal
 

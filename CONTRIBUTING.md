@@ -66,7 +66,16 @@ npm run dev
 ```
 
 This serves the UI in Deifinu Web mode (no desktop host). Open the printed local URL in a browser and use
-"Open bundle" with `examples/minimal.deifinu/`.
+"Open bundle" with `examples/render-demo.deifinu/`.
+
+The visual workflow renders that synthetic bundle in the pinned Playwright Linux container declared in
+`.github/workflows/visual.yml`. With the same container and a web build, run
+`npm --prefix web/visual ci` and `npm --prefix web/visual test` from the repository root.
+Update the committed screenshots when an intended visual change warrants it.
+
+The private corpus test is opt-in. Set `DEIFINU_PRIVATE_CORPUS` to the ignored `priv/` directory or directly to the
+local acceptance archive, then run `npm test -- test/privateRenderCorpus.test.ts` from `web/`. It verifies
+aggregate counts and coverage.
 
 ## The private-data rule
 
