@@ -1,10 +1,22 @@
-import type { BundleInventory, BundleResourceCoverage } from "../bundle/types";
+import { useMemo } from "react";
+import type { BundleInventory, BundleResourceCoverage, OpenedBundle } from "../bundle/types";
+import { createAtRestResolver } from "../render/bindings";
+import { normalizeBundle } from "../render/normalize";
 import type { BundleState } from "../store";
 import { strings } from "../strings";
 import { BundleSummary } from "./BundleSummary";
 import { ScreenInspector } from "./ScreenInspector";
 
 const text = strings.open;
+
+function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
+  const resolveProperties = useMemo(() => createAtRestResolver(bundle.tagTables), [bundle.tagTables]);
+  const model = useMemo(() => normalizeBundle(bundle, resolveProperties), [bundle, resolveProperties]);
+  return (
+    <ScreenInspector screens={bundle.screens} faceplates={bundle.faceplates} model={model}
+      entries={bundle.entries} sourceIssues={bundle.sourceDiagnostics} resolveProperties={resolveProperties} />
+  );
+}
 
 const resourceScopes: Record<BundleResourceCoverage["scope"], string> = {
   wholeDevice: "Whole-device capture",
@@ -92,12 +104,7 @@ export function BundleView({ state }: { state: BundleState }) {
       {state.status === "ready" && (
         <>
           <BundleSummary bundle={state.bundle} />
-          {state.bundle.screens.length > 0 && (
-            <ScreenInspector
-              screens={state.bundle.screens}
-              faceplates={state.bundle.faceplates}
-            />
-          )}
+          {state.bundle.screens.length > 0 && <BundleInspector bundle={state.bundle} />}
           {state.bundle.inventory !== null && <Report inventory={state.bundle.inventory} />}
         </>
       )}

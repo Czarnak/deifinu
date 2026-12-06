@@ -207,6 +207,7 @@
 }
 
 .screen-inspector__facts pre,
+.screen-inspector__properties > pre,
 .screen-inspector__definition pre {
   margin: 0;
   white-space: pre-wrap;
@@ -243,6 +244,135 @@
   color: var(--muted);
 }
 
+.screen-inspector__render-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.65rem;
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+
+.screen-inspector__render-tools label,
+.screen-inspector__zoom,
+.screen-inspector__property-choices {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.screen-inspector__render-tools button,
+.screen-inspector__property-choices button,
+.screen-inspector__render-tools label:has(.screen-inspector__screenshot-input) {
+  position: relative;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+  cursor: pointer;
+}
+
+.screen-inspector__render-tools button[aria-pressed="true"],
+.screen-inspector__property-choices button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.screen-inspector__property-choices {
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.screen-inspector__screenshot-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.screen-inspector__render-tools label:focus-within:has(.screen-inspector__screenshot-input) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.screen-inspector__render-tools input[type="number"] {
+  width: 4.25rem;
+}
+
+.screen-inspector__render-frame {
+  height: clamp(18rem, 55vh, 36rem);
+  min-width: 0;
+  overflow: auto;
+  background: var(--background);
+}
+
+.screen-inspector__render-size {
+  position: relative;
+  overflow: hidden;
+  margin-inline: auto;
+}
+
+.screen-inspector__render-pixels {
+  position: relative;
+  overflow: hidden;
+  transform-origin: top left;
+}
+
+.screen-inspector__screenshot,
+.screen-inspector__render-content,
+.screen-inspector__render-overlay {
+  position: absolute;
+  inset: 0;
+}
+
+.screen-inspector__screenshot {
+  max-width: none;
+  pointer-events: none;
+}
+
+.screen-inspector__render-overlay {
+  pointer-events: none;
+}
+
+.screen-inspector__render-overlay .screen-inspector__canvas {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  background: transparent;
+}
+
+.screen-inspector__render-overlay .screen-inspector__shape > :not(title) {
+  fill-opacity: 0;
+}
+
+.screen-inspector__problems ul {
+  display: grid;
+  gap: 0.25rem;
+  max-height: 23rem;
+  margin: 0.5rem 0 0;
+  overflow: auto;
+  padding-inline-start: 1.25rem;
+}
+
+.screen-inspector__problems button {
+  padding: 0.15rem 0.3rem;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  text-align: start;
+}
+
+.screen-inspector__problems button:hover {
+  color: var(--accent);
+}
 @media (max-width: 64rem) {
   .screen-inspector__layout {
     grid-template-columns: minmax(10rem, 1fr) minmax(0, 3fr);

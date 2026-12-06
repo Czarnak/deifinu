@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { FaceplateDefinition } from "../src/components/FaceplateDefinition";
 import { ScreenInspector } from "../src/components/ScreenInspector";
 import type { ScreenNode, ScreenView } from "../src/generated/types";
+import { normalizeBundle } from "../src/render/normalize";
 
 function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
   return {
@@ -54,6 +55,54 @@ describe("ScreenInspector", () => {
       expect(mount.querySelector('[data-wireframe-node="hidden"]')).toBeNull();
       flushSync(() => toggle?.click());
       expect(mount.querySelector('[data-wireframe-node="hidden"]')).not.toBeNull();
+    } finally {
+      root.unmount();
+      mount.remove();
+    }
+  });
+
+  it("shares selection between the render, tree, and Problems list", () => {
+    const demo = screen([
+      node("indicator", { objectType: "HmiRectangle" }),
+      node("missing", { objectType: "HmiGraphicView" }),
+    ]);
+    const model = normalizeBundle({
+      manifest: { languages: ["en-US"] },
+      screens: [demo],
+      faceplates: new Map(),
+    });
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const root = createRoot(mount);
+    const click = (element: HTMLElement | null | undefined) => {
+      if (!element) throw new Error("Missing test control.");
+      flushSync(() => element.click());
+    };
+
+    try {
+      flushSync(() => root.render(<ScreenInspector screens={[demo]} model={model} />));
+      const indicator = mount.querySelector<HTMLElement>('[data-render-item="indicator"]');
+      const indicatorInTree = mount.querySelector<HTMLElement>('[data-tree-node="indicator"]');
+      const graphic = mount.querySelector<HTMLElement>('[data-render-item="missing"]');
+      const graphicInTree = mount.querySelector<HTMLElement>('[data-tree-node="missing"]');
+
+      click(indicatorInTree);
+      expect(indicator?.dataset.renderSelected).toBe("true");
+      click(graphic);
+      expect(graphicInTree?.getAttribute("aria-pressed")).toBe("true");
+      click(indicatorInTree);
+
+      const problems = mount.querySelector<HTMLDetailsElement>(".screen-inspector__problems");
+      if (!problems) throw new Error("Missing Problems list.");
+      flushSync(() => {
+        problems.open = true;
+        problems.dispatchEvent(new Event("toggle"));
+      });
+      click(Array.from(problems.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Graphic unavailable")
+      ));
+      expect(graphicInTree?.getAttribute("aria-pressed")).toBe("true");
+      expect(graphic?.dataset.renderSelected).toBe("true");
     } finally {
       root.unmount();
       mount.remove();

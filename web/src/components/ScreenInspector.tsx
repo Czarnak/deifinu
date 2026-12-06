@@ -1,12 +1,20 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import type { BundleFaceplate } from "../bundle";
+import type { BundleEntry, BundleFaceplate } from "../bundle";
 import type { ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
+import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
+import { buildViewScene, ScreenScene } from "../render/view";
+import type { ViewIssue, ViewNode, ViewScene } from "../render/view";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
+import { RenderProblems } from "./RenderProblems";
+import { RenderProperties } from "./RenderProperties";
+import { RenderViewport } from "./RenderViewport";
 import "./screenInspector.css";
 
 const noFaceplates: ReadonlyMap<string, BundleFaceplate> = new Map();
+const noEntries: ReadonlyMap<string, BundleEntry> = new Map();
+const noSourceIssues: readonly { path: string; message: string }[] = [];
 const text = strings.inspector;
 
 interface IndexedNode {
@@ -22,6 +30,33 @@ function indexNodes(root: ScreenNode): IndexedNode[] {
   }
   visit(root, []);
   return nodes;
+}
+
+function embedBranch(view: ViewNode): ScreenNode {
+  const { item } = view;
+  return {
+    id: view.id,
+    name: item.name,
+    objectType: item.objectType,
+    kind: item.kind === "group" ? "group" : "item",
+    visible: view.visible,
+    faceplateType: item.faceplate?.type ?? null,
+    properties: item.raw,
+    geometry: null,
+    children: [...view.children, ...(view.embed?.nodes ?? [])].map(embedBranch),
+  };
+}
+
+function documentTree(node: ScreenNode, scene: ViewScene): ScreenNode {
+  const render = scene.byId.get(node.id);
+  return {
+    ...node,
+    visible: render?.visible ?? node.visible,
+    children: [
+      ...node.children.map((child) => documentTree(child, scene)),
+      ...(render?.embed?.nodes.map(embedBranch) ?? []),
+    ],
+  };
 }
 
 interface ObjectBranchProps {
@@ -93,9 +128,10 @@ interface WireframeProps {
   selected: ScreenNode;
   showHidden: boolean;
   onSelect: (entry: IndexedNode) => void;
+  overlay?: boolean;
 }
 
-function Wireframe({ screen, nodes, selected, showHidden, onSelect }: WireframeProps) {
+function Wireframe({ screen, nodes, selected, showHidden, onSelect, overlay = false }: WireframeProps) {
   const drawing = useRef<SVGSVGElement>(null);
   const shapes = nodes.filter(({ node }) =>
     (node.kind === "item" || node.kind === "group") && node.geometry && (node.visible || showHidden),
@@ -135,23 +171,24 @@ function Wireframe({ screen, nodes, selected, showHidden, onSelect }: WireframeP
       viewBox={[0, 0, screen.width, screen.height].join(" ")}
       role="group"
       aria-label={text.wireframeOf(screen.name)}
+      aria-hidden={overlay || undefined}
     >
       {shapes.map((entry, index) => {
         const { node } = entry;
         return node.geometry && (
           <g
             key={node.id}
-            role="button"
-            aria-label={text.select(node.name)}
-            aria-pressed={selected.id === node.id}
-            tabIndex={index === tabbableIndex ? 0 : -1}
+            role={overlay ? undefined : "button"}
+            aria-label={overlay ? undefined : text.select(node.name)}
+            aria-pressed={overlay ? undefined : selected.id === node.id}
+            tabIndex={overlay ? undefined : index === tabbableIndex ? 0 : -1}
             data-wireframe-node={node.id}
             data-shape-index={index}
             data-kind={node.kind}
             data-visible={node.visible}
             className="screen-inspector__shape"
-            onClick={() => onSelect(entry)}
-            onKeyDown={(event) => onKey(event, index, entry)}
+            onClick={overlay ? undefined : () => onSelect(entry)}
+            onKeyDown={overlay ? undefined : (event) => onKey(event, index, entry)}
           >
             <title>{node.name}</title>
             <Shape geometry={node.geometry} />
@@ -167,12 +204,16 @@ function Wireframe({ screen, nodes, selected, showHidden, onSelect }: WireframeP
   );
 }
 
-function Properties({ node, faceplates }: {
+function Properties({ node, faceplates, view, screen }: {
   node: ScreenNode;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
+  view?: ViewNode | undefined;
+  screen?: RenderScreen | undefined;
 }) {
+  const [propertyPane, setPropertyPane] = useState<"render" | "export">("render");
   const resolution = node.faceplate;
   const embedded = resolution?.path ? faceplates.get(resolution.path) : undefined;
+  const rendered = view !== undefined || screen !== undefined;
   return (
     <div className="screen-inspector__properties">
       <p className="screen-inspector__selected-name" aria-live="polite">{node.name}</p>
@@ -191,14 +232,28 @@ function Properties({ node, faceplates }: {
             <dd><code>{node.faceplateType}</code></dd>
           </div>
         )}
-        {Object.entries(node.properties).map(([name, value]) => (
+        {!rendered && Object.entries(node.properties).map(([name, value]) => (
           <div key={name} className="screen-inspector__property">
             <dt>{name}</dt>
             <dd><pre>{JSON.stringify(value, null, 2)}</pre></dd>
           </div>
         ))}
       </dl>
-      {node.kind === "item" && node.geometry === null && (
+      {rendered && (
+        <>
+          <div className="screen-inspector__property-choices" role="group" aria-label={text.properties}>
+            <button type="button" aria-pressed={propertyPane === "render"} onClick={() => setPropertyPane("render")}>
+              {text.render.model}
+            </button>
+            <button type="button" aria-pressed={propertyPane === "export"} onClick={() => setPropertyPane("export")}>
+              {text.render.exportedProperties}
+            </button>
+          </div>
+          {propertyPane === "render" ? <RenderProperties item={view?.item} screen={screen} />
+            : <pre>{JSON.stringify(node.properties, null, 2)}</pre>}
+        </>
+      )}
+      {!view && node.kind === "item" && node.geometry === null && (
         <p className="muted">{text.noWireframeGeometry}</p>
       )}
       {resolution && (
@@ -212,28 +267,53 @@ function Properties({ node, faceplates }: {
   );
 }
 
-function ScreenDocument({ screen, faceplates }: {
+function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
+  model: RenderModel | undefined;
+  entries: ReadonlyMap<string, BundleEntry>;
+  sourceIssues: readonly { path: string; message: string }[];
+  resolveProperties: ResolveRenderProperties | undefined;
 }) {
-  const indexed = useMemo(() => indexNodes(screen.root), [screen.root]);
+  const scene = useMemo(() => {
+    const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === screen.sourcePath);
+    return renderScreen && model ? buildViewScene(renderScreen, model, entries, resolveProperties) : undefined;
+  }, [screen.sourcePath, model, entries, resolveProperties]);
+  const root = useMemo(() => scene ? documentTree(screen.root, scene) : screen.root, [screen.root, scene]);
+  const indexed = useMemo(() => indexNodes(root), [root]);
+  const sourceNodes = useMemo(() => indexNodes(screen.root), [screen.root]);
+  const treeById = useMemo(() => new Map(indexed.map((entry) => [entry.node.id, entry])), [indexed]);
   const [selectedId, setSelectedId] = useState(screen.root.id);
   const [expanded, setExpanded] = useState(() => new Set(indexed
     .filter(({ node }) => node.kind === "screen" || node.kind === "layer")
     .map(({ node }) => node.id),
   ));
   const [showHidden, setShowHidden] = useState(false);
+  const [wireframe, setWireframe] = useState(false);
+  const [highlightFallbacks, setHighlightFallbacks] = useState(false);
+  const [stretchEmbeds, setStretchEmbeds] = useState(false);
+  const [language, setLanguage] = useState<string>();
+  const [imageIssues, setImageIssues] = useState<readonly ViewIssue[]>([]);
   const [reveal, setReveal] = useState<{ id: string } | null>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const tree = useRef<HTMLDivElement>(null);
-  const selected = indexed.find(({ node }) => node.id === selectedId)?.node ?? screen.root;
-  const items = indexed.filter(({ node }) => node.kind === "item");
-  const groups = indexed.filter(({ node }) => node.kind === "group");
-  const references = items.filter(({ node }) => node.faceplateType !== null);
-  const hasResolution = references.some(({ node }) => node.faceplate !== undefined);
-  const resolved = references.filter(({ node }) =>
-    node.faceplate?.status === "resolved" && node.faceplate.path !== null && faceplates.has(node.faceplate.path),
-  );
+  const selected = treeById.get(selectedId)?.node ?? root;
+  const selectedView = scene?.byId.get(selected.id);
+  const counts = useMemo(() => {
+    const items = sourceNodes.filter(({ node }) => node.kind === "item");
+    const groups = sourceNodes.filter(({ node }) => node.kind === "group");
+    const references = items.filter(({ node }) => node.faceplateType !== null);
+    const hasResolution = references.some(({ node }) => node.faceplate !== undefined);
+    const resolved = references.filter(({ node }) =>
+      node.faceplate?.status === "resolved" && node.faceplate.path !== null && faceplates.has(node.faceplate.path),
+    );
+    const drawn = references.filter(({ node }) => {
+      const render = scene?.byId.get(node.id);
+      return render?.visible && render.embed;
+    }).length;
+    return { items: items.length, groups: groups.length, references: references.length, hasResolution,
+      resolved: resolved.length, drawn };
+  }, [sourceNodes, faceplates, scene]);
 
   useEffect(() => {
     if (!reveal || !tree.current) return;
@@ -254,18 +334,31 @@ function ScreenDocument({ screen, faceplates }: {
     });
   }
 
-  function selectShape({ node, ancestors }: IndexedNode): void {
-    setSelectedId(node.id);
-    setExpanded((previous) => new Set([...previous, ...ancestors]));
-    setReveal({ id: node.id });
-  }
+  const selectRenderItem = useCallback((id: string) => {
+    const entry = treeById.get(id) ?? treeById.get(root.id);
+    if (!entry) return;
+    setSelectedId(entry.node.id);
+    setExpanded((previous) => new Set([...previous, ...entry.ancestors]));
+    setReveal({ id: entry.node.id });
+  }, [treeById, root.id]);
+
+  const reportImageIssue = useCallback((issue: ViewIssue) => {
+    setImageIssues((previous) => [...previous, issue]);
+  }, []);
+
+  const activeLanguage = language ?? scene?.screen.languages[0] ?? "";
+  const wireframeView = (overlay: boolean) => (
+    <Wireframe screen={screen} nodes={sourceNodes} selected={selected} showHidden={showHidden}
+      overlay={overlay} onSelect={({ node }) => selectRenderItem(node.id)} />
+  );
 
   return (
     <>
       <div className="screen-inspector__view-controls">
         <p className="muted">
-          {text.counts(items.length, groups.length, references.length)}
-          {hasResolution && <> · {text.resolved(resolved.length)}</>}
+          {text.counts(counts.items, counts.groups, counts.references)}
+          {scene && counts.references > 0 ? <> · {text.render.faceplatesDrawn(counts.drawn, counts.references)}</>
+            : counts.hasResolution && <> · {text.resolved(counts.resolved)}</>}
         </p>
         <label>
           <input
@@ -275,6 +368,34 @@ function ScreenDocument({ screen, faceplates }: {
           />
           {text.showHidden}
         </label>
+        {scene && (
+          <>
+            {scene.screen.languages.length > 0 && (
+              <label>
+                {text.render.language}
+                <select aria-label={text.render.language} value={activeLanguage}
+                  onChange={(event) => setLanguage(event.currentTarget.value)}>
+                  {scene.screen.languages.map((culture) => <option key={culture}>{culture}</option>)}
+                </select>
+              </label>
+            )}
+            <label>
+              <input type="checkbox" checked={wireframe}
+                onChange={(event) => setWireframe(event.currentTarget.checked)} />
+              {text.render.showWireframe}
+            </label>
+            <label>
+              <input type="checkbox" checked={highlightFallbacks}
+                onChange={(event) => setHighlightFallbacks(event.currentTarget.checked)} />
+              {text.render.highlightFallbacks}
+            </label>
+            <label>
+              <input type="checkbox" checked={stretchEmbeds}
+                onChange={(event) => setStretchEmbeds(event.currentTarget.checked)} />
+              {text.render.stretchEmbeds}
+            </label>
+          </>
+        )}
       </div>
       <div className="screen-inspector__layout">
         <section className="screen-inspector__panel" aria-label={text.objectTree}>
@@ -282,7 +403,7 @@ function ScreenDocument({ screen, faceplates }: {
           <div className="screen-inspector__tree" ref={tree}>
             <ul>
               <ObjectBranch
-                node={screen.root}
+                node={root}
                 selected={selected.id}
                 expanded={expanded}
                 onSelect={(node) => setSelectedId(node.id)}
@@ -295,23 +416,27 @@ function ScreenDocument({ screen, faceplates }: {
             </ul>
           </div>
         </section>
-        <section className="screen-inspector__panel" aria-label={text.screenWireframe}>
-          <h3>{text.wireframe}</h3>
-          <div className="screen-inspector__stage">
-            <Wireframe
-              screen={screen}
-              nodes={indexed}
-              selected={selected}
-              showHidden={showHidden}
-              onSelect={selectShape}
-            />
-          </div>
+        <section className="screen-inspector__panel" aria-label={scene ? text.render.heading : text.screenWireframe}>
+          <h3>{scene ? text.render.heading : text.wireframe}</h3>
+          {scene ? (
+            <RenderViewport width={scene.screen.width} height={scene.screen.height}
+              overlay={wireframe ? wireframeView(true) : null}>
+              <ScreenScene scene={scene} language={activeLanguage} selection={selected.id}
+                selectItem={selectRenderItem} highlightFallbacks={highlightFallbacks}
+                stretchEmbeds={stretchEmbeds} showHidden={showHidden} onImageIssue={reportImageIssue} />
+            </RenderViewport>
+          ) : <div className="screen-inspector__stage">{wireframeView(false)}</div>}
         </section>
         <section className="screen-inspector__panel" aria-label={text.objectProperties}>
           <h3>{text.properties}</h3>
-          <Properties node={selected} faceplates={faceplates} />
+          <Properties node={selected} faceplates={faceplates} view={selectedView}
+            screen={selected.id === root.id ? scene?.screen : undefined} />
         </section>
       </div>
+      {scene && (
+        <RenderProblems scene={scene} imageIssues={imageIssues} selectItem={selectRenderItem}
+          sourceIssues={sourceIssues} />
+      )}
       {screen.diagnostics.length > 0 && (
         <details className="screen-inspector__diagnostics">
           <summary>{text.wireframeDiagnostics(screen.diagnostics.length)}</summary>
@@ -324,14 +449,31 @@ function ScreenDocument({ screen, faceplates }: {
   );
 }
 
-export function ScreenInspector({ screens, faceplates = noFaceplates }: {
+function saveModel(screen: RenderScreen) {
+  const json = JSON.stringify(screen,
+    (_key: string, value: unknown) => typeof value === "bigint" ? value.toString() : value, 2);
+  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `${screen.name.replace(/[^\p{L}\p{N}_.-]+/gu, "-")}-render-model.json`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+}
+
+export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
+  sourceIssues = noSourceIssues, resolveProperties }: {
   screens: readonly ScreenView[];
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
+  model?: RenderModel;
+  entries?: ReadonlyMap<string, BundleEntry>;
+  sourceIssues?: readonly { path: string; message: string }[];
+  resolveProperties?: ResolveRenderProperties;
 }) {
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
   if (!active) return null;
+  const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === active.sourcePath);
   const names = new Set<string>();
   const ambiguousNames = new Set<string>();
   for (const { name } of screens) {
@@ -346,7 +488,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates }: {
         {screens.length === 1 ? <p>{active.name}</p> : (
           <label>
             {text.screen}
-            <select value={active.sourcePath} onChange={(event) => setActivePath(event.currentTarget.value)}>
+            <select aria-label={text.screen} value={active.sourcePath} onChange={(event) => setActivePath(event.currentTarget.value)}>
               {screens.map((screen) => (
                 <option value={screen.sourcePath} key={screen.sourcePath}>
                   {ambiguousNames.has(screen.name) ? screen.sourcePath : screen.name}
@@ -355,8 +497,12 @@ export function ScreenInspector({ screens, faceplates = noFaceplates }: {
             </select>
           </label>
         )}
+        {renderScreen && (
+          <button type="button" onClick={() => saveModel(renderScreen)}>{text.render.saveModel}</button>
+        )}
       </div>
-      <ScreenDocument screen={active} faceplates={faceplates} key={active.sourcePath} />
+      <ScreenDocument screen={active} faceplates={faceplates} model={model}
+        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} key={active.sourcePath} />
     </section>
   );
 }
