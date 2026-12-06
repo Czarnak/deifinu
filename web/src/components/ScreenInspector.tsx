@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
 import type { BundleEntry, BundleFaceplate } from "../bundle";
 import type { ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
+import type { LiveResolver } from "../render/bindings";
 import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
 import { booleanValue } from "../render/normalize/values";
-import { buildViewScene, ScreenScene } from "../render/view";
+import { buildViewScene, ScreenScene, updateViewScene } from "../render/view";
 import type { ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
@@ -342,22 +343,43 @@ function Properties({ node, faceplates, view, screen }: {
   );
 }
 
-function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, previewMode, setPreviewMode }: {
+function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel | undefined,
+  entries: ReadonlyMap<string, BundleEntry>, preview: ViewPreview, resolveProperties?: ResolveRenderProperties,
+  live?: LiveResolver) {
+  let scene = renderScreen && model
+    ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && { resolver: live }) : undefined;
+  let snapshot = { scene, language: live?.store.language };
+  return {
+    subscribe(onChange: () => void) {
+      if (!live || !model) return () => {};
+      return live.store.subscribe((refs) => {
+        scene = scene && updateViewScene(scene, model, entries, preview, live, refs);
+        snapshot = { scene, language: live.store.language };
+        onChange();
+      });
+    },
+    getSnapshot: () => snapshot,
+  };
+}
+
+function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, live, previewMode, setPreviewMode }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
   entries: ReadonlyMap<string, BundleEntry>;
   sourceIssues: readonly { path: string; message: string }[];
   resolveProperties: ResolveRenderProperties | undefined;
+  live: LiveResolver | undefined;
   previewMode: ViewPreviewMode;
   setPreviewMode: (mode: ViewPreviewMode) => void;
 }) {
   const [visibilityOverrides, setVisibilityOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const preview = useMemo((): ViewPreview => ({ mode: previewMode, visibility: visibilityOverrides }), [previewMode, visibilityOverrides]);
-  const scene = useMemo(() => {
+  const session = useMemo(() => {
     const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === screen.sourcePath);
-    return renderScreen && model ? buildViewScene(renderScreen, model, entries, resolveProperties, preview) : undefined;
-  }, [screen.sourcePath, model, entries, resolveProperties, preview]);
+    return sceneSession(renderScreen, model, entries, preview, resolveProperties, live);
+  }, [screen.sourcePath, model, entries, resolveProperties, preview, live]);
+  const { scene, language: bundleLanguage } = useSyncExternalStore(session.subscribe, session.getSnapshot);
   const { root, visibility } = useMemo(() => documentTree(screen.root, scene, preview), [screen.root, scene, preview]);
   const indexed = useMemo(() => indexNodes(root), [root]);
   const sourceNodes = useMemo(() => indexNodes(screen.root), [screen.root]);
@@ -430,7 +452,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     setImageIssues((previous) => [...previous, issue]);
   }, []);
 
-  const activeLanguage = language ?? scene?.screen.languages[0] ?? "";
+  const activeLanguage = bundleLanguage ?? language ?? scene?.screen.languages[0] ?? "";
   const wireframeView = (overlay: boolean) => (
     <Wireframe screen={screen} nodes={indexed} visibility={visibility} selected={selected} showHidden={outlineHidden}
       overlay={overlay} onSelect={({ node }) => selectRenderItem(node.id)} />
@@ -467,7 +489,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
               <label>
                 {text.render.language}
                 <select aria-label={text.render.language} value={activeLanguage}
-                  onChange={(event) => setLanguage(event.currentTarget.value)}>
+                  onChange={(event) => {
+                    if (live) live.store.setLanguage(event.currentTarget.value);
+                    else setLanguage(event.currentTarget.value);
+                  }}>
                   {scene.screen.languages.map((culture) => <option key={culture}>{culture}</option>)}
                 </select>
               </label>
@@ -556,13 +581,14 @@ function saveModel(screen: RenderScreen) {
 }
 
 export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
-  sourceIssues = noSourceIssues, resolveProperties }: {
+  sourceIssues = noSourceIssues, resolveProperties, live }: {
   screens: readonly ScreenView[];
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
   model?: RenderModel;
   entries?: ReadonlyMap<string, BundleEntry>;
   sourceIssues?: readonly { path: string; message: string }[];
   resolveProperties?: ResolveRenderProperties;
+  live?: LiveResolver;
 }) {
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
@@ -598,7 +624,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         )}
       </div>
       <ScreenDocument screen={active} faceplates={faceplates} model={model}
-        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} previewMode={previewMode}
+        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} live={live} previewMode={previewMode}
         setPreviewMode={setPreviewMode} key={active.sourcePath} />
     </section>
   );

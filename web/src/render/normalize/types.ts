@@ -1,3 +1,5 @@
+import type { TagRef } from "../bindings/tagStore";
+
 export type RawProperties = Readonly<Record<string, unknown>>;
 export type LocalizedText = Readonly<Record<string, string>>;
 export type Provenance = "explicit" | "documented" | "fallback" | "binding";
@@ -73,13 +75,14 @@ export interface RenderDiagnostic {
 interface AtRestTag {
   name: string;
   dataType: string;
-  source: "start" | "zero";
+  source: "start" | "zero" | "simulated";
   value: unknown;
+  ref?: TagRef;
 }
 
 export type RenderBindingResult =
-  | { status: "resolved"; value: unknown; message: string; tag?: AtRestTag }
-  | { status: "unresolved"; message: string; tag?: AtRestTag };
+  | { status: "resolved"; value: unknown; message: string; strategy?: string; tag?: AtRestTag }
+  | { status: "unresolved"; code?: string; message: string; tag?: AtRestTag };
 
 export interface RenderItem {
   id: string;

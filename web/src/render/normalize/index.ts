@@ -7,7 +7,7 @@ import { hasGeometryProperty, normalizeGeometry } from "./geometry";
 import { RenderProperties } from "./properties";
 import type {
   RawProperties, RenderBox, RenderDiagnostic, RenderDialect, RenderItem, RenderKind, RenderLayer, RenderModel, RenderScreen,
-  ResolveRenderProperties,
+  RenderBindingInput, ResolveRenderProperties,
 } from "./types";
 import { booleanValue, numberValue, parseColor, parseFillPattern, record, stringValue } from "./values";
 
@@ -46,6 +46,15 @@ interface NormalizeContext {
   projectGraphics?: ProjectGraphics | undefined;
   resolveProperties?: ResolveRenderProperties | undefined;
   localTags?: readonly unknown[];
+}
+
+const itemContexts = new WeakMap<RenderItem, NormalizeContext>();
+
+export function bindingInput(item: RenderItem, localTags?: readonly unknown[]): RenderBindingInput {
+  const { raw, bindings, dialect, sourcePath } = item;
+  const context = itemContexts.get(item);
+  const tags = localTags ?? context?.localTags;
+  return { raw, bindings, dialect, sourcePath, converters: context?.converters ?? {}, ...(tags && { localTags: tags }) };
 }
 
 interface ItemInput {
@@ -183,6 +192,7 @@ function normalizeItem(input: ItemInput, context: NormalizeContext): RenderItem 
     });
   }
   if (kind === "window") item.window = normalizeWindow(props);
+  itemContexts.set(item, context);
   return item;
 }
 
@@ -206,9 +216,21 @@ export function applyRenderProperties(
       || (code !== "unresolved-tag" && code !== "binding-not-evaluated");
   });
   const props = new RenderProperties(item.raw, overrides, [...previousDiagnostics, ...diagnostics], item, reset);
+  const context = itemContexts.get(item);
   const appearance = normalizeAppearance(props, item.kind, {
-    dialect: item.dialect, objectType: item.objectType, languages: Object.keys(item.text ?? {}),
+    dialect: item.dialect, objectType: item.objectType, languages: context?.languages ?? Object.keys(item.text ?? {}),
+    resources: context?.resources,
+    ...(context && { graphicPath: (graphic: string) => graphicPath(graphic, context) }),
   }, item);
+  if (changed.has("Graphic")) {
+    for (let index = props.diagnostics.length - 1; index >= 0; index--) {
+      if (props.diagnostics[index]?.code === "missing-graphic") props.diagnostics.splice(index, 1);
+    }
+    if (context && appearance.image && !appearance.image.path) {
+      const message = missingProjectGraphic(appearance.image.name, context);
+      if (message) props.diagnostics.push({ code: "missing-graphic", property: "Graphic", message });
+    }
+  }
   const ownVisible = props.take("Visible", booleanValue, true);
   const visible = ownVisible && !item.hiddenByLayer;
   const updated: RenderItem = {
@@ -224,6 +246,7 @@ export function applyRenderProperties(
   }
   if (windowChanged) updated.window = normalizeWindow(props);
   if (faceplateChanged) updated.faceplate = normalizeContainer(props, faceplate);
+  if (context) itemContexts.set(updated, context);
   return updated;
 }
 

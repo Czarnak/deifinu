@@ -3,6 +3,7 @@ import type { RawProperties, RenderBindingInput, RenderDiagnostic, ResolvedRende
 import { evaluateBinding, integerValue } from "./evaluate";
 import type { Binding, BindingEvaluation, Converter, RangeRow, SingleBitRow, TagLookup } from "./evaluate";
 import { createFaceplateTagValues, createScreenTagLookup, record, stringValue } from "./tagValues";
+import type { TagRef, TagStore } from "./tagStore";
 
 export { evaluateBinding } from "./evaluate";
 export type { Binding, BindingEvaluation, TagLookup, TagSample, TagValue } from "./evaluate";
@@ -10,20 +11,89 @@ export type { Binding, BindingEvaluation, TagLookup, TagSample, TagValue } from 
 export interface FaceplateTagContext {
   sourcePath: string;
   tagAliases: Readonly<Record<string, string>>;
+  scope?: string;
 }
 
 export type AtRestResolver = (input: RenderBindingInput, instance?: FaceplateTagContext) => ResolvedRenderProperties;
 
+export interface LiveResolver {
+  readonly store: TagStore;
+  resolve(input: RenderBindingInput, instance: FaceplateTagContext | undefined,
+    onRead: (ref: TagRef) => void): ResolvedRenderProperties;
+}
+
+interface CompiledProperty {
+  property: string;
+  binding: Binding;
+}
+
+function compileProperties({ raw, dialect, converters }: RenderBindingInput): readonly CompiledProperty[] {
+  const compiled = dialect === "faceplate";
+  const dynamics = record(compiled ? raw.dynamics : raw.Dynamics);
+  return Object.entries(dynamics ?? {}).flatMap(([key, value]) => {
+    const definition = record(value);
+    if (!definition) return [];
+    const name = compiled ? undefined : stringValue(definition.Property)?.replace(/^\./, "");
+    const binding = readBinding(definition, converters, compiled);
+    return binding ? [{ property: name || key, binding }] : [];
+  });
+}
+
+function bindingCompiler() {
+  const cache = new WeakMap<RenderBindingInput["raw"], readonly CompiledProperty[]>();
+  return (input: RenderBindingInput) => {
+    const existing = cache.get(input.raw);
+    if (existing) return existing;
+    const properties = compileProperties(input);
+    cache.set(input.raw, properties);
+    return properties;
+  };
+}
+
+function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLookup, live = false): ResolvedRenderProperties {
+  if (!properties.length) return { overrides: {} };
+  const overrides = new Map<string, unknown>();
+  const results = new Map<string, BindingEvaluation>();
+  const diagnostics: RenderDiagnostic[] = [];
+  for (const { property, binding } of properties) {
+    const result = evaluateBinding(binding, tags, live);
+    results.set(property, result);
+    if (result.status === "resolved") overrides.set(property, result.value);
+    else {
+      overrides.delete(property);
+      diagnostics.push({ code: result.code, message: result.message, property });
+    }
+  }
+  return { overrides: Object.fromEntries(overrides), results: Object.fromEntries(results), diagnostics };
+}
+
+export function createLiveResolver(store: TagStore): LiveResolver {
+  const compile = bindingCompiler();
+  return {
+    store,
+    resolve(input, instance, onRead) {
+      const scope = instance?.scope ?? store.screenScope(input.sourcePath);
+      return resolveCompiled(compile(input), { get(path) {
+        const ref = store.resolve({ scope, path });
+        onRead(ref);
+        return store.read(ref);
+      } }, true);
+    },
+  };
+}
+
 export function createAtRestResolver(tables: readonly BundleTagTable[]): AtRestResolver {
+  const compile = bindingCompiler();
   const screenTags = createScreenTagLookup(tables);
   const faceplateTags = new WeakMap<readonly unknown[], TagLookup>();
   const instanceTags = new WeakMap<FaceplateTagContext, WeakMap<readonly unknown[], TagLookup>>();
   const noLocalTags: readonly unknown[] = [];
 
-  return ({ raw, dialect, sourcePath, converters, localTags = noLocalTags }, instance) => {
+  return (input, instance) => {
+    const { dialect, sourcePath, localTags = noLocalTags } = input;
     const compiled = dialect === "faceplate";
-    const dynamics = record(compiled ? raw.dynamics : raw.Dynamics);
-    if (!dynamics) return { overrides: {} };
+    const properties = compile(input);
+    if (!properties.length) return { overrides: {} };
 
     let tags = screenTags(sourcePath);
     if (compiled) {
@@ -37,27 +107,7 @@ export function createAtRestResolver(tables: readonly BundleTagTable[]): AtRestR
       if (!cached) cache.set(localTags, tags);
     }
 
-    const overrides = new Map<string, unknown>();
-    const results = new Map<string, BindingEvaluation>();
-    const diagnostics: RenderDiagnostic[] = [];
-    for (const [key, value] of Object.entries(dynamics)) {
-      const definition = record(value);
-      if (!definition) continue;
-      const name = compiled ? undefined : stringValue(definition.Property)?.replace(/^\./, "");
-      const property = name || key;
-      const binding = readBinding(definition, converters, compiled);
-      if (!binding) continue;
-
-      const result = evaluateBinding(binding, tags);
-      results.set(property, result);
-      if (result.status === "resolved") overrides.set(property, result.value);
-      else {
-        overrides.delete(property);
-        diagnostics.push({ code: result.code, message: result.message, property });
-      }
-    }
-
-    return { overrides: Object.fromEntries(overrides), results: Object.fromEntries(results), diagnostics };
+    return resolveCompiled(properties, tags);
   };
 }
 

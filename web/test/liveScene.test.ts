@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import type { ScreenNode } from "../src/generated/types";
+import { createLiveResolver } from "../src/render/bindings";
+import { TagStore } from "../src/render/bindings/tagStore";
+import { normalizeScreen } from "../src/render/normalize";
+import { buildViewScene, updateViewScene } from "../src/render/view";
+
+function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
+  return {
+    id, name: id, kind: "item", objectType: "HmiRectangle", visible: true,
+    children: [], properties: {}, geometry: null, faceplateType: null, ...values,
+  };
+}
+
+describe("live scene dependency updates", () => {
+  it("preserves unrelated nodes and refreshes the inherited visibility of a bound group", () => {
+    const sourcePath = "source/Station/Panel/Screens/Test.screen.hmi.yml";
+    const root = node("root", { kind: "screen", children: [
+      node("group", { kind: "group", objectType: "HmiGroup", children: [node("child")],
+        properties: { Dynamics: { Visible: { ObjectType: "HmiTagDynamic", Tag: "Enabled" } } } }),
+      node("independent"),
+      node("language", { objectType: "HmiIOField", properties: {
+        Dynamics: { ProcessValue: { ObjectType: "HmiTagDynamic", Tag: "@CurrentLanguage" } },
+      } }),
+    ] });
+    const store = new TagStore([{ path: "source/Station/Panel/TagTables/Globals.tagtable.hmi.yml", name: "Globals",
+      tags: [{ name: "Enabled", dataType: "Bool", startValue: "True", members: [] }] }], "en-US");
+    const renderScreen = normalizeScreen({ name: "Test", sourcePath, width: 640, height: 480, root, diagnostics: [] },
+      ["en-US", "pl-PL"]);
+    const model = { screens: [renderScreen], faceplates: new Map() };
+    const resolver = createLiveResolver(store);
+    const entries = new Map();
+    const full = () => buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });
+    const initial = full();
+    let scene = initial;
+    store.subscribe((refs) => { scene = updateViewScene(scene, model, entries, undefined, resolver, refs); });
+    expect(initial.byId.get("child")?.visible).toBe(true);
+
+    expect(store.write({ scope: store.screenScope(sourcePath), path: "Enabled" }, false)).toEqual({ ok: true });
+    expect(scene.byId.get("group")?.visible).toBe(false);
+    expect(scene.byId.get("child")?.visible).toBe(false);
+    expect(scene.byId.get("child")?.item).toBe(initial.byId.get("child")?.item);
+    expect(scene.byId.get("independent")).toBe(initial.byId.get("independent"));
+    expect(scene).toEqual(full());
+
+    store.setLanguage("pl-PL");
+    expect(scene.byId.get("language")?.item.field?.value).toBe(1045);
+    expect(scene).toEqual(full());
+  });
+});

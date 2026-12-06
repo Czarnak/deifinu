@@ -11,7 +11,7 @@ export function stringValue(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function deviceScope(path: string, marker: string): string | undefined {
+export function deviceScope(path: string, marker: string): string | undefined {
   const segments = path.replaceAll("\\", "/").toLowerCase().split("/");
   if (segments[0] === "source") segments.shift();
   const end = segments.indexOf(marker);
@@ -79,7 +79,7 @@ export function createFaceplateTagValues(
   return output;
 }
 
-function compiledTag(raw: unknown): BundleTag | undefined {
+export function compiledTag(raw: unknown): BundleTag | undefined {
   const tag = record(raw);
   const name = stringValue(tag?.name);
   const dataType = stringValue(tag?.dataType);
@@ -90,11 +90,15 @@ function compiledTag(raw: unknown): BundleTag | undefined {
   return { name, dataType, members, ...(startValue !== undefined && { startValue }) };
 }
 
-function samples(tag: BundleTag, name = tag.name, forceZero = false): readonly [TagSample, ...TagSample[]] {
+export function tagMemberPath(parent: string, dataType: string, member: string): string {
+  const key = member.replace(/^\./, "");
+  return /array$/i.test(dataType) && /^-?\d+(?:,-?\d+)*$/.test(key) ? `${parent}[${key}]` : `${parent}.${key}`;
+}
+
+export function samples(tag: BundleTag, name = tag.name, forceZero = false): readonly [TagSample, ...TagSample[]] {
   const members = tag.members.map((member) => {
     const key = member.name.replace(/^\./, "");
-    const path = /array$/i.test(tag.dataType) && /^\d+$/.test(key) ? `${name}[${key}]` : `${name}.${key}`;
-    return { key, values: samples(member, path, forceZero) };
+    return { key, values: samples(member, tagMemberPath(name, tag.dataType, key), forceZero) };
   });
   const startValue = forceZero ? undefined : tag.startValue;
   const value = members.length === 0 ? scalar(tag.dataType, startValue)

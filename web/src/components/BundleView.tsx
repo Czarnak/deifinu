@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { BundleInventory, BundleResourceCoverage, OpenedBundle } from "../bundle/types";
-import { createAtRestResolver } from "../render/bindings";
+import { createLiveResolver } from "../render/bindings";
+import { TagStore } from "../render/bindings/tagStore";
 import { normalizeBundle } from "../render/normalize";
 import type { BundleState } from "../store";
 import { strings } from "../strings";
@@ -10,8 +11,9 @@ import { ScreenInspector } from "./ScreenInspector";
 const text = strings.open;
 
 function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
-  const resolveProperties = useMemo(() => createAtRestResolver(bundle.tagTables), [bundle.tagTables]);
-  const model = useMemo(() => normalizeBundle(bundle, resolveProperties), [bundle, resolveProperties]);
+  const live = useMemo(() =>
+    createLiveResolver(new TagStore(bundle.tagTables, bundle.manifest.languages[0])), [bundle]);
+  const model = useMemo(() => normalizeBundle(bundle), [bundle]);
   const sourceIssues = [
     ...bundle.sourceDiagnostics,
     ...(bundle.graphicsDiagnostics ?? []),
@@ -20,7 +22,7 @@ function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
   ];
   return (
     <ScreenInspector screens={bundle.screens} faceplates={bundle.faceplates} model={model}
-      entries={bundle.entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} />
+      entries={bundle.entries} sourceIssues={sourceIssues} live={live} />
   );
 }
 

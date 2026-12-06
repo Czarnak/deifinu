@@ -1,13 +1,16 @@
 import type { BundleEntry } from "../../bundle";
-import type { AtRestResolver, FaceplateTagContext } from "../bindings";
+import type { AtRestResolver, FaceplateTagContext, LiveResolver } from "../bindings";
+import { tagRefKey, type TagRef } from "../bindings/tagStore";
 import { styleDefaults } from "../defaults";
 import {
   applyRenderProperties,
+  bindingInput,
   type RawProperties,
   type RenderDiagnostic,
   type RenderItem,
   type RenderModel,
   type RenderScreen,
+  type ResolvedRenderProperties,
 } from "../normalize";
 import { parseOpacity } from "../normalize/values";
 import { supportsIoFormat } from "./formatIo";
@@ -67,6 +70,18 @@ export interface ViewScene {
   visibility: ReadonlyMap<string, ViewVisibility>;
   issues: readonly ViewIssue[];
   images: ReadonlyMap<string, BundleEntry>;
+  dependencies?: ViewDependencies;
+}
+
+interface ViewDependencies {
+  byNode: ReadonlyMap<string, readonly TagRef[]>;
+  byTag: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+interface LiveViewOptions {
+  resolver: LiveResolver;
+  previous?: ViewScene;
+  dirty?: ReadonlySet<string>;
 }
 
 const maxEmbedDepth = 8;
@@ -88,7 +103,8 @@ function record(value: unknown): RawProperties {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as RawProperties : {};
 }
 
-function faceplateScope(definition: RenderScreen, container: RenderItem, owner: RenderScreen): FaceplateScope {
+function faceplateScope(definition: RenderScreen, container: RenderItem, owner: RenderScreen,
+  live?: { resolver: LiveResolver; scope: string; upstreamScope?: string | undefined }): FaceplateScope {
   const interfaceValues: RawProperties = { ...definition.interfaceDefaults, ...container.faceplate?.interface };
   const aliases = new Map<string, string>();
   for (const raw of definition.interfaceDefinitions ?? []) {
@@ -97,23 +113,25 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
     const tag = record(interfaceValues[name]).tag;
     if (typeof tag === "string" && tag) aliases.set(localTagName, tag);
   }
+  const tagAliases = Object.fromEntries(aliases);
+  if (live) {
+    const store = live.resolver.store;
+    store.registerInstance(live.scope, definition.localTags ?? [],
+      live.upstreamScope ?? store.screenScope(owner.sourcePath), tagAliases);
+    return { interfaceValues,
+      tags: { localTags: definition.localTags ?? [], context: { sourcePath: owner.sourcePath, scope: live.scope, tagAliases } } };
+  }
   if (!definition.localTags?.length || !aliases.size) return { interfaceValues };
   return {
     interfaceValues,
-    tags: { localTags: definition.localTags, context: { sourcePath: owner.sourcePath, tagAliases: Object.fromEntries(aliases) } },
+    tags: { localTags: definition.localTags, context: { sourcePath: owner.sourcePath, tagAliases } },
   };
 }
 
-function applyInterface(item: RenderItem, scope: FaceplateScope, resolveAtRest?: AtRestResolver): RenderItem {
+function applyInterface(item: RenderItem, scope: FaceplateScope, resolveAtRest?: AtRestResolver,
+  liveResult?: ResolvedRenderProperties): RenderItem {
   const { interfaceValues, tags } = scope;
-  const rest = tags && resolveAtRest?.({
-    raw: item.raw,
-    bindings: item.bindings,
-    dialect: item.dialect,
-    sourcePath: item.sourcePath,
-    converters: {},
-    localTags: tags.localTags,
-  }, tags.context);
+  const rest = liveResult ?? (tags && resolveAtRest?.(bindingInput(item, tags.localTags), tags.context));
   const overrides = new Map(Object.entries(rest?.overrides ?? {}));
   const diagnostics: RenderDiagnostic[] = [...rest?.diagnostics ?? []];
 
@@ -181,6 +199,7 @@ export function buildViewScene(
   entries: ReadonlyMap<string, BundleEntry>,
   resolveAtRest?: AtRestResolver,
   preview?: ViewPreview,
+  live?: LiveViewOptions,
 ): ViewScene {
   const byId = new Map<string, ViewNode>();
   const layers: ViewLayer[] = [];
@@ -188,7 +207,19 @@ export function buildViewScene(
   const issues: ViewIssue[] = [];
   const images = new Map<string, BundleEntry>();
   const editor = preview?.mode === "editor";
+  const dependencies = { byNode: new Map<string, readonly TagRef[]>(), byTag: new Map<string, Set<string>>() };
   let embeddedItems = 0;
+
+  function rememberReads(id: string, reads: readonly TagRef[]): void {
+    if (!reads.length) return;
+    dependencies.byNode.set(id, reads);
+    for (const ref of reads) {
+      const key = tagRefKey(ref);
+      const items = dependencies.byTag.get(key) ?? new Set<string>();
+      items.add(id);
+      dependencies.byTag.set(key, items);
+    }
+  }
 
   function resolveVisibility(id: string, atRest: boolean, gate: VisibilityGate): ViewVisibility {
     const choice = preview?.visibility.get(id);
@@ -225,7 +256,7 @@ export function buildViewScene(
 
   function materialize(
     items: readonly RenderItem[], instance: ScreenInstance, parentId: string | null, parent: VisibilityGate,
-  ): ViewNode[] {
+  ): readonly ViewNode[] {
     const { owners, path, layers: instanceLayers, scope } = instance;
     const nodes: ViewNode[] = [];
     for (const original of items) {
@@ -234,8 +265,25 @@ export function buildViewScene(
         break;
       }
       if (path.length) embeddedItems++;
-      const item = scope ? applyInterface(original, scope, resolveAtRest) : original;
-      const id = path.length ? JSON.stringify([...path, item.id]) : item.id;
+      const id = path.length ? JSON.stringify([...path, original.id]) : original.id;
+      const former = live?.previous?.byId.get(id);
+      const reusable = former?.item.raw === original.raw ? former : undefined;
+      let item = original;
+      if (live) {
+        if (reusable && !live.dirty?.has(id)) {
+          item = reusable.item;
+          rememberReads(id, live.previous?.dependencies?.byNode.get(id) ?? []);
+        } else if (original.bindings.length) {
+          const reads: TagRef[] = [];
+          const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
+            scope?.tags?.context, (ref) => reads.push(ref));
+          rememberReads(id, reads);
+          item = scope ? applyInterface(original, scope, undefined, resolved)
+            : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);
+        }
+      } else if (scope) {
+        item = applyInterface(original, scope, resolveAtRest);
+      }
       const layer = item.layerId === undefined ? undefined : instanceLayers.get(item.layerId);
       const gate: VisibilityGate = layer ? {
         visible: parent.visible && layer.visible,
@@ -258,7 +306,6 @@ export function buildViewScene(
         ...(previewOpacity !== undefined ? { previewOpacity } : {}),
         children: materialize(item.children, instance, id, state),
       };
-      byId.set(id, node);
       for (const diagnostic of item.diagnostics) issues.push({ selectionId: id, ...diagnostic });
 
       const problem = (code: string, detail?: string, placeholder = true) => {
@@ -282,7 +329,9 @@ export function buildViewScene(
         else if (owners.includes(embedded)) problem("embed-cycle", detail);
         else if (owners.length > maxEmbedDepth || embeddedItems >= maxEmbeddedItems) problem("embed-limit", detail);
         else {
-          const nestedScope = item.kind === "faceplate" ? faceplateScope(embedded, item, owner) : undefined;
+          const nestedScope = item.kind === "faceplate" ? faceplateScope(embedded, item, owner, live && {
+            resolver: live.resolver, scope: JSON.stringify([screen.id, id]), upstreamScope: scope?.tags?.context.scope,
+          }) : undefined;
           node.embed = {
             screen: embedded,
             nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], id, state, nestedScope),
@@ -305,13 +354,32 @@ export function buildViewScene(
       } else if ((item.kind === "polyline" || item.kind === "polygon") && !item.points?.length) {
         problem("missing-shape-points", item.objectType);
       }
-      nodes.push(node);
+      const unchanged = reusable && node.item === reusable.item && node.children === reusable.children
+        && node.visible === reusable.visible && node.ownVisible === reusable.ownVisible
+        && node.hiddenByOverride === reusable.hiddenByOverride && node.previewOpacity === reusable.previewOpacity
+        && node.placeholder?.code === reusable.placeholder?.code && node.placeholder?.detail === reusable.placeholder?.detail
+        && node.embed?.screen === reusable.embed?.screen && node.embed?.nodes === reusable.embed?.nodes;
+      const final = unchanged ? reusable : node;
+      byId.set(id, final);
+      nodes.push(final);
     }
-    return nodes;
+    const previousChildren = parentId === null ? live?.previous?.nodes :
+      (items === live?.previous?.byId.get(parentId)?.embed?.screen.items
+        ? live?.previous?.byId.get(parentId)?.embed?.nodes : live?.previous?.byId.get(parentId)?.children);
+    return previousChildren?.length === nodes.length && nodes.every((node, index) => node === previousChildren[index])
+      ? previousChildren : nodes;
   }
 
   const nodes = materializeScreen(screen, [screen], [], null, { visible: true });
-  return { screen, nodes, byId, layers, visibility, issues, images };
+  return { screen, nodes, byId, layers, visibility, issues, images, ...(live && { dependencies }) };
+}
+
+export function updateViewScene(previous: ViewScene, model: RenderModel, entries: ReadonlyMap<string, BundleEntry>,
+  preview: ViewPreview | undefined, resolver: LiveResolver, changed: readonly TagRef[]): ViewScene {
+  const dirty = new Set(changed.flatMap((ref) => [...previous.dependencies?.byTag.get(tagRefKey(ref)) ?? []]));
+  return dirty.size
+    ? buildViewScene(previous.screen, model, entries, undefined, preview, { resolver, previous, dirty })
+    : previous;
 }
 
 const issueLabels: Readonly<Record<string, string>> = {

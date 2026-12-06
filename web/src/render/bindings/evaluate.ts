@@ -1,14 +1,17 @@
+import type { TagRef } from "./tagStore";
+
 export type TagValue = boolean | number | string | { readonly [member: string]: TagValue };
 
 export interface TagSample {
   name: string;
   dataType: string;
   startValue?: string;
-  source: "start" | "zero";
+  source: "start" | "zero" | "simulated";
   value: TagValue;
+  ref?: TagRef;
 }
 
-export type TagLookup = ReadonlyMap<string, TagSample>;
+export type TagLookup = Pick<ReadonlyMap<string, TagSample>, "get">;
 
 export interface RangeRow {
   from?: number | string | boolean;
@@ -37,7 +40,7 @@ export type BindingEvaluation =
   | { status: "resolved"; value: unknown; strategy: Strategy; message: string; tag?: TagSample }
   | { status: "unresolved"; code: "unresolved-tag" | "binding-not-evaluated"; message: string; tag?: TagSample };
 
-export function evaluateBinding(binding: Binding, tags: TagLookup): BindingEvaluation {
+export function evaluateBinding(binding: Binding, tags: TagLookup, live = false): BindingEvaluation {
   if (binding.kind === "unsupported") return notEvaluated(binding.reason);
   if (binding.kind === "flashing") {
     return binding.first == null
@@ -48,10 +51,10 @@ export function evaluateBinding(binding: Binding, tags: TagLookup): BindingEvalu
   const tag = tags.get(binding.name);
   if (!tag) {
     const name = binding.name || "(unnamed)";
-    return { status: "unresolved", code: "unresolved-tag", message: `Tag ${name} has no at-rest value.` };
+    return { status: "unresolved", code: "unresolved-tag", message: `Tag ${name} has no ${live ? "current" : "at-rest"} value.` };
   }
 
-  const source = tag.source === "start" ? "start value" : "typed zero";
+  const source = { start: "start value", zero: "typed zero", simulated: "simulated value" }[tag.source];
   const label = `${tag.name} · ${source}`;
   const converter = binding.converter;
   if (!converter) return { status: "resolved", value: tag.value, strategy: "direct", message: label, tag };
