@@ -104,7 +104,7 @@ export function BundleView({ state }: { state: BundleState }) {
       {state.status === "ready" && (
         <>
           <BundleSummary bundle={state.bundle} />
-          {state.bundle.screens.length > 0 && <BundleInspector bundle={state.bundle} />}
+          {state.bundle.screens.length > 0 && <BundleInspector key={state.openId} bundle={state.bundle} />}
           {state.bundle.inventory !== null && <Report inventory={state.bundle.inventory} />}
         </>
       )}
