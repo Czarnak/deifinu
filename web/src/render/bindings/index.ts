@@ -174,7 +174,8 @@ export function createLiveResolver(store: TagStore, lists?: BundleListsIndex | n
       }
       if (value != null) return { value, ...(dataType && { dataType }) };
       if (!dataType) return undefined;
-      const defaultValue = /bool$/i.test(dataType) ? false : /(?:string|char)(?:\[\d+\])?$/i.test(dataType) ? "" : 0;
+      const emptyText = /(?:string|char)(?:\[\d+\])?$/i.test(dataType) || /^Ref\s*,\s*0x1a$/i.test(dataType);
+      const defaultValue = /bool$/i.test(dataType) ? false : emptyText ? "" : 0;
       return { value: defaultValue, dataType };
     },
   };

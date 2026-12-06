@@ -106,4 +106,14 @@ describe("live scene dependency updates", () => {
     expect(byName("Flashing range")?.bindingResults?.BackColor).toMatchObject({ flash: { rate: "fast", active: true } });
     expect(byName("Flashing light")?.style.fill).not.toEqual(firstColor);
   });
+
+  it("uses empty text for an unset compiled text reference", () => {
+    const store = new TagStore([], "en-US");
+    const runtime = createLiveResolver(store);
+    const input = {
+      raw: {}, bindings: [], dialect: "screen" as const, sourcePath: "Test.screen.hmi.yml", converters: {},
+    };
+    const value = runtime.readInterface(input, store.screenScope(input.sourcePath), "Caption", null, "Ref, 0x1A", () => {});
+    expect(value).toEqual({ value: "", dataType: "Ref, 0x1A" });
+  });
 });

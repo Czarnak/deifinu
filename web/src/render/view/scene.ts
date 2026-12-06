@@ -114,9 +114,10 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
   const aliases = new Map<string, string>();
   const dataTypes = new Map<string, string>();
   for (const raw of definition.interfaceDefinitions ?? []) {
-    const { name, localTagName, dataType } = record(raw);
+    const { name, localTagName, dataType, typeSpecifier } = record(raw);
     if (typeof name !== "string") continue;
-    if (typeof dataType === "string") dataTypes.set(name, dataType);
+    const type = typeof dataType === "string" ? dataType : typeof typeSpecifier === "string" ? typeSpecifier : undefined;
+    if (type !== undefined) dataTypes.set(name, type);
     if (typeof localTagName !== "string") continue;
     const tag = record(interfaceValues[name]).tag;
     if (typeof tag === "string" && tag) aliases.set(localTagName, tag);
