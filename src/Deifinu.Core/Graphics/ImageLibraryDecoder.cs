@@ -8,16 +8,21 @@ namespace Deifinu.Core.Graphics;
 
 public sealed record DecodedGraphic(int Id, string Format, int? Width, int? Height, byte[] Data, string Sha256);
 
+/// <summary>When truncated, the skipped count is a lower bound.</summary>
 public sealed record ImageLibraryDecodeResult(
     IReadOnlyList<DecodedGraphic> Graphics,
     IReadOnlyList<GraphicsDiagnostic> Diagnostics,
-    int SkippedCount
+    int SkippedCount,
+    bool Truncated = false
 );
 
 /// <summary>Reads the neutral resource library from RDF2XML output.</summary>
 public static class ImageLibraryDecoder
 {
     public const int DefaultMaximumImageBytes = 32 * 1024 * 1024;
+    // Keep these ceilings in step with the maximum bundle size and entry count.
+    public const long DefaultMaximumTotalImageBytes = 128L * 1024 * 1024;
+    public const int DefaultMaximumEntries = 8192;
     private const string RdfNamespace = "http://www.siemens.com/rdf";
     private const string XmlSchemaInstance = "http://www.w3.org/2001/XMLSchema-instance";
     private const string SvgNamespace = "http://www.w3.org/2000/svg";
@@ -26,16 +31,23 @@ public static class ImageLibraryDecoder
     public static ImageLibraryDecodeResult Decode(
         Stream neutralLibraryXml,
         CancellationToken cancellationToken = default,
-        int maximumImageBytes = DefaultMaximumImageBytes
+        int maximumImageBytes = DefaultMaximumImageBytes,
+        long maximumTotalImageBytes = DefaultMaximumTotalImageBytes,
+        int maximumEntries = DefaultMaximumEntries
     )
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumImageBytes);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumTotalImageBytes);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumEntries);
         cancellationToken.ThrowIfCancellationRequested();
         using var reader = OpenLibrary(neutralLibraryXml);
         var graphics = new Dictionary<int, DecodedGraphic>();
         var seenIds = new HashSet<int>();
         var diagnostics = new List<GraphicsDiagnostic>();
         var skipped = 0;
+        var entriesRead = 0;
+        var retainedBytes = 0L;
+        var truncated = false;
 
         while (reader.Read())
         {
@@ -43,6 +55,17 @@ public static class ImageLibraryDecoder
             if (!IsImageEntry(reader))
                 continue;
 
+            if (entriesRead == maximumEntries)
+            {
+                diagnostics.Add(new(
+                    "image-library-limit-reached",
+                    $"The neutral image library exceeds the {maximumEntries}-entry limit. The total number of skipped entries is unknown."
+                ));
+                truncated = true;
+                break;
+            }
+
+            entriesRead++;
             var entry = ReadEntry(reader, maximumImageBytes, cancellationToken);
             if (entry.Id is not { } id)
             {
@@ -54,13 +77,30 @@ public static class ImageLibraryDecoder
             if (!seenIds.Add(id))
             {
                 diagnostics.Add(new("duplicate-graphic-id", $"Image ID {id} appears more than once in the neutral library.", id));
-                skipped += graphics.Remove(id) ? 2 : 1;
+                if (graphics.Remove(id, out var previous))
+                {
+                    retainedBytes -= previous.Data.LongLength;
+                    skipped++;
+                }
+                skipped++;
                 continue;
             }
 
             if (entry.Graphic is { } graphic)
             {
+                if (graphic.Data.LongLength > maximumTotalImageBytes - retainedBytes)
+                {
+                    diagnostics.Add(new(
+                        "image-library-limit-reached",
+                        $"Image ID {id} would exceed the {maximumTotalImageBytes}-byte library limit. The total number of skipped entries is unknown.",
+                        id
+                    ));
+                    truncated = true;
+                    break;
+                }
+
                 graphics.Add(id, graphic);
+                retainedBytes += graphic.Data.LongLength;
                 continue;
             }
 
@@ -68,7 +108,9 @@ public static class ImageLibraryDecoder
             skipped++;
         }
 
-        return new(graphics.Values.OrderBy(graphic => graphic.Id).ToArray(), diagnostics, skipped);
+        if (truncated)
+            skipped++;
+        return new(graphics.Values.OrderBy(graphic => graphic.Id).ToArray(), diagnostics, skipped, truncated);
     }
 
     public static GraphicsDiagnostic? InspectLanguageLibrary(

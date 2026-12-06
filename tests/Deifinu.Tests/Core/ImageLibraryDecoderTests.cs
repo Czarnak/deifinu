@@ -143,6 +143,71 @@ public sealed class ImageLibraryDecoderTests
     }
 
     [Fact]
+    public void StopsAfterExceedingTheTotalRetainedImageBytes()
+    {
+        using var xml = Library(
+            Entry("1", "PNG,5", Base64(Png)),
+            Entry("2", "PNG,5", Base64(Gzip(Png))),
+            Entry("3", "PNG,5", Base64(Png)),
+            Entry("4", "PNG,5", "invalid but unread")
+        );
+
+        var result = ImageLibraryDecoder.Decode(xml, maximumTotalImageBytes: 2L * Png.Length);
+
+        Assert.Equal(new[] { 1, 2 }, result.Graphics.Select(graphic => graphic.Id));
+        Assert.Equal(1, result.SkippedCount);
+        Assert.True(result.Truncated);
+        var diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal("image-library-limit-reached", diagnostic.Code);
+        Assert.Equal(3, diagnostic.Id);
+        Assert.Contains("unknown", diagnostic.Message);
+    }
+
+    [Fact]
+    public void EntryLimitIncludesMalformedEntriesAndDoesNotReadTheNextPayload()
+    {
+        using var xml = Library(
+            Entry("1", "PNG,5", Base64(Png)),
+            Entry("2", "PNG,5", "bad!"),
+            Entry("3", "PNG,5", "invalid but unread"),
+            Entry("4", "PNG,5", Base64(Png))
+        );
+
+        var result = ImageLibraryDecoder.Decode(xml, maximumEntries: 2);
+
+        Assert.Equal(1, Assert.Single(result.Graphics).Id);
+        Assert.Equal(2, result.SkippedCount);
+        Assert.True(result.Truncated);
+        Assert.Collection(
+            result.Diagnostics,
+            diagnostic => Assert.Equal("unreadable-graphic", diagnostic.Code),
+            diagnostic =>
+            {
+                Assert.Equal("image-library-limit-reached", diagnostic.Code);
+                Assert.Contains("2-entry", diagnostic.Message);
+                Assert.Contains("unknown", diagnostic.Message);
+            }
+        );
+    }
+
+    [Fact]
+    public void BytesFreedByDuplicateIdsCanBeUsedByLaterEntries()
+    {
+        using var xml = Library(
+            Entry("1", "PNG,5", Base64(Png)),
+            Entry("1", "PNG,5", Base64(Png)),
+            Entry("2", "PNG,5", Base64(Png))
+        );
+
+        var result = ImageLibraryDecoder.Decode(xml, maximumTotalImageBytes: Png.Length, maximumEntries: 3);
+
+        Assert.Equal(2, Assert.Single(result.Graphics).Id);
+        Assert.Equal(2, result.SkippedCount);
+        Assert.False(result.Truncated);
+        Assert.Equal("duplicate-graphic-id", Assert.Single(result.Diagnostics).Code);
+    }
+
+    [Fact]
     public void RejectsATruncatedGzipEvenIfItInflatesACompleteImage()
     {
         var gzippedPng = Gzip(Png);
