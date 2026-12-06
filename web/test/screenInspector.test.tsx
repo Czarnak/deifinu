@@ -1,3 +1,7 @@
+// @vitest-environment jsdom
+
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FaceplateDefinition } from "../src/components/FaceplateDefinition";
@@ -38,6 +42,24 @@ function screen(children: ScreenNode[]): ScreenView {
 }
 
 describe("ScreenInspector", () => {
+  it("can reveal hidden objects in the interactive wireframe", () => {
+    const demo = screen([node("hidden", { visible: false })]);
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const root = createRoot(mount);
+    try {
+      flushSync(() => root.render(<ScreenInspector screens={[demo]} />));
+      const toggle = mount.querySelector<HTMLInputElement>("input[type=checkbox]");
+      expect(toggle).not.toBeNull();
+      expect(mount.querySelector('[data-wireframe-node="hidden"]')).toBeNull();
+      flushSync(() => toggle?.click());
+      expect(mount.querySelector('[data-wireframe-node="hidden"]')).not.toBeNull();
+    } finally {
+      root.unmount();
+      mount.remove();
+    }
+  });
+
   it("draws overlapping objects in saved order and keeps hidden objects in the tree", () => {
     const demo = screen([
       node("layer", {
