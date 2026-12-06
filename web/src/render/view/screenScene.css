@@ -1,0 +1,98 @@
+.render-screen {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.render-item {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+
+.render-item--group {
+  pointer-events: none;
+}
+
+.render-item--hidden {
+  filter: grayscale(1) contrast(.65);
+}
+
+.render-item--selected {
+  outline: 2px solid #176ccc;
+  outline-offset: -1px;
+}
+
+.render-item--fallback::after {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  border: 1px solid #805100;
+  background-color: #ffba37;
+  content: "";
+  pointer-events: none;
+}
+
+.render-shape,
+.render-text,
+.render-bitmap,
+.render-placeholder,
+.render-embed {
+  position: absolute;
+  inset: 0;
+}
+
+.render-shape {
+  display: block;
+  overflow: visible;
+}
+
+.render-text {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.render-text__value {
+  min-width: 0;
+}
+
+.render-bitmap {
+  width: 100%;
+  height: 100%;
+}
+
+.render-bitmap--tiled {
+  background-position: left top;
+  background-repeat: repeat;
+}
+
+.render-placeholder {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px dashed #767e8a;
+  padding: 2px 3px;
+  background: #e8ebee;
+  color: #303943;
+  font: 11px/1.2 Arial, sans-serif;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.render-embed,
+.render-embed__screen {
+  overflow: hidden;
+}
+
+.render-embed__screen {
+  position: absolute;
+  transform-origin: 0 0;
+}

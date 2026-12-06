@@ -1,0 +1,234 @@
+import type { BundleEntry } from "../../bundle";
+import type { AtRestResolver, FaceplateTagContext } from "../bindings";
+import {
+  applyRenderProperties,
+  type RawProperties,
+  type RenderDiagnostic,
+  type RenderItem,
+  type RenderModel,
+  type RenderScreen,
+} from "../normalize";
+import { supportsIoFormat } from "./formatIo";
+
+export interface ViewIssue {
+  code: string;
+  selectionId: string;
+  detail?: string;
+  message?: string;
+  property?: string;
+}
+
+export interface ViewNode {
+  id: string;
+  parentId: string | null;
+  item: RenderItem;
+  visible: boolean;
+  children: readonly ViewNode[];
+  embed?: { screen: RenderScreen; nodes: readonly ViewNode[] };
+  placeholder?: ViewIssue;
+}
+
+export interface ViewScene {
+  screen: RenderScreen;
+  nodes: readonly ViewNode[];
+  byId: ReadonlyMap<string, ViewNode>;
+  issues: readonly ViewIssue[];
+  images: ReadonlyMap<string, BundleEntry>;
+}
+
+const maxEmbedDepth = 8;
+const maxEmbeddedItems = 12_000;
+
+interface FaceplateScope {
+  interfaceValues: RawProperties;
+  tags?: { context: FaceplateTagContext; localTags: readonly unknown[] };
+}
+
+function record(value: unknown): RawProperties {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as RawProperties : {};
+}
+
+function faceplateScope(definition: RenderScreen, container: RenderItem, owner: RenderScreen): FaceplateScope {
+  const interfaceValues: RawProperties = { ...definition.interfaceDefaults, ...container.faceplate?.interface };
+  const aliases = new Map<string, string>();
+  for (const raw of definition.interfaceDefinitions ?? []) {
+    const { name, localTagName } = record(raw);
+    if (typeof name !== "string" || typeof localTagName !== "string") continue;
+    const tag = record(interfaceValues[name]).tag;
+    if (typeof tag === "string" && tag) aliases.set(localTagName, tag);
+  }
+  if (!definition.localTags?.length || !aliases.size) return { interfaceValues };
+  return {
+    interfaceValues,
+    tags: { localTags: definition.localTags, context: { sourcePath: owner.sourcePath, tagAliases: Object.fromEntries(aliases) } },
+  };
+}
+
+function applyInterface(item: RenderItem, scope: FaceplateScope, resolveAtRest?: AtRestResolver): RenderItem {
+  const { interfaceValues, tags } = scope;
+  const rest = tags && resolveAtRest?.({
+    raw: item.raw,
+    bindings: item.bindings,
+    dialect: item.dialect,
+    sourcePath: item.sourcePath,
+    converters: {},
+    localTags: tags.localTags,
+  }, tags.context);
+  const overrides = new Map(Object.entries(rest?.overrides ?? {}));
+  const diagnostics: RenderDiagnostic[] = [...rest?.diagnostics ?? []];
+
+  for (const [property, rawLink] of Object.entries(record(item.raw.dynamics))) {
+    const link = record(rawLink);
+    if (link.dynamicType !== "PropertyLinkDynamic") continue;
+    const name = record(record(link.propertyLinkDynamic).optionalName).name;
+    if (link.valueConverter != null) {
+      diagnostics.push({ code: "unsupported-property-link", property, message: "The property link has a converter." });
+    } else if (typeof name !== "string" || !Object.hasOwn(interfaceValues, name)) {
+      diagnostics.push({ code: "unresolved-property-link", property, message: "The interface property is missing." });
+    } else {
+      overrides.set(property, interfaceValues[name]);
+    }
+  }
+  if (!overrides.size && !diagnostics.length && !rest?.results) return item;
+  const previous = !rest?.results ? item : {
+    ...item,
+    diagnostics: item.diagnostics.filter(({ code, property }) => {
+      return !property || !Object.hasOwn(rest.results ?? {}, property)
+        || (code !== "binding-not-evaluated" && code !== "unresolved-tag");
+    }),
+  };
+  return applyRenderProperties(previous, Object.fromEntries(overrides), diagnostics, rest?.results);
+}
+
+function relativePath(value: string) {
+  return value.replaceAll("\\", "/").replace(/^\/+/, "");
+}
+
+function resolveScreen(screens: readonly RenderScreen[], owner: RenderScreen, reference: string) {
+  const path = relativePath(reference);
+  if (!path) return undefined;
+  const exact = screens.find((candidate) => relativePath(candidate.sourcePath) === path);
+  if (exact) return exact;
+
+  const name = path.split("/").at(-1)?.replace(/\.screen\.hmi\.ya?ml$/i, "");
+  const byName = screens.filter((candidate) => candidate.name === name);
+  if (byName.length < 2) return byName[0];
+  const folder = relativePath(owner.sourcePath).split("/").slice(0, -1).join("/");
+  const local = byName.filter((candidate) => relativePath(candidate.sourcePath).split("/").slice(0, -1).join("/") === folder);
+  return local.length === 1 ? local[0] : undefined;
+}
+
+const rasterTypes: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  gif: "image/gif",
+  avif: "image/avif",
+  ico: "image/x-icon",
+};
+
+export function rasterMime(path: string): string | undefined {
+  const extension = path.split(".").at(-1)?.toLowerCase() ?? "";
+  return Object.hasOwn(rasterTypes, extension) ? rasterTypes[extension] : undefined;
+}
+
+export function buildViewScene(
+  screen: RenderScreen,
+  model: RenderModel,
+  entries: ReadonlyMap<string, BundleEntry>,
+  resolveAtRest?: AtRestResolver,
+): ViewScene {
+  const byId = new Map<string, ViewNode>();
+  const issues: ViewIssue[] = [];
+  const images = new Map<string, BundleEntry>();
+  let embeddedItems = 0;
+
+  function materialize(
+    items: readonly RenderItem[], owners: readonly RenderScreen[], path: readonly string[],
+    parentId: string | null, parentVisible: boolean, scope?: FaceplateScope,
+  ): ViewNode[] {
+    const nodes: ViewNode[] = [];
+    for (const original of items) {
+      if (path.length && embeddedItems >= maxEmbeddedItems) {
+        issues.push({ code: "embed-limit", selectionId: parentId ?? screen.id });
+        break;
+      }
+      if (path.length) embeddedItems++;
+      const item = scope ? applyInterface(original, scope, resolveAtRest) : original;
+      const id = path.length ? JSON.stringify([...path, item.id]) : item.id;
+      const visible = parentVisible && item.visible;
+      const node: ViewNode = {
+        id,
+        parentId,
+        item,
+        visible,
+        children: materialize(item.children, owners, path, id, visible, scope),
+      };
+      byId.set(id, node);
+      for (const diagnostic of item.diagnostics) issues.push({ selectionId: id, ...diagnostic });
+
+      const problem = (code: string, detail?: string, placeholder = true) => {
+        const issue: ViewIssue = { code, selectionId: id, ...(detail !== undefined && { detail }) };
+        if (!item.diagnostics.some((diagnostic) => diagnostic.code === code)) issues.push(issue);
+        if (placeholder) node.placeholder = issue;
+      };
+      if (item.kind === "faceplate" || item.kind === "window") {
+        const owner = owners.at(-1) ?? screen;
+        const definitionPath = item.faceplate?.definitionPath;
+        const windowName = item.window?.screenName ?? "";
+        const embedded = item.kind === "faceplate"
+          ? (definitionPath ? model.faceplates.get(definitionPath) : undefined)
+          : resolveScreen(model.screens, owner, windowName);
+        const detail = item.faceplate?.type || windowName;
+        if (!embedded) problem(item.kind === "faceplate" ? "missing-faceplate" : "missing-screen", detail);
+        else if (owners.includes(embedded)) problem("embed-cycle", detail);
+        else if (owners.length > maxEmbedDepth || embeddedItems >= maxEmbeddedItems) problem("embed-limit", detail);
+        else {
+          const nestedScope = item.kind === "faceplate" ? faceplateScope(embedded, item, owner) : undefined;
+          node.embed = {
+            screen: embedded,
+            nodes: materialize(embedded.items, [...owners, embedded], [...path, item.id], id, visible, nestedScope),
+          };
+        }
+      } else if (item.kind === "graphic") {
+        const imagePath = item.image?.path;
+        const entry = imagePath && entries.get(imagePath);
+        if (imagePath && entry && entry.readBytes && rasterMime(imagePath)) images.set(imagePath, entry);
+        else problem("missing-graphic", item.image?.name);
+      } else if (item.kind === "symbolic-io") {
+        problem("missing-text-list", typeof item.raw.ResourceList === "string" ? item.raw.ResourceList : undefined);
+      } else if (item.kind === "unsupported") {
+        problem("unsupported-item", item.objectType);
+      } else if (item.kind === "io" && item.field && !supportsIoFormat(item.field.format)) {
+        problem("unsupported-io-format", item.field.format, false);
+      } else if ((item.kind === "polyline" || item.kind === "polygon") && !item.points?.length) {
+        problem("missing-shape-points", item.objectType);
+      }
+      nodes.push(node);
+    }
+    return nodes;
+  }
+
+  const nodes = materialize(screen.items, [screen], [], null, true);
+  return { screen, nodes, byId, issues, images };
+}
+
+const issueLabels: Readonly<Record<string, string>> = {
+  "missing-faceplate": "Faceplate unavailable",
+  "missing-screen": "Screen unavailable",
+  "embed-cycle": "Recursive screen or faceplate",
+  "embed-limit": "Embedded screen or faceplate limit reached",
+  "missing-graphic": "Graphic unavailable",
+  "graphic-read": "Graphic could not be loaded",
+  "missing-text-list": "Text list unavailable",
+  "unsupported-item": "Unsupported item",
+  "unsupported-io-format": "Unsupported I/O format",
+  "missing-shape-points": "Shape points unavailable",
+};
+
+export function viewIssueText({ code, message, detail }: ViewIssue): string {
+  const label = message ?? (Object.hasOwn(issueLabels, code) ? issueLabels[code] : undefined) ?? code;
+  return detail ? `${label} · ${detail}` : label;
+}

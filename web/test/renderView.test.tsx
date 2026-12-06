@@ -1,0 +1,258 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createAtRestResolver } from "../src/render/bindings";
+import type { RenderItem, RenderModel, RenderScreen } from "../src/render/normalize";
+import { buildViewScene, ScreenScene } from "../src/render/view";
+import { embedTransform } from "../src/render/view/ScreenScene";
+import { formatIoOutput, supportsIoFormat } from "../src/render/view/formatIo";
+import { ellipticalPath } from "../src/render/view/shapes";
+
+function item(id: string, kind: RenderItem["kind"], values: Partial<RenderItem> = {}): RenderItem {
+  return {
+    id,
+    name: id,
+    sourcePath: "screen.screen.hmi.yml",
+    objectType: kind,
+    dialect: "screen",
+    kind,
+    layer: 0,
+    order: 0,
+    box: { x: 8, y: 12, width: 100, height: 40 },
+    visible: true,
+    style: {
+      fill: "#fff",
+      fillPattern: "solid",
+      alternateFill: "#ddd",
+      tertiaryFill: "#eee",
+      stroke: "#000",
+      strokeWidth: 1,
+      dash: [],
+      opacity: 1,
+      font: { family: "Arial", size: 12, bold: false, italic: false, strikethrough: false, underline: false },
+      color: "#000",
+      horizontalAlign: "left",
+      verticalAlign: "top",
+      padding: [1, 2, 1, 2],
+      wrap: false,
+      multiline: false,
+      trim: "clip",
+      radius: 0,
+    },
+    raw: {},
+    effective: {},
+    bindings: [],
+    provenance: {},
+    children: [],
+    diagnostics: [],
+    ...values,
+  };
+}
+
+function screen(name: string, items: readonly RenderItem[], values: Partial<RenderScreen> = {}): RenderScreen {
+  return {
+    id: name,
+    name,
+    sourcePath: `${name}.screen.hmi.yml`,
+    width: 400,
+    height: 260,
+    background: "#fafafa",
+    languages: ["en-US", "pl-PL"],
+    items,
+    provenance: {},
+    ...values,
+  };
+}
+
+describe("static screen view", () => {
+  let host: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses local geometry, switches language, and selects the original item ID", () => {
+    const shape = item("border", "rectangle", { transform: { angle: 30, pivotX: 3, pivotY: 10 } });
+    const caption = item("title", "text", {
+      text: { "en-US": "Pressure", "pl-PL": "Ciśnienie" },
+      provenance: { Font: "fallback" },
+    });
+    const main = screen("Example", [shape, caption]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const selectItem = vi.fn<(id: string) => void>();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={selectItem} />));
+
+    const surface = host.querySelector<HTMLElement>("[data-render-screen]");
+    const rectangle = host.querySelector<HTMLElement>('[data-render-item="border"]');
+    const outline = rectangle?.querySelector("rect");
+    expect(surface?.style.width).toBe("400px");
+    expect(rectangle?.style.left).toBe("8px");
+    expect(rectangle?.style.transformOrigin).toBe("3px 10px");
+    expect(outline?.getAttribute("width")).toBe("99");
+    expect(host.textContent).toContain("Pressure");
+    const title = host.querySelector<HTMLElement>('[data-render-item="title"]');
+    act(() => title?.click());
+    expect(selectItem).toHaveBeenCalledWith("title");
+
+    act(() => root.render(
+      <ScreenScene scene={scene} language="pl-PL" selection="title" selectItem={selectItem} highlightFallbacks />,
+    ));
+    expect(host.textContent).toContain("Ciśnienie");
+    expect(rectangle?.querySelector("rect")).toBe(outline);
+    expect(title?.dataset.renderSelected).toBe("true");
+    expect(title?.classList.contains("render-item--fallback")).toBe(true);
+  });
+
+  it("qualifies nested IDs, applies each instance's linked text, and stops a screen cycle", () => {
+    const definitionPath = "faceplates/label/definition.json";
+    const windowItem = item("outer", "window", { window: { screenName: "Inside" } });
+    const main = screen("Outside", [windowItem]);
+    const inside = screen("Inside", [
+      item("label-a", "faceplate", {
+        faceplate: { type: "Label", definitionPath, interface: { Heading: { "en-US": "Instance text" } } },
+      }),
+      item("label-b", "faceplate", {
+        faceplate: { type: "Label", definitionPath, interface: {} },
+      }),
+      item("return", "window", { window: { screenName: "Outside" } }),
+    ]);
+    const definition = screen("Label", [
+      item("heading", "text", {
+        dialect: "faceplate",
+        raw: {
+          dynamics: {
+            Text: {
+              dynamicType: "PropertyLinkDynamic",
+              propertyLinkDynamic: { optionalName: { name: "Heading" } },
+            },
+          },
+        },
+      }),
+    ], { width: 60, height: 30, interfaceDefaults: { Heading: { "en-US": "Default text" } } });
+    const model: RenderModel = { screens: [main, inside], faceplates: new Map([[definitionPath, definition]]) };
+    const scene = buildViewScene(main, model, new Map());
+    const selectItem = vi.fn<(id: string) => void>();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={selectItem} />));
+
+    const headings = [...host.querySelectorAll<HTMLElement>('[data-render-kind="text"]')];
+    expect(headings.map((heading) => heading.textContent)).toEqual(["Instance text", "Default text"]);
+    expect(new Set(headings.map((heading) => heading.dataset.renderItem)).size).toBe(2);
+    expect(scene.issues).toContainEqual({ code: "embed-cycle", selectionId: '["outer","return"]', detail: "Outside" });
+    act(() => headings[0]?.click());
+    expect(selectItem).toHaveBeenCalledWith('["outer","label-a","heading"]');
+    expect(host.querySelectorAll("[data-render-embed]")).toHaveLength(3);
+  });
+
+  it("selects hidden diagnostics without painting the hidden item", () => {
+    const missing = item("graphic", "graphic", {
+      visible: false,
+      image: { name: "Example bitmap", stretch: "uniform" },
+    });
+    const main = screen("Example", [missing]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    expect(scene.issues).toContainEqual({ code: "missing-graphic", selectionId: "graphic", detail: "Example bitmap" });
+    const selectItem = vi.fn<(id: string) => void>();
+
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection="graphic" selectItem={selectItem} />));
+    expect(host.querySelector('[data-render-item="graphic"]')?.getAttribute("data-render-selected")).toBe("true");
+    expect(host.textContent).not.toContain("Example bitmap");
+    act(() => root.render(
+      <ScreenScene scene={scene} language="en-US" selection="graphic" selectItem={selectItem} showHidden />,
+    ));
+    expect(host.textContent).toContain("Example bitmap");
+  });
+
+  it("loads shared bitmap bytes once and revokes their object URL on disposal", async () => {
+    const makeUrl = vi.fn(() => "blob:http://localhost/graphic");
+    const revokeUrl = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static override createObjectURL = makeUrl;
+      static override revokeObjectURL = revokeUrl;
+    });
+    vi.stubGlobal("Image", class {
+      src = "";
+      decode = () => Promise.resolve();
+    });
+    const path = "art/logo.png";
+    const readBytes = vi.fn(() => Promise.resolve(Uint8Array.of(0, 1, 2)));
+    const image = { name: "Example bitmap", path, stretch: "uniform" } as const;
+    const main = screen("Example", [item("a", "graphic", { image }), item("b", "graphic", { image })]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map([
+      [path, { path, read: () => Promise.resolve(""), readBytes }],
+    ]));
+    const next = screen("Other", []);
+    const otherScene = buildViewScene(next, { screens: [next], faceplates: new Map() }, new Map());
+    const selectItem = vi.fn<(id: string) => void>();
+    await act(async () => {
+      root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={selectItem} />);
+      await Promise.resolve();
+    });
+    expect(host.querySelectorAll("img")).toHaveLength(2);
+    expect(readBytes).toHaveBeenCalledTimes(1);
+    expect(makeUrl).toHaveBeenCalledTimes(1);
+    act(() => root.render(<ScreenScene scene={otherScene} language="en-US" selection={null} selectItem={selectItem} />));
+    expect(revokeUrl).toHaveBeenCalledWith("blob:http://localhost/graphic");
+  });
+});
+
+it("centres aspect-ratio embeds and stretches independently when selected", () => {
+  const box = { width: 100, height: 100 };
+  const reference = { width: 200, height: 100 };
+  expect(embedTransform(box, reference, false)).toEqual({ x: 0, y: 25, scaleX: 0.5, scaleY: 0.5 });
+  expect(embedTransform(box, reference, true)).toEqual({ x: 0, y: 0, scaleX: 0.5, scaleY: 1 });
+});
+
+it("evaluates aliased faceplate tags in the scope of the containing screen", () => {
+  const definitionPath = "faceplates/value/definition.json";
+  const main = screen("Example", [
+    item("instance", "faceplate", {
+      faceplate: { type: "Value", definitionPath, interface: { Input: { tag: "Sensor" } } },
+    }),
+  ], { sourcePath: "Device/Screens/example.screen.hmi.yml" });
+  const definition = screen("Value", [
+    item("value", "io", {
+      dialect: "faceplate",
+      raw: { dynamics: { ProcessValue: { dynamicType: "TagDynamic", tagDynamic: { tag: { name: "Value" } } } } },
+    }),
+  ], {
+    interfaceDefinitions: [{ name: "Input", localTagName: "Value" }],
+    localTags: [{ name: "Value", dataType: "Real" }],
+  });
+  const atRest = createAtRestResolver([{
+    path: "source/Device/HMI Tags/Signals.yml",
+    name: "Signals",
+    tags: [{ name: "Sensor", dataType: "Real", startValue: "27.5", members: [] }],
+  }]);
+  const scene = buildViewScene(main, { screens: [main], faceplates: new Map([[definitionPath, definition]]) }, new Map(), atRest);
+  const rendered = scene.byId.get('["instance","value"]')?.item;
+  expect(rendered?.field?.value).toBe(27.5);
+  expect(rendered?.bindingResults?.ProcessValue?.status).toBe("resolved");
+});
+
+it("localizes numeric I/O formats and keeps static values for unknown formats", () => {
+  expect(formatIoOutput(13.5, "{F1} °C", "en-US")).toBe("13.5 °C");
+  expect(formatIoOutput(13.5, "{F1} °C", "pl-PL")).toBe("13,5 °C");
+  expect(formatIoOutput(5, "{0000}", "en-US")).toBe("0005");
+  expect(supportsIoFormat("{D,long}")).toBe(false);
+  expect(formatIoOutput(20, "{D,long}", "en-US")).toBe("20");
+});
+
+it("uses separate SVG arc commands for a full turn and closes segments to the ellipse centre", () => {
+  const full = ellipticalPath(80, 40, 0, 360, false);
+  const segment = ellipticalPath(80, 40, 0, 90, true);
+  expect(full.match(/ A /g)).toHaveLength(2);
+  expect(full.startsWith("M 80 20")).toBe(true);
+  expect(segment.endsWith("L 40 20 Z")).toBe(true);
+});
