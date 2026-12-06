@@ -1,0 +1,18 @@
+#Version: 2.0
+TextLibraries:
+  TextLibrary:
+    DefaultLanguage: en-US
+    Languages: [en-US, pl-PL]
+    Entries:
+      Title:
+        ObjectType: HmiText
+        Text: [Mixer cell, Stanowisko mieszania]
+      Window:
+        ObjectType: HmiText
+        Text: [Process overview, Przegląd procesu]
+      Rotation:
+        ObjectType: HmiText
+        Text: [Layer overlap, Nakładanie warstw]
+      Caption:
+        ObjectType: HmiText
+        Text: [Status module, Moduł stanu]

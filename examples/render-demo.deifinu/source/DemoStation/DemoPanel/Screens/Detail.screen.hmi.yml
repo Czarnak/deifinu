@@ -1,0 +1,61 @@
+#Version: 2.0
+{
+  "Screens": {
+    "Detail": {
+      "ObjectType": "HmiScreen",
+      "Width": "260",
+      "Height": "150",
+      "BackColor": "0xFFDCEBED",
+      "Layers": {
+        "Layer_0": {
+          "ObjectType": "HmiLayerPart",
+          "Layer": "0",
+          "Items": {
+            "Detail surface": {
+              "ObjectType": "HmiRectangle",
+              "Left": "0",
+              "Top": "0",
+              "Width": "260",
+              "Height": "150",
+              "BackColor": "0xFFDCEBED",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0x00000000",
+              "BorderWidth": "1"
+            },
+            "Track": {
+              "ObjectType": "HmiRectangle",
+              "Left": "53",
+              "Top": "69",
+              "Width": "154",
+              "Height": "15",
+              "BackColor": "0xFF527C8C",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0x00000000",
+              "BorderWidth": "1"
+            },
+            "Left wheel": {
+              "ObjectType": "HmiEllipse",
+              "Left": "18",
+              "Top": "57",
+              "Width": "38",
+              "Height": "38",
+              "BackColor": "0xFF64B89C",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0"
+            },
+            "Right wheel": {
+              "ObjectType": "HmiEllipse",
+              "Left": "204",
+              "Top": "57",
+              "Width": "38",
+              "Height": "38",
+              "BackColor": "0xFF64B89C",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0"
+            }
+          }
+        }
+      }
+    }
+  }
+}

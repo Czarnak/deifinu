@@ -1,0 +1,149 @@
+{
+  "name": "Detail",
+  "sourcePath": "DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml",
+  "width": 260,
+  "height": 150,
+  "root": {
+    "id": "1",
+    "name": "Detail",
+    "objectType": "HmiScreen",
+    "kind": "screen",
+    "visible": true,
+    "faceplateType": null,
+    "properties": {
+      "ObjectType": "HmiScreen",
+      "Width": "260",
+      "Height": "150",
+      "BackColor": "0xFFDCEBED"
+    },
+    "geometry": null,
+    "children": [
+      {
+        "id": "2",
+        "name": "Layer_0",
+        "objectType": "HmiLayerPart",
+        "kind": "layer",
+        "visible": true,
+        "faceplateType": null,
+        "properties": {
+          "ObjectType": "HmiLayerPart",
+          "Layer": "0"
+        },
+        "geometry": null,
+        "children": [
+          {
+            "id": "3",
+            "name": "Detail surface",
+            "objectType": "HmiRectangle",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiRectangle",
+              "Left": "0",
+              "Top": "0",
+              "Width": "260",
+              "Height": "150",
+              "BackColor": "0xFFDCEBED",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0x00000000",
+              "BorderWidth": "1"
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 0,
+              "y": 0,
+              "width": 260,
+              "height": 150,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "4",
+            "name": "Track",
+            "objectType": "HmiRectangle",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiRectangle",
+              "Left": "53",
+              "Top": "69",
+              "Width": "154",
+              "Height": "15",
+              "BackColor": "0xFF527C8C",
+              "BackFillPattern": "Solid",
+              "BorderColor": "0x00000000",
+              "BorderWidth": "1"
+            },
+            "geometry": {
+              "kind": "box",
+              "x": 53,
+              "y": 69,
+              "width": 154,
+              "height": 15,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "5",
+            "name": "Left wheel",
+            "objectType": "HmiEllipse",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiEllipse",
+              "Left": "18",
+              "Top": "57",
+              "Width": "38",
+              "Height": "38",
+              "BackColor": "0xFF64B89C",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0"
+            },
+            "geometry": {
+              "kind": "ellipse",
+              "x": 18,
+              "y": 57,
+              "width": 38,
+              "height": 38,
+              "points": null
+            },
+            "children": []
+          },
+          {
+            "id": "6",
+            "name": "Right wheel",
+            "objectType": "HmiEllipse",
+            "kind": "item",
+            "visible": true,
+            "faceplateType": null,
+            "properties": {
+              "ObjectType": "HmiEllipse",
+              "Left": "204",
+              "Top": "57",
+              "Width": "38",
+              "Height": "38",
+              "BackColor": "0xFF64B89C",
+              "BackFillPattern": "Solid",
+              "BorderWidth": "0"
+            },
+            "geometry": {
+              "kind": "ellipse",
+              "x": 204,
+              "y": 57,
+              "width": 38,
+              "height": 38,
+              "points": null
+            },
+            "children": []
+          }
+        ]
+      }
+    ]
+  },
+  "diagnostics": []
+}

@@ -1,0 +1,13 @@
+#Version: 2.0
+TagTables:
+  Demo:
+    ObjectType: HmiTagTable
+    SimpleTags:
+      DemoStatus:
+        ObjectType: HmiSimpleTag
+        DataType: DInt
+        StartValue: 3
+      DemoSpeed:
+        ObjectType: HmiSimpleTag
+        DataType: Real
+        StartValue: 36.5

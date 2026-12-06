@@ -1,0 +1,9 @@
+#Version: 2.0
+FontDescLibraries:
+  FontLibrary:
+    DefaultLanguage: en-US
+    Languages: [en-US, pl-PL]
+    Entries:
+      Title:
+        ObjectType: HmiFont
+        FontDescription: ["Arial;26;0;0;0;700", "Arial;26;0;0;0;700"]

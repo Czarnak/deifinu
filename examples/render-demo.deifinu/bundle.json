@@ -1,0 +1,42 @@
+{
+  "$schema": "../../schema/bundle.schema.json",
+  "schemaVersion": "0.2",
+  "name": "Mixer cell demo",
+  "createdAt": "2026-12-06T08:00:00Z",
+  "source": {
+    "tiaVersion": "V21.1",
+    "project": null,
+    "hmiDevice": null,
+    "deviceType": null
+  },
+  "languages": [
+    "en-US",
+    "pl-PL"
+  ],
+  "registry": null,
+  "contents": {
+    "screens": [
+      "screens/Overview.json",
+      "screens/Detail.json"
+    ],
+    "faceplates": [
+      {
+        "type": "MixerStatus",
+        "version": "1.0",
+        "containedType": "MixerStatus_V_1_0",
+        "path": "faceplates/MixerStatus/1.0/definition.json",
+        "files": [
+          "faceplates/MixerStatus/1.0/graphics/mixer.png"
+        ]
+      }
+    ],
+    "scenarios": [],
+    "sources": [
+      "source/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml",
+      "source/DemoStation/DemoPanel/Screens/Overview.screen.TextLibrary.hmi.yml",
+      "source/DemoStation/DemoPanel/Screens/Overview.screen.FontLibrary.hmi.yml",
+      "source/DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml",
+      "source/DemoStation/DemoPanel/TagTables/Demo.tagtable.hmi.yml"
+    ]
+  }
+}

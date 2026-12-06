@@ -1,0 +1,63 @@
+{
+  "type": "MixerStatus",
+  "version": "1.0",
+  "compiledName": "MixerStatus_V_1_0",
+  "faceplate": {
+    "type": "HmiScreen",
+    "elementId": 0,
+    "properties": {
+      "Width": 220,
+      "Height": 132,
+      "BackColor": 4292668397,
+      "BackFillPattern": 65536
+    }
+  },
+  "interface": [],
+  "localTags": [],
+  "scriptModules": [],
+  "screenItems": [
+    {
+      "type": "HmiRectangle",
+      "elementId": 1,
+      "properties": {
+        "Name": "Panel",
+        "Left": 0,
+        "Top": 0,
+        "Width": 220,
+        "Height": 132,
+        "BackColor": 4292668397,
+        "BackFillPattern": 65536,
+        "BorderWidth": 0
+      }
+    },
+    {
+      "type": "HmiGraphicView",
+      "elementId": 2,
+      "properties": {
+        "Name": "Mixer symbol",
+        "Left": 38,
+        "Top": 13,
+        "Width": 144,
+        "Height": 74,
+        "Graphic": {
+          "graphic": "graphics/mixer.png"
+        }
+      }
+    },
+    {
+      "type": "HmiTextBox",
+      "elementId": 3,
+      "properties": {
+        "Name": "Module name",
+        "Left": 37,
+        "Top": 96,
+        "Width": 146,
+        "Height": 23,
+        "Text": "Mixer status",
+        "ForeColor": 4279710282,
+        "BackColor": 0,
+        "Font": "Arial;15;0;0;0;700"
+      }
+    }
+  ]
+}
