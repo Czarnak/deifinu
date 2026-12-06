@@ -47,7 +47,8 @@ const fontFallback = '"Siemens Sans", Arial, "Liberation Sans", sans-serif';
 
 function inputTag(item: RenderItem) {
   const process = item.bindingResults?.ProcessValue;
-  if (item.kind !== "io" || process?.status !== "resolved" || process.strategy !== "direct" || !process.tag?.ref) {
+  if ((item.kind !== "io" && item.kind !== "symbolic-io")
+    || process?.status !== "resolved" || process.strategy !== "direct" || !process.tag?.ref) {
     return undefined;
   }
   const mode = item.bindingResults?.IOFieldType;
@@ -57,10 +58,11 @@ function inputTag(item: RenderItem) {
   return /^(?:1|2|input|inout|inputoutput)$/i.test(String(value).trim().split(".").at(-1) ?? "") ? process.tag : undefined;
 }
 
-function IoFieldInput({ id, name, formatted, format, language, unit, tag }: {
+function IoFieldInput({ id, name, formatted, display, format, language, unit, tag }: {
   id: string;
   name: string;
   formatted: string;
+  display: string;
   format: string;
   language: string;
   unit: string | undefined;
@@ -68,6 +70,7 @@ function IoFieldInput({ id, name, formatted, format, language, unit, tag }: {
 }) {
   const { onWriteTag, selectItem } = useContext(SceneInteraction);
   const [draft, setDraft] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
   const [error, setError] = useState<string>();
   const errorId = useId();
 
@@ -92,14 +95,14 @@ function IoFieldInput({ id, name, formatted, format, language, unit, tag }: {
         aria-label={name}
         aria-invalid={Boolean(error)}
         aria-describedby={error ? errorId : undefined}
-        value={draft ?? formatted}
-        onFocus={() => selectItem(id)}
+        value={draft ?? (focused ? formatted : display)}
+        onFocus={() => { setFocused(true); selectItem(id); }}
         onClick={(event) => event.stopPropagation()}
         onChange={(event) => {
           setDraft(event.currentTarget.value);
           setError(undefined);
         }}
-        onBlur={(event) => commit(event.currentTarget.value)}
+        onBlur={(event) => { commit(event.currentTarget.value); setFocused(false); }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
@@ -124,7 +127,9 @@ const ScreenText = memo(function ScreenText({ item, nodeId }: { item: RenderItem
   const { trim, padding, wrap, multiline } = style;
   const font = localized(item.fonts, language) ?? style.font;
   const unit = localized(field?.unit, language);
-  const value = field ? formatIoOutput(field.value, field.format, language) : localized(item.text, language) ?? "";
+  const formatted = field ? formatIoOutput(field.value, field.format, language) : "";
+  const localizedLabel = localized(item.text, language);
+  const value = item.kind === "symbolic-io" || !field ? localizedLabel ?? formatted : formatted;
   const text = unit ? `${value} ${unit}` : value;
   const writable = field && nodeId && onWriteTag ? inputTag(item) : undefined;
   const whiteSpace = wrap ? (multiline ? "pre-wrap" : "normal") : (multiline ? "pre" : "nowrap");
@@ -148,7 +153,8 @@ const ScreenText = memo(function ScreenText({ item, nodeId }: { item: RenderItem
     >
       {writable && writable.ref && nodeId && field ? (
         <IoFieldInput key={JSON.stringify([writable.ref.scope, writable.ref.path, field.format, language])}
-          id={nodeId} name={item.name} formatted={value} format={field.format} language={language} unit={unit} tag={writable} />
+          id={nodeId} name={item.name} formatted={formatted} display={value} format={field.format}
+          language={language} unit={unit} tag={writable} />
       ) : <div
         className="render-text__value"
         style={{
@@ -238,13 +244,15 @@ function EmbeddedScreen({ embed, box, hidden = false }: {
 
 const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
   const { item } = node;
-  if (node.placeholder) return <Placeholder issue={node.placeholder} />;
+  if (node.placeholder && !(item.kind === "symbolic-io" && inputTag(item))) {
+    return <Placeholder issue={node.placeholder} />;
+  }
   if (node.embed) return <EmbeddedScreen embed={node.embed} box={item.box} />;
-  if (item.kind === "symbolic-io") return <><ScreenShape item={item} /><ScreenText item={item} /></>;
 
   switch (item.kind) {
     case "text":
     case "io":
+    case "symbolic-io":
       return <><ScreenShape item={item} /><ScreenText item={item} nodeId={node.id} /></>;
     case "button":
       return <><ScreenShape item={item} /><ScreenGraphic node={node} />

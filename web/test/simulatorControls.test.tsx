@@ -43,6 +43,7 @@ it("applies and reapplies a scenario, shows I/O writes, and resets the current v
     expect(select.value).toBe("");
     const cells = [...host.querySelectorAll("tbody tr:first-child td")].map((cell) => cell.textContent);
     expect(cells.slice(1)).toEqual(["11", "8", "I/O field"]);
+    expect(host.querySelector("details")?.textContent).toContain("InputFinished scripts are deferred to M4.");
     apply();
     expect(store.read(ref)?.value).toBe(11);
 

@@ -200,18 +200,23 @@ describe("static screen view", () => {
     vi.unstubAllGlobals();
   });
 
-  it("writes a direct InputOutput process value and obeys the dynamized field mode", () => {
+  it.each([
+    { kind: "io", display: "0101 0000" },
+    { kind: "symbolic-io", display: "Ready" },
+  ] as const)("writes a direct $kind process value and obeys the dynamized field mode", ({ kind, display }) => {
     const ref = { scope: "device", path: "Level" };
     const renderMode = (mode: number) => {
-      const field = item("Setpoint", "io", {
+      const field = item("Setpoint", kind, {
         raw: { IOFieldType: "InputOutput" },
         field: { value: 80, format: "{B8,4}", unit: {} },
+        ...(kind === "symbolic-io" && { text: { "en-US": "Ready" } }),
         bindingResults: {
           ProcessValue: {
             status: "resolved", strategy: "direct", value: 80, message: "Tag",
             tag: { name: "Level", dataType: "Byte", source: "start", value: 80, ref },
           },
           IOFieldType: { status: "resolved", strategy: "direct", value: mode, message: "Tag" },
+          ...(kind === "symbolic-io" && { Text: { status: "resolved", value: "Ready", message: "Text list value" } }),
         },
       });
       const main = screen("Example", [field]);
@@ -226,16 +231,17 @@ describe("static screen view", () => {
 
     paint(renderMode(0));
     expect(host.querySelector("input")).toBeNull();
-    expect(host.textContent).toContain("0101 0000");
+    expect(host.textContent).toContain(display);
     paint(renderMode(2));
     const input = host.querySelector("input")!;
-    expect(input.value).toBe("0101 0000");
+    expect(input.value).toBe(display);
     const type = (value: string) => act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
       input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     act(() => input.focus());
+    expect(input.value).toBe("0101 0000");
     type("0b0102");
     expect(write).not.toHaveBeenCalled();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("binary");

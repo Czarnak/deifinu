@@ -186,7 +186,7 @@ export function normalizeAppearance(
     if (kind === "graphic" || name) output.image = { name, stretch, ...(path !== undefined ? { path } : {}) };
   }
 
-  if (kind === "io") {
+  if (kind === "io" || kind === "symbolic-io") {
     const processKey = Object.keys(props.raw).find((key) => key.startsWith("ProcessValue AS "));
     const value = props.take("ProcessValue", (source) => source === null ? undefined : source, 0,
       props.raw.ProcessValue ?? (processKey ? props.raw[processKey] : undefined), processKey ? [processKey] : []);

@@ -35,6 +35,7 @@ export type ReadInterface = (name: string, onRead: (ref: TagRef) => void) => Int
 interface CompiledProperty {
   property: string;
   binding: Binding | ResourceListBinding;
+  diagnostic?: RenderDiagnostic;
 }
 
 interface ResourceListBinding {
@@ -63,7 +64,14 @@ function compileProperties({ raw, dialect, converters, localTags }: RenderBindin
     if (!definition) return [];
     const name = compiled ? undefined : stringValue(definition.Property)?.replace(/^\./, "");
     const binding = readBinding(definition, converters, compiled, live, tagIds);
-    return binding ? [{ property: name || key, binding }] : [];
+    if (!binding) return [];
+    const property = name || key;
+    const ioProcessValue = property === "ProcessValue"
+      && (raw.ObjectType === "HmiIOField" || raw.ObjectType === "HmiSymbolicIOField");
+    const diagnostic = live && !ioProcessValue && stringValue(definition.Direction)?.toLowerCase() === "bidirectional"
+      ? { code: "read-only-binding", property, message: "Only I/O field process values write to tags." }
+      : undefined;
+    return [{ property, binding, ...(diagnostic && { diagnostic }) }];
   });
   if (live && raw.ObjectType === "HmiSymbolicIOField") {
     const reference = listReference(raw.ResourceList);
@@ -93,7 +101,8 @@ function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLooku
   const overrides = new Map<string, unknown>();
   const results = new Map<string, BindingEvaluation>();
   const diagnostics: RenderDiagnostic[] = [];
-  for (const { property, binding } of properties) {
+  for (const { property, binding, diagnostic } of properties) {
+    if (diagnostic) diagnostics.push(diagnostic);
     const result = binding.kind === "resource-list"
       ? evaluateList(binding, property, tags, results.get("ProcessValue"), lists)
       : evaluateBinding(binding, tags, live, readInterface, phases);

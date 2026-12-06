@@ -23,7 +23,7 @@ describe("live scene dependency updates", () => {
     const sourcePath = "source/Station/Panel/Screens/Test.screen.hmi.yml";
     const root = node("root", { kind: "screen", children: [
       node("group", { kind: "group", objectType: "HmiGroup", children: [node("child")],
-        properties: { Dynamics: { Visible: { ObjectType: "HmiTagDynamic", Tag: "Enabled" } } } }),
+        properties: { Dynamics: { Visible: { ObjectType: "HmiTagDynamic", Tag: "Enabled", Direction: "biDirectional" } } } }),
       node("independent"),
       node("language", { objectType: "HmiIOField", properties: {
         Dynamics: { ProcessValue: { ObjectType: "HmiTagDynamic", Tag: "@CurrentLanguage" } },
@@ -41,6 +41,10 @@ describe("live scene dependency updates", () => {
     let scene = initial;
     store.subscribe((refs) => { scene = updateViewScene(scene, model, entries, undefined, resolver, refs); });
     expect(initial.byId.get("child")?.visible).toBe(true);
+    expect(initial.issues).toContainEqual({
+      code: "read-only-binding", property: "Visible", selectionId: "group",
+      message: "Only I/O field process values write to tags.",
+    });
 
     expect(store.write({ scope: store.screenScope(sourcePath), path: "Enabled" }, false)).toEqual({ ok: true });
     expect(scene.byId.get("group")?.visible).toBe(false);
