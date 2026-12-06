@@ -74,7 +74,8 @@ function textStyle(
   props: RenderProperties, style: RenderStyle, context: AppearanceContext,
 ): Readonly<Record<string, RenderFont>> | undefined {
   const { raw } = props;
-  const content = record(raw.Content) ?? part(raw, "HmiContentPart");
+  const contentPart = part(raw, "HmiContentPart");
+  const content = record(raw.Content) ?? contentPart;
   const padding = record(raw.Padding) ?? part(raw, "HmiPaddingPart");
   const fonts = props.take("Font", (value) => parseFonts(value, context), undefined,
     raw.Font ?? part(raw, "HmiFontPart"));
@@ -82,9 +83,10 @@ function textStyle(
   if (font) style.font = font;
 
   style.color = props.take("ForeColor", parseColor, style.color);
-  const horizontalAlignment = raw.HorizontalTextAlignment ?? content?.HorizontalTextAlignment;
-  const horizontalFallback = horizontalAlignment == null && context.dialect === "screen" && context.objectType === "HmiTextItem"
-    ? "center" : style.horizontalAlign;
+  const horizontalAlignment = raw.HorizontalTextAlignment ?? content?.HorizontalTextAlignment ?? contentPart?.HorizontalTextAlignment;
+  const centerByDefault = context.objectType === "HmiTextItem"
+    || (context.dialect === "faceplate" && context.objectType === "HmiTextBox");
+  const horizontalFallback = horizontalAlignment == null && centerByDefault ? "center" : style.horizontalAlign;
   style.horizontalAlign = props.take("HorizontalTextAlignment", parseHorizontalAlignment, horizontalFallback, horizontalAlignment);
   style.verticalAlign = props.take("VerticalTextAlignment", parseVerticalAlignment, style.verticalAlign,
     raw.VerticalTextAlignment ?? content?.VerticalTextAlignment);

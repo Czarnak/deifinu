@@ -56,9 +56,27 @@ describe("render models", () => {
     expect(model.items.map(({ style, provenance }) => [style.horizontalAlign, provenance.HorizontalTextAlignment]))
       .toEqual([["center", "fallback"], ["left", "explicit"], ["right", "explicit"],
         ["left", "fallback"], ["left", "fallback"], ["left", "fallback"]]);
+  });
 
-    const faceplate = normalizeFaceplate({ screenItems: [{ type: "HmiTextItem" }] }, "Demo", "definition.json", languages);
-    expect(faceplate.items[0]?.style.horizontalAlign).toBe("left");
+  it("centers omitted alignment in faceplate text items and text boxes while honoring their export", () => {
+    const faceplate = normalizeFaceplate({ screenItems: [
+      { type: "HmiTextItem" },
+      { type: "HmiTextBox" },
+      { type: "HmiTextBox", properties: { HorizontalTextAlignment: "Left" } },
+      { type: "HmiTextBox", properties: { Content: { TextWrapping: 1 } },
+        parts: [{ type: "HmiContentPart", properties: { HorizontalTextAlignment: 2 } }] },
+      { type: "HmiTextBox", properties: { HorizontalTextAlignment: "unknown" } },
+      { type: "HmiIOField" },
+    ] }, "Demo", "definition.json", languages);
+
+    expect(faceplate.items.map(({ style, provenance }) => [style.horizontalAlign, provenance.HorizontalTextAlignment]))
+      .toEqual([["center", "fallback"], ["center", "fallback"], ["left", "explicit"],
+        ["right", "explicit"], ["left", "fallback"], ["left", "fallback"]]);
+
+    const label = faceplate.items[1]!;
+    const bound = applyRenderProperties(label, { HorizontalTextAlignment: "Right" });
+    expect(bound.style.horizontalAlign).toBe("right");
+    expect(bound.provenance.HorizontalTextAlignment).toBe("binding");
   });
 
   it("uses resolved text alignment bindings and restores the fallback when the binding is unresolved", () => {

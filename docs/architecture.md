@@ -184,8 +184,8 @@ and evaluated visibility. Other binding values are evaluated at rest in both pre
 hide a layer, group, or individual object in either view. Hiding an ancestor hides its descendants and preserves
 each descendant's setting. **Reset visibility** restores the current preview defaults for the screen.
 
-VCI text items with omitted horizontal alignment use a centered fallback. The renderer honors explicit alignment
-and supported alignment bindings.
+VCI text items and faceplate text items and text boxes use a centered fallback when horizontal alignment is
+omitted. The renderer honors explicit alignment and supported alignment bindings.
 
 ## Reading from TIA Portal
 

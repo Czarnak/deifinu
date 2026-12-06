@@ -54,6 +54,7 @@
         "Width": 146,
         "Height": 23,
         "Text": "Mixer status",
+        "HorizontalTextAlignment": "Left",
         "ForeColor": 4279710282,
         "BackColor": 0,
         "Font": "Arial;15;0;0;0;700"
