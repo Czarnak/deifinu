@@ -35,8 +35,10 @@
       "source/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml",
       "source/DemoStation/DemoPanel/Screens/Overview.screen.TextLibrary.hmi.yml",
       "source/DemoStation/DemoPanel/Screens/Overview.screen.FontLibrary.hmi.yml",
-      "source/DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml",
-      "source/DemoStation/DemoPanel/TagTables/Demo.tagtable.hmi.yml"
+      "source/DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml"
+    ],
+    "resources": [
+      "source/DemoStation/DemoPanel/HMI tags/Demo.tagtable.hmi.yml"
     ]
   }
 }
