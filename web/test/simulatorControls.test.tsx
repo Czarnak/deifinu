@@ -62,8 +62,8 @@ it("downloads a scenario whose values reproduce the current state from start val
   const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:scenario");
   const revokeObjectURL = vi.fn();
   vi.stubGlobal("URL", class extends URL {
-    static createObjectURL = createObjectURL;
-    static revokeObjectURL = revokeObjectURL;
+    static override createObjectURL = createObjectURL;
+    static override revokeObjectURL = revokeObjectURL;
   });
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
     expect(this.download).toBe("night-shift.json");

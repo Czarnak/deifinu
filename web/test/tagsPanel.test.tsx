@@ -7,7 +7,7 @@ import type { BundleTagTable } from "../src/bundle";
 import { TagsPanel } from "../src/components/TagsPanel";
 import { TagStore } from "../src/render/bindings/tagStore";
 
-const tables: readonly BundleTagTable[] = [{
+const overview: BundleTagTable = {
   name: "Overview",
   path: "source/Demo/Panel/HMI tags/Overview.tagtable.hmi.yml",
   tags: [
@@ -19,11 +19,12 @@ const tables: readonly BundleTagTable[] = [{
       }],
     },
   ],
-}];
+};
+const tables = [overview];
 
 function mountTags() {
   const store = new TagStore(tables);
-  const scope = store.tableScope(tables[0].path);
+  const scope = store.tableScope(overview.path);
   const mount = document.createElement("div");
   document.body.append(mount);
   const root = createRoot(mount);
