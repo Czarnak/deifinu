@@ -1,0 +1,12 @@
+{
+  "name": "deifinu-visual",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "smoke": "playwright test --grep @smoke"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1"
+  }
+}
