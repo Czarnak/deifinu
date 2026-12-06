@@ -13,6 +13,7 @@ truth: the web app generates its TypeScript types and its validators from them
 | `bundle.schema.json`      | The `bundle.json` manifest at the root of a `.deifinu` bundle folder |
 | `scenario.schema.json`    | A scenario containing named simulated tag values |
 | `screen-view.schema.json` | Hierarchy, properties, and wireframe geometry for a 0.2 screen |
+| `graphics.schema.json`    | Project graphic names, assets, source details and diagnostics for a 0.3 bundle |
 
 Version 0.2 bundles record TIA Portal V21.1 as their source and list verbatim inputs
 under `contents.sources`. Each screen view points to its original workspace-relative
@@ -21,7 +22,15 @@ Screen coordinate values are measured in pixels. Geometry coordinates and points
 are relative to the screen. Child array order records the order encountered in the
 source.
 
-Version 0.1 manifests and scenario files remain supported. The screen view schema
-applies to version 0.2 manifests.
+Version 0.3 uses the same screen view and adds `contents.graphics`, which points to
+`graphics/index.json`. Every entry references a PNG or SVG in `graphics/` and carries
+the exact project name when available, the compile-local ID, dimensions when known,
+byte count and SHA-256 digest. The index's `source` records how the assets were obtained.
+Entries with a null name remain in the bundle and can be inspected by ID. The optional
+inventory report records written, named, unnamed and skipped image counts.
+
+Version 0.1 manifests and scenario files remain supported. Bundles without a compiled
+graphics source continue to use schema 0.2.
 
 An example bundle that validates against these schemas lives in `examples/minimal.deifinu/`.
+`examples/render-demo.deifinu/` includes two synthetic project graphics and the schema 0.3 index.

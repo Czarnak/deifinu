@@ -131,17 +131,47 @@ set of screens without TIA Portal. Its manifest is `bundle.json`:
   `scenario.schema.json` and shared definitions in `common.schema.json`. Relative paths use forward slashes and may
   not contain `..` or start with `/`.
 - A **scenario** is a named set of tag values: `{"schemaVersion":"0.1","name","description"?,"values":{"Demo.Motor1.Running":true}}`.
-- Schema 0.2 bundles can carry projected screens, embedded faceplates, verbatim VCI sources and an inventory report.
-  The original 0.1 manifest remains readable.
+- Schema 0.2 bundles carry projected screens, embedded faceplates, verbatim VCI sources and an inventory report.
+  Schema 0.3 adds a project graphics index at `contents.graphics`. Versions 0.1 and 0.2 remain readable.
 - `examples/minimal.deifinu/` is a synthetic example used by tests.
-- `examples/render-demo.deifinu/` exercises the schema 0.2 renderer with synthetic screens, a screen window, and a
-  faceplate with an embedded graphic.
+- `examples/render-demo.deifinu/` exercises synthetic screens, a screen window, a faceplate with an embedded
+  graphic, and the schema 0.3 project graphics index.
+
+### Compiled project graphics
+
+To include the project images for one selected VCI device, use
+`deifinu-cli vci bundle <workspace> <destination> --compiled <project-or-Saved>`. The desktop VCI workspace
+offers the same option through **Compiled project folder**. Both accept the project directory or the device's
+`IM/HMI/I/<device>/Saved` directory. The CLI also accepts the project file. Select `Saved` explicitly when
+the screen names match more than one device or when an older compile contains a different set of screens.
+`deifinu-cli graphics probe <Saved>` reports the device, compile time, tool version and neutral library entry count.
+
+The exporter runs the standalone WinCC Unified `RDF2XML.exe` on temporary copies. It uses its installed `Plugins`
+directory. `DEIFINU_RDF2XML_PATH` can point at an alternate installation of the tool. A running TIA Portal
+instance and its Openness interface are unnecessary. The compile timestamp is compared with the VCI screen
+files' modification times. An older compile still exports and produces a warning. A conversion can run for up to
+two minutes per file, with a ten-minute limit for the entire compiled-graphics operation.
+
+The neutral image library supplies the original PNG and SVG bytes. Deifinu validates each image, allows up to
+32 MiB per file and up to 128 MiB of decoded images across 8,192 entries. It reports skipped entries, truncation
+and populated language-specific libraries. The ZIP format's overall limits also include non-graphics files. It uses the compiled
+graphics name map where available and checks it against VCI screen properties and converter slots. The join can
+recover names absent from the compiled map. Images without a unique name are kept as `graphic-<id>` files.
+The index records exact names, paths, dimensions where available, byte counts and SHA-256 digests. IDs identify
+elements within one compile. Folder and ZIP exports include the whole device library even when the bundle
+contains only selected screens. Faceplates retain their own graphics.
+
+For offline verification with an installed converter, set `DEIFINU_GRAPHICS_TEST_SAVED` to a compiled device's
+`Saved` directory and run the test filtered to `InstalledRdf2XmlTests`. This test is skipped by default. CI
+uses synthetic inputs and a fake converter.
 
 ### Static rendering
 
 The web reader loads text libraries, font libraries, and tag tables directly from the exported YAML in `source/`.
 It retains manifest-declared files for on-demand graphic reads. Desktop sessions serve the same viewer inputs
 through the host bridge. Both transports feed the same TypeScript normalizer and renderer.
+Project graphic references resolve by name through the graphics index. The viewer loads PNG and SVG through
+image Blob URLs. Unresolved references retain a placeholder and appear in Problems.
 
 The normalizer derives a render model when a bundle opens. The inspector records whether each rendered value
 came from the export, Siemens documentation, a neutral fallback, or a supported binding evaluated at rest.
