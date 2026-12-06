@@ -119,6 +119,13 @@ TagTables:
     expect(await asset?.readBytes?.()).toEqual(new Uint8Array(png));
     expect(bundle.inventory?.faceplates).toEqual({ resolved: 1, missing: 0, conflicts: 0, types: 1, missingGraphics: 0 });
     expect(bundle.inventory?.resources?.categories).toContainEqual(expect.objectContaining({ kind: "HMI tag tables", count: 1 }));
+    const reportPath = bundle.manifest.contents.inventory;
+    const reportEntry = reportPath === undefined ? undefined : bundle.entries.get(reportPath);
+    if (!reportEntry) throw new Error("the producer did not write the inventory report");
+    const report: unknown = JSON.parse(await reportEntry.read());
+    for (const section of ["screens", "diagnostics", "resources", "faceplates"]) {
+      expect(report).toHaveProperty(section);
+    }
     const libraries = bundle.screenLibraries.get(screenPath);
     expect(libraries?.texts.get("TextLibrary.Text_1")).toEqual({ "en-US": "Overview", "pl-PL": "Przegląd" });
     expect(libraries?.fonts.get("FontLibrary.Font_1")).toEqual({ "en-US": fontDescription, "pl-PL": fontDescription });

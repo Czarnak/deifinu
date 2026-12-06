@@ -4,6 +4,12 @@
   "title": "InventoryReport",
   "description": "Selection, diagnostics and resource coverage produced by a VCI session.",
   "type": "object",
+  "anyOf": [
+    { "required": ["screens"], "properties": { "screens": true } },
+    { "required": ["diagnostics"], "properties": { "diagnostics": true } },
+    { "required": ["resources"], "properties": { "resources": true } },
+    { "required": ["faceplates"], "properties": { "faceplates": true } }
+  ],
   "properties": {
     "screens": {
       "type": "array",

@@ -346,6 +346,31 @@ describe("embedded faceplates and resources", () => {
       `${faceplatePath}: (root): must be object`,
     );
   });
+
+  it("rejects invalid decoded sections before rendering the definition", async () => {
+    const files = enrichedSessionFiles();
+    files[faceplatePath] = JSON.stringify({
+      ...faceplateDefinition,
+      interface: {},
+      screenItems: [{ properties: [] }],
+      localTags: ["Tag"],
+    });
+
+    expect(await expectErrors(files)).toEqual(expect.arrayContaining([
+      `${faceplatePath}: interface: must be array`,
+      `${faceplatePath}: screenItems[0].properties: must be object`,
+      `${faceplatePath}: localTags[0]: must be object`,
+    ]));
+  });
+
+  it("rejects an empty inventory object without a recognized report section", async () => {
+    const files = sessionFiles();
+    files[inventoryPath] = "{}";
+
+    const errors = await expectErrors(files);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors.every((error) => error.startsWith(`${inventoryPath}: `))).toBe(true);
+  });
 });
 
 function sourceFiles(): Record<string, string> {

@@ -8,7 +8,49 @@
   "properties": {
     "type": { "type": "string", "minLength": 1 },
     "version": { "$ref": "common.schema.json#/$defs/semverLike" },
-    "compiledName": { "type": "string", "minLength": 1 }
+    "compiledName": { "type": "string", "minLength": 1 },
+    "faceplate": { "$ref": "#/$defs/element" },
+    "screenItems": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/element" }
+    },
+    "interface": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/namedEntry" }
+    },
+    "localTags": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/namedEntry" }
+    },
+    "scriptModules": {
+      "type": "array",
+      "items": { "type": "object" }
+    }
   },
-  "additionalProperties": true
+  "additionalProperties": true,
+  "$defs": {
+    "element": {
+      "type": "object",
+      "properties": {
+        "type": { "type": "string" },
+        "elementId": { "type": ["integer", "string"] },
+        "properties": { "type": "object" },
+        "dynamics": {
+          "type": "object",
+          "additionalProperties": { "type": "object" }
+        },
+        "parts": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      }
+    },
+    "namedEntry": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "dataType": { "type": "string" }
+      }
+    }
+  }
 }
