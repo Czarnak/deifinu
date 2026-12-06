@@ -1,15 +1,12 @@
 import { useState } from "react";
 import type { BundleFaceplate } from "../bundle";
 import type { ScreenNode } from "../generated/types";
+import { strings } from "../strings";
 
 type FaceplateResolution = NonNullable<ScreenNode["faceplate"]>;
 
-const captureSections = [
-  ["interface", "Interface"],
-  ["screenItems", "Screen objects"],
-  ["localTags", "Local tags"],
-  ["scriptModules", "Script modules"],
-] as const;
+const text = strings.inspector.faceplate;
+const captureSections = ["interface", "screenItems", "localTags", "scriptModules"] as const;
 
 function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -22,7 +19,7 @@ function entryName(value: unknown, index: number): string {
   const properties = record(entry?.properties);
   const names = [entry?.name, properties?.Name, entry?.type, entry?.$type];
   return names.find((name): name is string => typeof name === "string" && name.length > 0)
-    ?? "Entry " + String(index + 1);
+    ?? text.entry(index + 1);
 }
 
 function JsonDisclosure({ label, value }: { label: string; value: unknown }) {
@@ -57,37 +54,37 @@ export function FaceplateDefinition({ resolution, embedded }: {
 }) {
   const { status, contentHash } = resolution;
   const definition = status === "resolved" ? embedded : undefined;
-  const label = definition ? "Resolved"
-    : status === "conflict" ? "Conflicting definitions"
-    : "Definition missing";
+  const label = definition ? text.resolved
+    : status === "conflict" ? text.conflict
+    : text.missing;
 
   return (
-    <section className="screen-inspector__definition" aria-label="Faceplate definition">
-      <h4>Faceplate definition</h4>
+    <section className="screen-inspector__definition" aria-label={text.heading}>
+      <h4>{text.heading}</h4>
       <p>{label}</p>
       {definition && (
         <>
           <dl className="screen-inspector__facts">
             <div className="screen-inspector__property">
-              <dt>Type</dt>
+              <dt>{strings.inspector.type}</dt>
               <dd><code>{definition.reference.type}</code></dd>
             </div>
             <div className="screen-inspector__property">
-              <dt>Version</dt>
+              <dt>{text.version}</dt>
               <dd><code>{definition.reference.version}</code></dd>
             </div>
             {contentHash && (
               <div className="screen-inspector__property">
-                <dt>Content hash</dt>
+                <dt>{text.contentHash}</dt>
                 <dd><code>{contentHash}</code></dd>
               </div>
             )}
           </dl>
-          {captureSections.map(([key, title]) => {
+          {captureSections.map((key) => {
             const entries = definition.definition[key];
-            return Array.isArray(entries) && <CaptureEntries key={key} label={title} entries={entries} />;
+            return Array.isArray(entries) && <CaptureEntries key={key} label={text[key]} entries={entries} />;
           })}
-          <JsonDisclosure label="Raw definition" value={definition.definition} />
+          <JsonDisclosure label={text.raw} value={definition.definition} />
         </>
       )}
     </section>

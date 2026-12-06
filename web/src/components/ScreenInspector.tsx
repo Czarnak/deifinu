@@ -2,10 +2,12 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { BundleFaceplate } from "../bundle";
 import type { ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
+import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
 import "./screenInspector.css";
 
 const noFaceplates: ReadonlyMap<string, BundleFaceplate> = new Map();
+const text = strings.inspector;
 
 interface IndexedNode {
   node: ScreenNode;
@@ -42,7 +44,7 @@ function ObjectBranch(props: ObjectBranchProps) {
             type="button"
             className="screen-inspector__expand"
             aria-expanded={open}
-            aria-label={(open ? "Collapse " : "Expand ") + node.name}
+            aria-label={open ? text.collapse(node.name) : text.expand(node.name)}
             onClick={() => onToggle(node.id)}
           >
             <span aria-hidden="true">{open ? "▾" : "▸"}</span>
@@ -58,7 +60,7 @@ function ObjectBranch(props: ObjectBranchProps) {
           ref={(element) => onRow(node.id, element)}
         >
           <span className="screen-inspector__object-name">{node.name}</span>
-          {!node.visible && <span className="screen-inspector__hidden">Hidden</span>}
+          {!node.visible && <span className="screen-inspector__hidden">{text.hidden}</span>}
         </button>
       </div>
       {open && node.children.length > 0 && (
@@ -132,7 +134,7 @@ function Wireframe({ screen, nodes, selected, showHidden, onSelect }: WireframeP
       className="screen-inspector__canvas"
       viewBox={[0, 0, screen.width, screen.height].join(" ")}
       role="group"
-      aria-label={"Wireframe of " + screen.name}
+      aria-label={text.wireframeOf(screen.name)}
     >
       {shapes.map((entry, index) => {
         const { node } = entry;
@@ -140,7 +142,7 @@ function Wireframe({ screen, nodes, selected, showHidden, onSelect }: WireframeP
           <g
             key={node.id}
             role="button"
-            aria-label={"Select " + node.name}
+            aria-label={text.select(node.name)}
             aria-pressed={selected.id === node.id}
             tabIndex={index === tabbableIndex ? 0 : -1}
             data-wireframe-node={node.id}
@@ -176,16 +178,16 @@ function Properties({ node, faceplates }: {
       <p className="screen-inspector__selected-name" aria-live="polite">{node.name}</p>
       <dl className="screen-inspector__facts">
         <div className="screen-inspector__property">
-          <dt>Type</dt>
+          <dt>{text.type}</dt>
           <dd><code>{node.objectType}</code></dd>
         </div>
         <div className="screen-inspector__property">
-          <dt>Configured visibility</dt>
-          <dd>{node.visible ? "Visible" : "Hidden"}</dd>
+          <dt>{text.effectiveVisibility}</dt>
+          <dd>{node.visible ? text.visible : text.hidden}</dd>
         </div>
         {node.faceplateType !== null && (
           <div className="screen-inspector__property">
-            <dt>Contained type</dt>
+            <dt>{text.containedType}</dt>
             <dd><code>{node.faceplateType}</code></dd>
           </div>
         )}
@@ -197,7 +199,7 @@ function Properties({ node, faceplates }: {
         ))}
       </dl>
       {node.kind === "item" && node.geometry === null && (
-        <p className="muted">No wireframe geometry available.</p>
+        <p className="muted">{text.noWireframeGeometry}</p>
       )}
       {resolution && (
         <FaceplateDefinition
@@ -262,8 +264,8 @@ function ScreenDocument({ screen, faceplates }: {
     <>
       <div className="screen-inspector__view-controls">
         <p className="muted">
-          {items.length} objects · {groups.length} groups · {references.length} faceplate references
-          {hasResolution && <> · {resolved.length} resolved</>}
+          {text.counts(items.length, groups.length, references.length)}
+          {hasResolution && <> · {text.resolved(resolved.length)}</>}
         </p>
         <label>
           <input
@@ -271,12 +273,12 @@ function ScreenDocument({ screen, faceplates }: {
             checked={showHidden}
             onChange={(event) => setShowHidden(event.currentTarget.checked)}
           />
-          Show hidden objects
+          {text.showHidden}
         </label>
       </div>
       <div className="screen-inspector__layout">
-        <section className="screen-inspector__panel" aria-label="Object tree">
-          <h3>Objects</h3>
+        <section className="screen-inspector__panel" aria-label={text.objectTree}>
+          <h3>{text.objects}</h3>
           <div className="screen-inspector__tree" ref={tree}>
             <ul>
               <ObjectBranch
@@ -293,8 +295,8 @@ function ScreenDocument({ screen, faceplates }: {
             </ul>
           </div>
         </section>
-        <section className="screen-inspector__panel" aria-label="Screen wireframe">
-          <h3>Wireframe</h3>
+        <section className="screen-inspector__panel" aria-label={text.screenWireframe}>
+          <h3>{text.wireframe}</h3>
           <div className="screen-inspector__stage">
             <Wireframe
               screen={screen}
@@ -305,14 +307,14 @@ function ScreenDocument({ screen, faceplates }: {
             />
           </div>
         </section>
-        <section className="screen-inspector__panel" aria-label="Object properties">
-          <h3>Properties</h3>
+        <section className="screen-inspector__panel" aria-label={text.objectProperties}>
+          <h3>{text.properties}</h3>
           <Properties node={selected} faceplates={faceplates} />
         </section>
       </div>
       {screen.diagnostics.length > 0 && (
         <details className="screen-inspector__diagnostics">
-          <summary>Wireframe diagnostics ({screen.diagnostics.length})</summary>
+          <summary>{text.wireframeDiagnostics(screen.diagnostics.length)}</summary>
           <ul>
             {screen.diagnostics.map((message, index) => <li key={index}>{message}</li>)}
           </ul>
@@ -340,10 +342,10 @@ export function ScreenInspector({ screens, faceplates = noFaceplates }: {
   return (
     <section className="screen-inspector" aria-labelledby={headingId}>
       <div className="screen-inspector__heading">
-        <h2 id={headingId}>Screen inspector</h2>
+        <h2 id={headingId}>{text.heading}</h2>
         {screens.length === 1 ? <p>{active.name}</p> : (
           <label>
-            Screen
+            {text.screen}
             <select value={active.sourcePath} onChange={(event) => setActivePath(event.currentTarget.value)}>
               {screens.map((screen) => (
                 <option value={screen.sourcePath} key={screen.sourcePath}>
