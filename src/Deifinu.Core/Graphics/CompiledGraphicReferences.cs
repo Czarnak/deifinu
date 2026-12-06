@@ -18,6 +18,8 @@ internal sealed record CompiledGraphicReferences(
     IReadOnlyList<CompiledGraphicConverter> Converters
 )
 {
+    private static readonly XNamespace Rdf = "http://www.siemens.com/rdf";
+
     public static CompiledGraphicReferences Read(Stream xml)
     {
         using var reader = XmlReader.Create(
@@ -30,15 +32,15 @@ internal sealed record CompiledGraphicReferences(
             }
         );
         var root = XDocument.Load(reader).Root;
-        if (root?.Name.LocalName != "RDF")
+        if (root is null || root.Name != Rdf + "RDF")
         {
-            throw new InvalidDataException("The decoded screen has no RDF root.");
+            throw new InvalidDataException("The decoded screen has no Siemens RDF root.");
         }
 
         var statics = new List<CompiledStaticGraphic>();
         var itemNames = new Dictionary<int, string>();
         var ambiguousItems = new HashSet<int>();
-        foreach (var item in root.Descendants().Where(node => node.Name.LocalName is "screenItem" or "itemDescription"))
+        foreach (var item in root.Descendants(Rdf + "screenItem").Concat(root.Descendants(Rdf + "itemDescription")))
         {
             var properties = Children(item, "property").ToArray();
             var name = Child(properties.FirstOrDefault(property => PropertyName(Child(property, "id")) == "Name"),
@@ -63,12 +65,12 @@ internal sealed record CompiledGraphicReferences(
             }
         }
 
-        var tables = root.Descendants().Where(node => node.Name.LocalName == "valueConverter")
+        var tables = root.Descendants(Rdf + "valueConverter")
             .Select(node => (Id: Number(Child(node, "objectId")), Table: Child(node, "mappingTable")))
             .Where(item => item.Id.HasValue && item.Table is not null)
             .ToLookup(item => item.Id!.Value, item => item.Table!);
         var converters = new List<CompiledGraphicConverter>();
-        foreach (var dynamic in root.Descendants().Where(node => node.Name.LocalName == "dynamic"))
+        foreach (var dynamic in root.Descendants(Rdf + "dynamic"))
         {
             var property = PropertyName(Child(dynamic, "propertyId"));
             GraphicConverterKind? kind = PropertyName(Child(dynamic, "dynamicType")) switch
@@ -121,9 +123,7 @@ internal sealed record CompiledGraphicReferences(
 
     private static string? PropertyName(XElement? node) => node?.Value.Split(',', 2)[0].Trim();
 
-    private static XElement? Child(XElement? node, string name) =>
-        node?.Elements().FirstOrDefault(element => element.Name.LocalName == name);
+    private static XElement? Child(XElement? node, string name) => node?.Element(Rdf + name);
 
-    private static IEnumerable<XElement> Children(XElement node, string name) =>
-        node.Elements().Where(element => element.Name.LocalName == name);
+    private static IEnumerable<XElement> Children(XElement node, string name) => node.Elements(Rdf + name);
 }

@@ -212,6 +212,34 @@ public sealed class GraphicNameJoinTests
     }
 
     [Fact]
+    public async Task ForeignXmlElementsDoNotSupplyACompiledGraphicReference()
+    {
+        using var tool = new FakeRdfTool();
+        var device = CreateDevice(tool, (11, "Namespace"));
+        WriteScreen(device, 11, Item("Logo", 10,
+            """<property xmlns="urn:example:foreign"><id>Graphic, 242</id>"""
+            + Reference("value", 20) + "</property>" + Property("AlternateGraphic", 21)));
+        var workspace = new[]
+        {
+            Screen("Namespace", """
+                Layers:
+                  Main:
+                    Items:
+                      Logo:
+                        Graphic: GraphicCollection.Foreign
+                        AlternateGraphic: GraphicCollection.Compiled
+                """),
+        };
+
+        var result = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
+            device, workspace, new HashSet<int> { 20, 21 });
+
+        Assert.Equal(new KeyValuePair<int, string>(21, "Compiled"), Assert.Single(result.Names));
+        Assert.Contains(result.Diagnostics,
+            diagnostic => diagnostic is { Code: "graphic-reference-unjoined", GraphicName: "Foreign" });
+    }
+
+    [Fact]
     public async Task ReusesAnUnchangedCompiledScreenAcrossJoinsAndDecodesChangedBytes()
     {
         using var tool = new FakeRdfTool();
@@ -258,7 +286,8 @@ public sealed class GraphicNameJoinTests
     }
 
     private static void WriteScreen(CompiledHmiDevice device, int id, string body) =>
-        File.WriteAllText(device.ScreenPath(id), $"<RDF><globalCatalog><subcatalog>{body}</subcatalog></globalCatalog></RDF>");
+        File.WriteAllText(device.ScreenPath(id),
+            $"""<RDF xmlns="http://www.siemens.com/rdf"><globalCatalog><subcatalog>{body}</subcatalog></globalCatalog></RDF>""");
 
     private static string Item(string name, int id, string properties, string element = "screenItem") =>
         $"<{element}><elementId>{id}</elementId><property><id>Name, 2</id><value>{name}</value></property>"

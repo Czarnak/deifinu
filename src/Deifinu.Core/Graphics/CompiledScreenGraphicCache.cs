@@ -11,13 +11,18 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
 
     public async Task<CompiledGraphicReferences> ReadAsync(string path, CancellationToken cancellationToken)
     {
-        var key = new CacheKey(decoder.ToolPath, decoder.PluginsDirectory, decoder.Version,
-            await HashAsync(path, cancellationToken).ConfigureAwait(false));
-        lock (CacheLock)
+        CacheKey key;
+        // Keep the hashed input open without write or delete sharing until the cache decision is made.
+        await using (var source = File.OpenRead(path))
         {
-            if (Entries.TryGetValue(key, out var cached))
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(source, cancellationToken).ConfigureAwait(false));
+            key = new CacheKey(decoder.ToolPath, decoder.PluginsDirectory, decoder.Version, hash);
+            lock (CacheLock)
             {
-                return cached;
+                if (Entries.TryGetValue(key, out var cached))
+                {
+                    return cached;
+                }
             }
         }
 
@@ -39,12 +44,6 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
             }
         }
         return references;
-    }
-
-    private static async Task<string> HashAsync(string path, CancellationToken cancellationToken)
-    {
-        await using var rdf = File.OpenRead(path);
-        return Convert.ToHexString(await SHA256.HashDataAsync(rdf, cancellationToken).ConfigureAwait(false));
     }
 
     private readonly record struct CacheKey(string Tool, string Plugins, string Version, string Hash);
