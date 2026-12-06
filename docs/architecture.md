@@ -1,8 +1,8 @@
 # Deifinu architecture
 
 This document describes Deifinu's components, data flows, and contracts. It is the companion to the
-[README](../README.md). M1 is complete for offline delivery. Live verification against TIA Portal V21.1
-is deferred until the installation is rebuilt. Work on the rest of the app continues offline.
+[README](../README.md). M1 is complete for offline delivery. Live verification of the V21.1 Openness
+integration remains deferred. M2 uses existing VCI exports and can use V21.0 screenshots for visual comparison.
 
 All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
@@ -60,9 +60,8 @@ flowchart LR
 | `web/`                        | TypeScript, React, Vite     | Renderer, simulator and debugger UI. Builds to a static folder.                                      |
 | `schema/`                     | JSON Schema draft 2020-12   | Single source of truth for the bundle format; TypeScript types and validators are generated from it. |
 
-Why a separate worker process: TIA Portal Openness V21 runs only on .NET Framework 4.8, while the app and CLI use
-.NET 10. Isolating Openness in a small x64 worker also keeps Siemens assemblies out of the host process and lets the
-host survive a crash or hang inside Openness.
+The Openness worker targets the V21.1 API on .NET Framework 4.8. The app and CLI use .NET 10. Worker isolation
+keeps Siemens assemblies out of the host process and lets the host survive a crash or hang inside Openness.
 
 ## Worker protocol
 
@@ -108,11 +107,11 @@ set of screens without TIA Portal. Its manifest is `bundle.json`:
 
 ```json
 {
-    "schemaVersion": "0.1",
+    "schemaVersion": "0.2",
     "name": "Demo line",
     "createdAt": "2026-01-01T00:00:00Z",
     "source": {
-        "tiaVersion": "V21",
+        "tiaVersion": "V21.1",
         "project": null,
         "hmiDevice": null,
         "deviceType": "PcRuntime"
@@ -122,7 +121,8 @@ set of screens without TIA Portal. Its manifest is `bundle.json`:
     "contents": {
         "screens": [],
         "faceplates": [],
-        "scenarios": ["scenarios/all-off.json"]
+        "scenarios": ["scenarios/all-off.json"],
+        "sources": []
     }
 }
 ```
@@ -131,7 +131,8 @@ set of screens without TIA Portal. Its manifest is `bundle.json`:
   `scenario.schema.json` and shared definitions in `common.schema.json`. Relative paths use forward slashes and may
   not contain `..` or start with `/`.
 - A **scenario** is a named set of tag values: `{"schemaVersion":"0.1","name","description"?,"values":{"Demo.Motor1.Running":true}}`.
-- Screen, faceplate and registry entry schemas arrive in M1.
+- Schema 0.2 bundles can carry projected screens, embedded faceplates, verbatim VCI sources and an inventory report.
+  The original 0.1 manifest remains readable.
 - `examples/minimal.deifinu/` is a synthetic example used by tests.
 
 ## Reading from TIA Portal
@@ -153,7 +154,8 @@ and reused.
 
 - **Several named registries**; one is created by default. Each lives in a **folder the user chooses** (default
   `Documents\Deifinu\Libraries\`), so it can be shared through a network share or a private Git repository.
-- **Identity** of a stored type = name + version + library version GUID + content hash.
+- **Identity** uses the contained type (name and version) and the semantic content hash. A library version GUID, when
+  available, is retained as metadata. Its stability across projects is pending live verification.
 - **Conflicts** (same name and version, different content) are kept, not overwritten. The conflict is flagged and the
   user picks which variant screens resolve to.
 - **Compatibility:** each type records the device types it was "seen on". A static compatibility check against device
@@ -178,7 +180,7 @@ The UI is built in layers, each usable before the next exists:
 
 - Plain-language UI; English strings live in one module so the UI can be translated.
 - The **System check** panel (desktop app) and `deifinu-cli doctor` run the same checks: Windows 10/11 x64,
-  .NET Framework 4.8, TIA Portal V21, Openness assemblies, membership in the "Siemens TIA Openness" group, the RDF to
+  .NET Framework 4.8, TIA Portal V21.1, Openness assemblies, membership in the "Siemens TIA Openness" group, the RDF to
   XML converter (warning only) and the WebView2 runtime. Every failing or warning check comes with a one-sentence fix.
 - The desktop app and the CLI ship with the worker in a `worker\` folder next to their executables. The desktop app
   needs the WebView2 Evergreen runtime (included with Windows 11).
@@ -198,15 +200,15 @@ Every change to the worker executable therefore triggers the prompt again. Conse
 CI runners have no TIA Portal. The .NET code compiles against **compile-only reference stubs** (`reference-stubs/`
 sources, generated DLLs in `ref/`) that expose only the API surface Deifinu uses. A verification script checks that
 the committed stub DLLs match their sources. Siemens binaries are never redistributed. Local builds without the stub
-flag use the real assemblies of the installed TIA Portal V21.
+flag automatically use the installed TIA Portal V21.1 assemblies when the matching references are available.
 
 ## Risks
 
 | Risk                                                                                                              | Mitigation                                                                                                                           |
 | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Compiled runtime file format is undocumented and may change between TIA updates.                                  | Decoding is isolated in the reader; bundles record `tiaVersion`; registry stores decoded results so a change only affects new reads. |
-| Openness behaviour differs between V21 updates.                                                                   | CI is stub-only and proves nothing about runtime behaviour; check it on a real TIA Portal installation.                              |
-| Writer limitation: objects created inside an Openness transaction get no layer (crashes the V21 Update 3 editor). | The writer (after 0.1) never uses transactions; written objects land on `Layer_0` and groups are flattened. Accepted limitation.     |
+| Openness behaviour differs between TIA updates.                                                                   | CI validates the reference-stub build. Runtime behaviour needs verification on a matching TIA Portal installation.                  |
+| Earlier V21 Update 3 research found that items created in an Openness transaction received no layer and crashed the editor. | The planned writer avoids transactions for screen items. Current writer research and V21.1 qualification remain pending.     |
 | Mock runtime silently diverging from the real runtime.                                                            | Unimplemented API members stop the script; Problems panel; screens must still be checked in the real runtime before commissioning.   |
 | Private data leaking into the public repository.                                                                  | `priv/` is ignored; `scripts/check-private-data.ps1` runs in CI; examples are synthetic.                                             |
 | Redistributing Siemens binaries by accident.                                                                      | Only compile-only stubs are committed; real assemblies are resolved from the local installation at run time.                         |
@@ -215,7 +217,7 @@ flag use the real assemblies of the installed TIA Portal V21.
 
 | Decision                                                                                                 | Reason                                                                                                         |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| Separate net48 x64 worker for Openness; .NET 10 for app and CLI.                                         | Openness V21 requires .NET Framework 4.8; isolation protects the host and keeps the AllowList identity stable. |
+| Separate net48 x64 worker for Openness and .NET 10 for app and CLI.                                      | The targeted V21.1 Openness API uses .NET Framework 4.8. Isolation protects the host and keeps the AllowList identity stable. |
 | NDJSON over stdio for host and worker.                                                                   | Simple, debuggable, no ports or firewall rules.                                                                |
 | Same request/response envelope for worker protocol and WebView2 bridge.                                  | One mental model and shared tooling.                                                                           |
 | WPF + WebView2 desktop host; the UI is a static web app.                                                 | One UI for the desktop app and Deifinu Web.                                                                    |
@@ -224,6 +226,6 @@ flag use the real assemblies of the installed TIA Portal V21.
 | Bundle = plain folder with optional zip.                                                                 | Easy to inspect, diff and share.                                                                               |
 | Faceplate types decoded from compiled runtime files, read-only.                                          | Openness does not export faceplate type contents; Deifinu never writes faceplate types.                        |
 | Several named faceplate registries in user-chosen folders; conflicts kept and flagged.                   | Libraries are shared across projects and teams; silent overwrites would hide real differences.                 |
-| Library version GUID stability is tested with two projects that use the same global library before M1.   | Registry identity relies on it.                                                                                |
+| Library version GUID stability remains a live check with two projects that share a global library (Q16). | Offline registry resolution uses the contained type and content hash.                                         |
 | Dynamization engine before script runner.                                                                | Covers most visible behaviour first.                                                                           |
 | No Python in the shipped product.                                                                        | Fewer runtimes for users to install.                                                                           |

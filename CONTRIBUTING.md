@@ -11,7 +11,7 @@ to build, test and keep the repository clean. The design is described in [`docs/
 | [.NET 10 SDK](https://dotnet.microsoft.com/download) | Building and testing the .NET parts. `global.json` asks for 10.0.400 or newer. |
 | [Node.js 24](https://nodejs.org/) (with npm)         | Building and testing the web UI. Works on Windows, macOS and Linux.            |
 | PowerShell 7 (`pwsh`)                                | The repository scripts in `scripts/`.                                          |
-| TIA Portal V21 with Openness _(optional)_            | Running against a real TIA Portal. Not needed to build or test.                |
+| TIA Portal V21.1 with Openness _(optional)_          | Building against the installed API and verifying the live integration.        |
 
 ## Build and test
 
@@ -32,12 +32,13 @@ dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
 
 The second command checks that the committed stub DLLs in `ref/` match the sources in `reference-stubs/`.
 
-### .NET with TIA Portal V21 installed
+### .NET with TIA Portal V21.1 installed
 
-Leave out the stubs flag and the build uses the real Openness assemblies of your local TIA Portal V21 installation:
+Select the installed V21.1 Openness assemblies explicitly. For a non-default installation, set `TiaPortalV21_1Dir`
+to its `PublicAPI\V21.1\net48` directory.
 
 ```powershell
-dotnet build Deifinu.slnx -c Release
+dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=false
 dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
 ```
 
