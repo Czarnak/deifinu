@@ -85,6 +85,7 @@ function textStyle(
   style.color = props.take("ForeColor", parseColor, style.color);
   const horizontalAlignment = raw.HorizontalTextAlignment ?? content?.HorizontalTextAlignment ?? contentPart?.HorizontalTextAlignment;
   const centerByDefault = context.objectType === "HmiTextItem"
+    || context.objectType === "HmiIOField"
     || (context.dialect === "faceplate" && context.objectType === "HmiTextBox");
   const horizontalFallback = horizontalAlignment == null && centerByDefault ? "center" : style.horizontalAlign;
   style.horizontalAlign = props.take("HorizontalTextAlignment", parseHorizontalAlignment, horizontalFallback, horizontalAlignment);

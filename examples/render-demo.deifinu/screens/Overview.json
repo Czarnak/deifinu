@@ -353,6 +353,7 @@
                   "Height": "40",
                   "ProcessValue": "0",
                   "OutputFormat": "{F1}",
+                  "HorizontalTextAlignment": "Left",
                   "Unit": "rpm",
                   "BackColor": "0xFFF4F8FA",
                   "ForeColor": "0xFF203449",
