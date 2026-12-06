@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent } from "react";
-import type { BundleEntry, BundleFaceplate } from "../bundle";
+import type { BundleEntry, BundleFaceplate, BundleTagTable } from "../bundle";
 import type { ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
 import type { LiveResolver } from "../render/bindings";
 import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
@@ -12,10 +12,12 @@ import { FaceplateDefinition } from "./FaceplateDefinition";
 import { RenderProblems } from "./RenderProblems";
 import { RenderProperties } from "./RenderProperties";
 import { RenderViewport } from "./RenderViewport";
+import { TagsPanel } from "./TagsPanel";
 import "./screenInspector.css";
 
 const noFaceplates: ReadonlyMap<string, BundleFaceplate> = new Map();
 const noEntries: ReadonlyMap<string, BundleEntry> = new Map();
+const noTagTables: readonly BundleTagTable[] = [];
 const noSourceIssues: readonly { path: string; message: string }[] = [];
 const text = strings.inspector;
 
@@ -362,7 +364,8 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   };
 }
 
-function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, live, previewMode, setPreviewMode }: {
+function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, live, tagTables,
+  previewMode, setPreviewMode }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
@@ -370,6 +373,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   sourceIssues: readonly { path: string; message: string }[];
   resolveProperties: ResolveRenderProperties | undefined;
   live: LiveResolver | undefined;
+  tagTables: readonly BundleTagTable[];
   previewMode: ViewPreviewMode;
   setPreviewMode: (mode: ViewPreviewMode) => void;
 }) {
@@ -390,6 +394,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     .map(({ node }) => node.id),
   ));
   const [showHidden, setShowHidden] = useState(false);
+  const [sidebar, setSidebar] = useState<"objects" | "tags">("objects");
   const outlineHidden = previewMode === "at-rest" && showHidden;
   const [wireframe, setWireframe] = useState(false);
   const [highlightFallbacks, setHighlightFallbacks] = useState(false);
@@ -517,8 +522,15 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
       </div>
       <div className="screen-inspector__layout">
         <section className="screen-inspector__panel" aria-label={text.objectTree}>
-          <h3>{text.objects}</h3>
-          <div className="screen-inspector__tree" ref={tree}>
+          {live ? <div className="screen-inspector__property-choices" role="group" aria-label="Screen sidebar">
+            <button type="button" aria-pressed={sidebar === "objects"} onClick={() => setSidebar("objects")}>
+              {text.objects}
+            </button>
+            <button type="button" aria-pressed={sidebar === "tags"} onClick={() => setSidebar("tags")}>Tags</button>
+          </div> : <h3>{text.objects}</h3>}
+          {sidebar === "tags" && live ? (
+            <TagsPanel store={live.store} tables={tagTables} scope={live.store.screenScope(screen.sourcePath)} />
+          ) : <div className="screen-inspector__tree" ref={tree}>
             <ul>
               <ObjectBranch
                 node={root}
@@ -534,7 +546,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
                 }}
               />
             </ul>
-          </div>
+          </div>}
         </section>
         <section className="screen-inspector__panel" aria-label={scene ? text.render.heading : text.screenWireframe}>
           <h3>{scene ? text.render.heading : text.wireframe}</h3>
@@ -581,7 +593,7 @@ function saveModel(screen: RenderScreen) {
 }
 
 export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
-  sourceIssues = noSourceIssues, resolveProperties, live }: {
+  sourceIssues = noSourceIssues, resolveProperties, live, tagTables = noTagTables }: {
   screens: readonly ScreenView[];
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
   model?: RenderModel;
@@ -589,6 +601,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   sourceIssues?: readonly { path: string; message: string }[];
   resolveProperties?: ResolveRenderProperties;
   live?: LiveResolver;
+  tagTables?: readonly BundleTagTable[];
 }) {
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
@@ -624,7 +637,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         )}
       </div>
       <ScreenDocument screen={active} faceplates={faceplates} model={model}
-        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} live={live} previewMode={previewMode}
+        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} live={live} tagTables={tagTables}
+        previewMode={previewMode}
         setPreviewMode={setPreviewMode} key={active.sourcePath} />
     </section>
   );
