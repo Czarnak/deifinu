@@ -15,7 +15,8 @@
 }
 
 .render-item--hidden {
-  filter: grayscale(1) contrast(.65);
+  outline: 1px dashed #64748b;
+  outline-offset: -1px;
 }
 
 .render-item--selected {

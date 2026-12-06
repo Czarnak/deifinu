@@ -127,7 +127,11 @@ export function embedTransform(
   return { scaleX, scaleY, x: (box.width - screen.width * scaleX) / 2, y: (box.height - screen.height * scaleY) / 2 };
 }
 
-function EmbeddedScreen({ embed, box }: { embed: NonNullable<ViewNode["embed"]>; box: RenderBox }) {
+function EmbeddedScreen({ embed, box, hidden = false }: {
+  embed: NonNullable<ViewNode["embed"]>;
+  box: RenderBox;
+  hidden?: boolean;
+}) {
   const { stretchEmbeds } = useContext(SceneInteraction);
   const { screen, nodes } = embed;
   const { x, y, scaleX, scaleY } = embedTransform(box, screen, stretchEmbeds);
@@ -141,7 +145,7 @@ function EmbeddedScreen({ embed, box }: { embed: NonNullable<ViewNode["embed"]>;
           top: y,
           width: screen.width,
           height: screen.height,
-          backgroundColor: screen.background,
+          backgroundColor: hidden ? undefined : screen.background,
           transform: `scale(${scaleX}, ${scaleY})`,
         }}
       >
@@ -195,7 +199,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
     height,
     minWidth: !group && width === 0 ? 1 : undefined,
     minHeight: !group && height === 0 ? 1 : undefined,
-    opacity: material ? item.style.opacity : undefined,
+    opacity: visible ? item.style.opacity : undefined,
     transform: item.transform ? `rotate(${item.transform.angle}deg)` : undefined,
     transformOrigin: item.transform ? `${item.transform.pivotX}px ${item.transform.pivotY}px` : undefined,
   };
@@ -213,8 +217,8 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
       style={style}
       onClick={canSelect ? onClick : undefined}
     >
-      {material && <ItemBody node={node} />}
-      {!material && node.embed && <EmbeddedScreen embed={node.embed} box={item.box} />}
+      {visible && <ItemBody node={node} />}
+      {!visible && node.embed && <EmbeddedScreen embed={node.embed} box={item.box} hidden />}
       {children.length > 0 && <NodeList nodes={children} />}
     </div>
   );

@@ -195,8 +195,11 @@ export function buildViewScene(
       } else if (item.kind === "graphic") {
         const imagePath = item.image?.path;
         const entry = imagePath && entries.get(imagePath);
-        if (imagePath && entry && entry.readBytes && rasterMime(imagePath)) images.set(imagePath, entry);
-        else problem("missing-graphic", item.image?.name);
+        if (imagePath && entry?.readBytes && rasterMime(imagePath)) {
+          if (visible) images.set(imagePath, entry);
+        } else {
+          problem("missing-graphic", item.image?.name);
+        }
       } else if (item.kind === "symbolic-io") {
         problem("missing-text-list", typeof item.raw.ResourceList === "string" ? item.raw.ResourceList : undefined);
       } else if (item.kind === "unsupported") {

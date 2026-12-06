@@ -171,7 +171,9 @@ describe("static screen view", () => {
     act(() => root.render(
       <ScreenScene scene={scene} language="en-US" selection="graphic" selectItem={selectItem} showHidden />,
     ));
-    expect(host.textContent).toContain("Example bitmap");
+    const revealed = host.querySelector('[data-render-item="graphic"]');
+    expect(revealed?.classList.contains("render-item--hidden")).toBe(true);
+    expect(revealed?.textContent).not.toContain("Example bitmap");
   });
 
   it("loads shared bitmap bytes once and revokes their object URL on disposal", async () => {
