@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer/Diagnostics/Checks/OpennessAssembliesCheck.cs
+using Deifinu.Core.Graphics;
 using Deifinu.Openness;
 using Microsoft.Win32;
 
@@ -11,9 +12,6 @@ internal sealed class TiaChecks(
     IFileSystem files
 )
 {
-    private const string FaceplateToolPath =
-        @"C:\Program Files\Siemens\Automation\WinCCUnified\bin\RdfXmlTool\Tools\RDF2XML.exe";
-
     public CheckOutcome Installation()
     {
         var found = Candidates().FirstOrDefault(candidate =>
@@ -58,13 +56,20 @@ internal sealed class TiaChecks(
         );
     }
 
-    public CheckOutcome FaceplateTool() =>
-        files.FileExists(FaceplateToolPath)
-            ? CheckOutcome.Pass($"Found at {FaceplateToolPath}.")
-            : CheckOutcome.Warn(
-                $"Not found: {FaceplateToolPath}.",
-                "Install the WinCC Unified tools on this computer, which Deifinu will need to read faceplate contents."
+    public CheckOutcome FaceplateTool()
+    {
+        var toolPath = Rdf2XmlDecoder.ResolveToolPath(environment.GetVariable(Rdf2XmlDecoder.ToolPathVariable));
+        if (!files.FileExists(toolPath))
+        {
+            return CheckOutcome.Warn(
+                $"Not found: {toolPath}.",
+                $"Install the WinCC Unified tools or set {Rdf2XmlDecoder.ToolPathVariable} to their RDF2XML.exe path."
             );
+        }
+
+        var version = Rdf2XmlDecoder.ReadVersion(toolPath);
+        return CheckOutcome.Pass(version is null ? $"Found at {toolPath}." : $"Version {version} at {toolPath}.");
+    }
 
     private List<string> Problems(string directory) =>
         OpennessDirectory.Problems(directory, files.FileExists, files.GetAssemblyName);

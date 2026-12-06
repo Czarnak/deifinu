@@ -7,6 +7,7 @@ public enum CliCommandKind
     WorkerListPortals,
     VciInventory,
     VciBundle,
+    GraphicsProbe,
     FaceplatesAdd,
     FaceplatesList,
     FaceplatesSelect,
@@ -19,7 +20,8 @@ public sealed record CliCommand(
     bool Json = false,
     string? WorkspacePath = null,
     VciBundleOptions? BundleOptions = null,
-    FaceplateOptions? FaceplateOptions = null
+    FaceplateOptions? FaceplateOptions = null,
+    string? CompiledPath = null
 );
 
 public sealed record VciBundleOptions(
@@ -53,6 +55,8 @@ public static class CliParser
             ["vci", "bundle", var source, var destination, .. var options]
                 when IsPathArgument(source) && IsPathArgument(destination) =>
                     ParseVciBundle(source, destination, options),
+            ["graphics", "probe", var path] when IsPathArgument(path) =>
+                new(CliCommandKind.GraphicsProbe, CompiledPath: path),
             ["faceplates", "add", var registry, var capture]
                 when IsPathArgument(registry) && IsPathArgument(capture) =>
                     new(CliCommandKind.FaceplatesAdd, FaceplateOptions: new(registry, CaptureDirectory: capture)),

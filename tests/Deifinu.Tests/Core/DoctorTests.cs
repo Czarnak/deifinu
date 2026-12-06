@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using Deifinu.Contracts.Host;
 using Deifinu.Core.Doctor;
+using Deifinu.Core.Graphics;
 using Microsoft.Win32;
 using Xunit;
 
@@ -218,6 +219,19 @@ public sealed class DoctorTests
         Assert.Equal(DoctorStatus.Warn, check.Status);
         Assert.Contains(Rdf2Xml, check.Detail);
         Assert.NotNull(check.Fix);
+    }
+
+    [Fact]
+    public void Rdf2XmlCheckUsesTheOfflineDecoderOverride()
+    {
+        const string customTool = @"D:\WinCC Tools\Tools\RDF2XML.exe";
+        _system.Variables[Rdf2XmlDecoder.ToolPathVariable] = customTool;
+        _system.Files.Add(customTool);
+
+        var check = _system.Check("rdf2xml");
+
+        Assert.Equal(DoctorStatus.Pass, check.Status);
+        Assert.Contains(customTool, check.Detail);
     }
 
     [Theory]

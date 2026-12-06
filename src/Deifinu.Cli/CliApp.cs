@@ -2,6 +2,7 @@ using System.Text.Json;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
+using Deifinu.Core.Graphics;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Worker;
 
@@ -27,6 +28,7 @@ public sealed class CliApp(
           deifinu-cli vci bundle <workspace> <destination> [--screen <name-or-relative-path>]...
               [--exclude <name-or-relative-path>]... [--registry <registry-directory>] [--zip]
               Write an offline session bundle.
+          deifinu-cli graphics probe <Saved>   Inspect a compiled Unified HMI device offline.
           deifinu-cli faceplates add <registry-directory> <capture-directory>
           deifinu-cli faceplates list <registry-directory> [--json]
           deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
@@ -54,6 +56,8 @@ public sealed class CliApp(
             case CliCommandKind.VciBundle
                 when command is { WorkspacePath: { } source, BundleOptions: { } options }:
                 return WriteVciBundle(source, options);
+            case CliCommandKind.GraphicsProbe when command.CompiledPath is { } compiledPath:
+                return await GraphicsProbeAsync(compiledPath);
             case CliCommandKind.FaceplatesAdd
                 when command.FaceplateOptions is { CaptureDirectory: { } capture } add:
                 return WithFaceplateRegistry(add.RegistryDirectory, registry => AddFaceplates(registry, capture));
@@ -156,6 +160,25 @@ public sealed class CliApp(
         catch (Exception exception) when (IsFileError(exception))
         {
             error.WriteLine($"Error creating VCI bundle: {exception.Message}");
+            return Failure;
+        }
+    }
+
+    private async Task<int> GraphicsProbeAsync(string savedPath)
+    {
+        try
+        {
+            var decoder = new Rdf2XmlDecoder();
+            var probe = await new CompiledHmiLocator(decoder).ProbeAsync(savedPath);
+            output.WriteLine($"Device: {probe.Device.Device}");
+            output.WriteLine($"Compiled at: {probe.Device.CompiledAt?.ToString("O") ?? "(unknown)"}");
+            output.WriteLine($"Tool: RDF2XML {decoder.Version}");
+            output.WriteLine($"Images: {probe.ImageCount}");
+            return Success;
+        }
+        catch (Exception exception) when (IsFileError(exception) || exception is System.Xml.XmlException)
+        {
+            error.WriteLine($"Error probing compiled graphics: {exception.Message}");
             return Failure;
         }
     }

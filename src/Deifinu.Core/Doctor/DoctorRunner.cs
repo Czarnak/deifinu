@@ -33,7 +33,7 @@ public sealed class DoctorRunner(
                 Guard("tia-v21", "TIA Portal V21.1", tia.Installation),
                 Guard("openness-assemblies", "TIA Openness files", tia.OpennessAssemblies),
                 Guard("openness-group", "TIA Openness user group", machine.OpennessGroup),
-                Guard("rdf2xml", "WinCC Unified faceplate tool", tia.FaceplateTool),
+                Guard("rdf2xml", "WinCC Unified RDF2XML tool", tia.FaceplateTool),
                 Guard("webview2", "WebView2 Runtime", machine.WebView2),
             },
         };
