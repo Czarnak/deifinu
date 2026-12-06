@@ -137,6 +137,7 @@ function normalizeItem(input: ItemInput, context: NormalizeContext): RenderItem 
   const props = new RenderProperties(raw, resolved?.overrides ?? {}, resolved?.diagnostics ?? []);
   const geometry = normalizeGeometry(props, kind, input.projected);
   const appearance = normalizeAppearance(props, kind, {
+    dialect, objectType,
     languages: context.languages, resources: context.resources, graphicPath: (graphic) => graphicPath(graphic, context),
   });
   if (appearance.image && !appearance.image.path) {
@@ -205,7 +206,9 @@ export function applyRenderProperties(
       || (code !== "unresolved-tag" && code !== "binding-not-evaluated");
   });
   const props = new RenderProperties(item.raw, overrides, [...previousDiagnostics, ...diagnostics], item, reset);
-  const appearance = normalizeAppearance(props, item.kind, { languages: Object.keys(item.text ?? {}) }, item);
+  const appearance = normalizeAppearance(props, item.kind, {
+    dialect: item.dialect, objectType: item.objectType, languages: Object.keys(item.text ?? {}),
+  }, item);
   const ownVisible = props.take("Visible", booleanValue, true);
   const visible = ownVisible && !item.hiddenByLayer;
   const updated: RenderItem = {

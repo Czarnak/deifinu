@@ -43,6 +43,37 @@ describe("render values", () => {
 });
 
 describe("render models", () => {
+  it("centers VCI text items with omitted alignment and keeps explicit alignment", () => {
+    const model = normalizeScreen(screen([
+      node("omitted", "HmiTextItem", {}),
+      node("explicit", "HmiTextItem", { HorizontalTextAlignment: "Left" }),
+      node("nested", "HmiTextItem", { Content: { HorizontalTextAlignment: "Right" } }),
+      node("invalid", "HmiTextItem", { HorizontalTextAlignment: "unknown" }),
+      node("text box", "HmiTextBox", {}),
+      node("I/O field", "HmiIOField", {}),
+    ]), languages);
+
+    expect(model.items.map(({ style, provenance }) => [style.horizontalAlign, provenance.HorizontalTextAlignment]))
+      .toEqual([["center", "fallback"], ["left", "explicit"], ["right", "explicit"],
+        ["left", "fallback"], ["left", "fallback"], ["left", "fallback"]]);
+
+    const faceplate = normalizeFaceplate({ screenItems: [{ type: "HmiTextItem" }] }, "Demo", "definition.json", languages);
+    expect(faceplate.items[0]?.style.horizontalAlign).toBe("left");
+  });
+
+  it("uses resolved text alignment bindings and restores the fallback when the binding is unresolved", () => {
+    const title = normalizeScreen(screen([node("title", "HmiTextItem", {})]), languages,
+      undefined, undefined, () => ({ overrides: { HorizontalTextAlignment: "Right" } })).items[0]!;
+    expect(title.style.horizontalAlign).toBe("right");
+    expect(title.provenance.HorizontalTextAlignment).toBe("binding");
+
+    const unresolved = applyRenderProperties(title, {}, [], {
+      HorizontalTextAlignment: { status: "unresolved", message: "Tag unavailable." },
+    });
+    expect(unresolved.style.horizontalAlign).toBe("center");
+    expect(unresolved.provenance.HorizontalTextAlignment).toBe("fallback");
+  });
+
   it("keeps local geometry, derives a normalized rotation pivot and retains unknown properties", () => {
     const raw = {
       Top: "4", Left: "8", Width: "30", Height: 20, RotationAngle: "45.5", RotationCenterX: "0.5",

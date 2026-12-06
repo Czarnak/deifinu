@@ -11,7 +11,7 @@ export interface ScreenResources {
   fonts: ReadonlyMap<string, LocalizedText>;
 }
 
-interface AppearanceContext {
+interface AppearanceContext extends Pick<RenderItem, "dialect" | "objectType"> {
   languages: readonly string[];
   resources?: ScreenResources | undefined;
   graphicPath?: ((name: string) => string | undefined) | undefined;
@@ -82,8 +82,10 @@ function textStyle(
   if (font) style.font = font;
 
   style.color = props.take("ForeColor", parseColor, style.color);
-  style.horizontalAlign = props.take("HorizontalTextAlignment", parseHorizontalAlignment, style.horizontalAlign,
-    raw.HorizontalTextAlignment ?? content?.HorizontalTextAlignment);
+  const horizontalAlignment = raw.HorizontalTextAlignment ?? content?.HorizontalTextAlignment;
+  const horizontalFallback = horizontalAlignment == null && context.dialect === "screen" && context.objectType === "HmiTextItem"
+    ? "center" : style.horizontalAlign;
+  style.horizontalAlign = props.take("HorizontalTextAlignment", parseHorizontalAlignment, horizontalFallback, horizontalAlignment);
   style.verticalAlign = props.take("VerticalTextAlignment", parseVerticalAlignment, style.verticalAlign,
     raw.VerticalTextAlignment ?? content?.VerticalTextAlignment);
   style.padding = props.take("Padding", (value) => {
