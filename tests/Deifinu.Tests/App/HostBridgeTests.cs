@@ -130,15 +130,19 @@ public sealed class HostBridgeTests
     }
 
     [Fact]
-    public void VciSessionServesViewerJsonAndRefusesSourceFiles()
+    public void VciSessionServesViewerFilesAndRefusesRawScreensAndScripts()
     {
         const string relativeScreen = "Station/Panel/Screens/Example.screen.hmi.yml";
+        const string relativeTexts = "Station/Panel/Screens/Example.screen.TextLibrary.hmi.yml";
+        const string relativeFonts = "Station/Panel/Screens/Example.screen.FontLibrary.hmi.yml";
+        const string relativeTags = "Station/Panel/HMI tags/Example.hmi.yml";
+        const string relativeScript = "Station/Panel/Screens/Example.screen.VirtualEventModule.hmi.js";
+        byte[] graphic = [137, 80, 78, 71, 0, 255];
         var directory = Directory.CreateTempSubdirectory("deifinu-bridge-test-");
         try
         {
-            var source = Path.Combine(directory.FullName, relativeScreen);
-            Directory.CreateDirectory(Path.GetDirectoryName(source)!);
-            File.WriteAllText(source, """
+            var workspace = directory.CreateSubdirectory("workspace").FullName;
+            WriteFixture(workspace, relativeScreen, """
                 #Version: 2.0
                 #DirectExport
                 Screens:
@@ -146,8 +150,49 @@ public sealed class HostBridgeTests
                     ObjectType: HmiScreen
                     Width: 120
                     Height: 80
+                    Layers:
+                      Layer_0:
+                        ObjectType: HmiLayerPart
+                        Items:
+                          Valve:
+                            ObjectType: HmiFaceplateContainer
+                            ContainedType: DemoValve_V_1_0
                 """);
-            using var bridge = new HostBridge("1.2.3", () => new DoctorResult(), () => directory.FullName);
+            WriteFixture(workspace, relativeTexts, """
+                #Version: 2.0
+                TextLibraries: { TextLibrary: { Entries: {} } }
+                """);
+            WriteFixture(workspace, relativeFonts, """
+                #Version: 2.0
+                FontDescLibraries: { FontLibrary: { Entries: {} } }
+                """);
+            WriteFixture(workspace, relativeTags, """
+                #Version: 2.0
+                TagTables: { Example: { SimpleTags: { Speed: { DataType: Int } } } }
+                """);
+            WriteFixture(workspace, relativeScript, "// Synthetic script");
+
+            var capture = directory.CreateSubdirectory("capture").FullName;
+            WriteFixture(capture, "DemoValve/v1.0/DemoValve.json", """
+                {
+                  "type": "DemoValve",
+                  "version": "1.0",
+                  "compiledName": "DemoValve_V_1_0",
+                  "screenItems": [{ "Graphic": { "graphic": "graphics/demo.png" } }]
+                }
+                """);
+            var graphics = Directory.CreateDirectory(Path.Combine(capture, "DemoValve/v1.0/graphics"));
+            File.WriteAllBytes(Path.Combine(graphics.FullName, "demo.png"), graphic);
+            using var bridge = new HostBridge(
+                "1.2.3", () => new DoctorResult(), () => workspace,
+                new VciDesktopOptions(() => Path.Combine(directory.FullName, "registry"), () => capture, () => null)
+            );
+            var registry = Send(bridge, HostMethods.PickFaceplateRegistry);
+            Assert.True(registry.Ok, registry.Error?.Message);
+            var registryId = registry.Result!.Value.GetProperty("registry").GetProperty("registryId").GetGuid();
+            var import = Send(bridge, HostMethods.ImportFaceplateCapture, new { registryId });
+            Assert.True(import.Ok, import.Error?.Message);
+
             var picked = Send(bridge, HostMethods.PickVciWorkspace);
             Assert.True(picked.Ok, picked.Error?.Message);
             var workspaceId = picked.Result!.Value.GetProperty("workspace").GetProperty("workspaceId").GetGuid();
@@ -161,12 +206,35 @@ public sealed class HostBridgeTests
             var sessionId = built.Result!.Value.GetProperty("sessionId").GetGuid();
             var sessionEntries = built.Result.Value.GetProperty("entries").EnumerateArray().Select(entry => entry.GetString()!).ToArray();
             var viewPath = Assert.Single(sessionEntries, path => path.StartsWith("screens/", StringComparison.Ordinal));
-            var sourcePath = Assert.Single(sessionEntries, path => path.StartsWith("source/", StringComparison.Ordinal));
+            var definitionPath = Assert.Single(sessionEntries, path => path.EndsWith("/definition.json", StringComparison.Ordinal));
+            var graphicPath = Assert.Single(sessionEntries, path => path.EndsWith("/graphics/demo.png", StringComparison.Ordinal));
 
             Assert.True(Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = "bundle.json" }).Ok);
             Assert.True(Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = viewPath }).Ok);
+            Assert.True(Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = definitionPath }).Ok);
+            foreach (var source in new[] { relativeTexts, relativeFonts, relativeTags })
+            {
+                var allowed = Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = "source/" + source });
+                Assert.True(allowed.Ok, allowed.Error?.Message);
+                Assert.Equal(File.ReadAllText(Path.Combine(workspace, source)), allowed.Result!.Value.GetProperty("content").GetString());
+            }
+            var binary = Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = graphicPath, encoding = "base64" });
+            Assert.True(binary.Ok, binary.Error?.Message);
+            Assert.Equal(graphic, Convert.FromBase64String(binary.Result!.Value.GetProperty("content").GetString()!));
+            var sizes = built.Result.Value.GetProperty("entrySizes");
+            Assert.Equal(graphic.Length, sizes.GetProperty(graphicPath).GetInt64());
+            Assert.False(sizes.TryGetProperty("source/" + relativeScreen, out _));
+            Assert.Contains("source/" + relativeScript, sessionEntries);
+            foreach (var source in new[] { relativeScreen, relativeScript })
+            {
+                var denied = Send(bridge, HostMethods.ReadVciSessionFile,
+                    new { sessionId, path = "source/" + source, encoding = "base64" });
+                Assert.Equal(ErrorCodes.InvalidRequest, denied.Error?.Code);
+            }
             Assert.Equal(ErrorCodes.InvalidRequest,
-                Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = sourcePath }).Error?.Code);
+                Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = graphicPath }).Error?.Code);
+            Assert.Equal(ErrorCodes.InvalidRequest,
+                Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = viewPath, encoding = "unknown" }).Error?.Code);
             Assert.Equal(ErrorCodes.InvalidRequest,
                 Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = "screens/../bundle.json" }).Error?.Code);
             Assert.Equal(ErrorCodes.InvalidRequest,
@@ -182,6 +250,13 @@ public sealed class HostBridgeTests
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    private static void WriteFixture(string workspace, string path, string content)
+    {
+        var fullPath = Path.Combine(workspace, path);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        File.WriteAllText(fullPath, content);
     }
 
     private static RpcResponse Send(HostBridge bridge, string method, object? parameters = null) =>

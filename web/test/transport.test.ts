@@ -7,6 +7,7 @@ import {
   type WebViewLike,
   type WebViewMessageEvent,
 } from "../src/transport";
+import { buildVciSession } from "../src/transport/vciSession";
 
 /** Minimal stand-in for window.chrome.webview. */
 class FakeWebView implements WebViewLike {
@@ -170,6 +171,30 @@ describe("WebView2Transport", () => {
     expect(vi.getTimerCount()).toBe(0);
     webview.emit({ id: "req-1", ok: true, result: { workspace: null } });
     await expect(pending).resolves.toEqual({ workspace: null });
+  });
+
+  it("uses the desktop session's file sizes and reads graphics as bytes on demand", async () => {
+    const pending = buildVciSession(transport, "workspace", { selected: ["Example"], excluded: [] });
+    const graphic = "faceplates/0001/content/graphics/example.png";
+    webview.emit({
+      id: "req-1",
+      ok: true,
+      result: { sessionId: "session", entries: ["bundle.json", graphic], entrySizes: { [graphic]: 3 } },
+    });
+    const [manifest, image] = await pending;
+    expect(await image?.byteLength?.()).toBe(3);
+    expect(webview.posted).toHaveLength(1);
+
+    const json = manifest?.read();
+    const bytes = image?.readBytes?.();
+    expect(webview.posted.slice(1)).toEqual([
+      { id: "req-2", method: "host.vci.readSessionFile", params: { sessionId: "session", path: "bundle.json" } },
+      { id: "req-3", method: "host.vci.readSessionFile", params: { sessionId: "session", path: graphic, encoding: "base64" } },
+    ]);
+    webview.emit({ id: "req-2", ok: true, result: { content: "{}" } });
+    webview.emit({ id: "req-3", ok: true, result: { content: "AP+J" } });
+    await expect(json).resolves.toBe("{}");
+    await expect(bytes).resolves.toEqual(Uint8Array.of(0, 255, 137));
   });
 
   it("dispose rejects pending requests, removes the listener and refuses new requests", async () => {

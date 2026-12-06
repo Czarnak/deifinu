@@ -6,9 +6,12 @@ using Deifinu.Core.Vci;
 
 namespace Deifinu.App.Bridge;
 
-/// <summary>Opens one native-picked workspace and serves generated viewer JSON to the app origin.</summary>
+/// <summary>Opens one native-picked workspace and serves the renderable bundle entries to the app origin.</summary>
 internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptions? options) : IDisposable
 {
+    private const int MaximumTextBytes = 16 * 1024 * 1024;
+    private const int MaximumGraphicBytes = 32 * 1024 * 1024;
+
     private readonly object _gate = new();
     private readonly VciRegistrySelection _registry = new(options?.DefaultRegistryFile);
     private int _picking;
@@ -18,7 +21,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
     private VciSessionDocument? _workspace;
     private Guid _sessionId;
     private VciSessionBundle? _session;
-    private HashSet<string> _viewerPaths = new(StringComparer.Ordinal);
+    private Dictionary<string, ViewerFileKind> _viewerPaths = new(StringComparer.Ordinal);
 
     public RpcResponse PickWorkspace(RpcRequest request) =>
         Respond(request, () =>
@@ -145,11 +148,16 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 var output = Path.Combine(_temporaryRoot.FullName, sessionId.ToString("N"));
                 var session = workspace.Write(output, selection.Selected, selection.Excluded, _registry.Active);
                 var viewerPaths = ViewerPaths(session);
+                var entrySizes = viewerPaths.Keys.ToDictionary(
+                    path => path,
+                    path => new FileInfo(Path.Combine(session.DirectoryPath, path)).Length,
+                    StringComparer.Ordinal
+                );
                 ClearSession();
                 _session = session;
                 _sessionId = sessionId;
                 _viewerPaths = viewerPaths;
-                return new { SessionId = sessionId, session.Entries };
+                return new { SessionId = sessionId, session.Entries, EntrySizes = entrySizes };
             }
         });
 
@@ -159,15 +167,24 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             var parameters = RequireParams(request.Params);
             var sessionId = RequireId(parameters, "sessionId");
             var path = RequireString(parameters, "path");
+            var encoding = parameters.TryGetProperty("encoding", out _) ? RequireString(parameters, "encoding") : "text";
+            if (encoding is not ("text" or "base64"))
+            {
+                throw Invalid("The VCI session file encoding must be text or base64.");
+            }
             lock (_gate)
             {
                 if (_session is not { } session || sessionId != _sessionId)
                 {
                     throw Invalid("The VCI session is no longer available.");
                 }
-                if (!_viewerPaths.Contains(path))
+                if (!_viewerPaths.TryGetValue(path, out var kind))
                 {
                     throw Invalid("The requested file is not part of the VCI session view.");
+                }
+                if (kind == ViewerFileKind.Graphic && encoding != "base64")
+                {
+                    throw Invalid("The VCI session graphic requires base64 encoding.");
                 }
 
                 var fullPath = Path.GetFullPath(path, session.DirectoryPath);
@@ -177,7 +194,22 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 {
                     throw Invalid("The VCI session file path is invalid.");
                 }
-                return new { Content = File.ReadAllText(fullPath) };
+                using var file = File.OpenRead(fullPath);
+                var length = file.Length;
+                var limit = kind == ViewerFileKind.Graphic ? MaximumGraphicBytes : MaximumTextBytes;
+                if (length > limit)
+                {
+                    throw Invalid("The VCI session file exceeds the viewer size limit.");
+                }
+                if (encoding == "base64")
+                {
+                    var bytes = new byte[(int)length];
+                    file.ReadExactly(bytes);
+                    return new { Content = Convert.ToBase64String(bytes) };
+                }
+
+                using var reader = new StreamReader(file);
+                return new { Content = reader.ReadToEnd() };
             }
         });
 
@@ -293,17 +325,27 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         }
     }
 
-    private static HashSet<string> ViewerPaths(VciSessionBundle session)
+    private static Dictionary<string, ViewerFileKind> ViewerPaths(VciSessionBundle session)
     {
         const string manifestPath = "bundle.json";
         using var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(session.DirectoryPath, manifestPath)));
         var contents = manifest.RootElement.GetProperty("contents");
-        var paths = new HashSet<string>(StringComparer.Ordinal) { manifestPath };
+        var entries = session.Entries.ToHashSet(StringComparer.Ordinal);
+        var paths = new Dictionary<string, ViewerFileKind>(StringComparer.Ordinal);
+        void Add(string path, ViewerFileKind kind = ViewerFileKind.Text)
+        {
+            if (entries.Contains(path))
+            {
+                paths.TryAdd(path, kind);
+            }
+        }
+
+        Add(manifestPath);
         foreach (var screen in contents.GetProperty("screens").EnumerateArray())
         {
             if (screen.GetString() is { } path && path.StartsWith("screens/", StringComparison.Ordinal))
             {
-                paths.Add(path);
+                Add(path);
             }
         }
         foreach (var faceplate in contents.GetProperty("faceplates").EnumerateArray())
@@ -312,15 +354,48 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 && path.StartsWith("faceplates/", StringComparison.Ordinal)
                 && path.EndsWith("/definition.json", StringComparison.Ordinal))
             {
-                paths.Add(path);
+                Add(path);
+                var graphics = path[..^"definition.json".Length] + "graphics/";
+                if (faceplate.TryGetProperty("files", out var assets))
+                {
+                    foreach (var asset in assets.EnumerateArray())
+                    {
+                        if (asset.GetString() is { } graphic && graphic.StartsWith(graphics, StringComparison.Ordinal))
+                        {
+                            Add(graphic, ViewerFileKind.Graphic);
+                        }
+                    }
+                }
+            }
+        }
+        if (contents.TryGetProperty("sources", out var sources))
+        {
+            foreach (var source in sources.EnumerateArray())
+            {
+                if (source.GetString() is { } path && path.StartsWith("source/", StringComparison.Ordinal)
+                    && (path.EndsWith(".screen.TextLibrary.hmi.yml", StringComparison.OrdinalIgnoreCase)
+                        || path.EndsWith(".screen.FontLibrary.hmi.yml", StringComparison.OrdinalIgnoreCase)))
+                {
+                    Add(path);
+                }
+            }
+        }
+        if (contents.TryGetProperty("resources", out var resources))
+        {
+            foreach (var resource in resources.EnumerateArray())
+            {
+                if (resource.GetString() is { } path && path.StartsWith("source/", StringComparison.Ordinal)
+                    && path.EndsWith(".hmi.yml", StringComparison.OrdinalIgnoreCase))
+                {
+                    Add(path);
+                }
             }
         }
         if (contents.TryGetProperty("inventory", out var inventory) && inventory.GetString() == "reports/inventory.json")
         {
-            paths.Add("reports/inventory.json");
+            Add("reports/inventory.json");
         }
 
-        paths.IntersectWith(session.Entries);
         return paths;
     }
 
@@ -403,6 +478,8 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
 
     private static ProtocolException Invalid(string message) =>
         new(ErrorCodes.InvalidRequest, message);
+
+    private enum ViewerFileKind { Text, Graphic }
 
     private sealed record Selection(Guid WorkspaceId, string[] Selected, string[] Excluded);
 }
