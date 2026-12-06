@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import type { ScreenNode, ScreenView } from "../src/generated/types";
+import {
+  applyRenderProperties, normalizeFaceplate, normalizeScreen, parseColor, parseFont, type RawProperties,
+} from "../src/render/normalize";
+
+const languages = ["en-US", "pl-PL"];
+
+function node(
+  name: string, objectType: string, properties: RawProperties, children: ScreenNode[] = [],
+  kind: ScreenNode["kind"] = "item", visible = true,
+): ScreenNode {
+  return { id: name, name, objectType, properties, children, kind, visible, geometry: null, faceplateType: null };
+}
+
+function screen(children: ScreenNode[]): ScreenView {
+  return {
+    name: "Synthetic", sourcePath: "Screens/Synthetic.screen.hmi.yml", width: 256, height: 128,
+    diagnostics: [], root: node("Synthetic", "HmiScreen", { Width: 256, Height: 128 }, children, "screen"),
+  };
+}
+
+describe("render values", () => {
+  it("normalizes the four color forms and rejects values outside their domains", () => {
+    expect(parseColor(0x80ff0099)).toBe("#ff009980");
+    expect(parseColor(-65536)).toBe("#ff0000");
+    expect(parseColor("0xFF2A08E0")).toBe("#2a08e0");
+    expect(parseColor(" Blue ")).toBe("#0000ff");
+    expect(parseColor("White 0%")).toBe("#ffffff00");
+    expect(parseColor("Red 50%")).toBe("#ff000080");
+    expect(parseColor("Red 101%")).toBeUndefined();
+    expect(parseColor(0x100000000)).toBeUndefined();
+    expect(parseColor("constructor")).toBeUndefined();
+  });
+
+  it("reads a six-field font with fractional units and preserves all style flags", () => {
+    expect(parseFont("Arial; 15.5; 1; 0; 1; 700")).toEqual({
+      family: "Arial", size: 15.5, italic: true, underline: false, strikethrough: true, bold: true,
+    });
+    expect(parseFont("Arial; 0; 0; 0; 0; 400")).toBeUndefined();
+    expect(parseFont("Arial; 20")).toBeUndefined();
+  });
+});
+
+describe("render models", () => {
+  it("keeps local geometry, derives a normalized rotation pivot and retains unknown properties", () => {
+    const raw = {
+      Top: "4", Left: "8", Width: "30", Height: 20, RotationAngle: "45.5", RotationCenterX: "0.5",
+      RotationCenterY: "-1", RotationCenterPlacement: "NormedFromCenter", bespoke: { preserved: "0x00000000" },
+    };
+    const child = node("tile", "HmiRectangle", raw);
+    const group = node("group", "HmiGroup", { Top: 7, Left: 9, Width: 100, Height: 70 }, [child], "group");
+    const render = normalizeScreen(screen([group]), languages);
+    const nested = render.items[0]?.children[0];
+
+    expect(nested?.box).toEqual({ x: 8, y: 4, width: 30, height: 20 });
+    expect(nested?.transform).toEqual({ angle: 45.5, pivotX: 22.5, pivotY: 0 });
+    expect(nested?.raw).toBe(raw);
+    expect(nested?.effective.RotationAngle).toBe(45.5);
+    expect(nested?.provenance.RotationAngle).toBe("explicit");
+  });
+
+  it("orders by layer then source list, retaining placeholders inside hidden layers", () => {
+    const properties = { Left: 2, Top: 3, Width: 25, Height: 19, Visible: true };
+    const model = normalizeScreen(screen([
+      node("Layer7", "HmiLayerPart", {}, [node("higher", "CustomControl", properties)], "layer", false),
+      node("Layer1", "HmiLayerPart", {}, [
+        node("first", "HmiButton", properties), node("second", "HmiGraphicView", properties),
+      ], "layer"),
+    ]), languages);
+    expect(model.items.map((item) => item.name)).toEqual(["first", "second", "higher"]);
+    expect(model.items[2]).toMatchObject({
+      kind: "unsupported", layer: 7, visible: false, diagnostics: [{ code: "unsupported-type" }],
+    });
+  });
+
+  it("normalizes lines and distinguishes documented values from neutral appearance defaults", () => {
+    const model = normalizeScreen(screen([
+      node("line", "HmiLine", { Left: 6, Top: 9, X2: 25, Y2: 2, DashType: "Dot" }),
+      node("arc", "HmiEllipticalArc", { CenterX: 15, CenterY: 20, RadiusX: 10, RadiusY: 5 }),
+    ]), languages);
+    const [line, arc] = model.items;
+    expect(line).toMatchObject({ points: [{ x: 0, y: 0 }, { x: 25, y: 2 }], style: { dash: [1, 2] } });
+    expect(line?.provenance.X1).toBe("fallback");
+    expect(line?.provenance.X2).toBe("explicit");
+    expect(arc?.box).toEqual({ x: 5, y: 15, width: 20, height: 10 });
+    expect(arc?.arc).toEqual({ startAngle: 0, angleRange: 90 });
+    expect(arc?.provenance).toMatchObject({ StartAngle: "fallback", AngleRange: "documented", LineColor: "fallback" });
+  });
+
+  it("uses visible point bounds without displacing nonzero or negative local points", () => {
+    const model = normalizeScreen(screen([
+      node("line", "HmiLine", { Left: 10, Top: 30, X1: -5, X2: 15, Y1: 5, Y2: 10, RotationAngle: 90 }),
+      node("polygon", "HmiPolygon", { Left: 40, Top: 10, Points: ["2,-1", "5,-1", "3,3"] }),
+    ]), languages);
+    expect(model.items[0]).toMatchObject({
+      box: { x: 5, y: 35, width: 20, height: 5 }, points: [{ x: 0, y: 0 }, { x: 20, y: 5 }],
+      transform: { angle: 90, pivotX: 10, pivotY: 2.5 },
+    });
+    expect(model.items[1]).toMatchObject({
+      box: { x: 42, y: 9, width: 3, height: 4 },
+      points: [{ x: 0, y: 0 }, { x: 3, y: 0 }, { x: 1, y: 4 }],
+    });
+  });
+
+  it("resolves per-language resources and preserves previous at-rest overrides", () => {
+    const properties = { Left: 2, Top: 3, Width: 100, Height: 25, Text: "TextLibrary.Label",
+      Font: { Description: "FontLibrary.Label" }, ForeColor: "Black", HorizontalTextAlignment: 2 };
+    const model = normalizeScreen(screen([node("label", "HmiTextItem", properties)]), languages, {
+      texts: new Map([["TextLibrary.Label", { "en-US": "Ready", "pl-PL": "Gotowy" }]]),
+      fonts: new Map([["FontLibrary.Label", { "en-US": "Arial;12;0;0;0;700", "pl-PL": "Arial;13;0;0;0;700" }]]),
+    }, undefined, () => ({ overrides: { ForeColor: "Blue" } }));
+    const label = model.items[0]!;
+    expect(label.text).toEqual({ "en-US": "Ready", "pl-PL": "Gotowy" });
+    expect(label.fonts?.["pl-PL"]?.size).toBe(13);
+    expect(label.style).toMatchObject({ color: "#0000ff", horizontalAlign: "right", font: { family: "Arial", bold: true } });
+    expect(label.provenance.ForeColor).toBe("binding");
+
+    const linked = applyRenderProperties(label, { Text: { "en-US": "Stop", "pl-PL": "Zatrzymaj" } });
+    expect(linked.text).toEqual({ "en-US": "Stop", "pl-PL": "Zatrzymaj" });
+    expect(linked.provenance.Text).toBe("binding");
+    expect(linked.raw.Text).toBe("TextLibrary.Label");
+    expect(linked.style).toEqual(label.style);
+  });
+
+  it("decodes compiled groups, geometry, and graphics without accepting escaping paths", () => {
+    const path = "faceplates/Test/1.0/definition.json";
+    const definition = {
+      faceplate: { properties: { Width: 60, Height: 40, BackFillPattern: 65536 }, parts: [
+        { type: "HmiLayerPart", elementId: 7 }, { type: "HmiLayerPart", elementId: 2 },
+      ] },
+      interface: [{ name: "Caption", defaultValue: { text: { "en-US": "Default" } } }],
+      screenItems: [
+        { elementId: 3, type: "HmiGroup", properties: { Layer: 2, Left: 4, Top: 5, Width: 30, Height: 20,
+          ContainedItems: { item: [4, 5] } } },
+        { elementId: 4, type: "HmiPolygon", properties: { Layer: 2, Left: 0, Top: 0,
+          Points: { item: [0, 0, 20, 0, 10, 10] }, BackColor: 0xff00ff00 } },
+        { elementId: 5, type: "HmiGraphicView", properties: { Layer: 2, Left: 5, Top: 6, Width: 12, Height: 10,
+          Graphic: { graphic: "graphics/tile.png" }, GraphicStretchMode: 3 } },
+        { elementId: 6, type: "HmiGraphicView", properties: { Layer: 7, Left: 0, Top: 0, Width: 20, Height: 20,
+          Graphic: { graphic: "../outside.png" } } },
+      ],
+    };
+    const model = normalizeFaceplate(definition, "Test", path, languages, () => true);
+    expect(model.background).toBe("transparent");
+    expect(model.items.map((item) => item.id)).toEqual(["6", "3"]);
+    expect(model.items[0]?.image?.path).toBeUndefined();
+    expect(model.items[1]?.children[0]?.points).toEqual([{ x: 0, y: 0 }, { x: 20, y: 0 }, { x: 10, y: 10 }]);
+    expect(model.items[1]?.children[1]).toMatchObject({
+      box: { x: 5, y: 6, width: 12, height: 10 },
+      image: { path: "faceplates/Test/1.0/graphics/tile.png", stretch: "uniform-to-fill" },
+    });
+    expect(model.interfaceDefaults).toEqual({ Caption: { "en-US": "Default" } });
+  });
+});

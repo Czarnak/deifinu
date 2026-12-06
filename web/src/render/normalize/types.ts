@@ -1,0 +1,150 @@
+export type RawProperties = Readonly<Record<string, unknown>>;
+export type LocalizedText = Readonly<Record<string, string>>;
+export type Provenance = "explicit" | "documented" | "fallback" | "binding";
+export type RenderDialect = "screen" | "faceplate";
+
+export type RenderKind =
+  | "group" | "rectangle" | "line" | "polyline" | "polygon" | "circle" | "ellipse"
+  | "circular-arc" | "elliptical-arc" | "circular-segment" | "elliptical-segment"
+  | "text" | "button" | "io" | "symbolic-io" | "graphic" | "faceplate" | "window"
+  | "unsupported";
+
+export type FillPattern =
+  | "solid" | "transparent" | "horizontal" | "vertical"
+  | "forward-diagonal" | "backward-diagonal" | "cross" | "diagonal-cross"
+  | "gradient-horizontal" | "gradient-vertical"
+  | "gradient-forward-diagonal" | "gradient-backward-diagonal"
+  | "gradient-horizontal-tricolor" | "gradient-vertical-tricolor"
+  | "gradient-forward-diagonal-tricolor" | "gradient-backward-diagonal-tricolor";
+
+export type GraphicStretch = "none" | "fill" | "uniform" | "uniform-to-fill" | "tiled";
+
+export interface RenderPoint {
+  x: number;
+  y: number;
+}
+
+export interface RenderBox extends RenderPoint {
+  width: number;
+  height: number;
+}
+
+export interface RenderTransform {
+  angle: number;
+  pivotX: number;
+  pivotY: number;
+}
+
+export interface RenderFont {
+  family: string;
+  size: number;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strikethrough: boolean;
+}
+
+export interface RenderStyle {
+  fill: string;
+  fillPattern: FillPattern;
+  alternateFill: string;
+  tertiaryFill: string;
+  stroke: string;
+  strokeWidth: number;
+  dash: readonly number[];
+  opacity: number;
+  font: RenderFont;
+  color: string;
+  horizontalAlign: "left" | "center" | "right";
+  verticalAlign: "top" | "center" | "bottom";
+  padding: readonly [top: number, right: number, bottom: number, left: number];
+  wrap: boolean;
+  multiline: boolean;
+  trim: "none" | "clip" | "ellipsis";
+  radius: number;
+}
+
+export interface RenderDiagnostic {
+  code: string;
+  message: string;
+  property?: string;
+}
+
+interface AtRestTag {
+  name: string;
+  dataType: string;
+  source: "start" | "zero";
+  value: unknown;
+}
+
+export type RenderBindingResult =
+  | { status: "resolved"; value: unknown; message: string; tag?: AtRestTag }
+  | { status: "unresolved"; message: string; tag?: AtRestTag };
+
+export interface RenderItem {
+  id: string;
+  name: string;
+  sourcePath: string;
+  objectType: string;
+  dialect: RenderDialect;
+  kind: RenderKind;
+  layer: number;
+  order: number;
+  box: RenderBox;
+  visible: boolean;
+  hiddenByLayer?: true;
+  transform?: RenderTransform;
+  style: RenderStyle;
+  points?: readonly RenderPoint[];
+  arc?: { startAngle: number; angleRange: number };
+  text?: LocalizedText;
+  fonts?: Readonly<Record<string, RenderFont>>;
+  image?: { name: string; path?: string; stretch: GraphicStretch };
+  field?: { value: unknown; format: string; unit: LocalizedText };
+  faceplate?: { type: string; definitionPath?: string; adaption?: unknown; interface: RawProperties };
+  window?: { screenName: string; adaption?: unknown };
+  raw: RawProperties;
+  effective: RawProperties;
+  bindings: readonly unknown[];
+  bindingResults?: Readonly<Record<string, RenderBindingResult>>;
+  provenance: Readonly<Record<string, Provenance>>;
+  children: readonly RenderItem[];
+  diagnostics: readonly RenderDiagnostic[];
+}
+
+export interface RenderScreen {
+  id: string;
+  name: string;
+  sourcePath: string;
+  width: number;
+  height: number;
+  background: string;
+  languages: readonly string[];
+  items: readonly RenderItem[];
+  provenance: Readonly<Record<string, Provenance>>;
+  interfaceDefaults?: RawProperties;
+  interfaceDefinitions?: readonly unknown[];
+  localTags?: readonly unknown[];
+}
+
+export interface RenderModel {
+  screens: readonly RenderScreen[];
+  faceplates: ReadonlyMap<string, RenderScreen>;
+}
+
+export interface RenderBindingInput {
+  raw: RawProperties;
+  bindings: readonly unknown[];
+  dialect: RenderDialect;
+  sourcePath: string;
+  converters: RawProperties;
+  localTags?: readonly unknown[];
+}
+
+export interface ResolvedRenderProperties {
+  overrides: RawProperties;
+  diagnostics?: readonly RenderDiagnostic[];
+  results?: Readonly<Record<string, RenderBindingResult>>;
+}
+
+export type ResolveRenderProperties = (input: RenderBindingInput) => ResolvedRenderProperties;

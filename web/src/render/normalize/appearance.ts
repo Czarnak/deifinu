@@ -1,0 +1,193 @@
+import { defaultGraphicStretch, styleDefaults } from "../defaults";
+import type { RenderProperties } from "./properties";
+import type { LocalizedText, RawProperties, RenderFont, RenderItem, RenderKind, RenderStyle } from "./types";
+import {
+  booleanValue, enumParser, numberValue, parseColor, parseDash, parseFillPattern, parseFont,
+  parseHorizontalAlignment, parseStretch, parseVerticalAlignment, record, stringValue,
+} from "./values";
+
+export interface ScreenResources {
+  texts: ReadonlyMap<string, LocalizedText>;
+  fonts: ReadonlyMap<string, LocalizedText>;
+}
+
+interface AppearanceContext {
+  languages: readonly string[];
+  resources?: ScreenResources | undefined;
+  graphicPath?: ((name: string) => string | undefined) | undefined;
+}
+
+type Appearance = Pick<RenderItem, "style" | "text" | "fonts" | "image" | "field">;
+
+const wrapping = enumParser([[0, "NoWrap", false], [1, "WordWrap", true]]);
+const trimming = enumParser<RenderStyle["trim"]>([[0, "None", "none"], [1, "CharacterEllipsis", "ellipsis"]]);
+const textObjects = new Set<RenderKind>(["text", "button", "io", "symbolic-io"]);
+const plainBoxes = new Set<RenderKind>(["group", "faceplate", "window", "unsupported"]);
+const lineObjects = new Set<RenderKind>(["line", "polyline", "circular-arc", "elliptical-arc"]);
+
+function part(raw: RawProperties, kind: string): RawProperties | undefined {
+  if (!Array.isArray(raw.parts)) return undefined;
+  for (const entry of raw.parts) {
+    const node = record(entry);
+    if (node?.type === kind) return record(node.properties);
+  }
+  return undefined;
+}
+
+export function localizedText(
+  value: unknown, resources?: ScreenResources, language = "",
+): LocalizedText | undefined {
+  if (typeof value === "string") {
+    return resources?.texts.get(value)
+      ?? (/^TextLibrary\./i.test(value) ? undefined : { [language]: value });
+  }
+  const entry = record(value);
+  if (typeof entry?.text === "string") return { [language]: entry.text };
+  const values = record(entry?.text) ?? entry;
+  if (!values) return undefined;
+  const entries = Object.entries(values);
+  if (entries.length === 0 || !entries.every(([key, text]) => /^[a-z]{2,3}(?:-[a-z\d]{2,8})*$/i.test(key) &&
+    typeof text === "string")) return undefined;
+  return values as LocalizedText;
+}
+
+function fontDescriptions(value: unknown, context: AppearanceContext): LocalizedText | undefined {
+  const input = record(value)?.Description ?? value;
+  if (typeof input === "string") {
+    return context.resources?.fonts.get(input)
+      ?? (input.includes(";") ? { [context.languages[0] ?? ""]: input } : undefined);
+  }
+  return localizedText(input);
+}
+
+function parseFonts(value: unknown, context: AppearanceContext): Readonly<Record<string, RenderFont>> | undefined {
+  const descriptions = fontDescriptions(value, context);
+  if (!descriptions) return undefined;
+  const entries = Object.entries(descriptions).flatMap(([language, description]) => {
+    const font = parseFont(description);
+    return font ? [[language, font] as const] : [];
+  });
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
+function textStyle(
+  props: RenderProperties, style: RenderStyle, context: AppearanceContext,
+): Readonly<Record<string, RenderFont>> | undefined {
+  const { raw } = props;
+  const content = record(raw.Content) ?? part(raw, "HmiContentPart");
+  const padding = record(raw.Padding) ?? part(raw, "HmiPaddingPart");
+  const fonts = props.take("Font", (value) => parseFonts(value, context), undefined,
+    raw.Font ?? part(raw, "HmiFontPart"));
+  const font = fonts?.[context.languages[0] ?? ""] ?? Object.values(fonts ?? {})[0];
+  if (font) style.font = font;
+
+  style.color = props.take("ForeColor", parseColor, style.color);
+  style.horizontalAlign = props.take("HorizontalTextAlignment", parseHorizontalAlignment, style.horizontalAlign,
+    raw.HorizontalTextAlignment ?? content?.HorizontalTextAlignment);
+  style.verticalAlign = props.take("VerticalTextAlignment", parseVerticalAlignment, style.verticalAlign,
+    raw.VerticalTextAlignment ?? content?.VerticalTextAlignment);
+  style.padding = props.take("Padding", (value) => {
+    const map = record(value);
+    if (!map) return undefined;
+    return [
+      nonnegative(map.Top) ?? style.padding[0],
+      nonnegative(map.Right) ?? style.padding[1],
+      nonnegative(map.Bottom) ?? style.padding[2],
+      nonnegative(map.Left) ?? style.padding[3],
+    ];
+  }, style.padding, padding);
+  style.wrap = props.take("TextWrapping", wrapping, style.wrap, raw.TextWrapping ?? content?.TextWrapping);
+  style.multiline = props.take("Multiline", booleanValue, style.multiline,
+    raw.Multiline ?? raw.MultiLine ?? content?.Multiline);
+  style.trim = props.take("TextTrimming", trimming, style.trim, raw.TextTrimming ?? content?.TextTrimming);
+  return fonts;
+}
+
+function nonnegative(value: unknown): number | undefined {
+  const parsed = numberValue(value);
+  return parsed !== undefined && parsed >= 0 ? parsed : undefined;
+}
+
+function opacity(value: unknown): number | undefined {
+  const parsed = nonnegative(value);
+  return parsed !== undefined && parsed <= 1 ? parsed : undefined;
+}
+
+function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKind): void {
+  const { raw } = props;
+  const isLine = lineObjects.has(kind);
+  style.opacity = props.take("Opacity", opacity, style.opacity);
+  if (!isLine) {
+    style.fill = props.take("BackColor", parseColor, style.fill);
+    style.fillPattern = props.take("BackFillPattern", parseFillPattern, style.fillPattern);
+    if (style.fillPattern.includes("gradient") || style.fillPattern !== "solid" && style.fillPattern !== "transparent") {
+      style.alternateFill = props.take("AlternateBackColor", parseColor, style.alternateFill);
+    }
+    if (style.fillPattern.endsWith("tricolor")) {
+      style.tertiaryFill = props.take("ThirdBackColor", parseColor, style.tertiaryFill);
+    }
+  }
+  if (kind !== "graphic") {
+    const colorKey = isLine ? "LineColor" : "BorderColor";
+    const widthKey = isLine ? "LineWidth" : "BorderWidth";
+    style.strokeWidth = props.take(widthKey, nonnegative, style.strokeWidth);
+    if (style.strokeWidth > 0) {
+      style.stroke = props.take(colorKey, parseColor, style.stroke);
+      style.dash = props.take("DashType", parseDash, style.dash);
+    }
+  }
+  if (kind === "rectangle" || kind === "button") {
+    style.radius = props.take("CornerRadius", nonnegative, style.radius,
+      raw.CornerRadius ?? raw.TopLeftRadius ?? record(raw.Corners)?.TopLeftRadius);
+  }
+}
+
+function graphicName(value: unknown): string | undefined {
+  const ref = typeof value === "string" ? value : stringValue(record(value)?.graphic);
+  return ref || undefined;
+}
+
+export function normalizeAppearance(
+  props: RenderProperties, kind: RenderKind, context: AppearanceContext, previous?: Appearance,
+): Appearance {
+  const style = styleDefaults(kind);
+  const output: Appearance = { style };
+  if (plainBoxes.has(kind)) {
+    if (kind === "group" || kind === "window" || kind === "faceplate") {
+      style.opacity = props.take("Opacity", opacity, style.opacity);
+    }
+    return output;
+  }
+
+  shapeStyle(props, style, kind);
+  if (textObjects.has(kind)) {
+    const fonts = textStyle(props, style, context);
+    if (fonts) output.fonts = fonts;
+  }
+
+  const language = context.languages[0];
+  const text = (value: unknown) => localizedText(value, context.resources, language);
+  if (kind === "text" || kind === "button") {
+    const raw = props.raw.Text;
+    const label = typeof raw === "string" && /^TextLibrary\./i.test(raw) ? { [language ?? ""]: `[${raw}]` } : undefined;
+    const value = props.take("Text", text, label, raw);
+    if (value) output.text = value;
+  }
+
+  if (kind === "graphic") {
+    const name = props.take("Graphic", graphicName, "");
+    const stretch = props.read("GraphicStretchMode", parseStretch, defaultGraphicStretch());
+    const path = context.graphicPath?.(name) ?? (previous?.image?.name === name ? previous.image.path : undefined);
+    output.image = { name, stretch, ...(path !== undefined ? { path } : {}) };
+  }
+
+  if (kind === "io") {
+    const processKey = Object.keys(props.raw).find((key) => key.startsWith("ProcessValue AS "));
+    const value = props.take("ProcessValue", (source) => source === null ? undefined : source, 0,
+      props.raw.ProcessValue ?? (processKey ? props.raw[processKey] : undefined), processKey ? [processKey] : []);
+    const format = props.take("OutputFormat", stringValue, "");
+    const unit = props.take("Unit", text, {}, props.raw.Unit ?? props.raw.UnitText, ["UnitText"]);
+    output.field = { value, format, unit };
+  }
+  return output;
+}

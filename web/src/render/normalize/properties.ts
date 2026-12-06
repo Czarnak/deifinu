@@ -1,0 +1,60 @@
+import { neutral, type DefaultValue } from "../defaults";
+import type { Provenance, RawProperties, RenderDiagnostic } from "./types";
+
+type Parser<T> = (value: unknown) => T | undefined;
+
+export class RenderProperties {
+  readonly effective: Record<string, unknown>;
+  readonly provenance: Record<string, Provenance>;
+  readonly diagnostics: RenderDiagnostic[];
+
+  constructor(
+    readonly raw: RawProperties,
+    readonly overrides: RawProperties,
+    diagnostics: readonly RenderDiagnostic[],
+    previous?: { effective: RawProperties; provenance: Readonly<Record<string, Provenance>> },
+  ) {
+    this.effective = { ...previous?.effective };
+    this.provenance = { ...previous?.provenance };
+    this.diagnostics = [...diagnostics];
+  }
+
+  read<T>(
+    key: string,
+    parse: Parser<T>,
+    fallback: DefaultValue<T>,
+    source: unknown = this.raw[key],
+    aliases: readonly string[] = [],
+  ): T {
+    const bindingKey = [key, ...aliases].find((candidate) => Object.hasOwn(this.overrides, candidate));
+    if (bindingKey === undefined && Object.hasOwn(this.effective, key)) {
+      return this.effective[key] as T;
+    }
+
+    const candidate = bindingKey === undefined ? source : this.overrides[bindingKey];
+    const value = parse(candidate);
+    if (value !== undefined) {
+      for (let index = this.diagnostics.length - 1; index >= 0; index--) {
+        if (this.diagnostics[index]?.property === key && this.diagnostics[index]?.code === "invalid-property") {
+          this.diagnostics.splice(index, 1);
+        }
+      }
+      return this.store(key, value, bindingKey === undefined ? "explicit" : "binding");
+    }
+    if (candidate !== undefined && candidate !== null) {
+      this.diagnostics.push({ code: "invalid-property", property: key, message: `Cannot render the value of ${key}.` });
+    }
+    if (bindingKey !== undefined && Object.hasOwn(this.effective, key)) return this.effective[key] as T;
+    return this.store(key, fallback.value, fallback.provenance);
+  }
+
+  take<T>(key: string, parse: Parser<T>, fallback: T, source?: unknown, aliases?: readonly string[]): T {
+    return this.read(key, parse, neutral(fallback), source, aliases);
+  }
+
+  store<T>(key: string, value: T, provenance: Provenance): T {
+    this.effective[key] = value;
+    this.provenance[key] = provenance;
+    return value;
+  }
+}
