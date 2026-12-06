@@ -67,7 +67,15 @@ describe("ScreenInspector", () => {
       node("missing", { objectType: "HmiGraphicView" }),
     ]);
     const model = normalizeBundle({
-      manifest: { languages: ["en-US"] },
+      manifest: {
+        schemaVersion: "0.2",
+        name: "Synthetic inspector fixture",
+        createdAt: "2026-01-01T00:00:00Z",
+        source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: "PcRuntime" },
+        languages: ["en-US"],
+        registry: null,
+        contents: { screens: [], faceplates: [], scenarios: [], sources: [] },
+      },
       screens: [demo],
       faceplates: new Map(),
     });

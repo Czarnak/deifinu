@@ -194,7 +194,7 @@ export function buildViewScene(
         }
       } else if (item.kind === "graphic") {
         const imagePath = item.image?.path;
-        const entry = imagePath && entries.get(imagePath);
+        const entry = imagePath ? entries.get(imagePath) : undefined;
         if (imagePath && entry?.readBytes && rasterMime(imagePath)) {
           if (visible) images.set(imagePath, entry);
         } else {
