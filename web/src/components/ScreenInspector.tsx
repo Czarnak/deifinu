@@ -3,8 +3,9 @@ import type { KeyboardEvent } from "react";
 import type { BundleEntry, BundleFaceplate } from "../bundle";
 import type { ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
 import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
+import { booleanValue } from "../render/normalize/values";
 import { buildViewScene, ScreenScene } from "../render/view";
-import type { ViewIssue, ViewNode, ViewScene } from "../render/view";
+import type { ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
 import { RenderProblems } from "./RenderProblems";
@@ -32,45 +33,106 @@ function indexNodes(root: ScreenNode): IndexedNode[] {
   return nodes;
 }
 
-function embedBranch(view: ViewNode): ScreenNode {
-  const { item } = view;
-  return {
-    id: view.id,
-    name: item.name,
-    objectType: item.objectType,
-    kind: item.kind === "group" ? "group" : "item",
-    visible: view.visible,
-    faceplateType: item.faceplate?.type ?? null,
-    properties: item.raw,
-    geometry: null,
-    children: [...view.children, ...(view.embed?.nodes ?? [])].map(embedBranch),
-  };
-}
+function documentTree(root: ScreenNode, scene: ViewScene | undefined, preview: ViewPreview) {
+  const visibility = new Map(scene?.visibility);
+  const rootLayers = new Map<string, string>();
+  const layersByOwner = new Map<string, ViewLayer[]>();
+  for (const layer of scene?.layers ?? []) {
+    if (layer.ownerId === null) {
+      rootLayers.set(layer.sourceId, layer.id);
+      continue;
+    }
+    const layers = layersByOwner.get(layer.ownerId) ?? [];
+    layers.push(layer);
+    layersByOwner.set(layer.ownerId, layers);
+  }
 
-function documentTree(node: ScreenNode, scene: ViewScene): ScreenNode {
-  const render = scene.byId.get(node.id);
-  return {
-    ...node,
-    visible: render?.visible ?? node.visible,
-    children: [
-      ...node.children.map((child) => documentTree(child, scene)),
-      ...(render?.embed?.nodes.map(embedBranch) ?? []),
-    ],
-  };
+  function embeddedNodes(owner: ViewNode | undefined): ScreenNode[] {
+    if (!owner?.embed) return [];
+    const layers = layersByOwner.get(owner.id);
+    const nodes = owner.embed.nodes;
+    if (!layers) return nodes.map(embedBranch);
+    const byLayer = new Map(layers.map((layer) => [layer.id, [] as ScreenNode[]]));
+    const unlayered: ScreenNode[] = [];
+    for (const node of nodes) {
+      const items = node.layerId ? byLayer.get(node.layerId) : undefined;
+      (items ?? unlayered).push(embedBranch(node));
+    }
+    const rootLayers: ScreenNode[] = [];
+    for (const layer of layers) {
+      const parent = layer.parentLayerId ? byLayer.get(layer.parentLayerId) : undefined;
+      (parent ?? rootLayers).push({
+        id: layer.id,
+        name: layer.name,
+        objectType: "HmiLayerPart",
+        kind: "layer",
+        visible: layer.visible,
+        faceplateType: null,
+        properties: {},
+        geometry: null,
+        children: byLayer.get(layer.id) ?? [],
+      });
+    }
+    return [...rootLayers, ...unlayered];
+  }
+
+  function embedBranch(view: ViewNode): ScreenNode {
+    const { item } = view;
+    return {
+      id: view.id,
+      name: item.name,
+      objectType: item.objectType,
+      kind: item.kind === "group" ? "group" : "item",
+      visible: view.visible,
+      faceplateType: item.faceplate?.type ?? null,
+      properties: item.raw,
+      geometry: null,
+      children: [...view.children.map(embedBranch), ...embeddedNodes(view)],
+    };
+  }
+
+  function sourceBranch(node: ScreenNode, parent: ViewVisibility, exportedParentVisible: boolean): ScreenNode {
+    const id = node.kind === "layer" ? rootLayers.get(node.id) ?? node.id : node.id;
+    let current = visibility.get(id);
+    if (!current) {
+      const override = preview.visibility.get(id);
+      // The projection's `visible` also accounts for ancestors. Use the exported property to recover local visibility.
+      const localVisibility = booleanValue(node.properties.Visible) ?? (node.visible || !exportedParentVisible);
+      const own = override ?? (preview.mode === "editor" || localVisibility);
+      const hiddenByOverride = parent.hiddenByOverride || override === false;
+      current = { own, visible: parent.visible && own, ...(hiddenByOverride ? { hiddenByOverride: true } : {}) };
+      visibility.set(id, current);
+    }
+    return {
+      ...node,
+      id,
+      visible: current.visible,
+      children: [
+        ...node.children.map((child) => sourceBranch(child, current, node.visible)),
+        ...embeddedNodes(scene?.byId.get(node.id)),
+      ],
+    };
+  }
+
+  return { root: sourceBranch(root, { own: true, visible: true }, true), visibility };
 }
 
 interface ObjectBranchProps {
   node: ScreenNode;
   selected: string;
   expanded: ReadonlySet<string>;
+  visibility: ReadonlyMap<string, ViewVisibility>;
   onSelect: (node: ScreenNode) => void;
   onToggle: (id: string) => void;
+  onVisibility: (id: string, shown: boolean) => void;
   onRow: (id: string, element: HTMLButtonElement | null) => void;
 }
 
 function ObjectBranch(props: ObjectBranchProps) {
-  const { node, selected, expanded, onSelect, onToggle, onRow } = props;
+  const { node, selected, expanded, visibility, onSelect, onToggle, onVisibility, onRow } = props;
   const open = expanded.has(node.id);
+  const shown = visibility.get(node.id)?.own ?? node.visible;
+  const visibilityLabel = shown ? text.hide(node.name) : text.show(node.name);
   return (
     <li>
       <div className="screen-inspector__row">
@@ -97,6 +159,17 @@ function ObjectBranch(props: ObjectBranchProps) {
           <span className="screen-inspector__object-name">{node.name}</span>
           {!node.visible && <span className="screen-inspector__hidden">{text.hidden}</span>}
         </button>
+        {node.kind !== "screen" && (
+          <button type="button" className="screen-inspector__visibility"
+            aria-label={visibilityLabel} title={visibilityLabel} onClick={() => onVisibility(node.id, !shown)}>
+            <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"
+              fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2 10s3-5 8-5 8 5 8 5-3 5-8 5-8-5-8-5Z" />
+              <circle cx="10" cy="10" r="2" />
+              {!shown && <path d="m3 17 14-14" />}
+            </svg>
+          </button>
+        )}
       </div>
       {open && node.children.length > 0 && (
         <ul>
@@ -125,16 +198,18 @@ function Shape({ geometry }: { geometry: ScreenGeometry }) {
 interface WireframeProps {
   screen: ScreenView;
   nodes: readonly IndexedNode[];
+  visibility: ReadonlyMap<string, ViewVisibility>;
   selected: ScreenNode;
   showHidden: boolean;
   onSelect: (entry: IndexedNode) => void;
   overlay?: boolean;
 }
 
-function Wireframe({ screen, nodes, selected, showHidden, onSelect, overlay = false }: WireframeProps) {
+function Wireframe({ screen, nodes, visibility, selected, showHidden, onSelect, overlay = false }: WireframeProps) {
   const drawing = useRef<SVGSVGElement>(null);
   const shapes = nodes.filter(({ node }) =>
-    (node.kind === "item" || node.kind === "group") && node.geometry && (node.visible || showHidden),
+    (node.kind === "item" || node.kind === "group") && node.geometry &&
+      (node.visible || (showHidden && !visibility.get(node.id)?.hiddenByOverride)),
   );
   const selectedIndex = shapes.findIndex(({ node }) => node.id === selected.id);
   const tabbableIndex = Math.max(0, selectedIndex);
@@ -267,19 +342,23 @@ function Properties({ node, faceplates, view, screen }: {
   );
 }
 
-function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties }: {
+function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, previewMode, setPreviewMode }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
   entries: ReadonlyMap<string, BundleEntry>;
   sourceIssues: readonly { path: string; message: string }[];
   resolveProperties: ResolveRenderProperties | undefined;
+  previewMode: ViewPreviewMode;
+  setPreviewMode: (mode: ViewPreviewMode) => void;
 }) {
+  const [visibilityOverrides, setVisibilityOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const preview = useMemo((): ViewPreview => ({ mode: previewMode, visibility: visibilityOverrides }), [previewMode, visibilityOverrides]);
   const scene = useMemo(() => {
     const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === screen.sourcePath);
-    return renderScreen && model ? buildViewScene(renderScreen, model, entries, resolveProperties) : undefined;
-  }, [screen.sourcePath, model, entries, resolveProperties]);
-  const root = useMemo(() => scene ? documentTree(screen.root, scene) : screen.root, [screen.root, scene]);
+    return renderScreen && model ? buildViewScene(renderScreen, model, entries, resolveProperties, preview) : undefined;
+  }, [screen.sourcePath, model, entries, resolveProperties, preview]);
+  const { root, visibility } = useMemo(() => documentTree(screen.root, scene, preview), [screen.root, scene, preview]);
   const indexed = useMemo(() => indexNodes(root), [root]);
   const sourceNodes = useMemo(() => indexNodes(screen.root), [screen.root]);
   const treeById = useMemo(() => new Map(indexed.map((entry) => [entry.node.id, entry])), [indexed]);
@@ -289,6 +368,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     .map(({ node }) => node.id),
   ));
   const [showHidden, setShowHidden] = useState(false);
+  const outlineHidden = previewMode === "at-rest" && showHidden;
   const [wireframe, setWireframe] = useState(false);
   const [highlightFallbacks, setHighlightFallbacks] = useState(false);
   const [stretchEmbeds, setStretchEmbeds] = useState(false);
@@ -334,6 +414,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     });
   }
 
+  function setObjectVisibility(id: string, shown: boolean): void {
+    setVisibilityOverrides((previous) => new Map(previous).set(id, shown));
+  }
+
   const selectRenderItem = useCallback((id: string) => {
     const entry = treeById.get(id) ?? treeById.get(root.id);
     if (!entry) return;
@@ -348,7 +432,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
 
   const activeLanguage = language ?? scene?.screen.languages[0] ?? "";
   const wireframeView = (overlay: boolean) => (
-    <Wireframe screen={screen} nodes={sourceNodes} selected={selected} showHidden={showHidden}
+    <Wireframe screen={screen} nodes={indexed} visibility={visibility} selected={selected} showHidden={outlineHidden}
       overlay={overlay} onSelect={({ node }) => selectRenderItem(node.id)} />
   );
 
@@ -361,13 +445,22 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
             : counts.hasResolution && <> · {text.resolved(counts.resolved)}</>}
         </p>
         <label>
-          <input
-            type="checkbox"
-            checked={showHidden}
-            onChange={(event) => setShowHidden(event.currentTarget.checked)}
-          />
-          {text.showHidden}
+          {text.preview}
+          <select aria-label={text.preview} value={previewMode}
+            onChange={(event) => setPreviewMode(event.currentTarget.value === "at-rest" ? "at-rest" : "editor")}>
+            <option value="editor">{text.editor}</option>
+            <option value="at-rest">{text.atRest}</option>
+          </select>
         </label>
+        {visibilityOverrides.size > 0 && (
+          <button type="button" onClick={() => setVisibilityOverrides(new Map())}>{text.resetVisibility}</button>
+        )}
+        {previewMode === "at-rest" && (
+          <label>
+            <input type="checkbox" checked={showHidden} onChange={(event) => setShowHidden(event.currentTarget.checked)} />
+            {text.showHidden}
+          </label>
+        )}
         {scene && (
           <>
             {scene.screen.languages.length > 0 && (
@@ -406,8 +499,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
                 node={root}
                 selected={selected.id}
                 expanded={expanded}
+                visibility={visibility}
                 onSelect={(node) => setSelectedId(node.id)}
                 onToggle={toggle}
+                onVisibility={setObjectVisibility}
                 onRow={(id, row) => {
                   if (row) rows.current.set(id, row);
                   else rows.current.delete(id);
@@ -423,7 +518,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
               overlay={wireframe ? wireframeView(true) : null}>
               <ScreenScene scene={scene} language={activeLanguage} selection={selected.id}
                 selectItem={selectRenderItem} highlightFallbacks={highlightFallbacks}
-                stretchEmbeds={stretchEmbeds} showHidden={showHidden} onImageIssue={reportImageIssue} />
+                stretchEmbeds={stretchEmbeds} showHidden={outlineHidden} onImageIssue={reportImageIssue} />
             </RenderViewport>
           ) : <div className="screen-inspector__stage">{wireframeView(false)}</div>}
         </section>
@@ -471,6 +566,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
 }) {
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
+  const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
   if (!active) return null;
   const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === active.sourcePath);
@@ -502,7 +598,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         )}
       </div>
       <ScreenDocument screen={active} faceplates={faceplates} model={model}
-        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} key={active.sourcePath} />
+        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} previewMode={previewMode}
+        setPreviewMode={setPreviewMode} key={active.sourcePath} />
     </section>
   );
 }

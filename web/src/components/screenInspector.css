@@ -31,7 +31,8 @@
   gap: 0.5rem;
 }
 
-.screen-inspector__heading select {
+.screen-inspector__heading select,
+.screen-inspector__view-controls select {
   min-width: 8rem;
   max-width: min(65vw, 24rem);
   border: 1px solid var(--border);
@@ -112,6 +113,12 @@
 
 .screen-inspector__expand {
   flex: 0 0 1.4rem;
+}
+
+.screen-inspector__visibility {
+  display: grid;
+  flex: 0 0 1.65rem;
+  place-items: center;
 }
 
 .screen-inspector__object {

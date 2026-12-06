@@ -89,9 +89,11 @@ export interface RenderItem {
   dialect: RenderDialect;
   kind: RenderKind;
   layer: number;
+  layerId?: string;
   order: number;
   box: RenderBox;
   visible: boolean;
+  ownVisible?: boolean;
   hiddenByLayer?: true;
   transform?: RenderTransform;
   style: RenderStyle;
@@ -112,6 +114,13 @@ export interface RenderItem {
   diagnostics: readonly RenderDiagnostic[];
 }
 
+export interface RenderLayer {
+  id: string;
+  parentLayerId?: string;
+  name: string;
+  visible: boolean;
+}
+
 export interface RenderScreen {
   id: string;
   name: string;
@@ -121,6 +130,8 @@ export interface RenderScreen {
   background: string;
   languages: readonly string[];
   items: readonly RenderItem[];
+  layers?: readonly RenderLayer[];
+  rootVisible?: boolean;
   provenance: Readonly<Record<string, Provenance>>;
   interfaceDefaults?: RawProperties;
   interfaceDefinitions?: readonly unknown[];

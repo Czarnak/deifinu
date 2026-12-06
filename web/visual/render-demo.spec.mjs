@@ -69,6 +69,7 @@ test("inspects and compares a locally opened screen offline @smoke", async ({ pa
 
 test("renders named PNG and SVG graphics offline and reports a missing reference @smoke", async ({ page }) => {
   const scene = await openDemo(page);
+  await expect(page.getByRole("combobox", { name: "Preview", exact: true })).toHaveValue("editor");
   await page.getByRole("combobox", { name: "Screen", exact: true }).selectOption({ label: "Graphics" });
 
   for (const [name, width] of [["GraphicCollection.Pump badge", 96], ["GraphicCollection.Valve indicator", 80]]) {
@@ -79,6 +80,12 @@ test("renders named PNG and SVG graphics offline and reports a missing reference
   }
   await expect(scene.locator("img")).toHaveCount(2);
   await expect(scene.locator("#valve-drawing")).toHaveCount(0);
+
+  const pump = scene.getByRole("img", { name: "GraphicCollection.Pump badge", exact: true });
+  await page.getByRole("button", { name: "Hide Pump display", exact: true }).click();
+  await expect(pump).toHaveCount(0);
+  await page.getByRole("button", { name: "Show Pump display", exact: true }).click();
+  await expect(pump).toBeVisible();
 
   const missing = scene.locator(".render-placeholder");
   await expect(missing).toContainText("GraphicCollection.Unavailable badge");
@@ -111,6 +118,8 @@ test("reports an unreadable project graphic in Problems @smoke", async ({ page }
 
 test("matches both renders at their configured resolutions", async ({ page }) => {
   const scene = await openDemo(page);
+  await page.getByRole("combobox", { name: "Preview", exact: true }).selectOption({ label: "At rest" });
+  await expect(scene.locator("img")).toBeVisible();
   const actualSize = page.getByRole("button", { name: /^100\s*%$/ });
   await actualSize.click();
   await expect(scene).toHaveCSS("width", "720px");

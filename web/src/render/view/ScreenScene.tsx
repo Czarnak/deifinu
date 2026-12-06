@@ -178,7 +178,7 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
 const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }) {
   const { id, item, visible, children } = node;
   const { selectItem, selection, selectedPath, showHidden, highlightFallbacks } = useContext(SceneInteraction);
-  if (!visible && !showHidden && !selectedPath.has(id)) return null;
+  if (node.hiddenByOverride || (!visible && !showHidden && !selectedPath.has(id))) return null;
 
   const selected = id === selection;
   const material = visible || showHidden;

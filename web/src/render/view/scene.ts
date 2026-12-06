@@ -22,16 +22,46 @@ export interface ViewNode {
   id: string;
   parentId: string | null;
   item: RenderItem;
+  layerId?: string;
+  ownVisible: boolean;
   visible: boolean;
+  hiddenByOverride?: true;
   children: readonly ViewNode[];
   embed?: { screen: RenderScreen; nodes: readonly ViewNode[] };
   placeholder?: ViewIssue;
+}
+
+export type ViewPreviewMode = "editor" | "at-rest";
+
+export interface ViewPreview {
+  mode: ViewPreviewMode;
+  visibility: ReadonlyMap<string, boolean>;
+}
+
+interface VisibilityGate {
+  visible: boolean;
+  hiddenByOverride?: true;
+}
+
+export interface ViewVisibility extends VisibilityGate {
+  own: boolean;
+}
+
+export interface ViewLayer extends VisibilityGate {
+  id: string;
+  sourceId: string;
+  parentLayerId?: string;
+  name: string;
+  ownerId: string | null;
+  ownVisible: boolean;
 }
 
 export interface ViewScene {
   screen: RenderScreen;
   nodes: readonly ViewNode[];
   byId: ReadonlyMap<string, ViewNode>;
+  layers: readonly ViewLayer[];
+  visibility: ReadonlyMap<string, ViewVisibility>;
   issues: readonly ViewIssue[];
   images: ReadonlyMap<string, BundleEntry>;
 }
@@ -42,6 +72,13 @@ const maxEmbeddedItems = 12_000;
 interface FaceplateScope {
   interfaceValues: RawProperties;
   tags?: { context: FaceplateTagContext; localTags: readonly unknown[] };
+}
+
+interface ScreenInstance {
+  owners: readonly RenderScreen[];
+  path: readonly string[];
+  layers: ReadonlyMap<string, ViewLayer>;
+  scope: FaceplateScope | undefined;
 }
 
 function record(value: unknown): RawProperties {
@@ -140,16 +177,53 @@ export function buildViewScene(
   model: RenderModel,
   entries: ReadonlyMap<string, BundleEntry>,
   resolveAtRest?: AtRestResolver,
+  preview?: ViewPreview,
 ): ViewScene {
   const byId = new Map<string, ViewNode>();
+  const layers: ViewLayer[] = [];
+  const visibility = new Map<string, ViewVisibility>();
   const issues: ViewIssue[] = [];
   const images = new Map<string, BundleEntry>();
+  const editor = preview?.mode === "editor";
   let embeddedItems = 0;
 
+  function resolveVisibility(id: string, atRest: boolean, gate: VisibilityGate): ViewVisibility {
+    const choice = preview?.visibility.get(id);
+    const own = choice ?? (editor || atRest);
+    const state: ViewVisibility = {
+      own, visible: own && gate.visible,
+      ...(choice === false || gate.hiddenByOverride ? { hiddenByOverride: true } : {}),
+    };
+    visibility.set(id, state);
+    return state;
+  }
+
+  function materializeScreen(
+    current: RenderScreen, owners: readonly RenderScreen[], path: readonly string[],
+    parentId: string | null, parent: VisibilityGate, scope?: FaceplateScope,
+  ) {
+    const gate = { ...parent, visible: parent.visible && (editor || current.rootVisible !== false) };
+    const instanceLayers = new Map<string, ViewLayer>();
+    for (const layer of current.layers ?? []) {
+      const id = `layer:${JSON.stringify([screen.id, ...path, layer.id])}`;
+      // Normalized layers are ordered with each parent before its descendants.
+      const parentLayer = layer.parentLayerId === undefined ? undefined : instanceLayers.get(layer.parentLayerId);
+      const { own, visible, hiddenByOverride } = resolveVisibility(id, layer.visible, parentLayer ?? gate);
+      const layerView: ViewLayer = {
+        id, sourceId: layer.id, name: layer.name, ownerId: parentId, ownVisible: own, visible,
+        ...(parentLayer ? { parentLayerId: parentLayer.id } : {}),
+        ...(hiddenByOverride ? { hiddenByOverride } : {}),
+      };
+      instanceLayers.set(layer.id, layerView);
+      layers.push(layerView);
+    }
+    return materialize(current.items, { owners, path, layers: instanceLayers, scope }, parentId, gate);
+  }
+
   function materialize(
-    items: readonly RenderItem[], owners: readonly RenderScreen[], path: readonly string[],
-    parentId: string | null, parentVisible: boolean, scope?: FaceplateScope,
+    items: readonly RenderItem[], instance: ScreenInstance, parentId: string | null, parent: VisibilityGate,
   ): ViewNode[] {
+    const { owners, path, layers: instanceLayers, scope } = instance;
     const nodes: ViewNode[] = [];
     for (const original of items) {
       if (path.length && embeddedItems >= maxEmbeddedItems) {
@@ -159,13 +233,23 @@ export function buildViewScene(
       if (path.length) embeddedItems++;
       const item = scope ? applyInterface(original, scope, resolveAtRest) : original;
       const id = path.length ? JSON.stringify([...path, item.id]) : item.id;
-      const visible = parentVisible && item.visible;
+      const layer = item.layerId === undefined ? undefined : instanceLayers.get(item.layerId);
+      const gate: VisibilityGate = layer ? {
+        visible: parent.visible && layer.visible,
+        ...(parent.hiddenByOverride || layer.hiddenByOverride ? { hiddenByOverride: true } : {}),
+      } : parent;
+      const atRest = layer ? item.ownVisible ?? item.visible : item.visible;
+      const state = resolveVisibility(id, atRest, gate);
+      const { own, visible, hiddenByOverride } = state;
       const node: ViewNode = {
         id,
         parentId,
         item,
+        ...(layer ? { layerId: layer.id } : {}),
+        ownVisible: own,
         visible,
-        children: materialize(item.children, owners, path, id, visible, scope),
+        ...(hiddenByOverride ? { hiddenByOverride } : {}),
+        children: materialize(item.children, instance, id, state),
       };
       byId.set(id, node);
       for (const diagnostic of item.diagnostics) issues.push({ selectionId: id, ...diagnostic });
@@ -194,7 +278,7 @@ export function buildViewScene(
           const nestedScope = item.kind === "faceplate" ? faceplateScope(embedded, item, owner) : undefined;
           node.embed = {
             screen: embedded,
-            nodes: materialize(embedded.items, [...owners, embedded], [...path, item.id], id, visible, nestedScope),
+            nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], id, state, nestedScope),
           };
         }
       } else if (item.kind === "graphic" || item.image) {
@@ -219,8 +303,8 @@ export function buildViewScene(
     return nodes;
   }
 
-  const nodes = materialize(screen.items, [screen], [], null, true);
-  return { screen, nodes, byId, issues, images };
+  const nodes = materializeScreen(screen, [screen], [], null, { visible: true });
+  return { screen, nodes, byId, layers, visibility, issues, images };
 }
 
 const issueLabels: Readonly<Record<string, string>> = {

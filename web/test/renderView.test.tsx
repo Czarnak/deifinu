@@ -3,7 +3,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ScreenNode } from "../src/generated/types";
 import { createAtRestResolver } from "../src/render/bindings";
+import { normalizeScreen } from "../src/render/normalize";
 import type { RenderItem, RenderModel, RenderScreen } from "../src/render/normalize";
 import { buildViewScene, ScreenScene } from "../src/render/view";
 import { embedTransform } from "../src/render/view/ScreenScene";
@@ -65,6 +67,121 @@ function screen(name: string, items: readonly RenderItem[], values: Partial<Rend
     ...values,
   };
 }
+
+describe("preview visibility", () => {
+  function sourceNode(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
+    return {
+      id, name: id, objectType: "HmiRectangle", kind: "item", visible: true,
+      faceplateType: null, properties: {}, geometry: null, children: [], ...values,
+    };
+  }
+
+  it("shows editor objects while preserving at-rest layer, group, and binding rules", () => {
+    const leaf = sourceNode("Bound", { properties: { Left: 15 } });
+    const group = sourceNode("Group", {
+      objectType: "HmiGroup", kind: "group", properties: { Visible: false }, children: [leaf],
+    });
+    const layer = sourceNode("Layer_0", {
+      objectType: "HmiLayerPart", kind: "layer", visible: false, children: [group],
+    });
+    const empty = sourceNode("Layer_1", { objectType: "HmiLayerPart", kind: "layer" });
+    const root = sourceNode("Screen", { kind: "screen", children: [layer, empty] });
+    const normalized = normalizeScreen({
+      name: root.name, sourcePath: "Screen.screen.hmi.yml", width: 400, height: 260, root, diagnostics: [],
+    }, ["en-US"], undefined, undefined, ({ raw }) => ({
+      overrides: raw.Left === 15 ? { Visible: false, Left: 25 } : {},
+    }));
+    const model = { screens: [normalized], faceplates: new Map() };
+    const rest = buildViewScene(normalized, model, new Map());
+    const editor = buildViewScene(normalized, model, new Map(), undefined, {
+      mode: "editor", visibility: new Map(),
+    });
+    expect(rest.byId.get(leaf.id)?.visible).toBe(false);
+    expect(editor.byId.get(leaf.id)).toMatchObject({ visible: true, item: { box: { x: 25 } } });
+    expect(editor.layers.map(({ name }) => name)).toEqual(["Layer_0", "Layer_1"]);
+
+    const layerId = editor.layers[0]!.id;
+    expect(editor.byId.get(group.id)?.layerId).toBe(layerId);
+    expect(editor.byId.get(leaf.id)?.layerId).toBe(layerId);
+    const choices = new Map([[layerId, false], [group.id, true], [leaf.id, false]]);
+    const build = () => buildViewScene(normalized, model, new Map(), undefined, { mode: "at-rest", visibility: choices });
+    expect(build().visibility.get(group.id)).toEqual({ own: true, visible: false, hiddenByOverride: true });
+
+    choices.set(layerId, true);
+    const shown = build();
+    expect(shown.byId.get(group.id)?.visible).toBe(true);
+    expect(shown.visibility.get(leaf.id)).toEqual({ own: false, visible: false, hiddenByOverride: true });
+
+    choices.delete(leaf.id);
+    expect(build().visibility.get(leaf.id)).toEqual({ own: false, visible: false });
+    choices.set(leaf.id, true);
+    expect(build().byId.get(leaf.id)?.visible).toBe(true);
+
+    choices.set(group.id, false);
+    expect(build().visibility.get(leaf.id)).toEqual({ own: true, visible: false, hiddenByOverride: true });
+    choices.set(group.id, true);
+    expect(build().byId.get(leaf.id)?.visible).toBe(true);
+  });
+
+  it("keeps a nested layer behind its parent layer in both modes", () => {
+    const leaf = sourceNode("Child", { visible: false });
+    const nested = sourceNode("Layer_1", {
+      objectType: "HmiLayerPart", kind: "layer", visible: false, children: [leaf],
+    });
+    const outer = sourceNode("Layer_0", {
+      objectType: "HmiLayerPart", kind: "layer", visible: false, properties: { Visible: false }, children: [nested],
+    });
+    const root = sourceNode("Screen", { kind: "screen", children: [outer] });
+    const normalized = normalizeScreen({
+      name: root.name, sourcePath: "Screen.screen.hmi.yml", width: 400, height: 260, root, diagnostics: [],
+    }, ["en-US"]);
+    const model = { screens: [normalized], faceplates: new Map() };
+    const rest = buildViewScene(normalized, model, new Map());
+    const [parent, child] = rest.layers;
+    expect(child?.parentLayerId).toBe(parent?.id);
+    expect(rest.visibility.get(child!.id)).toEqual({ own: true, visible: false });
+    expect(rest.byId.get(leaf.id)?.visible).toBe(false);
+
+    const editor = buildViewScene(normalized, model, new Map(), undefined, {
+      mode: "editor", visibility: new Map([[parent!.id, false], [child!.id, true]]),
+    });
+    expect(editor.visibility.get(child!.id)).toEqual({ own: true, visible: false, hiddenByOverride: true });
+    expect(editor.byId.get(leaf.id)?.hiddenByOverride).toBe(true);
+
+    const shown = buildViewScene(normalized, model, new Map(), undefined, {
+      mode: "at-rest", visibility: new Map([[parent!.id, true]]),
+    });
+    expect(shown.byId.get(leaf.id)?.visible).toBe(true);
+  });
+
+  it("scopes layers to the embedding instance and gates them behind a manually hidden container", () => {
+    const template = screen("Template", [item("child", "text", { layerId: "local-layer" })], {
+      layers: [{ id: "local-layer", name: "Layer_0", visible: true }],
+    });
+    const root = screen("Host", ["first", "second"].map((id) =>
+      item(id, "window", { window: { screenName: template.name } })));
+    const model = { screens: [root, template], faceplates: new Map() };
+    const initial = buildViewScene(root, model, new Map(), undefined, { mode: "editor", visibility: new Map() });
+    const firstLayer = initial.layers.find(({ ownerId }) => ownerId === "first");
+    const secondLayer = initial.layers.find(({ ownerId }) => ownerId === "second");
+    expect(firstLayer?.id).toBeDefined();
+    expect(secondLayer?.id).toBeDefined();
+    expect(firstLayer?.id).not.toBe(secondLayer?.id);
+
+    const overrides = new Map([[firstLayer!.id, false], [secondLayer!.id, true]]);
+    const build = () => buildViewScene(root, model, new Map(), undefined, { mode: "editor", visibility: overrides });
+    expect(build().visibility.get(secondLayer!.id)).toEqual({ own: true, visible: true });
+
+    overrides.set("second", false);
+    const next = build();
+    expect(next.visibility.get(firstLayer!.id)).toEqual({ own: false, visible: false, hiddenByOverride: true });
+    expect(next.visibility.get(secondLayer!.id)).toEqual({ own: true, visible: false, hiddenByOverride: true });
+    expect(next.byId.get(JSON.stringify(["first", "child"])))
+      .toMatchObject({ layerId: firstLayer!.id, visible: false, hiddenByOverride: true });
+    expect(next.byId.get(JSON.stringify(["second", "child"])))
+      .toMatchObject({ layerId: secondLayer!.id, visible: false, hiddenByOverride: true });
+  });
+});
 
 describe("static screen view", () => {
   let host: HTMLDivElement;

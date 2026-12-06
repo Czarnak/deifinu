@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { FaceplateDefinition } from "../src/components/FaceplateDefinition";
 import { ScreenInspector } from "../src/components/ScreenInspector";
 import type { ScreenNode, ScreenView } from "../src/generated/types";
-import { normalizeBundle } from "../src/render/normalize";
+import { normalizeBundle, normalizeScreen } from "../src/render/normalize";
 
 function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
   return {
@@ -50,11 +50,100 @@ describe("ScreenInspector", () => {
     const root = createRoot(mount);
     try {
       flushSync(() => root.render(<ScreenInspector screens={[demo]} />));
+      expect(mount.querySelector('[data-wireframe-node="hidden"]')).not.toBeNull();
+      const preview = mount.querySelector<HTMLSelectElement>('select[aria-label="Preview"]')!;
+      flushSync(() => {
+        preview.value = "at-rest";
+        preview.dispatchEvent(new Event("change", { bubbles: true }));
+      });
       const toggle = mount.querySelector<HTMLInputElement>("input[type=checkbox]");
       expect(toggle).not.toBeNull();
       expect(mount.querySelector('[data-wireframe-node="hidden"]')).toBeNull();
       flushSync(() => toggle?.click());
       expect(mount.querySelector('[data-wireframe-node="hidden"]')).not.toBeNull();
+    } finally {
+      root.unmount();
+      mount.remove();
+    }
+  });
+
+  it("defaults to Editor and preserves child visibility choices when toggling groups and layers", () => {
+    const demo = screen([node("Layer", { kind: "layer", geometry: null, children: [
+      node("Panel", { kind: "group", objectType: "HmiGroup", children: [
+        node("Warning", { objectType: "HmiTextItem", visible: false, properties: { Visible: false, Text: "Warning text" } }),
+        node("Caption", { objectType: "HmiTextItem", properties: { Text: "Caption text" } }),
+      ] }),
+    ] })]);
+    const model = { screens: [normalizeScreen(demo, ["en-US"])], faceplates: new Map() };
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const root = createRoot(mount);
+    const rendered = (id: string) => mount.querySelector(`[data-render-item="${id}"] .render-text`)?.textContent;
+    const click = (label: string) => {
+      const button = Array.from(mount.querySelectorAll("button")).find((element) =>
+        element.getAttribute("aria-label") === label || element.textContent === label,
+      );
+      if (!button) throw new Error(`Missing control: ${label}`);
+      flushSync(() => button.click());
+    };
+
+    try {
+      flushSync(() => root.render(<ScreenInspector screens={[demo]} model={model} />));
+      const preview = mount.querySelector<HTMLSelectElement>('select[aria-label="Preview"]')!;
+      expect(preview.value).toBe("editor");
+      expect(rendered("Warning")).toBe("Warning text");
+      click("Expand Panel");
+
+      click("Hide Warning");
+      click("Hide Panel");
+      expect(rendered("Caption")).toBeUndefined();
+      click("Show Panel");
+      expect(rendered("Caption")).toBe("Caption text");
+      expect(rendered("Warning")).toBeUndefined();
+
+      click("Hide Layer");
+      expect(rendered("Caption")).toBeUndefined();
+      click("Show Layer");
+      expect(rendered("Caption")).toBe("Caption text");
+      expect(rendered("Warning")).toBeUndefined();
+
+      click("Reset visibility");
+      expect(rendered("Warning")).toBe("Warning text");
+      flushSync(() => {
+        preview.value = "at-rest";
+        preview.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(rendered("Warning")).toBeUndefined();
+      click("Show Warning");
+      expect(rendered("Warning")).toBe("Warning text");
+      click("Reset visibility");
+      expect(rendered("Warning")).toBeUndefined();
+    } finally {
+      root.unmount();
+      mount.remove();
+    }
+  });
+
+  it("restores wireframe children that only inherited an invisible layer", () => {
+    const demo = screen([node("Layer", { kind: "layer", geometry: null, visible: false, properties: { Visible: "False" }, children: [
+      node("inherited", { visible: false }),
+      node("explicit", { visible: false, properties: { Visible: "False" } }),
+    ] })]);
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const root = createRoot(mount);
+    try {
+      flushSync(() => root.render(<ScreenInspector screens={[demo]} />));
+      const preview = mount.querySelector<HTMLSelectElement>('select[aria-label="Preview"]')!;
+      flushSync(() => {
+        preview.value = "at-rest";
+        preview.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(mount.querySelector('[data-wireframe-node="inherited"]')).toBeNull();
+      const show = mount.querySelector<HTMLButtonElement>('button[aria-label="Show Layer"]')!;
+      flushSync(() => show.click());
+      expect(mount.querySelector('[data-wireframe-node="inherited"]')).not.toBeNull();
+      expect(mount.querySelector('[data-wireframe-node="explicit"]')).toBeNull();
     } finally {
       root.unmount();
       mount.remove();
@@ -117,7 +206,7 @@ describe("ScreenInspector", () => {
     }
   });
 
-  it("draws overlapping objects in saved order and keeps hidden objects in the tree", () => {
+  it("draws overlapping objects in saved order and includes hidden objects in Editor", () => {
     const demo = screen([
       node("layer", {
         kind: "layer",
@@ -126,13 +215,13 @@ describe("ScreenInspector", () => {
       }),
     ]);
     const html = renderToStaticMarkup(<ScreenInspector screens={[demo]} />);
-    const svg = html.match(/<svg[^>]*>[\s\S]*<\/svg>/)?.[0] ?? "";
+    const svg = html.match(/<svg[^>]*class="screen-inspector__canvas"[^>]*>[\s\S]*?<\/svg>/)?.[0] ?? "";
 
     expect(svg).toContain('data-wireframe-node="under"');
     expect(svg.indexOf('data-wireframe-node="under"')).toBeLessThan(
       svg.indexOf('data-wireframe-node="over"'),
     );
-    expect(svg).not.toContain('data-wireframe-node="hidden"');
+    expect(svg).toContain('data-wireframe-node="hidden"');
     expect(html).toContain('data-tree-node="hidden"');
     expect(html).toContain('aria-label="Select under"');
   });

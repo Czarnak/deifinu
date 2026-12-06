@@ -179,6 +179,11 @@ Supported bindings use tag start values and typed zeroes. Unresolved tags, missi
 and unevaluated bindings appear in Problems. The viewer draws window and faceplate instances recursively with
 clipping and cycle and depth limits. Saving the render model is an explicit debugging action.
 
+The screen inspector opens in **Editor** preview and draws objects hidden at rest. **At rest** applies exported
+and evaluated visibility. Other binding values are evaluated at rest in both previews. The object tree can show or
+hide a layer, group, or individual object in either view. Hiding an ancestor hides its descendants and preserves
+each descendant's setting. **Reset visibility** restores the current preview defaults for the screen.
+
 ## Reading from TIA Portal
 
 - **Screens** are read from existing WinCC Unified V21.1 VCI exports. The reader preserves the native source

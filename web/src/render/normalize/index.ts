@@ -6,7 +6,7 @@ import { normalizeContainer, normalizeWindow } from "./embedding";
 import { hasGeometryProperty, normalizeGeometry } from "./geometry";
 import { RenderProperties } from "./properties";
 import type {
-  RawProperties, RenderBox, RenderDiagnostic, RenderDialect, RenderItem, RenderKind, RenderModel, RenderScreen,
+  RawProperties, RenderBox, RenderDiagnostic, RenderDialect, RenderItem, RenderKind, RenderLayer, RenderModel, RenderScreen,
   ResolveRenderProperties,
 } from "./types";
 import { booleanValue, numberValue, parseColor, parseFillPattern, record, stringValue } from "./values";
@@ -53,6 +53,7 @@ interface ItemInput {
   name: string;
   objectType: string;
   layer: number;
+  layerId?: string;
   order: number;
   layerVisible: boolean;
   raw: RawProperties;
@@ -150,7 +151,8 @@ function normalizeItem(input: ItemInput, context: NormalizeContext): RenderItem 
       if (message) props.diagnostics.push({ code: "missing-alternate-graphic", property: "AlternateGraphic", message });
     }
   }
-  const visible = props.take("Visible", booleanValue, true) && input.layerVisible;
+  const ownVisible = props.take("Visible", booleanValue, true);
+  const visible = ownVisible && input.layerVisible;
   const layer = props.store("Layer", input.layer, "explicit");
   if (kind === "unsupported") {
     props.diagnostics.push({ code: "unsupported-type", message: `No renderer is available for ${objectType}.` });
@@ -164,9 +166,10 @@ function normalizeItem(input: ItemInput, context: NormalizeContext): RenderItem 
   }
 
   const item: RenderItem = {
-    id, name, sourcePath, objectType, dialect, kind, layer, order: input.order, visible, ...geometry, ...appearance,
+    id, name, sourcePath, objectType, dialect, kind, layer, order: input.order, visible, ownVisible, ...geometry, ...appearance,
     raw, effective: props.effective, provenance: props.provenance, bindings, children,
     diagnostics: props.diagnostics,
+    ...(input.layerId === undefined ? {} : { layerId: input.layerId }),
     ...(input.layerVisible ? {} : { hiddenByLayer: true }),
     ...(resolved?.results !== undefined ? { bindingResults: resolved.results } : {}),
   };
@@ -203,9 +206,10 @@ export function applyRenderProperties(
   });
   const props = new RenderProperties(item.raw, overrides, [...previousDiagnostics, ...diagnostics], item, reset);
   const appearance = normalizeAppearance(props, item.kind, { languages: Object.keys(item.text ?? {}) }, item);
-  const visible = props.take("Visible", booleanValue, true) && !item.hiddenByLayer;
+  const ownVisible = props.take("Visible", booleanValue, true);
+  const visible = ownVisible && !item.hiddenByLayer;
   const updated: RenderItem = {
-    ...item, ...appearance, visible, effective: props.effective, provenance: props.provenance,
+    ...item, ...appearance, visible, ownVisible, effective: props.effective, provenance: props.provenance,
     diagnostics: props.diagnostics, ...(results ? { bindingResults: { ...item.bindingResults, ...results } } : {}),
   };
   if (geometryChanged) {
@@ -226,20 +230,30 @@ function screenBackground(props: RenderProperties, dialect: RenderDialect): stri
   return pattern === "transparent" ? "transparent" : color;
 }
 
-function screenItems(root: ScreenNode, context: NormalizeContext): RenderItem[] {
+function screenItems(root: ScreenNode, context: NormalizeContext): { items: RenderItem[]; layers: RenderLayer[] } {
+  const layers: RenderLayer[] = [];
+
   function visit(
-    nodes: readonly ScreenNode[], activeLayer: number, layerVisible: boolean, topLevel: boolean,
+    nodes: readonly ScreenNode[], activeLayer: { id?: string; index: number; visible: boolean }, topLevel: boolean,
   ): RenderItem[] {
     return nodes.flatMap((node, order) => {
       if (node.kind === "layer") {
         const index = Number(/\d+$/.exec(node.name)?.[0] ?? order);
-        return visit(node.children, index, layerVisible && node.visible, true);
+        const visible = activeLayer.visible ? node.visible : booleanValue(node.properties.Visible) ?? true;
+        const layer = {
+          id: node.id, name: node.name, visible,
+          ...(activeLayer.id === undefined ? {} : { parentLayerId: activeLayer.id }),
+        };
+        layers.push(layer);
+        return visit(node.children, { id: layer.id, index, visible: activeLayer.visible && visible }, true);
       }
       const { id, name, objectType, properties, geometry, faceplateType, faceplate } = node;
       const definitionPath = faceplate?.status === "resolved" ? faceplate.path : undefined;
-      const children = visit(node.children, activeLayer, layerVisible, false);
+      const children = visit(node.children, activeLayer, false);
       return [normalizeItem({
-        id, name, objectType, layer: activeLayer, order, layerVisible, raw: properties, faceplateType, children,
+        id, name, objectType, layer: activeLayer.index, order, layerVisible: activeLayer.visible,
+        raw: properties, faceplateType, children,
+        ...(activeLayer.id === undefined ? {} : { layerId: activeLayer.id }),
         ...(definitionPath ? { definitionPath } : {}),
         // The wireframe's projected geometry is in screen coordinates. Prefer exported local geometry.
         ...(topLevel && geometry && !geometry.points && !numberValue(properties.RotationAngle)
@@ -247,7 +261,8 @@ function screenItems(root: ScreenNode, context: NormalizeContext): RenderItem[] 
       }, context)];
     }).sort(projectionOrder);
   }
-  return visit(root.children, 0, root.visible, true);
+  const items = visit(root.children, { index: 0, visible: root.visible }, true);
+  return { items, layers };
 }
 
 export function normalizeScreen(
@@ -264,8 +279,10 @@ export function normalizeScreen(
   const background = screenBackground(props, "screen");
   props.store("Width", width, Object.hasOwn(root.properties, "Width") ? "explicit" : "fallback");
   props.store("Height", height, Object.hasOwn(root.properties, "Height") ? "explicit" : "fallback");
-  return { id: sourcePath, name, sourcePath, width, height, background, languages, items: screenItems(root, context),
-    provenance: props.provenance };
+  return {
+    id: sourcePath, name, sourcePath, width, height, background, languages,
+    ...screenItems(root, context), rootVisible: root.visible, provenance: props.provenance,
+  };
 }
 
 function faceplateItems(elements: unknown, root: RawProperties, context: NormalizeContext): RenderItem[] {
