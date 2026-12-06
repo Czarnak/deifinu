@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
-import type { HostTransport } from "../transport";
+import { getDoctorReport, type DoctorCheck, type HostTransport } from "../transport";
 import {
   buildVciSession,
   exportVciSession,
+  pickCompiledGraphicsFolder,
   pickVciWorkspace,
   planVciSession,
   type VciSelection,
@@ -35,9 +36,25 @@ export function OpenVciWorkspace({
   const [selection, setSelection] = useState(EMPTY_SELECTION);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [filter, setFilter] = useState("");
-  const [busy, setBusy] = useState<"picking" | "building" | "exporting" | null>(null);
+  const [busy, setBusy] = useState<"picking" | "picking-compiled" | "building" | "exporting" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [savedArchive, setSavedArchive] = useState<string | null>(null);
+  const [savedArchive, setSavedArchive] = useState<Awaited<ReturnType<typeof exportVciSession>>>(null);
+  const [compiledFolder, setCompiledFolder] = useState<string | null>(null);
+  const [toolCheck, setToolCheck] = useState<DoctorCheck | "checking" | "unavailable">("checking");
+
+  useEffect(() => {
+    if (!workspace) return;
+    let active = true;
+    void getDoctorReport(transport).then(
+      (report) => {
+        if (active) setToolCheck(report.checks?.find((check) => check.id === "rdf2xml") ?? "unavailable");
+      },
+      () => {
+        if (active) setToolCheck("unavailable");
+      },
+    );
+    return () => { active = false; };
+  }, [workspace, transport]);
 
   useEffect(() => {
     if (!workspace || selection.selected.length === 0) return;
@@ -66,10 +83,26 @@ export function OpenVciWorkspace({
       if (picked) {
         onWorkspaceChange();
         setWorkspace(picked);
+        setCompiledFolder(null);
+        setToolCheck("checking");
         setSelection(EMPTY_SELECTION);
         setPreview(null);
         setFilter("");
       }
+    } catch (error: unknown) {
+      setProblem(errorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const pickCompiled = async (): Promise<void> => {
+    if (!workspace) return;
+    setBusy("picking-compiled");
+    setProblem(null);
+    try {
+      const folder = await pickCompiledGraphicsFolder(transport, workspace.workspaceId);
+      if (folder) setCompiledFolder(folder);
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -83,7 +116,7 @@ export function OpenVciWorkspace({
     setProblem(null);
     setSavedArchive(null);
     try {
-      setSavedArchive(await exportVciSession(transport, workspace.workspaceId, selection));
+      setSavedArchive(await exportVciSession(transport, workspace.workspaceId, selection, compiledFolder !== null));
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -96,7 +129,7 @@ export function OpenVciWorkspace({
     setBusy("building");
     setProblem(null);
     try {
-      await onOpen(buildVciSession(transport, workspace.workspaceId, selection));
+      await onOpen(buildVciSession(transport, workspace.workspaceId, selection, compiledFolder !== null));
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -147,6 +180,27 @@ export function OpenVciWorkspace({
       {error && <p role="alert" className="alert">{error}</p>}
       {workspace && (
         <div className="vci-selection">
+          <div className="vci-compiled">
+            <label htmlFor="vci-compiled-folder">Compiled project folder</label>
+            <div className="vci-build">
+              <input id="vci-compiled-folder" value={compiledFolder ?? ""} readOnly aria-describedby="vci-rdf2xml-check" />
+              <button type="button" disabled={busy !== null} onClick={() => void pickCompiled()}>
+                Choose folder
+              </button>
+              {compiledFolder && (
+                <button type="button" disabled={busy !== null} onClick={() => setCompiledFolder(null)}>
+                  Clear compiled folder
+                </button>
+              )}
+            </div>
+            <small id="vci-rdf2xml-check" className="muted">
+              {toolCheck === "checking" ? "Checking RDF2XML…" : toolCheck === "unavailable" ? "RDF2XML check unavailable."
+                : `RDF2XML ${toolCheck.status === "pass" ? "available" : "unavailable"}. ${toolCheck.detail}`}
+            </small>
+            {compiledFolder && (busy === "building" || busy === "exporting") && (
+              <p role="status">Reading compiled screens and graphics…</p>
+            )}
+          </div>
           {workspace.diagnostics.length > 0 && (
             <details>
               <summary>{workspace.diagnostics.length} workspace diagnostics</summary>
@@ -239,7 +293,12 @@ export function OpenVciWorkspace({
                 >
                   {busy === "exporting" ? "Saving archive…" : "Save as .deifinu ZIP"}
                 </button>
-                {savedArchive && <p role="status">Saved {savedArchive}.</p>}
+                {savedArchive && (
+                  <p role="status">
+                    Saved {savedArchive.fileName}.
+                    {savedArchive.graphics && ` Graphics: ${savedArchive.graphics.written} written, ${savedArchive.graphics.unnamed} unnamed, ${savedArchive.graphics.truncated ? "at least " : ""}${savedArchive.graphics.skipped} skipped.`}
+                  </p>
+                )}
               </div>
             </fieldset>
           )}

@@ -30,7 +30,8 @@ public partial class MainWindow : Window
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Deifinu",
                     "default-faceplate-registry.json"
-                )
+                ),
+                PickCompiledGraphicsFolder: () => Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
             )
         );
         Loaded += OnLoaded;

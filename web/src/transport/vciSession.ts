@@ -16,6 +16,15 @@ export interface VciSelection {
   excluded: string[];
 }
 
+export interface CompiledGraphicsReport {
+  written: number;
+  named: number;
+  unnamed: number;
+  skipped: number;
+  diagnostics: number;
+  truncated?: boolean;
+}
+
 export interface VciSessionPlan {
   screens: {
     path: string;
@@ -35,6 +44,16 @@ export async function pickVciWorkspace(
   return result.workspace;
 }
 
+export async function pickCompiledGraphicsFolder(
+  transport: HostTransport,
+  workspaceId: string,
+): Promise<string | null> {
+  const { folder } = await transport.request<{ folder: string | null }>(
+    "host.vci.pickCompiledGraphicsFolder", { workspaceId }, { timeoutMs: null },
+  );
+  return folder;
+}
+
 export function planVciSession(
   transport: HostTransport,
   workspaceId: string,
@@ -50,6 +69,7 @@ export async function buildVciSession(
   transport: HostTransport,
   workspaceId: string,
   selection: VciSelection,
+  includeCompiledGraphics = false,
 ): Promise<BundleEntry[]> {
   const { sessionId, entries, entrySizes } = await transport.request<{
     sessionId: string;
@@ -57,8 +77,8 @@ export async function buildVciSession(
     entrySizes?: Record<string, number>;
   }>(
     "host.vci.buildSession",
-    { workspaceId, ...selection },
-    { timeoutMs: 120_000 },
+    { workspaceId, ...selection, ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}) },
+    { timeoutMs: includeCompiledGraphics ? null : 120_000 },
   );
   return entries.map((path) => {
     const size = entrySizes && Object.hasOwn(entrySizes, path) ? entrySizes[path] : undefined;
@@ -87,13 +107,14 @@ export async function exportVciSession(
   transport: HostTransport,
   workspaceId: string,
   selection: VciSelection,
-): Promise<string | null> {
+  includeCompiledGraphics = false,
+): Promise<{ fileName: string; graphics?: CompiledGraphicsReport | null } | null> {
   const result = await transport.request<{
-    archive: { fileName: string } | null;
+    archive: { fileName: string; graphics?: CompiledGraphicsReport | null } | null;
   }>(
     "host.vci.exportSession",
-    { workspaceId, ...selection },
+    { workspaceId, ...selection, ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}) },
     { timeoutMs: null },
   );
-  return result.archive?.fileName ?? null;
+  return result.archive;
 }

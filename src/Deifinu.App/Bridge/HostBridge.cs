@@ -42,6 +42,7 @@ public sealed class HostBridge(
                 HostMethods.Info => RpcResponse.Success(request.Id, Info()),
                 HostMethods.Doctor => RpcResponse.Success(request.Id, runDoctor()),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
+                HostMethods.PickCompiledGraphicsFolder when _vci is not null => _vci.PickCompiledGraphicsFolder(request),
                 HostMethods.PlanVciSession when _vci is not null => _vci.Plan(request),
                 HostMethods.BuildVciSession when _vci is not null => _vci.Build(request),
                 HostMethods.ReadVciSessionFile when _vci is not null => _vci.ReadFile(request),

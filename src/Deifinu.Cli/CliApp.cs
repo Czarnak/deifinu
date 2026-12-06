@@ -26,7 +26,8 @@ public sealed class CliApp(
           deifinu-cli worker list-portals   List the running TIA Portal instances (read only).
           deifinu-cli vci inventory <workspace> [--json]   Inspect an exported Unified VCI folder offline.
           deifinu-cli vci bundle <workspace> <destination> [--screen <name-or-relative-path>]...
-              [--exclude <name-or-relative-path>]... [--registry <registry-directory>] [--zip]
+              [--exclude <name-or-relative-path>]... [--registry <registry-directory>]
+              [--compiled <project-or-Saved>] [--zip]
               Write an offline session bundle.
           deifinu-cli graphics probe <Saved>   Inspect a compiled Unified HMI device offline.
           deifinu-cli faceplates add <registry-directory> <capture-directory>
@@ -36,6 +37,7 @@ public sealed class CliApp(
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
         Use --zip with a new .deifinu file path. Folder export is the default.
+        Use --compiled to include graphics for the selected VCI HMI device.
 
         Exit codes: 0 ok, 1 a check or command failed, 2 usage error.
         """;
@@ -151,10 +153,26 @@ public sealed class CliApp(
             var registry = options.RegistryDirectory is { } directory
                 ? FaceplateRegistry.Open(directory)
                 : null;
-            var destination = options.Zip
-                ? VciBundleArchive.Write(document, options.Destination, selected, options.Excluded, registry)
-                : document.Write(options.Destination, selected, options.Excluded, registry).DirectoryPath;
+            var compiled = options.CompiledPath is { } path ? new VciCompiledGraphicsOptions(path) : null;
+            string destination;
+            VciGraphicsReport? graphics;
+            if (options.Zip)
+            {
+                (destination, graphics) = VciBundleArchive.WriteWithReport(
+                    document, options.Destination, selected, options.Excluded, registry, compiled
+                );
+            }
+            else
+            {
+                var bundle = document.Write(options.Destination, selected, options.Excluded, registry, compiled);
+                (destination, graphics) = (bundle.DirectoryPath, bundle.Graphics);
+            }
             output.WriteLine($"Bundle written to {destination}");
+            if (graphics is not null)
+            {
+                var skipped = graphics.Truncated ? $"at least {graphics.Skipped}" : $"{graphics.Skipped}";
+                output.WriteLine($"Graphics: {graphics.Written} written, {graphics.Named} named, {graphics.Unnamed} unnamed, {skipped} skipped, {graphics.Diagnostics} diagnostics.");
+            }
             return Success;
         }
         catch (Exception exception) when (IsFileError(exception))

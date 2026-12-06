@@ -1,7 +1,9 @@
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
+using Deifinu.Core.Graphics;
 using Deifinu.Core.Vci;
 
 namespace Deifinu.App.Bridge;
@@ -13,12 +15,15 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
     private const int MaximumGraphicBytes = 32 * 1024 * 1024;
 
     private readonly object _gate = new();
+    private readonly CancellationTokenSource _closing = new();
     private readonly VciRegistrySelection _registry = new(options?.DefaultRegistryFile);
     private int _picking;
     private bool _disposed;
+    private int _closeStarted;
     private DirectoryInfo? _temporaryRoot;
     private Guid _workspaceId;
     private VciSessionDocument? _workspace;
+    private string? _compiledFolder;
     private Guid _sessionId;
     private VciSessionBundle? _session;
     private Dictionary<string, ViewerFileKind> _viewerPaths = new(StringComparer.Ordinal);
@@ -38,6 +43,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 ClearSession();
+                _compiledFolder = null;
                 _workspace = workspace;
                 _workspaceId = Guid.NewGuid();
                 return new
@@ -46,6 +52,26 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 };
             }
         });
+
+    public RpcResponse PickCompiledGraphicsFolder(RpcRequest request) =>
+        Respond(request, () =>
+        {
+            var workspaceId = RequireId(RequireParams(request.Params), "workspaceId");
+            lock (_gate)
+            {
+                GetWorkspace(workspaceId);
+            }
+            var folder = PickLocalPath(options?.PickCompiledGraphicsFolder);
+            lock (_gate)
+            {
+                GetWorkspace(workspaceId);
+                if (folder is not null)
+                {
+                    _compiledFolder = Path.GetFullPath(folder);
+                }
+                return new { Folder = folder is null ? null : _compiledFolder };
+            }
+        }, "The compiled project folder could not be opened.");
 
     public RpcResponse GetRegistry(RpcRequest request) =>
         Respond(request, () =>
@@ -146,7 +172,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 _temporaryRoot ??= Directory.CreateTempSubdirectory("deifinu-vci-");
                 var sessionId = Guid.NewGuid();
                 var output = Path.Combine(_temporaryRoot.FullName, sessionId.ToString("N"));
-                var session = workspace.Write(output, selection.Selected, selection.Excluded, _registry.Active);
+                var session = workspace.Write(output, selection.Selected, selection.Excluded, _registry.Active, Compiled(selection));
                 var viewerPaths = ViewerPaths(session);
                 var entrySizes = viewerPaths.Keys.ToDictionary(
                     path => path,
@@ -237,18 +263,24 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             lock (_gate)
             {
                 var workspace = GetWorkspace(selection.WorkspaceId);
-                var archive = VciBundleArchive.Write(outputArchive: output, document: workspace,
-                    selected: selection.Selected, excluded: selection.Excluded, registry: _registry.Active);
-                return new { Archive = new { FileName = Path.GetFileName(archive) } };
+                var archive = VciBundleArchive.WriteWithReport(workspace, output,
+                    selection.Selected, selection.Excluded, _registry.Active, Compiled(selection));
+                return new { Archive = new { FileName = Path.GetFileName(archive.Path), archive.Graphics } };
             }
         }, "The bundle could not be exported. Check the export folder and selected data.");
 
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _closeStarted, 1) != 0)
+        {
+            return;
+        }
+        _closing.Cancel();
         lock (_gate)
         {
             _disposed = true;
             _workspace = null;
+            _compiledFolder = null;
             _session = null;
             _viewerPaths.Clear();
             if (_temporaryRoot is { } root)
@@ -256,6 +288,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 RemoveOwnedDirectory(root.FullName);
                 _temporaryRoot = null;
             }
+            _closing.Dispose();
         }
     }
 
@@ -263,6 +296,10 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         _workspace is { } workspace && workspaceId == _workspaceId
             ? workspace
             : throw Invalid("The selected VCI workspace is no longer available.");
+
+    private VciCompiledGraphicsOptions? Compiled(Selection selection) => selection.IncludeCompiledGraphics
+        ? new(_compiledFolder ?? throw Invalid("Choose the compiled project folder first."), options?.CompiledGraphicsDecoder, _closing.Token)
+        : null;
 
     private void ClearSession()
     {
@@ -341,6 +378,18 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         }
 
         Add(manifestPath);
+        if (contents.TryGetProperty("graphics", out var graphics) && graphics.GetString() == GraphicsIndex.RelativePath)
+        {
+            Add(GraphicsIndex.RelativePath);
+            foreach (var path in session.Entries)
+            {
+                if (path.StartsWith("graphics/", StringComparison.Ordinal) &&
+                    (path.EndsWith(".png", StringComparison.Ordinal) || path.EndsWith(".svg", StringComparison.Ordinal)))
+                {
+                    Add(path, ViewerFileKind.Graphic);
+                }
+            }
+        }
         foreach (var screen in contents.GetProperty("screens").EnumerateArray())
         {
             if (screen.GetString() is { } path && path.StartsWith("screens/", StringComparison.Ordinal))
@@ -355,12 +404,12 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 && path.EndsWith("/definition.json", StringComparison.Ordinal))
             {
                 Add(path);
-                var graphics = path[..^"definition.json".Length] + "graphics/";
+                var faceplateGraphics = path[..^"definition.json".Length] + "graphics/";
                 if (faceplate.TryGetProperty("files", out var assets))
                 {
                     foreach (var asset in assets.EnumerateArray())
                     {
-                        if (asset.GetString() is { } graphic && graphic.StartsWith(graphics, StringComparison.Ordinal))
+                        if (asset.GetString() is { } graphic && graphic.StartsWith(faceplateGraphics, StringComparison.Ordinal))
                         {
                             Add(graphic, ViewerFileKind.Graphic);
                         }
@@ -413,13 +462,17 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         {
             return RpcResponse.Failure(request.Id, exception.Code, exception.Message);
         }
+        catch (InvalidDataException exception)
+        {
+            return RpcResponse.Failure(request.Id, ErrorCodes.InvalidRequest, exception.Message);
+        }
         catch (ArgumentException)
         {
             return RpcResponse.Failure(request.Id, ErrorCodes.InvalidRequest, "The VCI session selection is invalid.");
         }
         catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException
-                or JsonException or KeyNotFoundException
+            exception is IOException or UnauthorizedAccessException or InvalidOperationException
+                or JsonException or KeyNotFoundException or TimeoutException or OperationCanceledException
         )
         {
             return RpcResponse.Failure(
@@ -444,7 +497,13 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         return new(
             RequireId(parameters, "workspaceId"),
             RequireStrings(parameters, "selected"),
-            RequireStrings(parameters, "excluded")
+            RequireStrings(parameters, "excluded"),
+            parameters.TryGetProperty("includeCompiledGraphics", out var include) && (include.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => throw Invalid("The compiled graphics option needs a Boolean value."),
+            })
         );
     }
 
@@ -481,5 +540,5 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
 
     private enum ViewerFileKind { Text, Graphic }
 
-    private sealed record Selection(Guid WorkspaceId, string[] Selected, string[] Excluded);
+    private sealed record Selection(Guid WorkspaceId, string[] Selected, string[] Excluded, bool IncludeCompiledGraphics);
 }

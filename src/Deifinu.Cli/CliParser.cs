@@ -29,7 +29,8 @@ public sealed record VciBundleOptions(
     IReadOnlyList<string> Selected,
     IReadOnlyList<string> Excluded,
     bool Zip = false,
-    string? RegistryDirectory = null
+    string? RegistryDirectory = null,
+    string? CompiledPath = null
 );
 
 public sealed record FaceplateOptions(
@@ -87,6 +88,7 @@ public static class CliParser
         var excluded = new List<string>();
         var zip = false;
         string? registry = null;
+        string? compiled = null;
         for (var i = 0; i < options.Count; i++)
         {
             var option = options[i];
@@ -105,7 +107,7 @@ public static class CliParser
                 return new(CliCommandKind.Invalid);
             }
             var value = options[i];
-            if (string.IsNullOrWhiteSpace(value) || value is "--screen" or "--exclude" or "--zip" or "--registry")
+            if (string.IsNullOrWhiteSpace(value) || value is "--screen" or "--exclude" or "--zip" or "--registry" or "--compiled")
             {
                 return new(CliCommandKind.Invalid);
             }
@@ -120,6 +122,9 @@ public static class CliParser
                 case "--registry" when registry is null && IsPathArgument(value):
                     registry = value;
                     break;
+                case "--compiled" when compiled is null && IsPathArgument(value):
+                    compiled = value;
+                    break;
                 default:
                     return new(CliCommandKind.Invalid);
             }
@@ -130,7 +135,7 @@ public static class CliParser
             : new(
                 CliCommandKind.VciBundle,
                 WorkspacePath: source,
-                BundleOptions: new(destination, selected, excluded, zip, registry)
+                BundleOptions: new(destination, selected, excluded, zip, registry, compiled)
             );
     }
 }

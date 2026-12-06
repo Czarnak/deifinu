@@ -18,6 +18,15 @@ public static class VciBundleArchive
         IReadOnlyList<string> selected,
         IReadOnlyList<string> excluded,
         FaceplateRegistry? registry = null
+    ) => WriteWithReport(document, outputArchive, selected, excluded, registry).Path;
+
+    public static (string Path, VciGraphicsReport? Graphics) WriteWithReport(
+        VciSessionDocument document,
+        string outputArchive,
+        IReadOnlyList<string> selected,
+        IReadOnlyList<string> excluded,
+        FaceplateRegistry? registry,
+        VciCompiledGraphicsOptions? compiled = null
     )
     {
         var output = Path.GetFullPath(outputArchive);
@@ -25,19 +34,19 @@ public static class VciBundleArchive
         {
             throw new ArgumentException("Choose a .deifinu file for the ZIP destination.", nameof(outputArchive));
         }
-        document.ValidateOutput(output);
+        document.ValidateOutput(output, compiled);
         var parent = Path.GetDirectoryName(output)!;
         var stagePath = Path.Combine(parent, $".deifinu-archive-{Guid.NewGuid():N}");
-        document.ValidateOutput(stagePath);
+        document.ValidateOutput(stagePath, compiled);
         var stage = Directory.CreateDirectory(stagePath);
         try
         {
-            var bundle = document.Write(Path.Combine(stage.FullName, "bundle"), selected, excluded, registry);
+            var bundle = document.Write(Path.Combine(stage.FullName, "bundle"), selected, excluded, registry, compiled);
             var archive = Path.Combine(stage.FullName, "archive.tmp");
             WriteArchive(bundle, archive);
             // The stage and destination share a parent volume, and a competing destination wins.
             File.Move(archive, output);
-            return output;
+            return (output, bundle.Graphics);
         }
         finally
         {

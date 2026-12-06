@@ -93,6 +93,18 @@
         "types": { "$ref": "#/$defs/count" },
         "missingGraphics": { "$ref": "#/$defs/count" }
       }
+    },
+    "graphics": {
+      "type": "object",
+      "required": ["written", "named", "unnamed", "skipped", "diagnostics"],
+      "properties": {
+        "written": { "$ref": "#/$defs/count" },
+        "named": { "$ref": "#/$defs/count" },
+        "unnamed": { "$ref": "#/$defs/count" },
+        "skipped": { "$ref": "#/$defs/count" },
+        "diagnostics": { "$ref": "#/$defs/count" },
+        "truncated": { "type": "boolean" }
+      }
     }
   },
   "$defs": {

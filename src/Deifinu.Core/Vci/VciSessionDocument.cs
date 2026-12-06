@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Deifinu.Core.Faceplates;
+using Deifinu.Core.Graphics;
 using YamlDotNet.RepresentationModel;
 
 namespace Deifinu.Core.Vci;
@@ -26,7 +27,10 @@ public sealed record VciSelectedScreen(
 
 public sealed record VciSessionSelection(IReadOnlyList<VciSelectedScreen> Screens);
 
-public sealed record VciSessionBundle(string DirectoryPath, IReadOnlyList<string> Entries);
+public sealed record VciSessionBundle(string DirectoryPath, IReadOnlyList<string> Entries)
+{
+    public VciGraphicsReport? Graphics { get; init; }
+}
 
 /// <summary>Catalog and selection of a file-only Unified VCI workspace.</summary>
 public sealed class VciSessionDocument
@@ -114,7 +118,8 @@ public sealed class VciSessionDocument
         string outputDirectory,
         IReadOnlyList<string> selected,
         IReadOnlyList<string> excluded,
-        FaceplateRegistry? registry = null
+        FaceplateRegistry? registry = null,
+        VciCompiledGraphicsOptions? compiled = null
     )
     {
         var selection = Select(selected, excluded);
@@ -124,15 +129,16 @@ public sealed class VciSessionDocument
         }
 
         var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
-        ValidateOutput(output);
+        ValidateOutput(output, compiled);
+        var graphics = compiled is null ? null : PrepareGraphics(selection, compiled);
         var parent = Path.GetDirectoryName(output)!;
         Directory.CreateDirectory(parent);
         var stage = Directory.CreateDirectory(Path.Combine(parent, $".deifinu-{Guid.NewGuid():N}"));
         try
         {
-            var entries = WriteBundle(stage.FullName, selection, registry);
+            var entries = WriteBundle(stage.FullName, selection, registry, graphics);
             Directory.Move(stage.FullName, output);
-            return new VciSessionBundle(output, entries);
+            return new VciSessionBundle(output, entries) { Graphics = graphics?.Report };
         }
         finally
         {
@@ -147,7 +153,8 @@ public sealed class VciSessionDocument
     private IReadOnlyList<string> WriteBundle(
         string stage,
         VciSessionSelection selection,
-        FaceplateRegistry? registry
+        FaceplateRegistry? registry,
+        CompiledGraphicsExport? graphics
     )
     {
         const string inventoryPath = "reports/inventory.json";
@@ -220,10 +227,34 @@ public sealed class VciSessionDocument
             views.Add(viewPath);
         }
 
+        var contents = new Dictionary<string, object>
+        {
+            ["screens"] = views,
+            ["sources"] = rawPaths,
+            ["resources"] = resourcePaths,
+            ["inventory"] = inventoryPath,
+            ["faceplates"] = faceplates.References,
+            ["scenarios"] = Array.Empty<string>(),
+        };
+        var graphicPaths = new List<string>();
+        object report = new { selection.Screens, Diagnostics = diagnostics, Resources = resources.Report, Faceplates = faceplates.Report };
+        if (graphics is not null)
+        {
+            foreach (var (asset, data) in graphics.Assets)
+            {
+                using var file = CreateFile(stage, asset.File);
+                file.Write(data);
+                graphicPaths.Add(asset.File);
+            }
+            WriteJson(stage, GraphicsIndex.RelativePath, graphics.Index, MaximumJsonFileBytes);
+            graphicPaths.Add(GraphicsIndex.RelativePath);
+            contents.Add("graphics", GraphicsIndex.RelativePath);
+            report = new { selection.Screens, Diagnostics = diagnostics, Resources = resources.Report, Faceplates = faceplates.Report, Graphics = graphics.Report };
+        }
         WriteJson(
             stage,
             inventoryPath,
-            new { selection.Screens, Diagnostics = diagnostics, Resources = resources.Report, Faceplates = faceplates.Report },
+            report,
             MaximumJsonFileBytes
         );
         WriteJson(
@@ -231,7 +262,7 @@ public sealed class VciSessionDocument
             manifestPath,
             new
             {
-                SchemaVersion = "0.2",
+                SchemaVersion = graphics is null ? "0.2" : "0.3",
                 Name = "Unified VCI session",
                 CreatedAt = DateTimeOffset.UtcNow,
                 Source = new
@@ -243,22 +274,36 @@ public sealed class VciSessionDocument
                 },
                 Languages = languages,
                 Registry = registry?.Name,
-                Contents = new
-                {
-                    Screens = views,
-                    Sources = rawPaths,
-                    Resources = resourcePaths,
-                    Inventory = inventoryPath,
-                    Faceplates = faceplates.References,
-                    Scenarios = Array.Empty<string>(),
-                },
+                Contents = contents,
             },
             MaximumJsonFileBytes
         );
-        return [manifestPath, .. views, .. rawPaths, .. resourcePaths, .. faceplates.Paths, inventoryPath];
+        return [manifestPath, .. views, .. rawPaths, .. resourcePaths, .. faceplates.Paths, .. graphicPaths, inventoryPath];
     }
 
-    internal void ValidateOutput(string output)
+    private CompiledGraphicsExport PrepareGraphics(VciSessionSelection selection, VciCompiledGraphicsOptions options)
+    {
+        var devices = selection.Screens.Select(screen => _packages[screen.Path].DevicePath).Distinct(PathComparer).ToArray();
+        if (devices.Length != 1)
+        {
+            throw new InvalidDataException("Choose screens from one VCI HMI device when including compiled graphics.");
+        }
+        var packages = _workspace.Screens.Where(screen => PathComparer.Equals(screen.DevicePath, devices[0])).ToArray();
+        var screenNames = packages.Select(package => _catalog[package.Screen.Path].Name);
+        var exportedAt = packages.Max(package => File.GetLastWriteTimeUtc(Path.Combine(_workspacePath, package.Screen.Path)));
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(options.CancellationToken);
+        limit.CancelAfter(TimeSpan.FromMinutes(10));
+        try
+        {
+            return CompiledGraphicsExport.ReadAsync(options, packages, screenNames, exportedAt, limit.Token).GetAwaiter().GetResult();
+        }
+        catch (OperationCanceledException exception) when (limit.IsCancellationRequested && !options.CancellationToken.IsCancellationRequested)
+        {
+            throw new InvalidDataException("Compiled graphics did not finish within ten minutes.", exception);
+        }
+    }
+
+    internal void ValidateOutput(string output, VciCompiledGraphicsOptions? compiled = null)
     {
         var parent = Path.GetDirectoryName(output);
         if (parent is null)
@@ -267,19 +312,34 @@ public sealed class VciSessionDocument
         }
         var sourceFolder = ResolveDirectoryLinks(_workspacePath);
         var targetFolder = Path.Combine(ResolveDirectoryLinks(parent), Path.GetFileName(output));
-        var relative = Path.GetRelativePath(sourceFolder, targetFolder);
-        var outsideWorkspace =
-            Path.IsPathRooted(relative)
-            || relative == ".."
-            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
-        if (!outsideWorkspace)
+        if (IsInside(sourceFolder, targetFolder))
         {
             throw new ArgumentException("Choose a bundle destination outside the VCI workspace.");
+        }
+        if (compiled is not null)
+        {
+            var input = Path.GetFullPath(compiled.InputPath);
+            var directory = File.Exists(input) ? Path.GetDirectoryName(input)! : input;
+            var resolvedInput = ResolveDirectoryLinks(directory);
+            var requestedRoot = ResolveDirectoryLinks(CompiledGraphicsExport.InputRoot(directory));
+            var canonicalRoot = CompiledGraphicsExport.InputRoot(resolvedInput);
+            if (IsInside(requestedRoot, targetFolder) || IsInside(canonicalRoot, targetFolder))
+            {
+                throw new ArgumentException("Choose a bundle destination outside the compiled project.");
+            }
         }
         if (Directory.Exists(output) || File.Exists(output))
         {
             throw new IOException("The bundle destination already exists. Choose a new folder.");
         }
+    }
+
+    private static bool IsInside(string parent, string target)
+    {
+        var relative = Path.GetRelativePath(parent, target);
+        return !Path.IsPathRooted(relative)
+            && relative != ".."
+            && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
     private static string ResolveDirectoryLinks(string fullPath)

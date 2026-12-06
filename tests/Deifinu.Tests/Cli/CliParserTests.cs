@@ -57,6 +57,18 @@ public sealed class CliParserTests
     }
 
     [Fact]
+    public void VciBundleAcceptsAnOptionalCompiledProject()
+    {
+        var good = CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled", "Compiled project"]);
+        Assert.Equal("Compiled project", Assert.IsType<VciBundleOptions>(good.BundleOptions).CompiledPath);
+        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled"]).Kind);
+        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled", "--zip"]).Kind);
+        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse([
+            "vci", "bundle", "workspace", "bundle", "--compiled", "one", "--compiled", "two"
+        ]).Kind);
+    }
+
+    [Fact]
     public void FaceplateCommandsKeepTheRegistryAndCapturePathsSeparate()
     {
         var add = CliParser.Parse(["faceplates", "add", "registry", "capture"]);
