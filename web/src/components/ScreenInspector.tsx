@@ -288,11 +288,12 @@ function Wireframe({ screen, nodes, visibility, selected, showHidden, onSelect, 
   );
 }
 
-function Properties({ node, faceplates, view, screen }: {
+function Properties({ node, faceplates, view, screen, onSelectTag }: {
   node: ScreenNode;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   view?: ViewNode | undefined;
   screen?: RenderScreen | undefined;
+  onSelectTag?: ((ref: TagRef) => void) | undefined;
 }) {
   const [propertyPane, setPropertyPane] = useState<"render" | "export">("render");
   const resolution = node.faceplate;
@@ -333,7 +334,8 @@ function Properties({ node, faceplates, view, screen }: {
               {text.render.exportedProperties}
             </button>
           </div>
-          {propertyPane === "render" ? <RenderProperties item={view?.item} screen={screen} />
+          {propertyPane === "render" ? <RenderProperties item={view?.item} screen={screen}
+            eventSource={node.properties} onSelectTag={onSelectTag} />
             : <pre>{JSON.stringify(node.properties, null, 2)}</pre>}
         </>
       )}
@@ -425,6 +427,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   ]));
   const [showHidden, setShowHidden] = useState(false);
   const [sidebar, setSidebar] = useState<"objects" | "tags">("objects");
+  const [selectedTag, setSelectedTag] = useState<TagRef>();
   const [usage, setUsage] = useState<{ tag: TagRef; uses: readonly TagUse[] }>();
   const outlineHidden = previewMode === "at-rest" && showHidden;
   const [wireframe, setWireframe] = useState(false);
@@ -492,8 +495,14 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   const scope = live?.store.screenScope(screen.sourcePath) ?? "";
 
   const reportImageIssue = useCallback((issue: ViewIssue) => {
-    setImageIssues((previous) => [...previous, issue]);
+    setImageIssues((previous) => previous.some((item) =>
+      item.selectionId === issue.selectionId && item.code === issue.code && item.detail === issue.detail)
+      ? previous : [...previous, issue]);
   }, []);
+  const currentImageIssues = imageIssues.filter(({ selectionId, detail }) => {
+    const node = scene?.byId.get(selectionId);
+    return node?.visible && node.item.image?.name === detail;
+  });
 
   const activeLanguage = bundleLanguage ?? language ?? scene?.screen.languages[0] ?? "";
   const wireframeView = (overlay: boolean) => (
@@ -574,7 +583,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
           </div> : <h3>{text.objects}</h3>}
           {sidebar === "tags" && live ? (
             <>
-              <TagsPanel store={live.store} tables={tagTables} scope={scope} onWhereUsed={model ? (tag) =>
+              <TagsPanel store={live.store} tables={tagTables} scope={scope} selectedTag={selectedTag} onWhereUsed={model ? (tag) =>
                 setUsage({ tag, uses: findTagUses(model, entries, live, tag) }) : undefined} />
               {usage && <TagUses {...usage} onClose={() => setUsage(undefined)}
                 onSelect={(use) => {
@@ -619,11 +628,16 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
         <section className="screen-inspector__panel" aria-label={text.objectProperties}>
           <h3>{text.properties}</h3>
           <Properties node={selected} faceplates={faceplates} view={selectedView}
-            screen={selected.id === root.id ? scene?.screen : undefined} />
+            screen={selected.id === root.id ? scene?.screen : undefined}
+            onSelectTag={live ? (ref) => {
+              setSelectedTag(live.store.resolve(ref));
+              setUsage(undefined);
+              setSidebar("tags");
+            } : undefined} />
         </section>
       </div>
       {scene && (
-        <RenderProblems scene={scene} imageIssues={imageIssues} selectItem={selectRenderItem}
+        <RenderProblems scene={scene} imageIssues={currentImageIssues} selectItem={selectRenderItem}
           sourceIssues={sourceIssues} />
       )}
       {live && <SimulatorWriteLog store={live.store} />}

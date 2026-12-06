@@ -361,7 +361,7 @@ function faceplateItems(elements: unknown, root: RawProperties, context: Normali
       id, name: stringValue(properties.Name) ?? stringValue(raw.name) ?? id,
       objectType: stringValue(raw.type) ?? stringValue(raw.$type) ?? "Unknown",
       raw: { ...properties, ...(raw.dynamics !== undefined ? { dynamics: raw.dynamics } : {}),
-        ...(raw.parts !== undefined ? { parts: raw.parts } : {}) },
+        ...(raw.parts !== undefined ? { parts: raw.parts } : {}), ...(raw.events !== undefined ? { events: raw.events } : {}) },
       layer, order, layerVisible: true, children,
     }, context);
   }

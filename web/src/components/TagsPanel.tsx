@@ -42,6 +42,10 @@ function includesTag(node: TagNode, selected: TagRef | undefined): boolean {
   return selected.path === path || selected.path.startsWith(path + ".") || selected.path.startsWith(path + "[");
 }
 
+function containsTag(node: TagNode, ref: TagRef): boolean {
+  return node.ref.scope === ref.scope && node.ref.path === ref.path || node.children.some((child) => containsTag(child, ref));
+}
+
 function filterTag(node: TagNode, query: string, selected: TagRef | undefined): TagNode | undefined {
   if (node.ref.path.toLowerCase().includes(query) || node.dataType.toLowerCase().includes(query)) return node;
   const children = node.children.flatMap((child) => filterTag(child, query, selected) ?? []);
@@ -206,13 +210,20 @@ export function TagsPanel({ store, tables, scope, selectedTag, onWhereUsed }: Ta
       key: "system",
       name: "System tags",
       tags: [
-        { ref: { scope, path: "@CurrentLanguage" }, name: "@CurrentLanguage", dataType: "Int", children: [], readOnly: true },
-        { ref: { scope, path: "@UserName" }, name: "@UserName", dataType: "String", children: [] },
+        { ref: store.resolve({ scope, path: "@CurrentLanguage" }),
+          name: "@CurrentLanguage", dataType: "Int", children: [], readOnly: true },
+        { ref: store.resolve({ scope, path: "@UserName" }), name: "@UserName", dataType: "String", children: [] },
       ],
     }];
   }, [scope, store, tables]);
+  const selectedSample = selectedTag && !groups.some((group) => group.tags.some((tag) => containsTag(tag, selectedTag)))
+    ? store.read(selectedTag) : undefined;
+  const available = selectedSample ? [...groups, {
+    key: "selected", name: "Faceplate tag",
+    tags: [{ ref: selectedSample.ref, name: selectedSample.name, dataType: selectedSample.dataType, children: [] }],
+  }] : groups;
   const query = filter.trim().toLowerCase();
-  const visible = groups.flatMap((group) => {
+  const visible = available.flatMap((group) => {
     const tags = group.name.toLowerCase().includes(query) ? group.tags
       : group.tags.flatMap((tag) => filterTag(tag, query, selectedTag) ?? []);
     return tags.length > 0 ? [{ ...group, tags }] : [];
