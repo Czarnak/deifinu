@@ -7,6 +7,7 @@
     <Project Path="src/Deifinu.Worker/Deifinu.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Deifinu.FakeRdf2Xml/Deifinu.FakeRdf2Xml.csproj" />
     <Project Path="tests/Deifinu.Tests/Deifinu.Tests.csproj" />
   </Folder>
 </Solution>
