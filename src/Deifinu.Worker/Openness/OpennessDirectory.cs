@@ -12,8 +12,14 @@ namespace Deifinu.Openness;
 internal static class OpennessDirectory
 {
     public const string ApiVersion = "21.1.0.0";
-    public const string RegistrySubKey =
+
+    // Not every installer writes every key: the InstalledApps key was absent on a V21.1 machine (2026-12-09).
+    private const string InstalledAppsKey =
         @"SOFTWARE\Siemens\Automation\InstalledApps\Totally Integrated Automation Portal V21.1";
+    private const string InstalledSoftwareKey =
+        @"SOFTWARE\Siemens\Automation\_InstalledSW\TIAP21.1\Global";
+    private const string PublicApiKey =
+        @"SOFTWARE\Siemens\Automation\Openness\21.1\PublicAPI\" + ApiVersion + @"\net48";
     private const string ApiDirectoryVariable = "TiaPortalV21_1Dir";
     private const string DefaultRoot = @"C:\Program Files\Siemens\Automation\Portal V21.1";
     private const string PublicApiSuffix = @"PublicAPI\V21.1\net48";
@@ -26,7 +32,7 @@ internal static class OpennessDirectory
 
     public static IEnumerable<OpennessCandidate> Candidates(
         Func<string, string?> readVariable,
-        Func<RegistryView, string?> readInstallPath
+        Func<RegistryView, string, string, string?> readMachineValue
     )
     {
         foreach (var variable in new[] { ApiDirectoryVariable, "TiaPortalV21Dir" })
@@ -42,9 +48,27 @@ internal static class OpennessDirectory
         }
         foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
         {
-            if (Clean(readInstallPath(view)) is { } registryRoot)
+            if (
+                Clean(readMachineValue(view, InstalledAppsKey, "INSTALLPATH")) is
+                { } installedAppsRoot
+            )
             {
-                yield return FromRoot(registryRoot);
+                yield return FromRoot(installedAppsRoot);
+            }
+            if (
+                Clean(readMachineValue(view, InstalledSoftwareKey, "Path")) is
+                { } installedSoftwareRoot
+            )
+            {
+                yield return FromRoot(installedSoftwareRoot);
+            }
+            if (
+                Clean(readMachineValue(view, PublicApiKey, "Siemens.Engineering.Base"))
+                    is { } baseDll
+                && Path.GetDirectoryName(baseDll) is { Length: > 0 } apiDirectory
+            )
+            {
+                yield return new OpennessCandidate(apiDirectory, apiDirectory);
             }
         }
         yield return FromRoot(DefaultRoot);

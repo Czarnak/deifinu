@@ -83,12 +83,7 @@ internal sealed class TiaChecks(
         OpennessDirectory.Problems(directory, files.FileExists, files.GetAssemblyName);
 
     private IEnumerable<OpennessCandidate> Candidates() =>
-        OpennessDirectory.Candidates(environment.GetVariable, view =>
-            registry.GetValue(
-                RegistryHive.LocalMachine,
-                view,
-                OpennessDirectory.RegistrySubKey,
-                "INSTALLPATH"
-            ) as string
+        OpennessDirectory.Candidates(environment.GetVariable, (view, subKey, valueName) =>
+            registry.GetValue(RegistryHive.LocalMachine, view, subKey, valueName) as string
         );
 }

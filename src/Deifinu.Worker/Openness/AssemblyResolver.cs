@@ -50,7 +50,7 @@ internal static class AssemblyResolver
             // Once one Siemens module loads, keep its installation for every subsequent request.
             return _selectedDirectory ??= OpennessDirectory.Select(
                 OpennessDirectory
-                    .Candidates(Environment.GetEnvironmentVariable, ReadInstallPath)
+                    .Candidates(Environment.GetEnvironmentVariable, ReadMachineValue)
                     .Select(candidate => candidate.ApiDirectory),
                 File.Exists,
                 AssemblyName.GetAssemblyName
@@ -58,10 +58,10 @@ internal static class AssemblyResolver
         }
     }
 
-    private static string? ReadInstallPath(RegistryView view)
+    private static string? ReadMachineValue(RegistryView view, string subKey, string valueName)
     {
         using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
-        using var key = machine.OpenSubKey(OpennessDirectory.RegistrySubKey);
-        return key?.GetValue("INSTALLPATH") as string;
+        using var key = machine.OpenSubKey(subKey);
+        return key?.GetValue(valueName) as string;
     }
 }

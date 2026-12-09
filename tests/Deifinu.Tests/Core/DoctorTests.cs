@@ -30,6 +30,10 @@ public sealed class DoctorTests
     private const string NetFxKey = @"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full";
     private const string TiaKey =
         @"SOFTWARE\Siemens\Automation\InstalledApps\Totally Integrated Automation Portal V21.1";
+    private const string InstalledSoftwareKey =
+        @"SOFTWARE\Siemens\Automation\_InstalledSW\TIAP21.1\Global";
+    private const string PublicApiKey =
+        @"SOFTWARE\Siemens\Automation\Openness\21.1\PublicAPI\21.1.0.0\net48";
     private const string WebViewClient =
         @"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     private const string WebViewMachineKey = @"SOFTWARE\" + WebViewClient;
@@ -123,17 +127,28 @@ public sealed class DoctorTests
     }
 
     [Theory]
-    [InlineData(RegistryView.Registry64)]
-    [InlineData(RegistryView.Registry32)]
-    public void ACustomInstallationIsFoundThroughTheRegistry(RegistryView view)
+    [InlineData(RegistryView.Registry64, TiaKey, "INSTALLPATH", false)]
+    [InlineData(RegistryView.Registry32, TiaKey, "INSTALLPATH", false)]
+    [InlineData(RegistryView.Registry64, InstalledSoftwareKey, "Path", false)]
+    [InlineData(RegistryView.Registry32, InstalledSoftwareKey, "Path", false)]
+    [InlineData(RegistryView.Registry64, PublicApiKey, "Siemens.Engineering.Base", true)]
+    public void ACustomInstallationIsFoundThroughTheRegistry(
+        RegistryView view,
+        string key,
+        string valueName,
+        bool valueIsBaseDll
+    )
     {
         const string root = @"D:\TIA\Portal V21.1";
+        const string apiDirectory = root + @"\PublicAPI\V21.1\net48";
         _system.Directories.Clear();
         _system.Files.Clear();
         _system.Directories.Add(root);
-        _system.Files.Add(root + @"\PublicAPI\V21.1\net48\Siemens.Engineering.Base.dll");
-        _system.Files.Add(root + @"\PublicAPI\V21.1\net48\Siemens.Engineering.WinCCUnified.dll");
-        _system.SetRegistry(RegistryHive.LocalMachine, view, TiaKey, "INSTALLPATH", root);
+        _system.Directories.Add(apiDirectory);
+        _system.Files.Add(apiDirectory + @"\Siemens.Engineering.Base.dll");
+        _system.Files.Add(apiDirectory + @"\Siemens.Engineering.WinCCUnified.dll");
+        var value = valueIsBaseDll ? apiDirectory + @"\Siemens.Engineering.Base.dll" : root;
+        _system.SetRegistry(RegistryHive.LocalMachine, view, key, valueName, value);
 
         Assert.Contains(root, _system.Check("tia-v21").Detail);
         Assert.Equal(DoctorStatus.Pass, _system.Check("tia-v21").Status);
