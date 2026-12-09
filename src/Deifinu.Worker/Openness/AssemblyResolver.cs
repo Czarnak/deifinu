@@ -49,7 +49,8 @@ internal static class AssemblyResolver
         {
             // Once one Siemens module loads, keep its installation for every subsequent request.
             return _selectedDirectory ??= OpennessDirectory.Select(
-                OpennessDirectory.Candidates(Environment.GetEnvironmentVariable, ReadInstallPath)
+                OpennessDirectory
+                    .Candidates(Environment.GetEnvironmentVariable, ReadInstallPath)
                     .Select(candidate => candidate.ApiDirectory),
                 File.Exists,
                 AssemblyName.GetAssemblyName

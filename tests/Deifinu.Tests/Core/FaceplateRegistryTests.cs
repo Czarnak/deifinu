@@ -89,7 +89,11 @@ public sealed class FaceplateRegistryTests : IDisposable
         Assert.Equal(["graphics/symbol.png"], Assert.Single(partial.Entries).MissingGraphics);
         Assert.Single(partial.Diagnostics);
         var invalid = FaceplateCapture.Read(
-            Capture("invalid", Definition.Replace("graphics/symbol.png", "graphics/../../symbol.png"), null)
+            Capture(
+                "invalid",
+                Definition.Replace("graphics/symbol.png", "graphics/../../symbol.png"),
+                null
+            )
         );
         Assert.Empty(invalid.Entries);
         Assert.Single(invalid.Diagnostics);
@@ -103,7 +107,13 @@ public sealed class FaceplateRegistryTests : IDisposable
         var registry = FaceplateRegistry.Open(registryPath);
         registry.Import(capture);
         var entry = Assert.Single(registry.Entries);
-        var asset = Path.Combine(registryPath, "entries", entry.ContentHash, "graphics", "symbol.png");
+        var asset = Path.Combine(
+            registryPath,
+            "entries",
+            entry.ContentHash,
+            "graphics",
+            "symbol.png"
+        );
         File.WriteAllBytes(asset, [3, 2, 1]);
 
         Assert.Throws<IOException>(() => FaceplateRegistry.Open(registryPath));

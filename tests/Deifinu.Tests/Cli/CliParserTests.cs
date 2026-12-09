@@ -21,15 +21,20 @@ public sealed class CliParserTests
     [Fact]
     public void VciBundleParsesRepeatedScreenAndExclusionOptions()
     {
-        var command = CliParser.Parse(
-            [
-                "vci", "bundle", "sample workspace", "output",
-                "--screen", "Overview",
-                "--exclude", "Popup",
-                "--screen", "Station/Panel/Screens/Detail.screen.hmi.yml",
-                "--exclude", "Status",
-            ]
-        );
+        var command = CliParser.Parse([
+            "vci",
+            "bundle",
+            "sample workspace",
+            "output",
+            "--screen",
+            "Overview",
+            "--exclude",
+            "Popup",
+            "--screen",
+            "Station/Panel/Screens/Detail.screen.hmi.yml",
+            "--exclude",
+            "Status",
+        ]);
 
         Assert.Equal(CliCommandKind.VciBundle, command.Kind);
         Assert.Equal("sample workspace", command.WorkspacePath);
@@ -45,9 +50,17 @@ public sealed class CliParserTests
     [Fact]
     public void VciBundleAcceptsZipAndRegistryInAnyOrder()
     {
-        var command = CliParser.Parse(
-            ["vci", "bundle", "workspace", "offline.deifinu", "--zip", "--screen", "Overview", "--registry", "shared faceplates"]
-        );
+        var command = CliParser.Parse([
+            "vci",
+            "bundle",
+            "workspace",
+            "offline.deifinu",
+            "--zip",
+            "--screen",
+            "Overview",
+            "--registry",
+            "shared faceplates",
+        ]);
 
         Assert.Equal(CliCommandKind.VciBundle, command.Kind);
         var options = Assert.IsType<VciBundleOptions>(command.BundleOptions);
@@ -59,13 +72,41 @@ public sealed class CliParserTests
     [Fact]
     public void VciBundleAcceptsAnOptionalCompiledProject()
     {
-        var good = CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled", "Compiled project"]);
-        Assert.Equal("Compiled project", Assert.IsType<VciBundleOptions>(good.BundleOptions).CompiledPath);
-        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled"]).Kind);
-        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled", "--zip"]).Kind);
-        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse([
-            "vci", "bundle", "workspace", "bundle", "--compiled", "one", "--compiled", "two"
-        ]).Kind);
+        var good = CliParser.Parse([
+            "vci",
+            "bundle",
+            "workspace",
+            "bundle",
+            "--compiled",
+            "Compiled project",
+        ]);
+        Assert.Equal(
+            "Compiled project",
+            Assert.IsType<VciBundleOptions>(good.BundleOptions).CompiledPath
+        );
+        Assert.Equal(
+            CliCommandKind.Invalid,
+            CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled"]).Kind
+        );
+        Assert.Equal(
+            CliCommandKind.Invalid,
+            CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled", "--zip"]).Kind
+        );
+        Assert.Equal(
+            CliCommandKind.Invalid,
+            CliParser
+                .Parse([
+                    "vci",
+                    "bundle",
+                    "workspace",
+                    "bundle",
+                    "--compiled",
+                    "one",
+                    "--compiled",
+                    "two",
+                ])
+                .Kind
+        );
     }
 
     [Fact]
@@ -76,7 +117,10 @@ public sealed class CliParserTests
         var select = CliParser.Parse(["faceplates", "select", "registry", "Demo_V_1_0", "hash"]);
 
         Assert.Equal(CliCommandKind.FaceplatesAdd, add.Kind);
-        Assert.Equal(new FaceplateOptions("registry", CaptureDirectory: "capture"), add.FaceplateOptions);
+        Assert.Equal(
+            new FaceplateOptions("registry", CaptureDirectory: "capture"),
+            add.FaceplateOptions
+        );
         Assert.Equal(CliCommandKind.FaceplatesList, list.Kind);
         Assert.True(list.Json);
         Assert.Equal(new FaceplateOptions("registry"), list.FaceplateOptions);

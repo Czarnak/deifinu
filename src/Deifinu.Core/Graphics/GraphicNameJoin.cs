@@ -12,7 +12,10 @@ public sealed record GraphicNameJoinResult(
 public sealed record GraphicNameJoinProgress(int CompletedScreens, int TotalScreens);
 
 /// <summary>Recovers engineering names by aligning VCI and compiled properties within a single device.</summary>
-public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNameJoinProgress>? progress = null)
+public sealed class GraphicNameJoin(
+    Rdf2XmlDecoder decoder,
+    IProgress<GraphicNameJoinProgress>? progress = null
+)
 {
     private readonly CompiledScreenGraphicCache _cache = new(decoder);
 
@@ -26,11 +29,19 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
         cancellationToken.ThrowIfCancellationRequested();
         var diagnostics = new List<GraphicsDiagnostic>();
         var candidates = new HashSet<NameCandidate>();
-        var compiledScreens = device.Screens.ToLookup(pair => pair.Value, pair => pair.Key, StringComparer.Ordinal);
-        var vciScreens = screens.Select(VciGraphicReferences.Read).OfType<VciGraphicReferences>()
+        var compiledScreens = device.Screens.ToLookup(
+            pair => pair.Value,
+            pair => pair.Key,
+            StringComparer.Ordinal
+        );
+        var vciScreens = screens
+            .Select(VciGraphicReferences.Read)
+            .OfType<VciGraphicReferences>()
             .ToLookup(screen => screen.ScreenName, StringComparer.Ordinal);
-        var relevantScreens = vciScreens.SelectMany(group => group)
-            .Where(screen => screen.Static.Count != 0 || screen.Converters.Count != 0).ToArray();
+        var relevantScreens = vciScreens
+            .SelectMany(group => group)
+            .Where(screen => screen.Static.Count != 0 || screen.Converters.Count != 0)
+            .ToArray();
 
         progress?.Report(new(0, relevantScreens.Length));
         for (var index = 0; index < relevantScreens.Length; index++)
@@ -51,10 +62,18 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
                 CompiledGraphicReferences? compiled = null;
                 try
                 {
-                    compiled = await _cache.ReadAsync(device.ScreenPath(id), cancellationToken).ConfigureAwait(false);
+                    compiled = await _cache
+                        .ReadAsync(device.ScreenPath(id), cancellationToken)
+                        .ConfigureAwait(false);
                 }
-                catch (Exception exception) when (exception is IOException or XmlException or TimeoutException
-                    or InvalidDataException or UnauthorizedAccessException)
+                catch (Exception exception)
+                    when (exception
+                            is IOException
+                                or XmlException
+                                or TimeoutException
+                                or InvalidDataException
+                                or UnauthorizedAccessException
+                    )
                 {
                     ReportUnjoined(vci, "the compiled screen could not be decoded");
                 }
@@ -73,7 +92,13 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
         {
             foreach (var reference in screen.Static)
             {
-                Unjoined(diagnostics, screen.ScreenName, reference.Property, reference.Name, reason);
+                Unjoined(
+                    diagnostics,
+                    screen.ScreenName,
+                    reference.Property,
+                    reference.Name,
+                    reason
+                );
             }
             foreach (var converter in screen.Converters)
             {
@@ -92,7 +117,9 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
         List<GraphicsDiagnostic> diagnostics
     )
     {
-        var authoritative = compiledNames.Select(pair => new NameCandidate(pair.Id, pair.Name)).ToHashSet();
+        var authoritative = compiledNames
+            .Select(pair => new NameCandidate(pair.Id, pair.Name))
+            .ToHashSet();
         var authoritativeById = authoritative.ToLookup(pair => pair.Id);
         var authoritativeByName = authoritative.ToLookup(pair => pair.Name, StringComparer.Ordinal);
         var candidatesById = candidates.ToLookup(pair => pair.Id);
@@ -101,7 +128,10 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
 
         foreach (var pair in InOrder(authoritative))
         {
-            if (authoritativeById[pair.Id].Skip(1).Any() || authoritativeByName[pair.Name].Skip(1).Any())
+            if (
+                authoritativeById[pair.Id].Skip(1).Any()
+                || authoritativeByName[pair.Name].Skip(1).Any()
+            )
             {
                 Conflict(pair, "the compiled name map has more than one association");
             }
@@ -117,7 +147,9 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
             {
                 Conflict(pair, "the VCI association disagrees with the compiled name map");
             }
-            else if (candidatesById[pair.Id].Skip(1).Any() || candidatesByName[pair.Name].Skip(1).Any())
+            else if (
+                candidatesById[pair.Id].Skip(1).Any() || candidatesByName[pair.Name].Skip(1).Any()
+            )
             {
                 Conflict(pair, "the joined references have more than one association");
             }
@@ -133,9 +165,14 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
             pairs.OrderBy(pair => pair.Id).ThenBy(pair => pair.Name, StringComparer.Ordinal);
 
         void Conflict(NameCandidate pair, string reason) =>
-            diagnostics.Add(new("graphic-name-conflict",
-                $"Could not associate graphic '{pair.Name}' with compiled image {pair.Id} because {reason}.",
-                pair.Id, pair.Name));
+            diagnostics.Add(
+                new(
+                    "graphic-name-conflict",
+                    $"Could not associate graphic '{pair.Name}' with compiled image {pair.Id} because {reason}.",
+                    pair.Id,
+                    pair.Name
+                )
+            );
 
         void AddIfReadable(NameCandidate pair)
         {
@@ -145,9 +182,14 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
             }
             else
             {
-                diagnostics.Add(new("graphic-reference-unreadable",
-                    $"Graphic '{pair.Name}' points to image {pair.Id}, which is missing or unreadable in the neutral library.",
-                    pair.Id, pair.Name));
+                diagnostics.Add(
+                    new(
+                        "graphic-reference-unreadable",
+                        $"Graphic '{pair.Name}' points to image {pair.Id}, which is missing or unreadable in the neutral library.",
+                        pair.Id,
+                        pair.Name
+                    )
+                );
             }
         }
     }
@@ -169,11 +211,19 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
             }
             else
             {
-                var reason = matches.Length == 0 ? "the compiled property has no graphic reference"
-                    : "the item and property pair is ambiguous";
+                var reason =
+                    matches.Length == 0
+                        ? "the compiled property has no graphic reference"
+                        : "the item and property pair is ambiguous";
                 foreach (var reference in references)
                 {
-                    Unjoined(diagnostics, vci.ScreenName, reference.Property, reference.Name, reason);
+                    Unjoined(
+                        diagnostics,
+                        vci.ScreenName,
+                        reference.Property,
+                        reference.Name,
+                        reason
+                    );
                 }
             }
         }
@@ -190,27 +240,44 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
                     ReportConverterUnjoined(converter, "the converter binding types differ");
                     continue;
                 }
-                JoinSlot(converter.Default, match.Default, converter.Property, "the compiled converter has no graphic default");
+                JoinSlot(
+                    converter.Default,
+                    match.Default,
+                    converter.Property,
+                    "the compiled converter has no graphic default"
+                );
                 if (converter.Entries.Count == match.Entries.Count)
                 {
                     for (var index = 0; index < converter.Entries.Count; index++)
                     {
-                        JoinSlot(converter.Entries[index], match.Entries[index], converter.Property,
-                            $"the compiled converter entry {index + 1} has no graphic reference");
+                        JoinSlot(
+                            converter.Entries[index],
+                            match.Entries[index],
+                            converter.Property,
+                            $"the compiled converter entry {index + 1} has no graphic reference"
+                        );
                     }
                 }
                 else
                 {
                     foreach (var name in converter.Entries.OfType<string>())
                     {
-                        Unjoined(diagnostics, vci.ScreenName, converter.Property, name, "the converter entry counts differ");
+                        Unjoined(
+                            diagnostics,
+                            vci.ScreenName,
+                            converter.Property,
+                            name,
+                            "the converter entry counts differ"
+                        );
                     }
                 }
             }
             else
             {
-                var reason = matches.Length == 0 ? "the compiled property has no graphic value converter"
-                    : "the item and property converter is ambiguous";
+                var reason =
+                    matches.Length == 0
+                        ? "the compiled property has no graphic value converter"
+                        : "the item and property converter is ambiguous";
                 foreach (var converter in converters)
                 {
                     ReportConverterUnjoined(converter, reason);
@@ -244,10 +311,19 @@ public sealed class GraphicNameJoin(Rdf2XmlDecoder decoder, IProgress<GraphicNam
     }
 
     private static void Unjoined(
-        List<GraphicsDiagnostic> diagnostics, string screen, GraphicPropertyKey property, string name, string reason
-    ) => diagnostics.Add(new("graphic-reference-unjoined",
-        $"Could not join graphic '{name}' on {screen} / {property.Item} / {property.Property} because {reason}.",
-        GraphicName: name));
+        List<GraphicsDiagnostic> diagnostics,
+        string screen,
+        GraphicPropertyKey property,
+        string name,
+        string reason
+    ) =>
+        diagnostics.Add(
+            new(
+                "graphic-reference-unjoined",
+                $"Could not join graphic '{name}' on {screen} / {property.Item} / {property.Property} because {reason}.",
+                GraphicName: name
+            )
+        );
 
     private readonly record struct NameCandidate(int Id, string Name);
 }

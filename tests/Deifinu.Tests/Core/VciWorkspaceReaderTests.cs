@@ -55,8 +55,8 @@ public sealed class VciWorkspaceReaderTests : IDisposable
                       ItemA:
                         ObjectType: HmiButton
             """;
-        var firstBytes = Encoding.UTF8.Preamble
-            .ToArray()
+        var firstBytes = Encoding
+            .UTF8.Preamble.ToArray()
             .Concat(Encoding.UTF8.GetBytes(firstDocument.ReplaceLineEndings("\r\n")))
             .ToArray();
         Write(FirstScreen, firstBytes);
@@ -107,7 +107,9 @@ public sealed class VciWorkspaceReaderTests : IDisposable
         Assert.Equal("missing-companion", diagnostic.Code);
         Assert.Equal(FirstScreen, diagnostic.Path);
         Assert.Contains("TextLibrary", diagnostic.Message);
-        Assert.Null(Assert.Single(workspace.Screens, p => p.Screen.Path == FirstScreen).TextLibrary);
+        Assert.Null(
+            Assert.Single(workspace.Screens, p => p.Screen.Path == FirstScreen).TextLibrary
+        );
         Assert.Equal(
             SecondTextLibrary,
             Assert.Single(workspace.Screens, p => p.Screen.Path == SecondScreen).TextLibrary?.Path

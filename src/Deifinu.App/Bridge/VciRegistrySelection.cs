@@ -27,7 +27,10 @@ internal sealed class VciRegistrySelection(string? settingsFile)
     public FaceplateRegistry Require(Guid registryId) =>
         Active is { } active && registryId == _activeId
             ? active
-            : throw new ProtocolException(ErrorCodes.InvalidRequest, "The selected faceplate registry is no longer available.");
+            : throw new ProtocolException(
+                ErrorCodes.InvalidRequest,
+                "The selected faceplate registry is no longer available."
+            );
 
     public void Open(string directory)
     {
@@ -50,12 +53,18 @@ internal sealed class VciRegistrySelection(string? settingsFile)
         Require(registryId);
         if (settingsFile is null || _activeDirectory is not { } directory)
         {
-            throw new ProtocolException(ErrorCodes.InvalidRequest, "Default faceplate registry settings are unavailable.");
+            throw new ProtocolException(
+                ErrorCodes.InvalidRequest,
+                "Default faceplate registry settings are unavailable."
+            );
         }
 
         var settingsDirectory = Path.GetDirectoryName(settingsFile)!;
         Directory.CreateDirectory(settingsDirectory);
-        var temporary = Path.Combine(settingsDirectory, $".default-registry-{Guid.NewGuid():N}.tmp");
+        var temporary = Path.Combine(
+            settingsDirectory,
+            $".default-registry-{Guid.NewGuid():N}.tmp"
+        );
         try
         {
             File.WriteAllText(temporary, JsonSerializer.Serialize(directory));
@@ -77,7 +86,11 @@ internal sealed class VciRegistrySelection(string? settingsFile)
                 {
                     RegistryId = _activeId,
                     active.Name,
-                    IsDefault = string.Equals(_activeDirectory, _defaultDirectory, StringComparison.OrdinalIgnoreCase),
+                    IsDefault = string.Equals(
+                        _activeDirectory,
+                        _defaultDirectory,
+                        StringComparison.OrdinalIgnoreCase
+                    ),
                     CanRemember = settingsFile is not null,
                     Entries = Describe(active),
                 }
@@ -86,19 +99,25 @@ internal sealed class VciRegistrySelection(string? settingsFile)
 
     private static object[] Describe(FaceplateRegistry registry)
     {
-        var selected = registry.Entries
-            .Select(entry => entry.ContainedType)
+        var selected = registry
+            .Entries.Select(entry => entry.ContainedType)
             .Distinct(StringComparer.Ordinal)
-            .ToDictionary(type => type, type => registry.Resolve(type).Entry?.ContentHash, StringComparer.Ordinal);
-        return registry.Entries.Select(entry => new
-        {
-            entry.Type,
-            entry.Version,
-            entry.ContainedType,
-            entry.ContentHash,
-            MissingGraphics = entry.MissingGraphics.Count,
-            Preferred = selected[entry.ContainedType] == entry.ContentHash,
-        }).ToArray();
+            .ToDictionary(
+                type => type,
+                type => registry.Resolve(type).Entry?.ContentHash,
+                StringComparer.Ordinal
+            );
+        return registry
+            .Entries.Select(entry => new
+            {
+                entry.Type,
+                entry.Version,
+                entry.ContainedType,
+                entry.ContentHash,
+                MissingGraphics = entry.MissingGraphics.Count,
+                Preferred = selected[entry.ContainedType] == entry.ContentHash,
+            })
+            .ToArray();
     }
 
     private string? LoadNotice()
@@ -122,7 +141,11 @@ internal sealed class VciRegistrySelection(string? settingsFile)
         try
         {
             var directory = JsonSerializer.Deserialize<string>(File.ReadAllText(settingsFile));
-            if (directory is null || !Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
+            if (
+                directory is null
+                || !Path.IsPathFullyQualified(directory)
+                || !Directory.Exists(directory)
+            )
             {
                 _notice = "The default faceplate registry is unavailable.";
                 return;
@@ -130,9 +153,14 @@ internal sealed class VciRegistrySelection(string? settingsFile)
             SetActive(directory);
             _defaultDirectory = _activeDirectory;
         }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidDataException
-        )
+        catch (Exception exception)
+            when (exception
+                    is IOException
+                        or UnauthorizedAccessException
+                        or JsonException
+                        or ArgumentException
+                        or InvalidDataException
+            )
         {
             _notice = "The default faceplate registry could not be opened.";
         }

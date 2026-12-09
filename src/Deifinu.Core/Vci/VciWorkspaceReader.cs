@@ -35,9 +35,13 @@ public static class VciWorkspaceReader
             AttributesToSkip = FileAttributes.ReparsePoint,
             IgnoreInaccessible = false,
         };
-        var files = Directory.EnumerateFiles(root, "*", options)
+        var files = Directory
+            .EnumerateFiles(root, "*", options)
             .Select(file =>
-                (FullPath: file, Path: Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/'))
+                (
+                    FullPath: file,
+                    Path: Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/')
+                )
             )
             .Where(file =>
                 IsSimaticSd(file.Path)
@@ -51,13 +55,21 @@ public static class VciWorkspaceReader
             .ToArray();
         if (files.Length > MaximumSourceFiles)
         {
-            throw new IOException($"SIMATIC SD workspace exceeds the {MaximumSourceFiles} file limit.");
+            throw new IOException(
+                $"SIMATIC SD workspace exceeds the {MaximumSourceFiles} file limit."
+            );
         }
         foreach (var (file, path) in files)
         {
             if (sources.ContainsKey(path))
             {
-                diagnostics.Add(new("duplicate-path", path, "A SIMATIC SD path differs from another path only by case."));
+                diagnostics.Add(
+                    new(
+                        "duplicate-path",
+                        path,
+                        "A SIMATIC SD path differs from another path only by case."
+                    )
+                );
                 continue;
             }
             var source = sourceReader.Read(file, path, diagnostics);
@@ -77,12 +89,21 @@ public static class VciWorkspaceReader
             {
                 screens.Add(ReadScreen(source, sources, diagnostics));
             }
-            else if (ScreenCompanions.FirstOrDefault(c => HasSuffix(source.Path, c.Suffix)) is { } companion)
+            else if (
+                ScreenCompanions.FirstOrDefault(c => HasSuffix(source.Path, c.Suffix)) is
+                { } companion
+            )
             {
                 var owner = source.Path[..^companion.Suffix.Length] + ScreenSuffix;
                 if (!sources.ContainsKey(owner))
                 {
-                    diagnostics.Add(new("orphan-companion", source.Path, "Screen package is missing its main YAML."));
+                    diagnostics.Add(
+                        new(
+                            "orphan-companion",
+                            source.Path,
+                            "Screen package is missing its main YAML."
+                        )
+                    );
                 }
             }
             else if (VciSourceReader.Mapping(source.Document, "TagTables") is not null)
@@ -91,26 +112,45 @@ public static class VciWorkspaceReader
             }
             else if (VciSourceReader.Mapping(source.Document, "ScriptModules") is not null)
             {
-                var module = sources.GetValueOrDefault(source.Path[..^YamlSuffix.Length] + JavaScriptSuffix);
+                var module = sources.GetValueOrDefault(
+                    source.Path[..^YamlSuffix.Length] + JavaScriptSuffix
+                );
                 if (module is null)
                 {
-                    diagnostics.Add(new("missing-companion", source.Path, "Missing the global script JavaScript file."));
+                    diagnostics.Add(
+                        new(
+                            "missing-companion",
+                            source.Path,
+                            "Missing the global script JavaScript file."
+                        )
+                    );
                 }
                 scripts.Add(new(source, module));
             }
-            else if (HasSuffix(source.Path, JavaScriptSuffix) &&
-                !sources.ContainsKey(source.Path[..^JavaScriptSuffix.Length] + YamlSuffix))
+            else if (
+                HasSuffix(source.Path, JavaScriptSuffix)
+                && !sources.ContainsKey(source.Path[..^JavaScriptSuffix.Length] + YamlSuffix)
+            )
             {
-                diagnostics.Add(new("orphan-companion", source.Path, "Global script package is missing its metadata YAML."));
+                diagnostics.Add(
+                    new(
+                        "orphan-companion",
+                        source.Path,
+                        "Global script package is missing its metadata YAML."
+                    )
+                );
             }
         }
 
         if (!sources.Keys.Any(IsSimaticSd))
         {
-            diagnostics.Add(new("no-simatic-sd-files", ".", "No SIMATIC SD files were found in the folder."));
+            diagnostics.Add(
+                new("no-simatic-sd-files", ".", "No SIMATIC SD files were found in the folder.")
+            );
         }
 
-        var devices = screens.Select(screen => screen.DevicePath)
+        var devices = screens
+            .Select(screen => screen.DevicePath)
             .Concat(tags.Select(tag => DevicePath(tag.Path, "HMI tags")))
             .Concat(scripts.Select(script => DevicePath(script.Metadata.Path, "Scripts")))
             .OfType<string>()
@@ -135,15 +175,22 @@ public static class VciWorkspaceReader
     )
     {
         var stem = source.Path[..^ScreenSuffix.Length];
-        var files = ScreenCompanions.Select(c => sources.GetValueOrDefault(stem + c.Suffix)).ToArray();
+        var files = ScreenCompanions
+            .Select(c => sources.GetValueOrDefault(stem + c.Suffix))
+            .ToArray();
         var screens = VciSourceReader.Mapping(source.Document, "Screens");
-        if (screens?.Children.Values is { Count: 1 } values && values.First() is YamlMappingNode screen)
+        if (
+            screens?.Children.Values is { Count: 1 } values
+            && values.First() is YamlMappingNode screen
+        )
         {
             CheckCompanions(source.Path, screen, files, diagnostics);
         }
         else if (source.Document is not null)
         {
-            diagnostics.Add(new("invalid-document", source.Path, "Expected a single screen under Screens."));
+            diagnostics.Add(
+                new("invalid-document", source.Path, "Expected a single screen under Screens.")
+            );
         }
 
         return new VciScreenPackage(
@@ -170,24 +217,36 @@ public static class VciWorkspaceReader
             var companion = ScreenCompanions[index];
             var file = files[index];
             var prefix = companion.Name + ".";
-            var references = values.Where(value => value.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
-            var declared = references.Length > 0 ||
-                VciSourceReader.Property(scriptModules, companion.Name) is not null;
+            var references = values
+                .Where(value => value.StartsWith(prefix, StringComparison.Ordinal))
+                .ToArray();
+            var declared =
+                references.Length > 0
+                || VciSourceReader.Property(scriptModules, companion.Name) is not null;
             if (file is null && declared)
             {
-                diagnostics.Add(new("missing-companion", path, $"Missing the {companion.Name} companion."));
+                diagnostics.Add(
+                    new("missing-companion", path, $"Missing the {companion.Name} companion.")
+                );
             }
             if (companion.Root is { } root && file?.Document is { } document)
             {
                 var library = VciSourceReader.Mapping(document, root);
-                var entries = VciSourceReader.Mapping(VciSourceReader.Mapping(library, companion.Name), "Entries");
+                var entries = VciSourceReader.Mapping(
+                    VciSourceReader.Mapping(library, companion.Name),
+                    "Entries"
+                );
                 var missing = references.Count(reference =>
                     VciSourceReader.Property(entries, reference[prefix.Length..]) is null
                 );
                 if (missing > 0)
                 {
                     diagnostics.Add(
-                        new("missing-companion-entry", path, $"{missing} referenced entries are missing from {companion.Name}.")
+                        new(
+                            "missing-companion-entry",
+                            path,
+                            $"{missing} referenced entries are missing from {companion.Name}."
+                        )
                     );
                 }
             }
@@ -237,10 +296,17 @@ public static class VciWorkspaceReader
             using var stream = new MemoryStream(source.Content.ToArray(), writable: false);
             using var reader = XmlReader.Create(
                 stream,
-                new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 4096 }
+                new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    MaxCharactersInDocument = 4096,
+                }
             );
             var language = XDocument.Load(reader).Root;
-            if (language?.Name.LocalName == "WorkspaceLanguage" && language.Value.Trim() is { Length: > 0 } code)
+            if (
+                language?.Name.LocalName == "WorkspaceLanguage"
+                && language.Value.Trim() is { Length: > 0 } code
+            )
             {
                 return code;
             }
@@ -249,7 +315,9 @@ public static class VciWorkspaceReader
         {
             // The workspace config can be fixed independently of the exported documents.
         }
-        diagnostics.Add(new("invalid-workspace-config", source.Path, "Expected a WorkspaceLanguage value."));
+        diagnostics.Add(
+            new("invalid-workspace-config", source.Path, "Expected a WorkspaceLanguage value.")
+        );
         return null;
     }
 

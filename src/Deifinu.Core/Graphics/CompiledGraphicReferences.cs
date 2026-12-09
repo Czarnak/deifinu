@@ -40,11 +40,18 @@ internal sealed record CompiledGraphicReferences(
         var statics = new List<CompiledStaticGraphic>();
         var itemNames = new Dictionary<int, string>();
         var ambiguousItems = new HashSet<int>();
-        foreach (var item in root.Descendants(Rdf + "screenItem").Concat(root.Descendants(Rdf + "itemDescription")))
+        foreach (
+            var item in root.Descendants(Rdf + "screenItem")
+                .Concat(root.Descendants(Rdf + "itemDescription"))
+        )
         {
             var properties = Children(item, "property").ToArray();
-            var name = Child(properties.FirstOrDefault(property => PropertyName(Child(property, "id")) == "Name"),
-                "value")?.Value;
+            var name = Child(
+                properties.FirstOrDefault(property =>
+                    PropertyName(Child(property, "id")) == "Name"
+                ),
+                "value"
+            )?.Value;
             if (string.IsNullOrEmpty(name))
             {
                 continue;
@@ -57,8 +64,11 @@ internal sealed record CompiledGraphicReferences(
             foreach (var property in properties)
             {
                 var propertyName = PropertyName(Child(property, "id"));
-                if (propertyName is not null && GraphicPropertyKey.IsGraphicProperty(propertyName)
-                    && GraphicId(Child(property, "value")) is { } id)
+                if (
+                    propertyName is not null
+                    && GraphicPropertyKey.IsGraphicProperty(propertyName)
+                    && GraphicId(Child(property, "value")) is { } id
+                )
                 {
                     statics.Add(new(new(name, propertyName), id));
                 }
@@ -66,7 +76,9 @@ internal sealed record CompiledGraphicReferences(
         }
 
         var tables = root.Descendants(Rdf + "valueConverter")
-            .Select(node => (Id: Number(Child(node, "objectId")), Table: Child(node, "mappingTable")))
+            .Select(node =>
+                (Id: Number(Child(node, "objectId")), Table: Child(node, "mappingTable"))
+            )
             .Where(item => item.Id.HasValue && item.Table is not null)
             .ToLookup(item => item.Id!.Value, item => item.Table!);
         var converters = new List<CompiledGraphicConverter>();
@@ -79,12 +91,16 @@ internal sealed record CompiledGraphicReferences(
                 "ExpressionDynamic" => GraphicConverterKind.Expression,
                 _ => null,
             };
-            if (property is null || !GraphicPropertyKey.IsGraphicProperty(property)
+            if (
+                property is null
+                || !GraphicPropertyKey.IsGraphicProperty(property)
                 || kind is null
                 || Number(Child(dynamic, "screenItemElementId")) is not { } target
                 || ambiguousItems.Contains(target)
                 || !itemNames.TryGetValue(target, out var itemName)
-                || Number(Child(Child(dynamic, "valueConverter"), "objectId")) is not { } converterId)
+                || Number(Child(Child(dynamic, "valueConverter"), "objectId"))
+                    is not { } converterId
+            )
             {
                 continue;
             }
@@ -96,7 +112,9 @@ internal sealed record CompiledGraphicReferences(
             }
 
             var defaultId = GraphicId(Child(table, "defaultValue"));
-            var entries = Children(table, "mappingEntry").Select(entry => GraphicId(Child(entry, "value"))).ToArray();
+            var entries = Children(table, "mappingEntry")
+                .Select(entry => GraphicId(Child(entry, "value")))
+                .ToArray();
             if (defaultId.HasValue || entries.Any(entry => entry.HasValue))
             {
                 converters.Add(new(new(itemName, property), kind.Value, defaultId, entries));
@@ -117,7 +135,12 @@ internal sealed record CompiledGraphicReferences(
     }
 
     private static int? Number(XElement? node) =>
-        int.TryParse(node?.Value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+        int.TryParse(
+            node?.Value.Trim(),
+            NumberStyles.None,
+            CultureInfo.InvariantCulture,
+            out var number
+        )
             ? number
             : null;
 
@@ -125,5 +148,6 @@ internal sealed record CompiledGraphicReferences(
 
     private static XElement? Child(XElement? node, string name) => node?.Element(Rdf + name);
 
-    private static IEnumerable<XElement> Children(XElement node, string name) => node.Elements(Rdf + name);
+    private static IEnumerable<XElement> Children(XElement node, string name) =>
+        node.Elements(Rdf + name);
 }

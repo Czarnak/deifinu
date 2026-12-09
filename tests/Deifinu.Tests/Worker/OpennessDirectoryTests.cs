@@ -23,7 +23,11 @@ public sealed class OpennessDirectoryTests
     {
         var files = FilesIn(Complete, Both).Append(Path.Combine(Partial, onlyAssembly)).ToHashSet();
 
-        var selected = OpennessDirectory.Select([Partial, Complete], files.Contains, CurrentIdentity);
+        var selected = OpennessDirectory.Select(
+            [Partial, Complete],
+            files.Contains,
+            CurrentIdentity
+        );
 
         Assert.Equal(Complete, selected);
     }
@@ -33,7 +37,10 @@ public sealed class OpennessDirectoryTests
     {
         var files = FilesIn(Complete, Both).Concat(FilesIn(Later, Both)).ToHashSet();
 
-        Assert.Equal(Complete, OpennessDirectory.Select([Complete, Later], files.Contains, CurrentIdentity));
+        Assert.Equal(
+            Complete,
+            OpennessDirectory.Select([Complete, Later], files.Contains, CurrentIdentity)
+        );
     }
 
     [Fact]
@@ -41,10 +48,8 @@ public sealed class OpennessDirectoryTests
     {
         var files = FilesIn(Partial, Both).Concat(FilesIn(Complete, Both)).ToHashSet();
 
-        var selected = OpennessDirectory.Select(
-            [Partial, Complete],
-            files.Contains,
-            path => Identity(path, Path.GetDirectoryName(path) == Partial ? "21.0.0.0" : "21.1.0.0")
+        var selected = OpennessDirectory.Select([Partial, Complete], files.Contains, path =>
+            Identity(path, Path.GetDirectoryName(path) == Partial ? "21.0.0.0" : "21.1.0.0")
         );
 
         Assert.Equal(Complete, selected);
@@ -56,10 +61,11 @@ public sealed class OpennessDirectoryTests
         var files = FilesIn(Partial, Both).ToHashSet();
 
         var exception = Assert.Throws<FileNotFoundException>(() =>
-            OpennessDirectory.Select(
-                [Partial],
-                files.Contains,
-                path => Identity(path, path.EndsWith(Both[0], StringComparison.Ordinal) ? "21.0.0.0" : "21.1.0.0")
+            OpennessDirectory.Select([Partial], files.Contains, path =>
+                Identity(
+                    path,
+                    path.EndsWith(Both[0], StringComparison.Ordinal) ? "21.0.0.0" : "21.1.0.0"
+                )
             )
         );
 
@@ -86,5 +92,7 @@ public sealed class OpennessDirectoryTests
     private static AssemblyName CurrentIdentity(string path) => Identity(path, "21.1.0.0");
 
     private static AssemblyName Identity(string path, string version) =>
-        new($"{Path.GetFileNameWithoutExtension(path)}, Version={version}, Culture=neutral, PublicKeyToken=29bfe5fdf4ba5d3b");
+        new(
+            $"{Path.GetFileNameWithoutExtension(path)}, Version={version}, Culture=neutral, PublicKeyToken=29bfe5fdf4ba5d3b"
+        );
 }

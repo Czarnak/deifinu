@@ -85,7 +85,10 @@ public sealed class CliAppTests : IDisposable
                     ObjectType: HmiScreen
                     UnknownProperty: SyntheticContent
                 """;
-            File.WriteAllText(Path.Combine(screens.FullName, "SyntheticScreen.screen.hmi.yml"), source);
+            File.WriteAllText(
+                Path.Combine(screens.FullName, "SyntheticScreen.screen.hmi.yml"),
+                source
+            );
 
             Assert.Equal(0, await Run("vci", "inventory", workspace.FullName, "--json"));
 

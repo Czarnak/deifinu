@@ -1,7 +1,9 @@
-if (args is not [var pluginsArgument, "-nowait", var input]
+if (
+    args is not [var pluginsArgument, "-nowait", var input]
     || !pluginsArgument.StartsWith("-plugins:", StringComparison.Ordinal)
     || Path.GetFileName(input) != input
-    || !input.EndsWith(".rdf", StringComparison.OrdinalIgnoreCase))
+    || !input.EndsWith(".rdf", StringComparison.OrdinalIgnoreCase)
+)
 {
     return 2;
 }

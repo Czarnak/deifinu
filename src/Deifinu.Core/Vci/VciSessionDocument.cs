@@ -39,7 +39,10 @@ public sealed class VciSessionDocument
     private const int MaximumJsonFileBytes = 16 * 1024 * 1024;
     private const int MaximumScreenJsonBytes = 64 * 1024 * 1024;
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { MaxDepth = 256 };
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        MaxDepth = 256,
+    };
     private static readonly Regex LanguageCode = new(
         @"\A[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?\z",
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking
@@ -69,7 +72,10 @@ public sealed class VciSessionDocument
         return new VciSessionDocument(fullPath, VciWorkspaceReader.Read(fullPath));
     }
 
-    public VciSessionSelection Select(IReadOnlyList<string> selected, IReadOnlyList<string> excluded)
+    public VciSessionSelection Select(
+        IReadOnlyList<string> selected,
+        IReadOnlyList<string> excluded
+    )
     {
         var explicitPaths = selected.Select(Resolve).Distinct(PathComparer).ToArray();
         var explicitSet = explicitPaths.ToHashSet(PathComparer);
@@ -103,14 +109,14 @@ public sealed class VciSessionDocument
         }
 
         return new VciSessionSelection(
-            chosen.Select(path =>
-                new VciSelectedScreen(
+            chosen
+                .Select(path => new VciSelectedScreen(
                     path,
                     _catalog[path].Name,
                     explicitSet.Contains(path),
                     reasons.TryGetValue(path, out var source) ? source.AsReadOnly() : []
-                )
-            ).ToArray()
+                ))
+                .ToArray()
         );
     }
 
@@ -125,7 +131,10 @@ public sealed class VciSessionDocument
         var selection = Select(selected, excluded);
         if (selection.Screens.Count == 0)
         {
-            throw new ArgumentException("Select at least one screen for the bundle.", nameof(selected));
+            throw new ArgumentException(
+                "Select at least one screen for the bundle.",
+                nameof(selected)
+            );
         }
 
         var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
@@ -143,7 +152,10 @@ public sealed class VciSessionDocument
         finally
         {
             // This unique directory was created above beside the requested destination.
-            if (Directory.Exists(stage.FullName) && PathComparer.Equals(Path.GetDirectoryName(stage.FullName), parent))
+            if (
+                Directory.Exists(stage.FullName)
+                && PathComparer.Equals(Path.GetDirectoryName(stage.FullName), parent)
+            )
             {
                 stage.Delete(recursive: true);
             }
@@ -167,20 +179,29 @@ public sealed class VciSessionDocument
         var selectedPackages = selection.Screens.Select(picked => _packages[picked.Path]).ToArray();
         var resources = VciDeviceResources.Collect(
             _workspace,
-            selectedPackages.Select(VciDeviceResources.ScreenDevice).Distinct(PathComparer).ToArray(),
+            selectedPackages
+                .Select(VciDeviceResources.ScreenDevice)
+                .Distinct(PathComparer)
+                .ToArray(),
             selectedPackages,
             graphics?.Lists
         );
-        languages.UnionWith(resources.Report.Languages.Where(language => LanguageCode.IsMatch(language)));
-        var resourcePaths = resources.Sources.Select(source =>
-        {
-            var path = "source/" + source.Path;
-            using var file = CreateFile(stage, path);
-            file.Write(source.Content.Span);
-            return path;
-        }).ToArray();
+        languages.UnionWith(
+            resources.Report.Languages.Where(language => LanguageCode.IsMatch(language))
+        );
+        var resourcePaths = resources
+            .Sources.Select(source =>
+            {
+                var path = "source/" + source.Path;
+                using var file = CreateFile(stage, path);
+                file.Write(source.Content.Span);
+                return path;
+            })
+            .ToArray();
         var resourceSet = resources.Sources.Select(source => source.Path).ToHashSet(PathComparer);
-        diagnostics.AddRange(Diagnostics.Where(diagnostic => resourceSet.Contains(diagnostic.Path)));
+        diagnostics.AddRange(
+            Diagnostics.Where(diagnostic => resourceSet.Contains(diagnostic.Path))
+        );
         var faceplates = new FaceplateBundle(stage, registry);
         long screenJsonBytes = 0;
         foreach (var picked in selection.Screens)
@@ -202,20 +223,21 @@ public sealed class VciSessionDocument
                 packagePaths.Add(source.Path);
             }
 
-            var fileDiagnostics = Diagnostics.Where(
-                diagnostic => packagePaths.Contains(diagnostic.Path)
-            ).ToArray();
+            var fileDiagnostics = Diagnostics
+                .Where(diagnostic => packagePaths.Contains(diagnostic.Path))
+                .ToArray();
             diagnostics.AddRange(fileDiagnostics);
             var view = VciScreenProjector.Project(package);
-            var viewPath = $"screens/{(views.Count + 1).ToString("D4", CultureInfo.InvariantCulture)}.json";
+            var viewPath =
+                $"screens/{(views.Count + 1).ToString("D4", CultureInfo.InvariantCulture)}.json";
             screenJsonBytes += WriteJson(
                 stage,
                 viewPath,
                 view with
                 {
                     Root = faceplates.Link(view.Root),
-                    Diagnostics = view.Diagnostics
-                        .Concat(_catalog[picked.Path].Diagnostics)
+                    Diagnostics = view
+                        .Diagnostics.Concat(_catalog[picked.Path].Diagnostics)
                         .Concat(fileDiagnostics.Select(diagnostic => diagnostic.Message))
                         .ToArray(),
                 },
@@ -223,7 +245,9 @@ public sealed class VciSessionDocument
             );
             if (screenJsonBytes > MaximumScreenJsonBytes)
             {
-                throw new IOException("The selected screens exceed the bundle's 64 MiB JSON limit.");
+                throw new IOException(
+                    "The selected screens exceed the bundle's 64 MiB JSON limit."
+                );
             }
             views.Add(viewPath);
         }
@@ -249,12 +273,27 @@ public sealed class VciSessionDocument
         {
             diagnostics.AddRange(graphics.ListDiagnostics);
         }
-        foreach (var issue in resources.Report.ReferenceIssues.Where(issue => issue.Kind == "Resource list"))
+        foreach (
+            var issue in resources.Report.ReferenceIssues.Where(issue =>
+                issue.Kind == "Resource list"
+            )
+        )
         {
-            diagnostics.Add(new("resource-list-" + issue.Status, ResourceListsIndex.RelativePath,
-                $"Could not resolve resource list '{issue.Reference}' ({issue.Count} references)."));
+            diagnostics.Add(
+                new(
+                    "resource-list-" + issue.Status,
+                    ResourceListsIndex.RelativePath,
+                    $"Could not resolve resource list '{issue.Reference}' ({issue.Count} references)."
+                )
+            );
         }
-        object report = new { selection.Screens, Diagnostics = diagnostics, Resources = resources.Report, Faceplates = faceplates.Report };
+        object report = new
+        {
+            selection.Screens,
+            Diagnostics = diagnostics,
+            Resources = resources.Report,
+            Faceplates = faceplates.Report,
+        };
         if (graphics is not null)
         {
             foreach (var (asset, data) in graphics.Assets)
@@ -269,27 +308,33 @@ public sealed class VciSessionDocument
                 compiledPaths.Add(GraphicsIndex.RelativePath);
                 contents.Add("graphics", GraphicsIndex.RelativePath);
             }
-            report = new { selection.Screens, Diagnostics = diagnostics, Resources = resources.Report, Faceplates = faceplates.Report, Graphics = graphics.Report };
+            report = new
+            {
+                selection.Screens,
+                Diagnostics = diagnostics,
+                Resources = resources.Report,
+                Faceplates = faceplates.Report,
+                Graphics = graphics.Report,
+            };
         }
-        WriteJson(
-            stage,
-            inventoryPath,
-            report,
-            MaximumJsonFileBytes
-        );
+        WriteJson(stage, inventoryPath, report, MaximumJsonFileBytes);
         WriteJson(
             stage,
             manifestPath,
             new
             {
-                SchemaVersion = graphics?.Lists is not null ? "0.4" : graphics is not null ? "0.3" : "0.2",
+                SchemaVersion = graphics?.Lists is not null ? "0.4"
+                : graphics is not null ? "0.3"
+                : "0.2",
                 Name = "Unified VCI session",
                 CreatedAt = DateTimeOffset.UtcNow,
                 Source = new
                 {
                     TiaVersion = "V21.1",
                     Project = (string?)null,
-                    HmiDevice = devices.Count == 1 && devices.Single() != "." ? devices.Single().Split('/')[^1] : null,
+                    HmiDevice = devices.Count == 1 && devices.Single() != "."
+                        ? devices.Single().Split('/')[^1]
+                        : null,
                     DeviceType = (string?)null,
                 },
                 Languages = languages,
@@ -298,28 +343,60 @@ public sealed class VciSessionDocument
             },
             MaximumJsonFileBytes
         );
-        return [manifestPath, .. views, .. rawPaths, .. resourcePaths, .. faceplates.Paths, .. compiledPaths, inventoryPath];
+        return
+        [
+            manifestPath,
+            .. views,
+            .. rawPaths,
+            .. resourcePaths,
+            .. faceplates.Paths,
+            .. compiledPaths,
+            inventoryPath,
+        ];
     }
 
-    private CompiledGraphicsExport PrepareGraphics(VciSessionSelection selection, VciCompiledGraphicsOptions options)
+    private CompiledGraphicsExport PrepareGraphics(
+        VciSessionSelection selection,
+        VciCompiledGraphicsOptions options
+    )
     {
-        var devices = selection.Screens.Select(screen => _packages[screen.Path].DevicePath).Distinct(PathComparer).ToArray();
+        var devices = selection
+            .Screens.Select(screen => _packages[screen.Path].DevicePath)
+            .Distinct(PathComparer)
+            .ToArray();
         if (devices.Length != 1)
         {
-            throw new InvalidDataException("Choose screens from one VCI HMI device when including compiled graphics.");
+            throw new InvalidDataException(
+                "Choose screens from one VCI HMI device when including compiled graphics."
+            );
         }
-        var packages = _workspace.Screens.Where(screen => PathComparer.Equals(screen.DevicePath, devices[0])).ToArray();
+        var packages = _workspace
+            .Screens.Where(screen => PathComparer.Equals(screen.DevicePath, devices[0]))
+            .ToArray();
         var screenNames = packages.Select(package => _catalog[package.Screen.Path].Name);
-        var exportedAt = packages.Max(package => File.GetLastWriteTimeUtc(Path.Combine(_workspacePath, package.Screen.Path)));
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(options.CancellationToken);
+        var exportedAt = packages.Max(package =>
+            File.GetLastWriteTimeUtc(Path.Combine(_workspacePath, package.Screen.Path))
+        );
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(
+            options.CancellationToken
+        );
         limit.CancelAfter(TimeSpan.FromMinutes(10));
         try
         {
-            return CompiledGraphicsExport.ReadAsync(options, packages, screenNames, exportedAt, limit.Token).GetAwaiter().GetResult();
+            return CompiledGraphicsExport
+                .ReadAsync(options, packages, screenNames, exportedAt, limit.Token)
+                .GetAwaiter()
+                .GetResult();
         }
-        catch (OperationCanceledException exception) when (limit.IsCancellationRequested && !options.CancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException exception)
+            when (limit.IsCancellationRequested
+                && !options.CancellationToken.IsCancellationRequested
+            )
         {
-            throw new InvalidDataException("Compiled graphics did not finish within ten minutes.", exception);
+            throw new InvalidDataException(
+                "Compiled graphics did not finish within ten minutes.",
+                exception
+            );
         }
     }
 
@@ -345,7 +422,9 @@ public sealed class VciSessionDocument
             var canonicalRoot = CompiledGraphicsExport.InputRoot(resolvedInput);
             if (IsInside(requestedRoot, targetFolder) || IsInside(canonicalRoot, targetFolder))
             {
-                throw new ArgumentException("Choose a bundle destination outside the compiled project.");
+                throw new ArgumentException(
+                    "Choose a bundle destination outside the compiled project."
+                );
             }
         }
         if (Directory.Exists(output) || File.Exists(output))
@@ -366,14 +445,17 @@ public sealed class VciSessionDocument
     {
         var root = Path.GetPathRoot(fullPath)!;
         var resolved = root;
-        foreach (var segment in fullPath[root.Length..].Split(
-            Path.DirectorySeparatorChar,
-            StringSplitOptions.RemoveEmptyEntries
-        ))
+        foreach (
+            var segment in fullPath[root.Length..]
+                .Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries)
+        )
         {
             resolved = Path.Combine(resolved, segment);
             var directory = new DirectoryInfo(resolved);
-            if (directory.Exists && directory.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            if (
+                directory.Exists
+                && directory.ResolveLinkTarget(returnFinalTarget: true) is { } target
+            )
             {
                 resolved = ResolveDirectoryLinks(target.FullName);
             }
@@ -385,24 +467,37 @@ public sealed class VciSessionDocument
     {
         if (string.IsNullOrWhiteSpace(selection))
         {
-            throw new ArgumentException("Choose a screen name or a workspace-relative screen path.");
+            throw new ArgumentException(
+                "Choose a screen name or a workspace-relative screen path."
+            );
         }
         if (_catalog.TryGetValue(selection.Replace('\\', '/'), out var byPath))
         {
             return byPath.Path;
         }
-        var names = Screens.Where(screen => PathComparer.Equals(screen.Name, selection)).Take(2).ToArray();
+        var names = Screens
+            .Where(screen => PathComparer.Equals(screen.Name, selection))
+            .Take(2)
+            .ToArray();
         return names.Length switch
         {
             1 => names[0].Path,
             0 => throw new ArgumentException("A selected screen was not found in the workspace."),
-            _ => throw new ArgumentException("A selected screen name is ambiguous. Use its workspace-relative path."),
+            _ => throw new ArgumentException(
+                "A selected screen name is ambiguous. Use its workspace-relative path."
+            ),
         };
     }
 
     private static IEnumerable<VciSource> Sources(VciScreenPackage package) =>
-        new[] { package.Screen, package.TextLibrary, package.FontLibrary, package.EventModule, package.TriggerModule }
-            .OfType<VciSource>();
+        new[]
+        {
+            package.Screen,
+            package.TextLibrary,
+            package.FontLibrary,
+            package.EventModule,
+            package.TriggerModule,
+        }.OfType<VciSource>();
 
     private static void ReadLanguages(VciSource? source, string root, SortedSet<string> languages)
     {
@@ -428,20 +523,29 @@ public sealed class VciSessionDocument
     private static FileStream CreateFile(string folder, string relativePath)
     {
         var segments = relativePath.Split('/');
-        if (segments.Any(segment =>
-            segment.Length == 0
-            || segment is "." or ".."
-            || segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-        ))
+        if (
+            segments.Any(segment =>
+                segment.Length == 0
+                || segment is "." or ".."
+                || segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            )
+        )
         {
-            throw new IOException("A source file name cannot be represented in the portable bundle.");
+            throw new IOException(
+                "A source file name cannot be represented in the portable bundle."
+            );
         }
         var full = Path.Combine(folder, Path.Combine(segments));
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         return new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None);
     }
 
-    private static long WriteJson<T>(string folder, string path, T content, int? maximumBytes = null)
+    private static long WriteJson<T>(
+        string folder,
+        string path,
+        T content,
+        int? maximumBytes = null
+    )
     {
         using var file = CreateFile(folder, path);
         JsonSerializer.Serialize(file, content, Json);
@@ -462,7 +566,13 @@ public sealed class VciSessionDocument
         IReadOnlyList<string> Files
     );
 
-    private sealed record FaceplateReport(int Resolved, int Missing, int Conflicts, int Types, int MissingGraphics);
+    private sealed record FaceplateReport(
+        int Resolved,
+        int Missing,
+        int Conflicts,
+        int Types,
+        int MissingGraphics
+    );
 
     private sealed class FaceplateBundle(string stage, FaceplateRegistry? registry)
     {
@@ -478,21 +588,29 @@ public sealed class VciSessionDocument
         public IEnumerable<string> Paths =>
             _references.SelectMany(reference => reference.Files.Prepend(reference.Path));
 
-        public FaceplateReport Report => new(_resolved, _missing, _conflicts, _references.Count, _missingGraphics);
+        public FaceplateReport Report =>
+            new(_resolved, _missing, _conflicts, _references.Count, _missingGraphics);
 
         public VciScreenNode Link(VciScreenNode node)
         {
             var link = node.FaceplateType is { } token ? Resolve(token) : null;
             switch (link?.Status)
             {
-                case "resolved": _resolved++; break;
-                case "conflict": _conflicts++; break;
-                case "missing": _missing++; break;
+                case "resolved":
+                    _resolved++;
+                    break;
+                case "conflict":
+                    _conflicts++;
+                    break;
+                case "missing":
+                    _missing++;
+                    break;
             }
             return node with
             {
                 Faceplate = link,
-                Children = node.Children.Count == 0 ? node.Children : node.Children.Select(Link).ToArray(),
+                Children =
+                    node.Children.Count == 0 ? node.Children : node.Children.Select(Link).ToArray(),
             };
         }
 
@@ -507,7 +625,9 @@ public sealed class VciSessionDocument
             var link = resolution?.Entry is { } entry
                 ? Embed(entry)
                 : new VciFaceplateLink(
-                    resolution?.Status == FaceplateResolutionStatus.Conflict ? "conflict" : "missing",
+                    resolution?.Status == FaceplateResolutionStatus.Conflict
+                        ? "conflict"
+                        : "missing",
                     null,
                     null
                 );
@@ -524,7 +644,10 @@ public sealed class VciSessionDocument
             foreach (var source in entry.Files)
             {
                 var isDefinition = source.RelativePath == "definition.json";
-                if (!isDefinition && !source.RelativePath.StartsWith("graphics/", StringComparison.Ordinal))
+                if (
+                    !isDefinition
+                    && !source.RelativePath.StartsWith("graphics/", StringComparison.Ordinal)
+                )
                 {
                     continue;
                 }
@@ -542,12 +665,19 @@ public sealed class VciSessionDocument
             }
             if (!File.Exists(Path.Combine(stage, definition)))
             {
-                throw new IOException("A selected registry entry is missing its faceplate definition.");
+                throw new IOException(
+                    "A selected registry entry is missing its faceplate definition."
+                );
             }
             _references.Add(
                 new FaceplateReference(
-                    entry.Type, entry.Version, entry.ContainedType, entry.ContentHash,
-                    entry.VersionGuid?.ToString(), definition, assets
+                    entry.Type,
+                    entry.Version,
+                    entry.ContainedType,
+                    entry.ContentHash,
+                    entry.VersionGuid?.ToString(),
+                    definition,
+                    assets
                 )
             );
             _missingGraphics += entry.MissingGraphics.Count;

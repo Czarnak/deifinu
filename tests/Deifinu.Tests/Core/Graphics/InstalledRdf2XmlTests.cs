@@ -44,18 +44,30 @@ public sealed class InstalledRdf2XmlTests
             var workspace = Path.Combine(stage.FullName, "workspace");
             var screens = Directory.CreateDirectory(Path.Combine(workspace, "Hmi", "Screens"));
             const string relativePath = "Hmi/Screens/Example.screen.hmi.yml";
-            await File.WriteAllTextAsync(Path.Combine(screens.FullName, "Example.screen.hmi.yml"), $"""
+            await File.WriteAllTextAsync(
+                Path.Combine(screens.FullName, "Example.screen.hmi.yml"),
+                $"""
                 #Version: 2.0
                 Screens:
                   {JsonSerializer.Serialize(screenName)}:
                     ObjectType: HmiScreen
                     Width: 100
                     Height: 100
-                """);
-            var session = VciSessionDocument.Read(workspace).Write(Path.Combine(stage.FullName, "bundle"),
-                [relativePath], [], compiled: new(saved, decoder));
-            using var index = JsonDocument.Parse(await File.ReadAllTextAsync(
-                Path.Combine(session.DirectoryPath, ResourceListsIndex.RelativePath)));
+                """
+            );
+            var session = VciSessionDocument
+                .Read(workspace)
+                .Write(
+                    Path.Combine(stage.FullName, "bundle"),
+                    [relativePath],
+                    [],
+                    compiled: new(saved, decoder)
+                );
+            using var index = JsonDocument.Parse(
+                await File.ReadAllTextAsync(
+                    Path.Combine(session.DirectoryPath, ResourceListsIndex.RelativePath)
+                )
+            );
             Assert.True(index.RootElement.GetProperty("textLists").EnumerateObject().Any());
             Assert.True(index.RootElement.GetProperty("graphicLists").EnumerateObject().Any());
         }

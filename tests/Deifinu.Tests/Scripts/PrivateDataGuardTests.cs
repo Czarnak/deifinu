@@ -120,7 +120,10 @@ public sealed class PrivateDataGuardTests : IDisposable
         Assert.True(exitCode == 1, output);
         Assert.Contains($"commit {bad} message:3: private token found", output);
         Assert.Contains($"commit {bad} hidden_<private>.txt:2: private token found", output);
-        Assert.Contains($"commit {bad} hidden_<private>.txt: private token found in file path", output);
+        Assert.Contains(
+            $"commit {bad} hidden_<private>.txt: private token found in file path",
+            output
+        );
         Assert.Contains($"commit {bad} priv/<private>: path under priv/ is committed", output);
         Assert.Contains("2 commit(s) checked", output);
         Assert.DoesNotContain(Token, output);
@@ -174,10 +177,16 @@ public sealed class PrivateDataGuardTests : IDisposable
     private string Commit(string message)
     {
         Git(
-            "-c", "user.name=Guard Test",
-            "-c", "user.email=guard@example.invalid",
-            "-c", "commit.gpgsign=false",
-            "commit", "--quiet", "-m", message
+            "-c",
+            "user.name=Guard Test",
+            "-c",
+            "user.email=guard@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            message
         );
         return Git("rev-parse", "HEAD").Trim();
     }

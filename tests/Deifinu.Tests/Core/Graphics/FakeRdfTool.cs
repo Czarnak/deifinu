@@ -8,7 +8,9 @@ internal sealed class FakeRdfTool : IDisposable
 
     public FakeRdfTool()
     {
-        PluginsDirectory = Directory.CreateDirectory(Path.Combine(_root.FullName, "Plugins")).FullName;
+        PluginsDirectory = Directory
+            .CreateDirectory(Path.Combine(_root.FullName, "Plugins"))
+            .FullName;
     }
 
     public string Root => _root.FullName;
@@ -21,7 +23,8 @@ internal sealed class FakeRdfTool : IDisposable
         return File.Exists(path) ? File.ReadAllLines(path) : [];
     }
 
-    public Rdf2XmlDecoder CreateDecoder(TimeSpan? timeout = null) => new(ToolPath, PluginsDirectory, timeout);
+    public Rdf2XmlDecoder CreateDecoder(TimeSpan? timeout = null) =>
+        new(ToolPath, PluginsDirectory, timeout);
 
     public void Dispose() => _root.Delete(recursive: true);
 }

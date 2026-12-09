@@ -12,18 +12,25 @@ public sealed class GraphicNameJoinTests
     {
         using var tool = new FakeRdfTool();
         var device = CreateDevice(tool, (11, "Overview"), (22, "Detail"));
-        WriteScreen(device, 11,
+        WriteScreen(
+            device,
+            11,
             Item("Logo", 10, Property("Graphic", 20) + Property("AlternateGraphic", 21))
-            + "<screenItemPart>" + Item("Lamp", 33, "", "itemDescription") + "</screenItemPart>"
-            + Dynamic(33, "Graphic", 45)
-            + Converter(45, 50, [0, 51, 52])
-            + Item("Expression item", 34, "")
-            + Dynamic(34, "Graphic", 46, "ExpressionDynamic,7")
-            + Converter(46, 53, [54]));
+                + "<screenItemPart>"
+                + Item("Lamp", 33, "", "itemDescription")
+                + "</screenItemPart>"
+                + Dynamic(33, "Graphic", 45)
+                + Converter(45, 50, [0, 51, 52])
+                + Item("Expression item", 34, "")
+                + Dynamic(34, "Graphic", 46, "ExpressionDynamic,7")
+                + Converter(46, 53, [54])
+        );
         WriteScreen(device, 22, Item("Logo", 10, Property("Graphic", 60)));
         var workspace = new[]
         {
-            Screen("Overview", """
+            Screen(
+                "Overview",
+                """
                 ValueConverters:
                   State:
                     Default AS Ref: GraphicCollection.Neutral lamp
@@ -54,18 +61,25 @@ public sealed class GraphicNameJoinTests
                           Graphic:
                             ObjectType: HmiExpressionDynamic
                             ValueConverter: Expression
-                """),
-            Screen("Detail", """
+                """
+            ),
+            Screen(
+                "Detail",
+                """
                 Layers:
                   Main:
                     Items:
                       Logo:
                         Graphic: GraphicCollection.Detail brand
-                """),
+                """
+            ),
         };
 
         var result = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
-            device, workspace, new HashSet<int> { 20, 21, 50, 51, 52, 53, 54, 60, 99 });
+            device,
+            workspace,
+            new HashSet<int> { 20, 21, 50, 51, 52, 53, 54, 60, 99 }
+        );
 
         Assert.Equal("Brand.svg", result.Names[20]);
         Assert.Equal("Brand reversed", result.Names[21]);
@@ -84,15 +98,20 @@ public sealed class GraphicNameJoinTests
     {
         using var tool = new FakeRdfTool();
         var device = CreateDevice(tool, (7, "Conflicts"));
-        WriteScreen(device, 7,
+        WriteScreen(
+            device,
+            7,
             Item("A", 10, Property("Graphic", 20))
-            + Item("B", 11, Property("Graphic", 20))
-            + Item("C", 12, Property("Graphic", 21))
-            + Item("D", 13, Property("Graphic", 22))
-            + Item("E", 14, Property("Graphic", 23)));
+                + Item("B", 11, Property("Graphic", 20))
+                + Item("C", 12, Property("Graphic", 21))
+                + Item("D", 13, Property("Graphic", 22))
+                + Item("E", 14, Property("Graphic", 23))
+        );
         var workspace = new[]
         {
-            Screen("Conflicts", """
+            Screen(
+                "Conflicts",
+                """
                 Layers:
                   Main:
                     Items:
@@ -102,18 +121,28 @@ public sealed class GraphicNameJoinTests
                       D: {Graphic: GraphicCollection.Unreadable}
                       E: {Graphic: GraphicCollection.Good}
                       F: {Graphic: GraphicCollection.Unjoined}
-                """),
+                """
+            ),
         };
 
         var result = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
-            device, workspace, new HashSet<int> { 20, 21, 23 });
+            device,
+            workspace,
+            new HashSet<int> { 20, 21, 23 }
+        );
 
         Assert.Equal(new KeyValuePair<int, string>(23, "Good"), Assert.Single(result.Names));
-        Assert.Equal(3, result.Diagnostics.Count(diagnostic => diagnostic.Code == "graphic-name-conflict"));
-        Assert.Contains(result.Diagnostics,
-            diagnostic => diagnostic is { Code: "graphic-reference-unreadable", Id: 22, GraphicName: "Unreadable" });
-        Assert.Contains(result.Diagnostics,
-            diagnostic => diagnostic is { Code: "graphic-reference-unjoined", GraphicName: "Unjoined" });
+        Assert.Equal(
+            3,
+            result.Diagnostics.Count(diagnostic => diagnostic.Code == "graphic-name-conflict")
+        );
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic
+                is { Code: "graphic-reference-unreadable", Id: 22, GraphicName: "Unreadable" }
+        );
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic is { Code: "graphic-reference-unjoined", GraphicName: "Unjoined" }
+        );
     }
 
     [Fact]
@@ -131,13 +160,19 @@ public sealed class GraphicNameJoinTests
                 new(24, "Unreadable map entry"),
             ],
         };
-        WriteScreen(device, 11, Item("Logo", 10, Property("Graphic", 20))
-            + Item("Stale", 11, Property("Graphic", 50))
-            + Item("Fallback", 12, Property("Graphic", 51))
-            + Item("Ambiguous", 13, Property("Graphic", 22)));
+        WriteScreen(
+            device,
+            11,
+            Item("Logo", 10, Property("Graphic", 20))
+                + Item("Stale", 11, Property("Graphic", 50))
+                + Item("Fallback", 12, Property("Graphic", 51))
+                + Item("Ambiguous", 13, Property("Graphic", 22))
+        );
         var workspace = new[]
         {
-            Screen("Names", """
+            Screen(
+                "Names",
+                """
                 Layers:
                   Main:
                     Items:
@@ -145,19 +180,32 @@ public sealed class GraphicNameJoinTests
                       Stale: {Graphic: GraphicCollection.Compiled brand}
                       Fallback: {Graphic: GraphicCollection.Recovered}
                       Ambiguous: {Graphic: GraphicCollection.Cannot guess}
-                """),
+                """
+            ),
         };
 
         var result = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
-            device, workspace, new HashSet<int> { 20, 21, 22, 23, 50, 51 });
+            device,
+            workspace,
+            new HashSet<int> { 20, 21, 22, 23, 50, 51 }
+        );
 
         Assert.Equal("Compiled brand", result.Names[20]);
         Assert.Equal("Library only", result.Names[21]);
         Assert.Equal("Recovered", result.Names[51]);
         Assert.Equal(3, result.Names.Count);
-        Assert.Equal(5, result.Diagnostics.Count(diagnostic => diagnostic.Code == "graphic-name-conflict"));
-        Assert.Contains(result.Diagnostics,
-            diagnostic => diagnostic is { Code: "graphic-reference-unreadable", Id: 24, GraphicName: "Unreadable map entry" });
+        Assert.Equal(
+            5,
+            result.Diagnostics.Count(diagnostic => diagnostic.Code == "graphic-name-conflict")
+        );
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic
+                is {
+                    Code: "graphic-reference-unreadable",
+                    Id: 24,
+                    GraphicName: "Unreadable map entry"
+                }
+        );
     }
 
     [Fact]
@@ -165,12 +213,17 @@ public sealed class GraphicNameJoinTests
     {
         using var tool = new FakeRdfTool();
         var device = CreateDevice(tool, (13, "Evolved"), (14, "Broken"));
-        WriteScreen(device, 13, Item("Lamp", 10, "") + Dynamic(10, "AlternateGraphic", 60)
-            + Converter(60, 20, [21, 22]));
+        WriteScreen(
+            device,
+            13,
+            Item("Lamp", 10, "") + Dynamic(10, "AlternateGraphic", 60) + Converter(60, 20, [21, 22])
+        );
         File.WriteAllText(device.ScreenPath(14), "<Unclosed");
         var workspace = new[]
         {
-            Screen("Evolved", """
+            Screen(
+                "Evolved",
+                """
                 ValueConverters:
                   State:
                     Default AS Ref: GraphicCollection.Default
@@ -184,31 +237,46 @@ public sealed class GraphicNameJoinTests
                           AlternateGraphic:
                             ObjectType: HmiTagDynamic
                             ValueConverter: State
-                """),
-            Screen("Broken", """
+                """
+            ),
+            Screen(
+                "Broken",
+                """
                 Layers:
                   Main:
                     Items:
                       Lamp: {Graphic: GraphicCollection.Inaccessible}
-                """),
-            Screen("NotCompiled", """
+                """
+            ),
+            Screen(
+                "NotCompiled",
+                """
                 Layers:
                   Main:
                     Items:
                       Lamp: {Graphic: GraphicCollection.New}
-                """),
+                """
+            ),
         };
 
         var result = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
-            device, workspace, new HashSet<int> { 20, 21, 22 });
+            device,
+            workspace,
+            new HashSet<int> { 20, 21, 22 }
+        );
 
         Assert.Equal(new KeyValuePair<int, string>(20, "Default"), Assert.Single(result.Names));
-        Assert.Contains(result.Diagnostics,
-            diagnostic => diagnostic.GraphicName == "Stale" && diagnostic.Message.Contains("entry counts differ"));
-        Assert.Contains(result.Diagnostics,
-            diagnostic => diagnostic.GraphicName == "Inaccessible" && diagnostic.Message.Contains("could not be decoded"));
-        Assert.Contains(result.Diagnostics,
-            diagnostic => diagnostic.GraphicName == "New" && diagnostic.Message.Contains("absent from the compiled device"));
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.GraphicName == "Stale" && diagnostic.Message.Contains("entry counts differ")
+        );
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.GraphicName == "Inaccessible"
+            && diagnostic.Message.Contains("could not be decoded")
+        );
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.GraphicName == "New"
+            && diagnostic.Message.Contains("absent from the compiled device")
+        );
     }
 
     [Fact]
@@ -216,27 +284,43 @@ public sealed class GraphicNameJoinTests
     {
         using var tool = new FakeRdfTool();
         var device = CreateDevice(tool, (11, "Namespace"));
-        WriteScreen(device, 11, Item("Logo", 10,
-            """<property xmlns="urn:example:foreign"><id>Graphic, 242</id>"""
-            + Reference("value", 20) + "</property>" + Property("AlternateGraphic", 21)));
+        WriteScreen(
+            device,
+            11,
+            Item(
+                "Logo",
+                10,
+                """<property xmlns="urn:example:foreign"><id>Graphic, 242</id>"""
+                    + Reference("value", 20)
+                    + "</property>"
+                    + Property("AlternateGraphic", 21)
+            )
+        );
         var workspace = new[]
         {
-            Screen("Namespace", """
+            Screen(
+                "Namespace",
+                """
                 Layers:
                   Main:
                     Items:
                       Logo:
                         Graphic: GraphicCollection.Foreign
                         AlternateGraphic: GraphicCollection.Compiled
-                """),
+                """
+            ),
         };
 
         var result = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
-            device, workspace, new HashSet<int> { 20, 21 });
+            device,
+            workspace,
+            new HashSet<int> { 20, 21 }
+        );
 
         Assert.Equal(new KeyValuePair<int, string>(21, "Compiled"), Assert.Single(result.Names));
-        Assert.Contains(result.Diagnostics,
-            diagnostic => diagnostic is { Code: "graphic-reference-unjoined", GraphicName: "Foreign" });
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic is { Code: "graphic-reference-unjoined", GraphicName: "Foreign" }
+        );
     }
 
     [Fact]
@@ -247,19 +331,34 @@ public sealed class GraphicNameJoinTests
         WriteScreen(device, 41, Item("CacheIcon", 42, Property("Graphic", 43)));
         var workspace = new[]
         {
-            Screen("Cached", """
+            Screen(
+                "Cached",
+                """
                 Layers:
                   Main:
                     Items:
                       CacheIcon: {Graphic: GraphicCollection.Cache}
-                """),
+                """
+            ),
         };
         var library = new HashSet<int> { 43, 44 };
 
-        var first = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(device, workspace, library);
-        var second = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(device, workspace, library);
+        var first = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
+            device,
+            workspace,
+            library
+        );
+        var second = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
+            device,
+            workspace,
+            library
+        );
         WriteScreen(device, 41, Item("CacheIcon", 42, Property("Graphic", 44)));
-        var third = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(device, workspace, library);
+        var third = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
+            device,
+            workspace,
+            library
+        );
 
         Assert.Equal("Cache", first.Names[43]);
         Assert.Equal("Cache", second.Names[43]);
@@ -267,37 +366,63 @@ public sealed class GraphicNameJoinTests
         Assert.Equal(["screen_41.rdf", "screen_41.rdf"], tool.Invocations());
     }
 
-    private static CompiledHmiDevice CreateDevice(FakeRdfTool tool, params (int Id, string Name)[] screens)
+    private static CompiledHmiDevice CreateDevice(
+        FakeRdfTool tool,
+        params (int Id, string Name)[] screens
+    )
     {
         var saved = Path.Combine(tool.Root, "Saved");
         Directory.CreateDirectory(Path.Combine(saved, "screens"));
-        return new CompiledHmiDevice(saved, "I/0", null, screens.ToDictionary(screen => screen.Id, screen => screen.Name));
+        return new CompiledHmiDevice(
+            saved,
+            "I/0",
+            null,
+            screens.ToDictionary(screen => screen.Id, screen => screen.Name)
+        );
     }
 
     private static VciScreenPackage Screen(string name, string body)
     {
         var yaml = new YamlStream();
-        using var reader = new StringReader($"Screens:\n  {name}:\n"
-            + string.Join('\n', body.Split('\n').Select(line => $"    {line}")));
+        using var reader = new StringReader(
+            $"Screens:\n  {name}:\n"
+                + string.Join('\n', body.Split('\n').Select(line => $"    {line}"))
+        );
         yaml.Load(reader);
-        var source = new VciSource($"Screens/{name}.screen.hmi.yml", ReadOnlyMemory<byte>.Empty, "2.0", false,
-            (YamlMappingNode)yaml.Documents[0].RootNode);
+        var source = new VciSource(
+            $"Screens/{name}.screen.hmi.yml",
+            ReadOnlyMemory<byte>.Empty,
+            "2.0",
+            false,
+            (YamlMappingNode)yaml.Documents[0].RootNode
+        );
         return new VciScreenPackage("Demo", source, null, null, null, null);
     }
 
     private static void WriteScreen(CompiledHmiDevice device, int id, string body) =>
-        File.WriteAllText(device.ScreenPath(id),
-            $"""<RDF xmlns="http://www.siemens.com/rdf"><globalCatalog><subcatalog>{body}</subcatalog></globalCatalog></RDF>""");
+        File.WriteAllText(
+            device.ScreenPath(id),
+            $"""<RDF xmlns="http://www.siemens.com/rdf"><globalCatalog><subcatalog>{body}</subcatalog></globalCatalog></RDF>"""
+        );
 
-    private static string Item(string name, int id, string properties, string element = "screenItem") =>
+    private static string Item(
+        string name,
+        int id,
+        string properties,
+        string element = "screenItem"
+    ) =>
         $"<{element}><elementId>{id}</elementId><property><id>Name, 2</id><value>{name}</value></property>"
         + $"{properties}</{element}>";
 
     private static string Property(string property, int id) =>
         $"<property><id>{property}, 242</id>{Reference("value", id)}</property>";
 
-    private static string Dynamic(int itemId, string property, int converterId, string type = "TagDynamic,1") =>
-        $"""
+    private static string Dynamic(
+        int itemId,
+        string property,
+        int converterId,
+        string type = "TagDynamic,1"
+    ) => $"""
         <dynamic>
           <screenItemElementId>{itemId}</screenItemElementId><propertyId>{property}, 242</propertyId>
           <dynamicType>{type}</dynamicType>
@@ -307,7 +432,9 @@ public sealed class GraphicNameJoinTests
 
     private static string Converter(int converterId, int defaultId, IReadOnlyList<int> entries) =>
         $"<valueConverter><objectId>{converterId}</objectId><mappingTable>{Reference("defaultValue", defaultId)}"
-        + string.Concat(entries.Select(id => $"<mappingEntry>{Reference("value", id)}</mappingEntry>"))
+        + string.Concat(
+            entries.Select(id => $"<mappingEntry>{Reference("value", id)}</mappingEntry>")
+        )
         + "</mappingTable></valueConverter>";
 
     private static string Reference(string tag, int id) =>

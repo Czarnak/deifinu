@@ -27,13 +27,20 @@ public sealed record ImageLibraryFiles(string? NeutralPath, IReadOnlyList<string
                 continue;
             }
 
-            if (name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) &&
-                name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase) &&
-                name.Length > Prefix.Length + Extension.Length &&
-                int.TryParse(name.AsSpan(Prefix.Length, name.Length - Prefix.Length - Extension.Length),
-                    NumberStyles.None, CultureInfo.InvariantCulture, out var locale) &&
-                locale > 0 && locale != NeutralLocale &&
-                new FileInfo(path).Length != 0)
+            if (
+                name.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
+                && name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)
+                && name.Length > Prefix.Length + Extension.Length
+                && int.TryParse(
+                    name.AsSpan(Prefix.Length, name.Length - Prefix.Length - Extension.Length),
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var locale
+                )
+                && locale > 0
+                && locale != NeutralLocale
+                && new FileInfo(path).Length != 0
+            )
                 languagePaths.Add(path);
         }
 

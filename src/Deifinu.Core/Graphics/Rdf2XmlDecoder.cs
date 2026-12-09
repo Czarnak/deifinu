@@ -14,10 +14,18 @@ public sealed class Rdf2XmlDecoder
     private readonly string _pluginsDirectory;
     private readonly TimeSpan _timeout;
 
-    public Rdf2XmlDecoder(string? toolPath = null, string? pluginsDirectory = null, TimeSpan? timeout = null)
+    public Rdf2XmlDecoder(
+        string? toolPath = null,
+        string? pluginsDirectory = null,
+        TimeSpan? timeout = null
+    )
     {
-        ToolPath = Path.GetFullPath(ResolveToolPath(toolPath ?? Environment.GetEnvironmentVariable(ToolPathVariable)));
-        _pluginsDirectory = Path.GetFullPath(pluginsDirectory ?? Path.Combine(Path.GetDirectoryName(ToolPath)!, "..", "Plugins"));
+        ToolPath = Path.GetFullPath(
+            ResolveToolPath(toolPath ?? Environment.GetEnvironmentVariable(ToolPathVariable))
+        );
+        _pluginsDirectory = Path.GetFullPath(
+            pluginsDirectory ?? Path.Combine(Path.GetDirectoryName(ToolPath)!, "..", "Plugins")
+        );
         _timeout = timeout ?? TimeSpan.FromMinutes(2);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_timeout, TimeSpan.Zero);
     }
@@ -40,22 +48,40 @@ public sealed class Rdf2XmlDecoder
         return string.IsNullOrWhiteSpace(version) ? null : version;
     }
 
-    public async Task<RdfDecodedDocument> DecodeAsync(string rdfPath, CancellationToken cancellationToken = default)
+    public async Task<RdfDecodedDocument> DecodeAsync(
+        string rdfPath,
+        CancellationToken cancellationToken = default
+    )
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(rdfPath);
         var inputName = Path.GetFileName(rdfPath);
-        if (inputName.StartsWith('-') || !string.Equals(Path.GetExtension(rdfPath), ".rdf", StringComparison.OrdinalIgnoreCase))
+        if (
+            inputName.StartsWith('-')
+            || !string.Equals(
+                Path.GetExtension(rdfPath),
+                ".rdf",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
         {
-            throw new ArgumentException("The compiled input must be an .rdf file.", nameof(rdfPath));
+            throw new ArgumentException(
+                "The compiled input must be an .rdf file.",
+                nameof(rdfPath)
+            );
         }
         if (!File.Exists(ToolPath))
         {
-            throw new FileNotFoundException($"RDF2XML was not found. Set {ToolPathVariable} to the WinCC Unified converter path.", ToolPath);
+            throw new FileNotFoundException(
+                $"RDF2XML was not found. Set {ToolPathVariable} to the WinCC Unified converter path.",
+                ToolPath
+            );
         }
         if (!Directory.Exists(_pluginsDirectory))
         {
-            throw new DirectoryNotFoundException($"RDF2XML's Plugins directory was not found at {_pluginsDirectory}.");
+            throw new DirectoryNotFoundException(
+                $"RDF2XML's Plugins directory was not found at {_pluginsDirectory}."
+            );
         }
 
         var scratch = Directory.CreateTempSubdirectory("deifinu-rdf-");
@@ -64,7 +90,8 @@ public sealed class Rdf2XmlDecoder
         try
         {
             await CopyAsync(rdfPath, sourceCopy, cancellationToken).ConfigureAwait(false);
-            await ConvertAsync(scratch.FullName, inputName, xmlPath, cancellationToken).ConfigureAwait(false);
+            await ConvertAsync(scratch.FullName, inputName, xmlPath, cancellationToken)
+                .ConfigureAwait(false);
             return new RdfDecodedDocument(scratch, sourceCopy, xmlPath);
         }
         catch
@@ -74,14 +101,23 @@ public sealed class Rdf2XmlDecoder
         }
     }
 
-    private static async Task CopyAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)
+    private static async Task CopyAsync(
+        string sourcePath,
+        string destinationPath,
+        CancellationToken cancellationToken
+    )
     {
         await using var source = File.OpenRead(sourcePath);
         await using var destination = File.Create(destinationPath);
         await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task ConvertAsync(string scratch, string inputName, string xmlPath, CancellationToken cancellationToken)
+    private async Task ConvertAsync(
+        string scratch,
+        string inputName,
+        string xmlPath,
+        CancellationToken cancellationToken
+    )
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(_timeout);
@@ -115,20 +151,30 @@ public sealed class Rdf2XmlDecoder
         var error = process.StandardError.ReadToEndAsync(limit.Token);
         try
         {
-            await Task.WhenAll(output, error, process.WaitForExitAsync(limit.Token)).WaitAsync(limit.Token).ConfigureAwait(false);
+            await Task.WhenAll(output, error, process.WaitForExitAsync(limit.Token))
+                .WaitAsync(limit.Token)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
             Stop(process);
             cancellationToken.ThrowIfCancellationRequested();
-            throw new IOException($"RDF2XML timed out after {_timeout.TotalSeconds:g} seconds converting {inputName}.");
+            throw new IOException(
+                $"RDF2XML timed out after {_timeout.TotalSeconds:g} seconds converting {inputName}."
+            );
         }
 
         var success = $"Info: Export to {Path.GetFileName(xmlPath)} successfully finished.";
-        if (process.ExitCode != 0 || !ContainsLine(await output.ConfigureAwait(false), success)
-            || !File.Exists(xmlPath) || new FileInfo(xmlPath).Length == 0)
+        if (
+            process.ExitCode != 0
+            || !ContainsLine(await output.ConfigureAwait(false), success)
+            || !File.Exists(xmlPath)
+            || new FileInfo(xmlPath).Length == 0
+        )
         {
-            throw new InvalidDataException($"RDF2XML did not complete conversion of {inputName} (exit code {process.ExitCode}).");
+            throw new InvalidDataException(
+                $"RDF2XML did not complete conversion of {inputName} (exit code {process.ExitCode})."
+            );
         }
     }
 
@@ -176,12 +222,15 @@ public sealed class RdfDecodedDocument : IDisposable
     }
 
     public string FilePath { get; }
+
     public Stream OpenRead() => File.OpenRead(FilePath);
 
     public async Task<string> GetSourceSha256Async(CancellationToken cancellationToken = default)
     {
         await using var source = File.OpenRead(_sourceCopy);
-        return Convert.ToHexString(await SHA256.HashDataAsync(source, cancellationToken).ConfigureAwait(false));
+        return Convert.ToHexString(
+            await SHA256.HashDataAsync(source, cancellationToken).ConfigureAwait(false)
+        );
     }
 
     public void Dispose()

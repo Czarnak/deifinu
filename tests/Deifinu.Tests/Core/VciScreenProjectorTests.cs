@@ -91,7 +91,9 @@ public sealed class VciScreenProjectorTests
         Assert.Equal("Sample of version 2", instance.FaceplateType);
         Assert.Equal(new VciScreenGeometry("box", 13, 16, 30, 20, null), instance.Geometry);
         Assert.Equal(true, instance.Properties["Visible"]);
-        var values = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(instance.Properties["ExtraValues"]);
+        var values = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(
+            instance.Properties["ExtraValues"]
+        );
         Assert.Equal(string.Empty, values["Empty"]);
         Assert.Null(values["Null"]);
         Assert.DoesNotContain("Items", group.Properties.Keys);
@@ -188,7 +190,11 @@ public sealed class VciScreenProjectorTests
         Assert.Equal([new(30, 40), new VciScreenPoint(30, 60)], items[1].Geometry?.Points);
         Assert.DoesNotContain("X1", items[0].Properties.Keys);
         Assert.Null(items[2].Geometry);
-        Assert.Contains("Malformed (HmiLine)", Assert.Single(view.Diagnostics), StringComparison.Ordinal);
+        Assert.Contains(
+            "Malformed (HmiLine)",
+            Assert.Single(view.Diagnostics),
+            StringComparison.Ordinal
+        );
     }
 
     [Fact]
@@ -214,8 +220,12 @@ public sealed class VciScreenProjectorTests
         Assert.Equal("FutureWidget", item.ObjectType);
         Assert.Equal("retained", item.Properties["ExampleProperty"]);
         Assert.Null(item.Geometry);
-        Assert.Contains(view.Diagnostics, message => message.Contains("FutureWidget", StringComparison.Ordinal));
-        Assert.Contains(view.Diagnostics, message => message.Contains("geometry", StringComparison.Ordinal));
+        Assert.Contains(view.Diagnostics, message =>
+            message.Contains("FutureWidget", StringComparison.Ordinal)
+        );
+        Assert.Contains(view.Diagnostics, message =>
+            message.Contains("geometry", StringComparison.Ordinal)
+        );
     }
 
     [Fact]
@@ -285,6 +295,8 @@ public sealed class VciScreenProjectorTests
             true,
             (YamlMappingNode)stream.Documents[0].RootNode
         );
-        return VciScreenProjector.Project(new VciScreenPackage("Station/Panel", source, null, null, null, null));
+        return VciScreenProjector.Project(
+            new VciScreenPackage("Station/Panel", source, null, null, null, null)
+        );
     }
 }

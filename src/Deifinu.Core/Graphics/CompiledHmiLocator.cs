@@ -39,15 +39,20 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
         var names = workspaceScreenNames.ToHashSet(StringComparer.Ordinal);
         if (names.Count == 0)
         {
-            throw new InvalidDataException("The VCI workspace has no screen names with which to identify the compiled HMI device.");
+            throw new InvalidDataException(
+                "The VCI workspace has no screen names with which to identify the compiled HMI device."
+            );
         }
 
         if (Path.GetFileName(path).Equals("Saved", StringComparison.OrdinalIgnoreCase))
         {
-            var explicitDevice = await ReadDeviceAsync(path, cancellationToken).ConfigureAwait(false);
+            var explicitDevice = await ReadDeviceAsync(path, cancellationToken)
+                .ConfigureAwait(false);
             if (!names.Overlaps(explicitDevice.Screens.Values))
             {
-                throw new InvalidDataException("The VCI workspace and selected Saved folder have no matching screen names.");
+                throw new InvalidDataException(
+                    "The VCI workspace and selected Saved folder have no matching screen names."
+                );
             }
             return explicitDevice;
         }
@@ -59,21 +64,31 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
         var devicesPath = Path.Combine(path, "IM", "HMI", "I");
         if (!Directory.Exists(devicesPath))
         {
-            throw new DirectoryNotFoundException("Choose a compiled TIA project or its IM/HMI/I/<device>/Saved folder.");
+            throw new DirectoryNotFoundException(
+                "Choose a compiled TIA project or its IM/HMI/I/<device>/Saved folder."
+            );
         }
 
         var exact = new List<CompiledHmiDevice>();
         var containing = new List<CompiledHmiDevice>();
         var contained = new List<CompiledHmiDevice>();
-        foreach (var devicePath in Directory.EnumerateDirectories(devicesPath).Order(StringComparer.Ordinal))
+        foreach (
+            var devicePath in Directory
+                .EnumerateDirectories(devicesPath)
+                .Order(StringComparer.Ordinal)
+        )
         {
             cancellationToken.ThrowIfCancellationRequested();
             var savedDirectory = Path.Combine(devicePath, "Saved");
-            if (!IsDeviceNumber(Path.GetFileName(devicePath)) || !File.Exists(ChromIdentificationPath(savedDirectory)))
+            if (
+                !IsDeviceNumber(Path.GetFileName(devicePath))
+                || !File.Exists(ChromIdentificationPath(savedDirectory))
+            )
             {
                 continue;
             }
-            var candidate = await ReadDeviceAsync(savedDirectory, cancellationToken).ConfigureAwait(false);
+            var candidate = await ReadDeviceAsync(savedDirectory, cancellationToken)
+                .ConfigureAwait(false);
             var compiledNames = candidate.Screens.Values.ToHashSet(StringComparer.Ordinal);
             if (names.SetEquals(compiledNames))
             {
@@ -98,12 +113,19 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
         return matches.Count switch
         {
             1 => matches[0],
-            0 => throw new InvalidDataException("No compiled HMI device has a matching set of VCI screen names. If screen names changed since the compile, select its Saved folder directly."),
-            _ => throw new InvalidDataException($"More than one compiled HMI device matches the VCI screen names ({string.Join(", ", matches.Select(device => device.Device))}). Select its Saved folder directly."),
+            0 => throw new InvalidDataException(
+                "No compiled HMI device has a matching set of VCI screen names. If screen names changed since the compile, select its Saved folder directly."
+            ),
+            _ => throw new InvalidDataException(
+                $"More than one compiled HMI device matches the VCI screen names ({string.Join(", ", matches.Select(device => device.Device))}). Select its Saved folder directly."
+            ),
         };
     }
 
-    public async Task<CompiledGraphicsProbe> ProbeAsync(string savedPath, CancellationToken cancellationToken = default)
+    public async Task<CompiledGraphicsProbe> ProbeAsync(
+        string savedPath,
+        CancellationToken cancellationToken = default
+    )
     {
         var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(savedPath));
         var device = await ReadDeviceAsync(path, cancellationToken).ConfigureAwait(false);
@@ -113,7 +135,9 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
             return new(device, 0);
         }
 
-        using var decoded = await decoder.DecodeAsync(library, cancellationToken).ConfigureAwait(false);
+        using var decoded = await decoder
+            .DecodeAsync(library, cancellationToken)
+            .ConfigureAwait(false);
         using var reader = OpenXml(decoded.FilePath);
         var count = 0;
         while (reader.Read())
@@ -127,32 +151,55 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
         return new(device, count);
     }
 
-    private async Task<CompiledHmiDevice> ReadDeviceAsync(string savedPath, CancellationToken cancellationToken)
+    private async Task<CompiledHmiDevice> ReadDeviceAsync(
+        string savedPath,
+        CancellationToken cancellationToken
+    )
     {
         var deviceDirectory = Directory.GetParent(savedPath);
-        if (!Path.GetFileName(savedPath).Equals("Saved", StringComparison.OrdinalIgnoreCase)
-            || deviceDirectory is null || !IsDeviceNumber(deviceDirectory.Name)
+        if (
+            !Path.GetFileName(savedPath).Equals("Saved", StringComparison.OrdinalIgnoreCase)
+            || deviceDirectory is null
+            || !IsDeviceNumber(deviceDirectory.Name)
             || !string.Equals(deviceDirectory.Parent?.Name, "I", StringComparison.OrdinalIgnoreCase)
-            || !File.Exists(ChromIdentificationPath(savedPath)))
+            || !File.Exists(ChromIdentificationPath(savedPath))
+        )
         {
-            throw new DirectoryNotFoundException("Choose a compiled HMI device's I/<device>/Saved folder containing general/ChromIdentification.rdf.");
+            throw new DirectoryNotFoundException(
+                "Choose a compiled HMI device's I/<device>/Saved folder containing general/ChromIdentification.rdf."
+            );
         }
 
         var timestampPath = Path.Combine(savedPath, "config", "CompileTimestamp.txt");
         DateTimeOffset? compiledAt = null;
         if (File.Exists(timestampPath))
         {
-            var text = await File.ReadAllTextAsync(timestampPath, cancellationToken).ConfigureAwait(false);
-            if (DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var value))
+            var text = await File.ReadAllTextAsync(timestampPath, cancellationToken)
+                .ConfigureAwait(false);
+            if (
+                DateTimeOffset.TryParse(
+                    text,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal,
+                    out var value
+                )
+            )
             {
                 compiledAt = value;
             }
         }
 
-        using var decoded = await decoder.DecodeAsync(ChromIdentificationPath(savedPath), cancellationToken).ConfigureAwait(false);
+        using var decoded = await decoder
+            .DecodeAsync(ChromIdentificationPath(savedPath), cancellationToken)
+            .ConfigureAwait(false);
         var screens = new Dictionary<int, string>();
         var elementNames = new List<CompiledElementName>();
-        var device = new CompiledHmiDevice(savedPath, $"I/{deviceDirectory.Name}", compiledAt, screens)
+        var device = new CompiledHmiDevice(
+            savedPath,
+            $"I/{deviceDirectory.Name}",
+            compiledAt,
+            screens
+        )
         {
             ElementNames = elementNames.AsReadOnly(),
         };
@@ -167,13 +214,22 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
                 var ns = entry.Name.Namespace;
                 var type = (string?)entry.Element(ns + "objectTypeId");
                 var name = (string?)entry.Element(ns + "objectName");
-                if (type?.StartsWith("Screen,", StringComparison.Ordinal) == true
+                if (
+                    type?.StartsWith("Screen,", StringComparison.Ordinal) == true
                     && !string.IsNullOrEmpty(name)
-                    && int.TryParse((string?)entry.Element(ns + "objectId"), NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                    && int.TryParse(
+                        (string?)entry.Element(ns + "objectId"),
+                        NumberStyles.None,
+                        CultureInfo.InvariantCulture,
+                        out var id
+                    )
                     && File.Exists(device.ScreenPath(id))
-                    && !screens.TryAdd(id, name))
+                    && !screens.TryAdd(id, name)
+                )
                 {
-                    throw new InvalidDataException($"The compiled HMI map contains duplicate entries for screen ID {id}.");
+                    throw new InvalidDataException(
+                        $"The compiled HMI map contains duplicate entries for screen ID {id}."
+                    );
                 }
             }
             else if (IsRdfData(reader, "ElementMap"))
@@ -183,17 +239,31 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
         }
         return device with
         {
-            GraphicNames = elementNames.Where(entry => entry.ObjectId == 257)
-                .Select(entry => new CompiledGraphicName(entry.ElementId, entry.Name)).ToArray(),
+            GraphicNames = elementNames
+                .Where(entry => entry.ObjectId == 257)
+                .Select(entry => new CompiledGraphicName(entry.ElementId, entry.Name))
+                .ToArray(),
         };
     }
 
-    private static void ReadElementNames(XmlReader reader, List<CompiledElementName> names, CancellationToken cancellationToken)
+    private static void ReadElementNames(
+        XmlReader reader,
+        List<CompiledElementName> names,
+        CancellationToken cancellationToken
+    )
     {
         using var map = reader.ReadSubtree();
         map.MoveToContent();
-        if (!map.ReadToDescendant("chromTypeId", RdfNamespace) || map.Depth != 1
-            || !int.TryParse(map.ReadElementContentAsString().Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var objectId))
+        if (
+            !map.ReadToDescendant("chromTypeId", RdfNamespace)
+            || map.Depth != 1
+            || !int.TryParse(
+                map.ReadElementContentAsString().Trim(),
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var objectId
+            )
+        )
         {
             return;
         }
@@ -201,15 +271,26 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
         do
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (map.NodeType == XmlNodeType.Element && map.Depth == 1
-                && map.LocalName == "element" && map.NamespaceURI == RdfNamespace)
+            if (
+                map.NodeType == XmlNodeType.Element
+                && map.Depth == 1
+                && map.LocalName == "element"
+                && map.NamespaceURI == RdfNamespace
+            )
             {
                 using var item = map.ReadSubtree();
                 var entry = XElement.Load(item, LoadOptions.PreserveWhitespace);
                 var ns = entry.Name.Namespace;
                 var name = (string?)entry.Element(ns + "name");
-                if (!string.IsNullOrEmpty(name)
-                    && int.TryParse((string?)entry.Element(ns + "elementId"), NumberStyles.None, CultureInfo.InvariantCulture, out var id))
+                if (
+                    !string.IsNullOrEmpty(name)
+                    && int.TryParse(
+                        (string?)entry.Element(ns + "elementId"),
+                        NumberStyles.None,
+                        CultureInfo.InvariantCulture,
+                        out var id
+                    )
+                )
                 {
                     names.Add(new(objectId, id, name));
                 }
@@ -223,8 +304,10 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
     private static bool IsProjectFile(string path)
     {
         var extension = Path.GetExtension(path);
-        return extension.Length > 3 && extension.StartsWith(".ap", StringComparison.OrdinalIgnoreCase)
-            && char.IsAsciiDigit(extension[3]) && File.Exists(path);
+        return extension.Length > 3
+            && extension.StartsWith(".ap", StringComparison.OrdinalIgnoreCase)
+            && char.IsAsciiDigit(extension[3])
+            && File.Exists(path);
     }
 
     private static bool IsDeviceNumber(string name) =>
@@ -232,17 +315,21 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
 
     private static XmlReader OpenXml(string path)
     {
-        var reader = XmlReader.Create(path, new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit,
-            XmlResolver = null,
-        });
+        var reader = XmlReader.Create(
+            path,
+            new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }
+        );
         try
         {
-            if (reader.MoveToContent() != XmlNodeType.Element || reader.LocalName != "RDF"
-                || reader.NamespaceURI != RdfNamespace)
+            if (
+                reader.MoveToContent() != XmlNodeType.Element
+                || reader.LocalName != "RDF"
+                || reader.NamespaceURI != RdfNamespace
+            )
             {
-                throw new InvalidDataException("RDF2XML output is missing the Siemens RDF root element.");
+                throw new InvalidDataException(
+                    "RDF2XML output is missing the Siemens RDF root element."
+                );
             }
             return reader;
         }
@@ -254,7 +341,8 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
     }
 
     private static bool IsRdfData(XmlReader reader, string type) =>
-        reader.NodeType == XmlNodeType.Element && reader.LocalName == "data"
+        reader.NodeType == XmlNodeType.Element
+        && reader.LocalName == "data"
         && reader.NamespaceURI == RdfNamespace
         && reader.GetAttribute("type", "http://www.w3.org/2001/XMLSchema-instance") == type;
 }

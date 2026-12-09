@@ -5,7 +5,8 @@ namespace Deifinu.Core.Graphics;
 
 internal readonly record struct GraphicPropertyKey(string Item, string Property)
 {
-    public static bool IsGraphicProperty(string? property) => property is "Graphic" or "AlternateGraphic";
+    public static bool IsGraphicProperty(string? property) =>
+        property is "Graphic" or "AlternateGraphic";
 }
 
 internal sealed record VciStaticGraphic(GraphicPropertyKey Property, string Name);
@@ -32,12 +33,14 @@ internal sealed record VciGraphicReferences(
     public static VciGraphicReferences? Read(VciScreenPackage package)
     {
         var screens = VciSourceReader.Mapping(package.Screen.Document, "Screens");
-        if (screens?.Children is not { Count: 1 } children
-            || children.Single() is not
-            {
-                Key: YamlScalarNode { Value: { Length: > 0 } screenName },
-                Value: YamlMappingNode screen,
-            })
+        if (
+            screens?.Children is not { Count: 1 } children
+            || children.Single()
+                is not {
+                    Key: YamlScalarNode { Value: { Length: > 0 } screenName },
+                    Value: YamlMappingNode screen,
+                }
+        )
         {
             return null;
         }
@@ -65,7 +68,10 @@ internal sealed record VciGraphicReferences(
             }
             foreach (var (key, value) in items.Children)
             {
-                if (key is YamlScalarNode { Value: { Length: > 0 } name } && value is YamlMappingNode item)
+                if (
+                    key is YamlScalarNode { Value: { Length: > 0 } name }
+                    && value is YamlMappingNode item
+                )
                 {
                     ReadItem(name, item);
                 }
@@ -76,9 +82,11 @@ internal sealed record VciGraphicReferences(
         {
             foreach (var (key, value) in item.Children)
             {
-                if (key is YamlScalarNode { Value: { } property }
+                if (
+                    key is YamlScalarNode { Value: { } property }
                     && GraphicPropertyKey.IsGraphicProperty(property)
-                    && GraphicName(value) is { } graphic)
+                    && GraphicName(value) is { } graphic
+                )
                 {
                     statics.Add(new(new(name, property), graphic));
                 }
@@ -99,16 +107,23 @@ internal sealed record VciGraphicReferences(
                         "HmiExpressionDynamic" => GraphicConverterKind.Expression,
                         _ => null,
                     };
-                    var property = Scalar(definition, "Property")?.TrimStart('.') ?? (key as YamlScalarNode)?.Value;
-                    if (property is null || !GraphicPropertyKey.IsGraphicProperty(property) || kind is null)
+                    var property = Scalar(definition, "Property")?.TrimStart('.')
+                        ?? (key as YamlScalarNode)?.Value;
+                    if (
+                        property is null
+                        || !GraphicPropertyKey.IsGraphicProperty(property)
+                        || kind is null
+                    )
                     {
                         continue;
                     }
 
                     var converter = VciSourceReader.Property(definition, "ValueConverter") switch
                     {
-                        YamlScalarNode { Value: { } reference } =>
-                            VciSourceReader.Mapping(converterDefinitions, reference),
+                        YamlScalarNode { Value: { } reference } => VciSourceReader.Mapping(
+                            converterDefinitions,
+                            reference
+                        ),
                         YamlMappingNode inline => inline,
                         _ => null,
                     };
@@ -117,10 +132,18 @@ internal sealed record VciGraphicReferences(
                         continue;
                     }
 
-                    var defaultName = GraphicName(VciSourceReader.Property(converter, "Default AS Ref"));
-                    var entries = VciSourceReader.Mapping(converter, "Entries")?.Children.Values
-                        .Select(entry => GraphicName(VciSourceReader.Property(entry as YamlMappingNode, "Value AS Ref")))
-                        .ToArray() ?? [];
+                    var defaultName = GraphicName(
+                        VciSourceReader.Property(converter, "Default AS Ref")
+                    );
+                    var entries = VciSourceReader
+                        .Mapping(converter, "Entries")
+                        ?.Children.Values.Select(entry =>
+                            GraphicName(
+                                VciSourceReader.Property(entry as YamlMappingNode, "Value AS Ref")
+                            )
+                        )
+                        .ToArray()
+                        ?? [];
                     if (defaultName is not null || entries.Any(entry => entry is not null))
                     {
                         converters.Add(new(new(name, property), kind.Value, defaultName, entries));
@@ -138,8 +161,10 @@ internal sealed record VciGraphicReferences(
     private static string? GraphicName(YamlNode? node)
     {
         const string prefix = "GraphicCollection.";
-        return node is YamlScalarNode { Value: { } value }
-            && value.Length > prefix.Length && value.StartsWith(prefix, StringComparison.Ordinal)
+        return
+            node is YamlScalarNode { Value: { } value }
+            && value.Length > prefix.Length
+            && value.StartsWith(prefix, StringComparison.Ordinal)
             ? value[prefix.Length..]
             : null;
     }

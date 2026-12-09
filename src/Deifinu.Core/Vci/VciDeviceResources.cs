@@ -12,7 +12,12 @@ internal sealed record VciResourceCategory(
     string? Detail
 );
 
-internal sealed record VciResourceReference(string Kind, string Status, string Reference, int Count);
+internal sealed record VciResourceReference(
+    string Kind,
+    string Status,
+    string Reference,
+    int Count
+);
 
 internal sealed record VciDeviceResourceReport(
     string Scope,
@@ -21,7 +26,10 @@ internal sealed record VciDeviceResourceReport(
     IReadOnlyList<VciResourceReference> ReferenceIssues
 );
 
-internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciDeviceResourceReport Report)
+internal sealed record VciDeviceResources(
+    IReadOnlyList<VciSource> Sources,
+    VciDeviceResourceReport Report
+)
 {
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
     private static readonly string[] TagGroups = ["SimpleTags", "StructureTags", "ArrayTags"];
@@ -31,14 +39,22 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
     );
 
     public static string? ScreenDevice(VciScreenPackage screen) =>
-        screen.Screen.Path.Split('/').SkipLast(1)
+        screen
+            .Screen.Path.Split('/')
+            .SkipLast(1)
             .Count(part => part.Equals("Screens", StringComparison.OrdinalIgnoreCase)) > 1
             ? null
             : screen.DevicePath;
 
-    public static bool HasListReferences(IEnumerable<VciScreenPackage> screens) => screens.Any(screen =>
-        screen.Screen.Document is { } document && Properties(document).Any(property =>
-            property.Key == "ResourceList" && property.Node is YamlScalarNode { Value.Length: > 0 }));
+    public static bool HasListReferences(IEnumerable<VciScreenPackage> screens) =>
+        screens.Any(screen =>
+            screen.Screen.Document is { } document
+            && Properties(document)
+                .Any(property =>
+                    property.Key == "ResourceList"
+                    && property.Node is YamlScalarNode { Value.Length: > 0 }
+                )
+        );
 
     public static VciDeviceResources Collect(
         VciWorkspace workspace,
@@ -58,7 +74,8 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
             devicePaths.FirstOrDefault(device =>
                 device == "." || path.StartsWith(device + "/", StringComparison.OrdinalIgnoreCase)
             );
-        bool InSelectedDevice(VciSource source) => Device(source.Path) is { } device && selected.Contains(device);
+        bool InSelectedDevice(VciSource source) =>
+            Device(source.Path) is { } device && selected.Contains(device);
 
         var tagTables = workspace.TagTables.Where(InSelectedDevice).ToArray();
         var tagTableCount = 0;
@@ -87,27 +104,39 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
         }
         Add("HMI tag tables", tagTableCount, tagTables);
 
-        var typeFiles = workspace.Sources.Where(source =>
-            InSelectedDevice(source) && VciSourceReader.Mapping(source.Document, "StructureTagTypes") is not null
-        ).ToArray();
+        var typeFiles = workspace
+            .Sources.Where(source =>
+                InSelectedDevice(source)
+                && VciSourceReader.Mapping(source.Document, "StructureTagTypes") is not null
+            )
+            .ToArray();
         var typeSources = new List<VciSource>(typeFiles);
         var missingTypeCompanions = 0;
-        var scopedIntegrity = workspace.Sources.Where(source =>
-            InSelectedDevice(source) && source.Path.EndsWith(".libint", StringComparison.OrdinalIgnoreCase)
-        ).ToArray();
+        var scopedIntegrity = workspace
+            .Sources.Where(source =>
+                InSelectedDevice(source)
+                && source.Path.EndsWith(".libint", StringComparison.OrdinalIgnoreCase)
+            )
+            .ToArray();
         foreach (var file in typeFiles)
         {
             var directory = file.Path[..(file.Path.LastIndexOf('/') + 1)];
             var name = file.Path[directory.Length..];
-            var integrity = scopedIntegrity.Where(source =>
-                source.Path.StartsWith(directory, StringComparison.OrdinalIgnoreCase)
-                && !source.Path.AsSpan(directory.Length).Contains('/')
-                && VciSourceReader.Property(source.Document, "DocumentHash") is YamlSequenceNode hash
-                && hash.Children.OfType<YamlMappingNode>().Any(item =>
-                    VciSourceReader.Property(item, "FileName") is YamlScalarNode { Value: { } filename }
-                    && PathComparer.Equals(filename, name)
+            var integrity = scopedIntegrity
+                .Where(source =>
+                    source.Path.StartsWith(directory, StringComparison.OrdinalIgnoreCase)
+                    && !source.Path.AsSpan(directory.Length).Contains('/')
+                    && VciSourceReader.Property(source.Document, "DocumentHash")
+                        is YamlSequenceNode hash
+                    && hash.Children.OfType<YamlMappingNode>()
+                        .Any(item =>
+                            VciSourceReader.Property(item, "FileName")
+                                is YamlScalarNode { Value: { } filename }
+                            && PathComparer.Equals(filename, name)
+                        )
                 )
-            ).Take(2).ToArray();
+                .Take(2)
+                .ToArray();
             if (integrity.Length != 1)
             {
                 missingTypeCompanions++;
@@ -126,21 +155,31 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
         }
         Add(
             "HMI user data types",
-            typeFiles.Sum(file => VciSourceReader.Mapping(file.Document, "StructureTagTypes")!.Children.Count),
+            typeFiles.Sum(file =>
+                VciSourceReader.Mapping(file.Document, "StructureTagTypes")!.Children.Count
+            ),
             typeSources,
-            missingTypeCompanions > 0 ? "Some definitions lack an unambiguous exported library companion set." : null
+            missingTypeCompanions > 0
+                ? "Some definitions lack an unambiguous exported library companion set."
+                : null
         );
 
         Add("Connections", 0, []);
         AddLists("Text lists", lists?.TextLists.Count);
         AddLists("Graphic lists", lists?.GraphicLists.Count);
         Add("Project graphics", 0, []);
-        var scripts = workspace.GlobalScripts.Where(package => InSelectedDevice(package.Metadata)).ToArray();
+        var scripts = workspace
+            .GlobalScripts.Where(package => InSelectedDevice(package.Metadata))
+            .ToArray();
         Add(
             "Global scripts",
             scripts.Length,
-            scripts.SelectMany(package => new[] { package.Metadata, package.Module }.OfType<VciSource>()),
-            scripts.Any(package => package.Module is null) ? "Some script modules lack their JavaScript companion." : null
+            scripts.SelectMany(package =>
+                new[] { package.Metadata, package.Module }.OfType<VciSource>()
+            ),
+            scripts.Any(package => package.Module is null)
+                ? "Some script modules lack their JavaScript companion."
+                : null
         );
 
         var languages = new SortedSet<string>(StringComparer.Ordinal);
@@ -155,8 +194,13 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
                     {
                         if (key == "Languages" && node is YamlSequenceNode sequence)
                         {
-                            languages.UnionWith(sequence.Children.OfType<YamlScalarNode>()
-                                .Select(value => value.Value).OfType<string>().Where(value => value.Length > 0));
+                            languages.UnionWith(
+                                sequence
+                                    .Children.OfType<YamlScalarNode>()
+                                    .Select(value => value.Value)
+                                    .OfType<string>()
+                                    .Where(value => value.Length > 0)
+                            );
                         }
                     }
                 }
@@ -174,8 +218,10 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
                 }
                 if (key == "Tag")
                 {
-                    if (value.Length == 0) Note("HMI tag", "empty", "");
-                    else if (value.StartsWith('@')) Note("HMI tag", "builtIn", value);
+                    if (value.Length == 0)
+                        Note("HMI tag", "empty", "");
+                    else if (value.StartsWith('@'))
+                        Note("HMI tag", "builtIn", value);
                     else if (names?.Contains(ArrayIndex.Replace(value, ".$1")) != true)
                         Note("HMI tag", names is null ? "unavailable" : "unresolved", value);
                 }
@@ -183,29 +229,40 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
                 {
                     Note("Project graphic", "unavailable", value);
                 }
-                else if (key == "ResourceList" && value.Length > 0 && lists?.Contains(value) != true)
+                else if (
+                    key == "ResourceList"
+                    && value.Length > 0
+                    && lists?.Contains(value) != true
+                )
                 {
                     Note("Resource list", lists is null ? "unavailable" : "unresolved", value);
                 }
             }
         }
 
-        var scope = selected.Count == 0 ? "unknown"
-            : selectedDevicePaths.Any(path => path is null) || categories.Any(category => category.Status != "included")
+        var scope =
+            selected.Count == 0 ? "unknown"
+            : selectedDevicePaths.Any(path => path is null)
+            || categories.Any(category => category.Status != "included")
                 ? "partial"
-                : "wholeDevice";
+            : "wholeDevice";
         return new VciDeviceResources(
             included.Values.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray(),
             new VciDeviceResourceReport(
                 scope,
                 languages.ToArray(),
                 categories,
-                references.OrderBy(pair => pair.Key.Kind, StringComparer.Ordinal)
+                references
+                    .OrderBy(pair => pair.Key.Kind, StringComparer.Ordinal)
                     .ThenBy(pair => pair.Key.Status, StringComparer.Ordinal)
                     .ThenBy(pair => pair.Key.Reference, StringComparer.Ordinal)
                     .Select(pair => new VciResourceReference(
-                        pair.Key.Kind, pair.Key.Status, pair.Key.Reference, pair.Value
-                    )).ToArray()
+                        pair.Key.Kind,
+                        pair.Key.Status,
+                        pair.Key.Reference,
+                        pair.Value
+                    ))
+                    .ToArray()
             )
         );
 
@@ -216,20 +273,28 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
             {
                 included.TryAdd(file.Path, file);
             }
-            categories.Add(new VciResourceCategory(
-                category,
-                files.Length == 0 ? "unavailable" : detail is null ? "included" : "partial",
-                files.Length == 0 ? null : count,
-                files.Select(source => source.Path).ToArray(),
-                files.Length == 0 ? "No supported source for this category in the selected device export." : detail
-            ));
+            categories.Add(
+                new VciResourceCategory(
+                    category,
+                    files.Length == 0 ? "unavailable"
+                        : detail is null ? "included"
+                        : "partial",
+                    files.Length == 0 ? null : count,
+                    files.Select(source => source.Path).ToArray(),
+                    files.Length == 0
+                        ? "No supported source for this category in the selected device export."
+                        : detail
+                )
+            );
         }
 
         void AddLists(string category, int? count)
         {
             if (count is > 0)
             {
-                categories.Add(new(category, "included", count, [ResourceListsIndex.RelativePath], null));
+                categories.Add(
+                    new(category, "included", count, [ResourceListsIndex.RelativePath], null)
+                );
             }
             else
             {
@@ -248,7 +313,10 @@ internal sealed record VciDeviceResources(IReadOnlyList<VciSource> Sources, VciD
     {
         foreach (var (key, node) in group.Children)
         {
-            if (key is not YamlScalarNode { Value: { Length: > 0 } segment } || node is not YamlMappingNode item)
+            if (
+                key is not YamlScalarNode { Value: { Length: > 0 } segment }
+                || node is not YamlMappingNode item
+            )
             {
                 continue;
             }

@@ -6,7 +6,7 @@ public sealed record GraphicsIndex(
     GraphicsSource Source,
     IReadOnlyList<GraphicsIndexEntry> Graphics,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<GraphicsIndexDiagnostic>? Diagnostics = null
+        IReadOnlyList<GraphicsIndexDiagnostic>? Diagnostics = null
 )
 {
     public const string RelativePath = "graphics/index.json";
@@ -33,8 +33,6 @@ public sealed record GraphicsIndexEntry(
 public sealed record GraphicsIndexDiagnostic(
     string Code,
     string Message,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    int? Id = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? Name = null
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Id = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null
 );

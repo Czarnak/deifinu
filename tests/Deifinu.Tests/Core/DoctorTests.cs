@@ -43,16 +43,13 @@ public sealed class DoctorTests
         var checks = _system.Run().Checks;
 
         Assert.Equal(SpecifiedIds, checks.Select(check => check.Id));
-        Assert.All(
-            checks,
-            check =>
-            {
-                Assert.True(check.Status == DoctorStatus.Pass, $"{check.Id}: {check.Detail}");
-                Assert.Null(check.Fix);
-                Assert.NotEmpty(check.Title);
-                Assert.NotEmpty(check.Detail);
-            }
-        );
+        Assert.All(checks, check =>
+        {
+            Assert.True(check.Status == DoctorStatus.Pass, $"{check.Id}: {check.Detail}");
+            Assert.Null(check.Fix);
+            Assert.NotEmpty(check.Title);
+            Assert.NotEmpty(check.Detail);
+        });
     }
 
     [Fact]
@@ -62,16 +59,13 @@ public sealed class DoctorTests
 
         var checks = bare.Run().Checks;
 
-        Assert.All(
-            checks,
-            check =>
-            {
-                Assert.NotEqual(DoctorStatus.Pass, check.Status);
-                Assert.False(string.IsNullOrWhiteSpace(check.Fix));
-                Assert.EndsWith(".", check.Fix);
-                Assert.DoesNotContain(". ", check.Fix);
-            }
-        );
+        Assert.All(checks, check =>
+        {
+            Assert.NotEqual(DoctorStatus.Pass, check.Status);
+            Assert.False(string.IsNullOrWhiteSpace(check.Fix));
+            Assert.EndsWith(".", check.Fix);
+            Assert.DoesNotContain(". ", check.Fix);
+        });
     }
 
     [Theory]
@@ -280,9 +274,8 @@ public sealed class DoctorTests
         var checks = DoctorRunner.CreateDefault().Run().Checks;
 
         Assert.Equal(SpecifiedIds, checks.Select(check => check.Id));
-        Assert.All(
-            checks,
-            check => Assert.Equal(check.Status == DoctorStatus.Pass, check.Fix is null)
+        Assert.All(checks, check =>
+            Assert.Equal(check.Status == DoctorStatus.Pass, check.Fix is null)
         );
         Assert.DoesNotContain(checks, check => check.Detail.StartsWith("The check could not run"));
     }
@@ -324,7 +317,8 @@ public sealed class DoctorTests
 
         public HashSet<string> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        public Dictionary<string, string> AssemblyVersions { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> AssemblyVersions { get; } =
+            new(StringComparer.OrdinalIgnoreCase);
 
         public HashSet<string> Directories { get; } = new(StringComparer.OrdinalIgnoreCase);
 

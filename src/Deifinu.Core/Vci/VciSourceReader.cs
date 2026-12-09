@@ -19,7 +19,9 @@ internal sealed class VciSourceReader
         var length = input.Length;
         if (length > MaximumFileBytes || length > _remainingBytes)
         {
-            throw new IOException("SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit.");
+            throw new IOException(
+                "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
+            );
         }
         var bytes = new byte[(int)length];
         input.ReadExactly(bytes);
@@ -29,7 +31,8 @@ internal sealed class VciSourceReader
         }
         _remainingBytes -= bytes.Length;
 
-        var libraryMetadata = path.EndsWith(".libinfo", StringComparison.OrdinalIgnoreCase)
+        var libraryMetadata =
+            path.EndsWith(".libinfo", StringComparison.OrdinalIgnoreCase)
             || path.EndsWith(".libint", StringComparison.OrdinalIgnoreCase);
         if (!path.EndsWith(".hmi.yml", StringComparison.OrdinalIgnoreCase) && !libraryMetadata)
         {
@@ -66,7 +69,9 @@ internal sealed class VciSourceReader
                 }
                 else
                 {
-                    diagnostics.Add(new("invalid-document", path, "Expected one YAML mapping document."));
+                    diagnostics.Add(
+                        new("invalid-document", path, "Expected one YAML mapping document.")
+                    );
                 }
             }
         }
@@ -74,7 +79,11 @@ internal sealed class VciSourceReader
         {
             // Parser exceptions can quote source values. Report the location without the payload.
             diagnostics.Add(
-                new("invalid-yaml", path, $"Invalid SIMATIC SD YAML at line {exception.Start.Line}.")
+                new(
+                    "invalid-yaml",
+                    path,
+                    $"Invalid SIMATIC SD YAML at line {exception.Start.Line}."
+                )
             );
         }
         catch (DecoderFallbackException)
@@ -132,13 +141,19 @@ internal sealed class VciSourceReader
             }
             if (--workspace._remainingYamlEvents < 0)
             {
-                throw new IOException("SIMATIC SD workspace exceeds the 2,000,000 YAML event limit.");
+                throw new IOException(
+                    "SIMATIC SD workspace exceeds the 2,000,000 YAML event limit."
+                );
             }
 
             var current = _parser.Current!;
             if (current is AnchorAlias)
             {
-                throw new YamlException(current.Start, current.End, "YAML aliases are unsupported.");
+                throw new YamlException(
+                    current.Start,
+                    current.End,
+                    "YAML aliases are unsupported."
+                );
             }
             if (current is MappingStart or SequenceStart && ++_depth > 100)
             {

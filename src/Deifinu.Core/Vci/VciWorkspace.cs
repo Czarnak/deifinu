@@ -44,14 +44,17 @@ public sealed record VciWorkspace(
     IReadOnlyList<VciDiagnostic> Diagnostics
 )
 {
-    public VciInventory Inventory => new(
-        DevicePaths.Count,
-        Screens.Count,
-        Screens.Count(screen => screen.TextLibrary is not null),
-        Screens.Count(screen => screen.FontLibrary is not null),
-        Screens.Count(screen => screen.EventModule is not null),
-        Screens.Count(screen => screen.TriggerModule is not null),
-        TagTables.Sum(file => VciSourceReader.Mapping(file.Document, "TagTables")?.Children.Count ?? 0),
-        GlobalScripts.Count
-    );
+    public VciInventory Inventory =>
+        new(
+            DevicePaths.Count,
+            Screens.Count,
+            Screens.Count(screen => screen.TextLibrary is not null),
+            Screens.Count(screen => screen.FontLibrary is not null),
+            Screens.Count(screen => screen.EventModule is not null),
+            Screens.Count(screen => screen.TriggerModule is not null),
+            TagTables.Sum(file =>
+                VciSourceReader.Mapping(file.Document, "TagTables")?.Children.Count ?? 0
+            ),
+            GlobalScripts.Count
+        );
 }

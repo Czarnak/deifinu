@@ -18,13 +18,18 @@ internal sealed record CompiledListIndex(
     public bool Contains(string reference)
     {
         const string prefix = "@Default.";
-        var name = reference.StartsWith(prefix, StringComparison.Ordinal) ? reference[prefix.Length..] : reference;
+        var name = reference.StartsWith(prefix, StringComparison.Ordinal)
+            ? reference[prefix.Length..]
+            : reference;
         return TextLists.ContainsKey(name) || GraphicLists.ContainsKey(name);
     }
 
-    internal IEnumerable<string> Languages => TextLists.Values
-        .SelectMany(list => list.Entries.Append(list.Default).OfType<CompiledListEntry>())
-        .SelectMany(entry => entry.Text!.Keys);
+    internal IEnumerable<string> Languages =>
+        TextLists
+            .Values.SelectMany(list =>
+                list.Entries.Append(list.Default).OfType<CompiledListEntry>()
+            )
+            .SelectMany(entry => entry.Text!.Keys);
 }
 
 internal sealed record CompiledListDefinition(
@@ -32,7 +37,7 @@ internal sealed record CompiledListDefinition(
     int Id,
     IReadOnlyList<CompiledListEntry> Entries,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    CompiledListEntry? Default
+        CompiledListEntry? Default
 )
 {
     public string Mode => "value";
@@ -42,6 +47,7 @@ internal sealed record CompiledListEntry(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Value,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? From,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? To,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, string>? Text,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        IReadOnlyDictionary<string, string>? Text,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Graphic
 );

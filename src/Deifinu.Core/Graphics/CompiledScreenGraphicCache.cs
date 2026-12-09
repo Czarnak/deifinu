@@ -9,13 +9,18 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
     private static readonly Dictionary<CacheKey, CompiledGraphicReferences> Entries = [];
     private static readonly Queue<CacheKey> InsertionOrder = [];
 
-    public async Task<CompiledGraphicReferences> ReadAsync(string path, CancellationToken cancellationToken)
+    public async Task<CompiledGraphicReferences> ReadAsync(
+        string path,
+        CancellationToken cancellationToken
+    )
     {
         CacheKey key;
         // Keep the hashed input open without write or delete sharing until the cache decision is made.
         await using (var source = File.OpenRead(path))
         {
-            var hash = Convert.ToHexString(await SHA256.HashDataAsync(source, cancellationToken).ConfigureAwait(false));
+            var hash = Convert.ToHexString(
+                await SHA256.HashDataAsync(source, cancellationToken).ConfigureAwait(false)
+            );
             key = new CacheKey(decoder.ToolPath, decoder.PluginsDirectory, decoder.Version, hash);
             lock (CacheLock)
             {
@@ -26,11 +31,16 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
             }
         }
 
-        using var decoded = await decoder.DecodeAsync(path, cancellationToken).ConfigureAwait(false);
+        using var decoded = await decoder
+            .DecodeAsync(path, cancellationToken)
+            .ConfigureAwait(false);
         using var xml = decoded.OpenRead();
         var references = CompiledGraphicReferences.Read(xml);
         // The copied RDF is what the tool actually read, even if a separate compile replaced the source.
-        key = key with { Hash = await decoded.GetSourceSha256Async(cancellationToken).ConfigureAwait(false) };
+        key = key with
+        {
+            Hash = await decoded.GetSourceSha256Async(cancellationToken).ConfigureAwait(false),
+        };
 
         lock (CacheLock)
         {
@@ -46,5 +56,10 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
         return references;
     }
 
-    private readonly record struct CacheKey(string Tool, string Plugins, string Version, string Hash);
+    private readonly record struct CacheKey(
+        string Tool,
+        string Plugins,
+        string Version,
+        string Hash
+    );
 }

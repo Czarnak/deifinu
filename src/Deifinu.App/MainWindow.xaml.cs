@@ -3,8 +3,8 @@ using System.Reflection;
 using System.Windows;
 using Deifinu.App.Bridge;
 using Deifinu.Core.Doctor;
-using Microsoft.Win32;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Win32;
 
 namespace Deifinu.App;
 
@@ -31,7 +31,8 @@ public partial class MainWindow : Window
                     "Deifinu",
                     "default-faceplate-registry.json"
                 ),
-                PickCompiledGraphicsFolder: () => Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
+                PickCompiledGraphicsFolder: () =>
+                    Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
             )
         );
         Loaded += OnLoaded;

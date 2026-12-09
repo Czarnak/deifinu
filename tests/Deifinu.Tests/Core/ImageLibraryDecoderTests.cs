@@ -16,8 +16,13 @@ public sealed class ImageLibraryDecoderTests
     [Fact]
     public void ReadsPngAndGzippedSvgWithoutChangingTheImageBytes()
     {
-        var svg = Encoding.UTF8.GetBytes("""<svg xmlns="http://www.w3.org/2000/svg" width="12.3px" height="25.4mm"/>""");
-        using var xml = Library(Entry("4", "PNG,5", Base64(Png)), Entry("7", "SVG,6", Base64(Gzip(svg))));
+        var svg = Encoding.UTF8.GetBytes(
+            """<svg xmlns="http://www.w3.org/2000/svg" width="12.3px" height="25.4mm"/>"""
+        );
+        using var xml = Library(
+            Entry("4", "PNG,5", Base64(Png)),
+            Entry("7", "SVG,6", Base64(Gzip(svg)))
+        );
 
         var result = ImageLibraryDecoder.Decode(xml);
 
@@ -36,7 +41,9 @@ public sealed class ImageLibraryDecoderTests
     {
         var svg = Encoding.UTF8.GetBytes($"<svg><!-- {new string('x', 30_000)} --></svg>");
         var encoded = Base64(svg);
-        using var xml = Library(Entry("4", "SVG,6", $"{encoded[..11]} \n <![CDATA[{encoded[11..]}]]>"));
+        using var xml = Library(
+            Entry("4", "SVG,6", $"{encoded[..11]} \n <![CDATA[{encoded[11..]}]]>")
+        );
 
         var result = ImageLibraryDecoder.Decode(xml);
 
@@ -90,7 +97,11 @@ public sealed class ImageLibraryDecoderTests
             Entry("4", "GIF,2", Base64(Png)),
             Entry("5", "SVG,6", Base64(Encoding.UTF8.GetBytes("<svg><unclosed></svg>"))),
             Entry("6", "SVG,6", Base64(Encoding.UTF8.GetBytes("<html/>"))),
-            Entry("7", "SVG,6", Base64(Encoding.UTF8.GetBytes("<!DOCTYPE svg [<!ENTITY x 'test'>]><svg>&x;</svg>"))),
+            Entry(
+                "7",
+                "SVG,6",
+                Base64(Encoding.UTF8.GetBytes("<!DOCTYPE svg [<!ENTITY x 'test'>]><svg>&x;</svg>"))
+            ),
             Entry("8", "PNG,5", ""),
             Entry("9", "PNG,5", "<unexpected/>"),
             Entry("10", "PNG,5", "YWJj=YWJj"),
@@ -103,7 +114,9 @@ public sealed class ImageLibraryDecoderTests
         Assert.Equal(11, Assert.Single(result.Graphics).Id);
         Assert.Equal(11, result.SkippedCount);
         Assert.Equal(11, result.Diagnostics.Count);
-        Assert.All(result.Diagnostics.Take(10), diagnostic => Assert.Equal("unreadable-graphic", diagnostic.Code));
+        Assert.All(result.Diagnostics.Take(10), diagnostic =>
+            Assert.Equal("unreadable-graphic", diagnostic.Code)
+        );
         Assert.Equal("invalid-graphic-id", result.Diagnostics[^1].Code);
     }
 
@@ -122,7 +135,10 @@ public sealed class ImageLibraryDecoderTests
 
         Assert.Equal(3, Assert.Single(result.Graphics).Id);
         Assert.Equal(4, result.SkippedCount);
-        Assert.Equal(new int?[] { 1, 2 }, result.Diagnostics.Where(x => x.Code == "duplicate-graphic-id").Select(x => x.Id));
+        Assert.Equal(
+            new int?[] { 1, 2 },
+            result.Diagnostics.Where(x => x.Code == "duplicate-graphic-id").Select(x => x.Id)
+        );
     }
 
     [Fact]
@@ -199,7 +215,11 @@ public sealed class ImageLibraryDecoderTests
             Entry("2", "PNG,5", Base64(Png))
         );
 
-        var result = ImageLibraryDecoder.Decode(xml, maximumTotalImageBytes: Png.Length, maximumEntries: 3);
+        var result = ImageLibraryDecoder.Decode(
+            xml,
+            maximumTotalImageBytes: Png.Length,
+            maximumEntries: 3
+        );
 
         Assert.Equal(2, Assert.Single(result.Graphics).Id);
         Assert.Equal(2, result.SkippedCount);
@@ -238,7 +258,10 @@ public sealed class ImageLibraryDecoderTests
         using var localized = Library(Entry("1", "PNG,5", "base64 intentionally ignored"));
 
         Assert.Null(ImageLibraryDecoder.InspectLanguageLibrary("imageLibrary_1033.rdf", empty));
-        var warning = ImageLibraryDecoder.InspectLanguageLibrary("imageLibrary_1033.rdf", localized);
+        var warning = ImageLibraryDecoder.InspectLanguageLibrary(
+            "imageLibrary_1033.rdf",
+            localized
+        );
         Assert.NotNull(warning);
         Assert.Equal("language-library-ignored", warning.Code);
         Assert.Contains("imageLibrary_1033.rdf", warning.Message);
@@ -263,7 +286,10 @@ public sealed class ImageLibraryDecoderTests
             Add("imageLibrary_1045.rdf", string.Empty);
             Add("imageLibrary_notes.rdf", "unrelated");
             Add("imageLibrary_1046.xml", "unrelated");
-            File.WriteAllText(Path.Combine(directory.FullName, "imageLibrary_1031.rdf"), "wrong directory");
+            File.WriteAllText(
+                Path.Combine(directory.FullName, "imageLibrary_1031.rdf"),
+                "wrong directory"
+            );
 
             var files = ImageLibraryFiles.Discover(directory.FullName);
 
@@ -286,18 +312,19 @@ public sealed class ImageLibraryDecoderTests
     }
 
     private static MemoryStream Library(params string[] entries) =>
-        new(Encoding.UTF8.GetBytes(
-            $"""
-            <RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
-              <globalCatalog><subcatalog xsi:type="ResourceLibrary"><subcatalog xsi:type="GraphicResourceLibrary">
-                {string.Concat(entries)}
-              </subcatalog></subcatalog></globalCatalog>
-            </RDF>
-            """
-        ));
+        new(
+            Encoding.UTF8.GetBytes(
+                $"""
+                <RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+                  <globalCatalog><subcatalog xsi:type="ResourceLibrary"><subcatalog xsi:type="GraphicResourceLibrary">
+                    {string.Concat(entries)}
+                  </subcatalog></subcatalog></globalCatalog>
+                </RDF>
+                """
+            )
+        );
 
-    private static string Entry(string id, string format, string encoded) =>
-        $"""
+    private static string Entry(string id, string format, string encoded) => $"""
         <element xsi:type="BinaryResourceLibraryEntryContainerElement">
           <data xsi:type="BinaryResourceLibraryEntry">
             <elementID>{id}</elementID>
@@ -317,7 +344,14 @@ public sealed class ImageLibraryDecoderTests
         return output.ToArray();
     }
 
-    private static void AssertGraphic(DecodedGraphic graphic, int id, string format, int? width, int? height, byte[] bytes)
+    private static void AssertGraphic(
+        DecodedGraphic graphic,
+        int id,
+        string format,
+        int? width,
+        int? height,
+        byte[] bytes
+    )
     {
         Assert.Equal(id, graphic.Id);
         Assert.Equal(format, graphic.Format);

@@ -12,7 +12,8 @@ internal static class VciScreenDependencyResolver
     public static IReadOnlyList<VciSessionScreen> Resolve(IReadOnlyList<VciScreenPackage> packages)
     {
         var screens = packages.Select(ReadScreen).OfType<Screen>().ToArray();
-        var byScope = screens.GroupBy(screen => screen.Scope, StringComparer.OrdinalIgnoreCase)
+        var byScope = screens
+            .GroupBy(screen => screen.Scope, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(
                 group => group.Key,
                 group => group.ToLookup(screen => screen.Name, StringComparer.OrdinalIgnoreCase),
@@ -24,8 +25,14 @@ internal static class VciScreenDependencyResolver
     private static Screen? ReadScreen(VciScreenPackage package)
     {
         var entries = VciSourceReader.Mapping(package.Screen.Document, "Screens")?.Children;
-        if (entries is not { Count: 1 } ||
-            entries.Single() is not { Key: YamlScalarNode { Value: { Length: > 0 } name }, Value: YamlMappingNode screen })
+        if (
+            entries is not { Count: 1 }
+            || entries.Single()
+                is not {
+                    Key: YamlScalarNode { Value: { Length: > 0 } name },
+                    Value: YamlMappingNode screen
+                }
+        )
         {
             return null;
         }
@@ -33,12 +40,15 @@ internal static class VciScreenDependencyResolver
         // When the path has several Screens directories, the device prefix chosen
         // by the workspace reader may identify an ancestor of several devices.
         var directories = package.Screen.Path[..(package.Screen.Path.LastIndexOf('/') + 1)];
-        var hasAmbiguousBoundary = directories.Split('/').Count(segment =>
-            segment.Equals("Screens", StringComparison.OrdinalIgnoreCase)
-        ) > 1;
-        var scope = !hasAmbiguousBoundary && package.DevicePath is { } device
-            ? "device:" + device
-            : "folder:" + directories;
+        var hasAmbiguousBoundary =
+            directories
+                .Split('/')
+                .Count(segment => segment.Equals("Screens", StringComparison.OrdinalIgnoreCase))
+            > 1;
+        var scope =
+            !hasAmbiguousBoundary && package.DevicePath is { } device
+                ? "device:" + device
+                : "folder:" + directories;
         return new(package, name, scope, screen);
     }
 
@@ -50,18 +60,24 @@ internal static class VciScreenDependencyResolver
         {
             if (reference.Target is null)
             {
-                diagnostics.Add($"{reference.Reason} target is computed or unsupported. Select the target screen manually.");
+                diagnostics.Add(
+                    $"{reference.Reason} target is computed or unsupported. Select the target screen manually."
+                );
                 continue;
             }
 
             var matches = byName[reference.Target].Take(2).ToArray();
             if (matches.Length == 0)
             {
-                diagnostics.Add($"{reference.Reason} target “{reference.Target}” was not found in the source device or folder.");
+                diagnostics.Add(
+                    $"{reference.Reason} target “{reference.Target}” was not found in the source device or folder."
+                );
             }
             else if (matches.Length > 1)
             {
-                diagnostics.Add($"{reference.Reason} target “{reference.Target}” is ambiguous. Select the target screen manually.");
+                diagnostics.Add(
+                    $"{reference.Reason} target “{reference.Target}” is ambiguous. Select the target screen manually."
+                );
             }
             else if (matches[0].Package.Screen.Path != screen.Package.Screen.Path)
             {
@@ -72,8 +88,10 @@ internal static class VciScreenDependencyResolver
         return new(
             screen.Package.Screen.Path,
             screen.Name,
-            dependencies.OrderBy(dependency => dependency.Path, StringComparer.Ordinal)
-                .ThenBy(dependency => dependency.Reason, StringComparer.Ordinal).ToArray(),
+            dependencies
+                .OrderBy(dependency => dependency.Path, StringComparer.Ordinal)
+                .ThenBy(dependency => dependency.Reason, StringComparer.Ordinal)
+                .ToArray(),
             diagnostics.Order(StringComparer.Ordinal).ToArray()
         );
     }
@@ -88,7 +106,9 @@ internal static class VciScreenDependencyResolver
         {
             if (module is not null)
             {
-                foreach (var reference in PopUpReferences(Encoding.UTF8.GetString(module.Content.Span)))
+                foreach (
+                    var reference in PopUpReferences(Encoding.UTF8.GetString(module.Content.Span))
+                )
                 {
                     yield return reference;
                 }
@@ -98,7 +118,10 @@ internal static class VciScreenDependencyResolver
 
     private static IEnumerable<Reference> WindowReferences(YamlMappingNode node)
     {
-        if ((VciSourceReader.Property(node, "ObjectType") as YamlScalarNode)?.Value == "HmiScreenWindow")
+        if (
+            (VciSourceReader.Property(node, "ObjectType") as YamlScalarNode)?.Value
+            == "HmiScreenWindow"
+        )
         {
             var target = VciSourceReader.Property(node, "Screen");
             if (target is YamlScalarNode { Value: { Length: > 0 } name })
@@ -178,7 +201,8 @@ internal static class VciScreenDependencyResolver
             var character = script[token.Start];
             if (character == ',' && depth == 0)
             {
-                return reader.Read(out var value)
+                return
+                    reader.Read(out var value)
                     && value.Kind == TokenKind.String
                     && reader.Read(out var end)
                     && (end.Is(script, ",") || end.Is(script, ")"))
@@ -191,7 +215,10 @@ internal static class VciScreenDependencyResolver
                 {
                     return null;
                 }
-                closers[depth++] = character == '(' ? ')' : character == '[' ? ']' : '}';
+                closers[depth++] =
+                    character == '(' ? ')'
+                    : character == '[' ? ']'
+                    : '}';
             }
             else if (character is ')' or ']' or '}')
             {
@@ -234,9 +261,20 @@ internal static class VciScreenDependencyResolver
                 result.Append(escape);
                 continue;
             }
-            var width = escape == 'u' ? 4 : escape == 'x' ? 2 : 0;
-            if (width == 0 || index + width >= value.Length ||
-                !ushort.TryParse(value.Slice(index + 1, width), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var code))
+            var width =
+                escape == 'u' ? 4
+                : escape == 'x' ? 2
+                : 0;
+            if (
+                width == 0
+                || index + width >= value.Length
+                || !ushort.TryParse(
+                    value.Slice(index + 1, width),
+                    NumberStyles.AllowHexSpecifier,
+                    CultureInfo.InvariantCulture,
+                    out var code
+                )
+            )
             {
                 return null;
             }
@@ -246,7 +284,13 @@ internal static class VciScreenDependencyResolver
         return result.ToString();
     }
 
-    private enum TokenKind { Punctuation, Word, String, Other }
+    private enum TokenKind
+    {
+        Punctuation,
+        Word,
+        String,
+        Other,
+    }
 
     private readonly record struct Token(int Start, int Length, TokenKind Kind)
     {
@@ -323,16 +367,20 @@ internal static class VciScreenDependencyResolver
             token = new(start, _position - start, kind);
             _afterValue = kind switch
             {
-                TokenKind.Word => !token.Is(script, "return") && !token.Is(script, "throw") && !token.Is(script, "case"),
+                TokenKind.Word => !token.Is(script, "return")
+                    && !token.Is(script, "throw")
+                    && !token.Is(script, "case"),
                 TokenKind.Punctuation => first is ')' or ']' or '}',
                 _ => true,
             };
             return true;
         }
 
-        private bool At(string text) => script.AsSpan(_position).StartsWith(text, StringComparison.Ordinal);
+        private bool At(string text) =>
+            script.AsSpan(_position).StartsWith(text, StringComparison.Ordinal);
 
-        private static bool WordCharacter(char value) => char.IsLetterOrDigit(value) || value is '_' or '$';
+        private static bool WordCharacter(char value) =>
+            char.IsLetterOrDigit(value) || value is '_' or '$';
 
         private bool SkipQuoted(char quote)
         {
@@ -354,7 +402,11 @@ internal static class VciScreenDependencyResolver
         private bool SkipRegularExpression()
         {
             var inSet = false;
-            for (var index = _position; index < script.Length && script[index] is not '\r' and not '\n'; index++)
+            for (
+                var index = _position;
+                index < script.Length && script[index] is not '\r' and not '\n';
+                index++
+            )
             {
                 var current = script[index];
                 if (current == '\\')
@@ -409,10 +461,19 @@ internal static class VciScreenDependencyResolver
                         current = script[_position++];
                         switch (current)
                         {
-                            case '{': braces++; break;
-                            case '}': braces--; break;
-                            case '\'': case '"': SkipQuoted(current); break;
-                            case (char)96: SkipTemplate(depth + 1); break;
+                            case '{':
+                                braces++;
+                                break;
+                            case '}':
+                                braces--;
+                                break;
+                            case '\'':
+                            case '"':
+                                SkipQuoted(current);
+                                break;
+                            case (char)96:
+                                SkipTemplate(depth + 1);
+                                break;
                         }
                     }
                 }
@@ -420,6 +481,12 @@ internal static class VciScreenDependencyResolver
         }
     }
 
-    private sealed record Screen(VciScreenPackage Package, string Name, string Scope, YamlMappingNode Properties);
+    private sealed record Screen(
+        VciScreenPackage Package,
+        string Name,
+        string Scope,
+        YamlMappingNode Properties
+    );
+
     private sealed record Reference(string? Target, string Reason);
 }

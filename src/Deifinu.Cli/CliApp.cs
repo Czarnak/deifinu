@@ -62,13 +62,19 @@ public sealed class CliApp(
                 return await GraphicsProbeAsync(compiledPath);
             case CliCommandKind.FaceplatesAdd
                 when command.FaceplateOptions is { CaptureDirectory: { } capture } add:
-                return WithFaceplateRegistry(add.RegistryDirectory, registry => AddFaceplates(registry, capture));
-            case CliCommandKind.FaceplatesList
-                when command.FaceplateOptions is { } list:
-                return WithFaceplateRegistry(list.RegistryDirectory, registry => ListFaceplates(registry, command.Json));
+                return WithFaceplateRegistry(add.RegistryDirectory, registry =>
+                    AddFaceplates(registry, capture)
+                );
+            case CliCommandKind.FaceplatesList when command.FaceplateOptions is { } list:
+                return WithFaceplateRegistry(list.RegistryDirectory, registry =>
+                    ListFaceplates(registry, command.Json)
+                );
             case CliCommandKind.FaceplatesSelect
-                when command.FaceplateOptions is { ContainedType: { } type, ContentHash: { } hash } select:
-                return WithFaceplateRegistry(select.RegistryDirectory, registry => SelectFaceplate(registry, type, hash));
+                when command.FaceplateOptions
+                    is { ContainedType: { } type, ContentHash: { } hash } select:
+                return WithFaceplateRegistry(select.RegistryDirectory, registry =>
+                    SelectFaceplate(registry, type, hash)
+                );
             case CliCommandKind.Help:
                 output.WriteLine(Usage);
                 return Success;
@@ -117,7 +123,14 @@ public sealed class CliApp(
         if (json)
         {
             output.WriteLine(
-                ProtocolJson.Serialize(new { workspace.Language, workspace.Inventory, workspace.Diagnostics })
+                ProtocolJson.Serialize(
+                    new
+                    {
+                        workspace.Language,
+                        workspace.Inventory,
+                        workspace.Diagnostics,
+                    }
+                )
             );
         }
         else
@@ -135,7 +148,9 @@ public sealed class CliApp(
 
             foreach (var diagnostic in workspace.Diagnostics)
             {
-                error.WriteLine($"Error ({diagnostic.Code}) in {diagnostic.Path}: {diagnostic.Message}");
+                error.WriteLine(
+                    $"Error ({diagnostic.Code}) in {diagnostic.Path}: {diagnostic.Message}"
+                );
             }
         }
 
@@ -147,35 +162,55 @@ public sealed class CliApp(
         try
         {
             var document = VciSessionDocument.Read(workspacePath);
-            var selected = options.Selected.Count > 0
-                ? options.Selected
-                : document.Screens.Select(screen => screen.Path).ToArray();
+            var selected =
+                options.Selected.Count > 0
+                    ? options.Selected
+                    : document.Screens.Select(screen => screen.Path).ToArray();
             var registry = options.RegistryDirectory is { } directory
                 ? FaceplateRegistry.Open(directory)
                 : null;
-            var compiled = options.CompiledPath is { } path ? new VciCompiledGraphicsOptions(path) : null;
+            var compiled = options.CompiledPath is { } path
+                ? new VciCompiledGraphicsOptions(path)
+                : null;
             string destination;
             VciGraphicsReport? graphics;
             if (options.Zip)
             {
                 (destination, graphics) = VciBundleArchive.WriteWithReport(
-                    document, options.Destination, selected, options.Excluded, registry, compiled
+                    document,
+                    options.Destination,
+                    selected,
+                    options.Excluded,
+                    registry,
+                    compiled
                 );
             }
             else
             {
-                var bundle = document.Write(options.Destination, selected, options.Excluded, registry, compiled);
+                var bundle = document.Write(
+                    options.Destination,
+                    selected,
+                    options.Excluded,
+                    registry,
+                    compiled
+                );
                 (destination, graphics) = (bundle.DirectoryPath, bundle.Graphics);
             }
             output.WriteLine($"Bundle written to {destination}");
             if (graphics is not null)
             {
-                var skipped = graphics.Truncated ? $"at least {graphics.Skipped}" : $"{graphics.Skipped}";
-                output.WriteLine($"Graphics: {graphics.Written} written, {graphics.Named} named, {graphics.Unnamed} unnamed, {skipped} skipped, {graphics.Diagnostics} diagnostics.");
+                var skipped = graphics.Truncated
+                    ? $"at least {graphics.Skipped}"
+                    : $"{graphics.Skipped}";
+                output.WriteLine(
+                    $"Graphics: {graphics.Written} written, {graphics.Named} named, {graphics.Unnamed} unnamed, {skipped} skipped, {graphics.Diagnostics} diagnostics."
+                );
             }
             if (graphics?.Lists is { } lists)
             {
-                output.WriteLine($"Resource lists: {lists.TextLists} text, {lists.GraphicLists} graphic, {lists.Diagnostics} diagnostics.");
+                output.WriteLine(
+                    $"Resource lists: {lists.TextLists} text, {lists.GraphicLists} graphic, {lists.Diagnostics} diagnostics."
+                );
             }
             return Success;
         }
@@ -193,12 +228,15 @@ public sealed class CliApp(
             var decoder = new Rdf2XmlDecoder();
             var probe = await new CompiledHmiLocator(decoder).ProbeAsync(savedPath);
             output.WriteLine($"Device: {probe.Device.Device}");
-            output.WriteLine($"Compiled at: {probe.Device.CompiledAt?.ToString("O") ?? "(unknown)"}");
+            output.WriteLine(
+                $"Compiled at: {probe.Device.CompiledAt?.ToString("O") ?? "(unknown)"}"
+            );
             output.WriteLine($"Tool: RDF2XML {decoder.Version}");
             output.WriteLine($"Images: {probe.ImageCount}");
             return Success;
         }
-        catch (Exception exception) when (IsFileError(exception) || exception is System.Xml.XmlException)
+        catch (Exception exception)
+            when (IsFileError(exception) || exception is System.Xml.XmlException)
         {
             error.WriteLine($"Error probing compiled graphics: {exception.Message}");
             return Failure;
@@ -206,8 +244,13 @@ public sealed class CliApp(
     }
 
     private static bool IsFileError(Exception exception) =>
-        exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException
-            or InvalidDataException or JsonException;
+        exception
+            is IOException
+                or UnauthorizedAccessException
+                or ArgumentException
+                or NotSupportedException
+                or InvalidDataException
+                or JsonException;
 
     private int WithFaceplateRegistry(string directory, Func<FaceplateRegistry, int> run)
     {
@@ -237,15 +280,17 @@ public sealed class CliApp(
 
     private int ListFaceplates(FaceplateRegistry registry, bool json)
     {
-        var entries = registry.Entries.Select(entry => new
-        {
-            entry.Type,
-            entry.Version,
-            entry.ContainedType,
-            entry.ContentHash,
-            entry.VersionGuid,
-            entry.MissingGraphics,
-        }).ToArray();
+        var entries = registry
+            .Entries.Select(entry => new
+            {
+                entry.Type,
+                entry.Version,
+                entry.ContainedType,
+                entry.ContentHash,
+                entry.VersionGuid,
+                entry.MissingGraphics,
+            })
+            .ToArray();
         if (json)
         {
             output.WriteLine(ProtocolJson.Serialize(new { registry.Name, Entries = entries }));
@@ -260,7 +305,11 @@ public sealed class CliApp(
         return Success;
     }
 
-    private int SelectFaceplate(FaceplateRegistry registry, string containedType, string contentHash)
+    private int SelectFaceplate(
+        FaceplateRegistry registry,
+        string containedType,
+        string contentHash
+    )
     {
         registry.Select(containedType, contentHash);
         output.WriteLine($"Selected {containedType} at {contentHash}.");

@@ -42,17 +42,26 @@ public sealed class HostBridge(
                 HostMethods.Info => RpcResponse.Success(request.Id, Info()),
                 HostMethods.Doctor => RpcResponse.Success(request.Id, runDoctor()),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
-                HostMethods.PickCompiledGraphicsFolder when _vci is not null => _vci.PickCompiledGraphicsFolder(request),
+                HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
+                    _vci.PickCompiledGraphicsFolder(request),
                 HostMethods.PlanVciSession when _vci is not null => _vci.Plan(request),
                 HostMethods.BuildVciSession when _vci is not null => _vci.Build(request),
                 HostMethods.ReadVciSessionFile when _vci is not null => _vci.ReadFile(request),
                 HostMethods.ExportVciSession when _vci is not null => _vci.Export(request),
                 HostMethods.GetFaceplateRegistry when _vci is not null => _vci.GetRegistry(request),
-                HostMethods.PickFaceplateRegistry when _vci is not null => _vci.PickRegistry(request),
-                HostMethods.ImportFaceplateCapture when _vci is not null => _vci.ImportCapture(request),
-                HostMethods.RememberFaceplateRegistry when _vci is not null => _vci.RememberRegistry(request),
-                HostMethods.ClearFaceplateRegistry when _vci is not null => _vci.ClearRegistry(request),
-                HostMethods.ChooseFaceplateContent when _vci is not null => _vci.ChooseFaceplateContent(request),
+                HostMethods.PickFaceplateRegistry when _vci is not null => _vci.PickRegistry(
+                    request
+                ),
+                HostMethods.ImportFaceplateCapture when _vci is not null => _vci.ImportCapture(
+                    request
+                ),
+                HostMethods.RememberFaceplateRegistry when _vci is not null =>
+                    _vci.RememberRegistry(request),
+                HostMethods.ClearFaceplateRegistry when _vci is not null => _vci.ClearRegistry(
+                    request
+                ),
+                HostMethods.ChooseFaceplateContent when _vci is not null =>
+                    _vci.ChooseFaceplateContent(request),
                 _ => RpcResponse.Failure(
                     request.Id,
                     ErrorCodes.UnknownMethod,

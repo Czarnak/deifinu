@@ -46,7 +46,8 @@ public sealed class FaceplateCapture
         var reader = new FaceplateFileReader();
         foreach (var family in FaceplateFileReader.Directories(root))
         {
-            var versions = FaceplateFileReader.Directories(family)
+            var versions = FaceplateFileReader
+                .Directories(family)
                 .Where(version => version.Name.StartsWith('v'))
                 .ToArray();
             if (versions.Length == 0)
@@ -64,11 +65,17 @@ public sealed class FaceplateCapture
                     var definition = reader.Read(version.FullName, family.Name + ".json");
                     var xml = reader.TryRead(version.FullName, family.Name + ".xml");
                     var entry = FaceplatePackage.Read(
-                        reader, version.FullName, definition, xml, FindGuid(metadata, versionNumber)
+                        reader,
+                        version.FullName,
+                        definition,
+                        xml,
+                        FindGuid(metadata, versionNumber)
                     );
                     if (entry.Type != family.Name || entry.Version != versionNumber)
                     {
-                        throw new IOException("Definition identity does not match its capture directory.");
+                        throw new IOException(
+                            "Definition identity does not match its capture directory."
+                        );
                     }
                     entries.Add(entry);
                     foreach (var missing in entry.MissingGraphics)
@@ -76,7 +83,8 @@ public sealed class FaceplateCapture
                         diagnostics.Add(new(relative, "Declared graphic is missing: " + missing));
                     }
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+                catch (Exception error)
+                    when (error is IOException or UnauthorizedAccessException or JsonException)
                 {
                     diagnostics.Add(new(relative, error.Message));
                 }
@@ -110,9 +118,12 @@ public sealed class FaceplateCapture
                 return document;
             }
             document.Dispose();
-            throw new IOException("Library metadata identity does not match its capture directory.");
+            throw new IOException(
+                "Library metadata identity does not match its capture directory."
+            );
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception error)
+            when (error is IOException or UnauthorizedAccessException or JsonException)
         {
             diagnostics.Add(new(family.Name + "/_type.json", error.Message));
             return null;
@@ -121,18 +132,24 @@ public sealed class FaceplateCapture
 
     private static Guid? FindGuid(JsonDocument? metadata, string version)
     {
-        if (metadata is null
+        if (
+            metadata is null
             || metadata.RootElement.ValueKind != JsonValueKind.Object
             || !metadata.RootElement.TryGetProperty("versions", out var versions)
-            || versions.ValueKind != JsonValueKind.Array)
+            || versions.ValueKind != JsonValueKind.Array
+        )
         {
             return null;
         }
-        var candidates = versions.EnumerateArray()
+        var candidates = versions
+            .EnumerateArray()
             .Where(entry => FaceplatePackage.String(entry, "versionNumber") == version)
             .ToArray();
-        return candidates.Length == 1 && Guid.TryParse(FaceplatePackage.String(candidates[0], "Guid"), out var guid)
-            ? guid : null;
+        return
+            candidates.Length == 1
+            && Guid.TryParse(FaceplatePackage.String(candidates[0], "Guid"), out var guid)
+            ? guid
+            : null;
     }
 }
 
@@ -153,10 +170,17 @@ internal static class FaceplatePackage
         var type = String(root, "type");
         var version = String(root, "version");
         var token = String(root, "compiledName");
-        if (string.IsNullOrWhiteSpace(type) || version is null || token is null || !IsVersion(version)
-            || token != type + "_V_" + version.Replace('.', '_'))
+        if (
+            string.IsNullOrWhiteSpace(type)
+            || version is null
+            || token is null
+            || !IsVersion(version)
+            || token != type + "_V_" + version.Replace('.', '_')
+        )
         {
-            throw new IOException("Definition lacks an exact type, version and matching compiled token.");
+            throw new IOException(
+                "Definition lacks an exact type, version and matching compiled token."
+            );
         }
         var files = new List<FaceplateFile> { new(FaceplateEntry.DefinitionPath, definition) };
         if (xml is { } sourceXml)
@@ -195,8 +219,13 @@ internal static class FaceplatePackage
             }
         }
         return new FaceplateEntry(
-            type, version, token, Convert.ToHexStringLower(hash.GetHashAndReset()), guid,
-            files.AsReadOnly(), missing.AsReadOnly()
+            type,
+            version,
+            token,
+            Convert.ToHexStringLower(hash.GetHashAndReset()),
+            guid,
+            files.AsReadOnly(),
+            missing.AsReadOnly()
         );
     }
 
@@ -230,9 +259,11 @@ internal static class FaceplatePackage
         {
             foreach (var property in node.EnumerateObject())
             {
-                if (property.NameEquals("graphic")
+                if (
+                    property.NameEquals("graphic")
                     && property.Value.ValueKind == JsonValueKind.String
-                    && property.Value.GetString() is { Length: > 0 } name)
+                    && property.Value.GetString() is { Length: > 0 } name
+                )
                 {
                     var path = name.Replace('\\', '/');
                     if (!path.StartsWith("graphics/", StringComparison.Ordinal))
@@ -249,14 +280,22 @@ internal static class FaceplatePackage
         }
     }
 
-    private static void WriteCanonical(JsonElement element, Utf8JsonWriter writer, bool rootObject = false)
+    private static void WriteCanonical(
+        JsonElement element,
+        Utf8JsonWriter writer,
+        bool rootObject = false
+    )
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
                 writer.WriteStartObject();
                 string? previous = null;
-                foreach (var property in element.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
+                foreach (
+                    var property in element
+                        .EnumerateObject()
+                        .OrderBy(property => property.Name, StringComparer.Ordinal)
+                )
                 {
                     if (property.Name == previous)
                     {
@@ -301,16 +340,22 @@ internal sealed class FaceplateFileReader
     private int _bytesRemaining = 128 * 1024 * 1024;
 
     public ReadOnlyMemory<byte> Read(string directory, string relativePath) =>
-        TryRead(directory, relativePath) ?? throw new FileNotFoundException("Required faceplate file is missing.");
+        TryRead(directory, relativePath)
+        ?? throw new FileNotFoundException("Required faceplate file is missing.");
 
     public ReadOnlyMemory<byte>? TryRead(string directory, string relativePath)
     {
         var segments = relativePath.Split('/');
         foreach (var segment in segments)
         {
-            if (segment.Length == 0 || segment is "." or ".." || segment.EndsWith(' ')
-                || segment.EndsWith('.') || segment.Any(char.IsControl)
-                || segment.IndexOfAny(['\\', ':', '"', '<', '>', '|', '?', '*']) >= 0)
+            if (
+                segment.Length == 0
+                || segment is "." or ".."
+                || segment.EndsWith(' ')
+                || segment.EndsWith('.')
+                || segment.Any(char.IsControl)
+                || segment.IndexOfAny(['\\', ':', '"', '<', '>', '|', '?', '*']) >= 0
+            )
             {
                 throw new IOException("Faceplate file has an unsafe relative path.");
             }
@@ -349,9 +394,14 @@ internal sealed class FaceplateFileReader
     }
 
     public static IEnumerable<DirectoryInfo> Directories(DirectoryInfo parent) =>
-        parent.EnumerateDirectories("*", new EnumerationOptions
-        {
-            AttributesToSkip = FileAttributes.ReparsePoint,
-            IgnoreInaccessible = false,
-        }).OrderBy(child => child.Name, StringComparer.Ordinal);
+        parent
+            .EnumerateDirectories(
+                "*",
+                new EnumerationOptions
+                {
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                    IgnoreInaccessible = false,
+                }
+            )
+            .OrderBy(child => child.Name, StringComparer.Ordinal);
 }

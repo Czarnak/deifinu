@@ -14,10 +14,14 @@ internal sealed class TiaChecks(
 {
     public CheckOutcome Installation()
     {
-        var found = Candidates().FirstOrDefault(candidate =>
-            files.DirectoryExists(candidate.Root)
-            && (candidate.Root != candidate.ApiDirectory || Problems(candidate.ApiDirectory).Count == 0)
-        );
+        var found = Candidates()
+            .FirstOrDefault(candidate =>
+                files.DirectoryExists(candidate.Root)
+                && (
+                    candidate.Root != candidate.ApiDirectory
+                    || Problems(candidate.ApiDirectory).Count == 0
+                )
+            );
 
         return found is null
             ? CheckOutcome.Fail(
@@ -58,7 +62,9 @@ internal sealed class TiaChecks(
 
     public CheckOutcome FaceplateTool()
     {
-        var toolPath = Rdf2XmlDecoder.ResolveToolPath(environment.GetVariable(Rdf2XmlDecoder.ToolPathVariable));
+        var toolPath = Rdf2XmlDecoder.ResolveToolPath(
+            environment.GetVariable(Rdf2XmlDecoder.ToolPathVariable)
+        );
         if (!files.FileExists(toolPath))
         {
             return CheckOutcome.Warn(
@@ -68,15 +74,21 @@ internal sealed class TiaChecks(
         }
 
         var version = Rdf2XmlDecoder.ReadVersion(toolPath);
-        return CheckOutcome.Pass(version is null ? $"Found at {toolPath}." : $"Version {version} at {toolPath}.");
+        return CheckOutcome.Pass(
+            version is null ? $"Found at {toolPath}." : $"Version {version} at {toolPath}."
+        );
     }
 
     private List<string> Problems(string directory) =>
         OpennessDirectory.Problems(directory, files.FileExists, files.GetAssemblyName);
 
     private IEnumerable<OpennessCandidate> Candidates() =>
-        OpennessDirectory.Candidates(
-            environment.GetVariable,
-            view => registry.GetValue(RegistryHive.LocalMachine, view, OpennessDirectory.RegistrySubKey, "INSTALLPATH") as string
+        OpennessDirectory.Candidates(environment.GetVariable, view =>
+            registry.GetValue(
+                RegistryHive.LocalMachine,
+                view,
+                OpennessDirectory.RegistrySubKey,
+                "INSTALLPATH"
+            ) as string
         );
 }

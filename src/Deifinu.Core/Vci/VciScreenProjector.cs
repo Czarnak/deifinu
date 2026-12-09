@@ -73,8 +73,14 @@ public static class VciScreenProjector
     public static VciScreenView Project(VciScreenPackage package)
     {
         var screens = VciSourceReader.Mapping(package.Screen.Document, "Screens");
-        if (screens?.Children is not { Count: 1 } screen
-            || screen.First() is not { Key: YamlScalarNode { Value: { Length: > 0 } name }, Value: YamlMappingNode data })
+        if (
+            screens?.Children is not { Count: 1 } screen
+            || screen.First()
+                is not {
+                    Key: YamlScalarNode { Value: { Length: > 0 } name },
+                    Value: YamlMappingNode data
+                }
+        )
         {
             throw new InvalidDataException($"Expected one named screen in {package.Screen.Path}.");
         }
@@ -114,7 +120,13 @@ public static class VciScreenProjector
                 _ => "Unknown",
             };
             var type = Scalar(data, "ObjectType") ?? fallbackType;
-            var visible = parentVisible && !string.Equals(Scalar(data, "Visible"), "false", StringComparison.OrdinalIgnoreCase);
+            var visible =
+                parentVisible
+                && !string.Equals(
+                    Scalar(data, "Visible"),
+                    "false",
+                    StringComparison.OrdinalIgnoreCase
+                );
             var transform = parentTransform;
             VciScreenGeometry? geometry = null;
             if (kind is "item" or "group")
@@ -128,7 +140,9 @@ public static class VciScreenProjector
 
                 if (!BoxTypes.Contains(type) && !IsShape(type) && _unknownTypes.Add(type))
                 {
-                    Diagnostics.Add($"Object type {type} has no dedicated wireframe. Available bounds are used.");
+                    Diagnostics.Add(
+                        $"Object type {type} has no dedicated wireframe. Available bounds are used."
+                    );
                 }
                 if (geometry is null)
                 {
@@ -140,21 +154,24 @@ public static class VciScreenProjector
             var children = new List<VciScreenNode>();
             if (VciSourceReader.Property(data, collection) is YamlMappingNode mapping)
             {
-                var childTransform =
-                    kind is "screen" or "layer"
-                        ? transform
-                        : transform.Translate(Number(data, "Left") ?? 0, Number(data, "Top") ?? 0);
+                var childTransform = kind is "screen" or "layer"
+                    ? transform
+                    : transform.Translate(Number(data, "Left") ?? 0, Number(data, "Top") ?? 0);
                 foreach (var (key, value) in mapping.Children)
                 {
-                    if (key is not YamlScalarNode { Value: { Length: > 0 } childName } || value is not YamlMappingNode child)
+                    if (
+                        key is not YamlScalarNode { Value: { Length: > 0 } childName }
+                        || value is not YamlMappingNode child
+                    )
                     {
                         Diagnostics.Add($"{name} contains a malformed {collection} entry.");
                         continue;
                     }
 
-                    var childKind = kind == "screen"
-                        ? "layer"
-                        : Scalar(child, "ObjectType") == "HmiGroup" ? "group" : "item";
+                    var childKind =
+                        kind == "screen" ? "layer"
+                        : Scalar(child, "ObjectType") == "HmiGroup" ? "group"
+                        : "item";
                     children.Add(Node(childName, child, childKind, visible, childTransform));
                 }
             }
@@ -184,12 +201,17 @@ public static class VciScreenProjector
                 return value;
             }
 
-            Diagnostics.Add($"Screen {property.ToLowerInvariant()} is missing or invalid. The wireframe uses object bounds.");
+            Diagnostics.Add(
+                $"Screen {property.ToLowerInvariant()} is missing or invalid. The wireframe uses object bounds."
+            );
             return MaximumExtent(root, maximum);
         }
     }
 
-    private static double MaximumExtent(VciScreenNode node, Func<VciScreenGeometry, double> coordinate)
+    private static double MaximumExtent(
+        VciScreenNode node,
+        Func<VciScreenGeometry, double> coordinate
+    )
     {
         var extent = node.Geometry is { } geometry ? coordinate(geometry) : 1;
         if (!double.IsFinite(extent) || extent < 1)
@@ -204,8 +226,16 @@ public static class VciScreenProjector
     }
 
     private static bool IsShape(string type) =>
-        type is "HmiLine" or "HmiPolyline" or "HmiPolygon" or "HmiCircle" or "HmiEllipse"
-            or "HmiCircularArc" or "HmiEllipticalArc" or "HmiCircleSegment" or "HmiEllipseSegment";
+        type
+            is "HmiLine"
+                or "HmiPolyline"
+                or "HmiPolygon"
+                or "HmiCircle"
+                or "HmiEllipse"
+                or "HmiCircularArc"
+                or "HmiEllipticalArc"
+                or "HmiCircleSegment"
+                or "HmiEllipseSegment";
 
     private static VciScreenGeometry? LocalGeometry(YamlMappingNode data, string type) =>
         type switch
@@ -223,18 +253,27 @@ public static class VciScreenProjector
     {
         var x = Coordinate(data, "Left");
         var y = Coordinate(data, "Top");
-        return x is { } left && y is { } top
-            && Number(data, "Width") is { } width && width >= 0
-            && Number(data, "Height") is { } height && height >= 0
+        return
+            x is { } left
+            && y is { } top
+            && Number(data, "Width") is { } width
+            && width >= 0
+            && Number(data, "Height") is { } height
+            && height >= 0
             ? new VciScreenGeometry(kind, left, top, width, height, null)
             : null;
     }
 
     private static VciScreenGeometry? Line(YamlMappingNode data)
     {
-        if (Coordinate(data, "Left") is not { } left || Coordinate(data, "Top") is not { } top
-            || Coordinate(data, "X1") is not { } x1 || Coordinate(data, "Y1") is not { } y1
-            || Coordinate(data, "X2") is not { } x2 || Coordinate(data, "Y2") is not { } y2)
+        if (
+            Coordinate(data, "Left") is not { } left
+            || Coordinate(data, "Top") is not { } top
+            || Coordinate(data, "X1") is not { } x1
+            || Coordinate(data, "Y1") is not { } y1
+            || Coordinate(data, "X2") is not { } x2
+            || Coordinate(data, "Y2") is not { } y2
+        )
         {
             return null;
         }
@@ -243,9 +282,12 @@ public static class VciScreenProjector
 
     private static VciScreenGeometry? Polyline(YamlMappingNode data, string kind, int minimumPoints)
     {
-        if (Coordinate(data, "Left") is not { } left || Coordinate(data, "Top") is not { } top
+        if (
+            Coordinate(data, "Left") is not { } left
+            || Coordinate(data, "Top") is not { } top
             || VciSourceReader.Property(data, "Points") is not YamlSequenceNode sequence
-            || sequence.Children.Count < minimumPoints)
+            || sequence.Children.Count < minimumPoints
+        )
         {
             return null;
         }
@@ -253,9 +295,12 @@ public static class VciScreenProjector
         var points = new List<VciScreenPoint>(sequence.Children.Count);
         foreach (var child in sequence.Children)
         {
-            if (child is not YamlScalarNode { Value: { } point }
+            if (
+                child is not YamlScalarNode { Value: { } point }
                 || point.Split(',') is not [var x, var y]
-                || ParseNumber(x) is not { } pointX || ParseNumber(y) is not { } pointY)
+                || ParseNumber(x) is not { } pointX
+                || ParseNumber(y) is not { } pointY
+            )
             {
                 return null;
             }
@@ -267,9 +312,14 @@ public static class VciScreenProjector
     private static VciScreenGeometry? Ellipse(YamlMappingNode data, string kind)
     {
         var radius = Number(data, "Radius");
-        if (Number(data, "CenterX") is not { } x || Number(data, "CenterY") is not { } y
-            || (Number(data, "RadiusX") ?? radius) is not { } rx || rx <= 0
-            || (Number(data, "RadiusY") ?? radius) is not { } ry || ry <= 0)
+        if (
+            Number(data, "CenterX") is not { } x
+            || Number(data, "CenterY") is not { } y
+            || (Number(data, "RadiusX") ?? radius) is not { } rx
+            || rx <= 0
+            || (Number(data, "RadiusY") ?? radius) is not { } ry
+            || ry <= 0
+        )
         {
             return kind == "ellipse" ? Box(data, kind) : null;
         }
@@ -287,7 +337,12 @@ public static class VciScreenProjector
     }
 
     private static IReadOnlyList<VciScreenPoint> EllipsePoints(
-        double x, double y, double rx, double ry, double start, double range
+        double x,
+        double y,
+        double rx,
+        double ry,
+        double start,
+        double range
     )
     {
         var steps = Math.Max(1, (int)Math.Ceiling(Math.Abs(range) / 8));
@@ -300,7 +355,11 @@ public static class VciScreenProjector
         return points;
     }
 
-    private static Transform WithRotation(Transform transform, YamlMappingNode data, VciScreenGeometry geometry)
+    private static Transform WithRotation(
+        Transform transform,
+        YamlMappingNode data,
+        VciScreenGeometry geometry
+    )
     {
         if (Number(data, "RotationAngle") is not { } degrees || degrees % 360 == 0)
         {
@@ -335,15 +394,27 @@ public static class VciScreenProjector
             var y = local.Y;
             var right = x + local.Width;
             var bottom = y + local.Height;
-            IReadOnlyList<VciScreenPoint> boundary = local.Kind == "ellipse"
-                ? EllipsePoints(x + local.Width / 2, y + local.Height / 2, local.Width / 2, local.Height / 2, 0, 360)
-                : [new(x, y), new(right, y), new(right, bottom), new(x, bottom)];
+            IReadOnlyList<VciScreenPoint> boundary =
+                local.Kind == "ellipse"
+                    ? EllipsePoints(
+                        x + local.Width / 2,
+                        y + local.Height / 2,
+                        local.Width / 2,
+                        local.Height / 2,
+                        0,
+                        360
+                    )
+                    : [new(x, y), new(right, y), new(right, bottom), new(x, bottom)];
             return FromPoints("polygon", boundary.Select(transform.Apply).ToArray());
         }
 
         var topLeft = transform.Apply(new(local.X, local.Y));
         return double.IsFinite(topLeft.X + local.Width) && double.IsFinite(topLeft.Y + local.Height)
-            ? local with { X = topLeft.X, Y = topLeft.Y }
+            ? local with
+            {
+                X = topLeft.X,
+                Y = topLeft.Y,
+            }
             : null;
     }
 
@@ -362,7 +433,10 @@ public static class VciScreenProjector
             : null;
     }
 
-    private static IReadOnlyDictionary<string, object?> Properties(YamlMappingNode map, string? excluded = null)
+    private static IReadOnlyDictionary<string, object?> Properties(
+        YamlMappingNode map,
+        string? excluded = null
+    )
     {
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var (key, value) in map.Children)
@@ -381,18 +455,23 @@ public static class VciScreenProjector
     }
 
     // Tag and list names are free text: a tag may be named True, 1 or null.
-    private static readonly HashSet<string> NameKeys = new(StringComparer.Ordinal) { "Tag", "ResourceList" };
+    private static readonly HashSet<string> NameKeys = new(StringComparer.Ordinal)
+    {
+        "Tag",
+        "ResourceList",
+    };
 
     private static string? NameScalar(YamlScalarNode node) =>
         node.Style == ScalarStyle.Plain && node.Value is null or "" or "~" ? null : node.Value;
 
-    private static object? PropertyValue(YamlNode node) => node switch
-    {
-        YamlMappingNode mapping => Properties(mapping),
-        YamlSequenceNode sequence => sequence.Children.Select(PropertyValue).ToArray(),
-        YamlScalarNode scalar => PropertyScalar(scalar),
-        _ => null,
-    };
+    private static object? PropertyValue(YamlNode node) =>
+        node switch
+        {
+            YamlMappingNode mapping => Properties(mapping),
+            YamlSequenceNode sequence => sequence.Children.Select(PropertyValue).ToArray(),
+            YamlScalarNode scalar => PropertyScalar(scalar),
+            _ => null,
+        };
 
     private static object? PropertyScalar(YamlScalarNode node)
     {
@@ -409,7 +488,13 @@ public static class VciScreenProjector
         {
             return boolean;
         }
-        return long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer)
+        return
+            long.TryParse(
+                value,
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture,
+                out var integer
+            )
             && integer is >= -9_007_199_254_740_991 and <= 9_007_199_254_740_991
             && value == integer.ToString(CultureInfo.InvariantCulture)
             ? integer
@@ -422,11 +507,14 @@ public static class VciScreenProjector
     private static double? Coordinate(YamlMappingNode data, string name) =>
         VciSourceReader.Property(data, name) is null ? 0 : Number(data, name);
 
-    private static double? Number(YamlMappingNode data, string name) => ParseNumber(Scalar(data, name));
+    private static double? Number(YamlMappingNode data, string name) =>
+        ParseNumber(Scalar(data, name));
 
     private static double? ParseNumber(string? text) =>
         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
-        && double.IsFinite(number) ? number : null;
+        && double.IsFinite(number)
+            ? number
+            : null;
 
     private static double Radians(double degrees) => (degrees % 360) * (Math.PI / 180);
 
@@ -448,10 +536,9 @@ public static class VciScreenProjector
         {
             var cos = Math.Cos(angle);
             var sin = Math.Sin(angle);
-            var offset = Apply(new(
-                (1 - cos) * pivot.X + sin * pivot.Y,
-                (1 - cos) * pivot.Y - sin * pivot.X
-            ));
+            var offset = Apply(
+                new((1 - cos) * pivot.X + sin * pivot.Y, (1 - cos) * pivot.Y - sin * pivot.X)
+            );
             return new(Cos * cos - Sin * sin, Sin * cos + Cos * sin, offset.X, offset.Y);
         }
     }

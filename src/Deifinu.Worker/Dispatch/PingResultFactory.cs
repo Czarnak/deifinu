@@ -10,10 +10,9 @@ public static class PingResultFactory
 {
     public static PingResult Create(Assembly workerAssembly)
     {
-        var version =
-            workerAssembly
-                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
-                ?.InformationalVersion
+        var version = workerAssembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion
             ?? workerAssembly.GetName().Version?.ToString()
             ?? "unknown";
 

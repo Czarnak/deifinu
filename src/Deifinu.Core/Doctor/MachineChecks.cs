@@ -47,8 +47,7 @@ internal sealed class MachineChecks(
     {
         const string fix =
             "Install Microsoft .NET Framework 4.8 through Windows Update or from the Microsoft website.";
-        var release =
-            ReadNetFrameworkRelease(RegistryView.Registry64)
+        var release = ReadNetFrameworkRelease(RegistryView.Registry64)
             ?? ReadNetFrameworkRelease(RegistryView.Registry32);
 
         return release switch

@@ -6,7 +6,14 @@ using System.Xml;
 
 namespace Deifinu.Core.Graphics;
 
-public sealed record DecodedGraphic(int Id, string Format, int? Width, int? Height, byte[] Data, string Sha256);
+public sealed record DecodedGraphic(
+    int Id,
+    string Format,
+    int? Width,
+    int? Height,
+    byte[] Data,
+    string Sha256
+);
 
 /// <summary>When truncated, the skipped count is a lower bound.</summary>
 public sealed record ImageLibraryDecodeResult(
@@ -20,6 +27,7 @@ public sealed record ImageLibraryDecodeResult(
 public static class ImageLibraryDecoder
 {
     public const int DefaultMaximumImageBytes = 32 * 1024 * 1024;
+
     // Keep these ceilings in step with the maximum bundle size and entry count.
     public const long DefaultMaximumTotalImageBytes = 128L * 1024 * 1024;
     public const int DefaultMaximumEntries = 8192;
@@ -57,10 +65,12 @@ public static class ImageLibraryDecoder
 
             if (entriesRead == maximumEntries)
             {
-                diagnostics.Add(new(
-                    "image-library-limit-reached",
-                    $"The neutral image library exceeds the {maximumEntries}-entry limit. The total number of skipped entries is unknown."
-                ));
+                diagnostics.Add(
+                    new(
+                        "image-library-limit-reached",
+                        $"The neutral image library exceeds the {maximumEntries}-entry limit. The total number of skipped entries is unknown."
+                    )
+                );
                 truncated = true;
                 break;
             }
@@ -69,14 +79,22 @@ public static class ImageLibraryDecoder
             var entry = ReadEntry(reader, maximumImageBytes, cancellationToken);
             if (entry.Id is not { } id)
             {
-                diagnostics.Add(new("invalid-graphic-id", "An image library entry has no valid element ID."));
+                diagnostics.Add(
+                    new("invalid-graphic-id", "An image library entry has no valid element ID.")
+                );
                 skipped++;
                 continue;
             }
 
             if (!seenIds.Add(id))
             {
-                diagnostics.Add(new("duplicate-graphic-id", $"Image ID {id} appears more than once in the neutral library.", id));
+                diagnostics.Add(
+                    new(
+                        "duplicate-graphic-id",
+                        $"Image ID {id} appears more than once in the neutral library.",
+                        id
+                    )
+                );
                 if (graphics.Remove(id, out var previous))
                 {
                     retainedBytes -= previous.Data.LongLength;
@@ -90,11 +108,13 @@ public static class ImageLibraryDecoder
             {
                 if (graphic.Data.LongLength > maximumTotalImageBytes - retainedBytes)
                 {
-                    diagnostics.Add(new(
-                        "image-library-limit-reached",
-                        $"Image ID {id} would exceed the {maximumTotalImageBytes}-byte library limit. The total number of skipped entries is unknown.",
-                        id
-                    ));
+                    diagnostics.Add(
+                        new(
+                            "image-library-limit-reached",
+                            $"Image ID {id} would exceed the {maximumTotalImageBytes}-byte library limit. The total number of skipped entries is unknown.",
+                            id
+                        )
+                    );
                     truncated = true;
                     break;
                 }
@@ -104,13 +124,20 @@ public static class ImageLibraryDecoder
                 continue;
             }
 
-            diagnostics.Add(new("unreadable-graphic", $"Image ID {id} could not be decoded. {entry.Error}", id));
+            diagnostics.Add(
+                new("unreadable-graphic", $"Image ID {id} could not be decoded. {entry.Error}", id)
+            );
             skipped++;
         }
 
         if (truncated)
             skipped++;
-        return new(graphics.Values.OrderBy(graphic => graphic.Id).ToArray(), diagnostics, skipped, truncated);
+        return new(
+            graphics.Values.OrderBy(graphic => graphic.Id).ToArray(),
+            diagnostics,
+            skipped,
+            truncated
+        );
     }
 
     public static GraphicsDiagnostic? InspectLanguageLibrary(
@@ -139,8 +166,11 @@ public static class ImageLibraryDecoder
         var reader = CreateReader(stream, 512L * 1024 * 1024);
         try
         {
-            if (reader.MoveToContent() != XmlNodeType.Element ||
-                reader.LocalName != "RDF" || reader.NamespaceURI != RdfNamespace)
+            if (
+                reader.MoveToContent() != XmlNodeType.Element
+                || reader.LocalName != "RDF"
+                || reader.NamespaceURI != RdfNamespace
+            )
                 throw new XmlException("The image library does not contain a Siemens RDF root.");
             return reader;
         }
@@ -155,22 +185,30 @@ public static class ImageLibraryDecoder
         Stream stream,
         long maximumCharacters,
         DtdProcessing dtd = DtdProcessing.Prohibit
-    ) => XmlReader.Create(stream, new XmlReaderSettings
-    {
-        DtdProcessing = dtd,
-        XmlResolver = null,
-        MaxCharactersInDocument = maximumCharacters,
-        IgnoreComments = true,
-        IgnoreProcessingInstructions = true,
-    });
+    ) =>
+        XmlReader.Create(
+            stream,
+            new XmlReaderSettings
+            {
+                DtdProcessing = dtd,
+                XmlResolver = null,
+                MaxCharactersInDocument = maximumCharacters,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
+            }
+        );
 
     private static bool IsImageEntry(XmlReader reader) =>
-        reader.NodeType == XmlNodeType.Element &&
-        reader.LocalName == "data" &&
-        reader.NamespaceURI == RdfNamespace &&
-        reader.GetAttribute("type", XmlSchemaInstance) == "BinaryResourceLibraryEntry";
+        reader.NodeType == XmlNodeType.Element
+        && reader.LocalName == "data"
+        && reader.NamespaceURI == RdfNamespace
+        && reader.GetAttribute("type", XmlSchemaInstance) == "BinaryResourceLibraryEntry";
 
-    private static EntryResult ReadEntry(XmlReader reader, int limit, CancellationToken cancellationToken)
+    private static EntryResult ReadEntry(
+        XmlReader reader,
+        int limit,
+        CancellationToken cancellationToken
+    )
     {
         int? id = null;
         string? format = null;
@@ -187,7 +225,11 @@ public static class ImageLibraryDecoder
             while (!entry.EOF)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (entry.NodeType != XmlNodeType.Element || entry.Depth != 1 || entry.NamespaceURI != RdfNamespace)
+                if (
+                    entry.NodeType != XmlNodeType.Element
+                    || entry.Depth != 1
+                    || entry.NamespaceURI != RdfNamespace
+                )
                 {
                     entry.Read();
                     continue;
@@ -197,7 +239,12 @@ public static class ImageLibraryDecoder
                 {
                     case "elementID":
                         var parsedId = ReadMetadata(entry);
-                        var validId = int.TryParse(parsedId, NumberStyles.None, CultureInfo.InvariantCulture, out var value);
+                        var validId = int.TryParse(
+                            parsedId,
+                            NumberStyles.None,
+                            CultureInfo.InvariantCulture,
+                            out var value
+                        );
                         id = !readId && validId && value > 0 ? value : null;
                         readId = true;
                         entry.Read();
@@ -247,15 +294,26 @@ public static class ImageLibraryDecoder
             if (data is null || data.Length == 0)
                 throw new InvalidDataException("The entry has no image data.");
             if (format is not ("PNG,5" or "SVG,6"))
-                throw new InvalidDataException("The entry does not declare a supported PNG or SVG format.");
+                throw new InvalidDataException(
+                    "The entry does not declare a supported PNG or SVG format."
+                );
             if (data is [0x1f, 0x8b, ..])
                 data = Inflate(data, limit, cancellationToken);
 
-            var (width, height) = format == "PNG,5" ? ReadPngHeader(data) : ReadSvgRoot(data, cancellationToken);
-            return new(id, new(
-                id.Value, format == "PNG,5" ? "png" : "svg", width, height, data,
-                Convert.ToHexStringLower(SHA256.HashData(data))
-            ), null);
+            var (width, height) =
+                format == "PNG,5" ? ReadPngHeader(data) : ReadSvgRoot(data, cancellationToken);
+            return new(
+                id,
+                new(
+                    id.Value,
+                    format == "PNG,5" ? "png" : "svg",
+                    width,
+                    height,
+                    data,
+                    Convert.ToHexStringLower(SHA256.HashData(data))
+                ),
+                null
+            );
         }
         catch (InvalidDataException ex)
         {
@@ -273,7 +331,15 @@ public static class ImageLibraryDecoder
         {
             if (field.NodeType == XmlNodeType.Element)
                 return null;
-            if (field.NodeType is not (XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace))
+            if (
+                field.NodeType
+                is not (
+                    XmlNodeType.Text
+                    or XmlNodeType.CDATA
+                    or XmlNodeType.Whitespace
+                    or XmlNodeType.SignificantWhitespace
+                )
+            )
                 continue;
 
             int count;
@@ -288,7 +354,11 @@ public static class ImageLibraryDecoder
         return new string(text.AsSpan(0, length).Trim());
     }
 
-    private static byte[] ReadBase64(XmlReader reader, int limit, CancellationToken cancellationToken)
+    private static byte[] ReadBase64(
+        XmlReader reader,
+        int limit,
+        CancellationToken cancellationToken
+    )
     {
         using var resource = reader.ReadSubtree();
         using var data = new MemoryStream();
@@ -303,7 +373,15 @@ public static class ImageLibraryDecoder
         {
             if (resource.NodeType == XmlNodeType.Element)
                 throw new InvalidDataException("The resource must contain base64 text.");
-            if (resource.NodeType is not (XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace))
+            if (
+                resource.NodeType
+                is not (
+                    XmlNodeType.Text
+                    or XmlNodeType.CDATA
+                    or XmlNodeType.Whitespace
+                    or XmlNodeType.SignificantWhitespace
+                )
+            )
                 continue;
 
             int count;
@@ -315,7 +393,9 @@ public static class ImageLibraryDecoder
                     if (character is ' ' or '\t' or '\r' or '\n')
                         continue;
                     if (hasPadding)
-                        throw new InvalidDataException("The resource contains invalid base64 data.");
+                        throw new InvalidDataException(
+                            "The resource contains invalid base64 data."
+                        );
                     encoded[encodedLength++] = character;
                     if (encodedLength == encoded.Length)
                         WriteDecodedChunk();
@@ -330,7 +410,13 @@ public static class ImageLibraryDecoder
 
         void WriteDecodedChunk()
         {
-            if (!Convert.TryFromBase64Chars(encoded.AsSpan(0, encodedLength), decoded, out var bytesWritten))
+            if (
+                !Convert.TryFromBase64Chars(
+                    encoded.AsSpan(0, encodedLength),
+                    decoded,
+                    out var bytesWritten
+                )
+            )
                 throw new InvalidDataException("The resource contains invalid base64 data.");
             CheckLength(data.Length + bytesWritten, limit);
             data.Write(decoded, 0, bytesWritten);
@@ -356,7 +442,9 @@ public static class ImageLibraryDecoder
         }
 
         if (BinaryPrimitives.ReadUInt32LittleEndian(compressed.AsSpan(^4)) != data.Length)
-            throw new InvalidDataException("The gzip trailer does not match the inflated image size.");
+            throw new InvalidDataException(
+                "The gzip trailer does not match the inflated image size."
+            );
         return data.ToArray();
     }
 
@@ -369,10 +457,16 @@ public static class ImageLibraryDecoder
     private static (int?, int?) ReadPngHeader(ReadOnlySpan<byte> data)
     {
         ReadOnlySpan<byte> signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-        if (data.Length < 33 || !data.StartsWith(signature) ||
-            BinaryPrimitives.ReadUInt32BigEndian(data[8..]) != 13 || !data.Slice(12, 4).SequenceEqual("IHDR"u8) ||
-            BinaryPrimitives.ReadUInt32BigEndian(data[29..]) != ComputeHeaderCrc(data[12..29]))
-            throw new InvalidDataException("The image does not have a valid PNG signature and IHDR chunk.");
+        if (
+            data.Length < 33
+            || !data.StartsWith(signature)
+            || BinaryPrimitives.ReadUInt32BigEndian(data[8..]) != 13
+            || !data.Slice(12, 4).SequenceEqual("IHDR"u8)
+            || BinaryPrimitives.ReadUInt32BigEndian(data[29..]) != ComputeHeaderCrc(data[12..29])
+        )
+            throw new InvalidDataException(
+                "The image does not have a valid PNG signature and IHDR chunk."
+            );
 
         var width = BinaryPrimitives.ReadInt32BigEndian(data[16..]);
         var height = BinaryPrimitives.ReadInt32BigEndian(data[20..]);
@@ -411,8 +505,11 @@ public static class ImageLibraryDecoder
             using var stream = new MemoryStream(data, writable: false);
             // Legacy SVGs can declare a DTD. Ignore the declaration and leave entity resolution disabled.
             using var reader = CreateReader(stream, data.Length, DtdProcessing.Ignore);
-            if (reader.MoveToContent() != XmlNodeType.Element ||
-                reader.LocalName != "svg" || (reader.NamespaceURI.Length != 0 && reader.NamespaceURI != SvgNamespace))
+            if (
+                reader.MoveToContent() != XmlNodeType.Element
+                || reader.LocalName != "svg"
+                || (reader.NamespaceURI.Length != 0 && reader.NamespaceURI != SvgNamespace)
+            )
                 throw new InvalidDataException("The image does not have an SVG root element.");
 
             var width = ReadSvgDimension(reader.GetAttribute("width"));
@@ -446,8 +543,16 @@ public static class ImageLibraryDecoder
         else
             pixels = 1;
 
-        if (!decimal.TryParse(length, NumberStyles.Float, CultureInfo.InvariantCulture, out var dimension) ||
-            dimension <= 0 || dimension > int.MaxValue * units / pixels)
+        if (
+            !decimal.TryParse(
+                length,
+                NumberStyles.Float,
+                CultureInfo.InvariantCulture,
+                out var dimension
+            )
+            || dimension <= 0
+            || dimension > int.MaxValue * units / pixels
+        )
             return null;
         return (int)Math.Ceiling(dimension * pixels / units);
     }

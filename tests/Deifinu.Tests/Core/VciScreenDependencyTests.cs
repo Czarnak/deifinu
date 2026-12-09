@@ -15,7 +15,10 @@ public sealed class VciScreenDependencyTests : IDisposable
         const string entry = "DeviceA/Screens/Entry.screen.hmi.yml";
         const string nested = "DeviceA/Screens/Sections/Nested.screen.hmi.yml";
         const string popup = "DeviceA/Screens/Popups/Popup.screen.hmi.yml";
-        WriteScreen(entry, "Entry", """
+        WriteScreen(
+            entry,
+            "Entry",
+            """
                 Layers:
                   Layer:
                     Items:
@@ -25,21 +28,30 @@ public sealed class VciScreenDependencyTests : IDisposable
                           Window:
                             ObjectType: HmiScreenWindow
                             Screen: Nested
-            """);
+            """
+        );
         WriteScreen(nested, "Nested");
         WriteScreen(popup, "Popup");
         WriteScreen("DeviceB/Screens/Nested.screen.hmi.yml", "Nested");
         WriteScreen("DeviceB/Screens/Popup.screen.hmi.yml", "Popup");
-        WriteSource("DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js", """
+        WriteSource(
+            "DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js",
+            """
             HMIRuntime.UI.SysFct.OpenScreenInPopup(getWindow("a,b", [2, 3]), "Popup");
             UI /* event */ . SysFct.OpenScreenInPopupAsync("panel", "Pop\u0075p");
-            """);
+            """
+        );
 
-        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s => s.Path == entry);
+        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s =>
+            s.Path == entry
+        );
 
         Assert.Empty(screen.Diagnostics);
         Assert.Equal(
-            [new VciScreenDependency(popup, "Pop-up"), new VciScreenDependency(nested, "Screen window")],
+            [
+                new VciScreenDependency(popup, "Pop-up"),
+                new VciScreenDependency(nested, "Screen window"),
+            ],
             screen.Dependencies
         );
     }
@@ -48,29 +60,44 @@ public sealed class VciScreenDependencyTests : IDisposable
     public void ReportsAmbiguousMissingAndComputedTargetsForManualSelection()
     {
         const string entry = "DeviceA/Screens/Entry.screen.hmi.yml";
-        WriteScreen(entry, "Entry", """
+        WriteScreen(
+            entry,
+            "Entry",
+            """
                 Layers:
                   Layer:
                     Items:
                       Window:
                         ObjectType: HmiScreenWindow
                         Screen: Duplicate
-            """);
+            """
+        );
         WriteScreen("DeviceA/Screens/A/Duplicate.screen.hmi.yml", "Duplicate");
         WriteScreen("DeviceA/Screens/B/Duplicate.screen.hmi.yml", "Duplicate");
         WriteScreen("DeviceB/Screens/Missing.screen.hmi.yml", "Missing");
-        WriteSource("DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js", """
+        WriteSource(
+            "DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js",
+            """
             HMIRuntime.UI.SysFct.OpenScreenInPopup("panel", "Missing");
             HMIRuntime.UI.SysFct.OpenScreenInPopup("panel", getPopup());
-            """);
+            """
+        );
 
-        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s => s.Path == entry);
+        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s =>
+            s.Path == entry
+        );
 
         Assert.Empty(screen.Dependencies);
         Assert.Equal(3, screen.Diagnostics.Count);
-        Assert.Contains(screen.Diagnostics, diagnostic => diagnostic.Contains("ambiguous", StringComparison.Ordinal));
-        Assert.Contains(screen.Diagnostics, diagnostic => diagnostic.Contains("not found", StringComparison.Ordinal));
-        Assert.Contains(screen.Diagnostics, diagnostic => diagnostic.Contains("computed", StringComparison.Ordinal));
+        Assert.Contains(screen.Diagnostics, diagnostic =>
+            diagnostic.Contains("ambiguous", StringComparison.Ordinal)
+        );
+        Assert.Contains(screen.Diagnostics, diagnostic =>
+            diagnostic.Contains("not found", StringComparison.Ordinal)
+        );
+        Assert.Contains(screen.Diagnostics, diagnostic =>
+            diagnostic.Contains("computed", StringComparison.Ordinal)
+        );
     }
 
     [Fact]
@@ -83,12 +110,17 @@ public sealed class VciScreenDependencyTests : IDisposable
         WriteScreen(local, "Local");
         WriteScreen("Station/Screens/DeviceB/Screens/Local.screen.hmi.yml", "Local");
         WriteScreen("Station/Screens/DeviceB/Screens/Remote.screen.hmi.yml", "Remote");
-        WriteSource(directory + "Entry.screen.VirtualEventModule.hmi.js", """
+        WriteSource(
+            directory + "Entry.screen.VirtualEventModule.hmi.js",
+            """
             UI.SysFct.OpenScreenInPopup("panel", "Local");
             UI.SysFct.OpenScreenInPopup("panel", "Remote");
-            """);
+            """
+        );
 
-        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s => s.Path == entry);
+        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s =>
+            s.Path == entry
+        );
 
         Assert.Equal(new VciScreenDependency(local, "Pop-up"), Assert.Single(screen.Dependencies));
         Assert.Contains("Remote", Assert.Single(screen.Diagnostics), StringComparison.Ordinal);
@@ -100,7 +132,9 @@ public sealed class VciScreenDependencyTests : IDisposable
         const string entry = "DeviceA/Screens/Entry.screen.hmi.yml";
         WriteScreen(entry, "Entry");
         WriteScreen("DeviceA/Screens/Popup.screen.hmi.yml", "Popup");
-        WriteSource("DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js", """
+        WriteSource(
+            "DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js",
+            """
             // UI.SysFct.OpenScreenInPopup("panel", "Popup");
             /* HMIRuntime.UI.SysFct.OpenScreenInPopup("panel", "Popup"); */
             const text = 'UI.SysFct.OpenScreenInPopup("panel", "Popup");';
@@ -108,9 +142,12 @@ public sealed class VciScreenDependencyTests : IDisposable
             const regex = /UI.SysFct.OpenScreenInPopup("panel", "Popup")/;
             anotherRuntime.UI.SysFct.OpenScreenInPopup("panel", "Popup");
             HMIRuntime.UI.SysFct.OpenScreenInPopup("panel", "Popup" + suffix);
-            """);
+            """
+        );
 
-        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s => s.Path == entry);
+        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s =>
+            s.Path == entry
+        );
 
         Assert.Empty(screen.Dependencies);
         Assert.Contains("computed", Assert.Single(screen.Diagnostics), StringComparison.Ordinal);
@@ -119,7 +156,10 @@ public sealed class VciScreenDependencyTests : IDisposable
     public void Dispose() => _workspace.Delete(recursive: true);
 
     private void WriteScreen(string relativePath, string name, string items = "") =>
-        WriteSource(relativePath, $"#Version: 2.0\nScreens:\n  {name}:\n    ObjectType: HmiScreen\n{items}");
+        WriteSource(
+            relativePath,
+            $"#Version: 2.0\nScreens:\n  {name}:\n    ObjectType: HmiScreen\n{items}"
+        );
 
     private void WriteSource(string relativePath, string source)
     {

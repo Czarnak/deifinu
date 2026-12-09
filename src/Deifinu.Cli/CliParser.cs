@@ -49,28 +49,50 @@ public static class CliParser
             ["doctor", "--json"] => new(CliCommandKind.Doctor, Json: true),
             ["worker", "ping"] => new(CliCommandKind.WorkerPing),
             ["worker", "list-portals"] => new(CliCommandKind.WorkerListPortals),
-            ["vci", "inventory", var path] when IsPathArgument(path) =>
-                new(CliCommandKind.VciInventory, WorkspacePath: path),
-            ["vci", "inventory", var path, "--json"] when IsPathArgument(path) =>
-                new(CliCommandKind.VciInventory, Json: true, WorkspacePath: path),
+            ["vci", "inventory", var path] when IsPathArgument(path) => new(
+                CliCommandKind.VciInventory,
+                WorkspacePath: path
+            ),
+            ["vci", "inventory", var path, "--json"] when IsPathArgument(path) => new(
+                CliCommandKind.VciInventory,
+                Json: true,
+                WorkspacePath: path
+            ),
             ["vci", "bundle", var source, var destination, .. var options]
-                when IsPathArgument(source) && IsPathArgument(destination) =>
-                    ParseVciBundle(source, destination, options),
-            ["graphics", "probe", var path] when IsPathArgument(path) =>
-                new(CliCommandKind.GraphicsProbe, CompiledPath: path),
+                when IsPathArgument(source) && IsPathArgument(destination) => ParseVciBundle(
+                source,
+                destination,
+                options
+            ),
+            ["graphics", "probe", var path] when IsPathArgument(path) => new(
+                CliCommandKind.GraphicsProbe,
+                CompiledPath: path
+            ),
             ["faceplates", "add", var registry, var capture]
-                when IsPathArgument(registry) && IsPathArgument(capture) =>
-                    new(CliCommandKind.FaceplatesAdd, FaceplateOptions: new(registry, CaptureDirectory: capture)),
-            ["faceplates", "list", var registry] when IsPathArgument(registry) =>
-                new(CliCommandKind.FaceplatesList, FaceplateOptions: new(registry)),
-            ["faceplates", "list", var registry, "--json"] when IsPathArgument(registry) =>
-                new(CliCommandKind.FaceplatesList, Json: true, FaceplateOptions: new(registry)),
+                when IsPathArgument(registry) && IsPathArgument(capture) => new(
+                CliCommandKind.FaceplatesAdd,
+                FaceplateOptions: new(registry, CaptureDirectory: capture)
+            ),
+            ["faceplates", "list", var registry] when IsPathArgument(registry) => new(
+                CliCommandKind.FaceplatesList,
+                FaceplateOptions: new(registry)
+            ),
+            ["faceplates", "list", var registry, "--json"] when IsPathArgument(registry) => new(
+                CliCommandKind.FaceplatesList,
+                Json: true,
+                FaceplateOptions: new(registry)
+            ),
             ["faceplates", "select", var registry, var containedType, var contentHash]
-                when IsPathArgument(registry) && IsPathArgument(containedType) && IsPathArgument(contentHash) =>
-                    new(
-                        CliCommandKind.FaceplatesSelect,
-                        FaceplateOptions: new(registry, ContainedType: containedType, ContentHash: contentHash)
-                    ),
+                when IsPathArgument(registry)
+                    && IsPathArgument(containedType)
+                    && IsPathArgument(contentHash) => new(
+                CliCommandKind.FaceplatesSelect,
+                FaceplateOptions: new(
+                    registry,
+                    ContainedType: containedType,
+                    ContentHash: contentHash
+                )
+            ),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };
@@ -107,7 +129,10 @@ public static class CliParser
                 return new(CliCommandKind.Invalid);
             }
             var value = options[i];
-            if (string.IsNullOrWhiteSpace(value) || value is "--screen" or "--exclude" or "--zip" or "--registry" or "--compiled")
+            if (
+                string.IsNullOrWhiteSpace(value)
+                || value is "--screen" or "--exclude" or "--zip" or "--registry" or "--compiled"
+            )
             {
                 return new(CliCommandKind.Invalid);
             }

@@ -10,8 +10,8 @@ public sealed class WindowsIdentityService : IIdentityService
         try
         {
             // The local form first (machine\group), then the bare name.
-            var group =
-                TryResolve($@"{Environment.MachineName}\{groupName}") ?? TryResolve(groupName);
+            var group = TryResolve($@"{Environment.MachineName}\{groupName}")
+                ?? TryResolve(groupName);
             if (group is null)
             {
                 return GroupMembership.GroupMissing;

@@ -30,9 +30,18 @@ public static class VciBundleArchive
     )
     {
         var output = Path.GetFullPath(outputArchive);
-        if (!string.Equals(Path.GetExtension(output), ".deifinu", StringComparison.OrdinalIgnoreCase))
+        if (
+            !string.Equals(
+                Path.GetExtension(output),
+                ".deifinu",
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
         {
-            throw new ArgumentException("Choose a .deifinu file for the ZIP destination.", nameof(outputArchive));
+            throw new ArgumentException(
+                "Choose a .deifinu file for the ZIP destination.",
+                nameof(outputArchive)
+            );
         }
         document.ValidateOutput(output, compiled);
         var parent = Path.GetDirectoryName(output)!;
@@ -41,7 +50,13 @@ public static class VciBundleArchive
         var stage = Directory.CreateDirectory(stagePath);
         try
         {
-            var bundle = document.Write(Path.Combine(stage.FullName, "bundle"), selected, excluded, registry, compiled);
+            var bundle = document.Write(
+                Path.Combine(stage.FullName, "bundle"),
+                selected,
+                excluded,
+                registry,
+                compiled
+            );
             var archive = Path.Combine(stage.FullName, "archive.tmp");
             WriteArchive(bundle, archive);
             // The stage and destination share a parent volume, and a competing destination wins.
@@ -71,7 +86,14 @@ public static class VciBundleArchive
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long expandedBytes = 0;
         using var destination = new FileStream(archivePath, FileMode.CreateNew, FileAccess.Write);
-        using (var zip = new ZipArchive(destination, ZipArchiveMode.Create, leaveOpen: true, Encoding.UTF8))
+        using (
+            var zip = new ZipArchive(
+                destination,
+                ZipArchiveMode.Create,
+                leaveOpen: true,
+                Encoding.UTF8
+            )
+        )
         {
             foreach (var path in bundle.Entries)
             {

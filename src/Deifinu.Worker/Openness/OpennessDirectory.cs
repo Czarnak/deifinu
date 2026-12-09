@@ -101,7 +101,12 @@ internal static class OpennessDirectory
                 }
             }
             catch (Exception exception)
-                when (exception is IOException or BadImageFormatException or UnauthorizedAccessException or SecurityException)
+                when (exception
+                        is IOException
+                            or BadImageFormatException
+                            or UnauthorizedAccessException
+                            or SecurityException
+                )
             {
                 problems.Add($"{name} has an unreadable assembly identity");
             }

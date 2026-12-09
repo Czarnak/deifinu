@@ -51,7 +51,9 @@ public sealed class VciSessionDocumentTests : IDisposable
         var result = session.Write(output, [OverviewPath], []);
 
         Assert.Equal(output, result.DirectoryPath);
-        using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(output, "bundle.json")));
+        using var manifest = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(output, "bundle.json"))
+        );
         var bundle = manifest.RootElement;
         Assert.Equal("0.2", bundle.GetProperty("schemaVersion").GetString());
         Assert.Equal("V21.1", bundle.GetProperty("source").GetProperty("tiaVersion").GetString());
@@ -63,7 +65,10 @@ public sealed class VciSessionDocumentTests : IDisposable
         Assert.Equal("source/" + OverviewPath, source);
         using var view = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(output, screen)));
         Assert.Equal(OverviewPath, view.RootElement.GetProperty("sourcePath").GetString());
-        Assert.Equal("Overview", view.RootElement.GetProperty("root").GetProperty("name").GetString());
+        Assert.Equal(
+            "Overview",
+            view.RootElement.GetProperty("root").GetProperty("name").GetString()
+        );
         Assert.Throws<IOException>(() => session.Write(output, [DetailPath], []));
         Assert.Equal(input, File.ReadAllBytes(Path.Combine(output, source)));
     }
@@ -76,7 +81,9 @@ public sealed class VciSessionDocumentTests : IDisposable
         var session = VciSessionDocument.Read(Workspace);
 
         Assert.Throws<ArgumentException>(() => session.Select(["Overview"], []));
-        Assert.Throws<ArgumentException>(() => session.Write(Path.Combine(Workspace, "session"), [OverviewPath], []));
+        Assert.Throws<ArgumentException>(() =>
+            session.Write(Path.Combine(Workspace, "session"), [OverviewPath], [])
+        );
         Assert.False(Directory.Exists(Path.Combine(Workspace, "session")));
     }
 
@@ -97,11 +104,12 @@ public sealed class VciSessionDocumentTests : IDisposable
             """;
         var screenPath = Path.Combine(Workspace, OverviewPath);
         Screen("Overview", OverviewPath);
-        var screenText = File.ReadAllText(screenPath).Replace(
-            "ObjectType: HmiRectangle",
-            "ObjectType: HmiFaceplateContainer\n            ContainedType: " + token,
-            StringComparison.Ordinal
-        );
+        var screenText = File.ReadAllText(screenPath)
+            .Replace(
+                "ObjectType: HmiRectangle",
+                "ObjectType: HmiFaceplateContainer\n            ContainedType: " + token,
+                StringComparison.Ordinal
+            );
         File.WriteAllText(screenPath, screenText);
         var sourceTags = Path.Combine(Workspace, tagPath);
         Directory.CreateDirectory(Path.GetDirectoryName(sourceTags)!);
@@ -117,20 +125,31 @@ public sealed class VciSessionDocumentTests : IDisposable
 
         var result = session.Write(output, [OverviewPath], [], registry);
 
-        using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(output, "bundle.json")));
+        using var manifest = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(output, "bundle.json"))
+        );
         var contents = manifest.RootElement.GetProperty("contents");
         var faceplate = Assert.Single(contents.GetProperty("faceplates").EnumerateArray());
         var embedded = faceplate.GetProperty("path").GetString()!;
         Assert.Equal(token, faceplate.GetProperty("containedType").GetString());
         Assert.Contains(embedded, result.Entries);
         Assert.Equal(definition, File.ReadAllText(Path.Combine(output, embedded)));
-        var resource = Assert.Single(contents.GetProperty("resources").EnumerateArray()).GetString()!;
+        var resource = Assert
+            .Single(contents.GetProperty("resources").EnumerateArray())
+            .GetString()!;
         Assert.Equal("source/" + tagPath, resource);
-        Assert.Equal(File.ReadAllBytes(sourceTags), File.ReadAllBytes(Path.Combine(output, resource)));
+        Assert.Equal(
+            File.ReadAllBytes(sourceTags),
+            File.ReadAllBytes(Path.Combine(output, resource))
+        );
 
-        var projected = Assert.Single(contents.GetProperty("screens").EnumerateArray()).GetString()!;
+        var projected = Assert
+            .Single(contents.GetProperty("screens").EnumerateArray())
+            .GetString()!;
         using var view = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(output, projected)));
-        var layer = Assert.Single(view.RootElement.GetProperty("root").GetProperty("children").EnumerateArray());
+        var layer = Assert.Single(
+            view.RootElement.GetProperty("root").GetProperty("children").EnumerateArray()
+        );
         var item = Assert.Single(layer.GetProperty("children").EnumerateArray());
         var link = item.GetProperty("faceplate");
         Assert.Equal("resolved", link.GetProperty("status").GetString());
@@ -139,8 +158,13 @@ public sealed class VciSessionDocumentTests : IDisposable
         using var report = JsonDocument.Parse(
             File.ReadAllBytes(Path.Combine(output, contents.GetProperty("inventory").GetString()!))
         );
-        Assert.Equal(1, report.RootElement.GetProperty("faceplates").GetProperty("resolved").GetInt32());
-        Assert.NotEmpty(report.RootElement.GetProperty("resources").GetProperty("categories").EnumerateArray());
+        Assert.Equal(
+            1,
+            report.RootElement.GetProperty("faceplates").GetProperty("resolved").GetInt32()
+        );
+        Assert.NotEmpty(
+            report.RootElement.GetProperty("resources").GetProperty("categories").EnumerateArray()
+        );
     }
 
     private string Workspace => Path.Combine(_temp.FullName, "workspace");
@@ -155,18 +179,33 @@ public sealed class VciSessionDocumentTests : IDisposable
         WriteSource(type, "#Version: 2.0\nStructureTagTypes: { Demo: { Members: {} } }");
         WriteSource(integrity, "DocumentHash: [{ FileName: Demo.def.hmi.yml }]");
         WriteSource(metadata, "LibraryType: {}\nLibraryVersion: { VersionNumber: 1.0 }");
-        WriteSource("Station/Panel/HMI types/Other.LIBINT", "DocumentHash: [{ FileName: Other.def.hmi.yml }]");
-        WriteSource("Station/Peer/HMI tags/Other.hmi.yml", "#Version: 2.0\nTagTables: { Other: {} }");
+        WriteSource(
+            "Station/Panel/HMI types/Other.LIBINT",
+            "DocumentHash: [{ FileName: Other.def.hmi.yml }]"
+        );
+        WriteSource(
+            "Station/Peer/HMI tags/Other.hmi.yml",
+            "#Version: 2.0\nTagTables: { Other: {} }"
+        );
         var session = VciSessionDocument.Read(Workspace);
         var output = Path.Combine(_temp.FullName, "type-session");
 
         session.Write(output, [OverviewPath], []);
 
-        using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(output, "bundle.json")));
-        var resources = manifest.RootElement.GetProperty("contents").GetProperty("resources")
-            .EnumerateArray().Select(value => value.GetString()).Order(StringComparer.Ordinal).ToArray();
+        using var manifest = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(output, "bundle.json"))
+        );
+        var resources = manifest
+            .RootElement.GetProperty("contents")
+            .GetProperty("resources")
+            .EnumerateArray()
+            .Select(value => value.GetString())
+            .Order(StringComparer.Ordinal)
+            .ToArray();
         Assert.Equal(
-            new[] { type, integrity, metadata }.Select(path => "source/" + path).Order(StringComparer.Ordinal),
+            new[] { type, integrity, metadata }
+                .Select(path => "source/" + path)
+                .Order(StringComparer.Ordinal),
             resources
         );
     }

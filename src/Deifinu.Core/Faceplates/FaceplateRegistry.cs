@@ -17,7 +17,9 @@ public sealed record FaceplateResolution(
 )
 {
     internal static FaceplateResolution Find(
-        IReadOnlyList<FaceplateEntry> entries, string token, string? selectedHash
+        IReadOnlyList<FaceplateEntry> entries,
+        string token,
+        string? selectedHash
     )
     {
         var matches = entries.Where(entry => entry.ContainedType == token).ToArray();
@@ -40,7 +42,10 @@ public sealed record FaceplateResolution(
 }
 
 public sealed record FaceplateImportResult(
-    int Added, int Existing, int Conflicts, IReadOnlyList<FaceplateDiagnostic> Diagnostics
+    int Added,
+    int Existing,
+    int Conflicts,
+    IReadOnlyList<FaceplateDiagnostic> Diagnostics
 );
 
 /// <summary>A named local store of immutable faceplate versions, keyed by semantic content hash.</summary>
@@ -67,7 +72,13 @@ public sealed class FaceplateRegistry
 
     public IReadOnlyList<FaceplateEntry> Entries
     {
-        get { lock (_gate) { return _entries; } }
+        get
+        {
+            lock (_gate)
+            {
+                return _entries;
+            }
+        }
     }
 
     public static FaceplateRegistry Open(string directory)
@@ -76,7 +87,10 @@ public sealed class FaceplateRegistry
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         if (Path.GetFileName(root).Length == 0 || File.Exists(root))
         {
-            throw new ArgumentException("Choose a named folder for the faceplate registry.", nameof(directory));
+            throw new ArgumentException(
+                "Choose a named folder for the faceplate registry.",
+                nameof(directory)
+            );
         }
         return new FaceplateRegistry(root);
     }
@@ -86,7 +100,9 @@ public sealed class FaceplateRegistry
         lock (_gate)
         {
             return FaceplateResolution.Find(
-                _entries, containedType, contentHash ?? _choices.GetValueOrDefault(containedType)
+                _entries,
+                containedType,
+                contentHash ?? _choices.GetValueOrDefault(containedType)
             );
         }
     }
@@ -118,8 +134,11 @@ public sealed class FaceplateRegistry
             _entries = ReadEntries(_entryRoot);
             _choices = ReadChoices(_root);
             return new FaceplateImportResult(
-                added, existing,
-                _entries.GroupBy(entry => entry.ContainedType, StringComparer.Ordinal).Count(group => group.Count() > 1),
+                added,
+                existing,
+                _entries
+                    .GroupBy(entry => entry.ContainedType, StringComparer.Ordinal)
+                    .Count(group => group.Count() > 1),
                 capture.Diagnostics
             );
         }
@@ -133,19 +152,29 @@ public sealed class FaceplateRegistry
         {
             if (!Directory.Exists(_root))
             {
-                throw new ArgumentException("Faceplate selection does not name an entry in the registry.");
+                throw new ArgumentException(
+                    "Faceplate selection does not name an entry in the registry."
+                );
             }
             // Serialize changes to the small choice map across registry instances and processes.
             using var choiceLock = new FileStream(
-                Path.Combine(_root, ".choices.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None
+                Path.Combine(_root, ".choices.lock"),
+                FileMode.OpenOrCreate,
+                FileAccess.Write,
+                FileShare.None
             );
             _entries = ReadEntries(_entryRoot);
             var entry = FaceplateResolution.Find(_entries, containedType, contentHash).Entry
-                ?? throw new ArgumentException("Faceplate selection does not name an entry in the registry.");
+                ?? throw new ArgumentException(
+                    "Faceplate selection does not name an entry in the registry."
+                );
             var choices = ReadChoices(_root);
             choices[containedType] = entry.ContentHash;
             var path = Path.Combine(_root, ChoicesName);
-            var staged = Path.Combine(_root, ".choices-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)));
+            var staged = Path.Combine(
+                _root,
+                ".choices-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))
+            );
             try
             {
                 using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.Write))
@@ -171,17 +200,25 @@ public sealed class FaceplateRegistry
             return false;
         }
 
-        var stage = Path.Combine(root, ".import-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16)));
+        var stage = Path.Combine(
+            root,
+            ".import-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))
+        );
         Directory.CreateDirectory(stage);
         try
         {
-            using (var metadata = new FileStream(Path.Combine(stage, MetadataName), FileMode.CreateNew))
+            using (
+                var metadata = new FileStream(Path.Combine(stage, MetadataName), FileMode.CreateNew)
+            )
             {
                 JsonSerializer.Serialize(metadata, new StorageMetadata(1, entry.VersionGuid), Json);
             }
             foreach (var file in entry.Files)
             {
-                var name = Path.Combine(stage, file.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                var name = Path.Combine(
+                    stage,
+                    file.RelativePath.Replace('/', Path.DirectorySeparatorChar)
+                );
                 Directory.CreateDirectory(Path.GetDirectoryName(name)!);
                 using var payload = new FileStream(name, FileMode.CreateNew, FileAccess.Write);
                 payload.Write(file.Content.Span);
@@ -242,7 +279,9 @@ public sealed class FaceplateRegistry
                 );
                 if (hash.Name != entry.ContentHash)
                 {
-                    throw new IOException("Faceplate registry content hash does not match its definition and graphics.");
+                    throw new IOException(
+                        "Faceplate registry content hash does not match its definition and graphics."
+                    );
                 }
                 entries.Add(entry);
             }
@@ -271,12 +310,16 @@ public sealed class FaceplateRegistry
             var result = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var property in document.RootElement.EnumerateObject())
             {
-                if (property.Value.ValueKind != JsonValueKind.String
+                if (
+                    property.Value.ValueKind != JsonValueKind.String
                     || property.Value.GetString() is not { } hash
                     || !IsHash(hash)
-                    || !result.TryAdd(property.Name, hash))
+                    || !result.TryAdd(property.Name, hash)
+                )
                 {
-                    throw new IOException("Faceplate registry choices contain an invalid selection.");
+                    throw new IOException(
+                        "Faceplate registry choices contain an invalid selection."
+                    );
                 }
             }
             return result;
@@ -289,10 +332,17 @@ public sealed class FaceplateRegistry
 
     private static void CheckEntryRoot(string directory)
     {
-        if (Path.Exists(directory) && (!Directory.Exists(directory)
-            || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0))
+        if (
+            Path.Exists(directory)
+            && (
+                !Directory.Exists(directory)
+                || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
+            )
+        )
         {
-            throw new IOException("The faceplate registry entries path must be a regular directory.");
+            throw new IOException(
+                "The faceplate registry entries path must be a regular directory."
+            );
         }
     }
 
