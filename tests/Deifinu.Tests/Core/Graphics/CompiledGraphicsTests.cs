@@ -162,7 +162,22 @@ public sealed class CompiledGraphicsTests : IDisposable
         Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(["graphics", "probe", "--json"]).Kind);
     }
 
-    private string WriteDevice(int number, string[] screenNames)
+    [Fact]
+    public async Task LocatorReadsNamesFromTheDevicesOwnGraphicLibrary()
+    {
+        // A TH panel compile numbered its GraphicCollection 1289 instead of 257 (2026-12-10).
+        var savedPath = WriteDevice(1, ["Overview"], graphicLibrary: 1289);
+
+        var device = await new CompiledHmiLocator(_tool.CreateDecoder()).LocateAsync(
+            savedPath,
+            ["Overview"]
+        );
+
+        Assert.Equal(1289, device.GraphicCollectionId);
+        Assert.Equal(new[] { new CompiledGraphicName(17, "Panel graphic") }, device.GraphicNames);
+    }
+
+    private string WriteDevice(int number, string[] screenNames, int? graphicLibrary = null)
     {
         var saved = Path.Combine("project", "IM", "HMI", "I", number.ToString(), "Saved");
         var entries = screenNames.Select(
@@ -184,7 +199,23 @@ public sealed class CompiledGraphicsTests : IDisposable
                 Rdf + "subcatalog",
                 entries,
                 Map(257, Graphic(11, "Test graphic"), Graphic(11, "Conflicting spelling")),
-                Map(270, Graphic(12, "Unrelated list"))
+                Map(270, Graphic(12, "Unrelated list")),
+                graphicLibrary is { } library
+                    ? new XElement[]
+                    {
+                        new(
+                            Rdf + "element",
+                            new XElement(
+                                Rdf + "data",
+                                new XAttribute(Xsi + "type", "ObjectMap"),
+                                new XElement(Rdf + "objectId", library),
+                                new XElement(Rdf + "objectTypeId", "GraphicLibrary,0x00000052"),
+                                new XElement(Rdf + "objectName", "GraphicCollection")
+                            )
+                        ),
+                        Map(library, Graphic(17, "Panel graphic")),
+                    }
+                    : []
             )
         );
         WriteFile(

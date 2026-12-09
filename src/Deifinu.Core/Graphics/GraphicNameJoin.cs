@@ -63,7 +63,11 @@ public sealed class GraphicNameJoin(
                 try
                 {
                     compiled = await _cache
-                        .ReadAsync(device.ScreenPath(id), cancellationToken)
+                        .ReadAsync(
+                            device.ScreenPath(id),
+                            device.GraphicCollectionId,
+                            cancellationToken
+                        )
                         .ConfigureAwait(false);
                 }
                 catch (Exception exception)

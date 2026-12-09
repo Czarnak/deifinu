@@ -12,6 +12,12 @@ public sealed record CompiledHmiDevice(
 )
 {
     public IReadOnlyList<CompiledGraphicName> GraphicNames { get; init; } = [];
+
+    /// <summary>The object ID of the device's GraphicCollection, which differs between devices.</summary>
+    public int GraphicCollectionId { get; init; } = DefaultGraphicCollectionId;
+
+    // The ID found on a PC Runtime device; used unless the identification lists exactly one GraphicLibrary.
+    internal const int DefaultGraphicCollectionId = 257;
     internal IReadOnlyList<CompiledElementName> ElementNames { get; init; } = [];
 
     public string ScreenPath(int id) =>
@@ -194,6 +200,7 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
             .ConfigureAwait(false);
         var screens = new Dictionary<int, string>();
         var elementNames = new List<CompiledElementName>();
+        var graphicLibraries = new List<int>();
         var device = new CompiledHmiDevice(
             savedPath,
             $"I/{deviceDirectory.Name}",
@@ -215,14 +222,23 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
                 var type = (string?)entry.Element(ns + "objectTypeId");
                 var name = (string?)entry.Element(ns + "objectName");
                 if (
-                    type?.StartsWith("Screen,", StringComparison.Ordinal) == true
-                    && !string.IsNullOrEmpty(name)
-                    && int.TryParse(
+                    !int.TryParse(
                         (string?)entry.Element(ns + "objectId"),
                         NumberStyles.None,
                         CultureInfo.InvariantCulture,
                         out var id
                     )
+                )
+                {
+                    continue;
+                }
+                if (type?.StartsWith("GraphicLibrary,", StringComparison.Ordinal) == true)
+                {
+                    graphicLibraries.Add(id);
+                }
+                else if (
+                    type?.StartsWith("Screen,", StringComparison.Ordinal) == true
+                    && !string.IsNullOrEmpty(name)
                     && File.Exists(device.ScreenPath(id))
                     && !screens.TryAdd(id, name)
                 )
@@ -237,10 +253,14 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
                 ReadElementNames(reader, elementNames, cancellationToken);
             }
         }
+        var graphicCollectionId = graphicLibraries is [var only]
+            ? only
+            : CompiledHmiDevice.DefaultGraphicCollectionId;
         return device with
         {
+            GraphicCollectionId = graphicCollectionId,
             GraphicNames = elementNames
-                .Where(entry => entry.ObjectId == 257)
+                .Where(entry => entry.ObjectId == graphicCollectionId)
                 .Select(entry => new CompiledGraphicName(entry.ElementId, entry.Name))
                 .ToArray(),
         };

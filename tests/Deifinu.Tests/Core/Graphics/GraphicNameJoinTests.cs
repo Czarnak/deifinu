@@ -94,6 +94,47 @@ public sealed class GraphicNameJoinTests
     }
 
     [Fact]
+    public async Task JoinsReferencesToTheDevicesOwnGraphicCollection()
+    {
+        // A TH panel compile referenced its collection as system 1, object 1289 (2026-12-10).
+        using var tool = new FakeRdfTool();
+        var device = CreateDevice(tool, (11, "Panel")) with { GraphicCollectionId = 1289 };
+        WriteScreen(
+            device,
+            11,
+            Item(
+                "Logo",
+                10,
+                $"<property><id>Graphic, 242</id>{Reference("value", 20, 1, 1289)}</property>"
+            ) + Item("Foreign", 11, Property("Graphic", 21))
+        );
+        var workspace = new[]
+        {
+            Screen(
+                "Panel",
+                """
+                Layers:
+                  Main:
+                    Items:
+                      Logo: {Graphic: GraphicCollection.Panel brand}
+                      Foreign: {Graphic: GraphicCollection.Foreign}
+                """
+            ),
+        };
+
+        var result = await new GraphicNameJoin(tool.CreateDecoder()).JoinAsync(
+            device,
+            workspace,
+            new HashSet<int> { 20, 21 }
+        );
+
+        Assert.Equal(new KeyValuePair<int, string>(20, "Panel brand"), Assert.Single(result.Names));
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic is { Code: "graphic-reference-unjoined", GraphicName: "Foreign" }
+        );
+    }
+
+    [Fact]
     public async Task LeavesBothKindsOfNameConflictUnnamedAndReportsUnjoinedAndUnavailableReferences()
     {
         using var tool = new FakeRdfTool();
@@ -437,6 +478,6 @@ public sealed class GraphicNameJoinTests
         )
         + "</mappingTable></valueConverter>";
 
-    private static string Reference(string tag, int id) =>
-        $"<{tag}><systemId>3</systemId><objectId>257</objectId><elementId>{id}</elementId></{tag}>";
+    private static string Reference(string tag, int id, int systemId = 3, int objectId = 257) =>
+        $"<{tag}><systemId>{systemId}</systemId><objectId>{objectId}</objectId><elementId>{id}</elementId></{tag}>";
 }

@@ -11,6 +11,7 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
 
     public async Task<CompiledGraphicReferences> ReadAsync(
         string path,
+        int graphicCollectionId,
         CancellationToken cancellationToken
     )
     {
@@ -21,7 +22,13 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
             var hash = Convert.ToHexString(
                 await SHA256.HashDataAsync(source, cancellationToken).ConfigureAwait(false)
             );
-            key = new CacheKey(decoder.ToolPath, decoder.PluginsDirectory, decoder.Version, hash);
+            key = new CacheKey(
+                decoder.ToolPath,
+                decoder.PluginsDirectory,
+                decoder.Version,
+                hash,
+                graphicCollectionId
+            );
             lock (CacheLock)
             {
                 if (Entries.TryGetValue(key, out var cached))
@@ -35,7 +42,7 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
             .DecodeAsync(path, cancellationToken)
             .ConfigureAwait(false);
         using var xml = decoded.OpenRead();
-        var references = CompiledGraphicReferences.Read(xml);
+        var references = CompiledGraphicReferences.Read(xml, graphicCollectionId);
         // The copied RDF is what the tool actually read, even if a separate compile replaced the source.
         key = key with
         {
@@ -60,6 +67,7 @@ internal sealed class CompiledScreenGraphicCache(Rdf2XmlDecoder decoder)
         string Tool,
         string Plugins,
         string Version,
-        string Hash
+        string Hash,
+        int GraphicCollectionId
     );
 }

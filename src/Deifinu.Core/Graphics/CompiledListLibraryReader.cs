@@ -16,7 +16,6 @@ internal sealed class CompiledListLibraryReader(Rdf2XmlDecoder decoder)
     private static readonly XNamespace Xsi = "http://www.w3.org/2001/XMLSchema-instance";
     private const string TextPath = "general/textListLibrary.rdf";
     private const string GraphicPath = "graphics/graphicListLibrary.rdf";
-    private const int ImageCollection = 257;
     private readonly List<VciDiagnostic> _diagnostics = [];
 
     public async Task<CompiledListsExport> ReadAsync(
@@ -63,7 +62,7 @@ internal sealed class CompiledListLibraryReader(Rdf2XmlDecoder decoder)
             GraphicPath,
             (collection, slot) =>
             {
-                if (collection != ImageCollection)
+                if (collection != device.GraphicCollectionId)
                 {
                     Warn(
                         "list-image-collection",

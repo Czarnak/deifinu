@@ -80,6 +80,42 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(257, 3)]
+    [InlineData(1289, 1)] // As compiled for a TH panel (2026-12-10).
+    public void TheDevicesOwnGraphicCollectionJoinsNamesReferencesAndGraphicLists(
+        int graphicCollection,
+        int systemId
+    )
+    {
+        var saved = PrepareCompiledProject(graphicCollection, systemId);
+        Put(
+            "project/IM/HMI/I/2/Saved/graphics/graphicListLibrary.rdf",
+            ListLibrary(
+                17,
+                "<entry><flags>0</flags><value>1</value><refElementID>2</refElementID></entry>",
+                dataType: "GraphicList",
+                collection: 270,
+                resourceCollection: graphicCollection
+            )
+        );
+
+        var (_, report) = VciBundleArchive.WriteWithReport(
+            VciSessionDocument.Read(Workspace),
+            Path.Combine(_tool.Root, "device.deifinu"),
+            ["Overview"],
+            [],
+            registry: null,
+            new VciCompiledGraphicsOptions(saved, _tool.CreateDecoder())
+        );
+
+        // The 2020 fixture compile adds stale-compiled to both graphics and lists.
+        Assert.Equal(
+            new VciGraphicsReport(3, 2, 1, 1, 2) { Lists = new VciListsReport(0, 1, 1) },
+            report
+        );
+    }
+
     [Fact]
     public void TextListsAloneUseSchema04AndJoinTranslationsByReference()
     {
@@ -309,18 +345,19 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
             )!
         );
 
-    private string PrepareCompiledProject()
+    private string PrepareCompiledProject(int graphicCollection = 257, int systemId = 3)
     {
         WriteScreen("Overview", "marker/blue");
         WriteScreen("Other", "marker:blue");
         const string saved = "project/IM/HMI/I/2/Saved";
         Put(
             $"{saved}/general/ChromIdentification.rdf",
-            """
+            $"""
             <RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
               <subcatalog>
                 <element><data xsi:type="ObjectMap"><objectId>1</objectId><objectTypeId>Screen,0x00060003</objectTypeId><objectName>Overview</objectName></data></element>
                 <element><data xsi:type="ObjectMap"><objectId>2</objectId><objectTypeId>Screen,0x00060003</objectTypeId><objectName>Other</objectName></data></element>
+                <element><data xsi:type="ObjectMap"><objectId>{graphicCollection}</objectId><objectTypeId>GraphicLibrary,0x00000052</objectTypeId><objectName>GraphicCollection</objectName></data></element>
                 <element><data xsi:type="ElementMap"><chromTypeId>270</chromTypeId>
                   <element><elementId>17</elementId><name>MarkerState</name></element>
                 </data></element>
@@ -329,8 +366,8 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
             """
         );
         Put($"{saved}/config/CompileTimestamp.txt", "2020-01-01T00:00:00.0000000Z");
-        Put($"{saved}/screens/screen_1.rdf", ScreenRdf(2));
-        Put($"{saved}/screens/screen_2.rdf", ScreenRdf(3));
+        Put($"{saved}/screens/screen_1.rdf", ScreenRdf(2, systemId, graphicCollection));
+        Put($"{saved}/screens/screen_2.rdf", ScreenRdf(3, systemId, graphicCollection));
         Put(
             $"{saved}/graphics/imageLibrary_127.rdf",
             $"""
@@ -364,13 +401,13 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
             """
         );
 
-    private static string ScreenRdf(int id) =>
+    private static string ScreenRdf(int id, int systemId, int graphicCollection) =>
         FormattableString.Invariant(
             $"""
             <RDF xmlns="http://www.siemens.com/rdf">
               <screenItem><elementId>1</elementId>
                 <property><id>Name,0x1</id><value>Marker</value></property>
-                <property><id>Graphic,0x2</id><value><systemId>3</systemId><objectId>257</objectId><elementId>{id}</elementId></value></property>
+                <property><id>Graphic,0x2</id><value><systemId>{systemId}</systemId><objectId>{graphicCollection}</objectId><elementId>{id}</elementId></value></property>
               </screenItem>
             </RDF>
             """

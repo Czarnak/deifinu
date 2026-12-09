@@ -20,7 +20,7 @@ internal sealed record CompiledGraphicReferences(
 {
     private static readonly XNamespace Rdf = "http://www.siemens.com/rdf";
 
-    public static CompiledGraphicReferences Read(Stream xml)
+    public static CompiledGraphicReferences Read(Stream xml, int graphicCollectionId)
     {
         using var reader = XmlReader.Create(
             xml,
@@ -67,7 +67,7 @@ internal sealed record CompiledGraphicReferences(
                 if (
                     propertyName is not null
                     && GraphicPropertyKey.IsGraphicProperty(propertyName)
-                    && GraphicId(Child(property, "value")) is { } id
+                    && GraphicId(Child(property, "value"), graphicCollectionId) is { } id
                 )
                 {
                     statics.Add(new(new(name, propertyName), id));
@@ -111,9 +111,9 @@ internal sealed record CompiledGraphicReferences(
                 continue;
             }
 
-            var defaultId = GraphicId(Child(table, "defaultValue"));
+            var defaultId = GraphicId(Child(table, "defaultValue"), graphicCollectionId);
             var entries = Children(table, "mappingEntry")
-                .Select(entry => GraphicId(Child(entry, "value")))
+                .Select(entry => GraphicId(Child(entry, "value"), graphicCollectionId))
                 .ToArray();
             if (defaultId.HasValue || entries.Any(entry => entry.HasValue))
             {
@@ -124,9 +124,11 @@ internal sealed record CompiledGraphicReferences(
         return new CompiledGraphicReferences(statics.AsReadOnly(), converters.AsReadOnly());
     }
 
-    private static int? GraphicId(XElement? value)
+    // The system ID varies with the collection (3 with 257 on a PC device, 1 with 1289 on a TH panel),
+    // so the device's own collection ID alone identifies a graphic reference.
+    private static int? GraphicId(XElement? value, int graphicCollectionId)
     {
-        if (Number(Child(value, "systemId")) != 3 || Number(Child(value, "objectId")) != 257)
+        if (Number(Child(value, "objectId")) != graphicCollectionId)
         {
             return null;
         }
