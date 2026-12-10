@@ -70,8 +70,24 @@ Host and worker exchange **one JSON object per line** (NDJSON), UTF-8, camelCase
 - Request: `{"id":"<string>","method":"<string>","params":{...}|null}`
 - Success: `{"id":"<string>","ok":true,"result":{...}}`
 - Failure: `{"id":"<string>","ok":false,"error":{"code":"<string>","message":"<string>"}}`
-- `protocolVersion`: `"0.1"`.
-- Error codes are lowerCamel strings: `unknown_method`, `invalid_request`, `openness_unavailable`, `internal_error`.
+- Progress (worker to host, any number before the response): `{"id":"<string>","progress":{"done":3,"total":10|null,"message":"<string>"|null}}`
+- Cancel (host to worker, a notification without an id of its own): `{"method":"cancel","params":{"id":"<request id>"}}`.
+  The worker stops the running request at its next cancellation check and answers it with the error code `cancelled`.
+  A cancel for a request that is not running is ignored.
+- `protocolVersion`: `"0.2"`.
+- Error codes are snake_case strings: `unknown_method`, `invalid_request`, `openness_unavailable`, `cancelled`,
+  `internal_error`. A method may add its own codes.
+
+The worker handles one request at a time, in order, on its main thread; a reader thread only receives lines, so a
+cancel reaches a running request. The host sets a timeout per request (30 s by default; exports pass a longer one).
+When the timeout passes or the caller cancels, the host sends a cancel and waits up to 5 s for the answer
+(`CancelGrace`). A worker that answers keeps running, with any attached TIA session; one that does not is ended and the
+next request starts a new worker.
+
+Large results never travel over stdio. The host creates an empty work folder and passes its absolute path as the
+`workFolder` parameter; the worker writes files only there and returns a manifest:
+`{"files":[{"path":"Screens/Main.yml","bytes":123,"sha256":"..."}]}` with forward-slash paths relative to the folder.
+The host checks the manifest against the folder (sizes, hashes, no unlisted files, no paths that leave the folder).
 
 M0 methods:
 
@@ -79,6 +95,16 @@ M0 methods:
 | ------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `ping`        | `{"protocolVersion","workerVersion","framework","is64Bit"}` | Never loads Siemens assemblies, so it works without TIA Portal.                                                       |
 | `listPortals` | `{"portals":[{"processId","projectPath"\|null,"mode"}]}`    | Uses `TiaPortal.GetProcesses()`. Never attaches, and never disposes process handles (disposing can close TIA Portal). |
+
+Live methods (step L1 of the live-Openness plan):
+
+- `session.attach` takes `{"processId","projectPath"}` and returns
+  `{"processId","projectPath","isModified","devices":[{"deviceName","softwareName","typeIdentifier","screenCount"}],"warnings"}`.
+  It attaches read-only to a TIA Portal with a user interface that shows exactly that project, keeps the attachment for
+  later live requests and lists every WinCC Unified device. It never opens, switches, saves or closes a project.
+- Its codes: `target_not_found` (no such process, no user interface, or another project open), `project_not_visible`
+  (TIA Portal shows the project but gives Openness an empty project list, as when the project uses products that are
+  not installed), `openness_access_denied`, `session_lost` and `not_attached`.
 
 Siemens assemblies are resolved at run time from the local TIA Portal installation by an assembly resolver. They
 are never copied into the repository or the product.
@@ -288,28 +314,28 @@ flag automatically use the installed TIA Portal V21.1 assemblies when the matchi
 
 ## Risks
 
-| Risk                                                                                                              | Mitigation                                                                                                                           |
-| ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Compiled runtime file format is undocumented and may change between TIA updates.                                  | Decoding is isolated in the reader; bundles record `tiaVersion`; registry stores decoded results so a change only affects new reads. |
-| Openness behaviour differs between TIA updates.                                                                   | CI validates the reference-stub build. Runtime behaviour needs verification on a matching TIA Portal installation.                  |
-| Earlier V21 Update 3 research found that items created in an Openness transaction received no layer and crashed the editor. | The planned writer avoids transactions for screen items. Current writer research and V21.1 qualification remain pending.     |
-| Mock runtime silently diverging from the real runtime.                                                            | Unimplemented API members stop the script; Problems panel; screens must still be checked in the real runtime before commissioning.   |
-| Private data leaking into the public repository.                                                                  | `priv/` is ignored; `scripts/check-private-data.ps1` runs in CI; examples are synthetic.                                             |
-| Redistributing Siemens binaries by accident.                                                                      | Only compile-only stubs are committed; real assemblies are resolved from the local installation at run time.                         |
+| Risk                                                                                                                        | Mitigation                                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Compiled runtime file format is undocumented and may change between TIA updates.                                            | Decoding is isolated in the reader; bundles record `tiaVersion`; registry stores decoded results so a change only affects new reads. |
+| Openness behaviour differs between TIA updates.                                                                             | CI validates the reference-stub build. Runtime behaviour needs verification on a matching TIA Portal installation.                   |
+| Earlier V21 Update 3 research found that items created in an Openness transaction received no layer and crashed the editor. | The planned writer avoids transactions for screen items. Current writer research and V21.1 qualification remain pending.             |
+| Mock runtime silently diverging from the real runtime.                                                                      | Unimplemented API members stop the script; Problems panel; screens must still be checked in the real runtime before commissioning.   |
+| Private data leaking into the public repository.                                                                            | `priv/` is ignored; `scripts/check-private-data.ps1` runs in CI; examples are synthetic.                                             |
+| Redistributing Siemens binaries by accident.                                                                                | Only compile-only stubs are committed; real assemblies are resolved from the local installation at run time.                         |
 
 ## Decisions log
 
-| Decision                                                                                                 | Reason                                                                                                         |
-| -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Decision                                                                                                 | Reason                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | Separate net48 x64 worker for Openness and .NET 10 for app and CLI.                                      | The targeted V21.1 Openness API uses .NET Framework 4.8. Isolation protects the host and keeps the AllowList identity stable. |
-| NDJSON over stdio for host and worker.                                                                   | Simple, debuggable, no ports or firewall rules.                                                                |
-| Same request/response envelope for worker protocol and WebView2 bridge.                                  | One mental model and shared tooling.                                                                           |
-| WPF + WebView2 desktop host; the UI is a static web app.                                                 | One UI for the desktop app and Deifinu Web.                                                                    |
-| TypeScript, React and Vite for the UI.                                                                   | Unified scripts are JavaScript; the renderer runs them natively.                                               |
-| JSON Schema (draft 2020-12) as the single source of truth; types and validators generated at build time. | The UI's types and validators follow the schemas; no runtime code generation in the UI.                        |
-| Bundle = plain folder with optional zip.                                                                 | Easy to inspect, diff and share.                                                                               |
-| Faceplate types decoded from compiled runtime files, read-only.                                          | Openness does not export faceplate type contents; Deifinu never writes faceplate types.                        |
-| Several named faceplate registries in user-chosen folders; conflicts kept and flagged.                   | Libraries are shared across projects and teams; silent overwrites would hide real differences.                 |
-| Library version GUID stability remains a live check with two projects that share a global library (Q16). | Offline registry resolution uses the contained type and content hash.                                         |
-| Dynamization engine before script runner.                                                                | Covers most visible behaviour first.                                                                           |
-| No Python in the shipped product.                                                                        | Fewer runtimes for users to install.                                                                           |
+| NDJSON over stdio for host and worker.                                                                   | Simple, debuggable, no ports or firewall rules.                                                                               |
+| Same request/response envelope for worker protocol and WebView2 bridge.                                  | One mental model and shared tooling.                                                                                          |
+| WPF + WebView2 desktop host; the UI is a static web app.                                                 | One UI for the desktop app and Deifinu Web.                                                                                   |
+| TypeScript, React and Vite for the UI.                                                                   | Unified scripts are JavaScript; the renderer runs them natively.                                                              |
+| JSON Schema (draft 2020-12) as the single source of truth; types and validators generated at build time. | The UI's types and validators follow the schemas; no runtime code generation in the UI.                                       |
+| Bundle = plain folder with optional zip.                                                                 | Easy to inspect, diff and share.                                                                                              |
+| Faceplate types decoded from compiled runtime files, read-only.                                          | Openness does not export faceplate type contents; Deifinu never writes faceplate types.                                       |
+| Several named faceplate registries in user-chosen folders; conflicts kept and flagged.                   | Libraries are shared across projects and teams; silent overwrites would hide real differences.                                |
+| Library version GUID stability remains a live check with two projects that share a global library (Q16). | Offline registry resolution uses the contained type and content hash.                                                         |
+| Dynamization engine before script runner.                                                                | Covers most visible behaviour first.                                                                                          |
+| No Python in the shipped product.                                                                        | Fewer runtimes for users to install.                                                                                          |
