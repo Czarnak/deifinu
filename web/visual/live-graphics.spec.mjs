@@ -130,6 +130,7 @@ test("keeps bitmap URLs across live visibility flashes and renders button altern
   await page.goto("/");
   await page.context().setOffline(true);
   const scene = await openDynamics(page, folder);
+  await page.getByRole("combobox", { name: "Preview", exact: true }).selectOption({ label: "At rest" });
 
   const flashing = scene.locator('[data-render-item="flashing-image"] img');
   await expect(flashing).toBeVisible();
