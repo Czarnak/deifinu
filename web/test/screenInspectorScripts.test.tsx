@@ -237,6 +237,12 @@ describe("ScreenInspector script routing", () => {
   });
 
   it("keeps the Run interaction callbacks stable across tag updates", async () => {
+    const dialog = HTMLDialogElement.prototype;
+    const showModal = Object.getOwnPropertyDescriptor(dialog, "showModal");
+    Object.defineProperty(dialog, "showModal", {
+      configurable: true,
+      value(this: HTMLDialogElement) { this.open = true; },
+    });
     const policy = document.createElement("meta");
     policy.httpEquiv = "Content-Security-Policy";
     policy.content = scriptPolicy;
@@ -290,6 +296,8 @@ describe("ScreenInspector script routing", () => {
       expect(invoke).toHaveBeenCalledWith(embedded.key, "KeyHandler", "KeyDown", [65, 0]);
     } finally {
       policy.remove();
+      if (showModal) Object.defineProperty(dialog, "showModal", showModal);
+      else Reflect.deleteProperty(dialog, "showModal");
     }
   });
 });

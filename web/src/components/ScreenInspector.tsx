@@ -42,6 +42,7 @@ const noTagTables: readonly BundleTagTable[] = [];
 const noScenarios: readonly BundleScenario[] = [];
 const noSourceIssues: readonly { path: string; message: string }[] = [];
 const text = strings.inspector;
+const scriptUiText = text.scripts.uiProblems;
 const absentScriptState = () => undefined;
 const absentScriptSubscription = () => () => undefined;
 const noStoppedScriptProblems: ReadonlySet<string> = new Set();
@@ -485,7 +486,7 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
       const node = placement?.items.find(({ item }) => item.id === target.itemId);
       const property = target.propertyPath.join(".");
       if (!node) {
-        if (result !== undefined) return `Unsupported script dynamization property ${property}.`;
+        if (result !== undefined) return scriptUiText.unsupportedDynamization(property);
         return;
       }
       const { id, item: { sourcePath } } = node;
@@ -505,8 +506,8 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
       }
       publish(update([], [id]));
       if (result !== undefined && value === undefined) {
-        return applicable ? `Invalid script dynamization result for ${property}.`
-          : `Unsupported script dynamization property ${property}.`;
+        return applicable ? scriptUiText.invalidDynamizationResult(property)
+          : scriptUiText.unsupportedDynamization(property);
       }
     },
     clearScriptValues() {
@@ -805,7 +806,7 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
   }, []);
 
   const writeTag = useCallback((ref: TagRef, value: string): WriteResult & { changed?: boolean } => {
-    if (!live) return { ok: false, error: "No tag simulator is open." };
+    if (!live) return { ok: false, error: scriptUiText.noTagSimulator };
     const previous = live.store.read(ref)?.value;
     const result = live.store.write(ref, value, "io-field");
     return result.ok ? { ...result, changed: !Object.is(previous, live.store.read(ref)?.value) } : result;
@@ -1222,14 +1223,14 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         let popupPath: string | undefined;
         if (effect.kind === "openPopup") {
           if (!effect.name || /^(?:\.|\.\.)$|[/\\]/.test(effect.name)) {
-            problems.push({ code: "invalid-popup-name", message: "A pop-up name must be a single path component." });
+            problems.push({ code: "invalid-popup-name", message: scriptUiText.invalidPopupName });
             continue;
           }
           const parent = effect.parentScreenPath
             ? scriptObjectPath(effect.parentScreenPath, callerPath, branchPath).replace(/\/Screen$/, "") || "/" : "/";
           const mounts = currentMounts();
           if (effect.parentScreenPath && ![...mounts.values()].some(({ placement }) => mountPath(placement, mounts) === parent)) {
-            problems.push({ code: "popup-parent-not-found", message: `Pop-up parent not found: ${effect.parentScreenPath}.` });
+            problems.push({ code: "popup-parent-not-found", message: scriptUiText.popupParentNotFound(effect.parentScreenPath) });
             continue;
           }
           popupPath = scriptObjectPath(effect.name, parent);
@@ -1242,7 +1243,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         const target = model && resolveScreen(model.screens, caller.placement.screen, effect.screen);
         const screenView = target && screens.find(({ sourcePath }) => sourcePath === target.sourcePath);
         if (!target || !screenView) {
-          problems.push({ code: "screen-not-in-bundle", message: `Screen not in bundle: ${effect.screen}.` });
+          problems.push({ code: "screen-not-in-bundle", message: scriptUiText.screenNotInBundle(effect.screen) });
           continue;
         }
         if (effect.kind === "changeScreen") {
@@ -1259,7 +1260,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
             const resolved = findObject(effect.window);
             if (resolved?.node.item.kind === "window") {
               resolved.surface.session.changeWindow(resolved.placement.key, resolved.node.id, target);
-            } else problems.push({ code: "screen-window-not-found", message: `Screen window not found: ${effect.window}.` });
+            } else problems.push({ code: "screen-window-not-found", message: scriptUiText.screenWindowNotFound(effect.window) });
           }
           continue;
         }
@@ -1277,18 +1278,18 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         const path = scriptObjectPath(effect.path, callerPath, branchPath);
         const popup = currentPopups.current.find((entry) => entry.path === path);
         if (popup) closePopup(popup);
-        else problems.push({ code: "popup-not-found", message: `Pop-up not found: ${effect.path}.` });
+        else problems.push({ code: "popup-not-found", message: scriptUiText.popupNotFound(effect.path) });
       } else if (effect.kind === "language") {
         const language = effect.lcid > 0 && caller.placement.screen.languages.find((culture) => languageId(culture) === effect.lcid);
         if (language) live?.store.setLanguage(language);
-        else problems.push({ code: "unknown-language", message: `Language ${effect.lcid} is not in the bundle.` });
+        else problems.push({ code: "unknown-language", message: scriptUiText.unknownLanguage(effect.lcid) });
       } else if (effect.kind === "login") {
         setLoginRequest({});
       } else if (effect.kind === "focus") {
         const resolved = findObject(effect.path);
         if (resolved && scriptNodeOperable(resolved.node)) {
           setScriptFocus({ surfaceKey: resolved.surface.key, request: { nodeId: resolved.node.id } });
-        } else problems.push({ code: "script-focus-target", message: `Cannot focus screen item: ${effect.path}.` });
+        } else problems.push({ code: "script-focus-target", message: scriptUiText.cannotFocusItem(effect.path) });
       }
     }
     return problems;

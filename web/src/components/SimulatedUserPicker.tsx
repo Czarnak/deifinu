@@ -1,5 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { SimulatedUser } from "../render/bindings/tagStore";
+import { strings } from "../strings";
+
+const text = strings.inspector.simulatedUser;
 
 export function SimulatedUserPicker({ user, roleChoices, disabled, onApply, onDismiss }: {
   user: SimulatedUser | undefined;
@@ -41,14 +44,14 @@ export function SimulatedUserPicker({ user, roleChoices, disabled, onApply, onDi
   return (
     <dialog ref={dialog} className="simulator-user__dialog" aria-labelledby={heading}
       onCancel={(event) => { event.preventDefault(); dismiss(); }}>
-      <h2 id={heading}>Simulated user</h2>
+      <h2 id={heading}>{text.heading}</h2>
       <form onSubmit={apply}>
         <label>
-          User name
+          {text.userName}
           <input value={name} disabled={disabled} onChange={(event) => setName(event.currentTarget.value)} />
         </label>
         <fieldset disabled={disabled}>
-          <legend>Roles</legend>
+          <legend>{text.roles}</legend>
           {choices.length > 0 && <div className="simulator-user__roles">
             {choices.map((role) => (
               <label key={role}>
@@ -62,20 +65,20 @@ export function SimulatedUserPicker({ user, roleChoices, disabled, onApply, onDi
           </div>}
           <div className="simulator-user__custom-role">
             <label>
-              Custom role
+              {text.customRole}
               <input value={newRole} onChange={(event) => setNewRole(event.currentTarget.value)} />
             </label>
             <button type="button" disabled={!customRole || roles.includes(customRole)} onClick={() => {
               setRoles((current) => [...current, customRole]);
               setNewRole("");
-            }}>Add role</button>
+            }}>{text.addRole}</button>
           </div>
         </fieldset>
         <div className="simulator-user__actions">
-          <button type="submit" disabled={disabled || !name.trim()}>Apply user</button>
-          <button type="button" disabled={disabled} onClick={() => selectUser(undefined)}>Use default user</button>
-          <button type="button" disabled={disabled} onClick={() => selectUser({ name: "", roles: [] })}>Log out</button>
-          <button type="button" onClick={dismiss}>Cancel</button>
+          <button type="submit" disabled={disabled || !name.trim()}>{text.apply}</button>
+          <button type="button" disabled={disabled} onClick={() => selectUser(undefined)}>{text.useDefault}</button>
+          <button type="button" disabled={disabled} onClick={() => selectUser({ name: "", roles: [] })}>{text.logOut}</button>
+          <button type="button" onClick={dismiss}>{text.cancel}</button>
         </div>
       </form>
     </dialog>

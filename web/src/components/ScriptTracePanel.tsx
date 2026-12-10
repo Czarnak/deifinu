@@ -1,13 +1,15 @@
 import { useState } from "react";
 import type { ScriptTraceEntry, ScriptTraceSeverity } from "../scripts/scriptSession";
+import { strings } from "../strings";
 import "./scriptDiagnostics.css";
 
+const { problemSeverities, trace: text } = strings.inspector.scripts;
 const severities: Readonly<Record<ScriptTraceSeverity, string>> = {
-  0: "Info",
-  1: "Verbose",
-  2: "Warning",
-  3: "Error",
-  4: "Fatal",
+  0: problemSeverities.info,
+  1: text.verbose,
+  2: problemSeverities.warning,
+  3: problemSeverities.error,
+  4: text.fatal,
 };
 
 export function ScriptTracePanel({ entries }: { entries: readonly ScriptTraceEntry[] }) {
@@ -15,16 +17,16 @@ export function ScriptTracePanel({ entries }: { entries: readonly ScriptTraceEnt
   return (
     <details className="screen-inspector__diagnostics script-diagnostics__trace"
       onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Trace ({entries.length})</summary>
-      {open && (entries.length === 0 ? <p>No trace entries.</p> : (
+      <summary>{text.summary(entries.length)}</summary>
+      {open && (entries.length === 0 ? <p>{text.empty}</p> : (
         <div className="script-diagnostics__trace-scroll">
-          <table aria-label="Script trace entries">
+          <table aria-label={text.entries}>
             <thead>
               <tr>
-                <th scope="col">Time</th>
-                <th scope="col">Script</th>
-                <th scope="col">Severity</th>
-                <th scope="col">Message</th>
+                <th scope="col">{text.time}</th>
+                <th scope="col">{text.script}</th>
+                <th scope="col">{text.severity}</th>
+                <th scope="col">{text.message}</th>
               </tr>
             </thead>
             <tbody>

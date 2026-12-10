@@ -112,6 +112,14 @@ test("Inspect selects items, Run pairs momentary writes, and permission follows 
   const log = page.locator("summary").filter({ hasText: /^Write log/ });
   await expect(log).toHaveText("Write log (0)");
 
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
+  await run.click();
+  await expect(prompt.getByRole("button", { name: "Keep Inspect" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(prompt).toHaveCount(0);
+  await expect(run).toBeFocused();
+
   await allowScriptDemo(page);
   await log.click();
   await hold.hover();
@@ -126,7 +134,6 @@ test("Inspect selects items, Run pairs momentary writes, and permission follows 
 
   await page.reload();
   await openScriptDemo(page);
-  const run = page.getByRole("button", { name: "Run", exact: true });
   await run.click();
   await expect(run).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("dialog", { name: "Allow scripts for this bundle?" })).toHaveCount(0);

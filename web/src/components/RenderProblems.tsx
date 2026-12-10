@@ -7,7 +7,7 @@ import "./scriptDiagnostics.css";
 
 const text = strings.inspector.render;
 const scriptText = strings.inspector.scripts;
-const severities = { error: "Error", warning: "Warning", info: "Info" } as const;
+const severities = scriptText.problemSeverities;
 type SeverityFilter = "all" | ScriptProblemSeverity;
 type ProblemRequest = { id: string };
 
@@ -115,10 +115,10 @@ export function RenderProblems({
       <summary>{text.problems(count)}</summary>
       {open && <>
         <label className="script-diagnostics__filter">
-          Problem severity
+          {scriptText.problemSeverity}
           <select value={severity} onChange={(event) =>
             setFilter({ severity: event.currentTarget.value as SeverityFilter, request })}>
-            <option value="all">All severities</option>
+            <option value="all">{scriptText.allSeverities}</option>
             {Object.entries(severities).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
@@ -148,7 +148,7 @@ export function RenderProblems({
                     {binding}
                     {binding && time && " · "}
                     {time && <><time dateTime={time.toISOString()}>{time.toLocaleString()}</time>
-                      {" · "}{problem.count === 1 ? "1 occurrence" : `${problem.count} occurrences`}
+                      {" · "}{scriptText.occurrences(problem.count)}
                     </>}
                   </small>}
                 </li>
@@ -157,7 +157,7 @@ export function RenderProblems({
           </ul>
         </section>}
         {visibleRender.length + visibleScripts.length === 0 &&
-          <p>{count === 0 ? text.noProblems : "No problems match this severity."}</p>}
+          <p>{count === 0 ? text.noProblems : scriptText.noMatchingProblems}</p>}
       </>}
     </details>
   );

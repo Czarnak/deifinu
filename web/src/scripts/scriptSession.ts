@@ -1,6 +1,7 @@
 import type { BundleTagTable } from "../bundle/types";
 import { coerceTagInput, type ScalarTagValue } from "../render/bindings/tagInput";
 import { tagRefKey, type SimulatedUser, type TagRef, type TagStore } from "../render/bindings/tagStore";
+import { strings } from "../strings";
 import { compileScriptModule, type CompiledScriptModule } from "./compileScriptFactory";
 import type { ScriptApiTarget } from "./scriptApiInventory";
 import type { ScriptCatalog, ScriptDynamization, ScriptEvent } from "./scriptCatalog";
@@ -16,6 +17,8 @@ import type {
   ScriptSliceOrigin, ScriptUiEffect,
 } from "./scriptWorkerProtocol";
 import { isScriptTraceTime, isScriptUiEffect } from "./scriptWorkerProtocol";
+
+const text = strings.inspector.scripts.sessionProblems;
 
 interface ScriptInstanceBase {
   readonly key: string;
@@ -185,7 +188,7 @@ const idle: ScriptSessionSnapshot = {
 };
 
 function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : "The script request could not be completed.";
+  return error instanceof Error ? error.message : text.requestFailed;
 }
 
 export function scriptHandlerKey(moduleId: string, exportName: string): string {
@@ -440,7 +443,7 @@ export class ScriptSession {
     if (!this.#unsubscribe || this.#snapshot.mode === "run" || this.#snapshot.starting || this.#snapshot.blocked ||
         this.#snapshot.trust === "prompt") return false;
     if ((this.#options.hasProductionPolicy ?? hasProductionScriptPolicy)()) return true;
-    this.#problem("script-policy-unavailable", "Run requires the production build's script security policy.");
+    this.#problem("script-policy-unavailable", text.policyUnavailable);
     return false;
   }
 
@@ -468,7 +471,7 @@ export class ScriptSession {
         this.#pauseRequested = true;
         this.#triggers.setRunning(false);
         this.#patch({ mode: "inspect", starting: false, pausing: false });
-        this.#problem("script-policy-unavailable", "Run requires the production build's script security policy.");
+        this.#problem("script-policy-unavailable", text.policyUnavailable);
         return;
       }
       try {
@@ -530,7 +533,7 @@ export class ScriptSession {
       const { trigger } = definition;
       if (trigger.kind === "unknown" || (trigger.kind === "cyclic" && scriptCycleMilliseconds(trigger.cycle) === undefined)) {
         this.#problem("script-trigger-unknown", trigger.kind === "cyclic"
-          ? `Unsupported script cycle ${JSON.stringify(trigger.cycle)}.` : "Unsupported script trigger.", task.owner);
+          ? text.unsupportedCycle(trigger.cycle) : text.unsupportedTrigger, task.owner);
       } else {
         targets.push(entry);
       }
@@ -702,7 +705,7 @@ export class ScriptSession {
     if (program) return program;
     const { catalog } = this.#options;
     const module = catalog.modules.get(moduleId);
-    if (!module) throw new Error("Script module is unavailable.");
+    if (!module) throw new Error(text.moduleUnavailable);
     program = compileScriptModule(module.source, (name) => catalog.globals.get(name)?.id, { instrumentAwait: true });
     this.#compilations.set(moduleId, program);
     return program;
@@ -775,7 +778,7 @@ export class ScriptSession {
       if (!isUnloading && this.#mounts.get(mount.key) !== mount) return;
       const { scene } = mount;
       if (scene.kind === "faceplate" && !state.registeredScopes.has(invocation.scope)) {
-        this.#problem("script-faceplate-scope-unavailable", "The faceplate placement's tag scope is unavailable.", owner);
+        this.#problem("script-faceplate-scope-unavailable", text.faceplateScopeUnavailable, owner);
         return;
       }
       const { snapshotItems } = scene;
@@ -950,8 +953,7 @@ export class ScriptSession {
   }
 
   #noteOwnTriggerWrite(owner: InvocationOwner): void {
-    this.#problem("own-trigger-write",
-      "The script wrote to one of its trigger tags. This write did not retrigger the script.", owner);
+    this.#problem("own-trigger-write", text.ownTriggerWrite, owner);
   }
 
   #prepareUiEffects(owner: InvocationOwner, effects: unknown): readonly ScriptUiEffect[] | undefined {
@@ -960,14 +962,14 @@ export class ScriptSession {
     const batch = Array.isArray(effects) ? Array.from<unknown>(effects) : undefined;
     if (target.kind !== "screen") {
       if (!batch?.some(isLogout)) return [];
-      this.#problem("script-ui-effect-rejected", "A faceplate script cannot change the simulated user.", owner);
+      this.#problem("script-ui-effect-rejected", text.faceplateUserChange, owner);
       return undefined;
     }
     // Logout changes the shared simulated user in the worker even if its screen
     // has since closed. Navigation and dialog requests still need a live viewer.
     if (this.#mounts.get(mount.key) !== mount) return batch?.filter(isLogout) ?? [];
     if (!batch?.every(isScriptUiEffect)) {
-      this.#problem("script-ui-effect-rejected", "A script emitted an invalid UI operation.", owner);
+      this.#problem("script-ui-effect-rejected", text.invalidUiOperation, owner);
       return undefined;
     }
     return batch;
@@ -984,7 +986,7 @@ export class ScriptSession {
       const value = effect && normalizeScriptItemWrite(effect.property, effect.value);
       if (!effect || !itemAccess?.get(effect.nodeId)?.has(effect.property) || value === undefined ||
           !Object.is(value, effect.value) || !mount.scene.applyItemWrites) {
-        this.#problem("script-item-write-rejected", "A script tried to write an item property outside its snapshot.", owner);
+        this.#problem("script-item-write-rejected", text.itemWriteOutsideSnapshot, owner);
         return undefined;
       }
       writes.push({ nodeId: effect.nodeId, property: effect.property, value });
@@ -994,7 +996,7 @@ export class ScriptSession {
 
   #mirrorDiverged(owner: InvocationOwner): void {
     this.#disable(owner);
-    this.#problem("script-mirror-diverged", "A script write disagreed with the simulator. The worker was resynchronized.", owner);
+    this.#problem("script-mirror-diverged", text.mirrorDiverged, owner);
     this.#resynchronize();
   }
 
@@ -1012,12 +1014,12 @@ export class ScriptSession {
     if (owner) this.#disable(owner);
     this.#problem(error instanceof ScriptWorkerTimeoutError ? "script-worker-timeout" : "script-worker-error",
       errorText(error), owner);
-    if (dropped > 0) this.#problem("script-invocations-dropped", `${dropped} queued script invocation${dropped === 1 ? " was" : "s were"} dropped.`);
+    if (dropped > 0) this.#problem("script-invocations-dropped", text.droppedInvocations(dropped));
     if (this.#restarts.length >= restartLimit) {
       this.#pauseRequested = true;
       this.#triggers.setRunning(false);
       this.#patch({ mode: "inspect", starting: false, pausing: false, blocked: true });
-      this.#problem("script-worker-restart-limit", "Run stopped after three worker interruptions within 30 seconds.");
+      this.#problem("script-worker-restart-limit", text.restartLimit);
     } else if (!this.#pauseRequested) {
       this.#patch({ starting: true });
       this.#resumeWorker();

@@ -1,4 +1,5 @@
 import { ScreenScene, type ScreenSceneProps } from "../render/view";
+import { strings } from "../strings";
 import "./scriptPopupLayer.css";
 
 export interface ScriptPopupSurface {
@@ -26,7 +27,7 @@ export function ScriptPopupLayer({ popups, onClose }: {
               <div className="script-popup__bar">
                 {caption && <span className="script-popup__caption">{caption}</span>}
                 {!hideCloseButton && (
-                  <button type="button" className="script-popup__close" aria-label={`Close pop-up ${name}`}
+                  <button type="button" className="script-popup__close" aria-label={strings.inspector.scripts.closePopup(name)}
                     onClick={() => onClose(key)}>
                     <span aria-hidden="true">×</span>
                   </button>

@@ -3,9 +3,11 @@ import type { BundleScenario } from "../bundle";
 import type { Bundle, Scenario } from "../generated/types";
 import type { TagStore, WriteResult } from "../render/bindings/tagStore";
 import { scenarioSnapshot, type ScenarioReplay } from "../render/view/scenarioReplay";
+import { strings } from "../strings";
 import { SimulatedUserPicker } from "./SimulatedUserPicker";
 import "./simulatorControls.css";
 
+const userText = strings.inspector.simulatedUser;
 type SimulatorStore = Pick<TagStore, "applyScenario" | "scenarioValues" | "scenarioInstanceValues"
   | "reset" | "subscribe" | "getSnapshot" | "simulatedUser" | "setSimulatedUser">;
 type WriteLogStore = Pick<TagStore, "log" | "subscribe" | "getSnapshot">;
@@ -50,8 +52,8 @@ export function SimulatorControls({
   const active = applied?.scope === scope && applied.revision === revision ? applied.path : "";
   const user = store.simulatedUser;
   const pendingLogin = loginRequest !== dismissedLogin ? loginRequest : undefined;
-  const identity = user === undefined ? "Default user · all roles"
-    : user.name ? `${user.name} · ${user.roles.length ? user.roles.join(", ") : "no roles"}` : "Logged out";
+  const identity = user === undefined ? userText.defaultIdentity
+    : user.name ? userText.identity(user.name, user.roles) : userText.loggedOut;
 
   function run<T>(start: (signal: AbortSignal) => Promise<T>, finish: (result: T) => void) {
     if (operation.current) return;
@@ -151,7 +153,7 @@ export function SimulatorControls({
       {warning && <span role="status">{warning}</span>}
       <div className="simulator-user">
         <span>{identity}</span>
-        <button type="button" disabled={pending} onClick={() => setEditingUser(true)}>Edit simulated user</button>
+        <button type="button" disabled={pending} onClick={() => setEditingUser(true)}>{userText.edit}</button>
       </div>
       {(editingUser || pendingLogin) && <SimulatedUserPicker user={user} roleChoices={roleChoices} disabled={pending}
         onApply={(selected) => store.setSimulatedUser(selected)}
@@ -171,7 +173,7 @@ const sourceNames = {
   scenario: "Scenario",
   "io-field": "I/O field",
   script: "Script",
-  timer: "Timer",
+  timer: strings.inspector.scripts.timer,
 } as const;
 const pageSize = 100;
 
