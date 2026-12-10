@@ -17,3 +17,12 @@ export function Gap_OnDown(item, x, y, modifiers, trigger) {
 export function Trace_OnDown(item, x, y, modifiers, trigger) {
   HMIRuntime.Trace("Synthetic trace message", 2);
 }
+export function Main_OnLoaded(item) {
+  const { Width } = Screen.Items("Hint");
+  if (item.Name === Screen.Name && Width > 0) Screen.Items("Readout").Text = "Ready for input";
+}
+export function Setpoint_OnInputFinished(item, value) {
+  if (item.Name !== "Setpoint" || Tags("Setpoint").Read() !== value) return;
+  Screen.Items("Readout").Text = `${value} accepted`;
+  Screen.Items("Hint").Visible = false;
+}

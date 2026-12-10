@@ -1,10 +1,31 @@
 import type { ScriptApiContext } from "./scriptApi";
+import type { ScriptItemValue } from "./scriptItemValues";
 import type { ScriptRuntimeResult } from "./scriptRuntime";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "./scriptTagMirror";
 
 export function isScriptTraceTime(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) &&
     Math.abs(value) <= 8_640_000_000_000_000;
+}
+
+export interface ScriptItemSnapshot {
+  readonly nodeId: string;
+  readonly name: string;
+  readonly named?: false;
+  readonly values: Readonly<Record<string, ScriptItemValue | undefined>>;
+  readonly writable: readonly string[];
+}
+
+export interface ScriptItemsSnapshot {
+  readonly screenName?: string;
+  readonly itemId?: string;
+  readonly items: readonly ScriptItemSnapshot[];
+}
+
+export interface ScriptItemWrite {
+  readonly nodeId: string;
+  readonly property: string;
+  readonly value: ScriptItemValue;
 }
 
 export interface ScriptInvocation {
@@ -15,6 +36,8 @@ export interface ScriptInvocation {
   readonly exportName: string;
   /** Stable diagnostic target within this context. */
   readonly targetId?: string;
+  readonly items?: ScriptItemsSnapshot;
+  /** Excludes Item when the snapshot contains the invocation item. */
   readonly args?: readonly unknown[];
   readonly kindOfEntry?: "trigger";
 }

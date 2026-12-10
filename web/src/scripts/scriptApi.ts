@@ -1,3 +1,5 @@
+import { scriptItemFields } from "./scriptItemValues";
+
 export type ScriptApiClass = "tier1" | "simulated-user" | "not-simulated" | "gap" | "unknown";
 export type ScriptApiOperation = "call" | "read" | "write";
 export type ScriptApiContext = "screen" | "faceplate" | "global";
@@ -26,10 +28,6 @@ function members(root: string, names: readonly string[]): string[] {
 }
 
 const itemObjects = ["Item", "Screen.Items()", "Faceplate.Items()"];
-const itemFields = [
-  "Visible", "Enabled", "Text", "ProcessValue", "ForeColor", "BackColor", "AlternateBackColor", "AlternateText",
-  "Left", "Top", "Width", "Height", "RotationAngle", "Opacity", "Graphic", "AlternateGraphic", "Screen",
-];
 
 const unavailableNamespaces = members("HMIRuntime", [
   "Alarming", "AlarmLogging", "Audit", "Communication", "Connections", "Database", "Device", "Diagnostics",
@@ -66,7 +64,7 @@ const properties: ScriptApiRule[] = [
   ...rules(members("Tags()", ["Name", "QualityCode", "Quality", "TimeStamp", "LastError", "ErrorDescription"]), ["read"]),
   ...rules(["Tags().Value"], ["read", "write"]),
   ...rules(["Tags.CreateTagSet().Count"], ["read"]),
-  ...rules(itemObjects.flatMap((root) => members(root, itemFields)), ["read", "write"]),
+  ...rules(itemObjects.flatMap((root) => members(root, scriptItemFields)), ["read", "write"]),
   ...rules(["Item.Name", "Screen.Items().Name", "Faceplate.Items().Name", "Screen.Name"], ["read"]),
   ...rules(["Faceplate.Properties.*"], ["read"]),
   ...rules(["TriggerDataSet.Count", ...members("TriggerDataSet.Item()", [

@@ -151,6 +151,7 @@ export const strings = {
         measured: "TIA Portal default",
         fallback: "No default yet",
         binding: "Binding",
+        script: "Set by script",
       },
       measuredSource: (source: string) => `TIA Portal defaults: ${source}.`,
     },

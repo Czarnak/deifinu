@@ -1,0 +1,50 @@
+import { booleanValue, numberValue, parseColor, parseOpacity, stringValue } from "../render/normalize/values";
+
+export type ScriptItemValue = boolean | number | string | bigint;
+
+export const scriptItemFields = [
+  "Visible", "Enabled", "Text", "ProcessValue", "ForeColor", "BackColor", "AlternateBackColor", "AlternateText",
+  "Left", "Top", "Width", "Height", "RotationAngle", "Opacity", "Graphic", "AlternateGraphic", "Screen",
+] as const;
+
+function packedColor(value: unknown): number | undefined {
+  const color = parseColor(value);
+  if (color === undefined) return undefined;
+  const alpha = color.length === 9 ? color.slice(7) : "ff";
+  return Number.parseInt(alpha + color.slice(1, 7), 16);
+}
+
+/** Return the property value scripts observe after a successful write. */
+export function normalizeScriptItemWrite(property: string, value: unknown): ScriptItemValue | undefined {
+  switch (property) {
+    case "Visible":
+    case "Enabled":
+      return booleanValue(value);
+    case "Text":
+    case "AlternateText":
+    case "Graphic":
+    case "AlternateGraphic":
+    case "Screen":
+      return stringValue(value);
+    case "ProcessValue":
+      if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+      return typeof value === "boolean" || typeof value === "string" || typeof value === "bigint" ? value : undefined;
+    case "ForeColor":
+    case "BackColor":
+    case "AlternateBackColor":
+      return packedColor(value);
+    case "Left":
+    case "Top":
+    case "RotationAngle":
+      return numberValue(value);
+    case "Width":
+    case "Height": {
+      const size = numberValue(value);
+      return size !== undefined && size >= 0 ? size : undefined;
+    }
+    case "Opacity":
+      return parseOpacity(value);
+    default:
+      return undefined;
+  }
+}

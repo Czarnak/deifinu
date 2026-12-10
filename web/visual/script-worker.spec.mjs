@@ -174,3 +174,32 @@ test("worker continuations and resumed timers retain their originating script an
     report: { ok: true, effects: { writes: [{ path: "Counter", previousValue: 2, value: 5 }] } },
   });
 });
+
+test("Loaded and InputFinished update unbound items with the typed value", async ({ page }) => {
+  await openScriptDemo(page);
+  const hint = page.locator('[data-render-item="hint"]');
+  const readout = page.locator('[data-render-item="readout"]');
+  await expect(hint).toBeVisible();
+  await expect(readout).toHaveText("Waiting for Run");
+  await allowScriptDemo(page);
+  await expect(readout).toHaveText("Ready for input");
+
+  const field = page.getByRole("textbox", { name: "Setpoint", exact: true });
+  await expect(field).toHaveValue("4");
+  await field.fill("19");
+  await field.press("Enter");
+  await expect(readout).toHaveText("19 accepted");
+  await expect(hint).toBeHidden();
+
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(hint).toBeHidden();
+  await page.getByRole("button", { name: "Hint Hidden", exact: true }).click();
+  await expect(page.getByRole("term").filter({ hasText: "Visible · Set by script" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Reset to start values" }).click();
+  await expect(hint).toBeVisible();
+  await expect(readout).toHaveText("Waiting for Run");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(readout).toHaveText("Ready for input");
+});

@@ -6,8 +6,10 @@ import { readBundle } from "../src/bundle";
 import type { ScreenNode } from "../src/generated/types";
 import { createLiveResolver } from "../src/render/bindings";
 import { TagStore } from "../src/render/bindings/tagStore";
-import { normalizeBundle, normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
-import { buildViewScene, updateViewScene } from "../src/render/view";
+import {
+  normalizeBundle, normalizeFaceplate, normalizeScreen, readScriptItemValue, scriptItemWritableFields,
+} from "../src/render/normalize";
+import { buildViewScene, updateViewScene, type ScriptItemOverrides } from "../src/render/view";
 import { prepareBundleTagAliases } from "../src/render/view/scene";
 import { findTagUses } from "../src/render/view/tagUsage";
 
@@ -194,5 +196,109 @@ describe("live scene dependency updates", () => {
     const scope = store.screenScope(sourcePath);
     expect(store.applyScenario(scope, { UnlistedSignal: true })).toEqual({ ok: true });
     expect(store.read({ scope, path: "UnlistedSignal" })).toMatchObject({ value: true, source: "simulated" });
+  });
+});
+
+describe("script item overrides", () => {
+  const languages = ["en-US", "pl-PL"];
+  const path = "source/Station/Panel/Screens";
+  const entries = new Map();
+  function makeScreen(name: string, children: ScreenNode[]) {
+    return normalizeScreen({ name, sourcePath: `${path}/${name}.screen.hmi.yml`, width: 640, height: 480,
+      root: node(`${name}-root`, { kind: "screen", children }), diagnostics: [] }, languages);
+  }
+
+  it("re-renders dirty unbound items and preserves their overrides after a tag changes", () => {
+    const renderScreen = makeScreen("Test", [
+      node("group", { kind: "group", objectType: "HmiGroup", children: [
+        node("child", { properties: { Visible: true } }),
+      ] }),
+      node("bound", {
+        properties: { Dynamics: { Visible: { ObjectType: "HmiTagDynamic", Tag: "Enabled" } } },
+      }),
+      node("export-hidden", { properties: { Visible: false } }),
+    ]);
+    const store = new TagStore([{ path: "source/Station/Panel/TagTables/Globals.tagtable.hmi.yml", name: "Globals",
+      tags: [{ name: "Enabled", dataType: "Bool", startValue: "True", members: [] }] }], "en-US");
+    const resolver = createLiveResolver(store);
+    const model = { screens: [renderScreen], faceplates: new Map() };
+    const initial = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });
+    const scriptOverrides: ScriptItemOverrides = new Map([["group", {
+      sourcePath: renderScreen.sourcePath, values: { Visible: false, Enabled: false, Unknown: true },
+    }]]);
+    let scene = updateViewScene(initial, model, entries, undefined, resolver, [], undefined, ["group"], scriptOverrides);
+    const hiddenGroup = scene.byId.get("group")!;
+    expect(hiddenGroup.visible).toBe(false);
+    expect(hiddenGroup.item.effective.Enabled).toBe(false);
+    expect(hiddenGroup.item.provenance).toMatchObject({ Visible: "script", Enabled: "script" });
+    expect(scene.issues).toContainEqual(expect.objectContaining({
+      code: "unsupported-script-property", selectionId: "group", property: "Unknown",
+    }));
+    expect(scene.byId.get("child")).toMatchObject({ visible: false, ownVisible: true });
+    expect(readScriptItemValue(scene.byId.get("child")!.item, "Visible", "en-US")).toBe(true);
+    expect(scene.byId.get("bound")).toBe(initial.byId.get("bound"));
+    store.subscribe((refs) => { scene = updateViewScene(scene, model, entries, undefined, resolver, refs); });
+    expect(store.write({ scope: store.screenScope(renderScreen.sourcePath), path: "Enabled" }, false)).toEqual({ ok: true });
+    expect(scene.byId.get("bound")?.visible).toBe(false);
+    expect(scene.byId.get("group")).toBe(hiddenGroup);
+    const inspection = buildViewScene(renderScreen, model, entries, undefined, { mode: "editor", visibility: new Map() },
+      { resolver, scriptOverrides });
+    expect(inspection.byId.get("group")?.visible).toBe(false);
+    expect(inspection.byId.get("export-hidden")?.visible).toBe(true);
+    scene = updateViewScene(scene, model, entries, undefined, resolver, [], undefined, ["group"], new Map());
+    expect(scene.byId.get("group")?.visible).toBe(true);
+    expect(scene.byId.get("group")?.item.provenance.Visible).not.toBe("script");
+  });
+
+  it("converts faceplate text, packed ARGB, and geometry for only the addressed instance", () => {
+    const definitionPath = "faceplates/Indicator/1.0/definition.json";
+    const definition = normalizeFaceplate({ screenItems: [
+      { elementId: 3, type: "HmiButton", properties: {
+        Text: { text: { "en-US": "Ready", "pl-PL": "Gotowy" } }, BackColor: 0xff00ff00, Width: 40, Height: 20,
+      } },
+    ] }, "Indicator", definitionPath, languages);
+    const faceplate = (id: string) => node(id, { objectType: "HmiFaceplateContainer", faceplateType: "Indicator",
+      faceplate: { status: "resolved", path: definitionPath, contentHash: null } });
+    const renderScreen = makeScreen("Test", [faceplate("first"), faceplate("second")]);
+    const resolver = createLiveResolver(new TagStore([], "en-US"));
+    const model = { screens: [renderScreen], faceplates: new Map([[definitionPath, definition]]) };
+    const initial = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });
+    const first = initial.byId.get("first")!.embed!.nodes[0]!;
+    const second = initial.byId.get("second")!.embed!.nodes[0]!;
+    expect(first.id).not.toBe(second.id);
+    expect(scriptItemWritableFields(first.item)).toContain("Text");
+    expect(readScriptItemValue(first.item, "Text", "pl-PL")).toBe("Gotowy");
+    expect(readScriptItemValue(first.item, "BackColor", "en-US")).toBe(0xff00ff00);
+
+    const scene = updateViewScene(initial, model, entries, undefined, resolver, [], undefined, [first.id], new Map([
+      [first.id, { sourcePath: definitionPath, values: {
+        Text: "TextLibrary.literal", BackColor: 0x800000ff, Left: "17", Width: 44,
+      } }],
+    ]));
+    const item = scene.byId.get(first.id)!.item;
+    expect(item.box).toMatchObject({ x: 17, width: 44, height: 20 });
+    expect(item.style.fill).toBe("#0000ff80");
+    expect(item.provenance).toMatchObject({ Text: "script", BackColor: "script", Left: "script", Width: "script" });
+    expect(readScriptItemValue(item, "Text", "en-US")).toBe("TextLibrary.literal");
+    expect(readScriptItemValue(item, "BackColor", "en-US")).toBe(0x800000ff);
+    expect(scene.byId.get(second.id)).toBe(second);
+  });
+
+  it("ignores an override for the previous screen when an embedded item reuses its node ID", () => {
+    const parent = makeScreen("Parent", [node("window", { objectType: "HmiScreenWindow", properties: { Screen: "Original" } })]);
+    const original = makeScreen("Original", [node("shared")]);
+    const replacement = makeScreen("Replacement", [node("shared")]);
+    const resolver = createLiveResolver(new TagStore([], "en-US"));
+    const model = { screens: [parent, original, replacement], faceplates: new Map() };
+    const scene = buildViewScene(parent, model, entries, undefined, undefined, { resolver });
+    const child = scene.byId.get("window")!.embed!.nodes[0]!;
+    const scriptOverrides: ScriptItemOverrides = new Map([
+      [child.id, { sourcePath: original.sourcePath, values: { Visible: false } }],
+      ["window", { sourcePath: parent.sourcePath, values: { Screen: "Replacement" } }],
+    ]);
+    const updated = updateViewScene(scene, model, entries, undefined, resolver, [], undefined, ["window", child.id], scriptOverrides);
+    expect(updated.byId.get("window")?.embed?.screen).toBe(replacement);
+    expect(updated.byId.get(child.id)).toMatchObject({ visible: true, item: { sourcePath: replacement.sourcePath } });
+    expect(updated.byId.get(child.id)?.item.provenance.Visible).not.toBe("script");
   });
 });

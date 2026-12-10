@@ -1,12 +1,15 @@
 import InlineScriptWorker from "./scriptWorkerBootstrap?worker&inline";
 import type { CompiledScriptModule } from "./compileScriptFactory";
+import { normalizeScriptItemWrite } from "./scriptItemValues";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "./scriptTagMirror";
 import { isScriptTraceTime } from "./scriptWorkerProtocol";
 import type {
   ScriptCommand, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerRequest,
 } from "./scriptWorkerProtocol";
 
-export type { ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin } from "./scriptWorkerProtocol";
+export type {
+  ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemSnapshot, ScriptItemWrite, ScriptSliceOrigin,
+} from "./scriptWorkerProtocol";
 
 const requestTimeoutMs = 2_000;
 const watchdogTickMs = 100;
@@ -92,13 +95,20 @@ function validProblem(value: unknown): boolean {
   return record(value) && typeof value.code === "string" && typeof value.message === "string";
 }
 
+function validItemWrite(value: unknown): boolean {
+  if (!record(value) || typeof value.nodeId !== "string" || typeof value.property !== "string") return false;
+  const canonical = normalizeScriptItemWrite(value.property, value.value);
+  return canonical !== undefined && Object.is(canonical, value.value);
+}
+
 function validInvocationReport(value: unknown): value is ScriptInvocationReport {
   if (!record(value) || !record(value.effects)) return false;
   const effects = value.effects;
   if (!Array.isArray(effects.reads) || !effects.reads.every(validTagRef) ||
       !Array.isArray(effects.writes) || !effects.writes.every(validWrite) ||
       !Array.isArray(effects.traces) || !effects.traces.every(validTrace) ||
-      !Array.isArray(effects.problems) || !effects.problems.every(validProblem)) return false;
+      !Array.isArray(effects.problems) || !effects.problems.every(validProblem) ||
+      ("itemWrites" in effects && (!Array.isArray(effects.itemWrites) || !effects.itemWrites.every(validItemWrite)))) return false;
   return value.ok === true ? "value" in value :
     value.ok === false && "message" in value && typeof value.message === "string";
 }

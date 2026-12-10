@@ -2,7 +2,7 @@
   "name": "Main",
   "sourcePath": "Simulator/Screens/Main.screen.hmi.yml",
   "width": 450,
-  "height": 165,
+  "height": 260,
   "diagnostics": [],
   "root": {
     "id": "main",
@@ -13,7 +13,13 @@
     "faceplateType": null,
     "geometry": null,
     "properties": {
-      "BackColor": "#f1f5f8"
+      "BackColor": "#f1f5f8",
+      "EventHandlers": {
+        "Loaded": {
+          "ObjectType": "HmiScriptEventHandler",
+          "Script": "VirtualEventModule.Main_OnLoaded"
+        }
+      }
     },
     "children": [
       {
@@ -138,6 +144,95 @@
               "Script": "VirtualEventModule.Trace_OnDown"
             }
           }
+        }
+      },
+      {
+        "id": "setpoint",
+        "name": "Setpoint",
+        "kind": "item",
+        "objectType": "HmiIOField",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 164,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 164,
+          "Width": 183,
+          "Height": 42,
+          "IOFieldType": "InputOutput",
+          "ProcessValue": "4",
+          "OutputFormat": "{I}",
+          "Dynamics": {
+            "ProcessValue": {
+              "ObjectType": "HmiTagDynamic",
+              "Tag": "Setpoint",
+              "Property": "ProcessValue",
+              "Indirect": "False",
+              "Direction": "biDirectional"
+            }
+          },
+          "EventHandlers": {
+            "InputFinished": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Setpoint_OnInputFinished"
+            }
+          }
+        }
+      },
+      {
+        "id": "readout",
+        "name": "Readout",
+        "kind": "item",
+        "objectType": "HmiTextBox",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 164,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 164,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Waiting for Run"
+        }
+      },
+      {
+        "id": "hint",
+        "name": "Hint",
+        "kind": "item",
+        "objectType": "HmiTextBox",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 212,
+          "width": 403,
+          "height": 36,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 212,
+          "Width": 403,
+          "Height": 36,
+          "Text": "Enter a setpoint and press Enter"
         }
       }
     ]

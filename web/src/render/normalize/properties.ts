@@ -19,6 +19,7 @@ export class RenderProperties {
     readonly resetProperties?: ReadonlySet<string>,
     /** The measured TIA Portal defaults of the object's type, tried before the fallback. */
     readonly measured: RawProperties = {},
+    readonly overrideSource: Extract<Provenance, "binding" | "script"> = "binding",
   ) {
     this.effective = { ...previous?.effective };
     this.provenance = { ...previous?.provenance };
@@ -33,18 +34,18 @@ export class RenderProperties {
     aliases: readonly string[] = [],
   ): T {
     const keys = [key, ...aliases];
-    const bindingKey = keys.find((candidate) =>
+    const overrideKey = keys.find((candidate) =>
       Object.hasOwn(this.overrides, candidate),
     );
     const usePrevious =
       Object.hasOwn(this.effective, key) &&
       !keys.some((candidate) => this.resetProperties?.has(candidate));
-    if (bindingKey === undefined && usePrevious) {
+    if (overrideKey === undefined && usePrevious) {
       return this.effective[key] as T;
     }
 
     const candidate =
-      bindingKey === undefined ? source : this.overrides[bindingKey];
+      overrideKey === undefined ? source : this.overrides[overrideKey];
     const value = parse(candidate);
     if (value !== undefined) {
       for (let index = this.diagnostics.length - 1; index >= 0; index--) {
@@ -58,7 +59,7 @@ export class RenderProperties {
       return this.store(
         key,
         value,
-        bindingKey === undefined ? "explicit" : "binding",
+        overrideKey === undefined ? "explicit" : this.overrideSource,
       );
     }
     if (candidate !== undefined && candidate !== null) {
@@ -68,7 +69,7 @@ export class RenderProperties {
         message: `Cannot render the value of ${key}.`,
       });
     }
-    if (bindingKey !== undefined && usePrevious)
+    if (overrideKey !== undefined && usePrevious)
       return this.effective[key] as T;
     const measured = Object.hasOwn(this.measured, key)
       ? parse(this.measured[key])

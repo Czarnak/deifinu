@@ -3,9 +3,9 @@ import type { BindingFlash } from "../bindings/flashValues";
 
 export type RawProperties = Readonly<Record<string, unknown>>;
 export type LocalizedText = Readonly<Record<string, string>>;
-/** Where a value came from: the export, a binding, a measured TIA Portal default, Siemens documentation, or a guess. */
+/** Where a value came from: the export, a binding, a script, a measured default, documentation, or a guess. */
 export type Provenance =
-  "explicit" | "documented" | "measured" | "fallback" | "binding";
+  "explicit" | "documented" | "measured" | "fallback" | "binding" | "script";
 export type RenderDialect = "screen" | "faceplate";
 
 export type RenderKind =

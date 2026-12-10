@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BundleTag, BundleTagTable } from "../src/bundle/types";
 import { TagStore } from "../src/render/bindings/tagStore";
-import { createScriptRuntime, ScriptApiGap, type ScriptTimerRequest } from "../src/scripts/scriptRuntime";
+import { createScriptItemView, createScriptRuntime, ScriptApiGap, type ScriptTimerRequest } from "../src/scripts/scriptRuntime";
 
 const slice = { scope: "", startTime: 50 };
 const scalar = (name: string, dataType: string, startValue: string): BundleTag => ({ name, dataType, startValue, members: [] });
@@ -204,5 +204,89 @@ describe("Tier 1 script runtime", () => {
     } finally {
       changedClock.mockRestore();
     }
+  });
+
+  it("uses one invocation item view across slices and leaves the input snapshot untouched", () => {
+    const snapshot = {
+      screenName: "Synthetic screen",
+      itemId: "root/control",
+      items: [
+        { nodeId: "root/control", name: "Control", values: { Visible: true }, writable: ["Visible"] },
+        { nodeId: "root/status", name: "Status", values: { ForeColor: 0xff000000 }, writable: ["ForeColor"] },
+      ],
+    };
+    const itemSlice = { ...slice, items: createScriptItemView(snapshot) };
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("screen");
+    const item = context.globals.Item as { Name: string; Visible: boolean };
+    type Status = { Name: string; ForeColor: number | string };
+    const screen = context.globals.Screen as {
+      Name: string;
+      Items: ((name: string) => Status) & { Item(name: string): Status };
+    };
+
+    const first = context.run(itemSlice, () => {
+      expect(screen.Name).toBe("Synthetic screen");
+      expect(item.Name).toBe("Control");
+      item.Visible = false;
+      const status = screen.Items.Item("Status");
+      status.ForeColor = "#123456";
+      expect(item.Visible).toBe(false);
+      return screen.Items("Status").ForeColor;
+    });
+    expect(first).toMatchObject({
+      ok: true, value: 0xff123456, effects: { itemWrites: [
+        { nodeId: "root/control", property: "Visible", value: false },
+        { nodeId: "root/status", property: "ForeColor", value: 0xff123456 },
+      ] },
+    });
+    expect(context.run(itemSlice, () => item.Visible)).toMatchObject({
+      ok: true, value: false, effects: { itemWrites: [] },
+    });
+    const newSlice = { ...slice, items: createScriptItemView(snapshot) };
+    expect(context.run(newSlice, () => item.Visible)).toMatchObject({ ok: true, value: true });
+  });
+
+  it("refuses an item write outside that item's writable properties", () => {
+    const itemSlice = { ...slice, items: createScriptItemView({
+      itemId: "root/control",
+      items: [{ nodeId: "root/control", name: "Control", values: { Visible: true }, writable: [] }],
+    }) };
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("screen");
+    const item = context.globals.Item as { Visible: boolean; Unknown: unknown };
+    const write = context.run(itemSlice, () => { item.Visible = false; });
+    expect(write.ok).toBe(false);
+    if (!write.ok) expect(write.error).toBeInstanceOf(ScriptApiGap);
+    expect(write.effects.itemWrites).toEqual([]);
+    const read = context.run(itemSlice, () => item.Unknown);
+    expect(read.ok).toBe(false);
+    if (!read.ok) expect(read.error).toBeInstanceOf(ScriptApiGap);
+  });
+
+  it("keeps retained item arguments and named handles bound to their original nodes", () => {
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("screen");
+    type Item = { Name: string; Visible: boolean };
+    const globalItem = context.globals.Item as Item;
+    const screen = context.globals.Screen as { Items(name: string): Item };
+    const alpha = { nodeId: "root/alpha", name: "Alpha", values: { Visible: true }, writable: ["Visible"] };
+    const beta = { nodeId: "root/beta", name: "Beta", values: { Visible: true }, writable: ["Visible"] };
+    const root = { nodeId: "root", name: "Alpha", named: false as const, values: {}, writable: [] };
+    const first = { ...slice, items: createScriptItemView({ itemId: alpha.nodeId, items: [root, alpha, beta] }) };
+    const saved = context.run(first, () => ({
+      event: context.itemArgument(alpha.nodeId) as Item,
+      named: screen.Items("Alpha"),
+    }));
+    if (!saved.ok) throw new Error("The first invocation could not retain its items.");
+    const second = { ...slice, items: createScriptItemView({ itemId: beta.nodeId, items: [
+      { ...alpha, name: "Renamed" }, { ...beta, name: "Alpha" },
+    ] }) };
+    const result = context.run(second, () => {
+      expect(globalItem.Name).toBe("Alpha");
+      expect(saved.value.event.Name).toBe("Renamed");
+      saved.value.named.Visible = false;
+      return saved.value.event.Visible;
+    });
+    expect(result).toMatchObject({ ok: true, value: false, effects: {
+      itemWrites: [{ nodeId: alpha.nodeId, property: "Visible", value: false }],
+    } });
   });
 });

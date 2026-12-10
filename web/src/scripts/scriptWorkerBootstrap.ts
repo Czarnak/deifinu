@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 
 import {
-  createScriptRuntime, type ScriptRuntimeContext, type ScriptRuntimeResult, type ScriptTimerRequest,
+  createScriptItemView, createScriptRuntime, type ScriptItemView, type ScriptRuntimeContext, type ScriptRuntimeResult,
+  type ScriptRuntimeSlice, type ScriptTimerRequest,
 } from "./scriptRuntime";
 import { ScriptTagMirror, type ScriptTagSnapshot } from "./scriptTagMirror";
 import type {
@@ -44,6 +45,7 @@ interface InvocationFrame {
   readonly context: SimulationContext;
   readonly origin: ScriptSliceOrigin;
   readonly state: InvocationState;
+  readonly items: ScriptItemView | undefined;
 }
 
 interface AwaitValue {
@@ -242,8 +244,12 @@ function connect(port: MessagePort): void {
     let activeFrame: InvocationFrame | undefined;
     let paused = false;
 
+    function runtimeSlice({ origin, items }: InvocationFrame): ScriptRuntimeSlice {
+      return { scope: origin.scope, startTime: mirror.startTime, ...(items === undefined ? {} : { items }) };
+    }
+
     function withFrame<T>(frame: InvocationFrame, callback: () => T): ScriptRuntimeResult<T> {
-      return frame.context.api.run({ scope: frame.origin.scope, startTime: mirror.startTime }, () => {
+      return frame.context.api.run(runtimeSlice(frame), () => {
         activeFrame = frame;
         try {
           return callback();
@@ -291,7 +297,7 @@ function connect(port: MessagePort): void {
           const origin = backgroundOrigin(timer.frame.origin, "timer");
           const state: InvocationState = { rejection: null, reported: false };
           send({ kind: "slice-begin", origin });
-          const result = runFrame({ context: timer.frame.context, origin, state }, timer.callback);
+          const result = runFrame({ context: timer.frame.context, origin, state, items: timer.frame.items }, timer.callback);
           finishTurn(() => publish(origin, result, state));
         });
       }, wait);
@@ -316,8 +322,9 @@ function connect(port: MessagePort): void {
         const { context, state } = previous;
         if (contexts.get(context.id) !== context) return;
         const origin = backgroundOrigin(previous.origin, "continuation");
-        const lease = context.api.begin({ scope: origin.scope, startTime: mirror.startTime });
-        activeFrame = { context, origin, state };
+        const frame: InvocationFrame = { context, origin, state, items: previous.items };
+        const lease = context.api.begin(runtimeSlice(frame));
+        activeFrame = frame;
         send({ kind: "slice-begin", origin });
         let result: ScriptRuntimeResult<unknown>;
         try {
@@ -371,7 +378,8 @@ function connect(port: MessagePort): void {
           if (contexts.get(context.id) !== context) return;
           const origin = backgroundOrigin(previous.origin, "continuation");
           send({ kind: "slice-begin", origin });
-          const result = withFrame({ context, origin, state }, () => apply(candidate, undefined, [value]) as unknown);
+          const result = withFrame({ context, origin, state, items: previous.items },
+            () => apply(candidate, undefined, [value]) as unknown);
           if (result.ok) resolve(result.value);
           // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Preserve what the callback threw.
           else reject(result.error);
@@ -433,9 +441,9 @@ function connect(port: MessagePort): void {
             if (!factory.permitsImport(id)) throw new WorkerError("Script import is unavailable.");
             return getExports(id);
           };
-          const { Tags, UI, HMIRuntime, Screen, Faceplate } = api.globals;
+          const { Tags, UI, HMIRuntime, Screen, Faceplate, Item } = api.globals;
           const exports = moduleExports(apply(factory.create, undefined,
-            [Tags, UI, HMIRuntime, Screen, Faceplate, imports, undefined, awaitOperand]));
+            [Tags, UI, HMIRuntime, Screen, Faceplate, imports, Item, awaitOperand]));
           exportsByModule.set(moduleId, exports);
           return exports;
         } finally {
@@ -469,14 +477,22 @@ function connect(port: MessagePort): void {
       invoke(invocation: ScriptInvocation, requestId: number): void {
         const context = contextFor(invocation);
         const receiver = invocation.kind === "screen" ? context.api.globals.Screen : undefined;
+        const items = invocation.items && createScriptItemView(invocation.items);
+        const eventArgs = invocation.args ?? [];
+        let args: readonly unknown[] = eventArgs;
+        if (items?.item) {
+          const withItem = [context.api.itemArgument(items.item.nodeId)];
+          for (let index = 0; index < eventArgs.length; index++) withItem[index + 1] = eventArgs[index];
+          args = withItem;
+        }
         const { contextId, moduleId, exportName, scope, kindOfEntry, targetId } = invocation;
         const origin: ScriptSliceOrigin = { id: ++nextSliceId, kind: kindOfEntry ?? "invoke",
           contextId, moduleId, exportName, scope, source: "script", requestId,
           ...(targetId === undefined ? {} : { targetId }) };
         const state: InvocationState = { rejection: null, reported: false };
         send({ kind: "slice-begin", origin });
-        const result = runFrame({ context, origin, state }, () =>
-          invoke(context.getExports(moduleId), exportName, receiver, invocation.args ?? []));
+        const result = runFrame({ context, origin, state, items }, () =>
+          invoke(context.getExports(moduleId), exportName, receiver, args));
         finishTurn(() => publish(origin, result, state));
       },
       dropContext(id: string) {

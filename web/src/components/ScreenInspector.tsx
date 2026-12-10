@@ -8,12 +8,13 @@ import type { TagRef, WriteResult } from "../render/bindings/tagStore";
 import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
 import { booleanValue } from "../render/normalize/values";
 import { buildViewScene, ScreenScene, updateViewScene } from "../render/view";
-import type { ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
+import type { ScriptItemOverrides, ScriptSceneEvent, ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
 import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import { findTagUses } from "../render/view/tagUsage";
 import type { ScriptApiTarget } from "../scripts/scriptApiInventory";
 import type { ScriptCatalog, ScriptEvent } from "../scripts/scriptCatalog";
-import { ScriptSession, type ScriptTraceEntry } from "../scripts/scriptSession";
+import { ScriptSession, type ScriptProblemTarget, type ScriptScreenInstance, type ScriptTraceEntry } from "../scripts/scriptSession";
+import type { ScriptItemWrite } from "../scripts/scriptWorkerProtocol";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
 import { RenderProblems, type ScriptProblemRow } from "./RenderProblems";
@@ -22,6 +23,7 @@ import { RenderViewport } from "./RenderViewport";
 import { ScriptInventoryPanel } from "./ScriptInventoryPanel";
 import { ScriptRunControls } from "./ScriptRunControls";
 import { ScriptTracePanel } from "./ScriptTracePanel";
+import { rootScriptInstance, scriptScenePlacements, snapshotScriptItems } from "./scriptScene";
 import { SimulatorControls, SimulatorWriteLog } from "./SimulatorControls";
 import { TagsPanel } from "./TagsPanel";
 import { TagUses, type TagUse } from "./TagUses";
@@ -33,10 +35,10 @@ const noTagTables: readonly BundleTagTable[] = [];
 const noScenarios: readonly BundleScenario[] = [];
 const noSourceIssues: readonly { path: string; message: string }[] = [];
 const text = strings.inspector;
-const rootScriptInstance = "root";
 const absentScriptState = () => undefined;
 const absentScriptSubscription = () => () => undefined;
 const noStoppedScriptProblems: ReadonlySet<string> = new Set();
+const scriptInitialPreview: ViewPreview = { mode: "editor", visibility: new Map() };
 
 interface IndexedNode {
   node: ScreenNode;
@@ -369,43 +371,89 @@ function Properties({ node, faceplates, view, screen, events, onSelectTag }: {
 }
 
 function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel | undefined,
-  entries: ReadonlyMap<string, BundleEntry>, preview: ViewPreview, resolveProperties?: ResolveRenderProperties,
-  live?: LiveResolver) {
-  let scene = renderScreen && model
-    ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && { resolver: live }) : undefined;
-  let snapshot: { scene: ViewScene | undefined; language: string | undefined; lastUpdateMs?: number } =
-    { scene, language: live?.store.language };
+  entries: ReadonlyMap<string, BundleEntry>, rootIds: ReadonlyMap<string, string>,
+  resolveProperties?: ResolveRenderProperties, live?: LiveResolver) {
+  let preview = scriptInitialPreview;
+  let scriptOverrides: ScriptItemOverrides = new Map();
+  const build = () => renderScreen && model
+    ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && { resolver: live, scriptOverrides })
+    : undefined;
+  let scene = build();
+  let scriptScenes = scriptScenePlacements(scene, rootIds);
+  let snapshot: { scene: ViewScene | undefined; language: string | undefined;
+    scriptScenes: ReturnType<typeof scriptScenePlacements>; lastUpdateMs?: number } =
+    { scene, language: live?.store.language, scriptScenes };
   let phases = firstFlashPhases;
   const listeners = new Set<() => void>();
+
+  function publish(next: ViewScene | undefined, elapsed: number | undefined = snapshot.lastUpdateMs): void {
+    if (scene !== next) {
+      scene = next;
+      scriptScenes = scriptScenePlacements(scene, rootIds);
+      if (scriptOverrides.size) {
+        const current = new Map([...scriptOverrides].filter(([id, entry]) =>
+          scene?.byId.get(id)?.item.sourcePath === entry.sourcePath));
+        if (current.size < scriptOverrides.size) scriptOverrides = current;
+      }
+    }
+    snapshot = { scene, language: live?.store.language, scriptScenes, ...(elapsed !== undefined && { lastUpdateMs: elapsed }) };
+    for (const notify of listeners) notify();
+  }
   return {
     subscribe: (onChange: () => void) => {
-      if (!live || !model) return () => {};
       listeners.add(onChange);
-      const unsubscribe = live.store.subscribe((refs) => {
+      const unsubscribe = live && model && live.store.subscribe((refs) => {
         const start = performance.now();
-        scene = scene && updateViewScene(scene, model, entries, preview, live, refs, phases);
-        snapshot = { scene, language: live.store.language, lastUpdateMs: performance.now() - start };
-        onChange();
+        const updated = scene && updateViewScene(scene, model, entries, preview, live, refs, phases, [], scriptOverrides);
+        publish(updated, performance.now() - start);
       });
-      return () => { unsubscribe(); listeners.delete(onChange); };
+      return () => { if (unsubscribe) unsubscribe(); listeners.delete(onChange); };
     },
     getSnapshot: () => snapshot,
+    setPreview(next: ViewPreview) {
+      if (next === preview) return;
+      preview = next;
+      publish(build());
+    },
     setPhases(next: FlashPhases) {
       phases = next;
       if (!scene || !model || !live) return;
-      const updated = updateViewScene(scene, model, entries, preview, live, [], phases);
-      if (updated === scene) return;
-      scene = updated;
-      snapshot = { ...snapshot, scene };
-      for (const notify of listeners) notify();
+      const updated = updateViewScene(scene, model, entries, preview, live, [], phases, [], scriptOverrides);
+      if (updated !== scene) publish(updated);
+    },
+    snapshotItems(key: string, sourcePath: string, itemId: string) {
+      const placement = scriptScenes.byKey.get(key);
+      if (placement?.screen.sourcePath !== sourcePath) return undefined;
+      return snapshotScriptItems(placement, itemId, live?.store.language ?? placement.screen.languages[0] ?? "");
+    },
+    applyItemWrites(key: string, writes: readonly ScriptItemWrite[]) {
+      if (!scene || !model || !live) return;
+      const placement = scriptScenes.byKey.get(key);
+      if (!placement || writes.some(({ nodeId }) => scriptScenes.byNode.get(nodeId) !== placement)) return;
+      const next = new Map(scriptOverrides);
+      const dirty = new Set<string>();
+      for (const { nodeId, property, value } of writes) {
+        next.set(nodeId, { sourcePath: placement.screen.sourcePath, values: { ...next.get(nodeId)?.values, [property]: value } });
+        dirty.add(nodeId);
+      }
+      if (!dirty.size) return;
+      scriptOverrides = next;
+      publish(updateViewScene(scene, model, entries, preview, live, [], phases, [...dirty], next));
+    },
+    clearScriptOverrides() {
+      if (!scene || !model || !live || !scriptOverrides.size) return;
+      const dirty = [...scriptOverrides.keys()];
+      scriptOverrides = new Map();
+      publish(updateViewScene(scene, model, entries, preview, live, [], phases, dirty, scriptOverrides));
     },
   };
 }
 
-function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scriptCatalog, scriptSession, scriptRunning, scriptPausing,
+function ScreenDocument({ screen, screenRootIds, faceplates, model, entries, sourceIssues, scriptCatalog, scriptSession, scriptRunning, scriptPausing,
   scriptProblems, stoppedProblemIds, scriptTrace, navigateToScript, resolveProperties, live, tagTables,
   previewMode, setPreviewMode, paused, setPaused, scenarios, scenarioReplay, schemaVersion, requestedItem, navigate }: {
   screen: ScreenView;
+  screenRootIds: ReadonlyMap<string, string>;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
   entries: ReadonlyMap<string, BundleEntry>;
@@ -435,10 +483,21 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
   const preview = useMemo((): ViewPreview => ({ mode: previewMode, visibility: visibilityOverrides }), [previewMode, visibilityOverrides]);
   const session = useMemo(() => {
     const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === screen.sourcePath);
-    return sceneSession(renderScreen, model, entries, preview, resolveProperties, live);
-  }, [screen.sourcePath, model, entries, resolveProperties, preview, live]);
-  const { scene, language: bundleLanguage, lastUpdateMs } =
+    return sceneSession(renderScreen, model, entries, screenRootIds, resolveProperties, live);
+  }, [screen.sourcePath, model, entries, screenRootIds, resolveProperties, live]);
+  const { scene, language: bundleLanguage, lastUpdateMs, scriptScenes } =
     useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  useLayoutEffect(() => session.setPreview(preview), [session, preview]);
+  useLayoutEffect(() => {
+    if (!scriptSession) return;
+    const instances: ScriptScreenInstance[] = [...scriptScenes.byKey.values()].map(({ key, screen, rootItemId }) => ({
+      key, sourcePath: screen.sourcePath, rootItemId,
+      snapshotItems: (itemId) => session.snapshotItems(key, screen.sourcePath, itemId),
+      applyItemWrites: (writes) => session.applyItemWrites(key, writes),
+    }));
+    if (!instances.length) instances.push({ key: rootScriptInstance, sourcePath: screen.sourcePath, rootItemId: screen.root.id });
+    scriptSession.setInstances(instances);
+  }, [scriptSession, scriptScenes, screen.root.id, screen.sourcePath, session]);
   const flashing = (scene?.dependencies?.byFlash.size ?? 0) > 0;
   const { phases, reducedMotion } = useFlashClock(flashing, paused);
   useEffect(() => session.setPhases(phases), [session, phases]);
@@ -519,8 +578,8 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
   const renderCanvasBadge = useCallback(({ id, item }: ViewNode) =>
     badge(item.sourcePath, item.id, item.name, {
       canvas: true, definitionPath: item.faceplate?.definitionPath,
-      instanceKey: id === item.id && item.sourcePath === screen.sourcePath ? rootScriptInstance : undefined,
-    }), [badge, screen.sourcePath]);
+      instanceKey: scriptScenes.byNode.get(id)?.key,
+    }), [badge, scriptScenes]);
   const counts = useMemo(() => {
     const items = sourceNodes.filter(({ node }) => node.kind === "item");
     const groups = sourceNodes.filter(({ node }) => node.kind === "group");
@@ -572,8 +631,39 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
     setReveal({ id: entry.node.id });
   }, []);
 
-  const writeTag = useCallback((ref: TagRef, value: string): WriteResult =>
-    live?.store.write(ref, value, "io-field") ?? { ok: false, error: "No tag simulator is open." }, [live]);
+  const writeTag = useCallback((ref: TagRef, value: string): WriteResult & { changed?: boolean } => {
+    if (!live) return { ok: false, error: "No tag simulator is open." };
+    const previous = live.store.read(ref)?.value;
+    const result = live.store.write(ref, value, "io-field");
+    return result.ok ? { ...result, changed: !Object.is(previous, live.store.read(ref)?.value) } : result;
+  }, [live]);
+  function dispatchScriptEvent(id: string, event: ScriptSceneEvent): void {
+    if (scriptPausing || !scriptSession) return;
+    const item = scene?.byId.get(id)?.item;
+    const placement = scriptScenes.byNode.get(id);
+    if (!item || !placement) return;
+    if (event.name === "InputFinished") {
+      const state = live?.store.read(event.ref);
+      if (state) scriptSession.invokeEvent(placement.key, item.id, event.name, [state.value]);
+    } else scriptSession.invokeEvent(placement.key, item.id, event.name, event.args);
+  }
+  function focusableScriptItem({ id, item }: ViewNode): boolean {
+    const owner = scriptScenes.byNode.get(id);
+    return owner !== undefined && scriptCatalog?.screens.get(owner.screen.sourcePath)?.events.some((event) =>
+      event.itemId === item.id && (event.event === "KeyDown" || event.event === "KeyUp")) === true;
+  }
+  function navigateToProblem(target: ScriptProblemTarget): void {
+    const placement = target.instanceKey && scriptScenes.byKey.get(target.instanceKey);
+    if (placement && placement.screen.sourcePath === target.sourcePath) {
+      const id = target.itemId === placement.rootItemId ? placement.containerId ?? root.id
+        : placement.items.find(({ item }) => item.id === target.itemId)?.id;
+      if (id !== undefined) {
+        selectRenderItem(id);
+        return;
+      }
+    }
+    navigateToScript(target);
+  }
   const scope = live?.store.screenScope(screen.sourcePath) ?? "";
 
   const reportImageIssues = useCallback((issues: readonly ViewIssue[]) => {
@@ -657,7 +747,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
       </div>
       {live && <SimulatorControls key={scope} store={live.store} scope={scope} scenarios={scenarios}
         scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} lastUpdateMs={lastUpdateMs}
-        onResetScripts={scriptSession && (() => scriptSession.resetFromStore())} />}
+        onResetScripts={scriptSession && (() => {
+          session.clearScriptOverrides();
+          scriptSession.resetFromStore();
+        })} />}
       <div className="screen-inspector__layout">
         <section className="screen-inspector__panel" aria-label={text.objectTree}>
           {live ? <div className="screen-inspector__property-choices" role="group" aria-label="Screen sidebar">
@@ -696,7 +789,8 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
                   const itemId = item?.id ?? node.id;
                   return badge(path, itemId, node.name, {
                     canvas: false, definitionPath: item?.faceplate?.definitionPath ?? node.faceplate?.path ?? undefined,
-                    instanceKey: node.id === itemId && path === screen.sourcePath ? rootScriptInstance : undefined,
+                    instanceKey: scriptScenes.byNode.get(node.id)?.key ??
+                      (node.id === root.id ? rootScriptInstance : undefined),
                   });
                 } })}
                 onRow={(id, row) => {
@@ -717,12 +811,8 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
                 stretchEmbeds={stretchEmbeds} showHidden={outlineHidden} onImageIssues={reportImageIssues}
                 onWriteTag={live && writeTag}
                 renderScriptBadge={scriptBadges.size > 0 ? renderCanvasBadge : undefined}
-                onScriptPointer={scriptRunning && scriptSession ? (id, event, args) => {
-                  const target = scene.byId.get(id)?.item;
-                  if (!scriptPausing && target?.sourcePath === screen.sourcePath) {
-                    scriptSession.invokeEvent(rootScriptInstance, target.id, event, [undefined, ...args]);
-                  }
-                } : undefined} />
+                isScriptFocusTarget={scriptRunning ? focusableScriptItem : undefined}
+                onScriptEvent={scriptRunning ? dispatchScriptEvent : undefined} />
             </RenderViewport>
           ) : <div className="screen-inspector__stage">{wireframeView(false)}</div>}
         </section>
@@ -741,7 +831,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
       {scene && (
         <RenderProblems scene={scene} imageIssues={currentImageIssues} selectItem={selectRenderItem}
           sourceIssues={sourceIssues} scriptProblems={scriptProblems} {...(problemRequest && { problemRequest })}
-          navigateScriptProblem={(problem) => { if (problem.target) navigateToScript(problem.target); }} />
+          navigateScriptProblem={(problem) => { if (problem.target) navigateToProblem(problem.target); }} />
       )}
       {scriptTrace && <ScriptTracePanel entries={scriptTrace} />}
       {live && <SimulatorWriteLog store={live.store} />}
@@ -792,6 +882,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
   const [paused, setPaused] = useState(false);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
+  const screenRootIds = useMemo(() => new Map(screens.map(({ sourcePath, root }) => [sourcePath, root.id])), [screens]);
   const scriptSession = useMemo(() => live && scriptCatalog?.modules.size ? new ScriptSession({
     catalog: scriptCatalog, store: live.store, tables: tagTables, desktopProduced,
   }) : undefined, [live, scriptCatalog, tagTables, desktopProduced]);
@@ -799,9 +890,6 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
     scriptSession?.connect();
     return () => scriptSession?.disconnect();
   }, [scriptSession]);
-  useEffect(() => {
-    scriptSession?.setInstances(active ? [{ key: rootScriptInstance, sourcePath: active.sourcePath, rootItemId: active.root.id }] : []);
-  }, [active, scriptSession]);
   const scriptState = useSyncExternalStore<ReturnType<ScriptSession["getSnapshot"]> | undefined>(
     scriptSession?.subscribe ?? absentScriptSubscription,
     scriptSession?.getSnapshot ?? absentScriptState,
@@ -881,7 +969,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         )}
       </div>
       {scriptSession && scriptState && <ScriptRunControls session={scriptSession} state={scriptState} />}
-      <ScreenDocument screen={active} faceplates={faceplates} model={model}
+      <ScreenDocument screen={active} screenRootIds={screenRootIds} faceplates={faceplates} model={model}
         entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
         scriptSession={scriptSession} scriptRunning={scriptRunning} scriptPausing={scriptState?.pausing === true}
         scriptProblems={scriptProblems} stoppedProblemIds={scriptState?.stoppedProblemIds ?? noStoppedScriptProblems}

@@ -5,6 +5,7 @@ import { scenarioInstanceScope, tagRefKey, type ScenarioInstanceAddress, type Ta
 import { styleDefaults } from "../defaults";
 import {
   applyRenderProperties,
+  applyScriptItemProperties,
   bindingInput,
   type RawProperties,
   type RenderDiagnostic,
@@ -77,7 +78,10 @@ export interface ViewScene {
   visibleImages: ReadonlySet<string>;
   dependencies?: ViewDependencies;
   flashPhases?: FlashPhases;
+  scriptOverrides?: ScriptItemOverrides;
 }
+
+export type ScriptItemOverrides = ReadonlyMap<string, { readonly sourcePath: string; readonly values: RawProperties }>;
 
 interface ViewDependencies {
   byNode: ReadonlyMap<string, readonly TagRef[]>;
@@ -90,6 +94,7 @@ interface LiveViewOptions {
   previous?: ViewScene;
   dirty?: ReadonlySet<string>;
   phases?: FlashPhases;
+  scriptOverrides?: ScriptItemOverrides;
 }
 
 const maxEmbeddedItems = 12_000;
@@ -224,9 +229,9 @@ export function buildViewScene(
     }
   }
 
-  function resolveVisibility(id: string, atRest: boolean, gate: VisibilityGate): ViewVisibility {
+  function resolveVisibility(id: string, atRest: boolean, gate: VisibilityGate, fromScript = false): ViewVisibility {
     const choice = preview?.visibility.get(id);
-    const own = choice ?? (editor || atRest);
+    const own = choice ?? (editor && !fromScript || atRest);
     const state: ViewVisibility = {
       own, visible: own && gate.visible,
       ...(choice === false || gate.hiddenByOverride ? { hiddenByOverride: true } : {}),
@@ -271,19 +276,24 @@ export function buildViewScene(
       if (path.length) embeddedItems++;
       const id = path.length ? JSON.stringify([...path, original.id]) : original.id;
       const former = live?.previous?.byId.get(id);
-      const reusable = former && former.item.raw === original.raw && former.tagScope === tagScope ? former : undefined;
+      const reusable = former && former.item.sourcePath === original.sourcePath && former.item.raw === original.raw
+        && former.tagScope === tagScope ? former : undefined;
       let item = original;
       if (live) {
         if (reusable && !live.dirty?.has(id)) {
           item = reusable.item;
           rememberReads(id, live.previous?.dependencies?.byNode.get(id) ?? []);
-        } else if (original.bindings.length || original.kind === "symbolic-io") {
-          const reads: TagRef[] = [];
-          const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
-            scope?.tags?.context, (ref) => reads.push(ref), scope?.read, phases);
-          rememberReads(id, reads);
-          item = scope ? applyInterface(original, scope, undefined, resolved)
-            : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);
+        } else {
+          if (original.bindings.length || original.kind === "symbolic-io") {
+            const reads: TagRef[] = [];
+            const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
+              scope?.tags?.context, (ref) => reads.push(ref), scope?.read, phases);
+            rememberReads(id, reads);
+            item = scope ? applyInterface(original, scope, undefined, resolved)
+              : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);
+          }
+          const script = live.scriptOverrides?.get(id);
+          if (script?.sourcePath === original.sourcePath) item = applyScriptItemProperties(item, script.values);
         }
       } else if (scope) {
         item = applyInterface(original, scope, resolveAtRest);
@@ -302,7 +312,7 @@ export function buildViewScene(
         ...(parent.hiddenByOverride || layer.hiddenByOverride ? { hiddenByOverride: true } : {}),
       } : parent;
       const atRest = layer ? item.ownVisible ?? item.visible : item.visible;
-      const state = resolveVisibility(id, atRest, gate);
+      const state = resolveVisibility(id, atRest, gate, item.provenance.Visible === "script");
       const { own, visible, hiddenByOverride } = state;
       const previewOpacity = editor && item.style.opacity === 0 && item.provenance.Opacity === "binding"
         ? parseOpacity(item.raw.Opacity) ?? styleDefaults(item.kind).opacity
@@ -366,7 +376,7 @@ export function buildViewScene(
           collectImage(item.image, "missing-graphic", item.kind === "graphic");
         }
         if (item.alternateImage) collectImage(item.alternateImage, "missing-alternate-graphic", false);
-      } else if (item.kind === "symbolic-io" && item.bindingResults?.Text?.status !== "resolved") {
+      } else if (item.kind === "symbolic-io" && item.provenance.Text !== "script" && item.bindingResults?.Text?.status !== "resolved") {
         const code = item.bindingResults?.Text?.code ?? "missing-text-list";
         problem(code, typeof item.raw.ResourceList === "string" ? item.raw.ResourceList : undefined);
       } else if (item.kind === "unsupported") {
@@ -401,18 +411,25 @@ export function buildViewScene(
     && [...visibleImages].every((path) => previousVisibleImages.has(path));
   return { screen, nodes, byId, layers, visibility, issues, images: unchangedImages ? previousImages : images,
     visibleImages: unchangedVisibleImages ? previousVisibleImages : visibleImages,
-    ...(live && { dependencies, flashPhases: phases }) };
+    ...(live && { dependencies, flashPhases: phases }),
+    ...(live?.scriptOverrides && { scriptOverrides: live.scriptOverrides }) };
 }
 
 export function updateViewScene(previous: ViewScene, model: RenderModel, entries: ReadonlyMap<string, BundleEntry>,
   preview: ViewPreview | undefined, resolver: LiveResolver, changed: readonly TagRef[],
-  phases = previous.flashPhases ?? firstFlashPhases): ViewScene {
-  const dirty = new Set(changed.flatMap((ref) => [...previous.dependencies?.byTag.get(tagRefKey(ref)) ?? []]));
+  phases = previous.flashPhases ?? firstFlashPhases, dirtyNodeIds: readonly string[] = [],
+  scriptOverrides = previous.scriptOverrides): ViewScene {
+  const dirty = new Set(dirtyNodeIds);
+  for (const ref of changed) {
+    for (const id of previous.dependencies?.byTag.get(tagRefKey(ref)) ?? []) dirty.add(id);
+  }
   for (const [rate, ids] of previous.dependencies?.byFlash ?? []) {
     if (phases[rate] !== previous.flashPhases?.[rate]) for (const id of ids) dirty.add(id);
   }
   return dirty.size
-    ? buildViewScene(previous.screen, model, entries, undefined, preview, { resolver, previous, dirty, phases })
+    ? buildViewScene(previous.screen, model, entries, undefined, preview, {
+      resolver, previous, dirty, phases, ...(scriptOverrides && { scriptOverrides }),
+    })
     : previous;
 }
 

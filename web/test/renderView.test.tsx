@@ -7,7 +7,7 @@ import type { ScreenNode } from "../src/generated/types";
 import { createAtRestResolver } from "../src/render/bindings";
 import { normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
 import type { RenderItem, RenderModel, RenderScreen } from "../src/render/normalize";
-import { buildViewScene, ScreenScene } from "../src/render/view";
+import { buildViewScene, ScreenScene, type ScriptSceneEvent } from "../src/render/view";
 import { embedTransform } from "../src/render/view/ScreenScene";
 import { formatIoOutput, supportsIoFormat } from "../src/render/view/formatIo";
 import { ellipticalPath } from "../src/render/view/shapes";
@@ -201,9 +201,9 @@ describe("static screen view", () => {
   });
 
   it.each([
-    { kind: "io", display: "0101 0000" },
-    { kind: "symbolic-io", display: "Ready" },
-  ] as const)("writes a direct $kind process value and obeys the dynamized field mode", ({ kind, display }) => {
+    { kind: "io", display: "0101 0000", run: false },
+    { kind: "symbolic-io", display: "Ready", run: true },
+  ] as const)("writes a direct $kind process value and obeys the dynamized field mode", ({ kind, display, run }) => {
     const ref = { scope: "device", path: "Level" };
     const renderMode = (mode: number) => {
       const field = item("Setpoint", kind, {
@@ -222,11 +222,14 @@ describe("static screen view", () => {
       const main = screen("Example", [field]);
       return buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
     };
-    const write = vi.fn<(target: typeof ref, value: string) => { ok: true }>(() => ({ ok: true }));
+    const write = vi.fn<(target: typeof ref, value: string) =>
+      { ok: true; changed: boolean } | { ok: false; error: string }>((_, value) => value === "5"
+      ? { ok: false, error: "Write refused" } : { ok: true, changed: value !== "80" });
+    const onScriptEvent = vi.fn<(id: string, event: ScriptSceneEvent) => void>();
     const selectItem = vi.fn<(id: string) => void>();
     const paint = (scene: ReturnType<typeof renderMode>) => {
       act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
-        selectItem={selectItem} onWriteTag={write} />));
+        selectItem={selectItem} onWriteTag={write} onScriptEvent={run ? onScriptEvent : undefined} />));
     };
 
     paint(renderMode(0));
@@ -245,8 +248,20 @@ describe("static screen view", () => {
     type("0b0102");
     expect(write).not.toHaveBeenCalled();
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("binary");
+    type("0b0101");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Write refused");
+    type("0b01010000");
+    expect(onScriptEvent.mock.calls.filter(([, event]) => event.name === "InputFinished")).toEqual([]);
+    write.mockClear();
     type("0b1111");
     expect(write).toHaveBeenCalledExactlyOnceWith(ref, "15");
+    expect(onScriptEvent.mock.calls.filter(([, event]) => event.name === "InputFinished"))
+      .toEqual(run ? [["Setpoint", { name: "InputFinished", ref }]] : []);
+    if (run) {
+      expect(write.mock.invocationCallOrder[0]).toBeLessThan(onScriptEvent.mock.invocationCallOrder.at(-1)!);
+      expect(onScriptEvent.mock.calls.filter(([, event]) => event.name !== "InputFinished" && event.name !== "KeyDown"))
+        .toEqual([]);
+    }
   });
 
   it("uses local geometry, switches language, and selects the original item ID", () => {
@@ -288,9 +303,9 @@ describe("static screen view", () => {
     const main = screen("Example", [item("first", "button"), item("second", "button")]);
     const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
     const selectItem = vi.fn<(id: string) => void>();
-    const onScriptPointer = vi.fn();
+    const onScriptEvent = vi.fn();
     act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
-      selectItem={selectItem} onScriptPointer={onScriptPointer} />));
+      selectItem={selectItem} onScriptEvent={onScriptEvent} />));
 
     const surface = host.querySelector<HTMLElement>("[data-render-screen]")!;
     const first = host.querySelector<HTMLElement>('[data-render-item="first"]')!;
@@ -307,11 +322,106 @@ describe("static screen view", () => {
       }));
     });
 
-    expect(onScriptPointer.mock.calls).toEqual([
-      ["first", "Down", [40, 60, 1, 16]],
-      ["first", "Up", releaseArgs],
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["first", { name: "Down", args: [40, 60, 1, 16] }],
+      ["first", { name: "Up", args: releaseArgs }],
     ]);
     expect(selectItem).not.toHaveBeenCalled();
+  });
+
+  it("uses the physical tap target, sends keys only for the focused item, and excludes badges and disabled items", () => {
+    const active = item("active", "button");
+    const disabled = item("disabled", "button", { effective: { Enabled: false } });
+    const main = screen("Example", [active, disabled]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} renderScriptBadge={({ id }) => id === "active"
+        ? <button data-script-badge="warning">Problem</button> : null} />));
+
+    const surface = host.querySelector<HTMLElement>("[data-render-screen]")!;
+    const first = host.querySelector<HTMLElement>('[data-render-item="active"]')!;
+    const second = host.querySelector<HTMLElement>('[data-render-item="disabled"]')!;
+    const badge = host.querySelector<HTMLElement>("[data-script-badge]")!;
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 200, 130));
+    const emitPointer = (element: HTMLElement, type: string, pointerType = "mouse") => element.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType, clientX: 30, clientY: 50, altKey: true }),
+    );
+    const emitKey = (element: HTMLElement, type: string) => element.dispatchEvent(
+      new KeyboardEvent(type, { bubbles: true, key: "A", keyCode: 65, shiftKey: true, altKey: true }),
+    );
+    // Simulate implicit touch capture: the actual pointer is over the badge, but events still target the first item.
+    const descriptor = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    const physicalHit = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(badge);
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: physicalHit });
+    try {
+      act(() => {
+        emitPointer(first, "pointerdown");
+        emitPointer(first, "pointerup");
+        emitPointer(first, "pointerdown", "touch");
+        emitPointer(first, "pointerup", "touch");
+        emitPointer(first, "contextmenu");
+        emitKey(first, "keydown");
+        first.focus();
+        emitKey(first, "keydown");
+        emitKey(first, "keyup");
+        badge.focus();
+        emitKey(badge, "keydown");
+        emitPointer(badge, "pointerdown");
+        emitPointer(badge, "pointerup");
+        emitPointer(badge, "contextmenu");
+        emitPointer(second, "pointerdown");
+        emitPointer(second, "pointerup");
+        emitPointer(second, "contextmenu");
+      });
+    } finally {
+      if (descriptor) Object.defineProperty(document, "elementFromPoint", descriptor);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["active", { name: "Down", args: [40, 60, 4, 16] }],
+      ["active", { name: "Up", args: [40, 60, 4, 16] }],
+      ["active", { name: "Tapped", args: [40, 60, 4, 16] }],
+      ["active", { name: "Down", args: [40, 60, 4, 1] }],
+      ["active", { name: "Up", args: [40, 60, 4, 1] }],
+      ["active", { name: "ContextTapped", args: [40, 60, 4, 18] }],
+      ["active", { name: "KeyDown", args: [65, 6] }],
+      ["active", { name: "KeyUp", args: [65, 6] }],
+    ]);
+  });
+
+  it("pairs Enter Down and Up around its ordinary key events even when Enter repeats", () => {
+    const main = screen("Example", [item("button", "button")]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} />));
+
+    const surface = host.querySelector<HTMLElement>("[data-render-screen]")!;
+    const button = host.querySelector<HTMLElement>('[data-render-item="button"]')!;
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 200, 130));
+    vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(30, 50, 40, 20));
+    act(() => {
+      button.focus();
+      button.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true, key: "Enter", keyCode: 13, ctrlKey: true,
+      }));
+      button.dispatchEvent(new KeyboardEvent("keydown", {
+        bubbles: true, key: "Enter", keyCode: 13, ctrlKey: true, repeat: true,
+      }));
+      button.dispatchEvent(new KeyboardEvent("keyup", {
+        bubbles: true, key: "Enter", keyCode: 13, shiftKey: true,
+      }));
+    });
+
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["button", { name: "Down", args: [80, 80, 1, 256] }],
+      ["button", { name: "KeyDown", args: [13, 1] }],
+      ["button", { name: "KeyDown", args: [13, 1] }],
+      ["button", { name: "KeyUp", args: [13, 2] }],
+      ["button", { name: "Up", args: [80, 80, 2, 256] }],
+    ]);
   });
 
   it.each([

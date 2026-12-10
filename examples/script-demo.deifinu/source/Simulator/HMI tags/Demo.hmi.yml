@@ -7,3 +7,7 @@ TagTables:
         ObjectType: HmiSimpleTag
         DataType: Bool
         StartValue: False
+      Setpoint:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 4

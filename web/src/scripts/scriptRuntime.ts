@@ -3,12 +3,18 @@ import { integerValue, integerWidth, isRealType, numberValue, scalarType } from 
 import type { ScalarTagValue } from "../render/bindings/tagInput";
 import type { StoreTagSample, TagRef, TagStore } from "../render/bindings/tagStore";
 import { canonicalScriptApiPath, classifyScriptApi, type ScriptApiContext, type ScriptApiOperation } from "./scriptApi";
+import { normalizeScriptItemWrite, scriptItemFields, type ScriptItemValue } from "./scriptItemValues";
+import type { ScriptItemsSnapshot, ScriptItemWrite } from "./scriptWorkerProtocol";
 
 const errorCode = { ok: 0, missing: 1, invalid: 2, offline: 3 } as const;
 const errorDescriptions = ["No error.", "Tag is unavailable.", "Value or operation is invalid.", "Not simulated."];
 const goodQuality = 0xc0;
 const apply = Reflect.apply;
 const nativePush = Reflect.get(Array.prototype, "push") as (value: object) => number;
+const nativeIncludes = Reflect.get(Array.prototype, "includes") as (value: string) => boolean;
+const own = Object.hasOwn;
+const create = Object.create;
+const assign = Object.assign;
 const clone = globalThis.structuredClone.bind(globalThis);
 const traceTime = Date.now.bind(Date);
 
@@ -16,9 +22,44 @@ function append<T extends object>(list: T[], value: T): void {
   apply(nativePush, list, [value]);
 }
 
+interface ScriptItemViewEntry {
+  readonly nodeId: string;
+  readonly name: string;
+  readonly values: Record<string, ScriptItemValue | undefined>;
+  readonly writable: readonly string[];
+}
+
+/** Per-invocation values, shared only with work resumed from that invocation. */
+export function createScriptItemView(snapshot: ScriptItemsSnapshot) {
+  const byId = create(null) as Record<string, ScriptItemViewEntry | undefined>;
+  const byName = create(null) as Record<string, ScriptItemViewEntry | undefined>;
+  for (let index = 0; index < snapshot.items.length; index++) {
+    const item = snapshot.items[index];
+    if (!item) continue;
+    const values = assign(create(null) as ScriptItemViewEntry["values"], item.values);
+    const entry: ScriptItemViewEntry = { nodeId: item.nodeId, name: item.name, writable: item.writable, values };
+    byId[item.nodeId] = own(byId, item.nodeId) ? undefined : entry;
+    if (item.named !== false) byName[item.name] = own(byName, item.name) ? undefined : entry;
+  }
+  return {
+    screenName: snapshot.screenName,
+    item: snapshot.itemId === undefined ? undefined : byId[snapshot.itemId],
+    node(nodeId: string): ScriptItemViewEntry | undefined {
+      return byId[nodeId];
+    },
+    named(name: string): ScriptItemViewEntry | undefined {
+      const item = byName[name];
+      return item && byId[item.nodeId] === item ? item : undefined;
+    },
+  };
+}
+
+export type ScriptItemView = ReturnType<typeof createScriptItemView>;
+
 export interface ScriptRuntimeSlice {
   readonly scope: string;
   readonly startTime: number;
+  readonly items?: ScriptItemView;
 }
 
 export interface ScriptRuntimeEffects {
@@ -26,6 +67,7 @@ export interface ScriptRuntimeEffects {
   readonly writes: { path: string; ref: TagRef; previousValue: ScalarTagValue; value: ScalarTagValue }[];
   readonly traces: { message: string; severity: number; time: number }[];
   readonly problems: { code: string; message: string }[];
+  readonly itemWrites?: ScriptItemWrite[];
 }
 
 export type ScriptRuntimeResult<T> =
@@ -91,7 +133,9 @@ export interface ScriptRuntimeContext {
     readonly HMIRuntime: ScriptHmiRuntime;
     readonly Screen: unknown;
     readonly Faceplate: unknown;
+    readonly Item: unknown;
   };
+  itemArgument(nodeId: string): unknown;
   begin(slice: ScriptRuntimeSlice): ScriptRuntimeLease;
   run<T>(slice: ScriptRuntimeSlice, callback: () => T): ScriptRuntimeResult<T>;
 }
@@ -289,6 +333,41 @@ export function createScriptRuntime(options: RuntimeOptions) {
         namespaces.set(path, created);
         return created;
       }
+      function makeItem(path: string, resolveItem: () => ScriptItemViewEntry | undefined): object {
+        const reads = create(null) as Record<string, () => ScriptItemValue | undefined>;
+        const writes = create(null) as Record<string, (value: unknown) => void>;
+        reads[`${path}.Name`] = () => resolveItem()?.name ?? unavailable(`${path}.Name`);
+        for (let index = 0; index < scriptItemFields.length; index++) {
+          const property = scriptItemFields[index];
+          if (property === undefined) continue;
+          const member = `${path}.${property}`;
+          reads[member] = () => {
+            const item = resolveItem();
+            if (!item || !own(item.values, property)) return unavailable(member);
+            return item.values[property];
+          };
+          writes[member] = (value) => {
+            const item = resolveItem();
+            const itemWrites = current().effects.itemWrites;
+            if (!item || !itemWrites || !apply(nativeIncludes, item.writable, [property])) return unavailable(member);
+            const canonical = normalizeScriptItemWrite(property, value);
+            if (canonical === undefined) throw new TypeError(`Invalid value for ${member}.`);
+            item.values[property] = canonical;
+            append(itemWrites, { nodeId: item.nodeId, property, value: canonical });
+          };
+        }
+        return makeObject(path, { read: reads, write: writes });
+      }
+      function namedItem(path: string, name: unknown): object {
+        const item = typeof name === "string" ? current().slice.items?.named(name) : undefined;
+        if (!item) {
+          return unavailable(`${path}[${String(name)}]`);
+        }
+        return boundItem(path, item.nodeId);
+      }
+      function boundItem(path: string, nodeId: string): object {
+        return makeItem(path, () => current().slice.items?.node(nodeId));
+      }
 
       function makeTag(name: string, initial?: unknown): ScriptTag {
         let value: unknown = initial;
@@ -459,11 +538,16 @@ export function createScriptRuntime(options: RuntimeOptions) {
         "HMIRuntime.Timers.SetInterval": (callback, delay) => schedule(callback, delay, true),
         "HMIRuntime.Timers.ClearTimeout": (id) => clearTimer(id, false),
         "HMIRuntime.Timers.ClearInterval": (id) => clearTimer(id, true),
+        "Screen.Items": (name) => namedItem("Screen.Items()", name),
+        "Screen.Items.Item": (name) => namedItem("Screen.Items()", name),
+        "Faceplate.Items": (name) => namedItem("Faceplate.Items()", name),
+        "Faceplate.Items.Item": (name) => namedItem("Faceplate.Items()", name),
       } };
 
       function begin(slice: ScriptRuntimeSlice): ScriptRuntimeLease {
         if (active) throw new Error("A script invocation is already active.");
-        const effects: ScriptRuntimeEffects = { reads: [], writes: [], traces: [], problems: [] };
+        const effects: ScriptRuntimeEffects = { reads: [], writes: [], traces: [], problems: [],
+          ...(slice.items ? { itemWrites: [] } : {}) };
         const lease = { slice, effects };
         active = lease;
         return { effects, close: () => { if (active === lease) active = undefined; } };
@@ -474,9 +558,13 @@ export function createScriptRuntime(options: RuntimeOptions) {
           Tags: namespace("Tags") as ScriptTags,
           UI: namespace("HMIRuntime.UI"),
           HMIRuntime: namespace("HMIRuntime") as ScriptHmiRuntime,
-          Screen: namespace("Screen"),
+          Screen: makeObject("Screen", { read: {
+            "Screen.Name": () => current().slice.items?.screenName ?? unavailable("Screen.Name"),
+          } }),
           Faceplate: namespace("Faceplate"),
+          Item: makeItem("Item", () => current().slice.items?.item),
         },
+        itemArgument: (nodeId) => boundItem("Item", nodeId),
         begin,
         run<T>(slice: ScriptRuntimeSlice, callback: () => T): ScriptRuntimeResult<T> {
           const { effects, close } = begin(slice);
