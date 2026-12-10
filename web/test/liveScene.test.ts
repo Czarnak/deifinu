@@ -200,6 +200,78 @@ describe("live scene dependency updates", () => {
     expect(store.read({ scope, path: "UnlistedSignal" })).toMatchObject({ value: true, source: "simulated" });
   });
 
+  it("snapshots declared faceplate interface properties at invocation time, even without child items", () => {
+    const sourcePath = "source/Station/Panel/Screens/Home.screen.hmi.yml";
+    const definitionPath = "faceplates/Properties/1.0/definition.json";
+    const languages = ["en-US", "pl-PL"];
+    const container = (id: string, linked: string, caption?: string) => node(id, {
+      objectType: "HmiFaceplateContainer", faceplateType: "Properties",
+      faceplate: { status: "resolved", path: definitionPath, contentHash: null },
+      properties: { ".CustomProperties": {
+        ".Linked": { Tag: linked },
+        ".Bound": { Dynamics: { Explicit: { ObjectType: "HmiTagDynamic", Property: ".Bound", Tag: "Process" } } },
+        ".Missing": { Tag: "MissingDeviceTag" },
+        ".Undeclared": { Value: "accept only declared properties" },
+        ...(caption && { ".Caption": { Value: caption } }),
+      } },
+    });
+    const screen = normalizeScreen({ name: "Home", sourcePath, width: 640, height: 480,
+      root: node("root", { kind: "screen", children: [
+        container("first", "FirstSignal"), container("second", "SecondSignal", "Second caption"),
+      ] }), diagnostics: [] }, languages);
+    const structured = { child: { enabled: true } };
+    let deep: unknown = true;
+    for (let depth = 0; depth < 96; depth++) deep = { child: deep };
+    const wide = Object.fromEntries(Array.from({ length: 300 }, (_, index): [string, boolean] => [`member${index}`, true]));
+    const definition = normalizeFaceplate({
+      interface: [
+        { name: "Caption", defaultValue: { text: { "en-US": "Caption", "pl-PL": "Napis" } } },
+        { name: "Linked", localTagName: "LocalLinked", dataType: "Bool" },
+        { name: "Bound", dataType: "Int" },
+        { name: "Missing", dataType: "Bool" },
+        { name: "TooDeep", defaultValue: deep },
+        { name: "TooWide", defaultValue: wide },
+        { name: "Structured", defaultValue: structured },
+        { name: "Unsupported", defaultValue: new Date(0) },
+      ],
+      localTags: [{ name: "LocalLinked", dataType: "Bool" }],
+    }, "Properties", definitionPath, languages);
+    const store = new TagStore([{ path: "source/Station/Panel/HMI Tags/Globals.tagtable.hmi.yml", name: "Globals",
+      tags: [
+        { name: "FirstSignal", dataType: "Bool", startValue: "False", members: [] },
+        { name: "SecondSignal", dataType: "Bool", startValue: "True", members: [] },
+        { name: "Process", dataType: "Int", startValue: "7", members: [] },
+      ] }], "en-US");
+    const resolver = createLiveResolver(store);
+    const model = { screens: [screen], faceplates: new Map([[definitionPath, definition]]) };
+    const view = buildViewScene(screen, model, new Map(), undefined, undefined, { resolver });
+    const first = view.byId.get("first")!.embed!;
+    const second = view.byId.get("second")!.embed!;
+    expect(first.nodes).toEqual([]);
+    expect(second.nodes).toEqual([]);
+    expect(first.faceplate?.tagScope).not.toBe(second.faceplate?.tagScope);
+    const before = first.faceplate!.snapshotProperties();
+    expect(before).toEqual({
+      Caption: { "en-US": "Caption", "pl-PL": "Napis" },
+      Linked: false, Bound: 7, Missing: undefined, TooDeep: undefined, TooWide: undefined,
+      Structured: structured, Unsupported: undefined,
+    });
+    expect(Object.hasOwn(before, "Missing")).toBe(true);
+    expect(Object.hasOwn(before, "TooDeep")).toBe(true);
+    expect(Object.hasOwn(before, "TooWide")).toBe(true);
+    expect(Object.hasOwn(before, "Undeclared")).toBe(false);
+    expect(before.Structured).not.toBe(structured);
+    expect(Object.keys(wide)).toHaveLength(300);
+    expect(structuredClone(before)).toEqual(before);
+    expect(second.faceplate!.snapshotProperties()).toMatchObject({ Linked: true, Caption: "Second caption" });
+
+    expect(store.write({ scope: first.faceplate!.tagScope, path: "LocalLinked" }, true)).toEqual({ ok: true });
+    expect(store.write({ scope: store.screenScope(sourcePath), path: "Process" }, 14)).toEqual({ ok: true });
+    expect(first.faceplate!.snapshotProperties()).toMatchObject({ Linked: true, Bound: 14 });
+    expect(before).toMatchObject({ Linked: false, Bound: 7 });
+    expect(buildViewScene(screen, model, new Map()).byId.get("first")?.embed?.faceplate).toBeUndefined();
+  });
+
   it("isolates popup faceplate locals through nested aliases and saves only the root placement", () => {
     const sourcePath = "source/Station/Panel/Screens/Home.screen.hmi.yml";
     const outerPath = "faceplates/Outer/1.0/definition.json";

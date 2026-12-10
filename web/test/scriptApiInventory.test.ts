@@ -1,13 +1,136 @@
 import { parse } from "acorn";
 import { describe, expect, it } from "vitest";
 import type { ScriptApiContext } from "../src/scripts/scriptApi";
-import { analyzeScriptApi, serializeScriptApiInventory } from "../src/scripts/scriptApiInventory";
+import { analyzeScriptApi, buildScriptApiInventory, serializeScriptApiInventory } from "../src/scripts/scriptApiInventory";
+import type { ScriptModule } from "../src/scripts/scriptCatalog";
 
 function analyze(source: string, context: ScriptApiContext = "screen") {
   return analyzeScriptApi(parse(source, { ecmaVersion: "latest", sourceType: "module" }), context);
 }
 
+function scriptModule(id: string, kind: ScriptModule["kind"], source: string): ScriptModule {
+  const context = kind === "faceplate" || kind === "global" ? kind : "screen";
+  return { id, kind, path: id, source, imports: [], functions: new Map(), api: analyze(source, context) };
+}
+
 describe("script API inventory", () => {
+  it("flags only faceplate yields and reachable local helpers, not async declarations alone", () => {
+    const scripts = analyze(`
+      export async function Generated(item) { return item.Name; }
+      export async function Direct() { await Promise.resolve(); }
+      export async function Dispose(resource) { await using value = resource; return value; }
+      async function walk(items) { for await (const item of items) return item; }
+      export function Walk(items) { return walk(items); }
+      export function CallsLocal() {
+        const later = async () => await Promise.resolve();
+        return later();
+      }
+      export function LeavesLocalUnused() {
+        const later = async () => await Promise.resolve();
+        return true;
+      }
+    `, "faceplate");
+    const named = new Map(scripts.filter(({ exports }) => exports.length > 0).map((report) =>
+      [report.functionName, report]));
+    expect(named.get("Generated")?.willStop).toBe(false);
+    expect(named.get("Direct")).toMatchObject({
+      willStop: true, uses: [{ api: "await", classification: "gap", count: 1 }],
+    });
+    expect(named.get("Dispose")).toMatchObject({
+      willStop: true, uses: [{ api: "await using", classification: "gap", count: 1 }],
+    });
+    expect(scripts.find(({ functionName }) => functionName === "walk")).toMatchObject({
+      willStop: true, uses: [{ api: "for await", classification: "gap", count: 1 }],
+    });
+    expect(named.get("Walk")?.willStop).toBe(true);
+    expect(named.get("CallsLocal")?.willStop).toBe(true);
+    expect(named.get("LeavesLocalUnused")?.willStop).toBe(false);
+  });
+
+  it("only maps the handler's this receiver to the object model in a screen", () => {
+    const [faceplate] = analyze(`
+      export function Down() {
+        this.Items("One").Text = "First";
+        this.Properties.Caption;
+        Faceplate.Items("Two").Text = "Second";
+      }
+    `, "faceplate");
+    const [screen] = analyze('export function Down() { this.Items("One").Text = "First"; }', "screen");
+    expect(faceplate?.uses).toEqual([
+      { api: "Faceplate.Items", classification: "tier1", count: 1 },
+      { api: "Faceplate.Items().Text", classification: "tier1", count: 1 },
+    ]);
+    expect(screen?.uses).toContainEqual({ api: "Screen.Items", classification: "tier1", count: 1 });
+  });
+
+  it("propagates await restrictions across called imports only for faceplate placements", () => {
+    const helpers = scriptModule("global/helpers", "global", `
+      export async function waitForValue() { await Promise.resolve(); }
+      export async function immediate() { return 1; }
+      export default function delegated() { return waitForValue(); }
+    `);
+    const bridge = scriptModule("global/bridge", "global", `
+      import wait from "Helpers";
+      export function through() { return wait(); }
+    `);
+    const faceplate = scriptModule("faceplate/synthetic", "faceplate", `
+      import { through } from "Bridge";
+      import * as Helpers from "Helpers";
+      export function Suspends() {
+        const alias = through;
+        return alias();
+      }
+      export function ThroughNamespace() { return local(); }
+      function local() { return Helpers["waitForValue"](); }
+      export function Immediate() {
+        const { immediate } = Helpers;
+        return immediate();
+      }
+    `);
+    const screen = scriptModule("screen/synthetic", "event", `
+      import { through } from "Bridge";
+      export function Suspends() { return through(); }
+    `);
+    const events = (moduleId: string, ...names: string[]) => names.map((functionName) => ({
+      itemId: functionName, itemPath: [functionName], functionName, moduleId, event: "Down",
+    }));
+    const inventory = buildScriptApiInventory({
+      screens: new Map([[screen.id, { events: events(screen.id, "Suspends"), dynamizations: [] }]]),
+      faceplates: new Map([[faceplate.id, { rootItemId: "root",
+        events: events(faceplate.id, "Suspends", "ThroughNamespace", "Immediate") }]]),
+      globals: new Map([["Helpers", helpers], ["Bridge", bridge]]),
+      modules: new Map([helpers, bridge, faceplate, screen].map((module) => [module.id, module])),
+    });
+    expect([...inventory.willStopBySource.get(faceplate.id) ?? []]).toEqual(["Suspends", "ThroughNamespace"]);
+    expect(inventory.willStopBySource.has(screen.id)).toBe(false);
+    expect(inventory.scripts.filter(({ moduleId }) => moduleId === helpers.id || moduleId === bridge.id)
+      .every(({ willStop }) => !willStop)).toBe(true);
+    expect(serializeScriptApiInventory(inventory)).not.toContain("Bridge");
+  });
+
+  it("includes async helpers called by a transitively imported module initializer", () => {
+    const initializer = scriptModule("global/initializer", "global", `
+      async function start() { await Promise.resolve(); }
+      start();
+    `);
+    const bridge = {
+      ...scriptModule("global/bridge", "global", 'import "Initializer";'), imports: ["Initializer"],
+    };
+    const faceplate = {
+      ...scriptModule("faceplate/synthetic", "faceplate", 'import "Bridge"; export async function Down() {}'),
+      imports: ["Bridge"],
+    };
+    const inventory = buildScriptApiInventory({
+      screens: new Map(),
+      faceplates: new Map([[faceplate.id, { rootItemId: "root", events: [{
+        itemId: "button", itemPath: ["button"], functionName: "Down", moduleId: faceplate.id, event: "Down",
+      }] }]]),
+      globals: new Map([["Initializer", initializer], ["Bridge", bridge]]),
+      modules: new Map([initializer, bridge, faceplate].map((module) => [module.id, module])),
+    });
+    expect(inventory.willStopBySource.get(faceplate.id)?.has("button")).toBe(true);
+  });
+
   it("counts full chains, calls and assignments once with canonical aliases and accessor returns", () => {
     const scripts = analyze(`
       export function Down(item) {

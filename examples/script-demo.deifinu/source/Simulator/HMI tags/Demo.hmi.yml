@@ -19,3 +19,11 @@ TagTables:
         ObjectType: HmiSimpleTag
         DataType: Int
         StartValue: 0
+      LeftBits:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 0
+      RightBits:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 0

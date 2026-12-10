@@ -6,7 +6,7 @@ import type { ScriptItemsSnapshot, ScriptItemSnapshot } from "../scripts/scriptW
 
 export const rootScriptInstance = "root";
 
-export interface ScriptScenePlacement {
+interface ScriptScenePlacementBase {
   readonly key: string;
   readonly screen: RenderScreen;
   readonly rootItemId: string;
@@ -15,32 +15,45 @@ export interface ScriptScenePlacement {
   readonly items: readonly ViewNode[];
 }
 
+type FaceplatePlacement = NonNullable<NonNullable<ViewNode["embed"]>["faceplate"]>;
+
+export type ScriptScenePlacement = ScriptScenePlacementBase & (
+  { readonly kind: "screen" } | ({ readonly kind: "faceplate" } & FaceplatePlacement)
+);
+
 export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: ReadonlyMap<string, string>, rootKey = rootScriptInstance) {
   const byKey = new Map<string, ScriptScenePlacement>();
   const byNode = new Map<string, ScriptScenePlacement>();
+  const byContainer = new Map<string, ScriptScenePlacement>();
   function visitScreen(screen: RenderScreen, nodes: readonly ViewNode[], sources: readonly string[],
-    embedding?: { containerId: string; parentKey: string }) {
-    const rootItemId = rootIds.get(screen.sourcePath);
+    embedding?: { containerId: string; parentKey: string; faceplate?: FaceplatePlacement }) {
+    const rootItemId = rootIds.get(screen.sourcePath) ?? (embedding?.faceplate ? screen.sourcePath : undefined);
     if (rootItemId === undefined) return;
     const items: ViewNode[] = [];
-    const key = embedding ? JSON.stringify([rootKey, "window", embedding.containerId, ...sources]) : rootKey;
-    const placement: ScriptScenePlacement = { key, screen, rootItemId, items, ...embedding };
+    const kind = embedding?.faceplate ? "faceplate" : "screen";
+    const key = embedding ? JSON.stringify([rootKey, kind, embedding.containerId, ...sources]) : rootKey;
+    const base = { key, screen, rootItemId, items, ...(embedding && { containerId: embedding.containerId, parentKey: embedding.parentKey }) };
+    const placement: ScriptScenePlacement = embedding?.faceplate
+      ? { ...base, kind: "faceplate", ...embedding.faceplate } : { ...base, kind: "screen" };
     byKey.set(key, placement);
+    if (embedding) byContainer.set(embedding.containerId, placement);
     function visit(children: readonly ViewNode[]): void {
       for (const node of children) {
         items.push(node);
         byNode.set(node.id, placement);
         visit(node.children);
-        if (node.item.kind === "window" && node.embed) {
+        if (node.embed && (node.item.kind === "window" || node.embed.faceplate)) {
           const nested = node.embed.screen;
-          visitScreen(nested, node.embed.nodes, [...sources, nested.sourcePath], { containerId: node.id, parentKey: key });
+          visitScreen(nested, node.embed.nodes, [...sources, nested.sourcePath], {
+            containerId: node.id, parentKey: key, ...(node.embed.faceplate && { faceplate: node.embed.faceplate }),
+          });
         }
       }
     }
     visit(nodes);
   }
   if (scene) visitScreen(scene.screen, scene.nodes, [scene.screen.sourcePath]);
-  return { byKey, byNode };
+  return { byKey, byNode, byContainer };
 }
 
 export function resolveScriptSceneItem(placements: ReadonlyMap<string, ScriptScenePlacement>, originKey: string,
@@ -64,7 +77,7 @@ export function resolveScriptSceneItem(placements: ReadonlyMap<string, ScriptSce
     if (!node) return undefined;
     if (index === parts.length - 1) return { placement, node };
     const parentKey = placement.key;
-    placement = [...placements.values()].find((child) => child.parentKey === parentKey && child.containerId === node.id);
+    placement = [...placements.values()].find((child) => child.kind === "screen" && child.parentKey === parentKey && child.containerId === node.id);
   }
 }
 

@@ -192,4 +192,59 @@ async function runContinuationProbe() {
   }
 }
 
-browser.deifinuScriptProbe = { checkPolicy, runWorkerProbe, runSimulationProbe, runContinuationProbe };
+async function runFaceplatePlacementProbe() {
+  const timer = Promise.withResolvers();
+  const runner = new ScriptWorker({ onBackgroundReport(origin, report) {
+    if (origin.kind === "timer") timer.resolve({ origin, report });
+  } });
+  const contextId = "shared-faceplate-type";
+  const moduleId = "placement";
+  function invoke(placementId, scope, name, exportName, args) {
+    return runner.invokeScript({
+      contextId, moduleId, kind: "faceplate", placementId, scope, exportName, args,
+      faceplateProperties: { Caption: name },
+    });
+  }
+  try {
+    await runner.initialize({
+      startTime: 1_000,
+      tables: [{ path: "Demo.hmi.yml", name: "Demo", tags: [
+        { name: "Alpha", dataType: "Int", startValue: "3", members: [] },
+        { name: "Beta", dataType: "Int", startValue: "5", members: [] },
+      ] }],
+      registrations: [
+        { scope: "scope-a", upstream: "", localTags: [], aliases: { PanelValue: "Alpha" } },
+        { scope: "scope-b", upstream: "", localTags: [], aliases: { PanelValue: "Beta" } },
+      ],
+    });
+    await runner.load(moduleId, compileScriptModule(`
+      let sharedCount = 0;
+      export function inspect() {
+        return { count: sharedCount, caption: Faceplate.Properties.Caption };
+      }
+      export function arm(delay) {
+        ++sharedCount;
+        HMIRuntime.Timers.SetTimeout(() => {
+          Tags.SysFct.IncreaseTag('PanelValue', sharedCount);
+          return Faceplate.Properties.Caption;
+        }, delay);
+        return inspect();
+      }
+    `, undefined, { instrumentAwait: true }));
+    await runner.setPaused(true);
+    const alpha = await invoke("placement-a", "scope-a", "First", "arm", [0]);
+    const beta = await invoke("placement-b", "scope-b", "Second", "arm", [40]);
+    const wrongScope = await invoke("placement-a", "scope-b", "Second", "inspect", []).then(
+      () => undefined, (error) => error.message,
+    );
+    await runner.dropInstance(contextId, "placement-a");
+    await runner.setPaused(false);
+    const survivingTimer = await timer.promise;
+    const survivingContext = await invoke("placement-b", "scope-b", "Second", "inspect", []);
+    return { alpha, beta, wrongScope, survivingTimer, survivingContext };
+  } finally {
+    runner.terminate();
+  }
+}
+
+browser.deifinuScriptProbe = { checkPolicy, runWorkerProbe, runSimulationProbe, runContinuationProbe, runFaceplatePlacementProbe };

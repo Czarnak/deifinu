@@ -5,7 +5,8 @@ import type { StoreTagSample, TagRef, TagStore } from "../render/bindings/tagSto
 import { canonicalScriptApiPath, classifyScriptApi, type ScriptApiContext, type ScriptApiOperation } from "./scriptApi";
 import { normalizeScriptItemWrite, scriptItemFields, type ScriptItemValue } from "./scriptItemValues";
 import {
-  isScriptUiEffect, type ScriptItemsSnapshot, type ScriptItemWrite, type ScriptTriggerTag, type ScriptUiEffect,
+  isScriptUiEffect, type ScriptFaceplateProperties, type ScriptItemsSnapshot, type ScriptItemWrite, type ScriptTriggerTag,
+  type ScriptUiEffect,
 } from "./scriptWorkerProtocol";
 
 const errorCode = { ok: 0, missing: 1, invalid: 2, offline: 3 } as const;
@@ -18,11 +19,31 @@ const own = Object.hasOwn;
 const create = Object.create;
 const assign = Object.assign;
 const clone = globalThis.structuredClone.bind(globalThis);
+const freeze = Object.freeze;
+const isFrozen = Object.isFrozen;
+const values = Object.values;
 const RuntimeDate = Date;
 const traceTime = Date.now.bind(Date);
 
 function append<T extends object>(list: T[], value: T): void {
   apply(nativePush, list, [value]);
+}
+
+function readonlyFaceplateValue(value: TagValue | undefined): TagValue | undefined {
+  if (typeof value !== "object") return value;
+  const copy = clone(value);
+  const pending = [copy];
+  for (let index = 0; index < pending.length; index++) {
+    const record = pending[index];
+    if (!record || isFrozen(record)) continue;
+    freeze(record);
+    const members = values(record);
+    for (let memberIndex = 0; memberIndex < members.length; memberIndex++) {
+      const member = members[memberIndex];
+      if (typeof member === "object") append(pending, member);
+    }
+  }
+  return copy;
 }
 
 interface ScriptItemViewEntry {
@@ -62,7 +83,9 @@ export type ScriptItemView = ReturnType<typeof createScriptItemView>;
 export interface ScriptRuntimeSlice {
   readonly scope: string;
   readonly startTime: number;
+  readonly placementId?: string;
   readonly items?: ScriptItemView;
+  readonly faceplateProperties?: ScriptFaceplateProperties;
 }
 
 export interface ScriptRuntimeEffects {
@@ -151,7 +174,7 @@ export interface ScriptRuntimeContext {
     readonly UI: ScriptUi;
     readonly HMIRuntime: ScriptHmiRuntime;
     readonly Screen: unknown;
-    readonly Faceplate: unknown;
+    readonly Faceplate: { readonly Properties: ScriptFaceplateProperties; readonly Items: unknown };
     readonly Item: unknown;
   };
   itemArgument(nodeId: string): unknown;
@@ -369,9 +392,31 @@ export function createScriptRuntime(options: RuntimeOptions) {
       function namespace(path: string): object {
         const known = namespaces.get(path);
         if (known) return known;
-        const created = makeObject(path);
+        const created = path === "Faceplate.Properties" ? makeFaceplateProperties() : makeObject(path);
         namespaces.set(path, created);
         return created;
+      }
+
+      function makeFaceplateProperties(): object {
+        const fail = (_target: object, key: PropertyKey) => unavailable(`Faceplate.Properties[${String(key)}]`);
+        // Interface names are exact keys. They can contain spaces or dots without extending an API path.
+        return new Proxy(create(null) as object, {
+          get(target, key) {
+            const properties = current().slice.faceplateProperties;
+            if (typeof key !== "string" || !properties || !own(properties, key) ||
+                !admits("Faceplate.Properties.*", "read")) return fail(target, key);
+            return readonlyFaceplateValue(properties[key]);
+          },
+          has(_target, key) {
+            const properties = current().slice.faceplateProperties;
+            return typeof key === "string" && properties !== undefined && own(properties, key);
+          },
+          set: fail,
+          defineProperty: fail,
+          deleteProperty: fail,
+          setPrototypeOf: () => false,
+          preventExtensions: () => false,
+        });
       }
       function makeItem(path: string, resolveItem: () => ScriptItemViewEntry | undefined): object {
         const reads = create(null) as Record<string, () => ScriptItemValue | undefined>;
@@ -406,7 +451,12 @@ export function createScriptRuntime(options: RuntimeOptions) {
         return boundItem(path, item.nodeId);
       }
       function boundItem(path: string, nodeId: string): object {
-        return makeItem(path, () => current().slice.items?.node(nodeId));
+        const { placementId, scope } = current().slice;
+        return makeItem(path, () => {
+          const slice = current().slice;
+          if (slice.placementId !== placementId || (placementId === undefined && slice.scope !== scope)) return undefined;
+          return slice.items?.node(nodeId);
+        });
       }
 
       function triggerDataArgument(tags: readonly ScriptTriggerTag[]): ScriptTriggerDataSet {
@@ -650,7 +700,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
           Screen: makeObject("Screen", { read: {
             "Screen.Name": () => current().slice.items?.screenName ?? unavailable("Screen.Name"),
           } }),
-          Faceplate: namespace("Faceplate"),
+          Faceplate: namespace("Faceplate") as ScriptRuntimeContext["globals"]["Faceplate"],
           Item: makeItem("Item", () => current().slice.items?.item),
         },
         itemArgument: (nodeId) => boundItem("Item", nodeId),

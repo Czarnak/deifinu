@@ -414,6 +414,74 @@
           "Screen": "DisplayStart",
           "BackColor": "#dfeaf1"
         }
+      },
+      {
+        "id": "toggle-left",
+        "name": "Left toggle",
+        "kind": "item",
+        "objectType": "HmiFaceplateContainer",
+        "visible": true,
+        "faceplateType": "BitToggle_V_1_0",
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 4,
+          "width": 183,
+          "height": 32,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 4,
+          "Width": 183,
+          "Height": 32,
+          "ContainedType": "BitToggle_V_1_0",
+          ".CustomProperties": {
+            ".InputBits": {
+              "Tag": "LeftBits"
+            }
+          }
+        },
+        "faceplate": {
+          "status": "resolved",
+          "path": "faceplates/BitToggle/1.0/definition.json",
+          "contentHash": null
+        }
+      },
+      {
+        "id": "toggle-right",
+        "name": "Right toggle",
+        "kind": "item",
+        "objectType": "HmiFaceplateContainer",
+        "visible": true,
+        "faceplateType": "BitToggle_V_1_0",
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 4,
+          "width": 183,
+          "height": 32,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 4,
+          "Width": 183,
+          "Height": 32,
+          "ContainedType": "BitToggle_V_1_0",
+          ".CustomProperties": {
+            ".InputBits": {
+              "Tag": "RightBits"
+            }
+          }
+        },
+        "faceplate": {
+          "status": "resolved",
+          "path": "faceplates/BitToggle/1.0/definition.json",
+          "contentHash": null
+        }
       }
     ]
   }

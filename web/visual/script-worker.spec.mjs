@@ -175,6 +175,20 @@ test("worker continuations and resumed timers retain their originating script an
   });
 });
 
+test("dropping a faceplate placement cancels its timer and preserves the shared type context", async ({ page }) => {
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runFaceplatePlacementProbe());
+  expect(result.alpha).toMatchObject({ ok: true, value: { count: 1, caption: "First" } });
+  expect(result.beta).toMatchObject({ ok: true, value: { count: 2, caption: "Second" } });
+  expect(result.wrongScope).toContain("Faceplate placement scope changed");
+  expect(result.survivingTimer).toMatchObject({
+    origin: { kind: "timer", placementId: "placement-b", scope: "scope-b", exportName: "arm" },
+    report: { ok: true, value: "Second", effects: { writes: [
+      { path: "PanelValue", ref: { scope: "", path: "Beta" }, previousValue: 5, value: 7 },
+    ] } },
+  });
+  expect(result.survivingContext).toMatchObject({ ok: true, value: { count: 2, caption: "Second" } });
+});
+
 test("Loaded and InputFinished update unbound items with the typed value", async ({ page }) => {
   await openScriptDemo(page);
   const hint = page.locator('[data-render-item="hint"]');
@@ -267,4 +281,24 @@ test("a window script navigates its sibling and a focus call selects the native 
   await controls.locator('[data-render-item*="switch-display"]').click();
   await expect(display.locator('[data-render-item*="details-status"]')).toHaveText("Details ready");
   await expect(controls.locator('[data-render-item*="switch-display"]')).toBeVisible();
+});
+
+test("two faceplates share module state and write only their own upstream tags", async ({ page }) => {
+  await openScriptDemo(page);
+  await allowScriptDemo(page);
+  const left = page.locator('[data-render-item="toggle-left"] [data-render-kind="button"]');
+  const right = page.locator('[data-render-item="toggle-right"] [data-render-kind="button"]');
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  await left.click();
+  await expect(page.getByRole("row").filter({ hasText: /LeftBits.*0.*1.*Script.*Toggle_OnDown/ })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: /RightBits/ })).toHaveCount(0);
+  await right.click();
+  await expect(page.getByRole("row").filter({ hasText: /RightBits.*0.*1.*Script.*Toggle_OnDown/ })).toBeVisible();
+  await left.click();
+  await expect(page.getByRole("row").filter({ hasText: /LeftBits.*1.*0.*Script.*Toggle_OnDown/ })).toBeVisible();
+
+  await page.locator("summary").filter({ hasText: /^Trace \(3\)$/ }).click();
+  const rows = page.locator("[data-trace-entry]");
+  await expect(rows).toHaveCount(3);
+  for (const count of [1, 2, 3]) await expect(rows.filter({ hasText: `Faceplate toggles: ${count}` })).toBeVisible();
 });

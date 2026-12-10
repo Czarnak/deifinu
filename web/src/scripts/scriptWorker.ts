@@ -8,7 +8,8 @@ import type {
 } from "./scriptWorkerProtocol";
 
 export type {
-  ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemSnapshot, ScriptItemWrite, ScriptSliceOrigin,
+  ScriptFaceplateProperties, ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemSnapshot,
+  ScriptItemWrite, ScriptSliceOrigin,
   ScriptTriggerTag, ScriptUiEffect,
 } from "./scriptWorkerProtocol";
 export { isScriptUiEffect } from "./scriptWorkerProtocol";
@@ -64,7 +65,8 @@ function validSliceOrigin(value: unknown): value is ScriptSliceOrigin {
   if (!record(value) || typeof value.id !== "number" || !Number.isSafeInteger(value.id) || value.id <= 0 ||
       typeof value.contextId !== "string" || typeof value.moduleId !== "string" ||
       typeof value.exportName !== "string" || typeof value.scope !== "string" ||
-      ("targetId" in value && typeof value.targetId !== "string")) return false;
+      ("targetId" in value && typeof value.targetId !== "string") ||
+      ("placementId" in value && (typeof value.placementId !== "string" || value.placementId.length === 0))) return false;
   if (value.kind === "invoke" || value.kind === "trigger") {
     return !("runId" in value) && value.source === "script" && typeof value.requestId === "number" &&
       Number.isSafeInteger(value.requestId) && value.requestId > 0;
@@ -190,6 +192,10 @@ export class ScriptWorker {
     await this.#request({ kind: "drop-context", contextId });
   }
 
+  async dropInstance(contextId: string, placementId: string): Promise<void> {
+    await this.#request({ kind: "drop-instance", contextId, placementId });
+  }
+
   async setPaused(paused: boolean): Promise<void> {
     await this.#request({ kind: "pause", paused });
   }
@@ -244,6 +250,7 @@ export class ScriptWorker {
       if (!active || !invocation || active.id !== origin.requestId || invocation.contextId !== origin.contextId ||
           invocation.moduleId !== origin.moduleId || invocation.exportName !== origin.exportName ||
           invocation.scope !== origin.scope || invocation.targetId !== origin.targetId ||
+          invocation.placementId !== origin.placementId ||
           origin.kind !== (invocation.kindOfEntry ?? "invoke")) return;
     }
     this.#lastSlice = origin.id;

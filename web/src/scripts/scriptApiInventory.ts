@@ -1,7 +1,7 @@
 import type { AnyNode, Pattern, Program } from "acorn";
 import { fullAncestor } from "acorn-walk";
 import { classifyScriptApi, type ScriptApiClass, type ScriptApiContext, type ScriptApiOperation } from "./scriptApi";
-import type { ScriptCatalog } from "./scriptCatalog";
+import type { ScriptCatalog, ScriptModule } from "./scriptCatalog";
 
 export interface ScriptApiUse {
   api: string;
@@ -32,7 +32,20 @@ export interface ScriptApiInventory {
   willStopBySource: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
-export type ScriptApiReport = Omit<ScriptApiFunction, "moduleId" | "targets"> & { exports: readonly string[] };
+interface ImportedCall {
+  readonly specifier: string;
+  readonly exportName: string;
+}
+
+export type ScriptApiReport = Omit<ScriptApiFunction, "moduleId" | "targets"> & {
+  exports: readonly string[];
+  awaitInfo?: {
+    readonly index: number;
+    readonly direct: boolean;
+    readonly localCalls: readonly number[];
+    readonly importedCalls: readonly ImportedCall[];
+  };
+};
 
 type FunctionNode = Extract<AnyNode, { type: "FunctionDeclaration" | "FunctionExpression" | "ArrowFunctionExpression" }>;
 
@@ -40,6 +53,7 @@ interface Binding {
   value?: AnyNode;
   scope?: Scope;
   callable?: FunctionNode;
+  imported?: { specifier: string; exportName?: string };
   runtimePath?: string;
   members?: readonly MemberKey[];
   mutable?: true;
@@ -61,6 +75,8 @@ interface Usage {
   exports: string[];
   uses: UseCounts;
   calls: Set<Usage>;
+  awaits: boolean;
+  importedCalls: ImportedCall[];
 }
 
 type UseCounts = Map<string, ScriptApiUse>;
@@ -127,6 +143,30 @@ function callableAlias(scope: Scope | undefined, name: string): FunctionNode | u
   return undefined;
 }
 
+function importedMember(
+  root: Binding["imported"], key: AnyNode, computed: boolean,
+): Binding["imported"] {
+  if (!root || root.exportName !== undefined) return undefined;
+  const exportName = !computed && key.type === "Identifier" ? key.name :
+    key.type === "Literal" && typeof key.value === "string" ? key.value : undefined;
+  return exportName !== undefined ? { specifier: root.specifier, exportName } : undefined;
+}
+
+function importedAlias(node: AnyNode, scope: Scope | undefined, seen = new Set<Binding>()): Binding["imported"] {
+  if (node.type === "ChainExpression") return importedAlias(node.expression, scope, seen);
+  if (node.type === "MemberExpression") {
+    return importedMember(importedAlias(node.object, scope, seen), node.property, node.computed);
+  }
+  if (node.type !== "Identifier") return undefined;
+  const binding = lookup(scope, node.name);
+  if (binding?.imported) return binding.imported;
+  if (!binding?.value || seen.has(binding)) return undefined;
+  seen.add(binding);
+  let imported = importedAlias(binding.value, binding.scope, seen);
+  for (const { literal, computed } of binding.members ?? []) imported = importedMember(imported, literal, computed);
+  return imported;
+}
+
 function scopesFor(ast: Program, functions: ReadonlyMap<FunctionNode, Usage>, context: ScriptApiContext) {
   const cached = new WeakMap<AnyNode, Scope>();
   const writes: { pattern: Pattern; scope: Scope }[] = [];
@@ -176,7 +216,16 @@ function scopesFor(ast: Program, functions: ReadonlyMap<FunctionNode, Usage>, co
         } : {});
       });
     } else if (node.type === "ImportDeclaration") {
-      for (const { local } of node.specifiers) scope.bindings.set(local.name, {});
+      for (const specifier of node.specifiers) {
+        const source = node.source.value;
+        const exported = specifier.type === "ImportDefaultSpecifier" ? "default" :
+          specifier.type === "ImportSpecifier"
+            ? specifier.imported.type === "Identifier" ? specifier.imported.name : specifier.imported.value
+            : undefined;
+        scope.bindings.set(specifier.local.name, typeof source === "string" ? { imported: {
+          specifier: source, ...(typeof exported === "string" && { exportName: exported }),
+        } } : {});
+      }
     } else if (node.type === "CatchClause" && node.param) {
       bindPattern(node.param, scope);
     } else if ((node.type === "ClassDeclaration" || node.type === "ClassExpression") && node.id) {
@@ -197,12 +246,15 @@ function scopesFor(ast: Program, functions: ReadonlyMap<FunctionNode, Usage>, co
   return (ancestors: readonly AnyNode[]) => scopeAt(ancestors, ancestors.length - 1);
 }
 
-function discoverFunctions(ast: Program): Map<FunctionNode, Usage> {
+function discoverFunctions(ast: Program, includeLocal: boolean): Map<FunctionNode, Usage> {
   const nodes = new Map<string, FunctionNode>();
   const functions = new Map<FunctionNode, Usage>();
   function remember(name: string, node: FunctionNode, exported: boolean) {
     nodes.set(name, node);
-    functions.set(node, { functionName: name, exports: exported ? [name] : [], uses: new Map(), calls: new Set() });
+    functions.set(node, {
+      functionName: name, exports: exported ? [name] : [], uses: new Map(), calls: new Set(),
+      awaits: false, importedCalls: [],
+    });
   }
   for (const statement of ast.body) {
     const exported = statement.type === "ExportNamedDeclaration";
@@ -227,6 +279,16 @@ function discoverFunctions(ast: Program): Map<FunctionNode, Usage> {
       const name = exported.type === "Identifier" ? exported.name : exported.value;
       if (node && typeof name === "string") functions.get(node)?.exports.push(name);
     }
+  }
+  if (includeLocal) {
+    fullAncestor(ast, (node) => {
+      if (node.type === "FunctionDeclaration" && node.id && !functions.has(node)) {
+        remember(node.id.name, node, false);
+      } else if (node.type === "VariableDeclarator" && node.id.type === "Identifier" &&
+        callable(node.init) && !functions.has(node.init)) {
+        remember(node.id.name, node.init, false);
+      }
+    });
   }
   return functions;
 }
@@ -267,11 +329,10 @@ function resolvedPath(node: AnyNode, scope: Scope | undefined, functions: Readon
       return path;
     }
     case "ThisExpression": {
+      if (context !== "screen") return undefined;
       for (let current = scope; current; current = current.parent) {
         if (!callable(current.owner) || current.owner.type === "ArrowFunctionExpression") continue;
-        if (!functions.get(current.owner)?.exports.length) return undefined;
-        if (context === "screen") return "Screen";
-        if (context === "faceplate") return "Faceplate";
+        return functions.get(current.owner)?.exports.length ? "Screen" : undefined;
       }
       return undefined;
     }
@@ -331,14 +392,14 @@ function sorted(counts: UseCounts): ScriptApiUse[] {
   return [...counts.values()].sort((a, b) => a.api.localeCompare(b.api) || a.classification.localeCompare(b.classification));
 }
 
-function stoppingScripts(scripts: readonly Usage[]): ReadonlySet<Usage> {
-  const callers = new Map<Usage, Usage[]>();
-  const pending: Usage[] = [];
-  const stopping = new Set<Usage>();
+function callersOf<T>(scripts: readonly T[], callees: (script: T) => Iterable<T>,
+  matches: (script: T) => boolean): ReadonlySet<T> {
+  const callers = new Map<T, T[]>();
+  const pending: T[] = [];
+  const stopping = new Set<T>();
   for (const script of scripts) {
-    if ([...script.uses.values()].some((row) => row.classification === "gap" || row.classification === "unknown"))
-      pending.push(script);
-    for (const callee of script.calls) {
+    if (matches(script)) pending.push(script);
+    for (const callee of callees(script)) {
       const calling = callers.get(callee) ?? [];
       callers.set(callee, calling);
       calling.push(script);
@@ -346,7 +407,7 @@ function stoppingScripts(scripts: readonly Usage[]): ReadonlySet<Usage> {
   }
   while (pending.length > 0) {
     const current = pending.pop();
-    if (!current || stopping.has(current)) continue;
+    if (current === undefined || stopping.has(current)) continue;
     stopping.add(current);
     for (const caller of callers.get(current) ?? []) pending.push(caller);
   }
@@ -354,10 +415,31 @@ function stoppingScripts(scripts: readonly Usage[]): ReadonlySet<Usage> {
 }
 
 export function analyzeScriptApi(ast: Program, context: ScriptApiContext): readonly ScriptApiReport[] {
-  const functions = discoverFunctions(ast);
+  const trackAwait = context !== "screen";
+  const functions = discoverFunctions(ast, trackAwait);
   const scopeAt = scopesFor(ast, functions, context);
-  const initialization: Usage = { functionName: null, exports: [], uses: new Map(), calls: new Set() };
+  const initialization: Usage = {
+    functionName: null, exports: [], uses: new Map(), calls: new Set(), awaits: false, importedCalls: [],
+  };
+  function usageAt(ancestors: readonly AnyNode[]): Usage {
+    for (let i = ancestors.length - 2; i >= 0; i--) {
+      const ancestor = ancestors[i];
+      const owner = callable(ancestor) ? functions.get(ancestor) : undefined;
+      if (owner) return owner;
+    }
+    return initialization;
+  }
   fullAncestor(ast, (node, _, ancestors) => {
+    if (trackAwait && (node.type === "AwaitExpression" || (node.type === "ForOfStatement" && node.await) ||
+        (node.type === "VariableDeclaration" && node.kind === "await using"))) {
+      const usage = usageAt(ancestors);
+      usage.awaits = true;
+      if (context === "faceplate") tally(usage.uses, {
+        api: node.type === "AwaitExpression" ? "await" : node.type === "ForOfStatement" ? "for await" : "await using",
+        classification: "gap", count: 1,
+      });
+      return;
+    }
     const subject = node.type === "CallExpression" || node.type === "NewExpression" ? node.callee :
       node.type === "TaggedTemplateExpression" ? node.tag : node;
     if (subject === node && node.type !== "MemberExpression") return;
@@ -367,16 +449,19 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
     const operation = subject !== node ? (terminal ? undefined : "call") :
       memberOperation(node, ancestors) ?? (terminal ? "read" : undefined);
     if (!operation) return;
-    let usage = initialization;
-    for (let i = ancestors.length - 2; i >= 0; i--) {
-      const ancestor = ancestors[i];
-      const owner = callable(ancestor) ? functions.get(ancestor) : undefined;
-      if (owner) { usage = owner; break; }
-    }
-    if (operation === "call" && subject.type === "Identifier") {
-      const target = callableAlias(scope, subject.name);
-      const callee = target && functions.get(target);
-      if (callee) usage.calls.add(callee);
+    const usage = usageAt(ancestors);
+    if (operation === "call") {
+      if (subject.type === "Identifier") {
+        const target = callableAlias(scope, subject.name);
+        const callee = target && functions.get(target);
+        if (callee) usage.calls.add(callee);
+      }
+      if (trackAwait) {
+        const imported = importedAlias(subject, scope);
+        if (imported?.exportName !== undefined) {
+          usage.importedCalls.push({ specifier: imported.specifier, exportName: imported.exportName });
+        }
+      }
     }
     if (!path) return;
     const rule = classifyScriptApi(path, operation, context);
@@ -390,14 +475,66 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
     });
   });
   const scripts = [initialization, ...functions.values()];
-  const stopping = stoppingScripts(scripts);
+  const indices = new Map(scripts.map((script, index) => [script, index]));
+  const stopping = callersOf(scripts, ({ calls }) => calls,
+    ({ uses }) => [...uses.values()].some((row) => row.classification === "gap" || row.classification === "unknown"));
   const initStops = stopping.has(initialization);
-  return scripts.filter((report) => report.exports.length || report.uses.size || report.calls.size)
-    .map((report) => ({ functionName: report.functionName, exports: report.exports, uses: sorted(report.uses),
-      willStop: initStops || stopping.has(report) }));
+  return scripts.flatMap((report, index): ScriptApiReport[] => {
+    if (!report.exports.length && !report.uses.size && !report.calls.size && !report.awaits && !report.importedCalls.length) {
+      return [];
+    }
+    return [{ functionName: report.functionName, exports: report.exports, uses: sorted(report.uses),
+      willStop: initStops || stopping.has(report),
+      ...(trackAwait && { awaitInfo: {
+        index, direct: report.awaits,
+        localCalls: [...report.calls].map((callee) => indices.get(callee)!),
+        importedCalls: report.importedCalls,
+      } }),
+    }];
+  });
 }
 
-export function buildScriptApiInventory(catalog: Pick<ScriptCatalog, "screens" | "faceplates" | "modules">): ScriptApiInventory {
+type InventorySources = Pick<ScriptCatalog, "screens" | "faceplates" | "modules" | "globals">;
+
+function awaitingScripts({ modules, globals }: InventorySources): ReadonlySet<ScriptApiReport> {
+  const lookups = new Map([...modules.values()].map(({ id, api }) => [id, {
+    indexed: new Map(api.flatMap((report) => report.awaitInfo ? [[report.awaitInfo.index, report] as const] : [])),
+    exported: new Map(api.flatMap((report) => report.exports.map((name) => [name, report] as const))),
+  }]));
+  type Node = ScriptModule | ScriptApiReport;
+  const edges = new Map<Node, Node[]>();
+  for (const module of modules.values()) {
+    const local = lookups.get(module.id)?.indexed;
+    const initialization: Node[] = [];
+    const moduleReport = local?.get(0);
+    if (moduleReport) initialization.push(moduleReport);
+    for (const specifier of module.imports) {
+      const imported = globals.get(specifier);
+      if (imported) initialization.push(imported);
+    }
+    edges.set(module, initialization);
+    for (const report of module.api) {
+      const { awaitInfo } = report;
+      if (!awaitInfo) continue;
+      const calls: Node[] = [module];
+      for (const index of awaitInfo.localCalls) {
+        const target = local?.get(index);
+        if (target) calls.push(target);
+      }
+      for (const { specifier, exportName } of awaitInfo.importedCalls) {
+        const imported = globals.get(specifier);
+        const target = imported && lookups.get(imported.id)?.exported.get(exportName);
+        if (target) calls.push(target);
+      }
+      edges.set(report, calls);
+    }
+  }
+  const awaits = callersOf([...edges.keys()], (node) => edges.get(node) ?? [],
+    (node) => "uses" in node && node.awaitInfo?.direct === true);
+  return new Set([...awaits].filter((node): node is ScriptApiReport => "uses" in node));
+}
+
+export function buildScriptApiInventory(catalog: InventorySources): ScriptApiInventory {
   const targets = new Map<string, Map<string, ScriptApiTarget[]>>();
   function add(moduleId: string | undefined, functionName: string, target: ScriptApiTarget) {
     if (!moduleId || !functionName) return;
@@ -423,19 +560,21 @@ export function buildScriptApiInventory(catalog: Pick<ScriptCatalog, "screens" |
   const totals: UseCounts = new Map();
   const scripts: ScriptApiFunction[] = [];
   const willStopBySource = new Map<string, Set<string>>();
+  const awaits = awaitingScripts(catalog);
   for (const module of catalog.modules.values()) {
     const linked = targets.get(module.id);
     for (const report of module.api) {
       for (const use of report.uses) tally(totals, use);
       const bindings = report.exports.flatMap((name) => linked?.get(name) ?? []);
-      if (report.willStop) {
+      const willStop = report.willStop || (module.kind === "faceplate" && awaits.has(report));
+      if (willStop) {
         for (const { sourcePath, itemId } of bindings) {
           const items = willStopBySource.get(sourcePath) ?? new Set<string>();
           willStopBySource.set(sourcePath, items);
           items.add(itemId);
         }
       }
-      scripts.push({ moduleId: module.id, functionName: report.functionName, uses: report.uses, willStop: report.willStop,
+      scripts.push({ moduleId: module.id, functionName: report.functionName, uses: report.uses, willStop,
         targets: bindings });
     }
   }

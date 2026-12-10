@@ -37,7 +37,15 @@
       "source/Simulator/HMI tags/Demo.hmi.yml"
     ],
     "lists": "lists/index.json",
-    "faceplates": [],
+    "faceplates": [
+      {
+        "type": "BitToggle",
+        "version": "1.0",
+        "containedType": "BitToggle_V_1_0",
+        "path": "faceplates/BitToggle/1.0/definition.json",
+        "files": []
+      }
+    ],
     "scenarios": []
   }
 }

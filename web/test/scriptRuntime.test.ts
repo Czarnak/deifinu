@@ -178,6 +178,80 @@ describe("Tier 1 script runtime", () => {
     expect(second).toMatchObject({ ok: true, value: 0, effects: { reads: [{ scope: "", path: "Target" }] } });
   });
 
+  it("uses the current faceplate instance for shared handles, aliases, local tags and named items", () => {
+    const { store } = fixture();
+    store.registerInstance("first", [{ name: "Local", dataType: "Int", startValue: "2" }], "", { Member: "Source" });
+    store.registerInstance("second", [{ name: "Local", dataType: "Int", startValue: "3" }], "", { Member: "Target" });
+    const context = createScriptRuntime({ store }).createContext("faceplate");
+    const { Faceplate, Tags } = context.globals;
+    const initialized = context.run({ ...slice, scope: "first" }, () => Tags.CreateTagSet(["Local"]));
+    if (!initialized.ok) throw new Error("Could not initialize the shared tag set.", { cause: initialized.error });
+    const tags = initialized.value;
+    const items = Faceplate.Items as (name: string) => { Text: string };
+    const invoke = (scope: string, label: string, memberBefore: number, localBefore: number) => context.run({
+      ...slice, scope, faceplateProperties: { "Display Name": label },
+      items: createScriptItemView({ items: [{
+        nodeId: `${scope}/status`, name: "Status", values: { Text: "Previous status" }, writable: ["Text"],
+      }] }),
+    }, () => {
+      expect(Tags("Member").Read()).toBe(memberBefore);
+      expect(Tags.Item("Local").Read()).toBe(localBefore);
+      const [member] = tags.Add("Member");
+      tags.Read();
+      expect(member?.Value).toBe(memberBefore);
+      tags.Remove("Member");
+      tags.Item("Local")!.Value = localBefore + 10;
+      tags.Write();
+      expect(Tags.SysFct.InvertBitInTag(member, 0)).toBe(0);
+      const title = Faceplate.Properties["Display Name"];
+      if (typeof title !== "string") throw new Error("Expected an instance display name.");
+      items("Status").Text = title;
+      return title;
+    });
+
+    expect(invoke("first", "First", 72, 2)).toMatchObject({ ok: true, value: "First", effects: {
+      writes: [
+        { path: "Local", ref: { scope: "first", path: "Local" }, value: 12 },
+        { path: "Member", ref: { scope: "", path: "Source" }, value: 73 },
+      ],
+      itemWrites: [{ nodeId: "first/status", property: "Text", value: "First" }],
+    } });
+    expect(invoke("second", "Second", 0, 3)).toMatchObject({ ok: true, value: "Second", effects: {
+      writes: [
+        { path: "Local", ref: { scope: "second", path: "Local" }, value: 13 },
+        { path: "Member", ref: { scope: "", path: "Target" }, value: 1 },
+      ],
+      itemWrites: [{ nodeId: "second/status", property: "Text", value: "Second" }],
+    } });
+    expect(store.read({ scope: "", path: "Source" })?.value).toBe(73);
+    expect(store.read({ scope: "first", path: "Local" })?.value).toBe(12);
+  });
+
+  it("reads exact declared faceplate property names and protects their nested values", () => {
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("faceplate");
+    const properties = context.globals.Faceplate.Properties;
+    const faceplateSlice = { ...slice, faceplateProperties: {
+      "Title Text": "Display text", "Exact.Name": 4, Unresolved: undefined, Options: { Nested: { Enabled: true } },
+    } };
+    const read = context.run(faceplateSlice, () => {
+      const options = properties.Options;
+      if (typeof options !== "object" || typeof options.Nested !== "object") throw new Error("Expected record.");
+      return {
+        caption: properties["Title Text"], dotted: properties["Exact.Name"], unresolved: properties.Unresolved,
+        declared: "Unresolved" in properties, missing: "Missing" in properties,
+        mutated: Reflect.set(options.Nested, "Enabled", false), enabled: options.Nested.Enabled,
+      };
+    });
+    expect(read).toMatchObject({ ok: true, value: {
+      caption: "Display text", dotted: 4, unresolved: undefined, declared: true, missing: false,
+      mutated: false, enabled: true,
+    } });
+    const missing = context.run(faceplateSlice, () => properties.Missing);
+    expect(missing).toMatchObject({ ok: false, error: { path: "Faceplate.Properties[Missing]" } });
+    const write = context.run(faceplateSlice, () => Reflect.set(properties, "Title Text", "Change"));
+    expect(write).toMatchObject({ ok: false, error: { path: "Faceplate.Properties[Title Text]" } });
+  });
+
   it("keeps local edits to a structured Read result out of the tag store", () => {
     const { store, context } = fixture();
     const result = context.run(slice, () => {
@@ -398,5 +472,32 @@ describe("Tier 1 script runtime", () => {
     expect(result).toMatchObject({ ok: true, value: false, effects: {
       itemWrites: [{ nodeId: alpha.nodeId, property: "Visible", value: false }],
     } });
+  });
+
+  it.each([
+    ["placement ID", { scope: "shared", placementId: "first" }, { scope: "shared", placementId: "second" }],
+    ["tag scope fallback", { scope: "first" }, { scope: "second" }],
+  ] as const)("keeps retained faceplate item handles in the original %s", (_label, firstPlacement, secondPlacement) => {
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("faceplate");
+    type Status = { Name: string; Visible: boolean };
+    const items = context.globals.Faceplate.Items as (name: string) => Status;
+    const item = { nodeId: "shared/status", name: "Status", values: { Visible: true }, writable: ["Visible"] };
+    const snapshot = { itemId: item.nodeId, items: [item] };
+    const first = { ...slice, ...firstPlacement, items: createScriptItemView(snapshot) };
+    const second = { ...slice, ...secondPlacement, items: createScriptItemView(snapshot) };
+    const retained = context.run(first, () => ({
+      event: context.itemArgument(item.nodeId) as Status,
+      named: items("Status"),
+    }));
+    if (!retained.ok) throw new Error("Could not retain the first placement handles.", { cause: retained.error });
+
+    expect(context.run(second, () => { retained.value.event.Visible = false; })).toMatchObject({
+      ok: false, error: { path: "Item.Visible" }, effects: { itemWrites: [] },
+    });
+    expect(context.run(second, () => retained.value.named.Name)).toMatchObject({
+      ok: false, error: { path: "Faceplate.Items().Name" }, effects: { itemWrites: [] },
+    });
+    expect(context.run(second, () => items("Status").Visible)).toMatchObject({ ok: true, value: true });
+    expect(context.run(first, () => retained.value.event.Name)).toMatchObject({ ok: true, value: "Status" });
   });
 });

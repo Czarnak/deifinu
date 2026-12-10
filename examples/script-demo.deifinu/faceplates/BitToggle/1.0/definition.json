@@ -1,0 +1,67 @@
+{
+  "type": "BitToggle",
+  "version": "1.0",
+  "compiledName": "BitToggle_V_1_0",
+  "faceplate": {
+    "type": "HmiScreen",
+    "elementId": 0,
+    "properties": {
+      "Width": 183,
+      "Height": 32
+    }
+  },
+  "interface": [
+    {
+      "name": "InputBits",
+      "dataType": "Int",
+      "localTagName": "Bits"
+    }
+  ],
+  "localTags": [
+    {
+      "name": "Bits",
+      "dataType": "Int",
+      "startValue": "0"
+    }
+  ],
+  "scriptModules": [
+    {
+      "objectID": 1,
+      "name": "EventModule",
+      "scriptType": "Event",
+      "globalSection": "let toggleCount = 0;",
+      "scripts": [
+        {
+          "elementID": 1,
+          "functionName": "Toggle_OnDown",
+          "scriptType": "Event",
+          "code": "export function Toggle_OnDown() {\n  if (Tags.SysFct.InvertBitInTag(\"Bits\", 0) === 0) {\n    toggleCount += 1;\n    HMIRuntime.Trace(`Faceplate toggles: ${toggleCount}`, 2);\n  }\n}"
+        }
+      ]
+    }
+  ],
+  "screenItems": [
+    {
+      "type": "HmiButton",
+      "elementId": 1,
+      "properties": {
+        "Name": "Toggle bit",
+        "Left": 1,
+        "Top": 1,
+        "Width": 181,
+        "Height": 30,
+        "Text": "Toggle bit"
+      },
+      "events": [
+        {
+          "eventName": "Down",
+          "eventType": "Script",
+          "eventHandler": {
+            "objectId": 1,
+            "elementId": 1
+          }
+        }
+      ]
+    }
+  ]
+}

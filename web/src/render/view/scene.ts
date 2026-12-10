@@ -1,5 +1,6 @@
 import type { BundleEntry } from "../../bundle";
-import type { AtRestResolver, FaceplateTagContext, LiveResolver, ReadInterface, ScriptResult } from "../bindings";
+import type { ScriptFaceplateProperties } from "../../scripts/scriptWorkerProtocol";
+import type { AtRestResolver, FaceplateTagContext, LiveResolver, ReadInterface, ScriptResult, TagValue } from "../bindings";
 import { firstFlashPhases, type FlashPhases, type FlashRate } from "../bindings/flashClock";
 import { scenarioInstanceScope, tagRefKey, type ScenarioInstanceAddress, type TagRef, type TagStore } from "../bindings/tagStore";
 import { styleDefaults } from "../defaults";
@@ -38,8 +39,13 @@ export interface ViewNode {
   hiddenByOverride?: true;
   previewOpacity?: number;
   children: readonly ViewNode[];
-  embed?: { screen: RenderScreen; nodes: readonly ViewNode[] };
+  embed?: { screen: RenderScreen; nodes: readonly ViewNode[]; faceplate?: ViewFaceplateMetadata };
   placeholder?: ViewIssue;
+}
+
+export interface ViewFaceplateMetadata {
+  readonly tagScope: string;
+  readonly snapshotProperties: () => ScriptFaceplateProperties;
 }
 
 export function scriptItemEnabled(item: RenderItem): boolean {
@@ -120,6 +126,7 @@ interface FaceplateScope {
   interfaceValues: RawProperties;
   tags?: { context: FaceplateTagContext; localTags: readonly unknown[] };
   read?: ReadInterface;
+  metadata?: ViewFaceplateMetadata;
 }
 
 interface ScreenInstance {
@@ -132,6 +139,54 @@ interface ScreenInstance {
 
 function record(value: unknown): RawProperties {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as RawProperties : {};
+}
+
+const maxInterfaceValueDepth = 24;
+const maxInterfaceValueWork = 256;
+const maxInterfaceSnapshotWork = 4_096;
+
+function snapshotInterfaceValue(value: unknown, budget: { remaining: number }, depth = 0,
+  ancestors = new Set<object>()): TagValue | undefined {
+  // Scalar properties require no nested copy and stay available after structured work is exhausted.
+  if (depth !== 0 || typeof value === "object") {
+    if (depth > maxInterfaceValueDepth || budget.remaining === 0) return undefined;
+    budget.remaining--;
+  }
+  if (typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (value === null || typeof value !== "object" || ancestors.has(value)) return undefined;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+
+  ancestors.add(value);
+  try {
+    const members: [string, TagValue][] = [];
+    for (const name in value) {
+      if (!Object.hasOwn(value, name)) continue;
+      const snapshot = snapshotInterfaceValue((value as RawProperties)[name], budget, depth + 1, ancestors);
+      if (snapshot === undefined) return undefined;
+      members.push([name, snapshot]);
+    }
+    return Object.fromEntries(members);
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function snapshotInterface(definition: RenderScreen, read: ReadInterface): ScriptFaceplateProperties {
+  const names = new Set((definition.interfaceDefinitions ?? []).flatMap((raw) => {
+    const { name } = record(raw);
+    return typeof name === "string" ? [name] : [];
+  }));
+  let remaining = maxInterfaceSnapshotWork;
+  return Object.fromEntries([...names].map((name): [string, TagValue | undefined] => {
+    // One oversized property cannot consume the whole snapshot budget.
+    const available = Math.min(maxInterfaceValueWork, remaining);
+    const budget = { remaining: available };
+    const value = snapshotInterfaceValue(read(name, () => undefined)?.value, budget);
+    remaining -= available - budget.remaining;
+    return [name, value];
+  }));
 }
 
 function retainScriptWrites(writes: RawProperties, former: RenderItem, item: RenderItem): RawProperties {
@@ -162,7 +217,7 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
     const input = bindingInput(container);
     const read: ReadInterface = (name, onRead) => live.resolver.readInterface(input, upstream, name,
       Object.hasOwn(interfaceValues, name) ? interfaceValues[name] : undefined, dataTypes.get(name), onRead);
-    return { interfaceValues, read,
+    return { interfaceValues, read, metadata: { tagScope: scope, snapshotProperties: () => snapshotInterface(definition, read) },
       tags: { localTags: definition.localTags ?? [], context: { sourcePath: owner.sourcePath, scope, tagAliases } } };
   }
   if (!definition.localTags?.length || !Object.keys(tagAliases).length) return { interfaceValues };
@@ -410,6 +465,7 @@ export function buildViewScene(
           node.embed = {
             screen: embedded,
             nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], nestedRoute, id, state, nestedScope),
+            ...(nestedScope?.metadata && { faceplate: nestedScope.metadata }),
           };
         }
       } else if (item.kind === "graphic" || item.image || item.alternateImage) {
@@ -443,7 +499,8 @@ export function buildViewScene(
         && node.visible === reusable.visible && node.ownVisible === reusable.ownVisible
         && node.hiddenByOverride === reusable.hiddenByOverride && node.previewOpacity === reusable.previewOpacity
         && node.placeholder?.code === reusable.placeholder?.code && node.placeholder?.detail === reusable.placeholder?.detail
-        && node.embed?.screen === reusable.embed?.screen && node.embed?.nodes === reusable.embed?.nodes;
+        && node.embed?.screen === reusable.embed?.screen && node.embed?.nodes === reusable.embed?.nodes
+        && node.embed?.faceplate?.tagScope === reusable.embed?.faceplate?.tagScope;
       const final = unchanged ? reusable : node;
       byId.set(id, final);
       nodes.push(final);

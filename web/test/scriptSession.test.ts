@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BundleTagTable } from "../src/bundle/types";
 import { TagStore } from "../src/render/bindings/tagStore";
-import type { ScriptCatalog, ScriptDynamization, ScriptTrigger } from "../src/scripts/scriptCatalog";
-import { ScriptSession, scriptHandlerKey, type ScriptUiOrigin, type ScriptUiProblem } from "../src/scripts/scriptSession";
+import type { FaceplateScripts, ScriptCatalog, ScriptDynamization, ScriptModule, ScriptTrigger } from "../src/scripts/scriptCatalog";
+import {
+  ScriptSession, scriptHandlerKey, type ScriptFaceplateInstance, type ScriptUiOrigin, type ScriptUiProblem,
+} from "../src/scripts/scriptSession";
 import { hashScriptModules, type ScriptTrustDecision, type ScriptTrustStore } from "../src/scripts/scriptTrust";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "../src/scripts/scriptTagMirror";
 import { ScriptWorkerTimeoutError, type ScriptWorkerObserver } from "../src/scripts/scriptWorker";
@@ -50,8 +52,39 @@ function triggerCatalog(definitions: readonly [name: string, trigger: ScriptTrig
   };
 }
 
+const faceplateType = "faceplates/SyntheticSwitch-1.0.json";
+const faceplateVersion = "faceplates/SyntheticSwitch-2.0.json";
+
+function faceplateCatalog(): ScriptCatalog {
+  const modules = new Map(catalog.modules);
+  const faceplates = new Map<string, FaceplateScripts>();
+  for (const definition of [faceplateType, faceplateVersion]) {
+    const functions = new Map(["Loaded", "Unloaded", "Down"].map((event) => [event, `export function ${event}() {}`]));
+    const module: ScriptModule = { id: definition, path: definition, kind: "faceplate", functions, imports: [], api: [],
+      source: [...functions.values()].join("\n") };
+    modules.set(definition, module);
+    faceplates.set(definition, { module, rootItemId: definition, events: [...functions].map(([event, source]) => ({
+      itemId: event === "Down" ? "control" : definition, itemPath: ["Synthetic faceplate", event],
+      moduleId: definition, functionName: event, event, source,
+    })) });
+  }
+  return { ...catalog, modules, faceplates };
+}
+
 function result(writes: ScriptInvocationReport["effects"]["writes"] = []): ScriptInvocationReport {
   return { ok: true, value: undefined, effects: { writes, reads: [], traces: [], problems: [] } };
+}
+
+function faceplate(key: string, sourcePath = faceplateType): ScriptFaceplateInstance {
+  return { kind: "faceplate", key, sourcePath, rootItemId: sourcePath, tagScope: `scope:${key}`,
+    snapshotProperties: () => ({ Caption: key }), snapshotItems: (sourceItemId) => {
+      const root = `node:${key}:root`;
+      const item = `node:${key}:control`;
+      return { itemId: sourceItemId === sourcePath ? root : item, items: [
+        { nodeId: root, name: "Root", writable: [], values: {} },
+        { nodeId: item, name: "Control", writable: ["Text"], values: { Text: key } },
+      ] };
+    } };
 }
 
 class WorkerFixture {
@@ -64,6 +97,7 @@ class WorkerFixture {
   readonly load = vi.fn(() => Promise.resolve());
   readonly setPaused = vi.fn<(paused: boolean) => Promise<void>>(() => Promise.resolve());
   readonly dropContext = vi.fn(() => Promise.resolve());
+  readonly dropInstance = vi.fn<(contextId: string, placementId: string) => Promise<void>>(() => Promise.resolve());
   readonly terminate = vi.fn();
   readonly invokeScript = vi.fn((invocation: ScriptInvocation): Promise<ScriptInvocationReport> => {
     const origin = this.origin(invocation, invocation.kindOfEntry ?? "invoke");
@@ -1015,6 +1049,115 @@ describe("item effects in a script session", () => {
       await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Down", "Unloaded", "Loaded"]));
       expect(store.read(tag)?.value).toBe(true);
       expect(applyUiEffects).not.toHaveBeenCalled();
+    } finally {
+      session.disconnect();
+    }
+  });
+});
+
+describe("faceplate placements in a script session", () => {
+  it("shares only the exact definition context and binds every effect to the invoking placement", async () => {
+    const { session, store, workers } = fixture({ desktopProduced: true, scriptCatalog: faceplateCatalog() });
+    const applyA = vi.fn<(writes: readonly ScriptItemWrite[]) => void>();
+    const applyB = vi.fn<(writes: readonly ScriptItemWrite[]) => void>();
+    const a = { ...faceplate("a"), applyItemWrites: applyA };
+    const b = { ...faceplate("b"), applyItemWrites: applyB };
+    const versioned = faceplate("versioned", faceplateVersion);
+    for (const mount of [a, b, versioned]) {
+      store.registerInstance(mount.tagScope, [{ name: "Local", dataType: "Int", startValue: "1" }], "");
+    }
+    session.setInstances([a, b, versioned]);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Loaded", "Loaded"]));
+      const [first, second, third] = worker.invokeScript.mock.calls.map(([invocation]) => invocation);
+      expect(first?.contextId).toBe(second?.contextId);
+      expect(first?.placementId).toBeDefined();
+      expect(first?.placementId).not.toBe(second?.placementId);
+      expect(third?.contextId).not.toBe(first?.contextId);
+      expect(second).toMatchObject({ kind: "faceplate", scope: b.tagScope,
+        faceplateProperties: { Caption: "b" }, items: { itemId: "node:b:root" } });
+
+      worker.delay = "Down";
+      session.invokeEvent(b.key, "control", "Down", [21]);
+      await vi.waitFor(() => expect(worker.pending?.origin.scope).toBe(b.tagScope));
+      expect(worker.invokeScript.mock.calls.at(-1)?.[0]).toMatchObject({ contextId: first?.contextId,
+        placementId: second?.placementId, args: [21], items: { itemId: "node:b:control" },
+        faceplateProperties: { Caption: "b" } });
+      const ref = { scope: b.tagScope, path: "Local" };
+      const write = { nodeId: "node:b:control", property: "Text", value: "Updated" };
+      worker.finish({ ok: true, value: undefined, effects: {
+        ...result([{ path: ref.path, ref, previousValue: 1, value: 5 }]).effects, itemWrites: [write],
+      } });
+      await vi.waitFor(() => expect(applyB).toHaveBeenCalledExactlyOnceWith([write]));
+      expect(applyA).not.toHaveBeenCalled();
+      expect(store.read(ref)?.value).toBe(5);
+      expect(store.read({ ...ref, scope: a.tagScope })?.value).toBe(1);
+      expect(worker.load).toHaveBeenCalledTimes(2);
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("unloads a popup placement before retirement, cancels its owner, and leaves a sibling live", async () => {
+    const { session, store, workers } = fixture({ desktopProduced: true, scriptCatalog: faceplateCatalog() });
+    let caption = "Before";
+    const applyA = vi.fn<(writes: readonly ScriptItemWrite[]) => void>();
+    const applyB = vi.fn<(writes: readonly ScriptItemWrite[]) => void>();
+    const a = { ...faceplate("a"), snapshotProperties: () => ({ Caption: caption }), applyItemWrites: applyA };
+    const b = { ...faceplate("b"), applyItemWrites: applyB };
+    store.registerInstance(a.tagScope, [{ name: "Alias", dataType: "Bool" }], "", { Alias: "Bit" }, undefined, "popup");
+    store.registerInstance(b.tagScope, [], "");
+    const onRetired = vi.fn(() => store.retireInstanceScopes([a.tagScope]));
+    const popup = { ...instance, key: "popup", onRetired };
+    session.setInstances([popup, a, b]);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Loaded", "Loaded"]));
+      const aLoaded = worker.invokeScript.mock.calls[1]![0];
+      const bLoaded = worker.invokeScript.mock.calls[2]![0];
+      caption = "Last committed";
+      session.setInstances([popup, a, b]);
+      caption = "Not mounted";
+      worker.delay = "Unloaded";
+      session.setInstances([b]);
+      await vi.waitFor(() => expect(worker.pending?.origin.exportName).toBe("Unloaded"));
+      worker.finish(result());
+      await vi.waitFor(() => expect(worker.pending?.origin.placementId).toBe(aLoaded.placementId));
+      expect(worker.invokeScript.mock.calls.at(-1)?.[0]).toMatchObject({ scope: a.tagScope,
+        faceplateProperties: { Caption: "Last committed" }, items: { itemId: "node:a:root" } });
+      expect(onRetired).not.toHaveBeenCalled();
+      let releaseDrop: (() => void) | undefined;
+      worker.dropInstance.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseDrop = resolve; }));
+      worker.finish({ ok: true, value: undefined, effects: {
+        ...result([{ path: "Alias", ref: tag, previousValue: false, value: true }]).effects,
+        itemWrites: [{ nodeId: "node:a:control", property: "Text", value: "Retired" }],
+      } });
+      await vi.waitFor(() => expect(releaseDrop).toBeDefined());
+      expect(worker.dropInstance).toHaveBeenCalledExactlyOnceWith(aLoaded.contextId, aLoaded.placementId);
+      expect(worker.dropContext).not.toHaveBeenCalledWith(aLoaded.contextId);
+      expect(onRetired).not.toHaveBeenCalled();
+      expect(store.read(tag)?.value).toBe(true);
+      expect(applyA).not.toHaveBeenCalled();
+      releaseDrop?.();
+      await vi.waitFor(() => expect(onRetired).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(worker.synchronize.mock.calls.some(([delta]) =>
+        delta.removedScopes?.includes(a.tagScope) === true)).toBe(true));
+
+      const retired = worker.origin(aLoaded, "timer");
+      worker.observers.onBegin?.(retired);
+      worker.observers.onBackgroundReport?.(retired,
+        result([{ path: "Alias", ref: tag, previousValue: true, value: false }]));
+      expect(store.read(tag)?.value).toBe(true);
+      const surviving = worker.origin(bLoaded, "timer");
+      worker.observers.onBegin?.(surviving);
+      worker.observers.onBackgroundReport?.(surviving, { ok: true, value: undefined, effects: {
+        ...result().effects, itemWrites: [{ nodeId: "node:b:control", property: "Text", value: "Surviving" }],
+      } });
+      expect(applyB).toHaveBeenCalledExactlyOnceWith([{ nodeId: "node:b:control", property: "Text", value: "Surviving" }]);
+      expect(workers).toHaveLength(1);
     } finally {
       session.disconnect();
     }

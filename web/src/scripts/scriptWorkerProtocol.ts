@@ -87,11 +87,15 @@ export interface ScriptTriggerTag {
   readonly timeStamp: number | undefined;
 }
 
+export type ScriptFaceplateProperties = Readonly<Record<string, TagValue | undefined>>;
+
 export interface ScriptInvocation {
   readonly contextId: string;
   readonly moduleId: string;
   readonly kind: Exclude<ScriptApiContext, "global">;
   readonly scope: string;
+  readonly placementId?: string;
+  readonly faceplateProperties?: ScriptFaceplateProperties;
   readonly exportName: string;
   /** Stable diagnostic target within this context. */
   readonly targetId?: string;
@@ -115,6 +119,7 @@ export interface ScriptSliceOrigin {
   readonly moduleId: string;
   readonly exportName: string;
   readonly scope: string;
+  readonly placementId?: string;
   readonly targetId?: string;
   readonly source: "script" | "timer";
   readonly requestId?: number;
@@ -130,6 +135,7 @@ export type ScriptCommand =
   | { kind: "synchronize"; update: ScriptTagDelta }
   | { kind: "invoke-script"; invocation: ScriptInvocation }
   | { kind: "pause"; paused: boolean }
+  | { kind: "drop-instance"; contextId: string; placementId: string }
   | { kind: "drop-context"; contextId: string };
 
 export type ScriptWorkerRequest = ScriptCommand & { id: number };

@@ -3,7 +3,7 @@ import { coerceTagInput, type ScalarTagValue } from "../render/bindings/tagInput
 import { tagRefKey, type TagRef, type TagStore } from "../render/bindings/tagStore";
 import { compileScriptModule, type CompiledScriptModule } from "./compileScriptFactory";
 import type { ScriptApiTarget } from "./scriptApiInventory";
-import type { ScreenScripts, ScriptCatalog, ScriptDynamization, ScriptEvent } from "./scriptCatalog";
+import type { ScriptCatalog, ScriptDynamization, ScriptEvent } from "./scriptCatalog";
 import { normalizeScriptItemWrite } from "./scriptItemValues";
 import type { ScriptTagSnapshot } from "./scriptTagMirror";
 import { scriptCycleMilliseconds, ScriptTriggerScheduler, type ScriptTriggerTarget } from "./scriptTriggers";
@@ -12,19 +12,32 @@ import {
 } from "./scriptTrust";
 import { ScriptWorker, ScriptWorkerTimeoutError, type ScriptWorkerObserver } from "./scriptWorker";
 import type {
-  ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemWrite, ScriptSliceOrigin, ScriptUiEffect,
+  ScriptFaceplateProperties, ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemWrite,
+  ScriptSliceOrigin, ScriptUiEffect,
 } from "./scriptWorkerProtocol";
 import { isScriptTraceTime, isScriptUiEffect } from "./scriptWorkerProtocol";
 
-export interface ScriptScreenInstance {
+interface ScriptInstanceBase {
   readonly key: string;
   readonly sourcePath: string;
   readonly rootItemId: string;
   readonly snapshotItems?: (sourceItemId: string) => ScriptItemsSnapshot | undefined;
   readonly applyItemWrites?: (writes: readonly ScriptItemWrite[]) => void;
-  readonly recordScriptResult?: (target: ScriptDynamization, result: unknown, time: number) => void | string;
   readonly onRetired?: () => void;
 }
+
+export interface ScriptScreenInstance extends ScriptInstanceBase {
+  readonly kind?: "screen";
+  readonly recordScriptResult?: (target: ScriptDynamization, result: unknown, time: number) => void | string;
+}
+
+export interface ScriptFaceplateInstance extends ScriptInstanceBase {
+  readonly kind: "faceplate";
+  readonly tagScope: string;
+  readonly snapshotProperties?: () => ScriptFaceplateProperties | undefined;
+}
+
+export type ScriptSceneInstance = ScriptScreenInstance | ScriptFaceplateInstance;
 
 export interface ScriptUiOrigin {
   readonly sourcePath: string;
@@ -77,7 +90,7 @@ export interface ScriptSessionSnapshot {
 }
 
 type SessionWorker = Pick<ScriptWorker, "initialize" | "synchronize" | "load" | "invokeScript" | "dropContext" |
-  "setPaused" | "terminate">;
+  "dropInstance" | "setPaused" | "terminate">;
 
 interface SessionOptions {
   readonly catalog: ScriptCatalog;
@@ -92,20 +105,24 @@ interface SessionOptions {
   readonly applyUiEffects?: (origin: ScriptUiOrigin, effects: readonly ScriptUiEffect[]) => readonly ScriptUiProblem[] | void;
 }
 
-interface MountedScreen extends Pick<ScriptScreenInstance, "key" | "sourcePath" | "rootItemId"> {
+interface MountedInstance extends Pick<ScriptInstanceBase, "key" | "sourcePath" | "rootItemId"> {
   readonly contextId: string;
-  readonly triggerContextId: string;
-  readonly scripts: ScreenScripts | undefined;
+  readonly placementId?: string;
+  readonly triggerContextId?: string;
+  readonly events: readonly ScriptEvent[];
+  readonly dynamizations: readonly ScriptDynamization[];
   readonly hasUnloadedHandler: boolean;
-  scene: ScriptScreenInstance;
+  scene: ScriptSceneInstance;
   unloadItems?: ScriptItemsSnapshot;
+  unloadProperties?: ScriptFaceplateProperties;
   loaded: boolean;
   loading: boolean;
 }
 
-interface InvocationOwner extends Pick<ScriptInvocation, "contextId" | "moduleId" | "exportName" | "scope" | "targetId"> {
+interface InvocationOwner extends Pick<ScriptInvocation,
+  "contextId" | "moduleId" | "exportName" | "scope" | "targetId" | "placementId"> {
   readonly target: ScriptProblemTarget;
-  readonly screen: MountedScreen;
+  readonly mount: MountedInstance;
   readonly trigger?: ScriptTriggerTarget;
 }
 
@@ -126,10 +143,11 @@ interface InvokeTask {
   readonly kind: "invoke";
   readonly invocation: ScriptInvocation;
   readonly owner: InvocationOwner;
-  readonly loaded?: MountedScreen;
+  readonly loaded?: MountedInstance;
 }
 
-type SessionTask = InvokeTask | { kind: "drop"; contextId: string } | { kind: "retire"; screen: MountedScreen };
+type SessionTask = InvokeTask | { kind: "drop"; contextId: string; placementId?: string } |
+  { kind: "retire"; mount: MountedInstance };
 
 interface WorkerState {
   readonly worker: SessionWorker;
@@ -144,7 +162,7 @@ interface WorkerState {
   pauseChange?: boolean;
   draining: boolean;
   language: string;
-  current?: { invocation: ScriptInvocation; admitted: AdmittedOwner; started: boolean; loaded?: MountedScreen };
+  current?: { invocation: ScriptInvocation; admitted: AdmittedOwner; started: boolean; loaded?: MountedInstance };
 }
 
 const restartLimit = 3;
@@ -172,9 +190,14 @@ export function scriptHandlerKey(moduleId: string, exportName: string): string {
   return JSON.stringify([moduleId, exportName]);
 }
 
-function ownerKey({ contextId, moduleId, exportName, scope, targetId }: Pick<ScriptInvocation,
-  "contextId" | "moduleId" | "exportName" | "scope" | "targetId">): string {
-  return JSON.stringify([contextId, moduleId, exportName, scope, targetId]);
+function ownerKey({ contextId, moduleId, exportName, scope, targetId, placementId }: Pick<ScriptInvocation,
+  "contextId" | "moduleId" | "exportName" | "scope" | "targetId" | "placementId">): string {
+  return JSON.stringify([contextId, moduleId, exportName, scope, targetId, placementId]);
+}
+
+function stoppedHandlerKey({ moduleId, exportName, placementId }: Pick<ScriptInvocation,
+  "moduleId" | "exportName" | "placementId">): string {
+  return placementId === undefined ? scriptHandlerKey(moduleId, exportName) : JSON.stringify([moduleId, exportName, placementId]);
 }
 
 function scalar(value: unknown): value is string | number | boolean {
@@ -199,12 +222,12 @@ export class ScriptSession {
   readonly #listeners = new Set<() => void>();
   readonly #compilations = new Map<string, CompiledScriptModule>();
   readonly #refs = new Map<string, TagRef>();
-  readonly #activeStops = new Map<string, { problemId: string; contextId: string }>();
+  readonly #activeStops = new Map<string, { problemId: string; contextId: string; placementId?: string }>();
   readonly #triggers: ScriptTriggerScheduler;
-  readonly #retirements = new Map<MountedScreen, () => void>();
+  readonly #retirements = new Map<MountedInstance, () => void>();
   #applyUiEffects: SessionOptions["applyUiEffects"];
   #replayingTrigger: { readonly target: ScriptTriggerTarget; ownChange: boolean } | undefined;
-  #screens = new Map<string, MountedScreen>();
+  #mounts = new Map<string, MountedInstance>();
   #tasks: SessionTask[] = [];
   #worker: WorkerState | undefined;
   #snapshot = idle;
@@ -312,51 +335,59 @@ export class ScriptSession {
     this.#schedule();
   }
 
-  setInstances(instances: readonly ScriptScreenInstance[]): void {
-    const next = new Map<string, MountedScreen>();
-    const retired: { screen: MountedScreen; callback: () => void }[] = [];
+  setInstances(instances: readonly ScriptSceneInstance[]): void {
+    const next = new Map<string, MountedInstance>();
+    const retired: { mount: MountedInstance; callback: () => void }[] = [];
     for (const instance of instances) {
-      const current = this.#screens.get(instance.key);
-      if (current?.sourcePath === instance.sourcePath && current.rootItemId === instance.rootItemId) {
+      const current = this.#mounts.get(instance.key);
+      const kind = instance.kind ?? "screen";
+      if (current?.sourcePath === instance.sourcePath && current.rootItemId === instance.rootItemId &&
+          (current.scene.kind ?? "screen") === kind && (instance.kind !== "faceplate" ||
+            (current.scene.kind === "faceplate" && current.scene.tagScope === instance.tagScope))) {
         current.scene = instance;
-        this.#rememberUnloadItems(current);
+        this.#rememberUnloadSnapshots(current);
         next.set(instance.key, current);
         continue;
       }
-      const scripts = this.#options.catalog.screens.get(instance.sourcePath);
+      const { sourcePath, rootItemId, key } = instance;
+      const screen = kind === "screen" ? this.#options.catalog.screens.get(sourcePath) : undefined;
+      const events = (kind === "faceplate" ? this.#options.catalog.faceplates.get(sourcePath)?.events : screen?.events) ?? [];
       const mountId = ++this.#nextMount;
-      const mounted: MountedScreen = { key: instance.key, sourcePath: instance.sourcePath, rootItemId: instance.rootItemId,
-        scene: instance, contextId: `screen:${mountId}:events`, triggerContextId: `screen:${mountId}:dynamizations`,
-        scripts, loaded: false, loading: false,
-        hasUnloadedHandler: scripts?.events.some(({ event, itemId, source }) =>
-          event === "Unloaded" && itemId === instance.rootItemId && source !== undefined) ?? false };
-      this.#rememberUnloadItems(mounted);
+      const context = kind === "faceplate" ? { contextId: `faceplate:${JSON.stringify(sourcePath)}`,
+        placementId: `faceplate-placement:${mountId}` } :
+        { contextId: `screen:${mountId}:events`, triggerContextId: `screen:${mountId}:dynamizations` };
+      const mounted: MountedInstance = { key, sourcePath, rootItemId, scene: instance, ...context, events,
+        dynamizations: screen?.dynamizations ?? [], loaded: false, loading: false,
+        hasUnloadedHandler: events.some(({ event, itemId, source }) =>
+          event === "Unloaded" && itemId === rootItemId && source !== undefined) };
+      this.#rememberUnloadSnapshots(mounted);
       next.set(instance.key, mounted);
     }
-    for (const [key, previous] of this.#screens) {
+    for (const [key, previous] of this.#mounts) {
       if (next.get(key) === previous) continue;
+      const { contextId, triggerContextId, placementId } = previous;
       if (!this.#pauseRequested && previous.loaded) this.#appendEvent(previous, previous.rootItemId, "Unloaded");
-      if (this.#worker) this.#tasks.push({ kind: "drop", contextId: previous.contextId });
-      if (this.#worker && previous.scripts?.dynamizations.length) {
-        this.#tasks.push({ kind: "drop", contextId: previous.triggerContextId });
-      }
+      if (this.#worker) this.#tasks.push({ kind: "drop", contextId, ...(placementId && { placementId }) });
       if (previous.scene.onRetired) {
-        retired.push({ screen: previous, callback: previous.scene.onRetired });
+        retired.push({ mount: previous, callback: previous.scene.onRetired });
       }
-      this.#retireStops(previous.contextId);
-      this.#retireStops(previous.triggerContextId);
-      this.#triggers.removeContext(previous.triggerContextId);
+      this.#retireStops(contextId, placementId);
+      if (triggerContextId !== undefined) {
+        if (this.#worker && previous.dynamizations.length) this.#tasks.push({ kind: "drop", contextId: triggerContextId });
+        this.#retireStops(triggerContextId);
+        this.#triggers.removeContext(triggerContextId);
+      }
     }
     for (const [key, mounted] of next) {
-      if (this.#screens.get(key) !== mounted) this.#registerTriggers(mounted);
+      if (this.#mounts.get(key) !== mounted) this.#registerTriggers(mounted);
     }
-    this.#screens = next;
+    this.#mounts = next;
     // A popup can own scopes used by other placements removed in the same update.
     // Their Unloaded and context-drop tasks must finish before the popup retires.
-    for (const { screen, callback } of retired) {
-      this.#retirements.set(screen, callback);
-      if (this.#worker) this.#tasks.push({ kind: "retire", screen });
-      else this.#finishRetirement(screen);
+    for (const { mount, callback } of retired) {
+      this.#retirements.set(mount, callback);
+      if (this.#worker) this.#tasks.push({ kind: "retire", mount });
+      else this.#finishRetirement(mount);
     }
     if (!this.#pauseRequested) this.#queueLoaded();
     this.#schedule();
@@ -364,15 +395,19 @@ export class ScriptSession {
 
   invokeEvent(instanceKey: string, itemId: string, event: string, args?: readonly unknown[]): void {
     if (this.#pauseRequested || this.#snapshot.starting) return;
-    const instance = this.#screens.get(instanceKey);
+    const instance = this.#mounts.get(instanceKey);
     if (instance) this.#appendEvent(instance, itemId, event, args);
     this.#schedule();
   }
 
-  #rememberUnloadItems(screen: MountedScreen): void {
-    if (!screen.hasUnloadedHandler || !screen.scene.snapshotItems) return;
-    const snapshot = screen.scene.snapshotItems(screen.rootItemId);
-    if (snapshot) screen.unloadItems = snapshot;
+  #rememberUnloadSnapshots(mount: MountedInstance): void {
+    if (!mount.hasUnloadedHandler) return;
+    const snapshot = mount.scene.snapshotItems?.(mount.rootItemId);
+    if (snapshot) mount.unloadItems = snapshot;
+    if (mount.scene.kind === "faceplate") {
+      const properties = mount.scene.snapshotProperties?.();
+      if (properties !== undefined) mount.unloadProperties = properties;
+    }
   }
 
   resetFromStore(): void {
@@ -446,29 +481,34 @@ export class ScriptSession {
     this.#schedule();
   }
 
-  #handler(instance: MountedScreen, event: ScriptEvent, args?: readonly unknown[]): InvokeTask | undefined {
+  #handler(instance: MountedInstance, event: ScriptEvent, args?: readonly unknown[]): InvokeTask | undefined {
     if (!event.moduleId || !event.source) return undefined;
+    const { scene, placementId } = instance;
+    const kind = scene.kind ?? "screen";
     const origin = { contextId: instance.contextId, moduleId: event.moduleId,
-      scope: this.#options.store.screenScope(instance.sourcePath), exportName: event.functionName,
-      targetId: JSON.stringify([event.itemId, event.event]) };
+      scope: scene.kind === "faceplate" ? scene.tagScope : this.#options.store.screenScope(instance.sourcePath),
+      exportName: event.functionName, targetId: JSON.stringify([event.itemId, event.event]),
+      ...(placementId && { placementId }) };
     const target: ScriptProblemTarget = { sourcePath: instance.sourcePath, itemId: event.itemId, itemPath: event.itemPath,
-      kind: "screen", event: event.event, instanceKey: instance.key };
-    const invocation: ScriptInvocation = { ...origin, kind: "screen", ...(args && { args }) };
-    return { kind: "invoke", invocation, owner: { ...origin, target, screen: instance } };
+      kind, event: event.event, instanceKey: instance.key };
+    const invocation: ScriptInvocation = { ...origin, kind, ...(args && { args }) };
+    return { kind: "invoke", invocation, owner: { ...origin, target, mount: instance } };
   }
 
-  #appendEvent(instance: MountedScreen, itemId: string, eventName: string, args?: readonly unknown[]): void {
-    for (const event of instance.scripts?.events ?? []) {
+  #appendEvent(instance: MountedInstance, itemId: string, eventName: string, args?: readonly unknown[]): void {
+    for (const event of instance.events) {
       if (event.itemId !== itemId || event.event !== eventName) continue;
       const task = this.#handler(instance, event, args);
       if (task) this.#tasks.push(task);
     }
   }
-  #registerTriggers(instance: MountedScreen): void {
+  #registerTriggers(instance: MountedInstance): void {
+    const contextId = instance.triggerContextId;
+    if (contextId === undefined) return;
     const scope = this.#options.store.screenScope(instance.sourcePath);
     const targets: ScriptTriggerTarget[] = [];
-    for (const definition of instance.scripts?.dynamizations ?? []) {
-      const entry = { instanceKey: instance.key, contextId: instance.triggerContextId, scope, definition };
+    for (const definition of instance.dynamizations) {
+      const entry = { instanceKey: instance.key, contextId, scope, definition };
       const task = this.#triggerInvocation(instance, entry);
       if (!task) continue;
       const { trigger } = definition;
@@ -481,23 +521,23 @@ export class ScriptSession {
     }
     if (targets.length) this.#triggers.add(targets);
   }
-  #triggerInvocation(screen: MountedScreen, trigger: ScriptTriggerTarget): InvokeTask | undefined {
+  #triggerInvocation(mount: MountedInstance, trigger: ScriptTriggerTarget): InvokeTask | undefined {
     const { definition } = trigger;
     if (!definition.moduleId || !definition.source) return undefined;
     const origin = { contextId: trigger.contextId, moduleId: definition.moduleId, scope: trigger.scope,
       exportName: definition.functionName, targetId: JSON.stringify([definition.itemId, definition.propertyPath]) };
-    const target: ScriptProblemTarget = { sourcePath: screen.sourcePath, itemId: definition.itemId,
-      itemPath: definition.itemPath, kind: "screen", property: definition.propertyPath.join("."), instanceKey: screen.key };
+    const target: ScriptProblemTarget = { sourcePath: mount.sourcePath, itemId: definition.itemId,
+      itemPath: definition.itemPath, kind: "screen", property: definition.propertyPath.join("."), instanceKey: mount.key };
     return {
       kind: "invoke", invocation: { ...origin, kind: "screen", kindOfEntry: "trigger" },
-      owner: { ...origin, target, screen, trigger },
+      owner: { ...origin, target, mount, trigger },
     };
   }
   #nextTrigger(): InvokeTask | undefined {
     for (let trigger = this.#triggers.next(); trigger; trigger = this.#triggers.next()) {
-      const screen = this.#screens.get(trigger.instanceKey);
-      if (screen?.triggerContextId === trigger.contextId) {
-        const task = this.#triggerInvocation(screen, trigger);
+      const mount = this.#mounts.get(trigger.instanceKey);
+      if (mount?.triggerContextId === trigger.contextId) {
+        const task = this.#triggerInvocation(mount, trigger);
         if (task) return task;
       }
       this.#triggers.discard(trigger);
@@ -505,9 +545,9 @@ export class ScriptSession {
   }
 
   #queueLoaded(): void {
-    for (const instance of this.#screens.values()) {
+    for (const instance of this.#mounts.values()) {
       if (instance.loading || instance.loaded) continue;
-      const event = instance.scripts?.events.find((candidate) =>
+      const event = instance.events.find((candidate) =>
         candidate.itemId === instance.rootItemId && candidate.event === "Loaded");
       const task = event && this.#handler(instance, event);
       if (!task) instance.loaded = true;
@@ -521,7 +561,7 @@ export class ScriptSession {
   #clearWork(): void {
     this.#tasks = [];
     this.#triggers.reset();
-    for (const instance of this.#screens.values()) {
+    for (const instance of this.#mounts.values()) {
       instance.loaded = false;
       instance.loading = false;
     }
@@ -532,14 +572,14 @@ export class ScriptSession {
     this.#worker = undefined;
     try { state?.worker.terminate(); }
     finally {
-      for (const screen of this.#retirements.keys()) this.#finishRetirement(screen);
+      for (const mount of this.#retirements.keys()) this.#finishRetirement(mount);
     }
   }
 
-  #finishRetirement(screen: MountedScreen): void {
-    const callback = this.#retirements.get(screen);
+  #finishRetirement(mount: MountedInstance): void {
+    const callback = this.#retirements.get(mount);
     if (!callback) return;
-    this.#retirements.delete(screen);
+    this.#retirements.delete(mount);
     try { callback(); }
     catch (error) { this.#problem("script-retirement-error", errorText(error)); }
   }
@@ -585,15 +625,20 @@ export class ScriptSession {
       const task = this.#tasks.shift() ?? (!paused ? this.#nextTrigger() : undefined);
       if (!task) return;
       if (task.kind === "drop") {
-        await state.worker.dropContext(task.contextId);
+        const { contextId, placementId } = task;
+        if (placementId === undefined) await state.worker.dropContext(contextId);
+        else await state.worker.dropInstance(contextId, placementId);
         if (state !== this.#worker) return;
         for (const [key, { owner }] of state.owners) {
-          if (owner.contextId === task.contextId) state.owners.delete(key);
+          if (owner.contextId === contextId && owner.placementId === placementId) state.owners.delete(key);
         }
-        state.itemGrants.delete(task.contextId);
-        this.#retireStops(task.contextId);
+        for (const [id, origin] of state.background) {
+          if (origin.contextId === contextId && origin.placementId === placementId) state.background.delete(id);
+        }
+        state.itemGrants.delete(placementId ?? contextId);
+        this.#retireStops(contextId, placementId);
       } else if (task.kind === "retire") {
-        this.#finishRetirement(task.screen);
+        this.#finishRetirement(task.mount);
       } else if (!paused) {
         try { await this.#invoke(state, task); }
         finally { if (task.loaded && state === this.#worker) task.loaded.loading = false; }
@@ -649,24 +694,24 @@ export class ScriptSession {
     return programs;
   }
 
-  #grantItems(state: WorkerState, contextId: string, snapshot: ScriptItemsSnapshot): ItemGrant {
+  #grantItems(state: WorkerState, instanceKey: string, snapshot: ScriptItemsSnapshot): ItemGrant {
     const shape = snapshot.items.map(({ nodeId, writable }) => [nodeId, [...writable].sort()] as const)
       .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     const signature = JSON.stringify(shape);
-    const grants = state.itemGrants.get(contextId) ?? new Map<string, ItemGrant>();
+    const grants = state.itemGrants.get(instanceKey) ?? new Map<string, ItemGrant>();
     const previous = grants.get(signature);
     if (previous) return previous;
 
     const access = new Map(shape.map(([nodeId, properties]) => [nodeId, new Set(properties)]));
     const grant = { id: ++state.nextItemGrant, access };
     grants.set(signature, grant);
-    state.itemGrants.set(contextId, grants);
+    state.itemGrants.set(instanceKey, grants);
     return grant;
   }
 
   async #invoke(state: WorkerState, { invocation, owner, loaded }: InvokeTask): Promise<void> {
     const { trigger } = owner;
-    if (this.#snapshot.disabled.has(scriptHandlerKey(invocation.moduleId, invocation.exportName))) {
+    if (this.#snapshot.disabled.has(stoppedHandlerKey(invocation))) {
       if (loaded) loaded.loaded = true;
       if (trigger) this.#triggers.discard(trigger);
       return;
@@ -697,19 +742,28 @@ export class ScriptSession {
         await this.#mirror(state);
       }
       if (this.#pauseRequested || state !== this.#worker) return;
-      const { screen, target } = owner;
+      const { mount, target } = owner;
       const isUnloading = target.event === "Unloaded";
-      if (!isUnloading && this.#screens.get(screen.key) !== screen) return;
-      const { snapshotItems } = screen.scene;
-      const snapshot = isUnloading ? screen.unloadItems : snapshotItems?.(target.itemId);
+      if (!isUnloading && this.#mounts.get(mount.key) !== mount) return;
+      const { scene } = mount;
+      if (scene.kind === "faceplate" && !state.registeredScopes.has(invocation.scope)) {
+        this.#problem("script-faceplate-scope-unavailable", "The faceplate placement's tag scope is unavailable.", owner);
+        return;
+      }
+      const { snapshotItems } = scene;
+      const snapshot = isUnloading ? mount.unloadItems : snapshotItems?.(target.itemId);
       if (!isUnloading && snapshotItems && !snapshot?.items.some(({ nodeId }) => nodeId === snapshot.itemId)) {
         if (trigger) this.#triggers.discard(trigger);
         return;
       }
       if (snapshot) {
-        const grant = this.#grantItems(state, owner.contextId, snapshot);
+        const grant = this.#grantItems(state, owner.placementId ?? owner.contextId, snapshot);
         current.invocation = { ...invocation, targetId: JSON.stringify([invocation.targetId, grant.id]), items: snapshot };
         current.admitted = { owner, itemAccess: grant.access };
+      }
+      if (scene.kind === "faceplate") {
+        const properties = isUnloading ? mount.unloadProperties : scene.snapshotProperties?.();
+        if (properties !== undefined) current.invocation = { ...current.invocation, faceplateProperties: properties };
       }
       if (trigger) {
         const triggerData = this.#triggers.take(trigger, this.#scenarioStart);
@@ -762,7 +816,7 @@ export class ScriptSession {
   #applyReport(state: WorkerState, { owner, itemAccess, runId }: AdmittedOwner, report: ScriptInvocationReport,
     source: "script" | "timer", background?: ScriptSliceOrigin): boolean {
     const { store } = this.#options;
-    const { screen, trigger } = owner;
+    const { mount, trigger } = owner;
     const itemWrites = this.#prepareItemWrites(owner, itemAccess, report.effects.itemWrites ?? []);
     const uiEffects = this.#prepareUiEffects(owner, report.effects.ui);
     if (!itemWrites || !uiEffects) {
@@ -797,7 +851,7 @@ export class ScriptSession {
     }
     this.#appendTrace(owner, report.effects.traces);
     this.#recordProblems(report.effects.problems, owner);
-    if (trigger && this.#screens.get(screen.key) === screen && (!background || background.kind === "continuation")) {
+    if (trigger && this.#mounts.get(mount.key) === mount && (!background || background.kind === "continuation")) {
       this.#triggers.reads(trigger, report.effects.reads, background ? background.runId : runId, background !== undefined);
     }
     let ownTriggerWrite = false;
@@ -816,24 +870,25 @@ export class ScriptSession {
     }
     if (ownTriggerWrite) this.#problem("own-trigger-write",
       "The script wrote to one of its trigger tags. This write did not retrigger the script.", owner);
-    if (itemWrites.length > 0 && state === this.#worker && this.#screens.get(screen.key) === screen) {
-      screen.scene.applyItemWrites?.(itemWrites);
+    if (itemWrites.length > 0 && state === this.#worker && this.#mounts.get(mount.key) === mount) {
+      mount.scene.applyItemWrites?.(itemWrites);
     }
     if (!report.ok) this.#problem("script-error", report.message, owner);
-    else if (trigger && !background && state === this.#worker && this.#screens.get(screen.key) === screen) {
-      const invalid = screen.scene.recordScriptResult?.(trigger.definition, report.value, this.#now());
+    else if (trigger && !background && state === this.#worker && this.#mounts.get(mount.key) === mount &&
+      mount.scene.kind !== "faceplate") {
+      const invalid = mount.scene.recordScriptResult?.(trigger.definition, report.value, this.#now());
       if (typeof invalid === "string") this.#problem("script-result-rejected", invalid, owner);
     }
-    if (uiEffects.length && state === this.#worker && this.#screens.get(screen.key) === screen) {
-      const problems = this.#applyUiEffects?.({ sourcePath: screen.sourcePath, instanceKey: screen.key }, uiEffects);
+    if (uiEffects.length && state === this.#worker && this.#mounts.get(mount.key) === mount) {
+      const problems = this.#applyUiEffects?.({ sourcePath: mount.sourcePath, instanceKey: mount.key }, uiEffects);
       if (problems) this.#recordProblems(problems, owner);
     }
     return true;
   }
 
   #prepareUiEffects(owner: InvocationOwner, effects: unknown): readonly ScriptUiEffect[] | undefined {
-    const { screen, target } = owner;
-    if (effects === undefined || target.kind !== "screen" || this.#screens.get(screen.key) !== screen) return [];
+    const { mount, target } = owner;
+    if (effects === undefined || target.kind !== "screen" || this.#mounts.get(mount.key) !== mount) return [];
     const batch = Array.isArray(effects) ? Array.from<unknown>(effects) : undefined;
     if (!batch?.every(isScriptUiEffect)) {
       this.#problem("script-ui-effect-rejected", "A script emitted an invalid UI operation.", owner);
@@ -844,15 +899,15 @@ export class ScriptSession {
 
   #prepareItemWrites(owner: InvocationOwner, itemAccess: ItemAccess | undefined,
     effects: readonly ScriptItemWrite[]): readonly ScriptItemWrite[] | undefined {
-    const { screen } = owner;
+    const { mount } = owner;
     // An unload may write tags, but it no longer has a render scene to update.
-    if (effects.length === 0 || this.#screens.get(screen.key) !== screen) return [];
+    if (effects.length === 0 || this.#mounts.get(mount.key) !== mount) return [];
 
     const writes: ScriptItemWrite[] = [];
     for (const effect of effects) {
       const value = effect && normalizeScriptItemWrite(effect.property, effect.value);
       if (!effect || !itemAccess?.get(effect.nodeId)?.has(effect.property) || value === undefined ||
-          !Object.is(value, effect.value) || !screen.scene.applyItemWrites) {
+          !Object.is(value, effect.value) || !mount.scene.applyItemWrites) {
         this.#problem("script-item-write-rejected", "A script tried to write an item property outside its snapshot.", owner);
         return undefined;
       }
@@ -893,8 +948,8 @@ export class ScriptSession {
     } else if (this.#snapshot.pausing) this.#patch({ mode: "inspect", pausing: false });
   }
 
-  #disable({ moduleId, exportName }: InvocationOwner): void {
-    this.#patch({ disabled: new Set([...this.#snapshot.disabled, scriptHandlerKey(moduleId, exportName)]) });
+  #disable(owner: InvocationOwner): void {
+    this.#patch({ disabled: new Set([...this.#snapshot.disabled, stoppedHandlerKey(owner)]) });
   }
 
   #appendTrace(owner: InvocationOwner, batch: ScriptInvocationReport["effects"]["traces"]): void {
@@ -928,7 +983,8 @@ export class ScriptSession {
       const stopped = owner !== undefined && stoppedCodes.has(code);
       indexed.delete(key);
       indexed.set(key, { ...details, severity, id, count: (prior?.count ?? 0) + 1, time, stopped });
-      if (stopped) this.#activeStops.set(ownerKey(owner), { problemId: id, contextId: owner.contextId });
+      if (stopped) this.#activeStops.set(ownerKey(owner), { problemId: id, contextId: owner.contextId,
+        ...(owner.placementId && { placementId: owner.placementId }) });
       if (indexed.size > problemLimit) indexed.delete(indexed.keys().next().value!);
     }
     const problems = [...indexed.values()];
@@ -939,10 +995,10 @@ export class ScriptSession {
     this.#patch({ problems, stoppedProblemIds: this.#stoppedIds() });
   }
 
-  #retireStops(contextId: string): void {
+  #retireStops(contextId: string, placementId?: string): void {
     let changed = false;
     for (const [key, stop] of this.#activeStops) {
-      if (stop.contextId !== contextId) continue;
+      if (stop.contextId !== contextId || stop.placementId !== placementId) continue;
       this.#activeStops.delete(key);
       changed = true;
     }

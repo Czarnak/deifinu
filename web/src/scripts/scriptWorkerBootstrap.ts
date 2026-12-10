@@ -6,7 +6,8 @@ import {
 } from "./scriptRuntime";
 import { ScriptTagMirror, type ScriptTagSnapshot } from "./scriptTagMirror";
 import type {
-  ScriptEffects, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerReply, ScriptWorkerRequest,
+  ScriptEffects, ScriptFaceplateProperties, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerReply,
+  ScriptWorkerRequest,
 } from "./scriptWorkerProtocol";
 
 type ModuleExports = Readonly<Record<string, unknown>>;
@@ -23,6 +24,12 @@ interface SimulationContext {
   kind: ScriptInvocation["kind"];
   api: ScriptRuntimeContext;
   getExports: (moduleId: string) => ModuleExports;
+}
+
+interface SimulationPlacement {
+  readonly id: string;
+  readonly context: SimulationContext;
+  readonly scope: string;
 }
 
 interface ScheduledTimer {
@@ -46,6 +53,8 @@ interface InvocationFrame {
   readonly origin: ScriptSliceOrigin;
   readonly state: InvocationState;
   readonly items: ScriptItemView | undefined;
+  readonly placement: SimulationPlacement | undefined;
+  readonly faceplateProperties: ScriptFaceplateProperties | undefined;
 }
 
 interface AwaitValue {
@@ -230,23 +239,54 @@ function connect(port: MessagePort): void {
   }
 
   function backgroundOrigin(previous: ScriptSliceOrigin, kind: "timer" | "continuation"): ScriptSliceOrigin {
-    const { contextId, moduleId, exportName, scope, source, targetId } = previous;
+    const { contextId, moduleId, exportName, scope, source, targetId, placementId } = previous;
     return { id: ++nextSliceId, kind, contextId, moduleId, exportName, scope,
       runId: previous.runId ?? previous.id,
       ...(targetId === undefined ? {} : { targetId }),
+      ...(placementId === undefined ? {} : { placementId }),
       source: kind === "timer" ? "timer" : source };
   }
 
   function createSimulation(snapshot: ScriptTagSnapshot) {
     const mirror = new ScriptTagMirror(snapshot);
     const contexts = registry<string, SimulationContext>();
+    const placements = registry<string, SimulationPlacement>();
     const timers = registry<number, ScheduledTimer>();
     let nextTimerId = 0;
     let activeFrame: InvocationFrame | undefined;
     let paused = false;
 
-    function runtimeSlice({ origin, items }: InvocationFrame): ScriptRuntimeSlice {
-      return { scope: origin.scope, startTime: mirror.startTime, ...(items === undefined ? {} : { items }) };
+    function runtimeSlice({ origin, items, placement, faceplateProperties }: InvocationFrame): ScriptRuntimeSlice {
+      return {
+        scope: origin.scope,
+        startTime: mirror.startTime,
+        ...(items === undefined ? {} : { items }),
+        ...(placement === undefined ? {} : { placementId: placement.id }),
+        ...(faceplateProperties === undefined ? {} : { faceplateProperties }),
+      };
+    }
+
+    function liveFrame({ context, placement }: InvocationFrame): boolean {
+      return contexts.get(context.id) === context && (placement === undefined || placements.get(placement.id) === placement);
+    }
+
+    function placementFor(context: SimulationContext, invocation: ScriptInvocation): SimulationPlacement | undefined {
+      const { placementId, scope, faceplateProperties } = invocation;
+      if (invocation.kind === "screen") {
+        if (placementId !== undefined || faceplateProperties !== undefined) {
+          throw new WorkerError("A screen invocation cannot have faceplate placement data.");
+        }
+        return undefined;
+      }
+      if (!placementId || !scope) throw new WorkerError("Faceplate invocation requires a placement and tag scope.");
+      const existing = placements.get(placementId);
+      if (existing) {
+        if (existing.context !== context || existing.scope !== scope) throw new WorkerError("Faceplate placement scope changed.");
+        return existing;
+      }
+      const placement = { id: placementId, context, scope };
+      placements.set(placementId, placement);
+      return placement;
     }
 
     function withFrame<T>(frame: InvocationFrame, callback: () => T): ScriptRuntimeResult<T> {
@@ -288,7 +328,7 @@ function connect(port: MessagePort): void {
           return;
         }
         whenIdle(() => {
-          if (paused || timers.get(timerId) !== timer || timer.generation !== generation) return;
+          if (paused || timers.get(timerId) !== timer || timer.generation !== generation || !liveFrame(timer.frame)) return;
           if (timer.repeat) {
             timer.remaining = timer.delay;
             arm(timer, timerId);
@@ -298,7 +338,7 @@ function connect(port: MessagePort): void {
           const origin = backgroundOrigin(timer.frame.origin, "timer");
           const state: InvocationState = { rejection: null, reported: false };
           send({ kind: "slice-begin", origin });
-          const result = runFrame({ context: timer.frame.context, origin, state, items: timer.frame.items }, timer.callback);
+          const result = runFrame({ ...timer.frame, origin, state }, timer.callback);
           finishTurn(() => publish(origin, result, state));
         });
       }, wait);
@@ -321,9 +361,9 @@ function connect(port: MessagePort): void {
     function resumeLater(previous: InvocationFrame, resume: () => void): void {
       startTimeout(() => whenIdle(() => {
         const { context, state } = previous;
-        if (contexts.get(context.id) !== context) return;
+        if (!liveFrame(previous)) return;
         const origin = backgroundOrigin(previous.origin, "continuation");
-        const frame: InvocationFrame = { context, origin, state, items: previous.items };
+        const frame: InvocationFrame = { ...previous, origin };
         const lease = context.api.begin(runtimeSlice(frame));
         activeFrame = frame;
         send({ kind: "slice-begin", origin });
@@ -375,11 +415,11 @@ function connect(port: MessagePort): void {
       if (!previous || typeof candidate !== "function") return candidate;
       return (value: unknown) => new WorkerPromise((resolve, reject) => {
         startTimeout(() => whenIdle(() => {
-          const { context, state } = previous;
-          if (contexts.get(context.id) !== context) return;
+          const { state } = previous;
+          if (!liveFrame(previous)) return;
           const origin = backgroundOrigin(previous.origin, "continuation");
           send({ kind: "slice-begin", origin });
-          const result = withFrame({ context, origin, state, items: previous.items },
+          const result = withFrame({ ...previous, origin },
             () => apply(candidate, undefined, [value]) as unknown);
           if (result.ok) resolve(result.value);
           // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Preserve what the callback threw.
@@ -408,7 +448,8 @@ function connect(port: MessagePort): void {
       },
       clearTimer(id, context) {
         const timer = timers.get(id);
-        if (!timer || timer.frame.context.api !== context) return;
+        if (!timer || !activeFrame || timer.frame.context.api !== context ||
+            timer.frame.placement !== activeFrame.placement) return;
         disarm(timer);
         timers.delete(id);
       },
@@ -459,7 +500,16 @@ function connect(port: MessagePort): void {
     function clearContexts(): void {
       timers.forEach(disarm);
       timers.clear();
+      placements.clear();
       contexts.clear();
+    }
+
+    function cancelTimers(owns: (frame: InvocationFrame) => boolean): void {
+      timers.forEach((timer, timerId) => {
+        if (!owns(timer.frame)) return;
+        disarm(timer);
+        timers.delete(timerId);
+      });
     }
 
     return {
@@ -477,34 +527,42 @@ function connect(port: MessagePort): void {
       },
       invoke(invocation: ScriptInvocation, requestId: number): void {
         const context = contextFor(invocation);
+        const placement = placementFor(context, invocation);
         const receiver = invocation.kind === "screen" ? context.api.globals.Screen : undefined;
         const items = invocation.items && createScriptItemView(invocation.items);
-        const eventArgs = invocation.args ?? [];
-        let args: readonly unknown[] = eventArgs;
-        if (items?.item || invocation.triggerData !== undefined) {
-          const withSnapshots = [items?.item ? context.api.itemArgument(items.item.nodeId) : undefined];
-          if (invocation.triggerData !== undefined) withSnapshots[1] = context.api.triggerDataArgument(invocation.triggerData);
-          const offset = withSnapshots.length;
-          for (let index = 0; index < eventArgs.length; index++) withSnapshots[index + offset] = eventArgs[index];
-          args = withSnapshots;
-        }
-        const { contextId, moduleId, exportName, scope, kindOfEntry, targetId } = invocation;
+        const { contextId, moduleId, exportName, scope, kindOfEntry, targetId, faceplateProperties } = invocation;
         const origin: ScriptSliceOrigin = { id: ++nextSliceId, kind: kindOfEntry ?? "invoke",
           contextId, moduleId, exportName, scope, source: "script", requestId,
+          ...(placement === undefined ? {} : { placementId: placement.id }),
           ...(targetId === undefined ? {} : { targetId }) };
         const state: InvocationState = { rejection: null, reported: false };
         send({ kind: "slice-begin", origin });
-        const result = runFrame({ context, origin, state, items }, () =>
-          invoke(context.getExports(moduleId), exportName, receiver, args));
+        const result = runFrame({ context, origin, state, items, placement, faceplateProperties }, () => {
+          const eventArgs = invocation.args ?? [];
+          let args: readonly unknown[] = eventArgs;
+          if (items?.item || invocation.triggerData !== undefined) {
+            const withSnapshots = [items?.item ? context.api.itemArgument(items.item.nodeId) : undefined];
+            if (invocation.triggerData !== undefined) withSnapshots[1] = context.api.triggerDataArgument(invocation.triggerData);
+            const offset = withSnapshots.length;
+            for (let index = 0; index < eventArgs.length; index++) withSnapshots[index + offset] = eventArgs[index];
+            args = withSnapshots;
+          }
+          return invoke(context.getExports(moduleId), exportName, receiver, args);
+        });
         finishTurn(() => publish(origin, result, state));
+      },
+      dropInstance(contextId: string, placementId: string): void {
+        const placement = placements.get(placementId);
+        if (!placement || placement.context.id !== contextId) return;
+        placements.delete(placementId);
+        cancelTimers((frame) => frame.placement === placement);
       },
       dropContext(id: string) {
         const context = contexts.get(id);
         if (!context) return;
-        timers.forEach((timer, timerId) => {
-          if (timer.frame.context !== context) return;
-          disarm(timer);
-          timers.delete(timerId);
+        cancelTimers((frame) => frame.context === context);
+        placements.forEach((placement, placementId) => {
+          if (placement.context === context) placements.delete(placementId);
         });
         contexts.delete(id);
       },
@@ -537,6 +595,8 @@ function connect(port: MessagePort): void {
         return initializedSimulation().synchronize(request.update);
       case "pause":
         return initializedSimulation().setPaused(request.paused);
+      case "drop-instance":
+        return initializedSimulation().dropInstance(request.contextId, request.placementId);
       case "drop-context":
         return initializedSimulation().dropContext(request.contextId);
     }

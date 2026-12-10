@@ -11,3 +11,15 @@ Screens:
       DisplayWindow:
         ObjectType: HmiScreenWindow
         Screen: DisplayStart
+      Left toggle:
+        ObjectType: HmiFaceplateContainer
+        ContainedType: BitToggle_V_1_0
+        .CustomProperties:
+          .InputBits:
+            Tag: LeftBits
+      Right toggle:
+        ObjectType: HmiFaceplateContainer
+        ContainedType: BitToggle_V_1_0
+        .CustomProperties:
+          .InputBits:
+            Tag: RightBits
