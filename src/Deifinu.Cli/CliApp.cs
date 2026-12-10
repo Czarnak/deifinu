@@ -442,7 +442,7 @@ public sealed class CliApp(
                 workspace = Path.Combine(scratch.FullName, "workspace");
             }
 
-            var progress = new Progress<WorkerProgress>(step =>
+            var progress = new StepWriter(step =>
             {
                 if (step.Message is { } message)
                 {
@@ -567,7 +567,7 @@ public sealed class CliApp(
                 $"Attaching to TIA Portal {compile.ProcessId}. If TIA Portal asks whether to allow access, answer there."
             );
             await LiveTia.AttachAsync(client, compile.ProcessId, projectPath);
-            var progress = new Progress<WorkerProgress>(step =>
+            var progress = new StepWriter(step =>
             {
                 if (step.Message is { } message)
                 {
@@ -686,7 +686,7 @@ public sealed class CliApp(
             await LiveTia.AttachAsync(client, probe.ProcessId, projectPath);
             created = !Directory.Exists(destination);
             Directory.CreateDirectory(destination);
-            var progress = new Progress<WorkerProgress>(step =>
+            var progress = new StepWriter(step =>
             {
                 if (step.Message is { } message)
                 {
@@ -764,5 +764,14 @@ public sealed class CliApp(
             var project = portal.ProjectPath ?? "(no project open)";
             output.WriteLine($"{portal.ProcessId}  {portal.Mode}  {project}");
         }
+    }
+
+    /// <summary>
+    /// Writes each progress step as it arrives. Progress&lt;T&gt; would post it to the thread pool, where a step
+    /// could print after the command's result.
+    /// </summary>
+    private sealed class StepWriter(Action<WorkerProgress> write) : IProgress<WorkerProgress>
+    {
+        public void Report(WorkerProgress value) => write(value);
     }
 }
