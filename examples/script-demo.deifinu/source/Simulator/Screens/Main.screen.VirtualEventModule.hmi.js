@@ -39,3 +39,24 @@ export function NextScreen_OnDown() {
 export function FocusInput_OnDown() {
   HMIRuntime.UI.SysFct.SetFocusOnElement("./Setpoint");
 }
+
+export function Guarded_OnDown() {
+  if (HMIRuntime.UserManagement.HasUserRole("Can operate")) {
+    Tags("GuardedAllowed").Write(true);
+  }
+}
+
+export function NotSimulated_OnDown() {
+  HMIRuntime.FileSystem.ReadFile("/simulator/demo.txt", "UTF-8")
+    .then(() => HMIRuntime.Trace("Unexpected file success", 2))
+    .catch(() => HMIRuntime.Trace("Unexpected file failure", 2));
+  HMIRuntime.Trace("Simulator continued", 2);
+}
+
+export function Login_OnDown() {
+  HMIRuntime.UI.UserManagement.SysFct.ShowLoginDialog();
+}
+
+export function Logoff_OnDown() {
+  HMIRuntime.UI.SysFct.LogOff();
+}

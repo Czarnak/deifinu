@@ -2,11 +2,12 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent
 import type { BundleScenario } from "../bundle";
 import type { Bundle, Scenario } from "../generated/types";
 import type { TagStore, WriteResult } from "../render/bindings/tagStore";
-import type { ScenarioReplay } from "../render/view/scenarioReplay";
+import { scenarioSnapshot, type ScenarioReplay } from "../render/view/scenarioReplay";
+import { SimulatedUserPicker } from "./SimulatedUserPicker";
 import "./simulatorControls.css";
 
 type SimulatorStore = Pick<TagStore, "applyScenario" | "scenarioValues" | "scenarioInstanceValues"
-  | "reset" | "subscribe" | "getSnapshot">;
+  | "reset" | "subscribe" | "getSnapshot" | "simulatedUser" | "setSimulatedUser">;
 type WriteLogStore = Pick<TagStore, "log" | "subscribe" | "getSnapshot">;
 
 function downloadScenario(scenario: Scenario) {
@@ -20,7 +21,10 @@ function downloadScenario(scenario: Scenario) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export function SimulatorControls({ store, scope, scenarios, scenarioReplay, schemaVersion, lastUpdateMs, onResetScripts }: {
+export function SimulatorControls({
+  store, scope, scenarios, scenarioReplay, schemaVersion, lastUpdateMs, onResetScripts, roleChoices = [], loginRequest,
+  onDismissLogin,
+}: {
   store: SimulatorStore;
   scope: string;
   scenarios: readonly BundleScenario[];
@@ -28,6 +32,9 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
   schemaVersion: Bundle["schemaVersion"];
   lastUpdateMs?: number | undefined;
   onResetScripts?: (() => void) | undefined;
+  roleChoices?: readonly string[] | undefined;
+  loginRequest?: object | undefined;
+  onDismissLogin?: ((request: object) => void) | undefined;
 }) {
   const revision = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [applied, setApplied] = useState<{ path: string; scope: string; revision: number }>();
@@ -37,8 +44,14 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
   const [name, setName] = useState("");
   const operation = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
+  const [editingUser, setEditingUser] = useState(false);
+  const [dismissedLogin, setDismissedLogin] = useState<object>();
   useLayoutEffect(() => () => { operation.current?.abort(); }, []);
   const active = applied?.scope === scope && applied.revision === revision ? applied.path : "";
+  const user = store.simulatedUser;
+  const pendingLogin = loginRequest !== dismissedLogin ? loginRequest : undefined;
+  const identity = user === undefined ? "Default user · all roles"
+    : user.name ? `${user.name} · ${user.roles.length ? user.roles.join(", ") : "no roles"}` : "Logged out";
 
   function run<T>(start: (signal: AbortSignal) => Promise<T>, finish: (result: T) => void) {
     if (operation.current) return;
@@ -76,7 +89,7 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
     }
     const values = Object.fromEntries(Object.entries(entry.scenario.values).flatMap(([name, value]) =>
       value === undefined ? [] : [[name, value] as const]));
-    appliedScenario(path, store.applyScenario(scope, values));
+    appliedScenario(path, store.applyScenario(scope, values, [], [], entry.scenario.user));
   }
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -97,7 +110,7 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
       });
       return;
     }
-    downloadScenario({ schemaVersion, name: trimmed, values: { ...store.scenarioValues(scope) } });
+    downloadScenario(scenarioSnapshot(trimmed, schemaVersion, store.scenarioValues(scope), user));
     setSaving(false);
     setError(undefined);
   }
@@ -136,6 +149,19 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
       )}
       {error && <span role="alert">{error}</span>}
       {warning && <span role="status">{warning}</span>}
+      <div className="simulator-user">
+        <span>{identity}</span>
+        <button type="button" disabled={pending} onClick={() => setEditingUser(true)}>Edit simulated user</button>
+      </div>
+      {(editingUser || pendingLogin) && <SimulatedUserPicker user={user} roleChoices={roleChoices} disabled={pending}
+        onApply={(selected) => store.setSimulatedUser(selected)}
+        onDismiss={() => {
+          setEditingUser(false);
+          if (pendingLogin !== undefined) {
+            setDismissedLogin(pendingLogin);
+            onDismissLogin?.(pendingLogin);
+          }
+        }} />}
     </div>
   );
 }

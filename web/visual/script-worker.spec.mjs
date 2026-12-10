@@ -302,3 +302,37 @@ test("two faceplates share module state and write only their own upstream tags",
   await expect(rows).toHaveCount(3);
   for (const count of [1, 2, 3]) await expect(rows.filter({ hasText: `Faceplate toggles: ${count}` })).toBeVisible();
 });
+
+test("simulated roles gate writes and unavailable file access lets the caller continue", async ({ page }) => {
+  await openScriptDemo(page);
+  const editor = page.getByRole("dialog", { name: "Simulated user" });
+  await page.getByRole("button", { name: "Edit simulated user" }).click();
+  await editor.getByRole("textbox", { name: "User name" }).fill("Operator");
+  await expect(editor.getByRole("checkbox", { name: "Can operate" })).not.toBeChecked();
+  await editor.getByRole("button", { name: "Apply user" }).click();
+  await allowScriptDemo(page);
+
+  const guarded = page.locator('[data-render-item="guarded"]');
+  await guarded.click();
+  await page.locator('[data-render-item="not-simulated"]').click();
+  await page.locator("summary").filter({ hasText: /^Trace \(1\)$/ }).click();
+  const trace = page.locator("[data-trace-entry]");
+  await expect(trace.filter({ hasText: "Simulator continued" })).toBeVisible();
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  const guardedWrites = page.getByRole("row").filter({ hasText: /GuardedAllowed/ });
+  await expect(guardedWrites).toHaveCount(0);
+
+  await page.locator('[data-render-item="login"]').click();
+  await expect(editor).toBeVisible();
+  await editor.getByRole("checkbox", { name: "Can operate" }).check();
+  await editor.getByRole("button", { name: "Apply user" }).click();
+  await guarded.click();
+  await expect(guardedWrites.filter({ hasText: /false.*true.*Script/ })).toBeVisible();
+  await page.locator('[data-render-item="logoff"]').click();
+  await expect(page.getByText("Logged out", { exact: true })).toBeVisible();
+  await expect(trace.filter({ hasText: /Unexpected file success|Unexpected file failure/ })).toHaveCount(0);
+
+  await page.locator("summary").filter({ hasText: /^Problems/ }).click();
+  await expect(page.locator('[data-script-problem][data-severity="info"]').filter({ hasText: /FileSystem\.ReadFile.*not simulated/i }))
+    .toBeVisible();
+});

@@ -312,11 +312,11 @@ describe("scenario validation", () => {
 
   it("reports an unknown schema version", () => {
     expect(scenarioErrors((s) => (s.schemaVersion = "9.9"))).toContain(
-      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4", "0.5"',
+      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4", "0.5", "0.6"',
     );
   });
 
-  it("accepts guarded instance values in scenario 0.5 only", () => {
+  it("requires guarded instances in 0.5 and accepts them in 0.6", () => {
     const instances = [{
       rootScreen: "device/Screens/Start.screen.hmi.yml",
       route: [{ itemId: "7", targetPath: "faceplates/Drive/definition.json" }],
@@ -324,12 +324,29 @@ describe("scenario validation", () => {
       values: { Local: 42, Armed: true },
     }];
     expect(validateScenarioFile({ schemaVersion: "0.5", name: "Start", values: {}, instances }).ok).toBe(true);
+    expect(validateScenarioFile({ schemaVersion: "0.6", name: "Start", values: {}, instances }).ok).toBe(true);
     expect(validateScenarioFile({ schemaVersion: "0.4", name: "Start", values: {}, instances }).ok).toBe(false);
     expect(validateScenarioFile({ schemaVersion: "0.5", name: "Start", values: {} }).ok).toBe(false);
+    expect(validateScenarioFile({ schemaVersion: "0.5", name: "Start", values: {}, instances: [] }).ok).toBe(false);
+    expect(validateScenarioFile({
+      schemaVersion: "0.5", name: "Start", values: {}, instances, user: { name: "Operator", roles: [] },
+    }).ok).toBe(false);
     expect(validateScenarioFile({
       schemaVersion: "0.5", name: "Start", values: {},
       instances: [{ ...instances[0], contentHashes: { "screens/Start.json": "not-a-hash" } }],
     }).ok).toBe(false);
+  });
+
+  it("accepts an optional simulated user and enforces unauthenticated roles in scenario 0.6", () => {
+    const scenario = { schemaVersion: "0.6", name: "Start", values: {} };
+    expect(validateScenarioFile(scenario).ok).toBe(true);
+    expect(validateScenarioFile({ ...scenario, user: { name: "Operator", roles: [] } }).ok).toBe(true);
+    expect(validateScenarioFile({ ...scenario, user: { name: "Operator", roles: ["Start"] } }).ok).toBe(true);
+    expect(validateScenarioFile({ ...scenario, user: { name: "", roles: [] } }).ok).toBe(true);
+    expect(validateScenarioFile({ ...scenario, user: { name: "", roles: ["Start"] } }).ok).toBe(false);
+    expect(validateScenarioFile({ ...scenario, user: { name: "  ", roles: [] } }).ok).toBe(false);
+    expect(validateScenarioFile({ ...scenario, user: { name: "Operator", roles: [42] } }).ok).toBe(false);
+    expect(validateScenarioFile({ ...scenario, schemaVersion: "0.4", user: { name: "Operator", roles: [] } }).ok).toBe(false);
   });
 
   it("accepts an optional description", () => {

@@ -103,6 +103,7 @@ const unavailable: ScriptApiRule[] = [
     "HMIRuntime.Device.SysFct.StopRuntime",
     "HMIRuntime.Diagnostics.SysFct.ExportScriptDiagnosis",
     "HMIRuntime.OpcUAClient.Connect",
+    "HMIRuntime.Reporting.SysFct.ExecuteReport",
     "HMIRuntime.TagLogging.SysFct.ExportTagLog",
   ], ["call"], "not-simulated", { offlineResult: "never-settles" }),
   ...rules([

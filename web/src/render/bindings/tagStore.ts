@@ -21,6 +21,11 @@ export interface StoreTagSample extends Omit<TagSample, "source"> {
 export type WriteSource = "you" | "scenario" | "io-field" | "script" | "timer";
 export type WriteResult = { ok: true } | { ok: false; error: string };
 
+export interface SimulatedUser {
+  readonly name: string;
+  readonly roles: readonly string[];
+}
+
 export interface TagWrite {
   readonly time: number;
   readonly ref: TagRef;
@@ -170,6 +175,10 @@ function systemPath(path: string): string | undefined {
   if (key === "@username") return USER_NAME;
 }
 
+function canonicalUser(user: SimulatedUser | undefined): SimulatedUser | undefined {
+  return user && !user.name.trim() ? { name: "", roles: [] } : user;
+}
+
 function pathSegments(path: string): readonly PathSegment[] {
   const root = /^[^.[\]]+(?=(?:\.[^.[\]]+|\[-?\d+(?:,\s*-?\d+)*\])*$)/.exec(path)?.[0];
   if (!root) return [];
@@ -198,6 +207,7 @@ export class TagStore {
   private readonly logEntries: TagWrite[] = [];
   private version = 0;
   private culture: string;
+  private user: SimulatedUser | undefined;
   private hasDeviceScopes: boolean;
 
   constructor(tables: readonly BundleTagTable[], language = "en-US") {
@@ -220,6 +230,7 @@ export class TagStore {
   }
 
   get language(): string { return this.culture; }
+  get simulatedUser(): SimulatedUser | undefined { return this.user; }
   get log(): readonly TagWrite[] { return this.logEntries; }
   get revision(): number { return this.version; }
   readonly getSnapshot = (): number => this.version;
@@ -389,14 +400,22 @@ export class TagStore {
   }
 
   applyScenario(scope: string, values: Readonly<Record<string, ScalarTagValue>>,
-    instances: readonly ScenarioInstanceValues[] = [], registrations: readonly ScenarioInstanceRegistration[] = []): WriteResult {
+    instances: readonly ScenarioInstanceValues[] = [], registrations: readonly ScenarioInstanceRegistration[] = [],
+    user?: SimulatedUser): WriteResult {
+    const simulatedUser = canonicalUser(user);
     // Cold placements can infer aliases and change existing tag definitions. Keep those
     // changes private until every value has been checked against the inferred types.
     const pending = registrations.filter(({ address }) => !this.instances.has(scenarioInstanceScope(address)));
     const staged = pending.length ? this.stageRegistrations(pending) : this;
     const overrides = new Map<Entry, ScalarTagValue>();
     for (const [path, value] of Object.entries(values)) {
+      if (simulatedUser !== undefined && systemPath(path) === USER_NAME) continue;
       const result = staged.prepareWrite({ scope, path }, value, overrides, "device");
+      if (!result.ok) return result;
+    }
+    const userRef = { scope: SYSTEM_SCOPE, path: USER_NAME };
+    if (simulatedUser !== undefined) {
+      const result = staged.prepareWrite(userRef, simulatedUser.name, overrides, "device");
       if (!result.ok) return result;
     }
     const seen = new Set<string>();
@@ -419,8 +438,10 @@ export class TagStore {
       }
     }
     for (const [entry, value] of overrides) writes.set(entry, value);
+    const userEntry = staged.entry(userRef)!;
+    if (writes.get(userEntry) === userEntry.current) writes.delete(userEntry);
     const changed = staged === this ? [] : this.commitRegistrations(staged);
-    this.update(writes, "scenario", changed);
+    this.update(writes, "scenario", changed, { userChanged: this.replaceSimulatedUser(simulatedUser) });
     return ok;
   }
 
@@ -444,12 +465,15 @@ export class TagStore {
   reset(ref?: TagRef): void {
     const writes = new Map<Entry, TagValue>();
     if (ref) {
-      const entry = this.entry(this.resolve(ref));
+      const resolved = this.resolve(ref);
+      if (this.user !== undefined && resolved.scope === SYSTEM_SCOPE && resolved.path === USER_NAME) return;
+      const entry = this.entry(resolved);
       if (entry) planReset(entry, writes);
-    } else {
-      for (const entry of this.modified.keys()) writes.set(entry, entry.start);
+      this.update(writes, "you");
+      return;
     }
-    this.update(writes, "you");
+    for (const entry of this.modified.keys()) writes.set(entry, entry.start);
+    this.update(writes, "you", [], { userChanged: this.replaceSimulatedUser(undefined) });
   }
 
   setLanguage(culture: string): void {
@@ -463,6 +487,27 @@ export class TagStore {
     entry.current = value;
     entry.timestamp = Date.now();
     this.notify([ref]);
+  }
+
+  setSimulatedUser(user: SimulatedUser | undefined, source: WriteSource = "you", scriptName?: string): void {
+    const simulatedUser = canonicalUser(user);
+    const entry = this.entry({ scope: SYSTEM_SCOPE, path: USER_NAME })!;
+    const name = simulatedUser?.name ?? entry.start;
+    const writes = new Map<Entry, TagValue>();
+    if (entry.current !== name) writes.set(entry, name);
+    this.update(writes, source, [], {
+      userChanged: this.replaceSimulatedUser(simulatedUser), ...(scriptName !== undefined && { scriptName }),
+    });
+  }
+
+  private replaceSimulatedUser(user: SimulatedUser | undefined): boolean {
+    const previous = this.user;
+    if (user === previous || user && previous && user.name === previous.name
+      && user.roles.length === previous.roles.length && user.roles.every((role, index) => role === previous.roles[index])) {
+      return false;
+    }
+    this.user = user && Object.freeze({ name: user.name, roles: Object.freeze([...user.roles]) });
+    return true;
   }
 
   private entry(ref: TagRef): Entry | undefined {
@@ -482,6 +527,9 @@ export class TagStore {
     }
     if (resolved.scope === SYSTEM_SCOPE && resolved.path === CURRENT_LANGUAGE) {
       return { ok: false, error: "Change @CurrentLanguage using the language selector." };
+    }
+    if (!scenario && this.user !== undefined && resolved.scope === SYSTEM_SCOPE && resolved.path === USER_NAME) {
+      return { ok: false, error: "Change @UserName through the simulated user controls." };
     }
     const entry = this.entry(resolved);
     if (scenario && entry && writes.has(entry)) return { ok: false, error: `The scenario repeats tag ${ref.path}.` };
@@ -594,7 +642,8 @@ export class TagStore {
   }
 
   private update(writes: ReadonlyMap<Entry, TagValue>, source: WriteSource,
-    changed: readonly TagRef[] = [], metadata?: { timestamps?: ReadonlyMap<Entry, number>; scriptName?: string }): void {
+    changed: readonly TagRef[] = [],
+    metadata?: { timestamps?: ReadonlyMap<Entry, number>; scriptName?: string; userChanged?: boolean }): void {
     const refs = new Set(changed);
     const parents = new Set<Entry>();
     const time = Date.now();
@@ -613,7 +662,7 @@ export class TagStore {
       refreshValue(parent);
       refs.add(parent.ref);
     }
-    if (refs.size > 0) this.notify([...refs]);
+    if (refs.size > 0 || metadata?.userChanged) this.notify([...refs]);
   }
 
   private notify(refs: readonly TagRef[]): void {

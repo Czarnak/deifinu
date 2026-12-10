@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BundleEntry, BundleFaceplate } from "../src/bundle/types";
 import type { Bundle, ScreenView } from "../src/generated/types";
+import { serializeScriptApiInventory } from "../src/scripts/scriptApiInventory";
 import { readScriptCatalog } from "../src/scripts/scriptCatalog";
 import { memoryEntries, readExampleJson } from "./helpers";
 
@@ -62,6 +63,32 @@ describe("readScriptCatalog", () => {
     ]);
     expect(catalog.globals.get("SharedHelpers")?.functions.has("validate")).toBe(true);
     expect(scripts?.eventModule?.imports).toEqual(["SharedHelpers"]);
+  });
+
+  it("offers unique role choices from scripts without including them in the API count download", async () => {
+    const input = screen({
+      EventHandlers: { ".Down": { ObjectType: "HmiScriptEventHandler", EventName: ".Down",
+        Script: "VirtualEventModule.Example_OnDown" } },
+    });
+    const files = {
+      [eventPath]: `export function Example_OnDown() {
+        return HMIRuntime.UserManagement.HasUserRole("Demo operator");
+      }`,
+      [globalJavaScript]: `export function validate() {
+        const user = HMIRuntime.UserManagement;
+        const supervisor = "Demo admin";
+        return user.HasUserRole(supervisor) || user.HasUserRole("Demo operator");
+      }`,
+      [globalMetadata]: "ScriptModules:\n  SharedHelpers:\n    ObjectType: HmiScriptModule\n",
+    };
+    const catalog = await readScriptCatalog(manifest([eventPath], [globalJavaScript, globalMetadata]),
+      [input], new Map(), withFiles(files));
+
+    expect(catalog.roleNames).toEqual(["Demo admin", "Demo operator"]);
+    expect(catalog.apiInventory.totals).toEqual([
+      { api: "HMIRuntime.UserManagement.HasUserRole", classification: "simulated-user", count: 3 },
+    ]);
+    expect(serializeScriptApiInventory(catalog.apiInventory)).not.toMatch(/Demo admin|Demo operator|roleNames/);
   });
 
   it("normalizes compiled singleton arrays and deduplicates embedded event source against the module", async () => {

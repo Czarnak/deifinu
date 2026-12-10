@@ -356,6 +356,64 @@ describe("Tier 1 script runtime", () => {
     });
   });
 
+  it("uses exact simulated roles and logs off immediately through UserManagement", () => {
+    const { store, context } = fixture();
+    const { HMIRuntime, Tags, UI } = context.globals;
+    const roles = HMIRuntime.UserManagement;
+    expect(context.run(slice, () => roles.HasUserRole("Viewer"))).toMatchObject({ ok: true, value: true });
+
+    store.setSimulatedUser({ name: "Synthetic viewer", roles: ["Viewer"] });
+    const result = context.run(slice, () => {
+      const before = [roles.HasUserRole("Viewer"), roles.HasUserRole("viewer"), Tags("@UserName").Read()];
+      expect(UI.UserManagement.SysFct.ShowLoginDialog()).toBe(0);
+      expect(Tags("@UserName").Read()).toBe("Synthetic viewer");
+      expect(HMIRuntime.UI.SysFct.LogOff()).toBe(0);
+      return { before, after: [roles.HasUserRole("Viewer"), Tags("@UserName").Read()] };
+    });
+
+    expect(result).toMatchObject({ ok: true, value: {
+      before: [true, false, "Synthetic viewer"], after: [false, ""],
+    }, effects: { ui: [{ kind: "login" }, { kind: "logout" }], writes: [] } });
+    expect(store.simulatedUser).toEqual({ name: "", roles: [] });
+    expect(context.run(slice, () => roles.HasUserRole("Viewer"))).toMatchObject({ ok: true, value: false });
+    expect(isScriptUiEffect({ kind: "login", name: "Synthetic viewer" })).toBe(false);
+    expect(isScriptUiEffect({ kind: "logout" })).toBe(true);
+  });
+
+  it.each(["", " \t"])("denies configured roles on an unnamed simulated profile %j", (name) => {
+    const { store, context } = fixture();
+    vi.spyOn(store, "simulatedUser", "get").mockReturnValue({ name, roles: ["Viewer"] });
+    const result = context.run(slice, () => context.globals.HMIRuntime.UserManagement.HasUserRole("Viewer"));
+    expect(result).toMatchObject({ ok: true, value: false });
+  });
+
+  it("reports unsupported calls by member and lets the script proceed without settling their promises", async () => {
+    const { context } = fixture();
+    const { HMIRuntime } = context.globals;
+    const { FileSystem } = HMIRuntime as unknown as {
+      FileSystem: { IsDirectory(path: string): number; ReadFile(path: string): Promise<never> };
+    };
+    const result = context.run(slice, () => {
+      const status = FileSystem.IsDirectory("synthetic");
+      const pending = FileSystem.ReadFile("synthetic.txt");
+      HMIRuntime.Trace("Execution continued");
+      return { status, pending };
+    });
+
+    if (!result.ok) throw new Error("Unsupported API stopped the invocation.", { cause: result.error });
+    expect(result.value.status).not.toBe(0);
+    expect(result.value.pending).toBeInstanceOf(Promise);
+    expect(result.effects.problems).toEqual([
+      { code: "not-simulated", message: "HMIRuntime.FileSystem.IsDirectory is not simulated." },
+      { code: "not-simulated", message: "HMIRuntime.FileSystem.ReadFile is not simulated." },
+    ]);
+    expect(result.effects.traces).toMatchObject([{ message: "Execution continued" }]);
+    const settled = vi.fn();
+    void result.value.pending.then(settled, settled);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+  });
+
   it("records trace severity, packs colors, and delegates timer creation and cancellation", () => {
     const store = new TagStore(tables);
     const fired = vi.fn();

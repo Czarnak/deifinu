@@ -62,6 +62,12 @@ describe("the shared script API table", () => {
     expect(classifyScriptApi("HMIRuntime.Database.CreateConnection", "call")).toMatchObject({
       classification: "not-simulated", offlineResult: "never-settles",
     });
+    expect(classifyScriptApi("HMIRuntime.Reporting.SysFct.ExecuteReport", "call")).toMatchObject({
+      classification: "not-simulated", offlineResult: "never-settles",
+    });
+    expect(classifyScriptApi("HMIRuntime.Reporting.SysFct.UnknownReportOperation", "call")).toMatchObject({
+      classification: "unknown",
+    });
   });
 
   it("classifies simulated user functions and enforces the faceplate UI restrictions", () => {

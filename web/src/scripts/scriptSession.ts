@@ -1,6 +1,6 @@
 import type { BundleTagTable } from "../bundle/types";
 import { coerceTagInput, type ScalarTagValue } from "../render/bindings/tagInput";
-import { tagRefKey, type TagRef, type TagStore } from "../render/bindings/tagStore";
+import { tagRefKey, type SimulatedUser, type TagRef, type TagStore } from "../render/bindings/tagStore";
 import { compileScriptModule, type CompiledScriptModule } from "./compileScriptFactory";
 import type { ScriptApiTarget } from "./scriptApiInventory";
 import type { ScriptCatalog, ScriptDynamization, ScriptEvent } from "./scriptCatalog";
@@ -162,6 +162,7 @@ interface WorkerState {
   pauseChange?: boolean;
   draining: boolean;
   language: string;
+  user: SimulatedUser | undefined;
   current?: { invocation: ScriptInvocation; admitted: AdmittedOwner; started: boolean; loaded?: MountedInstance };
 }
 
@@ -203,6 +204,15 @@ function stoppedHandlerKey({ moduleId, exportName, placementId }: Pick<ScriptInv
 function scalar(value: unknown): value is string | number | boolean {
   return typeof value === "string" || typeof value === "boolean" ||
     (typeof value === "number" && Number.isFinite(value));
+}
+
+function sameUser(first: SimulatedUser | undefined, second: SimulatedUser | undefined): boolean {
+  return first === second || (first !== undefined && second !== undefined && first.name === second.name &&
+    first.roles.length === second.roles.length && first.roles.every((role, index) => role === second.roles[index]));
+}
+
+function isLogout(value: unknown): value is Extract<ScriptUiEffect, { kind: "logout" }> {
+  return isScriptUiEffect(value) && value.kind === "logout";
 }
 
 function problemKey({ code, message, script, target }: Pick<ScriptProblem, "code" | "message" | "script" | "target">): string {
@@ -466,7 +476,7 @@ export class ScriptSession {
         });
         construction.state = { worker, loadedModules: new Set(), registeredScopes: new Set(), owners: new Map(),
           background: new Map(), itemGrants: new Map(), nextItemGrant: 0,
-          initialized: false, paused: false, draining: false, language: "" };
+          initialized: false, paused: false, draining: false, language: "", user: undefined };
         this.#worker = construction.state;
       } catch (error) {
         this.#pauseRequested = true;
@@ -601,9 +611,13 @@ export class ScriptSession {
     void this.#drain(state).catch((error: unknown) => this.#stopped(state, error instanceof Error ? error :
       new Error(errorText(error)))).finally(() => {
       state.draining = false;
-      if (state === this.#worker && (this.#tasks.length > 0 || this.#refs.size > 0 ||
+      if (state === this.#worker && (this.#tasks.length > 0 || this.#hasPendingMirror(state) ||
           state.paused !== this.#pauseRequested || this.#triggers.next() !== undefined)) this.#schedule();
     });
+  }
+
+  #hasPendingMirror(state: WorkerState): boolean {
+    return this.#refs.size > 0 || !sameUser(state.user, this.#options.store.simulatedUser);
   }
 
   async #drain(state: WorkerState): Promise<void> {
@@ -620,7 +634,7 @@ export class ScriptSession {
         if (paused) this.#patch({ mode: "inspect", pausing: false });
         continue;
       }
-      if (this.#refs.size > 0) continue;
+      if (this.#hasPendingMirror(state)) continue;
       if (this.#snapshot.starting && !paused) this.#patch({ starting: false });
       const task = this.#tasks.shift() ?? (!paused ? this.#nextTrigger() : undefined);
       if (!task) return;
@@ -655,16 +669,19 @@ export class ScriptSession {
     const refs = [...this.#refs.values()];
     this.#refs.clear();
     const language = store.language;
+    const user = store.simulatedUser;
+    const userChanged = !sameUser(state.user, user);
     if (!state.initialized) {
       const snapshot: ScriptTagSnapshot = { tables, language, registrations, values: store.snapshotScriptValues(),
-        startTime: this.#scenarioStart };
+        startTime: this.#scenarioStart, ...(user !== undefined && { user }) };
       await state.worker.initialize(snapshot);
       state.initialized = true;
-    } else if (refs.length || registrations.length || removedScopes.length || language !== state.language) {
+    } else if (refs.length || registrations.length || removedScopes.length || language !== state.language || userChanged) {
       await state.worker.synchronize({ language, registrations, values: store.snapshotScriptValues(refs),
-        ...(removedScopes.length > 0 && { removedScopes }) });
+        ...(removedScopes.length > 0 && { removedScopes }), ...(userChanged && { user: user ?? null }) });
     }
     state.language = language;
+    state.user = user;
     for (const scope of removedScopes) state.registeredScopes.delete(scope);
     for (const { scope } of registrations) state.registeredScopes.add(scope);
   }
@@ -738,7 +755,7 @@ export class ScriptSession {
         state.loadedModules.add(id);
       }
       // Tag edits may arrive while the worker is importing factories.
-      while (this.#refs.size > 0 && !this.#pauseRequested && state === this.#worker) {
+      while (this.#hasPendingMirror(state) && !this.#pauseRequested && state === this.#worker) {
         await this.#mirror(state);
       }
       if (this.#pauseRequested || state !== this.#worker) return;
@@ -820,10 +837,10 @@ export class ScriptSession {
     const itemWrites = this.#prepareItemWrites(owner, itemAccess, report.effects.itemWrites ?? []);
     const uiEffects = this.#prepareUiEffects(owner, report.effects.ui);
     if (!itemWrites || !uiEffects) {
-      if (report.effects.writes.length > 0) {
-        // The worker has already applied these writes to its mirror. Rebuild it
-        // from the simulator when any invalid effect causes the batch to be rejected.
-        if (!uiEffects) this.#disable(owner);
+      const withheldLogout = Array.isArray(report.effects.ui) && report.effects.ui.some(isLogout);
+      if (report.effects.writes.length > 0 || withheldLogout) {
+        // The worker has already applied process writes and logout to its mirror.
+        if (!uiEffects || withheldLogout) this.#disable(owner);
         this.#resynchronize();
       }
       return false;
@@ -868,8 +885,7 @@ export class ScriptSession {
         return false;
       }
     }
-    if (ownTriggerWrite) this.#problem("own-trigger-write",
-      "The script wrote to one of its trigger tags. This write did not retrigger the script.", owner);
+    if (ownTriggerWrite) this.#noteOwnTriggerWrite(owner);
     if (itemWrites.length > 0 && state === this.#worker && this.#mounts.get(mount.key) === mount) {
       mount.scene.applyItemWrites?.(itemWrites);
     }
@@ -879,17 +895,47 @@ export class ScriptSession {
       const invalid = mount.scene.recordScriptResult?.(trigger.definition, report.value, this.#now());
       if (typeof invalid === "string") this.#problem("script-result-rejected", invalid, owner);
     }
-    if (uiEffects.length && state === this.#worker && this.#mounts.get(mount.key) === mount) {
-      const problems = this.#applyUiEffects?.({ sourcePath: mount.sourcePath, instanceKey: mount.key }, uiEffects);
-      if (problems) this.#recordProblems(problems, owner);
+    if (uiEffects.length && state === this.#worker) {
+      this.#applyUiBatch(state, owner, uiEffects, source);
     }
     return true;
   }
 
+  #applyUiBatch(state: WorkerState, owner: InvocationOwner, effects: readonly ScriptUiEffect[],
+    source: "script" | "timer"): void {
+    const { mount, trigger } = owner;
+    if (effects.some(isLogout)) {
+      // Only the admitted UserManagement call can write the simulated system user.
+      const replay = trigger && { target: trigger, ownChange: false };
+      this.#replayingTrigger = replay;
+      try { this.#options.store.setSimulatedUser({ name: "", roles: [] }, source, owner.exportName); }
+      finally { this.#replayingTrigger = undefined; }
+      if (replay?.ownChange) this.#noteOwnTriggerWrite(owner);
+    }
+    if (state !== this.#worker || this.#mounts.get(mount.key) !== mount) return;
+    const viewerEffects = effects.filter((effect) => effect.kind !== "logout");
+    if (viewerEffects.length === 0) return;
+    const problems = this.#applyUiEffects?.({ sourcePath: mount.sourcePath, instanceKey: mount.key }, viewerEffects);
+    if (problems) this.#recordProblems(problems, owner);
+  }
+
+  #noteOwnTriggerWrite(owner: InvocationOwner): void {
+    this.#problem("own-trigger-write",
+      "The script wrote to one of its trigger tags. This write did not retrigger the script.", owner);
+  }
+
   #prepareUiEffects(owner: InvocationOwner, effects: unknown): readonly ScriptUiEffect[] | undefined {
     const { mount, target } = owner;
-    if (effects === undefined || target.kind !== "screen" || this.#mounts.get(mount.key) !== mount) return [];
+    if (effects === undefined) return [];
     const batch = Array.isArray(effects) ? Array.from<unknown>(effects) : undefined;
+    if (target.kind !== "screen") {
+      if (!batch?.some(isLogout)) return [];
+      this.#problem("script-ui-effect-rejected", "A faceplate script cannot change the simulated user.", owner);
+      return undefined;
+    }
+    // Logout changes the shared simulated user in the worker even if its screen
+    // has since closed. Navigation and dialog requests still need a live viewer.
+    if (this.#mounts.get(mount.key) !== mount) return batch?.filter(isLogout) ?? [];
     if (!batch?.every(isScriptUiEffect)) {
       this.#problem("script-ui-effect-rejected", "A script emitted an invalid UI operation.", owner);
       return undefined;

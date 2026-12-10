@@ -39,6 +39,7 @@ interface ImportedCall {
 
 export type ScriptApiReport = Omit<ScriptApiFunction, "moduleId" | "targets"> & {
   exports: readonly string[];
+  roleNames?: readonly string[];
   awaitInfo?: {
     readonly index: number;
     readonly direct: boolean;
@@ -74,6 +75,7 @@ interface Usage {
   functionName: string | null;
   exports: string[];
   uses: UseCounts;
+  roleNames: Set<string>;
   calls: Set<Usage>;
   awaits: boolean;
   importedCalls: ImportedCall[];
@@ -100,6 +102,22 @@ function lookup(scope: Scope | undefined, name: string): Binding | undefined {
   for (let current = scope; current; current = current.parent) {
     const binding = current.bindings.get(name);
     if (binding) return binding;
+  }
+  return undefined;
+}
+
+function staticRoleName(argument: AnyNode | undefined, scope: Scope | undefined): string | undefined {
+  const visited = new Set<Binding>();
+  while (argument?.type === "Identifier") {
+    const binding = lookup(scope, argument.name);
+    if (!binding?.value || binding.members || visited.has(binding)) return undefined;
+    visited.add(binding);
+    argument = binding.value;
+    scope = binding.scope;
+  }
+  if (argument?.type === "Literal" && typeof argument.value === "string") return argument.value;
+  if (argument?.type === "TemplateLiteral" && argument.expressions.length === 0) {
+    return argument.quasis[0]?.value.cooked ?? undefined;
   }
   return undefined;
 }
@@ -252,7 +270,7 @@ function discoverFunctions(ast: Program, includeLocal: boolean): Map<FunctionNod
   function remember(name: string, node: FunctionNode, exported: boolean) {
     nodes.set(name, node);
     functions.set(node, {
-      functionName: name, exports: exported ? [name] : [], uses: new Map(), calls: new Set(),
+      functionName: name, exports: exported ? [name] : [], uses: new Map(), roleNames: new Set(), calls: new Set(),
       awaits: false, importedCalls: [],
     });
   }
@@ -419,7 +437,7 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
   const functions = discoverFunctions(ast, trackAwait);
   const scopeAt = scopesFor(ast, functions, context);
   const initialization: Usage = {
-    functionName: null, exports: [], uses: new Map(), calls: new Set(), awaits: false, importedCalls: [],
+    functionName: null, exports: [], uses: new Map(), roleNames: new Set(), calls: new Set(), awaits: false, importedCalls: [],
   };
   function usageAt(ancestors: readonly AnyNode[]): Usage {
     for (let i = ancestors.length - 2; i >= 0; i--) {
@@ -465,6 +483,10 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
     }
     if (!path) return;
     const rule = classifyScriptApi(path, operation, context);
+    if (node.type === "CallExpression" && rule.path === "HMIRuntime.UserManagement.HasUserRole") {
+      const role = staticRoleName(node.arguments[0], scope);
+      if (role) usage.roleNames.add(role);
+    }
     if (operation === "read" && rule.classification === "gap") {
       const call = classifyScriptApi(path, "call", context);
       // Fetching a supported method as a value does not invoke it or stop a script.
@@ -485,6 +507,7 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
     }
     return [{ functionName: report.functionName, exports: report.exports, uses: sorted(report.uses),
       willStop: initStops || stopping.has(report),
+      ...(report.roleNames.size && { roleNames: [...report.roleNames] }),
       ...(trackAwait && { awaitInfo: {
         index, direct: report.awaits,
         localCalls: [...report.calls].map((callee) => indices.get(callee)!),

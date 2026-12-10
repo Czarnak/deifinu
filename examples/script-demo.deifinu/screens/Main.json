@@ -2,7 +2,7 @@
   "name": "Main",
   "sourcePath": "Simulator/Screens/Main.screen.hmi.yml",
   "width": 450,
-  "height": 462,
+  "height": 568,
   "diagnostics": [],
   "root": {
     "id": "main",
@@ -481,6 +481,126 @@
           "status": "resolved",
           "path": "faceplates/BitToggle/1.0/definition.json",
           "contentHash": null
+        }
+      },
+      {
+        "id": "guarded",
+        "name": "Guarded action",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 460,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 460,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Guarded action",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Guarded_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "not-simulated",
+        "name": "Read file",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 460,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 460,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Read file",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.NotSimulated_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "login",
+        "name": "Log in",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 510,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 510,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Log in",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Login_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "logoff",
+        "name": "Log off",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 510,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 510,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Log off",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Logoff_OnDown"
+            }
+          }
         }
       }
     ]

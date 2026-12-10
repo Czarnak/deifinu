@@ -5,7 +5,7 @@ import { createLiveResolver } from "../src/render/bindings";
 import { scenarioInstanceScope, TagStore } from "../src/render/bindings/tagStore";
 import { normalizeBundle } from "../src/render/normalize";
 import { buildViewScene, prepareBundleTagAliases, updateViewScene } from "../src/render/view/scene";
-import { createScenarioReplay } from "../src/render/view/scenarioReplay";
+import { createScenarioReplay, scenarioSnapshot } from "../src/render/view/scenarioReplay";
 import { readExampleJson } from "./helpers";
 
 const rootPath = "Station/Panel/Screens/Home.screen.hmi.yml";
@@ -129,6 +129,41 @@ async function snapshot() {
 }
 
 describe("faceplate scenario replay", () => {
+  it("writes 0.6 only for an explicit identity, including logout", () => {
+    expect(scenarioSnapshot("Legacy", "0.2", { "@UserName": "Legacy" })).toEqual({
+      schemaVersion: "0.2", name: "Legacy", values: { "@UserName": "Legacy" },
+    });
+    expect(scenarioSnapshot("Signed out", "0.2", { "@USERNAME": "Legacy", DeviceFlag: true }, { name: "", roles: [] }))
+      .toEqual({ schemaVersion: "0.6", name: "Signed out", values: { DeviceFlag: true }, user: { name: "", roles: [] } });
+  });
+
+  it("snapshots an explicit user and global and instance values before verifying content hashes", async () => {
+    const { store, scope, replay } = await open();
+    const user = { name: "First operator", roles: ["Start"] };
+    const device = { scope, path: "DeviceFlag" };
+    const local = ref(direct("first"));
+    store.setSimulatedUser(user);
+    expect(store.write(device, true).ok).toBe(true);
+    expect(store.write(local, "12").ok).toBe(true);
+    const saving = replay.save(scope, "Live snapshot", "0.2", store.scenarioInstanceValues(scope));
+    store.setSimulatedUser({ name: "Second operator", roles: [] });
+    expect(store.write(device, false).ok).toBe(true);
+    expect(store.write(local, "42").ok).toBe(true);
+
+    const saved = await saving;
+    if (!saved.ok) throw new Error(saved.error);
+    expect(saved.scenario).toMatchObject({
+      schemaVersion: "0.6", values: { DeviceFlag: true }, user,
+      instances: [{ rootScreen: rootPath, values: { Count: 12 } }],
+    });
+    expect(Object.hasOwn(saved.scenario.values, "@UserName")).toBe(false);
+    const reopened = await open();
+    expect(await reopened.replay.apply(reopened.scope, saved.scenario)).toEqual({ ok: true });
+    expect(reopened.store.simulatedUser).toEqual(user);
+    expect(reopened.store.read({ scope: reopened.scope, path: "@UserName" })?.value).toBe(user.name);
+    expect(reopened.store.read(local)?.value).toBe(12);
+  });
+
   it("reopens a saved scenario and applies dormant instances in one batch", async () => {
     const saved = await snapshot();
     expect(saved.schemaVersion).toBe("0.5");

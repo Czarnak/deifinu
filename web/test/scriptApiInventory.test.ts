@@ -252,6 +252,32 @@ describe("script API inventory", () => {
     ]);
   });
 
+  it("finds role names in literals and stable lexical aliases of HasUserRole arguments", () => {
+    const [report] = analyze(`
+      const topLevel = "Demo engineer";
+      export function CheckRoles(dynamicValue) {
+        const { HasUserRole: check } = HMIRuntime.UserManagement;
+        const other = { HasUserRole() { return true; } };
+        const alias = topLevel;
+        let unchanged = "Demo operator";
+        let reassigned = "Ignored original";
+        reassigned = "Ignored replacement";
+        HMIRuntime.UserManagement.HasUserRole("Demo visitor");
+        check(alias);
+        check(unchanged);
+        check(\`Demo guest\`);
+        check("Demo visitor");
+        check("");
+        check(reassigned);
+        check(dynamicValue);
+        other.HasUserRole("Not a runtime role");
+        { const check = () => true; check("Not a runtime role either"); }
+        { const alias = dynamicValue; check(alias); }
+      }
+    `);
+    expect(report?.roleNames).toEqual(["Demo visitor", "Demo engineer", "Demo operator", "Demo guest"]);
+  });
+
   it("retains known computed members but excludes arbitrary keys and arguments from downloads", () => {
     const [report] = analyze(`
       export function PrivateHandler() {

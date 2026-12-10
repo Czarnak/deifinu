@@ -27,3 +27,7 @@ TagTables:
         ObjectType: HmiSimpleTag
         DataType: Int
         StartValue: 0
+      GuardedAllowed:
+        ObjectType: HmiSimpleTag
+        DataType: Bool
+        StartValue: False

@@ -323,6 +323,74 @@ describe("simulator tag store", () => {
     expect(store.scenarioValues(scope)).toEqual({});
   });
 
+  it("applies a scenario user and tags atomically, bypassing conflicting legacy user-name keys", () => {
+    const { store, scope, ref } = fixture();
+    const changed = vi.fn(() => ({
+      user: store.simulatedUser, name: store.read(ref("@UserName"))?.value, enabled: store.read(ref("Enabled"))?.value,
+    }));
+    store.subscribe(changed);
+    const user = { name: "Operator", roles: ["Start"] };
+    expect(store.applyScenario(scope, { Enabled: false, Missing: 42 }, [], [], user).ok).toBe(false);
+    expect(store.simulatedUser).toBeUndefined();
+    expect(store.read(ref("Enabled"))?.value).toBe(true);
+    expect(changed).not.toHaveBeenCalled();
+
+    expect(store.applyScenario(scope, { Enabled: false, "@uSeRnAmE": 42, "@UserName": "Legacy" }, [], [], user))
+      .toEqual({ ok: true });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(changed.mock.results[0]?.value).toEqual({ user, name: "Operator", enabled: false });
+    expect(store.applyScenario(scope, { "@USERNAME": "Legacy only", Enabled: false })).toEqual({ ok: true });
+    expect(store.simulatedUser).toBeUndefined();
+    expect(store.read(ref("@UserName"))?.value).toBe("Legacy only");
+    expect(store.read(ref("Enabled"))?.value).toBe(false);
+  });
+
+  it("emits role-only updates without changing the user-name tag or its timestamp", () => {
+    const { store, ref } = fixture();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(5_000);
+    const roles = ["Read"];
+    store.setSimulatedUser({ name: "Operator", roles });
+    roles.push("External mutation");
+    expect(store.simulatedUser).toEqual({ name: "Operator", roles: ["Read"] });
+    const original = store.simulatedUser;
+    const changed = vi.fn<(refs: readonly TagRef[]) => void>();
+    store.subscribe(changed);
+    clock.mockReturnValue(6_000);
+    store.setSimulatedUser({ name: "Operator", roles: ["Read"] });
+    expect(store.simulatedUser).toBe(original);
+    expect(changed).not.toHaveBeenCalled();
+    store.setSimulatedUser({ name: "Operator", roles: ["Read", "Write"] });
+    expect(changed).toHaveBeenCalledExactlyOnceWith([]);
+    expect(store.tagTimestamp(ref("@UserName"))).toBe(5_000);
+  });
+
+  it("keeps the active profile and aliases in sync across manual writes, logout, and reset", () => {
+    const { store, scope, ref } = fixture();
+    const nameRef = ref("@uSeRnAmE");
+    const alias = { scope: "name-alias", path: "LocalUser" };
+    store.registerInstance(alias.scope, [{ name: alias.path, dataType: "String" }], scope, { LocalUser: "@USERNAME" });
+    store.setSimulatedUser({ name: "Operator", roles: ["Start"] });
+    expect(store.write(nameRef, "Spoofed").ok).toBe(false);
+    expect(store.write(alias, "Spoofed", "script").ok).toBe(false);
+    store.reset(nameRef);
+    store.reset(alias);
+    expect(store.read(nameRef)?.value).toBe("Operator");
+    expect(store.read(alias)?.value).toBe("Operator");
+
+    store.setSimulatedUser({ name: " \t", roles: ["Should not survive logout"] }, "script", "LogOff");
+    expect(store.simulatedUser).toEqual({ name: "", roles: [] });
+    expect(store.read(nameRef)?.value).toBe("");
+    expect(store.log.at(-1)).toMatchObject({ source: "script", scriptName: "LogOff" });
+    store.setSimulatedUser({ name: "Operator", roles: ["Start"] });
+    const reset = vi.fn(() => ({ user: store.simulatedUser, name: store.read(nameRef)?.value }));
+    store.subscribe(reset);
+    store.reset();
+    expect(reset).toHaveBeenCalledOnce();
+    expect(reset.mock.results[0]?.value).toEqual({ user: undefined, name: "" });
+    expect(store.write(alias, "Legacy").ok).toBe(true);
+    expect(store.read(nameRef)?.value).toBe("Legacy");
+  });
+
   it("clears omitted instance values on a legacy scenario switch within the current device", () => {
     const { store, scope } = fixture();
     const localTags = [{ name: "Local", dataType: "ChromDataType_Int" }];

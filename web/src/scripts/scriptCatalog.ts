@@ -72,6 +72,7 @@ export interface ScriptCatalog {
   modules: ReadonlyMap<string, ScriptModule>;
   diagnostics: readonly ScriptDiagnostic[];
   apiInventory: ScriptApiInventory;
+  roleNames: readonly string[];
 }
 
 function parseModule(id: string, path: string, kind: ScriptModule["kind"], source: string,
@@ -391,5 +392,11 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
     }
   }
   const catalog = { screens: byScreen, faceplates: byFaceplate, globals, modules, diagnostics };
-  return { ...catalog, apiInventory: buildScriptApiInventory(catalog) };
+  const roleNames = new Set<string>();
+  for (const { api } of modules.values()) {
+    for (const report of api) {
+      for (const role of report.roleNames ?? []) roleNames.add(role);
+    }
+  }
+  return { ...catalog, apiInventory: buildScriptApiInventory(catalog), roleNames: [...roleNames].sort() };
 }

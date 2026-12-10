@@ -23,6 +23,7 @@ const catalog: ScriptCatalog = {
   screens: new Map([[path, { events: events.map(([itemId, event]) => ({ itemId, itemPath: [itemId], event,
     functionName: event, moduleId, source: `export function ${event}() {}` })), dynamizations: [] }]]),
   globals: new Map(), faceplates: new Map(), diagnostics: [],
+  roleNames: [],
   apiInventory: { scripts: [], totals: [], willStopBySource: new Map() },
 };
 const tag = { scope: "", path: "Bit" };
@@ -1158,6 +1159,150 @@ describe("faceplate placements in a script session", () => {
       } });
       expect(applyB).toHaveBeenCalledExactlyOnceWith([{ nodeId: "node:b:control", property: "Text", value: "Surviving" }]);
       expect(workers).toHaveLength(1);
+    } finally {
+      session.disconnect();
+    }
+  });
+});
+
+describe("simulated users in a script session", () => {
+  const operator = { name: "Synthetic operator", roles: ["Operate"] };
+  const signedOut = { name: "", roles: [] };
+  const userName = { scope: "", path: "@UserName" };
+
+  it("mirrors role-only changes during a pending sync without firing tag triggers", async () => {
+    const { session, store, workers } = fixture({ desktopProduced: true,
+      scriptCatalog: triggerCatalog([["UserChanged", { kind: "tag", tags: ["@UserName"] }]]),
+    });
+    session.setInstances([]);
+    store.setSimulatedUser({ name: operator.name, roles: ["Inspect"] });
+    session.setInstances([instance]);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded"]));
+      expect(worker.initialize.mock.calls[0]?.[0].user).toEqual({ name: operator.name, roles: ["Inspect"] });
+
+      let releaseSync: (() => void) | undefined;
+      worker.synchronize.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseSync = resolve; }));
+      store.setSimulatedUser(operator);
+      await vi.waitFor(() => expect(releaseSync).toBeDefined());
+      const restored = { name: operator.name, roles: ["Review"] };
+      store.setSimulatedUser(restored);
+      releaseSync?.();
+      await vi.waitFor(() => expect(worker.synchronize).toHaveBeenLastCalledWith(expect.objectContaining({
+        user: restored, values: [],
+      })));
+      expect(worker.synchronize.mock.calls.map(([delta]) => delta.user)).toEqual([operator, restored]);
+      expect(worker.invocations()).toEqual(["Loaded"]);
+      expect(store.log).toHaveLength(1);
+
+      store.setSimulatedUser(undefined);
+      await vi.waitFor(() => expect(worker.synchronize).toHaveBeenLastCalledWith(expect.objectContaining({ user: null })));
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "UserChanged"]));
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("initializes a fresh worker with restored scenario roles before firing Loaded", async () => {
+    const { session, store, workers } = fixture({ desktopProduced: true });
+    try {
+      await enter(session);
+      expect(store.applyScenario("", { Bit: true }, [], [], operator)).toEqual({ ok: true });
+      session.resetFromStore();
+      const next = workers[1]!;
+      await vi.waitFor(() => expect(next.invocations()).toEqual(["Loaded"]));
+      expect(next.initialize.mock.calls[0]?.[0].user).toEqual(operator);
+      expect(next.initialize.mock.invocationCallOrder[0]).toBeLessThan(next.invokeScript.mock.invocationCallOrder[0]!);
+      expect(store.read(userName)?.value).toBe(operator.name);
+      store.reset();
+      session.resetFromStore();
+      const defaultWorker = workers[2]!;
+      await vi.waitFor(() => expect(defaultWorker.invocations()).toEqual(["Loaded"]));
+      expect(defaultWorker.initialize.mock.calls[0]?.[0]).not.toHaveProperty("user");
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("logs out authoritatively without a viewer and routes other effects as one ordered batch", async () => {
+    const { session, store, workers } = fixture({ desktopProduced: true });
+    store.setSimulatedUser(operator);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      worker.finish({ ok: true, value: undefined, effects: { ...result().effects, ui: [{ kind: "logout" }] } });
+      await vi.waitFor(() => expect(store.simulatedUser).toEqual(signedOut));
+      expect(store.log.at(-1)).toMatchObject({ ref: { path: "@UserName" }, newValue: "", source: "script", scriptName: "Down" });
+      await vi.waitFor(() => expect(worker.synchronize.mock.calls.some(([delta]) => delta.user?.name === "")).toBe(true));
+
+      const viewer = vi.fn<(origin: ScriptUiOrigin, effects: readonly ScriptUiEffect[]) => void>(() => {
+        expect(store.simulatedUser).toEqual(signedOut);
+      });
+      session.setUiEffectHandler(viewer);
+      store.setSimulatedUser(operator);
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      const navigation = { kind: "changeScreen", screen: "Synthetic screen", window: "" } as const;
+      const login = { kind: "login" } as const;
+      worker.finish({ ok: true, value: undefined, effects: { ...result().effects,
+        ui: [navigation, { kind: "logout" }, login],
+      } });
+      await vi.waitFor(() => expect(viewer).toHaveBeenCalledExactlyOnceWith({ sourcePath: path, instanceKey: "root" },
+        [navigation, login]));
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("keeps an admitted logout after the invoking screen retires and discards stale login and navigation", async () => {
+    const viewer = vi.fn();
+    const { session, store, workers } = fixture({ desktopProduced: true, applyUiEffects: viewer });
+    store.setSimulatedUser(operator);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      session.setInstances([]);
+      session.setInstances([instance]);
+      worker.finish({ ok: true, value: undefined, effects: { ...result().effects, ui: [
+        { kind: "changeScreen", screen: "Synthetic screen", window: "" }, { kind: "logout" }, { kind: "login" },
+      ] } });
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Down", "Unloaded", "Loaded"]));
+      expect(store.simulatedUser).toEqual(signedOut);
+      expect(viewer).not.toHaveBeenCalled();
+      expect(store.log.at(-1)).toMatchObject({ source: "script", scriptName: "Down" });
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it.each(["item", "UI"] as const)("restores the worker profile when an invalid %s effect withholds logout", async (invalid) => {
+    const { session, store, workers } = fixture({ desktopProduced: true });
+    store.setSimulatedUser(operator);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      const forgedLogin = { kind: "login" as const, roles: ["unexpected"] };
+      worker.finish({ ok: true, value: undefined, effects: { ...result().effects,
+        ui: [{ kind: "logout" }, ...(invalid === "UI" ? [forgedLogin] : [])],
+        ...(invalid === "item" && { itemWrites: [{ nodeId: "outside", property: "Text", value: "Rejected" }] }),
+      } });
+      await vi.waitFor(() => expect(workers[1]?.invocations()).toEqual(["Loaded"]));
+      expect(workers[1]?.initialize.mock.calls[0]?.[0].user).toEqual(operator);
+      expect(store.simulatedUser).toEqual(operator);
+      expect(store.log.at(-1)?.source).toBe("you");
+      expect(session.getSnapshot().problems.at(-1)?.code).toBe(invalid === "item" ? "script-item-write-rejected" :
+        "script-ui-effect-rejected");
     } finally {
       session.disconnect();
     }

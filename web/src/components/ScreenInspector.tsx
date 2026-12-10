@@ -45,6 +45,7 @@ const text = strings.inspector;
 const absentScriptState = () => undefined;
 const absentScriptSubscription = () => () => undefined;
 const noStoppedScriptProblems: ReadonlySet<string> = new Set();
+const noScriptRoles: readonly string[] = [];
 const scriptInitialPreview: ViewPreview = { mode: "editor", visibility: new Map() };
 
 interface IndexedNode {
@@ -560,7 +561,7 @@ function surfaceTreeId(surfaceKey: string, localId: string): string {
 
 function ScreenDocument({ screen, session, faceplates, model, entries, sourceIssues, scriptCatalog, scriptSession, scriptRunning, scriptPausing,
   scriptProblems, stoppedProblemIds, scriptTrace, navigateToScript, live, tagTables, popups, onClosePopup,
-  scriptFocus,
+  scriptFocus, loginRequest, onDismissLogin,
   previewMode, setPreviewMode, paused, setPaused, scenarios, scenarioReplay, schemaVersion, requestedItem, navigate }: {
   screen: ScreenView;
   session: SceneSession;
@@ -581,6 +582,8 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
   popups: readonly OpenPopup[];
   onClosePopup: (key: string) => void;
   scriptFocus: { surfaceKey: string; request: ScreenSceneFocusRequest } | undefined;
+  loginRequest: object | undefined;
+  onDismissLogin: (request: object) => void;
   previewMode: ViewPreviewMode;
   setPreviewMode: (mode: ViewPreviewMode) => void;
   paused: boolean;
@@ -941,6 +944,7 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
       </div>
       {live && <SimulatorControls key={scope} store={live.store} scope={scope} scenarios={scenarios}
         scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} lastUpdateMs={lastUpdateMs}
+        roleChoices={scriptCatalog?.roleNames ?? noScriptRoles} loginRequest={loginRequest} onDismissLogin={onDismissLogin}
         onResetScripts={scriptSession && (() => {
           for (const { session } of surfaces) session.clearScriptValues();
           scriptSession.resetFromStore();
@@ -1113,6 +1117,10 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   const currentPopups = useRef<readonly OpenPopup[]>([]);
   const nextPopup = useRef(0);
   const [scriptFocus, setScriptFocus] = useState<{ surfaceKey: string; request: ScreenSceneFocusRequest }>();
+  const [loginRequest, setLoginRequest] = useState<object>();
+  const onDismissLogin = useCallback((request: object) => {
+    setLoginRequest((pending) => pending === request ? undefined : pending);
+  }, []);
   const onClosePopup = useCallback((key: string) => {
     const closed = currentPopups.current.find((popup) => popup.key === key);
     if (!closed) return;
@@ -1263,7 +1271,9 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         const language = effect.lcid > 0 && caller.placement.screen.languages.find((culture) => languageId(culture) === effect.lcid);
         if (language) live?.store.setLanguage(language);
         else problems.push({ code: "unknown-language", message: `Language ${effect.lcid} is not in the bundle.` });
-      } else {
+      } else if (effect.kind === "login") {
+        setLoginRequest({});
+      } else if (effect.kind === "focus") {
         const resolved = findObject(effect.path);
         if (resolved && scriptNodeOperable(resolved.node)) {
           setScriptFocus({ surfaceKey: resolved.surface.key, request: { nodeId: resolved.node.id } });
@@ -1337,6 +1347,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
         scriptSession={scriptSession} scriptRunning={scriptRunning} scriptPausing={scriptState?.pausing === true}
         popups={popups} onClosePopup={onClosePopup} scriptFocus={scriptFocus}
+        loginRequest={loginRequest} onDismissLogin={onDismissLogin}
         scriptProblems={scriptProblems} stoppedProblemIds={scriptState?.stoppedProblemIds ?? noStoppedScriptProblems}
         scriptTrace={scriptState?.trace} navigateToScript={navigateToScript}
         live={live} tagTables={tagTables}

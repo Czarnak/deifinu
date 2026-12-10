@@ -36,10 +36,12 @@ export type ScriptUiEffect =
     readonly parentScreenPath?: string }
   | { readonly kind: "closePopup"; readonly path: string }
   | { readonly kind: "language"; readonly lcid: number }
+  | { readonly kind: "login" }
+  | { readonly kind: "logout" }
   | { readonly kind: "focus"; readonly path: string };
 
 const own = Object.hasOwn;
-const keys = Object.keys;
+const keys = Reflect.ownKeys;
 const isArray = Array.isArray;
 const isInteger = Number.isInteger;
 const popupFields = ["kind", "name", "screen", "toggleOpen", "caption", "left", "top", "hideCloseButton"];
@@ -58,7 +60,7 @@ function integerBetween(value: unknown, min: number, max: number): value is numb
 }
 
 export function isScriptUiEffect(effect: unknown): effect is ScriptUiEffect {
-  if (typeof effect !== "object" || effect === null || isArray(effect) || !("kind" in effect)) return false;
+  if (typeof effect !== "object" || effect === null || isArray(effect) || !own(effect, "kind")) return false;
   const value = effect as Readonly<Record<string, unknown>>;
   switch (value.kind) {
     case "changeScreen":
@@ -75,6 +77,9 @@ export function isScriptUiEffect(effect: unknown): effect is ScriptUiEffect {
       return exactKeys(value, ["kind", "path"]) && typeof value.path === "string";
     case "language":
       return exactKeys(value, ["kind", "lcid"]) && integerBetween(value.lcid, 0, 0xffff_ffff);
+    case "login":
+    case "logout":
+      return exactKeys(value, ["kind"]);
     default:
       return false;
   }

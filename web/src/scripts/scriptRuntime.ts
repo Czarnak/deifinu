@@ -15,6 +15,7 @@ const goodQuality = 0xc0;
 const apply = Reflect.apply;
 const nativePush = Reflect.get(Array.prototype, "push") as (value: object) => number;
 const nativeIncludes = Reflect.get(Array.prototype, "includes") as (value: string) => boolean;
+const nativeTrim = Reflect.get(String.prototype, "trim");
 const own = Object.hasOwn;
 const create = Object.create;
 const assign = Object.assign;
@@ -23,6 +24,7 @@ const freeze = Object.freeze;
 const isFrozen = Object.isFrozen;
 const values = Object.values;
 const RuntimeDate = Date;
+const RuntimePromise = Promise;
 const traceTime = Date.now.bind(Date);
 
 function append<T extends object>(list: T[], value: T): void {
@@ -142,13 +144,16 @@ interface ScriptUi {
     ClosePopup(path: string): number;
     SetLanguage(lcid: number): number;
     SetFocusOnElement(path: string): number;
+    LogOff(): number;
   };
+  readonly UserManagement: { readonly SysFct: { ShowLoginDialog(): number } };
   readonly RootWindow: { InteractiveZooming: boolean };
 }
 
 interface ScriptHmiRuntime {
   readonly Tags: ScriptTags;
   readonly UI: ScriptUi;
+  readonly UserManagement: { HasUserRole(roleName: string): boolean };
   readonly Math: {
     RGB(red: number, green: number, blue: number, alpha?: number): number;
     RGBWeb(rgb: number, alpha?: number): number;
@@ -332,7 +337,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
 
       function unsupported(path: string, outcome: "error-code" | "never-settles") {
         trackProblem("not-simulated", `${path} is not simulated.`);
-        return outcome === "never-settles" ? new Promise<never>(() => {}) : errorCode.offline;
+        return outcome === "never-settles" ? new RuntimePromise<never>(() => {}) : errorCode.offline;
       }
 
       function unavailable(path: string): never {
@@ -669,6 +674,18 @@ export function createScriptRuntime(options: RuntimeOptions) {
         "HMIRuntime.UI.SysFct.ClosePopup": (path) => recordUiEffect("ClosePopup", { kind: "closePopup", path }),
         "HMIRuntime.UI.SysFct.SetLanguage": (lcid) => recordUiEffect("SetLanguage", { kind: "language", lcid }),
         "HMIRuntime.UI.SysFct.SetFocusOnElement": (path) => recordUiEffect("SetFocusOnElement", { kind: "focus", path }),
+        "HMIRuntime.UserManagement.HasUserRole": (roleName) => {
+          if (typeof roleName !== "string" || roleName.length === 0) return false;
+          const user = options.store.simulatedUser;
+          return user === undefined ||
+            (apply(nativeTrim, user.name, []).length > 0 && apply(nativeIncludes, user.roles, [roleName]));
+        },
+        "HMIRuntime.UI.SysFct.LogOff": () => {
+          const code = recordUiEffect("LogOff", { kind: "logout" });
+          if (code === errorCode.ok) options.store.setSimulatedUser({ name: "", roles: [] });
+          return code;
+        },
+        "HMIRuntime.UI.UserManagement.SysFct.ShowLoginDialog": () => recordUiEffect("ShowLoginDialog", { kind: "login" }),
         "Screen.Items": (name) => namedItem("Screen.Items()", name),
         "Screen.Items.Item": (name) => namedItem("Screen.Items()", name),
         "Faceplate.Items": (name) => namedItem("Faceplate.Items()", name),

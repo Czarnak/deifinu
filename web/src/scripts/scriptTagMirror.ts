@@ -1,5 +1,7 @@
 import type { BundleTagTable } from "../bundle/types";
-import { TagStore, type ScenarioInstanceAddress, type TagMirrorValue, type TagRef } from "../render/bindings/tagStore";
+import {
+  TagStore, type ScenarioInstanceAddress, type SimulatedUser, type TagMirrorValue, type TagRef,
+} from "../render/bindings/tagStore";
 
 export interface ScriptTagRegistration {
   readonly scope: string;
@@ -15,13 +17,16 @@ export interface ScriptTagDelta {
   readonly registrations?: readonly ScriptTagRegistration[];
   readonly removedScopes?: readonly string[];
   readonly values?: readonly TagMirrorValue[];
+  /** Null clears the explicit user. Omission leaves user state unchanged. */
+  readonly user?: SimulatedUser | null;
   /** Present on a scenario apply or reset, even when no tag values changed. */
   readonly scenarioStartTime?: number;
 }
 
-export interface ScriptTagSnapshot extends Omit<ScriptTagDelta, "scenarioStartTime"> {
+export interface ScriptTagSnapshot extends Omit<ScriptTagDelta, "scenarioStartTime" | "user"> {
   readonly tables: readonly BundleTagTable[];
   readonly startTime: number;
+  readonly user?: SimulatedUser;
 }
 
 export class ScriptTagMirror {
@@ -56,10 +61,14 @@ export class ScriptTagMirror {
       this.store.registerInstance(scope, localTags, upstream, aliases, address, instanceNamespace);
     }
     if (delta.language !== undefined) this.store.setLanguage(delta.language);
+    // Reset first so a legacy scenario can still provide its @UserName tag.
+    if (delta.user === null) this.store.setSimulatedUser(undefined);
     if (delta.values) {
       const result = this.store.applyScriptValues(delta.values);
       if (!result.ok) throw new Error(result.error);
     }
+    // In a scenario that declares a user, its name takes precedence over the tag.
+    if (delta.user !== undefined && delta.user !== null) this.store.setSimulatedUser(delta.user);
     this.#startTime = delta.scenarioStartTime ?? this.#startTime;
     this.#synchronized = true;
   }
