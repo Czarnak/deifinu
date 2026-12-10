@@ -380,6 +380,24 @@ The UI is built in layers, each usable before the next exists:
     - **Server-only subsystems** (for example alarms, logging, user management) log **"not simulated"** and continue.
     - Both are shown in a **Problems panel**.
 
+### Script worker isolation
+
+Production builds set a Content Security Policy before the app loads. The policy blocks external connections
+and allows workers to start only from blob URLs. Development builds omit it so Vite's inline React preamble
+can load. Bundle execution requires the production policy.
+
+A module worker starts from a blob created by the app so it inherits the document's policy. The app turns
+checked script text into factory modules and sends their blob URLs through a private `MessagePort`. Each
+context calls its factory once and keeps its own state. Before importing a factory, the worker disables
+network and storage APIs including `fetch` and `indexedDB`, nested workers, and default messaging. The
+desktop host subscribes to messages from the WebView window. The worker sends no messages through that bridge.
+
+The Chromium preview test verifies both CSP denials, including a request from a nested worker and a font
+load. It also checks context isolation, the private port, time-zone formatting, and recovery after an
+endless loop. In a separate offline desktop check, WebView2 started the module worker at the app's virtual
+host, responded to a button click during the loop, and recovered after the watchdog stopped the loop in 2.001
+seconds. The desktop check used a temporary page with synthetic code.
+
 ## Accessibility and installation
 
 - Plain-language UI; English strings live in one module so the UI can be translated.
