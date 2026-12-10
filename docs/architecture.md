@@ -107,16 +107,17 @@ Live methods (step L1 of the live-Openness plan):
   not installed), `openness_access_denied`, `session_lost` and `not_attached`.
 - `hmi.export` (step L6) takes `{"processId","projectPath","device","screens","allScreens","tags","scripts","workFolder"}`
   and returns
-  `{"deviceName","softwareName","devicePath","availableScreens":[{"name","group"}],"notFound","isModified","warnings","manifest"}`.
+  `{"deviceName","softwareName","devicePath","availableScreens":[{"name","group"}],"exportedScreens":[{"name","path"}],"notFound","isModified","warnings","manifest"}`.
   `device` is a Unified device name or its HMI software name. The worker writes the chosen
   screens, the tag tables and the global scripts into the empty work folder with the read-only Openness `Export`
   methods, laid out like the TIA Portal UI's VCI export (`<device>/Screens/<group>/...`, `<device>/HMI tags/...`,
   `<device>/Scripts/...`; a PC station adds its HMI software folder). Openness writes tag tables without the
   `TagTables:` wrapper of the VCI export; the worker restores it, so both exports are byte-identical. Unknown screen
   names come back in `notFound`; an unknown device is `target_not_found`.
-- The host (`LiveVciExport`) calls `hmi.export` again for each screen that an exported screen shows in a screen
-  window or pop-up but that is not exported yet, until none is missing, then reads the result as a VCI workspace.
-  `deifinu-cli vci bundle --live` writes the bundle from it, taking graphics from the project's compiled folder.
+- The host (`LiveVciExport`) requests dependencies referenced by exported screens and validates each reported screen
+  against its main VCI file. Missing dependencies produce warnings. A missing explicitly selected root rejects the
+  read. A whole-device read can keep its confirmed screens and fails if there are none. Retained VCI output is staged
+  beside the destination and published after validation. `deifinu-cli vci bundle --live` builds from this workspace.
 
 Siemens assemblies are resolved at run time from the local TIA Portal installation by an assembly resolver. They
 are never copied into the repository or the product.
@@ -141,15 +142,17 @@ M0 host methods: `host.info` returns `{appVersion, protocolVersion, mode: "deskt
 - `host.tia.listPortals` returns the worker's `{portals}`.
 - `host.tia.attach` takes `{processId}`, attaches to the project open there, and returns the `session.attach` result.
 - `host.tia.listScreens` takes `{device}` and returns `{screens: [{name, group}]}` of the attached project.
-- `host.tia.read` takes `{device, screens, allScreens}`. The host exports the screens, every screen they show, the tag
-  tables and the scripts into a VCI workspace it owns. That workspace becomes the current one, as if it had been
-  picked, with the project folder as compiled folder when it holds `IM\HMI\I`. The result is
-  `{workspace, compiledFolder, selected, deviceName, softwareName, exportedScreens, warnings}`, where `selected` holds
-  the paths of the requested screens.
-- `host.tia.cancelRead` stops a running read and returns `{cancelled}`.
+- `host.tia.read` takes `{device, screens, allScreens}`. The host opens the validated export as its current VCI
+  workspace. The result gives `workspace`, `compiledFolder`, `selected`, `deviceName`, `softwareName`,
+  `exportedScreens`, `confirmedRoots`, `missingRoots`, `missingDependencies`, and `warnings`. `selected` holds the
+  paths of the confirmed root screens. A new live workspace starts with compiled resources off.
+- `host.tia.cancelRead` takes `{requestId}` and returns `{cancelled}`. It addresses one active read by the ID in
+  its request envelope. A delayed cancellation cannot stop the next read.
 - While a read runs, the host posts progress messages for its request id, in the worker protocol's form
   `{id, progress: {done, total, message}}`. They all arrive before the response.
 - The UI never passes a path: the project comes from the attach, and the workspace folder from the host.
+- Attach, read and desktop workspace mutations share an operation lease. Conflicting operations return
+  `workspace-busy`. An existing viewer can read its current files until a successful operation replaces its session.
 
 The desktop app serves the UI from the virtual host `https://app.deifinu.local/`, mapped to the `wwwroot` folder next
 to `Deifinu.exe`. If the UI has not been built, the window shows a plain message instead.
@@ -200,6 +203,12 @@ offers the same option through **Compiled project folder**. Both accept the proj
 the screen names match more than one device or when an older compile contains a different set of screens.
 `deifinu-cli graphics probe <Saved>` reports the device, compile time, tool version and neutral library entry count.
 
+Live reads require the user to select `IM/HMI/I/<device>/Saved` under the attached project. Use the native picker
+or `deifinu-cli vci bundle --live ... --compiled <Saved>`. A catalog overlap checks the selection for plausibility.
+The current data has no verified device key shared between Openness and the compiled catalog, so the live path leaves
+compiled assets out by default. The `live-compiled-device-unconfirmed` diagnostic remains visible when that bundle
+is reopened. Starting a new attachment clears the native preference, and the selected folder is rechecked before use.
+
 Deifinu reads only `Saved` (decision Q58). A compile without saving goes to `IM/HMI/I/<device>/Context`. Saving
 moves it into `Saved`, but closing TIA Portal without saving leaves it behind as discarded work. When a device's
 `Context` holds a file that `Saved` lacks or holds differently (`config/config.levelDelta` aside, decision Q63), the
@@ -215,9 +224,16 @@ engineering changes.
 
 The exporter runs the standalone WinCC Unified `RDF2XML.exe` on temporary copies. It uses its installed `Plugins`
 directory. `DEIFINU_RDF2XML_PATH` can point at an alternate installation of the tool. A running TIA Portal
-instance and its Openness interface are unnecessary. The compile timestamp is compared with the VCI screen
-files' modification times. An older compile still exports and produces a warning. A conversion can run for up to
-two minutes per file, with a ten-minute limit for the entire compiled-graphics operation.
+instance and its Openness interface are unnecessary. For an offline workspace, the compile timestamp is compared
+with the VCI files' modification times. An older compile still exports and produces a warning. A live export writes
+new files even if its engineering content is unchanged, so a manually selected `Saved` folder carries
+`compiled-freshness-unverified`. That state is independent of the `Context` comparison for `unsaved-compile`.
+A conversion can run for up to two minutes per file, with a ten-minute limit for the entire compiled-graphics operation.
+
+Published bundles use a 64 MiB total UTF-8 budget for projections, faceplate definitions, inventory, and graphics
+and list indexes. Renderer-consumed YAML is limited to 16 MiB per file and 64 MiB total. Raw VCI ingestion still
+allows files up to 32 MiB. Archive-only sources are subject to the separate archive limits. Registry import keeps
+valid faceplate definitions in a mixed capture, and bundle publication rejects an invalid linked legacy definition.
 
 The neutral image library supplies the original PNG and SVG bytes. Deifinu validates each image, allows up to
 32 MiB per file and up to 128 MiB of decoded images across 8,192 entries. It reports skipped entries, truncation
@@ -274,6 +290,13 @@ use Deifinu's operator evaluator. Binding traces contain the reads, matched row 
 Problems reflect current evaluation failures and unsupported binding kinds. The flash clock supplies the same
 phase for all bindings at a configured rate.
 
+Integer range bindings compare exact values, including signed and unsigned 64-bit limits. Exported integer
+values outside JavaScript’s safe range are decimal strings in parsed projections. A legacy numeric value or
+range bound that already lost integer precision produces a binding diagnostic. Real ranges floor numeric
+samples and bounds, and text ranges compare lexically. Decimal I/O formatting preserves exact integer digits
+with the selected locale, including grouping and fixed-point zero padding. Editing a formatted integer accepts
+its trailing fractional zeros and retains the exact whole value.
+
 When horizontal alignment is omitted, the renderer centers screen text items, faceplate text items and text boxes,
 and numeric I/O field values. Explicit alignment and supported bindings take precedence.
 
@@ -298,9 +321,10 @@ evaluated with no matching entry at the current value. The report keeps tag name
 
 ## Reading from TIA Portal
 
-- **Screens** are read from existing WinCC Unified V21.1 VCI exports. The reader preserves the native source
-  packages and projects screen items, groups, and layers for offline inspection. Live screen and HMI resource
-  acquisition through Openness is pending verification.
+- **Screens** are read from existing WinCC Unified V21.1 VCI exports or acquired directly through Openness.
+  The reader preserves the native source packages and projects screen items, groups, and layers for offline
+  inspection. Live read qualification covered the available panel and PC-device fixtures. Runtime parity is a
+  separate validation step.
 - **Faceplate types:** Openness does not export faceplate type contents. They are decoded from the compiled runtime
   files of an HMI device, which needs a compiled HMI and the WinCC Unified tools (including the RDF to XML converter)
   installed. The `rdf2xml` doctor check warns when that tool is missing.

@@ -53,7 +53,7 @@ The full design is in [`docs/architecture.md`](docs/architecture.md).
 
 - **WinCC Unified Runtime is already a web application** (HTML5/SVG). Screen geometry in device-independent units (DIU) maps almost 1:1 to pixels.
 - **Unified scripts are already JavaScript.** They run unchanged in the browser against a mock of the runtime API (`HMIRuntime`, `Screen`, `Faceplate`) and go back to TIA word for word. No script translation is needed.
-- **WinCC Unified V21.1 VCI exports provide screen files** that Deifinu inspects offline, including group and layer data. Direct acquisition through Openness is pending live verification.
+- **WinCC Unified V21.1 VCI exports provide screen files** that Deifinu inspects offline, including group and layer data. The desktop app and CLI can also read screens, tag tables, and scripts from an attached project through Openness.
 - **Faceplate type contents are decoded from the compiled runtime files** of an HMI device. Openness does not export them, so this needs a compiled HMI and the WinCC Unified tools installed. This path is read-only, which is fine: Deifinu never writes faceplate types.
 - **The TIA Portal V21 Openness object model for Unified is writable:** screens, screen items, faceplate instances, dynamizations and event handlers can all be created and set through the API. Its reflection support (`GetAttributeInfos()`) lets the model schema be generated instead of written by hand.
 
@@ -194,7 +194,7 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 - **M5 – Release 0.1.** The project stays private until the maintainer decides to publish it.
 - **Later:** writer back to TIA, drag-and-drop editor, data-driven generators, two-way sync, live data via OPC UA.
 
-Live V21.1 verification of project attachment, resource exports, and item defaults remains deferred. M2 uses neutral fallbacks for omitted values that have no documented default, and identifies them in the inspector.
+Live V21.1 checks have covered attachment, selected-screen export, and the desktop read flow on qualified fixtures. For compiled graphics and lists from a live read, select the device's `Saved` folder in the app or pass `--compiled <Saved>` to `vci bundle --live`. Measured Basic and Comfort panel defaults are shown in the inspector alongside neutral fallbacks. PC Runtime defaults and WinCC Unified Runtime comparisons remain open.
 
 ---
 
