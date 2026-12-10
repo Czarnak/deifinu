@@ -155,6 +155,57 @@ describe("compileScriptFactory", () => {
     expect(bridged).toEqual([5, 5, { value: 5 }]);
   });
 
+  it("keeps a rewritten statement apart from a preceding line without a semicolon", async () => {
+    const compiled = compileScriptModule(`
+      import { record, Entry } from "shared"
+      record("module before call")
+      record("module call")
+      export async function run(flag) {
+        record("before await")
+        await record("await")
+        record("before import")
+        import("shared")
+        if (flag) record("if")
+        else record("else")
+        new Entry("new")
+        switch (flag) {
+          case true:
+            record("before case call")
+            record("case call")
+        }
+        class Local {
+          static {
+            record("before static call")
+            record("static call")
+          }
+        }
+        return Local.name
+      }
+    `, resolve, { instrumentAwait: true });
+    const observed: string[] = [];
+    const imports = {
+      record(value: string) { observed.push(value); },
+      Entry: class {
+        constructor(value: string) { observed.push(value); }
+      },
+    };
+    const factory = await loadFactory(compiled.source);
+    const exports = factory(() => {
+      observed.push("resolve shared");
+      return imports;
+    }, async (operand) => ({ value: await operand }));
+
+    expect(await invoke(exports, "run", true)).toBe("Local");
+    expect(await invoke(exports, "run", false)).toBe("Local");
+    expect(observed).toEqual([
+      "resolve shared", "module before call", "module call",
+      "before await", "await", "before import", "resolve shared", "if", "new",
+      "before case call", "case call", "before static call", "static call",
+      "before await", "await", "before import", "resolve shared", "else", "new",
+      "before static call", "static call",
+    ]);
+  });
+
   it("preserves await rejection identity and allows the script to catch it", async () => {
     const compiled = compileScriptModule(`
       export async function read(value) { return await value; }

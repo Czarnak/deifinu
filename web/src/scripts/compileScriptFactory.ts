@@ -110,12 +110,13 @@ function replaceImportedReads(module: Program, imported: ReadonlyMap<string, str
   });
 }
 
-function applyEdits(source: string, edits: Edit[]): string {
+function applyEdits(source: string, edits: Edit[], expressionStatementStarts: ReadonlySet<number>): string {
   const parts: string[] = [];
   let position = 0;
   for (const { start, end, text } of edits.sort((a, b) => a.start - b.start)) {
     if (start < position) throw new SyntaxError("Overlapping script transformations.");
-    parts.push(source.slice(position, start), text);
+    // A rewrite beginning with `(` must not continue the preceding statement.
+    parts.push(source.slice(position, start), expressionStatementStarts.has(start) ? `;${text}` : text);
     position = end;
   }
   parts.push(source.slice(position));
@@ -248,8 +249,15 @@ export function compileScriptModule(
   }
   for (const [name, local] of copiedExports) exports.set(name, namedImports.get(local) ?? local);
 
+  const expressionStatementStarts = new Set<number>();
   fullAncestor(module, (node, _state, path) => {
-    if (node.type === "ImportExpression") {
+    if (node.type === "ExpressionStatement") {
+      const owner = path.at(-2)?.type;
+      // An empty statement would detach an unbraced if, loop, or label body.
+      if (owner === "Program" || owner === "BlockStatement" || owner === "StaticBlock" || owner === "SwitchCase") {
+        expressionStatementStarts.add(node.start);
+      }
+    } else if (node.type === "ImportExpression") {
       if (node.source.type !== "Literal" || typeof node.source.value !== "string" || node.options) {
         throw new SyntaxError("Script import() requires a literal bundle module name without options.");
       }
@@ -311,7 +319,7 @@ const ${helpers} = (() => {
     source: `${staticHelpers}\nexport default (Tags, UI, HMIRuntime, Screen, Faceplate, ${imports}, Item${
       awaitBridge ? `, ${awaitBridge}` : ""
     }) => {\n` +
-      `"use strict";\nreturn (() => {\n${prelude.join("\n")}\n${applyEdits(source, edits)}\n` +
+      `"use strict";\nreturn (() => {\n${prelude.join("\n")}\n${applyEdits(source, edits, expressionStatementStarts)}\n` +
       `const ${namespace} = { ${exportObject} };\nreturn ${helpers}.complete(${namespace}, [${[...stars].join(", ")}]);\n})();\n}`,
     dependencies: [...dependencies.keys()],
     dynamicDependencies: [...dynamicDependencies],
