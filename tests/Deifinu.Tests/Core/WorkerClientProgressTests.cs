@@ -99,10 +99,12 @@ public class WorkerClientProgressTests
     public async Task AResultThatBeatsTheTimeoutsCancelIsStillReturned()
     {
         using var factory = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
-        // Ignores the cancel and finishes a moment after the timeout, inside the grace.
-        factory.Handlers["slow"] = (_, _) =>
+        // Finishes only once the timeout's cancel has reached it, then ignores the cancel: the
+        // result arrives inside the grace. Waiting for the cancel, not a fixed sleep, keeps the
+        // order fixed when a loaded test run delays the request's write.
+        factory.Handlers["slow"] = (_, context) =>
         {
-            Thread.Sleep(600);
+            context.Cancellation.WaitHandle.WaitOne(Patience);
             return new Exported { Count = 1 };
         };
         using var client = new WorkerClient(
@@ -110,10 +112,7 @@ public class WorkerClientProgressTests
             new WorkerClientOptions { CancelGrace = Patience }
         );
 
-        var result = await client.CallAsync<Exported>(
-            "slow",
-            timeout: TimeSpan.FromMilliseconds(100)
-        );
+        var result = await client.CallAsync<Exported>("slow", timeout: TimeSpan.FromSeconds(1));
 
         Assert.Equal(1, result.Count);
         Assert.Equal(1, factory.Starts);

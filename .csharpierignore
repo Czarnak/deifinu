@@ -1,5 +1,3 @@
-# Stub sources feed the StubSourceHash that scripts/verify-reference-stubs.ps1 checks; reformatting them
+# Directory.Build.props feeds the StubSourceHash that scripts/verify-reference-stubs.ps1 checks; reformatting it
 # would force regenerating the committed ref/ assemblies.
-reference-stubs/
-# Directory.Build.props feeds the same hash.
 Directory.Build.props

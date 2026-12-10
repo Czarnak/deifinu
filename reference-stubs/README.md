@@ -7,16 +7,18 @@ They let CI and contributors without TIA Portal build the worker. The generated 
 compile-only: never load them at runtime and never ship them. Placeholder members throw `NotSupportedException`;
 they contain no Siemens implementation code and prove nothing about runtime behaviour.
 
-Every declared member was checked by reflection against the installed V21 assemblies
-(`C:\Program Files\Siemens\Automation\Portal V21\PublicAPI\V21\net48`). Add a member only after checking it the
-same way; never guess a name or a signature.
+Every declared member was checked against the installed V21.1 assemblies
+(`C:\Program Files\Siemens\Automation\Portal V21.1\PublicAPI\V21.1\net48`): by their API documentation
+(`Siemens.Engineering.*.xml`), by building the worker against the real assemblies, and, for a property type, by a
+scratch compile whose error message names the type. Add a member only after checking it the same way; never guess a
+name or a signature.
 
-| Assembly | Declared surface |
-| --- | --- |
-| `Siemens.Engineering.Base` | `TiaPortal.GetProcesses()`, `TiaPortalProcess.Id`, `.Mode`, `.ProjectPath`, `TiaPortalMode` |
-| `Siemens.Engineering.WinCCUnified` | identity only (no types yet; M1 adds the screen surface) |
+| Assembly                           | Declared surface                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Siemens.Engineering.Base`         | `TiaPortal` (`GetProcesses()`, `Projects`), `TiaPortalProcess` (`Id`, `Mode`, `ProjectPath`, `InstalledSoftware`, `Attach()`), `TiaPortalProduct`, `TiaPortalMode`, `Project`/`ProjectBase` (devices, device groups, `IsModified`, `Name`, `Path`), `HW` devices, device items and groups, `SoftwareContainer`, and the exceptions the live session maps (`EngineeringSecurityException`, `EngineeringObjectDisposedException`, `NonRecoverableException`) |
+| `Siemens.Engineering.WinCCUnified` | `HmiSoftware` (`Screens`, `ScreenGroups`), `HmiScreen`, `HmiScreenGroup` and their compositions                                                                                                                                                                                                                                                                                                                                                            |
 
-Assembly identity is `Siemens.Engineering.Base` / `Siemens.Engineering.WinCCUnified`, version 21.0.0.0,
+Assembly identity is `Siemens.Engineering.Base` / `Siemens.Engineering.WinCCUnified`, version 21.1.0.0,
 public-key token `29bfe5fdf4ba5d3b`. `Siemens.Engineering.PublicKey.snk` contains the public-only strong-name key
 extracted from installed V21 assembly metadata. It establishes assembly identity only and cannot sign any code.
 No private signing key is present.

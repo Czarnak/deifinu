@@ -11,6 +11,7 @@ public enum CliCommandKind
     FaceplatesAdd,
     FaceplatesList,
     FaceplatesSelect,
+    LiveDevices,
     Help,
     Invalid,
 }
@@ -21,8 +22,12 @@ public sealed record CliCommand(
     string? WorkspacePath = null,
     VciBundleOptions? BundleOptions = null,
     FaceplateOptions? FaceplateOptions = null,
-    string? CompiledPath = null
+    string? CompiledPath = null,
+    LiveOptions? LiveOptions = null
 );
+
+/// <summary>Which running TIA Portal to attach to; without a project path, the one it has open.</summary>
+public sealed record LiveOptions(int ProcessId, string? ProjectPath = null);
 
 public sealed record VciBundleOptions(
     string Destination,
@@ -93,12 +98,52 @@ public static class CliParser
                     ContentHash: contentHash
                 )
             ),
+            ["live", "devices", .. var options] => ParseLive(CliCommandKind.LiveDevices, options),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };
 
     private static bool IsPathArgument(string path) =>
         !string.IsNullOrWhiteSpace(path) && !path.StartsWith('-');
+
+    private static CliCommand ParseLive(CliCommandKind kind, IReadOnlyList<string> options)
+    {
+        int? processId = null;
+        string? project = null;
+        var json = false;
+        for (var i = 0; i < options.Count; i++)
+        {
+            switch (options[i])
+            {
+                case "--json" when !json:
+                    json = true;
+                    break;
+                case "--pid"
+                    when processId is null
+                        && i + 1 < options.Count
+                        && int.TryParse(
+                            options[i + 1],
+                            System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            out var parsed
+                        )
+                        && parsed > 0:
+                    processId = parsed;
+                    i++;
+                    break;
+                case "--project"
+                    when project is null && i + 1 < options.Count && IsPathArgument(options[i + 1]):
+                    project = options[++i];
+                    break;
+                default:
+                    return new(CliCommandKind.Invalid);
+            }
+        }
+
+        return processId is { } pid
+            ? new(kind, Json: json, LiveOptions: new(pid, project))
+            : new(CliCommandKind.Invalid);
+    }
 
     private static CliCommand ParseVciBundle(
         string source,

@@ -1,7 +1,10 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/Program.cs
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
 using Deifinu.Worker.Dispatch;
 using Deifinu.Worker.Openness;
 
@@ -22,6 +25,13 @@ internal static class Program
         Console.SetOut(error);
         Console.SetError(error);
 
-        WorkerLoop.Run(input, output, new WorkerDispatcher(new OpennessPortalLister()));
+        // The attached session lives as long as the worker, which lives as long as its host.
+        using var session = new OpennessLiveSession();
+        var handlers = new Dictionary<string, WorkerHandler>
+        {
+            [WorkerMethods.SessionAttach] = (request, context) =>
+                session.Attach(ProtocolJson.ReadParams<SessionAttachParams>(request), context),
+        };
+        WorkerLoop.Run(input, output, new WorkerDispatcher(new OpennessPortalLister(), handlers));
     }
 }

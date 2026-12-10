@@ -1,0 +1,81 @@
+// Compile-only V21.1 declarations. No Siemens implementation code.
+// Surface checked against the installed V21.1 API documentation (Siemens.Engineering.WinCCUnified.xml),
+// tia-portal-mcp's reflection-checked V21 stubs, and a worker build against the installed V21.1
+// Siemens.Engineering.WinCCUnified.dll: HmiSoftware derives from Siemens.Engineering.HW.Software; Screens is
+// HmiScreenComposition and ScreenGroups is HmiScreenGroupComposition; HmiScreen takes Name from HmiScreenBase.
+#nullable disable // V21.1 net48 signatures have no nullable annotations.
+namespace Siemens.Engineering.HmiUnified
+{
+    public abstract class HmiSoftware : global::Siemens.Engineering.HW.Software
+    {
+        public global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreenComposition Screens
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+        public global::Siemens.Engineering.HmiUnified.UI.ScreenGroup.HmiScreenGroupComposition ScreenGroups
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+    }
+}
+
+namespace Siemens.Engineering.HmiUnified.UI.Base
+{
+    public abstract class HmiScreenBase
+    {
+        public string Name
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+    }
+}
+
+namespace Siemens.Engineering.HmiUnified.UI.Screens
+{
+    public abstract class HmiScreen
+        : global::Siemens.Engineering.HmiUnified.UI.Base.HmiScreenBase { }
+
+    public abstract class HmiScreenComposition
+        : global::System.Collections.Generic.IEnumerable<global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreen>
+    {
+        public int Count
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+
+        public global::System.Collections.Generic.IEnumerator<global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreen> GetEnumerator() =>
+            throw new global::System.NotSupportedException();
+
+        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() =>
+            throw new global::System.NotSupportedException();
+    }
+}
+
+namespace Siemens.Engineering.HmiUnified.UI.ScreenGroup
+{
+    public abstract class HmiScreenGroup
+    {
+        public string Name
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+        public global::Siemens.Engineering.HmiUnified.UI.ScreenGroup.HmiScreenGroupComposition Groups
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+        public global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreenComposition Screens
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+    }
+
+    public abstract class HmiScreenGroupComposition
+        : global::System.Collections.Generic.IEnumerable<global::Siemens.Engineering.HmiUnified.UI.ScreenGroup.HmiScreenGroup>
+    {
+        public global::System.Collections.Generic.IEnumerator<global::Siemens.Engineering.HmiUnified.UI.ScreenGroup.HmiScreenGroup> GetEnumerator() =>
+            throw new global::System.NotSupportedException();
+
+        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() =>
+            throw new global::System.NotSupportedException();
+    }
+}

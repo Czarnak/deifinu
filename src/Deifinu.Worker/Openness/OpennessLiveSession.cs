@@ -1,0 +1,349 @@
+// Simplified from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/Openness/Project/TiaPortalSession.cs
+// and Openness/Hmi/HmiSoftwareLocator.cs
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
+using Deifinu.Worker.Dispatch;
+using Siemens.Engineering;
+using Siemens.Engineering.HmiUnified;
+using Siemens.Engineering.HmiUnified.UI.ScreenGroup;
+using Siemens.Engineering.HW;
+using Siemens.Engineering.HW.Features;
+
+namespace Deifinu.Worker.Openness;
+
+/// <summary>
+/// One attachment to a TIA Portal the user already runs, and the project already open in it. It never starts
+/// TIA Portal, opens, saves or closes a project, and never touches another TIA Portal instance. Every call checks
+/// first that the process, project and path are still the ones attached to.
+/// </summary>
+internal sealed class OpennessLiveSession : IDisposable
+{
+    private Attachment? _attachment;
+
+    public SessionAttachResult Attach(SessionAttachParams parameters, RequestContext context)
+    {
+        var projectPath = LiveSessionRules.Validate(parameters);
+        return Guard(() => AttachAndList(parameters.ProcessId, projectPath, context));
+    }
+
+    /// <summary>Detaches. The TIA Portal and its project stay as they are.</summary>
+    public void Dispose()
+    {
+        try
+        {
+            Detach();
+        }
+        catch (Exception exception)
+        {
+            // Detaching at exit must not hide the worker's real exit reason.
+            Console.Error.WriteLine("Detaching from TIA Portal failed: " + exception.Message);
+        }
+    }
+
+    /// <summary>Maps Openness failures to protocol errors and drops a session that cannot be trusted.</summary>
+    private T Guard<T>(Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception exception)
+            when (exception
+                    is FileNotFoundException
+                        or FileLoadException
+                        or BadImageFormatException
+                        or TypeLoadException
+            )
+        {
+            throw new OpennessUnavailableException(
+                "TIA Portal V21.1 Openness could not be loaded: " + exception.Message,
+                exception
+            );
+        }
+        catch (Exception exception) when (IsAccessDenied(exception))
+        {
+            Detach();
+            throw new WorkerRequestException(
+                ErrorCodes.OpennessAccessDenied,
+                LiveSessionRules.AccessDeniedMessage,
+                exception
+            );
+        }
+        catch (Exception exception) when (IsGone(exception))
+        {
+            Detach();
+            throw LiveSessionRules.Lost(
+                "TIA Portal or its project went away (" + exception.Message + ")"
+            );
+        }
+    }
+
+    // Separate methods, not inlined: the Siemens assemblies load only when a live method runs, never for "ping".
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsAccessDenied(Exception exception) =>
+        exception is EngineeringSecurityException;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsGone(Exception exception) =>
+        exception is EngineeringObjectDisposedException or NonRecoverableException;
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private SessionAttachResult AttachAndList(
+        int processId,
+        string projectPath,
+        RequestContext context
+    )
+    {
+        if (
+            _attachment is { } current
+            && current.ProcessId == processId
+            && LiveSessionRules.SameProject(current.ProjectPath, projectPath)
+        )
+        {
+            CheckIdentity(current);
+        }
+        else
+        {
+            Detach();
+            _attachment = Open(processId, projectPath);
+        }
+
+        var attachment = _attachment!;
+        var result = new SessionAttachResult
+        {
+            ProcessId = attachment.ProcessId,
+            ProjectPath = attachment.ProjectPath,
+            IsModified = attachment.Project.IsModified,
+        };
+        if (result.IsModified)
+        {
+            result.Warnings.Add(LiveSessionRules.UnsavedChangesWarning);
+        }
+
+        result.Devices.AddRange(ListUnifiedDevices(attachment.Project, result.Warnings, context));
+
+        if (!result.IsModified && attachment.Project.IsModified)
+        {
+            result.Warnings.Add(LiveSessionRules.BecameModifiedWarning);
+        }
+
+        return result;
+    }
+
+    private static Attachment Open(int processId, string projectPath)
+    {
+        // The process handles are deliberately not disposed: disposing one can close TIA Portal.
+        var process = TiaPortal
+            .GetProcesses()
+            .FirstOrDefault(candidate => candidate.Id == processId)
+            ?? throw LiveSessionRules.ProcessNotFound(processId);
+        if (process.Mode != TiaPortalMode.WithUserInterface)
+        {
+            // Detaching from a TIA Portal without a user interface can end it.
+            throw LiveSessionRules.NoUserInterface(processId);
+        }
+
+        var openProject = process.ProjectPath?.FullName;
+        if (!LiveSessionRules.SameProject(openProject, projectPath))
+        {
+            throw LiveSessionRules.OtherProject(processId, openProject, projectPath);
+        }
+
+        // The first attach of this worker build may wait for the user to answer TIA Portal's access prompt.
+        var portal = process.Attach();
+        try
+        {
+            var projects = portal.Projects.ToList();
+            var project = projects.FirstOrDefault(candidate =>
+                LiveSessionRules.SameProject(candidate.Path?.FullName, projectPath)
+            )
+                ?? throw LiveSessionRules.ProjectNotListed(
+                    processId,
+                    projectPath,
+                    projects.Select(candidate => candidate.Path?.FullName).ToList(),
+                    projects.Count == 0 ? InstalledProducts(process) : []
+                );
+            return new Attachment(processId, projectPath, portal, project);
+        }
+        catch
+        {
+            portal.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>What TIA Portal reports as installed, for an error message; empty if it cannot say.</summary>
+    private static IReadOnlyList<string> InstalledProducts(TiaPortalProcess process)
+    {
+        try
+        {
+            return process
+                .InstalledSoftware.Select(product => $"{product.Name} {product.Version}")
+                .ToList();
+        }
+        catch (EngineeringException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Same process, still showing the same project, and the project handle still at that path.</summary>
+    private void CheckIdentity(Attachment attachment)
+    {
+        var process = TiaPortal
+            .GetProcesses()
+            .FirstOrDefault(candidate => candidate.Id == attachment.ProcessId);
+        if (process is null)
+        {
+            Detach();
+            throw LiveSessionRules.Lost($"TIA Portal {attachment.ProcessId} is no longer running");
+        }
+
+        if (!LiveSessionRules.SameProject(process.ProjectPath?.FullName, attachment.ProjectPath))
+        {
+            Detach();
+            throw LiveSessionRules.Lost(
+                $"TIA Portal {attachment.ProcessId} no longer has '{attachment.ProjectPath}' open"
+            );
+        }
+
+        if (
+            !LiveSessionRules.SameProject(attachment.Project.Path?.FullName, attachment.ProjectPath)
+        )
+        {
+            Detach();
+            throw LiveSessionRules.Lost(
+                $"the project '{attachment.ProjectPath}' was closed or moved"
+            );
+        }
+    }
+
+    private void Detach()
+    {
+        var attachment = _attachment;
+        _attachment = null;
+        attachment?.Portal.Dispose();
+    }
+
+    private static IEnumerable<LiveHmiDevice> ListUnifiedDevices(
+        ProjectBase project,
+        List<string> warnings,
+        RequestContext context
+    )
+    {
+        foreach (var device in AllDevices(project))
+        {
+            context.Cancellation.ThrowIfCancellationRequested();
+            foreach (var (host, software) in UnifiedSoftware(device.DeviceItems, warnings))
+            {
+                yield return new LiveHmiDevice
+                {
+                    DeviceName = device.Name,
+                    SoftwareName = software.Name,
+                    TypeIdentifier = TypeIdentifier(device, host, warnings),
+                    ScreenCount = CountScreens(software),
+                };
+            }
+        }
+    }
+
+    private static IEnumerable<Device> AllDevices(ProjectBase project)
+    {
+        foreach (var device in project.Devices)
+        {
+            yield return device;
+        }
+
+        foreach (var device in project.DeviceGroups.SelectMany(GroupDevices))
+        {
+            yield return device;
+        }
+
+        foreach (var device in project.UngroupedDevicesGroup.Devices)
+        {
+            yield return device;
+        }
+    }
+
+    private static IEnumerable<Device> GroupDevices(DeviceUserGroup group) =>
+        group.Devices.Concat(group.Groups.SelectMany(GroupDevices));
+
+    private static IEnumerable<(DeviceItem Host, HmiSoftware Software)> UnifiedSoftware(
+        DeviceItemComposition items,
+        List<string> warnings
+    )
+    {
+        foreach (var item in items)
+        {
+            HmiSoftware? software = null;
+            try
+            {
+                software = item.GetService<SoftwareContainer>()?.Software as HmiSoftware;
+            }
+            catch (EngineeringException exception)
+                when (exception is not EngineeringObjectDisposedException)
+            {
+                warnings.Add($"A device item could not be read: {exception.Message}");
+            }
+
+            if (software is not null)
+            {
+                yield return (item, software);
+            }
+
+            foreach (var child in UnifiedSoftware(item.DeviceItems, warnings))
+            {
+                yield return child;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Panels carry the order number on the head item (named like the device), PC stations on the software item;
+    /// Device.TypeIdentifier is the last resort.
+    /// </summary>
+    private static string? TypeIdentifier(Device device, DeviceItem host, List<string> warnings)
+    {
+        try
+        {
+            return host.TypeIdentifier
+                ?? device
+                    .DeviceItems.FirstOrDefault(item => item.Name == device.Name)
+                    ?.TypeIdentifier
+                ?? device.TypeIdentifier;
+        }
+        catch (EngineeringException exception)
+            when (exception is not EngineeringObjectDisposedException)
+        {
+            warnings.Add($"The type of '{device.Name}' could not be read: {exception.Message}");
+            return null;
+        }
+    }
+
+    private static int CountScreens(HmiSoftware software) =>
+        software.Screens.Count + software.ScreenGroups.Sum(CountScreens);
+
+    private static int CountScreens(HmiScreenGroup group) =>
+        group.Screens.Count + group.Groups.Sum(CountScreens);
+
+    private sealed class Attachment(
+        int processId,
+        string projectPath,
+        TiaPortal portal,
+        Project project
+    )
+    {
+        public int ProcessId { get; } = processId;
+
+        public string ProjectPath { get; } = projectPath;
+
+        public TiaPortal Portal { get; } = portal;
+
+        public Project Project { get; } = project;
+    }
+}

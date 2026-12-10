@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
 using Deifinu.Core.Vci;
@@ -19,6 +20,9 @@ public sealed class CliApp(
     private const int Failure = 1;
     private const int UsageError = 2;
 
+    // Long enough for the user to notice and answer TIA Portal's Openness access prompt on the first attach.
+    private static readonly TimeSpan AttachTimeout = TimeSpan.FromMinutes(5);
+
     private const string Usage = """
         Usage:
           deifinu-cli doctor [--json]       Check whether this computer is ready for Deifinu.
@@ -33,11 +37,15 @@ public sealed class CliApp(
           deifinu-cli faceplates add <registry-directory> <capture-directory>
           deifinu-cli faceplates list <registry-directory> [--json]
           deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
+          deifinu-cli live devices --pid <process-id> [--project <path>] [--json]
+              Attach to a running TIA Portal (read only) and list its WinCC Unified devices.
 
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
         Use --zip with a new .deifinu file path. Folder export is the default.
         Use --compiled to include graphics and resource lists for the selected VCI HMI device.
+        Live commands attach to the project already open in that TIA Portal (default) or check that
+        --project is the one open. They never open, save or close a project.
 
         Exit codes: 0 ok, 1 a check or command failed, 2 usage error.
         """;
@@ -74,6 +82,10 @@ public sealed class CliApp(
                     is { ContainedType: { } type, ContentHash: { } hash } select:
                 return WithFaceplateRegistry(select.RegistryDirectory, registry =>
                     SelectFaceplate(registry, type, hash)
+                );
+            case CliCommandKind.LiveDevices when command.LiveOptions is { } live:
+                return await WithWorkerAsync(client =>
+                    LiveDevicesAsync(client, live, command.Json)
                 );
             case CliCommandKind.Help:
                 output.WriteLine(Usage);
@@ -338,6 +350,63 @@ public sealed class CliApp(
         output.WriteLine(
             $"Worker {ping.WorkerVersion} (protocol {ping.ProtocolVersion}), {ping.Framework}, {bits}."
         );
+    }
+
+    private async Task LiveDevicesAsync(WorkerClient client, LiveOptions live, bool json)
+    {
+        var projectPath = live.ProjectPath ?? await OpenProjectAsync(client, live.ProcessId);
+        if (!json)
+        {
+            output.WriteLine(
+                $"Attaching to TIA Portal {live.ProcessId}. If TIA Portal asks whether to allow access, answer there."
+            );
+        }
+
+        var attached = await client.CallAsync<SessionAttachResult>(
+            WorkerMethods.SessionAttach,
+            new SessionAttachParams { ProcessId = live.ProcessId, ProjectPath = projectPath },
+            AttachTimeout
+        );
+        if (json)
+        {
+            output.WriteLine(ProtocolJson.Serialize(attached));
+            return;
+        }
+
+        output.WriteLine($"Project: {attached.ProjectPath}");
+        foreach (var warning in attached.Warnings)
+        {
+            error.WriteLine($"Warning: {warning}");
+        }
+
+        output.WriteLine($"WinCC Unified devices: {attached.Devices.Count}");
+        foreach (var device in attached.Devices)
+        {
+            output.WriteLine(
+                $"{device.DeviceName}  {device.SoftwareName}  {device.TypeIdentifier ?? "(type unknown)"}  {device.ScreenCount} screens"
+            );
+        }
+    }
+
+    /// <summary>The project open in the TIA Portal with this process ID.</summary>
+    /// <exception cref="WorkerRemoteException">No such TIA Portal, or it has no project open.</exception>
+    private static async Task<string> OpenProjectAsync(WorkerClient client, int processId)
+    {
+        var portal = (await client.ListPortalsAsync()).Portals.FirstOrDefault(candidate =>
+            candidate.ProcessId == processId
+        );
+        return portal switch
+        {
+            null => throw new WorkerRemoteException(
+                ErrorCodes.TargetNotFound,
+                $"No running TIA Portal has process ID {processId}. Run 'deifinu-cli worker list-portals'."
+            ),
+            { ProjectPath: null } => throw new WorkerRemoteException(
+                ErrorCodes.TargetNotFound,
+                $"TIA Portal {processId} has no project open. Open the project in TIA Portal first."
+            ),
+            _ => portal.ProjectPath,
+        };
     }
 
     private async Task ListPortalsAsync(WorkerClient client)
