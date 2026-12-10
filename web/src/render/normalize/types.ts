@@ -114,9 +114,11 @@ export type RenderBindingResult = {
   reads?: readonly AtRestTag[];
   matched?: number | "default" | "first";
   flash?: BindingFlash;
+  completedAt?: number;
 } & (
   | { status: "resolved"; value: unknown; message: string; strategy?: string }
   | { status: "unresolved"; code?: string; message: string }
+  | { status: "pending"; strategy: "script"; message: string }
 );
 
 export interface RenderImage {

@@ -83,6 +83,8 @@ it.skipIf(!corpus)("evaluates supported live bindings across the private M3 bund
       for (const result of results) {
         if (result.status === "resolved") {
           count("live");
+        } else if (result.status === "pending") {
+          count("script dynamization");
         } else if (result.code === "unresolved-list-entry" && result.tag?.ref
           && scene.dependencies?.byTag.get(tagRefKey(result.tag.ref))?.has(id)) {
           count(liveNoMatch);

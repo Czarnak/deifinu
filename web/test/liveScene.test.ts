@@ -4,12 +4,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readBundle } from "../src/bundle";
 import type { ScreenNode } from "../src/generated/types";
-import { createLiveResolver } from "../src/render/bindings";
+import { createLiveResolver, type ScriptResult } from "../src/render/bindings";
 import { TagStore } from "../src/render/bindings/tagStore";
 import {
   normalizeBundle, normalizeFaceplate, normalizeScreen, readScriptItemValue, scriptItemWritableFields,
 } from "../src/render/normalize";
-import { buildViewScene, updateViewScene, type ScriptItemOverrides } from "../src/render/view";
+import { buildViewScene, updateViewScene, type ScriptItemOverrides, type ScriptResults } from "../src/render/view";
 import { prepareBundleTagAliases } from "../src/render/view/scene";
 import { findTagUses } from "../src/render/view/tagUsage";
 
@@ -300,5 +300,78 @@ describe("script item overrides", () => {
     expect(updated.byId.get("window")?.embed?.screen).toBe(replacement);
     expect(updated.byId.get(child.id)).toMatchObject({ visible: true, item: { sourcePath: replacement.sourcePath } });
     expect(updated.byId.get(child.id)?.item.provenance.Visible).not.toBe("script");
+  });
+
+  it("uses each embedded node's script result and retains static text and styling while pending", () => {
+    const parent = makeScreen("Parent", ["first", "second"].map((id) =>
+      node(id, { objectType: "HmiScreenWindow", properties: { Screen: "Clock" } })));
+    const clock = makeScreen("Clock", [node("clock", { objectType: "HmiTextItem", properties: {
+      Text: "Default", ForeColor: 0xff000000,
+      Dynamics: { Text: { ObjectType: "HmiScriptDynamic" }, ForeColor: { ObjectType: "HmiScriptDynamic" } },
+    } })]);
+    const resolver = createLiveResolver(new TagStore([], "en-US"));
+    const model = { screens: [parent, clock], faceplates: new Map() };
+    const initial = buildViewScene(parent, model, entries, undefined, undefined, { resolver });
+    const first = initial.byId.get("first")!.embed!.nodes[0]!;
+    const second = initial.byId.get("second")!.embed!.nodes[0]!;
+    expect(first.item.text).toEqual({ "en-US": "Default" });
+    expect(first.item.bindingResults?.Text).toMatchObject({ status: "pending", strategy: "script" });
+    expect(initial.issues).not.toContainEqual(expect.objectContaining({ code: "binding-not-evaluated" }));
+    const scriptResults: ScriptResults = new Map<string, {
+      sourcePath: string;
+      values: Readonly<Record<string, ScriptResult>>;
+    }>([
+      [first.id, { sourcePath: clock.sourcePath, values: {
+        Text: { completedAt: 1_000, value: "TextLibrary.literal" }, ForeColor: { completedAt: 1_010, value: 0x800000ff },
+      } }],
+      [second.id, { sourcePath: clock.sourcePath, values: {
+        Text: { completedAt: 1_020 },
+      } }],
+    ]);
+    const scene = updateViewScene(initial, model, entries, undefined, resolver, [], undefined,
+      [first.id, second.id], undefined, scriptResults);
+    const firstItem = scene.byId.get(first.id)!.item;
+    expect(firstItem.text).toEqual({ "en-US": "TextLibrary.literal" });
+    expect(firstItem.style.color).toBe("#0000ff80");
+    expect(firstItem.bindingResults?.Text).toMatchObject({
+      status: "resolved", strategy: "script", value: "TextLibrary.literal", completedAt: 1_000,
+    });
+    const secondItem = scene.byId.get(second.id)!.item;
+    expect(secondItem.text).toEqual({ "en-US": "Default" });
+    expect(secondItem.style.color).toBe("#000000");
+    expect(secondItem.bindingResults?.Text).toMatchObject({ status: "pending", strategy: "script", completedAt: 1_020 });
+    expect(scene.issues).not.toContainEqual(expect.objectContaining({ code: "binding-not-evaluated" }));
+  });
+
+  it("releases manual script writes only when a regular binding produces a new value", () => {
+    const renderScreen = makeScreen("Bound", [node("item", { properties: {
+      Top: 10,
+      Dynamics: {
+        Visible: { ObjectType: "HmiTagDynamic", Tag: "Enabled" },
+        BackColor: { ObjectType: "HmiFlashingDynamic", Value: 0xff0000ff, AlternateValue: 0xffff0000,
+          FlashingCondition: "Always", FlashingRate: "Fast" },
+      },
+    } })]);
+    const store = new TagStore([{ path: "source/Station/Panel/TagTables/Globals.tagtable.hmi.yml", name: "Globals",
+      tags: [{ name: "Enabled", dataType: "Bool", startValue: "True", members: [] }] }], "en-US");
+    const resolver = createLiveResolver(store);
+    const model = { screens: [renderScreen], faceplates: new Map() };
+    const initial = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });
+    const scriptOverrides: ScriptItemOverrides = new Map([["item", {
+      sourcePath: renderScreen.sourcePath, values: { Visible: true, BackColor: 0xff00ff00, Top: 30 },
+    }]]);
+    let scene = updateViewScene(initial, model, entries, undefined, resolver, [], undefined, ["item"], scriptOverrides);
+    expect(scene.byId.get("item")?.item.provenance).toMatchObject({ Visible: "script", BackColor: "script", Top: "script" });
+    expect(scene.scriptOverrides).toBe(scriptOverrides);
+    store.subscribe((refs) => { scene = updateViewScene(scene, model, entries, undefined, resolver, refs); });
+    const ref = { scope: store.screenScope(renderScreen.sourcePath), path: "Enabled" };
+    expect(store.write(ref, false)).toEqual({ ok: true });
+    expect(scene.byId.get("item")?.item.provenance).toMatchObject({ Visible: "binding", BackColor: "script", Top: "script" });
+    expect(scene.byId.get("item")?.visible).toBe(false);
+    expect(scene.scriptOverrides?.get("item")?.values).toEqual({ BackColor: 0xff00ff00, Top: 30 });
+    scene = updateViewScene(scene, model, entries, undefined, resolver, [], { slow: false, medium: false, fast: true });
+    expect(scene.byId.get("item")?.item.style.fill).toBe("#ff0000");
+    expect(scene.byId.get("item")?.item.box.y).toBe(30);
+    expect(scene.scriptOverrides?.get("item")?.values).toEqual({ Top: 30 });
   });
 });

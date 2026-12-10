@@ -1,3 +1,4 @@
+import type { TagValue } from "../render/bindings/evaluate";
 import type { ScriptApiContext } from "./scriptApi";
 import type { ScriptItemValue } from "./scriptItemValues";
 import type { ScriptRuntimeResult } from "./scriptRuntime";
@@ -28,6 +29,13 @@ export interface ScriptItemWrite {
   readonly value: ScriptItemValue;
 }
 
+export interface ScriptTriggerTag {
+  readonly name: string;
+  readonly value: TagValue | undefined;
+  readonly changed: boolean;
+  readonly timeStamp: number | undefined;
+}
+
 export interface ScriptInvocation {
   readonly contextId: string;
   readonly moduleId: string;
@@ -37,7 +45,8 @@ export interface ScriptInvocation {
   /** Stable diagnostic target within this context. */
   readonly targetId?: string;
   readonly items?: ScriptItemsSnapshot;
-  /** Excludes Item when the snapshot contains the invocation item. */
+  readonly triggerData?: readonly ScriptTriggerTag[];
+  /** Excludes the item and tag dataset when sent as snapshots. */
   readonly args?: readonly unknown[];
   readonly kindOfEntry?: "trigger";
 }
@@ -58,6 +67,8 @@ export interface ScriptSliceOrigin {
   readonly targetId?: string;
   readonly source: "script" | "timer";
   readonly requestId?: number;
+  /** The originating foreground slice for resumed work. */
+  readonly runId?: number;
 }
 
 export type ScriptCommand =

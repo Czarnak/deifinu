@@ -88,4 +88,17 @@ describe("live binding inspector", () => {
     expect(host.querySelector("button")).toBeNull();
     expect(host.textContent).toContain("UpScript source unavailable");
   });
+
+  it("shows the last script value and completion time, including runs that left a property unchanged", () => {
+    act(() => { root.render(<RenderProperties item={item({
+      Text: { status: "resolved", strategy: "script", value: "12:00", message: "Script dynamization.", completedAt: 1_000 },
+      Visible: { status: "pending", strategy: "script", message: "The script left this property unchanged.", completedAt: 2_000 },
+    })} />); });
+    expect(host.querySelector("dd pre")?.textContent).toBe('"12:00"');
+    expect(host.textContent).toContain("The script left this property unchanged.");
+    expect([...host.querySelectorAll("time")].map((time) => time.dateTime)).toEqual([
+      "1970-01-01T00:00:01.000Z",
+      "1970-01-01T00:00:02.000Z",
+    ]);
+  });
 });

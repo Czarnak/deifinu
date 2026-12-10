@@ -9,6 +9,7 @@ import type {
 
 export type {
   ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemSnapshot, ScriptItemWrite, ScriptSliceOrigin,
+  ScriptTriggerTag,
 } from "./scriptWorkerProtocol";
 
 const requestTimeoutMs = 2_000;
@@ -64,10 +65,11 @@ function validSliceOrigin(value: unknown): value is ScriptSliceOrigin {
       typeof value.exportName !== "string" || typeof value.scope !== "string" ||
       ("targetId" in value && typeof value.targetId !== "string")) return false;
   if (value.kind === "invoke" || value.kind === "trigger") {
-    return value.source === "script" && typeof value.requestId === "number" &&
+    return !("runId" in value) && value.source === "script" && typeof value.requestId === "number" &&
       Number.isSafeInteger(value.requestId) && value.requestId > 0;
   }
-  if ("requestId" in value) return false;
+  if ("requestId" in value || typeof value.runId !== "number" || !Number.isSafeInteger(value.runId) ||
+      value.runId <= 0 || value.runId >= value.id) return false;
   if (value.kind === "timer") return value.source === "timer";
   return value.kind === "continuation" && (value.source === "script" || value.source === "timer");
 }

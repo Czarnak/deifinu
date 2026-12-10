@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BundleTagTable } from "../src/bundle/types";
 import { TagStore } from "../src/render/bindings/tagStore";
-import type { ScriptCatalog } from "../src/scripts/scriptCatalog";
+import type { ScriptCatalog, ScriptDynamization, ScriptTrigger } from "../src/scripts/scriptCatalog";
 import { ScriptSession, scriptHandlerKey } from "../src/scripts/scriptSession";
 import { hashScriptModules, type ScriptTrustDecision, type ScriptTrustStore } from "../src/scripts/scriptTrust";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "../src/scripts/scriptTagMirror";
@@ -24,9 +24,31 @@ const catalog: ScriptCatalog = {
   apiInventory: { scripts: [], totals: [], willStopBySource: new Map() },
 };
 const tag = { scope: "", path: "Bit" };
+const otherTag = { scope: "", path: "OtherBit" };
 const tables: BundleTagTable[] = [{ name: "Demo", path: "Demo.hmi.yml", tags: [
   { name: "Bit", dataType: "Bool", startValue: "false", members: [] },
 ] }];
+const triggerTables: BundleTagTable[] = [{ name: "Demo", path: "Demo.hmi.yml", tags: [
+  ...tables[0]!.tags, { name: "OtherBit", dataType: "Bool", startValue: "false", members: [] },
+  { name: "Untouched", dataType: "Bool", startValue: "false", members: [] },
+] }];
+
+function triggerCatalog(definitions: readonly [name: string, trigger: ScriptTrigger][]): ScriptCatalog {
+  const triggerModule = "source/Demo/Screens/Main.screen.VirtualTriggerModule.hmi.js";
+  const functions = new Map(definitions.map(([name]) => [name, `export function ${name}() {}`]));
+  return {
+    ...catalog,
+    modules: new Map([...catalog.modules, [triggerModule, {
+      id: triggerModule, path: triggerModule, kind: "trigger", source: [...functions.values()].join("\n"),
+      imports: [], api: [], functions,
+    }]]),
+    screens: new Map([[path, { events: catalog.screens.get(path)!.events,
+      dynamizations: definitions.map(([name, trigger]) => ({
+        itemId: name, itemPath: [name], property: "Text", propertyPath: ["Text"], trigger,
+        functionName: name, moduleId: triggerModule, source: functions.get(name)!,
+      })) }]]),
+  };
+}
 
 function result(writes: ScriptInvocationReport["effects"]["writes"] = []): ScriptInvocationReport {
   return { ok: true, value: undefined, effects: { writes, reads: [], traces: [], problems: [] } };
@@ -44,13 +66,14 @@ class WorkerFixture {
   readonly dropContext = vi.fn(() => Promise.resolve());
   readonly terminate = vi.fn();
   readonly invokeScript = vi.fn((invocation: ScriptInvocation): Promise<ScriptInvocationReport> => {
-    const origin = this.origin(invocation, "invoke");
+    const origin = this.origin(invocation, invocation.kindOfEntry ?? "invoke");
     this.observers.onBegin?.(origin);
-    if (invocation.exportName !== this.delay) return Promise.resolve(result());
+    if (invocation.exportName !== this.delay) return Promise.resolve(this.createReport(invocation));
     return new Promise((resolve) => { this.pending = { origin, resolve }; });
   });
 
-  constructor(readonly observers: ScriptWorkerObserver, holdFirstLoad = false) {
+  constructor(readonly observers: ScriptWorkerObserver, holdFirstLoad = false,
+    private readonly createReport: (invocation: ScriptInvocation) => ScriptInvocationReport = () => result()) {
     if (holdFirstLoad) this.load.mockImplementationOnce(() => new Promise<void>((resolve) => {
       this.finishLoad = resolve;
     }));
@@ -76,19 +99,21 @@ class WorkerFixture {
 }
 
 function fixture(options: { decisions?: Map<string, ScriptTrustDecision>; desktopProduced?: boolean;
-  policy?: boolean; hash?: string | null; now?: () => number; holdFirstLoad?: boolean; scriptCatalog?: ScriptCatalog } = {}) {
+  policy?: boolean; hash?: string | null; now?: () => number; holdFirstLoad?: boolean; scriptCatalog?: ScriptCatalog;
+  tagTables?: readonly BundleTagTable[]; report?: (invocation: ScriptInvocation) => ScriptInvocationReport } = {}) {
   const decisions = options.decisions ?? new Map<string, ScriptTrustDecision>();
   const trustStore: ScriptTrustStore = { read: (hash) => decisions.get(hash), write: (hash, decision) => {
     decisions.set(hash, decision);
   } };
-  const store = new TagStore(tables);
+  const tagTables = options.tagTables ?? tables;
+  const store = new TagStore(tagTables);
   const workers: WorkerFixture[] = [];
-  const session = new ScriptSession({ catalog: options.scriptCatalog ?? catalog, store, tables, trustStore,
+  const session = new ScriptSession({ catalog: options.scriptCatalog ?? catalog, store, tables: tagTables, trustStore,
     desktopProduced: options.desktopProduced ?? false, hasProductionPolicy: () => options.policy ?? true,
     hash: () => Promise.resolve(options.hash === null ? undefined : options.hash ?? "synthetic-digest"),
     ...(options.now && { now: options.now }),
     createWorker(observers) {
-      const worker = new WorkerFixture(observers, workers.length === 0 && options.holdFirstLoad === true);
+      const worker = new WorkerFixture(observers, workers.length === 0 && options.holdFirstLoad === true, options.report);
       workers.push(worker);
       return worker;
     },
@@ -162,6 +187,181 @@ describe("bundle script trust", () => {
     expect(noPolicy.session.getSnapshot().problems.at(-1)?.code).toBe("script-policy-unavailable");
     expect(noPolicy.workers).toHaveLength(0);
     noPolicy.session.disconnect();
+  });
+});
+
+describe("script dynamization scheduling", () => {
+  function completed(value: unknown = undefined, reads: ScriptInvocationReport["effects"]["reads"] = []): ScriptInvocationReport {
+    return { ok: true, value, effects: { ...result().effects, reads } };
+  }
+
+  it("freezes cyclic phase in Inspect and uses a separate context from Loaded", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const record = vi.fn<(target: ScriptDynamization, result: unknown, time: number) => void>();
+    let runs = 0;
+    const { session, workers } = fixture({
+      desktopProduced: true,
+      scriptCatalog: triggerCatalog([["Clock", { kind: "cyclic", cycle: "T150ms" }],
+        ["BadCycle", { kind: "cyclic", cycle: "T9ms" }]]),
+      report: ({ exportName }) => exportName === "Clock" ? completed(++runs === 1 ? "12:00" : undefined) : result(),
+    });
+    session.setInstances([{ ...instance, recordScriptResult: record }]);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      const worker = workers[0]!;
+      expect(worker.invocations()).toEqual(["Loaded"]);
+      await vi.advanceTimersByTimeAsync(50);
+      session.inspect();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(worker.invocations()).toEqual(["Loaded"]);
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(99);
+      expect(worker.invocations()).toEqual(["Loaded"]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(worker.invocations()).toEqual(["Loaded", "Clock"]);
+      const invocations = worker.invokeScript.mock.calls.map(([call]) => call);
+      expect(invocations[0]?.contextId).toMatch(/:events$/);
+      expect(invocations[1]?.contextId).toMatch(/:dynamizations$/);
+      expect(invocations[1]?.kindOfEntry).toBe("trigger");
+      await vi.advanceTimersByTimeAsync(150);
+      expect(record.mock.calls.map(([, value]) => value)).toEqual(["12:00", undefined]);
+      expect(session.getSnapshot().problems.filter(({ code }) => code === "script-trigger-unknown")).toHaveLength(1);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("coalesces Inspect changes into one tag dataset and ignores scenario resets as changes", async () => {
+    const { session, store, workers } = fixture({
+      desktopProduced: true, tagTables: triggerTables, now: () => 100,
+      scriptCatalog: triggerCatalog([["OnBits", { kind: "tag", tags: ["Bit", "OtherBit", "Untouched"] }]]),
+    });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      await inspect(session);
+      store.write(tag, true);
+      store.write(tag, false);
+      store.write(otherTag, true);
+      expect(worker.invocations()).toEqual(["Loaded"]);
+      await enter(session);
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "OnBits"]));
+      const bitTime = store.tagTimestamp(tag);
+      const otherTime = store.tagTimestamp(otherTag);
+      expect(bitTime).toBeTypeOf("number");
+      expect(otherTime).toBeTypeOf("number");
+      expect(worker.invokeScript.mock.calls[1]?.[0].triggerData).toEqual([
+        { name: "Bit", value: false, changed: true, timeStamp: bitTime },
+        { name: "OtherBit", value: true, changed: true, timeStamp: otherTime },
+        { name: "Untouched", value: false, changed: false, timeStamp: 100 },
+      ]);
+      expect(store.applyScenario("", { Bit: true }).ok).toBe(true);
+      session.resetFromStore();
+      await vi.waitFor(() => expect(workers[1]?.invocations()).toEqual(["Loaded"]));
+      expect(workers.flatMap((entry) => entry.invocations())).toEqual(["Loaded", "OnBits", "Loaded"]);
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("replaces automatic dependencies and notices a newly read tag changed in flight", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    let calls = 0;
+    const { session, store, workers } = fixture({
+      desktopProduced: true, tagTables: triggerTables,
+      scriptCatalog: triggerCatalog([["Auto", { kind: "automatic" }]]),
+      report: ({ exportName }) => exportName === "Auto" ? completed(1, [calls++ === 0 ? tag : otherTag]) : result(),
+    });
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      const worker = workers[0]!;
+      expect(worker.invocations()).toEqual(["Loaded", "Auto"]);
+      worker.delay = "Auto";
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.pending?.origin.exportName).toBe("Auto");
+      store.write(otherTag, true);
+      worker.delay = undefined;
+      worker.finish(completed(null, [otherTag]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.invocations()).toEqual(["Loaded", "Auto", "Auto", "Auto"]);
+      store.write(tag, false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.invocations()).toEqual(["Loaded", "Auto", "Auto", "Auto"]);
+      store.write(otherTag, false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(worker.invocations()).toEqual(["Loaded", "Auto", "Auto", "Auto", "Auto"]);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("suppresses own trigger writes to descendants while still admitting a peer trigger", async () => {
+    const record = { scope: "", path: "Record" };
+    const member = { scope: "", path: "Record.Flag" };
+    const tagTables: BundleTagTable[] = [{ name: "Demo", path: "Demo.hmi.yml", tags: [
+      { name: record.path, dataType: "Struct", members: [
+        { name: "Flag", dataType: "Bool", startValue: "false", members: [] },
+      ] },
+    ] }];
+    const listensToRecord: ScriptTrigger = { kind: "tag", tags: [record.path] };
+    const { session, store, workers } = fixture({
+      desktopProduced: true, tagTables,
+      scriptCatalog: triggerCatalog([["Writer", listensToRecord], ["Peer", listensToRecord]]),
+      report: ({ exportName }) => exportName === "Writer"
+        ? result([{ path: member.path, ref: member, previousValue: true, value: false }]) : result(),
+    });
+    try {
+      await enter(session);
+      expect(store.write(member, true).ok).toBe(true);
+      const worker = workers[0]!;
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Writer", "Peer"]));
+      expect(store.read(member)?.value).toBe(false);
+      expect(session.getSnapshot().problems.filter(({ code }) => code === "own-trigger-write"))
+        .toMatchObject([{ script: "Writer", severity: "warning", count: 1 }]);
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("ignores an old mount's trigger result and retires its isolated context", async () => {
+    const before = vi.fn<(target: ScriptDynamization, result: unknown, time: number) => void>();
+    const after = vi.fn<(target: ScriptDynamization, result: unknown, time: number) => void>();
+    const { session, store, workers } = fixture({
+      desktopProduced: true, tagTables: triggerTables,
+      scriptCatalog: triggerCatalog([["Tagged", { kind: "tag", tags: ["Bit"] }]]),
+    });
+    session.setInstances([{ ...instance, recordScriptResult: before }]);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Tagged";
+      store.write(tag, true);
+      await vi.waitFor(() => expect(worker.pending?.origin.exportName).toBe("Tagged"));
+      const retired = worker.pending?.origin.contextId;
+      session.setInstances([]);
+      session.setInstances([{ ...instance, recordScriptResult: after }]);
+      worker.delay = undefined;
+      worker.finish({ ok: true, value: "stale", effects: result([
+        { path: otherTag.path, ref: otherTag, previousValue: false, value: true },
+      ]).effects });
+      await vi.waitFor(() => expect(worker.dropContext).toHaveBeenCalledWith(retired));
+      expect(store.read(otherTag)?.value).toBe(true);
+      expect(before).not.toHaveBeenCalled();
+      expect(after).not.toHaveBeenCalled();
+      store.write(tag, false);
+      await vi.waitFor(() => expect(after).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ functionName: "Tagged" }), undefined, expect.any(Number),
+      ));
+      expect(worker.invokeScript.mock.calls.at(-1)?.[0].contextId).not.toBe(retired);
+    } finally {
+      session.disconnect();
+    }
   });
 });
 

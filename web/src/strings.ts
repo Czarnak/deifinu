@@ -131,6 +131,7 @@ export const strings = {
       zeroValue: "Type zero",
       simulatedValue: "Simulated value",
       result: "Result",
+      lastScriptRun: "Last run",
       matchedRow: (row: number) => `Matched row ${row}`,
       defaultRow: "Default",
       firstEntry: "First entry",

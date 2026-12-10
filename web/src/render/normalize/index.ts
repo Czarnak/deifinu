@@ -1,6 +1,8 @@
 import type { OpenedBundle } from "../../bundle";
 import type { ScreenNode, ScreenView } from "../../generated/types";
-import { normalizeScriptItemWrite, scriptItemFields, type ScriptItemValue } from "../../scripts/scriptItemValues";
+import {
+  normalizeScriptItemWrite, scriptItemFields, scriptItemRenderValue, type ScriptItemValue,
+} from "../../scripts/scriptItemValues";
 import { createAtRestResolver } from "../bindings";
 import { precisionLossCode } from "../bindings/scalarValues";
 import { measuredDefaultsFor } from "../defaults";
@@ -504,8 +506,7 @@ export function applyScriptItemProperties(item: RenderItem, writes: RawPropertie
       diagnostics.push({ code: "invalid-property", property, message: `Cannot render the value of ${property}.` });
       continue;
     }
-    // A runtime string is literal text, even when it resembles an exported text library reference.
-    overrides.set(property, property === "Text" || property === "AlternateText" ? { text: value } : value);
+    overrides.set(property, scriptItemRenderValue(property, value));
   }
   return applyRenderProperties(item, Object.fromEntries(overrides), diagnostics, undefined, "script");
 }

@@ -27,6 +27,52 @@ function fixture() {
 }
 
 describe("Tier 1 script runtime", () => {
+  it("provides callable and indexed trigger snapshots without recording them as process reads", () => {
+    const { context } = fixture();
+    const data = context.triggerDataArgument([
+      { name: "Bit", value: false, changed: true, timeStamp: 650 },
+      { name: "Absent", value: undefined, changed: false, timeStamp: undefined },
+    ]);
+
+    const result = context.run(slice, () => {
+      const changed = data("Bit");
+      const missing = data.Item(1);
+      return {
+        count: data.Count, sameItem: changed === data.Item("Bit"), name: changed?.Name, value: changed?.Value,
+        changed: changed?.HasChanged, quality: changed?.QualityCode, timeStamp: changed?.TimeStamp,
+        missingValue: missing?.Value, missingChanged: missing?.HasChanged, missingQuality: missing?.QualityCode,
+        missingTime: missing?.TimeStamp, outOfRange: data.Item(2),
+      };
+    });
+
+    expect(result).toMatchObject({ ok: true, value: {
+      count: 2, sameItem: true, name: "Bit", value: false, changed: true, quality: 0xc0, timeStamp: new Date(650),
+      missingValue: undefined, missingChanged: false, missingQuality: 0, missingTime: 0, outOfRange: undefined,
+    }, effects: { reads: [] } });
+  });
+
+  it("attributes automatic dependencies to canonical tag reads instead of write metadata", () => {
+    const { store, context } = fixture();
+    store.registerInstance("instance", [], "", {
+      Bit: "Bit", Member: "Source", Counter: "Counter", Source: "Source", Target: "Target", Flags: "Flags",
+    });
+    const result = context.run({ ...slice, scope: "instance" }, () => {
+      const { Tags } = context.globals;
+      Tags("Bit").Read();
+      Tags.CreateTagSet(["Member"]).Read();
+      Tags.SysFct.IncreaseTag("Counter", 1);
+      Tags.SysFct.ShiftAndMask("Source", "Target", 3, 2478);
+      Tags.SysFct.SetTagValue("Flags", 2);
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.effects.reads).toEqual([
+      { scope: "", path: "Bit" }, { scope: "", path: "Source" }, { scope: "", path: "Counter" },
+      { scope: "", path: "Source" },
+    ]);
+    expect(result.effects.writes.map(({ path }) => path)).toEqual(["Counter", "Target", "Flags"]);
+  });
+
   it("uses buffered tag values and returns canonical writes under the original in-scope paths", () => {
     const store = new TagStore(tables);
     const context = createScriptRuntime({ store, timestampOf: ({ path }) => path === "Counter" ? 600 : undefined })

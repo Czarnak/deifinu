@@ -232,6 +232,7 @@ function connect(port: MessagePort): void {
   function backgroundOrigin(previous: ScriptSliceOrigin, kind: "timer" | "continuation"): ScriptSliceOrigin {
     const { contextId, moduleId, exportName, scope, source, targetId } = previous;
     return { id: ++nextSliceId, kind, contextId, moduleId, exportName, scope,
+      runId: previous.runId ?? previous.id,
       ...(targetId === undefined ? {} : { targetId }),
       source: kind === "timer" ? "timer" : source };
   }
@@ -480,10 +481,12 @@ function connect(port: MessagePort): void {
         const items = invocation.items && createScriptItemView(invocation.items);
         const eventArgs = invocation.args ?? [];
         let args: readonly unknown[] = eventArgs;
-        if (items?.item) {
-          const withItem = [context.api.itemArgument(items.item.nodeId)];
-          for (let index = 0; index < eventArgs.length; index++) withItem[index + 1] = eventArgs[index];
-          args = withItem;
+        if (items?.item || invocation.triggerData !== undefined) {
+          const withSnapshots = [items?.item ? context.api.itemArgument(items.item.nodeId) : undefined];
+          if (invocation.triggerData !== undefined) withSnapshots[1] = context.api.triggerDataArgument(invocation.triggerData);
+          const offset = withSnapshots.length;
+          for (let index = 0; index < eventArgs.length; index++) withSnapshots[index + offset] = eventArgs[index];
+          args = withSnapshots;
         }
         const { contextId, moduleId, exportName, scope, kindOfEntry, targetId } = invocation;
         const origin: ScriptSliceOrigin = { id: ++nextSliceId, kind: kindOfEntry ?? "invoke",

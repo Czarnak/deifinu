@@ -1,3 +1,4 @@
+import { evaluateBinding, type ScriptResult } from "../render/bindings";
 import { tagRefKey, type TagRef } from "../render/bindings/tagStore";
 import { measuredSource } from "../render/defaults";
 import type {
@@ -79,6 +80,8 @@ function BindingValue({
           ? text.firstEntry
           : undefined;
   const flash = result.flash;
+  const timestamp = result.completedAt === undefined ? undefined : new Date(result.completedAt);
+  const lastRun = timestamp && Number.isFinite(timestamp.getTime()) ? timestamp : undefined;
   return (
     <>
       {result.message}
@@ -108,6 +111,9 @@ function BindingValue({
           <pre>{valueText(result.value)}</pre>
         </div>
       )}
+      {lastRun && (
+        <p>{text.lastScriptRun} <time dateTime={lastRun.toISOString()}>{lastRun.toLocaleString()}</time></p>
+      )}
       {flash && (
         <>
           <p>
@@ -134,14 +140,20 @@ export function RenderProperties({
   item,
   screen,
   events = [],
+  scriptRuns,
   onSelectTag,
 }: {
   item?: RenderItem | undefined;
   screen?: RenderScreen | undefined;
   events?: readonly Pick<ScriptEvent, "event" | "source">[] | undefined;
+  scriptRuns?: Readonly<Record<string, ScriptResult>> | undefined;
   onSelectTag?: ((ref: TagRef) => void) | undefined;
 }) {
   const bindings = Object.entries(item?.bindingResults ?? {});
+  for (const [property, run] of Object.entries(scriptRuns ?? {})) {
+    if (item?.bindingResults && Object.hasOwn(item.bindingResults, property)) continue;
+    bindings.push([property, evaluateBinding({ kind: "script" }, { get: () => undefined }, true, undefined, undefined, run)]);
+  }
   return (
     <>
       {item?.text && Object.keys(item.text).length > 0 && (

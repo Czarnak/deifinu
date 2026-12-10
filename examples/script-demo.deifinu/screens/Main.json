@@ -2,7 +2,7 @@
   "name": "Main",
   "sourcePath": "Simulator/Screens/Main.screen.hmi.yml",
   "width": 450,
-  "height": 260,
+  "height": 310,
   "diagnostics": [],
   "root": {
     "id": "main",
@@ -208,7 +208,15 @@
           "Top": 164,
           "Width": 183,
           "Height": 42,
-          "Text": "Waiting for Run"
+          "Text": "Waiting for Run",
+          "Dynamics": {
+            "Text": {
+              "ObjectType": "HmiScriptDynamic",
+              "Property": "Text",
+              "Script": "VirtualTriggerModule.RecordSetpoint",
+              "Triggers": { "Changed": { "Tag": "Setpoint" } }
+            }
+          }
         }
       },
       {
@@ -233,6 +241,38 @@
           "Width": 403,
           "Height": 36,
           "Text": "Enter a setpoint and press Enter"
+        }
+      },
+      {
+        "id": "clock",
+        "name": "Clock",
+        "kind": "item",
+        "objectType": "HmiTextBox",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 258,
+          "width": 403,
+          "height": 36,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 258,
+          "Width": 403,
+          "Height": 36,
+          "Text": "Clock stopped",
+          "Dynamics": {
+            "Text": {
+              "ObjectType": "HmiScriptDynamic",
+              "Property": "Text",
+              "Script": "VirtualTriggerModule.ShowClock",
+              "Triggers": { "Tick": { "Cycle": "T1s" } }
+            }
+          }
         }
       }
     ]

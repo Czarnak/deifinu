@@ -3,4 +3,4 @@ Screens:
   Main:
     ObjectType: HmiScreen
     Width: 450
-    Height: 260
+    Height: 310

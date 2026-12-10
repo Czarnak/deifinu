@@ -11,3 +11,7 @@ TagTables:
         ObjectType: HmiSimpleTag
         DataType: Int
         StartValue: 4
+      LastSetpoint:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 0

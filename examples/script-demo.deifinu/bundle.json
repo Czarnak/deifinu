@@ -19,7 +19,8 @@
     ],
     "sources": [
       "source/Simulator/Screens/Main.screen.hmi.yml",
-      "source/Simulator/Screens/Main.screen.VirtualEventModule.hmi.js"
+      "source/Simulator/Screens/Main.screen.VirtualEventModule.hmi.js",
+      "source/Simulator/Screens/Main.screen.VirtualTriggerModule.hmi.js"
     ],
     "resources": [
       "source/Simulator/HMI tags/Demo.hmi.yml"

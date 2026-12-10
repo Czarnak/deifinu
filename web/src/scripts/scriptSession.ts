@@ -3,9 +3,10 @@ import { coerceTagInput, type ScalarTagValue } from "../render/bindings/tagInput
 import { tagRefKey, type TagRef, type TagStore } from "../render/bindings/tagStore";
 import { compileScriptModule, type CompiledScriptModule } from "./compileScriptFactory";
 import type { ScriptApiTarget } from "./scriptApiInventory";
-import type { ScreenScripts, ScriptCatalog, ScriptEvent } from "./scriptCatalog";
+import type { ScreenScripts, ScriptCatalog, ScriptDynamization, ScriptEvent } from "./scriptCatalog";
 import { normalizeScriptItemWrite } from "./scriptItemValues";
 import type { ScriptTagSnapshot } from "./scriptTagMirror";
+import { scriptCycleMilliseconds, ScriptTriggerScheduler, type ScriptTriggerTarget } from "./scriptTriggers";
 import {
   hashScriptModules, hasProductionScriptPolicy, scriptTrustStore, type ScriptTrustDecision, type ScriptTrustStore,
 } from "./scriptTrust";
@@ -21,6 +22,7 @@ export interface ScriptScreenInstance {
   readonly rootItemId: string;
   readonly snapshotItems?: (sourceItemId: string) => ScriptItemsSnapshot | undefined;
   readonly applyItemWrites?: (writes: readonly ScriptItemWrite[]) => void;
+  readonly recordScriptResult?: (target: ScriptDynamization, result: unknown, time: number) => void | string;
 }
 
 export type ScriptProblemSeverity = "error" | "warning" | "info";
@@ -80,6 +82,7 @@ interface SessionOptions {
 
 interface MountedScreen extends Pick<ScriptScreenInstance, "key" | "sourcePath" | "rootItemId"> {
   readonly contextId: string;
+  readonly triggerContextId: string;
   readonly scripts: ScreenScripts | undefined;
   readonly hasUnloadedHandler: boolean;
   scene: ScriptScreenInstance;
@@ -91,6 +94,7 @@ interface MountedScreen extends Pick<ScriptScreenInstance, "key" | "sourcePath" 
 interface InvocationOwner extends Pick<ScriptInvocation, "contextId" | "moduleId" | "exportName" | "scope" | "targetId"> {
   readonly target: ScriptProblemTarget;
   readonly screen: MountedScreen;
+  readonly trigger?: ScriptTriggerTarget;
 }
 
 type ItemAccess = ReadonlyMap<string, ReadonlySet<string>>;
@@ -103,6 +107,7 @@ interface ItemGrant {
 interface AdmittedOwner {
   readonly owner: InvocationOwner;
   readonly itemAccess?: ItemAccess;
+  readonly runId?: number;
 }
 
 interface InvokeTask {
@@ -183,6 +188,8 @@ export class ScriptSession {
   readonly #compilations = new Map<string, CompiledScriptModule>();
   readonly #refs = new Map<string, TagRef>();
   readonly #activeStops = new Map<string, { problemId: string; contextId: string }>();
+  readonly #triggers: ScriptTriggerScheduler;
+  #replayingTrigger: { readonly target: ScriptTriggerTarget; ownChange: boolean } | undefined;
   #screens = new Map<string, MountedScreen>();
   #tasks: SessionTask[] = [];
   #worker: WorkerState | undefined;
@@ -201,6 +208,7 @@ export class ScriptSession {
     this.#options = options;
     this.#now = options.now ?? Date.now;
     this.#trustStore = options.trustStore ?? scriptTrustStore;
+    this.#triggers = new ScriptTriggerScheduler(options.store, () => this.#schedule());
   }
 
   readonly getSnapshot = (): ScriptSessionSnapshot => this.#snapshot;
@@ -214,6 +222,8 @@ export class ScriptSession {
     if (this.#unsubscribe) return;
     this.#scenarioStart = this.#now();
     this.#unsubscribe = this.#options.store.subscribe((refs) => {
+      const replay = this.#replayingTrigger;
+      if (this.#triggers.changed(refs, replay?.target) && replay) replay.ownChange = true;
       if (!this.#worker) return;
       for (const ref of refs) this.#refs.set(tagRefKey(ref), ref);
       this.#schedule();
@@ -226,6 +236,7 @@ export class ScriptSession {
     this.#unsubscribe = undefined;
     this.#trustRequest++;
     this.#pauseRequested = true;
+    this.#triggers.setRunning(false);
     this.#clearWork();
     this.#shutdownWorker();
     this.#refs.clear();
@@ -269,6 +280,7 @@ export class ScriptSession {
   inspect(): void {
     this.#trustRequest++;
     this.#pauseRequested = true;
+    this.#triggers.setRunning(false);
     this.dismissTrust();
     this.#tasks = this.#tasks.filter((task) => {
       if (task.kind === "drop") return true;
@@ -292,8 +304,10 @@ export class ScriptSession {
         continue;
       }
       const scripts = this.#options.catalog.screens.get(instance.sourcePath);
+      const mountId = ++this.#nextMount;
       const mounted: MountedScreen = { key: instance.key, sourcePath: instance.sourcePath, rootItemId: instance.rootItemId,
-        scene: instance, contextId: `screen:${++this.#nextMount}:events`, scripts, loaded: false, loading: false,
+        scene: instance, contextId: `screen:${mountId}:events`, triggerContextId: `screen:${mountId}:dynamizations`,
+        scripts, loaded: false, loading: false,
         hasUnloadedHandler: scripts?.events.some(({ event, itemId, source }) =>
           event === "Unloaded" && itemId === instance.rootItemId && source !== undefined) ?? false };
       this.#rememberUnloadItems(mounted);
@@ -303,7 +317,15 @@ export class ScriptSession {
       if (next.get(key) === previous) continue;
       if (!this.#pauseRequested && previous.loaded) this.#appendEvent(previous, previous.rootItemId, "Unloaded");
       if (this.#worker) this.#tasks.push({ kind: "drop", contextId: previous.contextId });
+      if (this.#worker && previous.scripts?.dynamizations.length) {
+        this.#tasks.push({ kind: "drop", contextId: previous.triggerContextId });
+      }
       this.#retireStops(previous.contextId);
+      this.#retireStops(previous.triggerContextId);
+      this.#triggers.removeContext(previous.triggerContextId);
+    }
+    for (const [key, mounted] of next) {
+      if (this.#screens.get(key) !== mounted) this.#registerTriggers(mounted);
     }
     this.#screens = next;
     if (!this.#pauseRequested) this.#queueLoaded();
@@ -363,6 +385,7 @@ export class ScriptSession {
     if (!this.#worker) {
       if (!(this.#options.hasProductionPolicy ?? hasProductionScriptPolicy)()) {
         this.#pauseRequested = true;
+        this.#triggers.setRunning(false);
         this.#patch({ mode: "inspect", starting: false, pausing: false });
         this.#problem("script-policy-unavailable", "Run requires the production build's script security policy.");
         return;
@@ -382,12 +405,14 @@ export class ScriptSession {
         this.#worker = construction.state;
       } catch (error) {
         this.#pauseRequested = true;
+        this.#triggers.setRunning(false);
         this.#patch({ mode: "inspect", starting: false, pausing: false });
         this.#problem("script-worker-error", errorText(error));
         return;
       }
     }
     this.#queueLoaded();
+    this.#triggers.setRunning(true);
     this.#schedule();
   }
 
@@ -409,6 +434,45 @@ export class ScriptSession {
       if (task) this.#tasks.push(task);
     }
   }
+  #registerTriggers(instance: MountedScreen): void {
+    const scope = this.#options.store.screenScope(instance.sourcePath);
+    const targets: ScriptTriggerTarget[] = [];
+    for (const definition of instance.scripts?.dynamizations ?? []) {
+      const entry = { instanceKey: instance.key, contextId: instance.triggerContextId, scope, definition };
+      const task = this.#triggerInvocation(instance, entry);
+      if (!task) continue;
+      const { trigger } = definition;
+      if (trigger.kind === "unknown" || (trigger.kind === "cyclic" && scriptCycleMilliseconds(trigger.cycle) === undefined)) {
+        this.#problem("script-trigger-unknown", trigger.kind === "cyclic"
+          ? `Unsupported script cycle ${JSON.stringify(trigger.cycle)}.` : "Unsupported script trigger.", task.owner);
+      } else {
+        targets.push(entry);
+      }
+    }
+    if (targets.length) this.#triggers.add(targets);
+  }
+  #triggerInvocation(screen: MountedScreen, trigger: ScriptTriggerTarget): InvokeTask | undefined {
+    const { definition } = trigger;
+    if (!definition.moduleId || !definition.source) return undefined;
+    const origin = { contextId: trigger.contextId, moduleId: definition.moduleId, scope: trigger.scope,
+      exportName: definition.functionName, targetId: JSON.stringify([definition.itemId, definition.propertyPath]) };
+    const target: ScriptProblemTarget = { sourcePath: screen.sourcePath, itemId: definition.itemId,
+      itemPath: definition.itemPath, kind: "screen", property: definition.propertyPath.join("."), instanceKey: screen.key };
+    return {
+      kind: "invoke", invocation: { ...origin, kind: "screen", kindOfEntry: "trigger" },
+      owner: { ...origin, target, screen, trigger },
+    };
+  }
+  #nextTrigger(): InvokeTask | undefined {
+    for (let trigger = this.#triggers.next(); trigger; trigger = this.#triggers.next()) {
+      const screen = this.#screens.get(trigger.instanceKey);
+      if (screen?.triggerContextId === trigger.contextId) {
+        const task = this.#triggerInvocation(screen, trigger);
+        if (task) return task;
+      }
+      this.#triggers.discard(trigger);
+    }
+  }
 
   #queueLoaded(): void {
     for (const instance of this.#screens.values()) {
@@ -426,6 +490,7 @@ export class ScriptSession {
 
   #clearWork(): void {
     this.#tasks = [];
+    this.#triggers.reset();
     for (const instance of this.#screens.values()) {
       instance.loaded = false;
       instance.loading = false;
@@ -456,7 +521,7 @@ export class ScriptSession {
       new Error(errorText(error)))).finally(() => {
       state.draining = false;
       if (state === this.#worker && (this.#tasks.length > 0 || this.#refs.size > 0 ||
-          state.paused !== this.#pauseRequested)) this.#schedule();
+          state.paused !== this.#pauseRequested || this.#triggers.next() !== undefined)) this.#schedule();
     });
   }
 
@@ -476,7 +541,7 @@ export class ScriptSession {
       }
       if (this.#refs.size > 0) continue;
       if (this.#snapshot.starting && !paused) this.#patch({ starting: false });
-      const task = this.#tasks.shift();
+      const task = this.#tasks.shift() ?? (!paused ? this.#nextTrigger() : undefined);
       if (!task) return;
       if (task.kind === "drop") {
         await state.worker.dropContext(task.contextId);
@@ -552,14 +617,20 @@ export class ScriptSession {
   }
 
   async #invoke(state: WorkerState, { invocation, owner, loaded }: InvokeTask): Promise<void> {
+    const { trigger } = owner;
     if (this.#snapshot.disabled.has(scriptHandlerKey(invocation.moduleId, invocation.exportName))) {
       if (loaded) loaded.loaded = true;
+      if (trigger) this.#triggers.discard(trigger);
       return;
     }
     let programs: Map<string, CompiledScriptModule>;
     try { programs = this.#programs(invocation.moduleId); }
     catch (error) {
       if (loaded) loaded.loaded = true;
+      if (trigger) {
+        this.#triggers.discard(trigger);
+        this.#disable(owner);
+      }
       this.#problem("script-compilation-error", errorText(error), owner);
       return;
     }
@@ -583,11 +654,18 @@ export class ScriptSession {
       if (!isUnloading && this.#screens.get(screen.key) !== screen) return;
       const { snapshotItems } = screen.scene;
       const snapshot = isUnloading ? screen.unloadItems : snapshotItems?.(target.itemId);
-      if (!isUnloading && snapshotItems && !snapshot?.items.some(({ nodeId }) => nodeId === snapshot.itemId)) return;
+      if (!isUnloading && snapshotItems && !snapshot?.items.some(({ nodeId }) => nodeId === snapshot.itemId)) {
+        if (trigger) this.#triggers.discard(trigger);
+        return;
+      }
       if (snapshot) {
         const grant = this.#grantItems(state, owner.contextId, snapshot);
         current.invocation = { ...invocation, targetId: JSON.stringify([invocation.targetId, grant.id]), items: snapshot };
         current.admitted = { owner, itemAccess: grant.access };
+      }
+      if (trigger) {
+        const triggerData = this.#triggers.take(trigger, this.#scenarioStart);
+        if (triggerData) current.invocation = { ...current.invocation, triggerData };
       }
       const result = await state.worker.invokeScript(current.invocation);
       if (state === this.#worker && current.started) {
@@ -599,6 +677,7 @@ export class ScriptSession {
     } catch (error) {
       this.#stopped(state, error instanceof Error ? error : new Error(errorText(error)));
     } finally {
+      if (trigger && state === this.#worker) this.#triggers.finish(trigger);
       delete state.current;
     }
   }
@@ -607,9 +686,15 @@ export class ScriptSession {
     if (state !== this.#worker) return;
     const key = ownerKey(origin);
     if (origin.kind === "invoke" || origin.kind === "trigger") {
-      if (!state.current || state.current.started || ownerKey(state.current.invocation) !== key) return;
+      if (!state.current || state.current.started || ownerKey(state.current.invocation) !== key ||
+          (state.current.invocation.kindOfEntry ?? "invoke") !== origin.kind) return;
       state.current.started = true;
       if (state.current.loaded) state.current.loaded.loaded = true;
+      const { trigger } = state.current.admitted.owner;
+      if (trigger) {
+        this.#triggers.begin(trigger, origin.id);
+        state.current.admitted = { ...state.current.admitted, runId: origin.id };
+      }
       state.owners.set(key, state.current.admitted);
     } else if ((origin.kind !== "timer" || !state.paused) && state.owners.has(key)) {
       state.background.set(origin.id, origin);
@@ -623,12 +708,13 @@ export class ScriptSession {
         ownerKey(started) !== ownerKey(origin)) return;
     state.background.delete(origin.id);
     const admitted = state.owners.get(ownerKey(origin));
-    if (admitted) this.#applyReport(state, admitted, report, origin.source);
+    if (admitted) this.#applyReport(state, admitted, report, origin.source, origin);
   }
 
-  #applyReport(state: WorkerState, { owner, itemAccess }: AdmittedOwner, report: ScriptInvocationReport,
-    source: "script" | "timer"): boolean {
+  #applyReport(state: WorkerState, { owner, itemAccess, runId }: AdmittedOwner, report: ScriptInvocationReport,
+    source: "script" | "timer", background?: ScriptSliceOrigin): boolean {
     const { store } = this.#options;
+    const { screen, trigger } = owner;
     this.#appendTrace(owner, report.effects.traces);
     this.#recordProblems(report.effects.problems, owner);
     const itemWrites = this.#prepareItemWrites(owner, itemAccess, report.effects.itemWrites ?? []);
@@ -654,19 +740,33 @@ export class ScriptSession {
       staged.set(key, effect.value);
       writes.push({ ref, value: effect.value });
     }
+    if (trigger && this.#screens.get(screen.key) === screen && (!background || background.kind === "continuation")) {
+      this.#triggers.reads(trigger, report.effects.reads, background ? background.runId : runId, background !== undefined);
+    }
+    let ownTriggerWrite = false;
     for (const { ref, value } of writes) {
       if (state !== this.#worker) return false;
-      const applied = store.write(ref, value, source, owner.exportName);
+      const replay = trigger && { target: trigger, ownChange: this.#triggers.watches(trigger, ref) };
+      this.#replayingTrigger = replay;
+      let applied: ReturnType<TagStore["write"]>;
+      try { applied = store.write(ref, value, source, owner.exportName); }
+      finally { this.#replayingTrigger = undefined; }
+      ownTriggerWrite ||= replay?.ownChange === true;
       if (!applied.ok || store.read(ref)?.value !== value) {
         this.#mirrorDiverged(owner);
         return false;
       }
     }
-    const { screen } = owner;
+    if (ownTriggerWrite) this.#problem("own-trigger-write",
+      "The script wrote to one of its trigger tags. This write did not retrigger the script.", owner);
     if (itemWrites.length > 0 && state === this.#worker && this.#screens.get(screen.key) === screen) {
       screen.scene.applyItemWrites?.(itemWrites);
     }
     if (!report.ok) this.#problem("script-error", report.message, owner);
+    else if (trigger && !background && state === this.#worker && this.#screens.get(screen.key) === screen) {
+      const invalid = screen.scene.recordScriptResult?.(trigger.definition, report.value, this.#now());
+      if (typeof invalid === "string") this.#problem("script-result-rejected", invalid, owner);
+    }
     return true;
   }
 
@@ -712,6 +812,7 @@ export class ScriptSession {
     if (dropped > 0) this.#problem("script-invocations-dropped", `${dropped} queued script invocation${dropped === 1 ? " was" : "s were"} dropped.`);
     if (this.#restarts.length >= restartLimit) {
       this.#pauseRequested = true;
+      this.#triggers.setRunning(false);
       this.#patch({ mode: "inspect", starting: false, pausing: false, blocked: true });
       this.#problem("script-worker-restart-limit", "Run stopped after three worker interruptions within 30 seconds.");
     } else if (!this.#pauseRequested) {

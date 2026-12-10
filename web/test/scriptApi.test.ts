@@ -12,6 +12,7 @@ describe("the shared script API table", () => {
     expect(classifyScriptApi("Tags().Write", "call").returns).toBeUndefined();
     expect(classifyScriptApi("Screen.Items.Item", "call").returns).toBe("Screen.Items()");
     expect(classifyScriptApi("Faceplate.Items", "call").returns).toBe("Faceplate.Items()");
+    expect(classifyScriptApi("triggerDataSet", "call").returns).toBe("TriggerDataSet.Item()");
     expect(classifyScriptApi("item.Name", "read").path).toBe("Item.Name");
     expect(canonicalScriptApiPath("UIExtension.SysFct")).toBe("UIExtension.SysFct");
   });

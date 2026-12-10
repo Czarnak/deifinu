@@ -2,17 +2,19 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import type { KeyboardEvent, ReactNode } from "react";
 import type { BundleEntry, BundleFaceplate, BundleScenario, BundleTagTable } from "../bundle";
 import type { Bundle, ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
-import type { LiveResolver } from "../render/bindings";
+import type { LiveResolver, ScriptResult } from "../render/bindings";
 import { firstFlashPhases, useFlashClock, type FlashPhases } from "../render/bindings/flashClock";
 import type { TagRef, WriteResult } from "../render/bindings/tagStore";
 import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
+import { scriptItemWritableFields } from "../render/normalize";
 import { booleanValue } from "../render/normalize/values";
 import { buildViewScene, ScreenScene, updateViewScene } from "../render/view";
-import type { ScriptItemOverrides, ScriptSceneEvent, ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
+import type { ScriptItemOverrides, ScriptResults, ScriptSceneEvent, ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
 import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import { findTagUses } from "../render/view/tagUsage";
 import type { ScriptApiTarget } from "../scripts/scriptApiInventory";
-import type { ScriptCatalog, ScriptEvent } from "../scripts/scriptCatalog";
+import type { ScriptCatalog, ScriptDynamization, ScriptEvent } from "../scripts/scriptCatalog";
+import { normalizeScriptItemWrite } from "../scripts/scriptItemValues";
 import { ScriptSession, type ScriptProblemTarget, type ScriptScreenInstance, type ScriptTraceEntry } from "../scripts/scriptSession";
 import type { ScriptItemWrite } from "../scripts/scriptWorkerProtocol";
 import { strings } from "../strings";
@@ -303,12 +305,13 @@ function Wireframe({ screen, nodes, visibility, selected, showHidden, onSelect, 
   );
 }
 
-function Properties({ node, faceplates, view, screen, events, onSelectTag }: {
+function Properties({ node, faceplates, view, screen, events, scriptRuns, onSelectTag }: {
   node: ScreenNode;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   view?: ViewNode | undefined;
   screen?: RenderScreen | undefined;
   events?: readonly ScriptEvent[] | undefined;
+  scriptRuns?: Readonly<Record<string, ScriptResult>> | undefined;
   onSelectTag?: ((ref: TagRef) => void) | undefined;
 }) {
   const [propertyPane, setPropertyPane] = useState<"render" | "export">("render");
@@ -351,7 +354,7 @@ function Properties({ node, faceplates, view, screen, events, onSelectTag }: {
             </button>
           </div>
           {propertyPane === "render" ? <RenderProperties item={view?.item} screen={screen}
-            events={events} onSelectTag={onSelectTag} />
+            events={events} scriptRuns={scriptRuns} onSelectTag={onSelectTag} />
             : <pre>{JSON.stringify(node.properties, null, 2)}</pre>}
         </>
       )}
@@ -375,8 +378,9 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   resolveProperties?: ResolveRenderProperties, live?: LiveResolver) {
   let preview = scriptInitialPreview;
   let scriptOverrides: ScriptItemOverrides = new Map();
+  let scriptResults: ScriptResults = new Map();
   const build = () => renderScreen && model
-    ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && { resolver: live, scriptOverrides })
+    ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && { resolver: live, scriptOverrides, scriptResults })
     : undefined;
   let scene = build();
   let scriptScenes = scriptScenePlacements(scene, rootIds);
@@ -386,15 +390,23 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   let phases = firstFlashPhases;
   const listeners = new Set<() => void>();
 
+  function update(refs: readonly TagRef[], dirty: readonly string[] = []) {
+    return scene && model && live
+      ? updateViewScene(scene, model, entries, preview, live, refs, phases, dirty, scriptOverrides, scriptResults) : scene;
+  }
+
+  function currentEntries<T extends { sourcePath: string }>(entries: ReadonlyMap<string, T>): ReadonlyMap<string, T> {
+    if (!entries.size) return entries;
+    const current = new Map([...entries].filter(([id, entry]) => scene?.byId.get(id)?.item.sourcePath === entry.sourcePath));
+    return current.size < entries.size ? current : entries;
+  }
+
   function publish(next: ViewScene | undefined, elapsed: number | undefined = snapshot.lastUpdateMs): void {
     if (scene !== next) {
       scene = next;
       scriptScenes = scriptScenePlacements(scene, rootIds);
-      if (scriptOverrides.size) {
-        const current = new Map([...scriptOverrides].filter(([id, entry]) =>
-          scene?.byId.get(id)?.item.sourcePath === entry.sourcePath));
-        if (current.size < scriptOverrides.size) scriptOverrides = current;
-      }
+      scriptOverrides = currentEntries(next?.scriptOverrides ?? scriptOverrides);
+      scriptResults = currentEntries(scriptResults);
     }
     snapshot = { scene, language: live?.store.language, scriptScenes, ...(elapsed !== undefined && { lastUpdateMs: elapsed }) };
     for (const notify of listeners) notify();
@@ -404,7 +416,7 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
       listeners.add(onChange);
       const unsubscribe = live && model && live.store.subscribe((refs) => {
         const start = performance.now();
-        const updated = scene && updateViewScene(scene, model, entries, preview, live, refs, phases, [], scriptOverrides);
+        const updated = update(refs);
         publish(updated, performance.now() - start);
       });
       return () => { if (unsubscribe) unsubscribe(); listeners.delete(onChange); };
@@ -417,8 +429,7 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
     },
     setPhases(next: FlashPhases) {
       phases = next;
-      if (!scene || !model || !live) return;
-      const updated = updateViewScene(scene, model, entries, preview, live, [], phases, [], scriptOverrides);
+      const updated = update([]);
       if (updated !== scene) publish(updated);
     },
     snapshotItems(key: string, sourcePath: string, itemId: string) {
@@ -438,13 +449,43 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
       }
       if (!dirty.size) return;
       scriptOverrides = next;
-      publish(updateViewScene(scene, model, entries, preview, live, [], phases, [...dirty], next));
+      publish(update([], [...dirty]));
     },
-    clearScriptOverrides() {
-      if (!scene || !model || !live || !scriptOverrides.size) return;
-      const dirty = [...scriptOverrides.keys()];
+    recordScriptResult(key: string, target: ScriptDynamization, result: unknown, completedAt: number) {
+      const placement = scriptScenes.byKey.get(key);
+      const node = placement?.items.find(({ item }) => item.id === target.itemId);
+      const property = target.propertyPath.join(".");
+      if (!node) {
+        if (result !== undefined) return `Unsupported script dynamization property ${property}.`;
+        return;
+      }
+      const { id, item: { sourcePath } } = node;
+      const applicable = target.propertyPath.length === 1 && scriptItemWritableFields(node.item).includes(property);
+      const value = applicable ? normalizeScriptItemWrite(property, result) : undefined;
+      const prior = scriptResults.get(id)?.values;
+      const effectiveValue = value ?? prior?.[property]?.value;
+      scriptResults = new Map(scriptResults).set(id, { sourcePath,
+        values: { ...prior, [property]: { completedAt, ...(effectiveValue !== undefined && { value: effectiveValue }) } } });
+      const manual = scriptOverrides.get(id);
+      if (value !== undefined && manual && Object.hasOwn(manual.values, property)) {
+        const next = new Map(scriptOverrides);
+        const fields = Object.entries(manual.values).filter(([field]) => field !== property);
+        if (fields.length) next.set(id, { sourcePath, values: Object.fromEntries(fields) });
+        else next.delete(id);
+        scriptOverrides = next;
+      }
+      publish(update([], [id]));
+      if (result !== undefined && value === undefined) {
+        return applicable ? `Invalid script dynamization result for ${property}.`
+          : `Unsupported script dynamization property ${property}.`;
+      }
+    },
+    clearScriptValues() {
+      if (!scriptOverrides.size && !scriptResults.size) return;
+      const dirty = [...new Set([...scriptOverrides.keys(), ...scriptResults.keys()])];
       scriptOverrides = new Map();
-      publish(updateViewScene(scene, model, entries, preview, live, [], phases, dirty, scriptOverrides));
+      scriptResults = new Map();
+      publish(update([], dirty));
     },
   };
 }
@@ -494,6 +535,7 @@ function ScreenDocument({ screen, screenRootIds, faceplates, model, entries, sou
       key, sourcePath: screen.sourcePath, rootItemId,
       snapshotItems: (itemId) => session.snapshotItems(key, screen.sourcePath, itemId),
       applyItemWrites: (writes) => session.applyItemWrites(key, writes),
+      recordScriptResult: (target, result, completedAt) => session.recordScriptResult(key, target, result, completedAt),
     }));
     if (!instances.length) instances.push({ key: rootScriptInstance, sourcePath: screen.sourcePath, rootItemId: screen.root.id });
     scriptSession.setInstances(instances);
@@ -748,7 +790,7 @@ function ScreenDocument({ screen, screenRootIds, faceplates, model, entries, sou
       {live && <SimulatorControls key={scope} store={live.store} scope={scope} scenarios={scenarios}
         scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} lastUpdateMs={lastUpdateMs}
         onResetScripts={scriptSession && (() => {
-          session.clearScriptOverrides();
+          session.clearScriptValues();
           scriptSession.resetFromStore();
         })} />}
       <div className="screen-inspector__layout">
@@ -821,6 +863,7 @@ function ScreenDocument({ screen, screenRootIds, faceplates, model, entries, sou
           <Properties node={selected} faceplates={faceplates} view={selectedView}
             screen={selected.id === root.id ? scene?.screen : undefined}
             events={selectedEvents}
+            scriptRuns={scene?.scriptResults?.get(selected.id)?.values}
             onSelectTag={live ? (ref) => {
               setSelectedTag(live.store.resolve(ref));
               setUsage(undefined);

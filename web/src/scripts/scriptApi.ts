@@ -50,7 +50,7 @@ const calls: ScriptApiRule[] = [
   ...rules(members("HMIRuntime.Timers", ["SetTimeout", "SetInterval", "ClearTimeout", "ClearInterval"]), ["call"]),
   ...rules(["Screen.Items", "Screen.Items.Item"], ["call"], "tier1", { returns: "Screen.Items()" }),
   ...rules(["Faceplate.Items", "Faceplate.Items.Item"], ["call"], "tier1", { returns: "Faceplate.Items()" }),
-  ...rules(["TriggerDataSet.Item"], ["call"], "tier1", { returns: "TriggerDataSet.Item()" }),
+  ...rules(["TriggerDataSet", "TriggerDataSet.Item"], ["call"], "tier1", { returns: "TriggerDataSet.Item()" }),
   ...rules(members("HMIRuntime.UI.SysFct", [
     "OpenScreenInPopup", "ClosePopup", "ChangeScreen", "SetLanguage", "SetFocusOnElement",
   ]), ["call"]),

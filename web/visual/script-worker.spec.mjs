@@ -203,3 +203,22 @@ test("Loaded and InputFinished update unbound items with the typed value", async
   await page.getByRole("button", { name: "Run", exact: true }).click();
   await expect(readout).toHaveText("Ready for input");
 });
+
+test("cyclic scripts update their property and tag triggers receive the changed value", async ({ page }) => {
+  await openScriptDemo(page);
+  const clock = page.locator('[data-render-item="clock"]');
+  const readout = page.locator('[data-render-item="readout"]');
+  await expect(clock).toHaveText("Clock stopped");
+  await allowScriptDemo(page);
+  await expect(clock).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
+  const firstTick = await clock.textContent();
+  await expect(clock).not.toHaveText(firstTick);
+
+  const field = page.getByRole("textbox", { name: "Setpoint", exact: true });
+  await field.fill("27");
+  await field.press("Enter");
+  await expect(readout).toHaveText("27 accepted");
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  await expect(page.getByRole("row").filter({ hasText: /LastSetpoint.*0.*27.*Script.*RecordSetpoint/ })).toBeVisible();
+  await expect(readout).toHaveText("27 accepted");
+});

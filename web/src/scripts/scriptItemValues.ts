@@ -48,3 +48,8 @@ export function normalizeScriptItemWrite(property: string, value: unknown): Scri
       return undefined;
   }
 }
+
+/** Match how the export represents a literal text value before applying render properties. */
+export function scriptItemRenderValue(property: string, value: ScriptItemValue): unknown {
+  return property === "Text" || property === "AlternateText" ? { text: value } : value;
+}

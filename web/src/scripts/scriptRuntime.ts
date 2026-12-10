@@ -4,7 +4,7 @@ import type { ScalarTagValue } from "../render/bindings/tagInput";
 import type { StoreTagSample, TagRef, TagStore } from "../render/bindings/tagStore";
 import { canonicalScriptApiPath, classifyScriptApi, type ScriptApiContext, type ScriptApiOperation } from "./scriptApi";
 import { normalizeScriptItemWrite, scriptItemFields, type ScriptItemValue } from "./scriptItemValues";
-import type { ScriptItemsSnapshot, ScriptItemWrite } from "./scriptWorkerProtocol";
+import type { ScriptItemsSnapshot, ScriptItemWrite, ScriptTriggerTag } from "./scriptWorkerProtocol";
 
 const errorCode = { ok: 0, missing: 1, invalid: 2, offline: 3 } as const;
 const errorDescriptions = ["No error.", "Tag is unavailable.", "Value or operation is invalid.", "Not simulated."];
@@ -16,6 +16,7 @@ const own = Object.hasOwn;
 const create = Object.create;
 const assign = Object.assign;
 const clone = globalThis.structuredClone.bind(globalThis);
+const RuntimeDate = Date;
 const traceTime = Date.now.bind(Date);
 
 function append<T extends object>(list: T[], value: T): void {
@@ -136,8 +137,23 @@ export interface ScriptRuntimeContext {
     readonly Item: unknown;
   };
   itemArgument(nodeId: string): unknown;
+  triggerDataArgument(tags: readonly ScriptTriggerTag[]): ScriptTriggerDataSet;
   begin(slice: ScriptRuntimeSlice): ScriptRuntimeLease;
   run<T>(slice: ScriptRuntimeSlice, callback: () => T): ScriptRuntimeResult<T>;
+}
+
+interface ScriptTriggerDataItem {
+  readonly Name: string;
+  readonly Value: TagValue | undefined;
+  readonly HasChanged: boolean;
+  readonly QualityCode: number;
+  readonly TimeStamp: Date | 0;
+}
+
+interface ScriptTriggerDataSet {
+  (key: string | number): ScriptTriggerDataItem | undefined;
+  readonly Count: number;
+  Item(key: string | number): ScriptTriggerDataItem | undefined;
 }
 
 export interface ScriptTimerRequest {
@@ -221,8 +237,8 @@ export function createScriptRuntime(options: RuntimeOptions) {
           (typeof name === "object" && name !== null ? handles.get(name) : undefined) ?? "";
       }
 
-      function readTag(name: string): StoreTagSample | undefined {
-        const { slice, effects } = current();
+      function tagSample(name: string): StoreTagSample | undefined {
+        const { slice } = current();
         const sample = options.store.read({ scope: slice.scope, path: name });
         if (!sample) {
           trackProblem("unresolved-tag", `Tag ${JSON.stringify(name)} is unavailable.`);
@@ -232,7 +248,13 @@ export function createScriptRuntime(options: RuntimeOptions) {
           trackProblem("invalid-tag-value", `Read an array element of ${JSON.stringify(name)}.`);
           return undefined;
         }
-        append(effects.reads, sample.ref);
+        return sample;
+      }
+
+      function readTag(name: string): StoreTagSample | undefined {
+        const sample = tagSample(name);
+        if (!sample) return undefined;
+        append(current().effects.reads, sample.ref);
         return typeof sample.value === "object" ? { ...sample, value: clone(sample.value) } : sample;
       }
 
@@ -369,6 +391,29 @@ export function createScriptRuntime(options: RuntimeOptions) {
         return makeItem(path, () => current().slice.items?.node(nodeId));
       }
 
+      function triggerDataArgument(tags: readonly ScriptTriggerTag[]): ScriptTriggerDataSet {
+        const byName = create(null) as Record<string, ScriptTriggerDataItem | undefined>;
+        const rows: ScriptTriggerDataItem[] = [];
+        for (let index = 0; index < tags.length; index++) {
+          const tag = tags[index];
+          if (!tag) continue;
+          const row = makeObject("TriggerDataSet.Item()", { read: {
+            "TriggerDataSet.Item().Name": () => tag.name,
+            "TriggerDataSet.Item().Value": () => typeof tag.value === "object" ? clone(tag.value) : tag.value,
+            "TriggerDataSet.Item().HasChanged": () => tag.changed,
+            "TriggerDataSet.Item().QualityCode": () => tag.value === undefined ? 0 : goodQuality,
+            "TriggerDataSet.Item().TimeStamp": () => tag.value === undefined || tag.timeStamp === undefined
+              ? 0 : new RuntimeDate(tag.timeStamp),
+          } }) as ScriptTriggerDataItem;
+          append(rows, row);
+          byName[tag.name] = row;
+        }
+        const item = (key: unknown) => typeof key === "string" ? byName[key] :
+          typeof key === "number" && Number.isSafeInteger(key) && key >= 0 ? rows[key] : undefined;
+        return makeObject("TriggerDataSet", { read: { "TriggerDataSet.Count": () => rows.length },
+          call: { TriggerDataSet: item, "TriggerDataSet.Item": item } }) as ScriptTriggerDataSet;
+      }
+
       function makeTag(name: string, initial?: unknown): ScriptTag {
         let value: unknown = initial;
         let quality = 0;
@@ -391,7 +436,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
               const sample = readTag(name);
               value = sample?.value;
               quality = sample ? goodQuality : 0;
-              timestamp = sample ? new Date(options.timestampOf?.(sample.ref) ?? current().slice.startTime) : 0;
+              timestamp = sample ? new RuntimeDate(options.timestampOf?.(sample.ref) ?? current().slice.startTime) : 0;
               status = sample ? errorCode.ok : errorCode.missing;
               description = sample ? "" : `Tag ${JSON.stringify(name)} could not be read.`;
               return value;
@@ -485,7 +530,8 @@ export function createScriptRuntime(options: RuntimeOptions) {
       function shiftAndMask(source: unknown, target: unknown, shift: unknown, mask: unknown): number {
         const from = readTag(tagName(source));
         const name = tagName(target);
-        const to = readTag(name);
+        // The destination is type-checked but its value is not part of the calculation.
+        const to = tagSample(name);
         if (!from || !to) return errorCode.missing;
         const fromWidth = integerWidth(from.dataType);
         const toWidth = integerWidth(to.dataType);
@@ -565,6 +611,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
           Item: makeItem("Item", () => current().slice.items?.item),
         },
         itemArgument: (nodeId) => boundItem("Item", nodeId),
+        triggerDataArgument,
         begin,
         run<T>(slice: ScriptRuntimeSlice, callback: () => T): ScriptRuntimeResult<T> {
           const { effects, close } = begin(slice);
