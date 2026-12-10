@@ -150,7 +150,10 @@ M0 host methods: `host.info` returns `{appVersion, protocolVersion, mode: "deskt
   its request envelope. A delayed cancellation cannot stop the next read.
 - `host.tia.compile` takes `{device, save}` and returns the `hmi.compile` result of the attached project (state,
   counts, messages, `saved`, `notSavedReason`), including a compile with errors. It keeps the worker's error codes,
-  `project_modified` among them. A running compile cannot be cancelled, and no read runs beside it.
+  `project_modified` among them. A running compile cannot be cancelled, and no read runs beside it. The Read from
+  TIA Portal panel offers it as "Compile device…" after a confirmation. The "Save the project after compiling"
+  choice starts off and is remembered in the WebView's `localStorage`. After a save, the panel reads the current
+  workspace's screens again when that workspace is the live read of the compiled device.
 - While a read or compile runs, the host posts progress messages for its request id, in the worker protocol's form
   `{id, progress: {done, total, message}}`. They all arrive before the response.
 - The UI never passes a path: the project comes from the attach, and the workspace folder from the host.

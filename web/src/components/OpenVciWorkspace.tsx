@@ -159,7 +159,10 @@ export function OpenVciWorkspace({
     }
   };
 
-  const updateCompiledFolder = (folder: string | null, warning?: string | null): void => {
+  const updateCompiledFolder = (
+    folder: string | null,
+    warning?: string | null,
+  ): void => {
     setCompiledFolder(folder);
     if (warning) setProblem(warning);
   };
@@ -256,8 +259,11 @@ export function OpenVciWorkspace({
       <ReadFromTia
         transport={transport}
         disabled={busy !== null}
+        liveTarget={workspace?.liveTarget ?? null}
         onBusyChange={setLiveBusy}
-        onAttachmentChange={() => { if (workspace?.liveTarget) setCompiledFolder(null); }}
+        onAttachmentChange={() => {
+          if (workspace?.liveTarget) setCompiledFolder(null);
+        }}
         onRead={openRead}
       />
       <VciRegistryControls transport={transport} />
@@ -270,12 +276,15 @@ export function OpenVciWorkspace({
         <div className="vci-selection">
           <div className="vci-compiled">
             <label htmlFor="vci-compiled-folder">
-              {workspace.liveTarget ? "Saved folder for live compiled resources" : "Compiled project folder"}
+              {workspace.liveTarget
+                ? "Saved folder for live compiled resources"
+                : "Compiled project folder"}
             </label>
             {workspace.liveTarget && (
               <p className="muted">
-                Choose the Saved folder for {workspace.liveTarget.deviceName} ({workspace.liveTarget.softwareName})
-                in {workspace.liveTarget.projectPath}.
+                Choose the Saved folder for {workspace.liveTarget.deviceName} (
+                {workspace.liveTarget.softwareName}) in{" "}
+                {workspace.liveTarget.projectPath}.
               </p>
             )}
             <div className="vci-build">

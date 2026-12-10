@@ -39,6 +39,33 @@ export interface TiaRead {
   warnings: string[];
 }
 
+export interface TiaCompileMessage {
+  /** Nesting level, 0 for a top-level message. */
+  depth: number;
+  path: string | null;
+  description: string | null;
+  state: string | null;
+}
+
+export interface TiaCompile {
+  deviceName: string;
+  softwareName: string;
+  /** "Success", "Information", "Warning" or "Error". */
+  state: string;
+  errorCount: number;
+  warningCount: number;
+  durationMs: number;
+  messages: TiaCompileMessage[];
+  messagesTruncated: boolean;
+  /** Whether the project had unsaved changes before the compile. */
+  isModified: boolean;
+  becameModified: boolean;
+  saved: boolean;
+  /** With save chosen: why the project was not saved. */
+  notSavedReason: string | null;
+  warnings: string[];
+}
+
 export async function listTiaPortals(
   transport: HostTransport,
 ): Promise<TiaPortal[]> {
@@ -87,6 +114,24 @@ export function readFromTia(
     screens === "all"
       ? { device, screens: [], allScreens: true }
       : { device, screens, allScreens: false },
+    { timeoutMs: null, requestId, onProgress },
+  );
+}
+
+/**
+ * Compiles the device of the attached project; with save, the host saves the project after a compile without
+ * errors and refuses ("project_modified") when it already had unsaved changes. A compile cannot be cancelled.
+ */
+export function compileInTia(
+  transport: HostTransport,
+  requestId: string,
+  device: string,
+  save: boolean,
+  onProgress: (progress: HostProgress) => void,
+): Promise<TiaCompile> {
+  return transport.request<TiaCompile>(
+    "host.tia.compile",
+    { device, save },
     { timeoutMs: null, requestId, onProgress },
   );
 }

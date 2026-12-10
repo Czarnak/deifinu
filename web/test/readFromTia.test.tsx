@@ -9,7 +9,7 @@ import {
   type HostRequestOptions,
   type HostTransport,
 } from "../src/transport";
-import type { TiaRead } from "../src/transport/tiaLive";
+import type { TiaCompile, TiaRead } from "../src/transport/tiaLive";
 
 const project = "C:/Synthetic/Plant/Plant.ap21_1";
 const devices = [
@@ -57,6 +57,37 @@ let portals: { processId: number; projectPath: string | null; mode: string }[];
 let finishRead: ((value: TiaRead) => void) | null;
 let failRead: ((error: Error) => void) | null;
 let cancelCompletesRead: boolean;
+let attachedModified: boolean;
+let finishCompile: ((value: TiaCompile) => void) | null;
+let failCompile: ((error: Error) => void) | null;
+
+function compiled(overrides: Partial<TiaCompile> = {}): TiaCompile {
+  return {
+    deviceName: "Panel_A",
+    softwareName: "HMI_A",
+    state: "Success",
+    errorCount: 0,
+    warningCount: 0,
+    durationMs: 12_345,
+    messages: [],
+    messagesTruncated: false,
+    isModified: false,
+    becameModified: true,
+    saved: false,
+    notSavedReason: null,
+    warnings: [],
+    ...overrides,
+  };
+}
+
+function compilerMessages(count: number, state: string) {
+  return Array.from({ length: count }, (_, index) => ({
+    depth: index === 0 ? 0 : 1,
+    path: `Message ${index + 1}`,
+    description: null,
+    state,
+  }));
+}
 
 const transport: HostTransport = {
   mode: "desktop",
@@ -73,7 +104,7 @@ const transport: HostTransport = {
         return Promise.resolve({
           processId: 42,
           projectPath: project,
-          isModified: false,
+          isModified: attachedModified,
           devices,
           warnings: [],
         } as T);
@@ -88,9 +119,19 @@ const transport: HostTransport = {
         });
       case "host.tia.cancelRead":
         if (cancelCompletesRead) {
-          failRead?.(new HostError("cancelled", "Reading from TIA Portal was cancelled."));
+          failRead?.(
+            new HostError(
+              "cancelled",
+              "Reading from TIA Portal was cancelled.",
+            ),
+          );
         }
         return Promise.resolve({ cancelled: cancelCompletesRead } as T);
+      case "host.tia.compile":
+        return new Promise<T>((resolve, reject) => {
+          finishCompile = (value) => resolve(value as T);
+          failCompile = reject;
+        });
       default:
         return Promise.reject(new Error(`Unexpected request: ${method}`));
     }
@@ -106,6 +147,10 @@ beforeEach(() => {
   finishRead = null;
   failRead = null;
   cancelCompletesRead = true;
+  attachedModified = false;
+  finishCompile = null;
+  failCompile = null;
+  localStorage.clear();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -116,10 +161,24 @@ afterEach(() => {
   container.remove();
 });
 
-function render(onRead: (value: TiaRead) => void = () => undefined): void {
+const liveWorkspace = {
+  projectPath: project,
+  deviceName: "Panel_A",
+  softwareName: "HMI_A",
+};
+
+function render(
+  onRead: (value: TiaRead) => void = () => undefined,
+  liveTarget: typeof liveWorkspace | null = null,
+): void {
   flushSync(() =>
     root.render(
-      <ReadFromTia transport={transport} disabled={false} onRead={onRead} />,
+      <ReadFromTia
+        transport={transport}
+        disabled={false}
+        liveTarget={liveTarget}
+        onRead={onRead}
+      />,
     ),
   );
 }
@@ -222,8 +281,11 @@ it("cancels a running read without reporting an error", async () => {
   await vi.waitFor(() =>
     expect(container.textContent).toContain("Read cancelled."),
   );
-  expect(calls.find((call) => call.method === "host.tia.cancelRead")?.params).toEqual({
-    requestId: calls.find((call) => call.method === "host.tia.read")?.options?.requestId,
+  expect(
+    calls.find((call) => call.method === "host.tia.cancelRead")?.params,
+  ).toEqual({
+    requestId: calls.find((call) => call.method === "host.tia.read")?.options
+      ?.requestId,
   });
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(button(/Read whole device/).disabled).toBe(false);
@@ -233,18 +295,29 @@ it("keeps departed views from opening a workspace after a late success", async (
   const onRead = vi.fn();
   const onBusyChange = vi.fn();
   cancelCompletesRead = false;
-  flushSync(() => root.render(
-    <ReadFromTia transport={transport} disabled={false} onRead={onRead} onBusyChange={onBusyChange} />,
-  ));
+  flushSync(() =>
+    root.render(
+      <ReadFromTia
+        transport={transport}
+        disabled={false}
+        onRead={onRead}
+        onBusyChange={onBusyChange}
+      />,
+    ),
+  );
   flushSync(() => button(/^Read from TIA Portal$/).click());
-  await vi.waitFor(() => expect(button(/Read whole device/).disabled).toBe(false));
+  await vi.waitFor(() =>
+    expect(button(/Read whole device/).disabled).toBe(false),
+  );
   flushSync(() => button(/Read whole device/).click());
   expect(onBusyChange).toHaveBeenLastCalledWith(true);
   const pending = calls.find((call) => call.method === "host.tia.read");
   expect(pending?.options?.requestId).toBeTruthy();
 
   flushSync(() => root.render(null));
-  expect(calls.find((call) => call.method === "host.tia.cancelRead")?.params).toEqual({
+  expect(
+    calls.find((call) => call.method === "host.tia.cancelRead")?.params,
+  ).toEqual({
     requestId: pending?.options?.requestId,
   });
   finishRead?.({} as TiaRead);
@@ -261,8 +334,12 @@ it("keeps Cancel available when the request reaches the host before the read sta
 
   cancelCompletesRead = true;
   flushSync(() => button(/Cancel/).click());
-  await vi.waitFor(() => expect(container.textContent).toContain("Read cancelled."));
-  expect(calls.filter((call) => call.method === "host.tia.cancelRead")).toHaveLength(2);
+  await vi.waitFor(() =>
+    expect(container.textContent).toContain("Read cancelled."),
+  );
+  expect(
+    calls.filter((call) => call.method === "host.tia.cancelRead"),
+  ).toHaveLength(2);
 });
 
 it("lists another device's screens when the device changes", async () => {
@@ -315,4 +392,224 @@ it("says so when no TIA Portal has a project open", async () => {
       "No TIA Portal with an open project",
     ),
   );
+});
+
+function confirmCompile(): void {
+  flushSync(() => button(/Compile device/).click());
+  expect(container.textContent).toContain(
+    "Compile Panel_A (HMI_A) in Plant.ap21_1?",
+  );
+}
+
+function compileCall(): Call | undefined {
+  return calls.find((call) => call.method === "host.tia.compile");
+}
+
+it("compiles without saving after the confirmation and reminds to save", async () => {
+  await connect();
+  confirmCompile();
+  expect(container.textContent).toContain(
+    "hardware configuration and HMI software",
+  );
+  expect(checkbox("Save the project after compiling").checked).toBe(false);
+
+  flushSync(() => button(/^Compile$/).click());
+
+  expect(compileCall()?.params).toEqual({ device: "Panel_A", save: false });
+  expect(compileCall()?.options?.timeoutMs).toBeNull();
+  expect(container.textContent).toContain("Compiling Panel_A…");
+  flushSync(() =>
+    compileCall()?.options?.onProgress?.({
+      done: 0,
+      total: 1,
+      message: "Compiling HMI_A (TIA Portal may be busy for a while)",
+    }),
+  );
+  expect(container.textContent).toContain("1/1: Compiling HMI_A");
+  expect(button(/Cancel/).disabled).toBe(true);
+  expect(container.textContent).toContain("can't be stopped");
+
+  finishCompile?.(compiled());
+  await vi.waitFor(() =>
+    expect(container.textContent).toContain(
+      "Compiled Panel_A (HMI_A) in 12.3 s: Success, 0 errors, 0 warnings.",
+    ),
+  );
+  expect(container.textContent).toContain(
+    "Save the project in TIA Portal so Deifinu reads this compile.",
+  );
+  expect(calls.filter((call) => call.method === "host.tia.read")).toHaveLength(
+    0,
+  );
+});
+
+it("remembers the save choice, starting with off", async () => {
+  await connect();
+  confirmCompile();
+  flushSync(() => checkbox("Save the project after compiling").click());
+  flushSync(() => button(/^Cancel$/).click());
+  root.unmount();
+  root = createRoot(container);
+
+  await connect();
+  confirmCompile();
+
+  expect(checkbox("Save the project after compiling").checked).toBe(true);
+});
+
+it("refuses to compile and save a project with unsaved changes", async () => {
+  attachedModified = true;
+  await connect();
+  confirmCompile();
+  expect(button(/^Compile$/).disabled).toBe(false);
+
+  flushSync(() => checkbox("Save the project after compiling").click());
+
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "The project has unsaved changes",
+  );
+  expect(button(/^Compile$/).disabled).toBe(true);
+});
+
+it("shows every message of a failed compile and why it was not saved", async () => {
+  localStorage.setItem("deifinu.tia.saveAfterCompile", "true");
+  await connect();
+  confirmCompile();
+  flushSync(() => button(/^Compile$/).click());
+  expect(compileCall()?.params).toEqual({ device: "Panel_A", save: true });
+
+  finishCompile?.(
+    compiled({
+      state: "Error",
+      errorCount: 12,
+      messages: compilerMessages(12, "Error"),
+      notSavedReason:
+        "The compile reported errors, so the project was not saved.",
+    }),
+  );
+
+  await vi.waitFor(() => expect(container.textContent).toContain("Message 12"));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "so the project was not saved",
+  );
+  expect(container.textContent).not.toContain("Save the project in TIA Portal");
+  expect(container.textContent).not.toContain("Compiled and saved.");
+});
+
+it("shows the first messages of a compile without errors", async () => {
+  await connect();
+  confirmCompile();
+  flushSync(() => button(/^Compile$/).click());
+
+  finishCompile?.(
+    compiled({
+      state: "Warning",
+      warningCount: 12,
+      messages: compilerMessages(12, "Warning"),
+    }),
+  );
+
+  await vi.waitFor(() => expect(container.textContent).toContain("Message 10"));
+  expect(container.textContent).not.toContain("Message 11");
+  expect(container.textContent).toContain("2 more messages");
+});
+
+it("reads the last read again after compiling and saving", async () => {
+  const onRead = vi.fn();
+  localStorage.setItem("deifinu.tia.saveAfterCompile", "true");
+  render(onRead, liveWorkspace);
+  flushSync(() => button(/Read from TIA Portal/).click());
+  await vi.waitFor(() => expect(container.textContent).toContain("Overview"));
+  flushSync(() => checkbox("Overview").click());
+  flushSync(() => button(/Read 1 selected/).click());
+  finishRead?.(read);
+  await vi.waitFor(() => expect(onRead).toHaveBeenCalledTimes(1));
+
+  flushSync(() => button(/^Read from TIA Portal$/).click());
+  await vi.waitFor(() => expect(container.textContent).toContain("Overview"));
+  confirmCompile();
+  flushSync(() => button(/^Compile$/).click());
+  finishCompile?.(compiled({ saved: true }));
+
+  await vi.waitFor(() =>
+    expect(
+      calls.filter((call) => call.method === "host.tia.read"),
+    ).toHaveLength(2),
+  );
+  expect(
+    calls.filter((call) => call.method === "host.tia.read")[1]?.params,
+  ).toEqual({
+    device: "Panel_A",
+    screens: ["Overview"],
+    allScreens: false,
+  });
+  finishRead?.(read);
+  await vi.waitFor(() => expect(onRead).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() =>
+    expect(container.textContent).toContain(
+      "Compiled and saved. Read 2 screens from Panel_A (HMI_A).",
+    ),
+  );
+  expect(container.textContent).not.toContain("Save the project in TIA Portal");
+});
+
+it.each([
+  ["nothing was read", null, false],
+  ["the workspace is no longer the live read", null, true],
+  [
+    "the workspace is another device's live read",
+    { ...liveWorkspace, deviceName: "Panel_B" },
+    true,
+  ],
+])(
+  "does not read again when %s",
+  async (_, liveTarget: typeof liveWorkspace | null, readFirst: boolean) => {
+    localStorage.setItem("deifinu.tia.saveAfterCompile", "true");
+    const onRead = vi.fn();
+    render(onRead, liveTarget);
+    flushSync(() => button(/Read from TIA Portal/).click());
+    await vi.waitFor(() => expect(container.textContent).toContain("Overview"));
+    if (readFirst) {
+      flushSync(() => button(/Read whole device/).click());
+      finishRead?.(read);
+      await vi.waitFor(() => expect(onRead).toHaveBeenCalledTimes(1));
+      flushSync(() => button(/^Read from TIA Portal$/).click());
+      await vi.waitFor(() =>
+        expect(container.textContent).toContain("Overview"),
+      );
+    }
+    confirmCompile();
+    flushSync(() => button(/^Compile$/).click());
+
+    finishCompile?.(compiled({ saved: true }));
+
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain("Compiled and saved."),
+    );
+    expect(
+      calls.filter((call) => call.method === "host.tia.read"),
+    ).toHaveLength(readFirst ? 1 : 0);
+  },
+);
+
+it("reports a refused save and then offers no save until reconnecting", async () => {
+  localStorage.setItem("deifinu.tia.saveAfterCompile", "true");
+  await connect();
+  confirmCompile();
+  flushSync(() => button(/^Compile$/).click());
+
+  failCompile?.(
+    new HostError(
+      "project_modified",
+      "The project has unsaved changes, so Deifinu will not compile and save it.",
+    ),
+  );
+
+  await vi.waitFor(() =>
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "will not compile and save it",
+    ),
+  );
+  confirmCompile();
+  expect(button(/^Compile$/).disabled).toBe(true);
 });

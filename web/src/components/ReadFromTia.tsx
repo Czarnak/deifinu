@@ -4,10 +4,12 @@ import { HostError, type HostProgress, type HostTransport } from "../transport";
 import {
   attachToTia,
   cancelTiaRead,
+  compileInTia,
   listTiaPortals,
   listTiaScreens,
   readFromTia,
   type TiaAttachment,
+  type TiaCompile,
   type TiaPortal,
   type TiaRead,
   type TiaScreen,
@@ -17,9 +19,18 @@ interface ReadFromTiaProps {
   transport: HostTransport;
   /** True while the surrounding workspace view is busy. */
   disabled: boolean;
+  /** The live device the current workspace was read from, if any: a save after compiling re-reads it. */
+  liveTarget?: { projectPath: string; deviceName: string } | null;
   onAttachmentChange?: () => void;
   onBusyChange?: (busy: boolean) => void;
   onRead: (read: TiaRead) => void;
+}
+
+/** A device of the attached project whose screens are loaded. */
+interface DeviceView {
+  attachment: TiaAttachment;
+  device: string;
+  screens: TiaScreen[];
 }
 
 type Stage =
@@ -33,12 +44,47 @@ type Stage =
       device: string;
       screens: TiaScreen[] | null;
     }
-  | {
-      kind: "reading";
-      attachment: TiaAttachment;
-      device: string;
-      screens: TiaScreen[];
-    };
+  | ({ kind: "reading" } & DeviceView)
+  | ({ kind: "compiling" } & DeviceView);
+
+interface LastRead {
+  projectPath: string;
+  deviceName: string;
+  screens: "all" | string[];
+}
+
+/** Compiler messages shown for a compile without errors; a failed compile shows all of them. */
+const shownMessages = 10;
+const saveChoiceKey = "deifinu.tia.saveAfterCompile";
+
+/** The last "save after compiling" choice; off the first time (Q65d). */
+function rememberedSaveChoice(): boolean {
+  try {
+    return localStorage.getItem(saveChoiceKey) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function rememberSaveChoice(save: boolean): void {
+  try {
+    localStorage.setItem(saveChoiceKey, String(save));
+  } catch {
+    // Without storage the choice is not remembered; the compile itself is unaffected.
+  }
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function compileSummary(result: TiaCompile): string {
+  const seconds = (result.durationMs / 1000).toFixed(1);
+  return (
+    `Compiled ${result.deviceName} (${result.softwareName}) in ${seconds} s: ${result.state}, ` +
+    `${plural(result.errorCount, "error")}, ${plural(result.warningCount, "warning")}.`
+  );
+}
 
 function fileName(path: string): string {
   return path.split(/[\\/]/).at(-1) ?? path;
@@ -48,8 +94,8 @@ function screenLabel(screen: TiaScreen): string {
   return screen.group ? `${screen.group}/${screen.name}` : screen.name;
 }
 
-function stepText(progress: HostProgress | null): string {
-  if (!progress) return "Reading from TIA Portal…";
+function stepText(progress: HostProgress | null, waiting: string): string {
+  if (!progress) return waiting;
   const step =
     progress.total === null
       ? `${progress.done + 1}`
@@ -59,7 +105,12 @@ function stepText(progress: HostProgress | null): string {
 
 /** "Read from TIA": attach to a running TIA Portal, choose a device's screens, export them live. */
 export function ReadFromTia({
-  transport, disabled, onAttachmentChange, onBusyChange, onRead,
+  transport,
+  disabled,
+  liveTarget = null,
+  onAttachmentChange,
+  onBusyChange,
+  onRead,
 }: ReadFromTiaProps) {
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
@@ -69,22 +120,38 @@ export function ReadFromTia({
   const [problem, setProblem] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [confirmingCompile, setConfirmingCompile] = useState(false);
+  const [saveAfterCompile, setSaveAfterCompile] =
+    useState(rememberedSaveChoice);
+  const [compiled, setCompiled] = useState<{
+    result: TiaCompile;
+    save: boolean;
+  } | null>(null);
   const activeRead = useRef<string | null>(null);
+  const lastRead = useRef<LastRead | null>(null);
   const lifetime = useRef(0);
   const screenLoad = useRef(0);
-  const liveBusy = stage.kind === "listing" || stage.kind === "attaching" || stage.kind === "reading"
-    || (stage.kind === "attached" && stage.screens === null);
+  const liveBusy =
+    stage.kind === "listing" ||
+    stage.kind === "attaching" ||
+    stage.kind === "reading" ||
+    stage.kind === "compiling" ||
+    (stage.kind === "attached" && stage.screens === null);
 
   useEffect(() => {
     onBusyChange?.(liveBusy);
   }, [liveBusy, onBusyChange]);
 
-  useEffect(() => () => {
-    lifetime.current++;
-    const requestId = activeRead.current;
-    activeRead.current = null;
-    if (requestId) void cancelTiaRead(transport, requestId).catch(() => undefined);
-  }, [transport]);
+  useEffect(
+    () => () => {
+      lifetime.current++;
+      const requestId = activeRead.current;
+      activeRead.current = null;
+      if (requestId)
+        void cancelTiaRead(transport, requestId).catch(() => undefined);
+    },
+    [transport],
+  );
 
   const loadScreens = async (
     attachment: TiaAttachment,
@@ -95,6 +162,8 @@ export function ReadFromTia({
     setStage({ kind: "attached", attachment, device, screens: null });
     setChosen(new Set());
     setFilter("");
+    setConfirmingCompile(false);
+    setCompiled(null);
     try {
       const screens = await listTiaScreens(transport, device);
       if (lifetime.current !== owner || screenLoad.current !== request) return;
@@ -145,6 +214,7 @@ export function ReadFromTia({
     setProblem(null);
     setNotice(null);
     setWarnings([]);
+    setCompiled(null);
     try {
       const portals = (await listTiaPortals(transport)).filter(
         (portal) => portal.projectPath !== null,
@@ -172,26 +242,27 @@ export function ReadFromTia({
     }
   };
 
-  const read = async (screens: "all" | string[]): Promise<void> => {
-    if (stage.kind !== "attached" || !stage.screens || activeRead.current !== null) return;
+  /** Reads from TIA Portal; `before` (such as "Compiled and saved.") leads every notice of this read. */
+  const runRead = async (
+    from: DeviceView,
+    screens: "all" | string[],
+    before?: string,
+  ): Promise<void> => {
+    if (activeRead.current !== null) return;
     const requestId = crypto.randomUUID();
     activeRead.current = requestId;
-    const previous = stage;
-    setStage({
-      kind: "reading",
-      attachment: stage.attachment,
-      device: stage.device,
-      screens: stage.screens,
-    });
+    const lead = (text: string): string =>
+      before ? `${before} ${text}` : text;
+    setStage({ kind: "reading", ...from });
     setProgress(null);
     setCancelling(false);
     setProblem(null);
-    setNotice(null);
+    setNotice(before ?? null);
     try {
       const result = await readFromTia(
         transport,
         requestId,
-        stage.device,
+        from.device,
         screens,
         (progress) => {
           if (activeRead.current === requestId) setProgress(progress);
@@ -199,21 +270,116 @@ export function ReadFromTia({
       );
       if (activeRead.current !== requestId) return;
       onRead(result);
+      lastRead.current = {
+        projectPath: from.attachment.projectPath,
+        deviceName: result.deviceName,
+        screens,
+      };
       const count = result.exportedScreens.length;
       setNotice(
-        `Read ${count} screen${count === 1 ? "" : "s"} from ${result.deviceName} (${result.softwareName}).`,
+        lead(
+          `Read ${plural(count, "screen")} from ${result.deviceName} (${result.softwareName}).`,
+        ),
       );
       setWarnings(result.warnings);
       setStage({ kind: "idle" });
     } catch (error: unknown) {
       if (activeRead.current !== requestId) return;
       if (error instanceof HostError && error.code === "cancelled")
-        setNotice("Read cancelled.");
+        setNotice(lead("Read cancelled."));
       else setProblem(errorMessage(error));
-      setStage(previous);
+      setStage({ kind: "attached", ...from });
     } finally {
       if (activeRead.current === requestId) activeRead.current = null;
     }
+  };
+
+  const read = (screens: "all" | string[]): void => {
+    if (stage.kind !== "attached" || !stage.screens) return;
+    const { attachment, device } = stage;
+    void runRead({ attachment, device, screens: stage.screens }, screens);
+  };
+
+  /** After a save, the read that made the current workspace, when it was this device of this project (Q65e). */
+  const readAgain = (
+    from: DeviceView,
+    compiledDevice: string,
+  ): LastRead | null => {
+    const last = lastRead.current;
+    return last &&
+      last.projectPath === from.attachment.projectPath &&
+      last.deviceName === compiledDevice &&
+      liveTarget?.projectPath === last.projectPath &&
+      liveTarget.deviceName === last.deviceName
+      ? last
+      : null;
+  };
+
+  const compile = async (): Promise<void> => {
+    if (
+      stage.kind !== "attached" ||
+      !stage.screens ||
+      activeRead.current !== null
+    )
+      return;
+    const owner = lifetime.current;
+    const save = saveAfterCompile;
+    const from: DeviceView = {
+      attachment: stage.attachment,
+      device: stage.device,
+      screens: stage.screens,
+    };
+    setConfirmingCompile(false);
+    setCompiled(null);
+    setProblem(null);
+    setNotice(null);
+    setProgress(null);
+    setStage({ kind: "compiling", ...from });
+    try {
+      const result = await compileInTia(
+        transport,
+        crypto.randomUUID(),
+        from.device,
+        save,
+        (progress) => {
+          if (lifetime.current === owner) setProgress(progress);
+        },
+      );
+      if (lifetime.current !== owner) return;
+      const after: DeviceView = {
+        ...from,
+        attachment: {
+          ...from.attachment,
+          isModified: result.saved
+            ? false
+            : result.isModified || result.becameModified,
+        },
+      };
+      setCompiled({ result, save });
+      setWarnings(result.warnings);
+      setStage({ kind: "attached", ...after });
+      if (!result.saved) return;
+      const again = readAgain(after, result.deviceName);
+      if (again) await runRead(after, again.screens, "Compiled and saved.");
+      else setNotice("Compiled and saved.");
+    } catch (error: unknown) {
+      if (lifetime.current !== owner) return;
+      setProblem(errorMessage(error));
+      const refused =
+        error instanceof HostError && error.code === "project_modified";
+      setStage({
+        kind: "attached",
+        ...from,
+        attachment: refused
+          ? { ...from.attachment, isModified: true }
+          : from.attachment,
+      });
+    }
+  };
+
+  const chooseSave = (save: boolean): void => {
+    setSaveAfterCompile(save);
+    rememberSaveChoice(save);
   };
 
   const cancel = async (): Promise<void> => {
@@ -242,7 +408,20 @@ export function ReadFromTia({
 
   const busy = disabled || liveBusy;
   const view =
-    stage.kind === "attached" || stage.kind === "reading" ? stage : null;
+    stage.kind === "attached" ||
+    stage.kind === "reading" ||
+    stage.kind === "compiling"
+      ? stage
+      : null;
+  const saveRefused = saveAfterCompile && view?.attachment.isModified === true;
+  const compileResult = compiled?.result;
+  const messages =
+    compileResult?.state === "Error"
+      ? compileResult.messages
+      : compileResult?.messages.slice(0, shownMessages);
+  const moreMessages = compileResult
+    ? compileResult.messages.length - (messages?.length ?? 0)
+    : 0;
   const device = view?.attachment.devices.find(
     (candidate) => candidate.deviceName === view.device,
   );
@@ -274,6 +453,35 @@ export function ReadFromTia({
         </p>
       )}
       {notice && stage.kind !== "reading" && <p role="status">{notice}</p>}
+      {compiled && compileResult && stage.kind !== "compiling" && (
+        <div className="tia-compile-result">
+          <p>{compileSummary(compileResult)}</p>
+          {compileResult.notSavedReason && (
+            <p role="alert" className="alert">
+              {compileResult.notSavedReason}
+            </p>
+          )}
+          {!compiled.save && compileResult.state !== "Error" && (
+            <p>Save the project in TIA Portal so Deifinu reads this compile.</p>
+          )}
+          {messages && messages.length > 0 && (
+            <ul className="tia-compile-messages">
+              {messages.map((message, index) => (
+                <li key={index} style={{ paddingLeft: `${message.depth}em` }}>
+                  <strong>{message.state}</strong> {message.path}
+                  {message.description && `: ${message.description}`}
+                </li>
+              ))}
+            </ul>
+          )}
+          {(moreMessages > 0 || compileResult.messagesTruncated) && (
+            <small className="muted">
+              {moreMessages > 0 && `${plural(moreMessages, "more message")}. `}
+              See the compiler output in TIA Portal for all of them.
+            </small>
+          )}
+        </div>
+      )}
       {warnings.length > 0 && stage.kind !== "reading" && (
         <details>
           <summary>{warnings.length} warnings from TIA Portal</summary>
@@ -300,7 +508,11 @@ export function ReadFromTia({
               </option>
             ))}
           </select>
-          <button type="button" disabled={busy} onClick={() => void attach(stage.processId)}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void attach(stage.processId)}
+          >
             Connect
           </button>
           <button type="button" onClick={() => setStage({ kind: "idle" })}>
@@ -383,6 +595,13 @@ export function ReadFromTia({
                 </button>
                 <button
                   type="button"
+                  disabled={busy || confirmingCompile}
+                  onClick={() => setConfirmingCompile(true)}
+                >
+                  Compile device…
+                </button>
+                <button
+                  type="button"
                   disabled={busy}
                   onClick={() => setStage({ kind: "idle" })}
                 >
@@ -395,9 +614,70 @@ export function ReadFromTia({
               </small>
             </>
           )}
+          {confirmingCompile && stage.kind === "attached" && (
+            <div className="tia-compile-confirm">
+              <p>
+                Compile {view.device} ({device?.softwareName ?? view.device}) in{" "}
+                {fileName(view.attachment.projectPath)}? The compile covers the
+                device&apos;s hardware configuration and HMI software, and TIA
+                Portal marks the project modified. A large device can keep TIA
+                Portal busy for minutes.
+              </p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={saveAfterCompile}
+                  onChange={(event) => chooseSave(event.target.checked)}
+                />
+                Save the project after compiling
+              </label>
+              {saveRefused && (
+                <p role="alert" className="alert">
+                  The project has unsaved changes, so Deifinu will not save it.
+                  Save or discard your changes in TIA Portal first, then choose
+                  Read from TIA Portal again to reconnect, or compile without
+                  saving.
+                </p>
+              )}
+              <div className="vci-build">
+                <button
+                  type="button"
+                  disabled={busy || saveRefused}
+                  onClick={() => void compile()}
+                >
+                  Compile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingCompile(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+          {stage.kind === "compiling" && (
+            <div className="vci-build">
+              <span role="status">
+                {stepText(progress, `Compiling ${stage.device}…`)}
+              </span>
+              <button
+                type="button"
+                disabled
+                aria-describedby="tia-compile-note"
+              >
+                Cancel
+              </button>
+              <small id="tia-compile-note" className="muted">
+                A running compile can&apos;t be stopped.
+              </small>
+            </div>
+          )}
           {stage.kind === "reading" && (
             <div className="vci-build">
-              <span role="status">{stepText(progress)}</span>
+              <span role="status">
+                {stepText(progress, "Reading from TIA Portal…")}
+              </span>
               <button
                 type="button"
                 disabled={cancelling}
