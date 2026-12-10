@@ -123,7 +123,7 @@ export async function buildVciSession(
 interface VciSessionExport {
   fileName: string;
   graphics?: CompiledGraphicsReport | null;
-  archiveSha256?: string;
+  archiveSha256: string | null;
 }
 
 export async function exportVciSession(

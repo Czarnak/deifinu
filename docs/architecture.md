@@ -409,9 +409,9 @@ state across invocations. Static imports and literal dynamic imports resolve thr
 The offline mock reports `UpdateTag` and `ChangeDBName` as unavailable because both require PLC access.
 
 Bundles open in Inspect. Run requires permission tied to the SHA-256 of the script modules. A build from
-a desktop TIA read can enter Run automatically. A disk workspace still asks. On saving an archive, the
-desktop remembers a receipt for the exact saved bytes. Reopening that archive supplies desktop provenance
-to the same script-hash permission check.
+a desktop TIA read can enter Run automatically. The desktop remembers a receipt for the exact saved
+bytes when it exports an archive from a live TIA read. Reopening that archive supplies desktop
+provenance to the script-hash permission check. A disk workspace and archives exported from it still ask.
 
 Each invocation, timer, and resumed await has its own watchdog. A timeout stops that worker and disables
 the originating handler until the user enters Run again. The session stops after three interruptions in

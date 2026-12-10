@@ -4,6 +4,7 @@ using Deifinu.App.Bridge;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Vci;
 using Deifinu.Tests.Core;
 using Xunit;
 
@@ -167,18 +168,14 @@ public sealed class WorkspaceOperationTests : IDisposable
     }
 
     [Fact]
-    public void ExportReceiptsThePublishedArchiveAndKeepsTheCurrentViewer()
+    public void AnOfflineExportCarriesNoReceiptAndKeepsTheCurrentViewer()
     {
         var archivePath = Path.Combine(_root.FullName, "receipt.deifinu");
-        var screens = _root.CreateSubdirectory("offline/Panel/Screens");
-        File.WriteAllText(
-            Path.Combine(screens.FullName, "Main.screen.hmi.yml"),
-            "#Version: 2.0\nScreens:\n  Main:\n    ObjectType: HmiScreen\n"
-        );
+        var fixture = CreateArchiveWorkspace();
         using var bridge = new HostBridge(
             "0.0.1",
             () => new DoctorResult(),
-            () => Path.Combine(_root.FullName, "offline"),
+            () => fixture,
             new VciDesktopOptions(() => null, () => null, () => archivePath)
         );
         var workspace = Result(Send(bridge, "pick", HostMethods.PickVciWorkspace))
@@ -197,11 +194,42 @@ public sealed class WorkspaceOperationTests : IDisposable
             .GetProperty("archive");
 
         Assert.Equal("receipt.deifinu", archive.GetProperty("fileName").GetString());
+        Assert.True(File.Exists(archivePath));
+        Assert.Equal(JsonValueKind.Null, archive.GetProperty("archiveSha256").ValueKind);
+        Assert.True(ReadManifest(bridge, session).Ok);
+    }
+
+    [Fact]
+    public void ALiveOriginExportCarriesTheDigestOfTheSavedArchive()
+    {
+        var archivePath = Path.Combine(_root.FullName, "receipt.deifinu");
+        var project = Path.Combine(_root.CreateSubdirectory("project").FullName, "Sample.ap21_1");
+        var workspace = VciSessionDocument.ReadLive(CreateArchiveWorkspace(), project, ["Main"]);
+        using var bridge = new VciSessionBridge(
+            () => null,
+            new VciDesktopOptions(() => null, () => null, () => archivePath)
+        );
+        var attachment = Guid.NewGuid();
+        bridge.ChangeLiveAttachment(attachment);
+        var opened = JsonSerializer.SerializeToElement(
+            bridge.OpenHostWorkspace(workspace, new(attachment, project, "Panel", "HMI_RT"))
+        );
+        var request = RpcRequest.Create(
+            "export",
+            HostMethods.ExportVciSession,
+            new
+            {
+                workspaceId = opened.GetProperty("WorkspaceId").GetGuid(),
+                selected = new[] { "Main" },
+                excluded = Array.Empty<string>(),
+            }
+        );
+        var archive = Result(bridge.Export(request)).GetProperty("archive");
+
         Assert.Equal(
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(archivePath))),
             archive.GetProperty("archiveSha256").GetString()
         );
-        Assert.True(ReadManifest(bridge, session).Ok);
     }
 
     [Fact]
@@ -298,6 +326,17 @@ public sealed class WorkspaceOperationTests : IDisposable
             throw new InvalidOperationException("The fake export should have been cancelled.");
         };
         return entered;
+    }
+
+    private string CreateArchiveWorkspace()
+    {
+        var workspace = _root.CreateSubdirectory("archive-workspace");
+        var screens = workspace.CreateSubdirectory("Panel/Screens");
+        File.WriteAllText(
+            Path.Combine(screens.FullName, "Main.screen.hmi.yml"),
+            "#Version: 2.0\nScreens:\n  Main:\n    ObjectType: HmiScreen\n"
+        );
+        return workspace.FullName;
     }
 
     private HostBridge Bridge(

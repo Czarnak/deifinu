@@ -403,7 +403,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                         {
                             FileName = Path.GetFileName(archive.Path),
                             archive.Graphics,
-                            archive.ArchiveSha256,
+                            ArchiveSha256 = workspace.IsLive ? archive.ArchiveSha256 : null,
                         },
                         CompiledFolder = _compiledFolder,
                         CompiledWarning = compiledWarning,
