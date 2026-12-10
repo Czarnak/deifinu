@@ -177,7 +177,7 @@ internal sealed class OpennessLiveSession : IDisposable
             warnings.Add(LiveSessionRules.UnsavedChangesWarning);
         }
 
-        var (device, software) = FindDevice(attachment.Project, parameters.Device, warnings);
+        var (device, host, software) = FindDevice(attachment.Project, parameters.Device, warnings);
         var result = new HmiExportResult
         {
             DeviceName = device.Name,
@@ -227,12 +227,12 @@ internal sealed class OpennessLiveSession : IDisposable
     {
         var attachment = Ensure(parameters.ProcessId, projectPath);
         var warnings = new List<string>();
-        var (device, software) = FindDevice(attachment.Project, parameters.Device, warnings);
+        var (device, host, software) = FindDevice(attachment.Project, parameters.Device, warnings);
         var result = new HmiDefaultsProbeResult
         {
             DeviceName = device.Name,
             SoftwareName = software.Name,
-            DeviceType = DeviceType(device),
+            DeviceType = TypeIdentifier(device, host, warnings),
         };
         result.Warnings.AddRange(warnings);
         OpennessDefaultsProbe.Run(software, workFolder, result, context);
@@ -241,7 +241,7 @@ internal sealed class OpennessLiveSession : IDisposable
     }
 
     /// <summary>The one Unified device whose device or HMI software has this name.</summary>
-    private static (Device Device, HmiSoftware Software) FindDevice(
+    private static (Device Device, DeviceItem Host, HmiSoftware Software) FindDevice(
         Project project,
         string name,
         List<string> warnings
@@ -250,7 +250,7 @@ internal sealed class OpennessLiveSession : IDisposable
         var found = AllDevices(project)
             .SelectMany(device =>
                 UnifiedSoftware(device.DeviceItems, warnings)
-                    .Select(entry => (Device: device, entry.Software))
+                    .Select(entry => (Device: device, entry.Host, entry.Software))
             )
             .ToList();
         var matches = found
