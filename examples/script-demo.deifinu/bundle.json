@@ -1,0 +1,31 @@
+{
+  "$schema": "../../schema/bundle.schema.json",
+  "schemaVersion": "0.4",
+  "name": "Script runner demo",
+  "createdAt": "2026-12-10T00:00:00Z",
+  "source": {
+    "tiaVersion": "V21.1",
+    "project": null,
+    "hmiDevice": null,
+    "deviceType": null
+  },
+  "languages": [
+    "en-US"
+  ],
+  "registry": null,
+  "contents": {
+    "screens": [
+      "screens/Main.json"
+    ],
+    "sources": [
+      "source/Simulator/Screens/Main.screen.hmi.yml",
+      "source/Simulator/Screens/Main.screen.VirtualEventModule.hmi.js"
+    ],
+    "resources": [
+      "source/Simulator/HMI tags/Demo.hmi.yml"
+    ],
+    "lists": "lists/index.json",
+    "faceplates": [],
+    "scenarios": []
+  }
+}

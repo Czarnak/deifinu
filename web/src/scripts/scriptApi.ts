@@ -45,7 +45,7 @@ const calls: ScriptApiRule[] = [
   ...rules(members("Tags.CreateTagSet()", ["Read", "Write", "Add", "Remove"]), ["call"]),
   ...rules(members("Tags.SysFct", [
     "SetTagValue", "SetBitInTag", "ResetBitInTag", "InvertBitInTag", "IncreaseTag", "DecreaseTag",
-    "ShiftAndMask", "UpdateTag", "ChangeDBName",
+    "ShiftAndMask",
   ]), ["call"]),
   ...rules(["HMIRuntime.Trace", "HMIRuntime.GetDetailedErrorDescription"], ["call"]),
   ...rules(members("HMIRuntime.Math", ["RGB", "RGBWeb"]), ["call"]),
@@ -97,6 +97,7 @@ const unavailable: ScriptApiRule[] = [
     offlineResult: "error-code",
   }),
   ...rules([
+    "Tags.SysFct.ChangeDBName",
     "HMIRuntime.AlarmLogging.SysFct.ExportAlarmLog",
     "HMIRuntime.Audit.SysFct.ExportAuditLog",
     "HMIRuntime.Communication.SysFct.SendEmail",
@@ -107,6 +108,7 @@ const unavailable: ScriptApiRule[] = [
     "HMIRuntime.TagLogging.SysFct.ExportTagLog",
   ], ["call"], "not-simulated", { offlineResult: "never-settles" }),
   ...rules([
+    "Tags.SysFct.UpdateTag",
     "HMIRuntime.Connections.SysFct.ChangeConnection",
     "HMIRuntime.ParameterSetTypes",
     "HMIRuntime.ParameterSetTypes.Item",
@@ -166,7 +168,8 @@ export function classifyScriptApi(
   input: string, operation: ScriptApiOperation, context?: ScriptApiContext,
 ): ScriptApiRule {
   const path = canonicalScriptApiPath(input).replace(/^Faceplate\.Properties\.[^.]+$/, "Faceplate.Properties.*");
-  if (context === "faceplate" && /^HMIRuntime\.UI\.(?:SysFct|UserManagement\.SysFct)(?:\.|$)/.test(path)) {
+  if (context === "faceplate" && (path === "Tags.SysFct.ChangeDBName" ||
+      /^HMIRuntime\.UI\.(?:SysFct|UserManagement\.SysFct)(?:\.|$)/.test(path))) {
     return { path, operation, classification: "gap" };
   }
   const rule = table.get(`${operation} ${path}`) ?? (operation === "read" ? namespaces.get(path) : undefined);

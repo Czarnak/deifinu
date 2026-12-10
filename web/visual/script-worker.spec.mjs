@@ -4,6 +4,7 @@ import { build } from "vite";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const entry = fileURLToPath(new URL("./script-worker-probe.mjs", import.meta.url));
+const demoFolder = fileURLToPath(new URL("../../examples/script-demo.deifinu/", import.meta.url));
 const probeUrl = "/__deifinu_script_worker_probe__.js";
 let probe;
 
@@ -58,4 +59,22 @@ test("a blob worker isolates contexts and recovers when the watchdog stops a loo
   expect(result.watchdog.name).toBe("ScriptWorkerTimeoutError");
   expect(result.watchdog.elapsed).toBeLessThan(2_500);
   expect(result.recovered).toBe(1);
+});
+
+test("worker contexts share mirrored tags and a pending Promise does not stop another handler", async ({ page }) => {
+  await page.locator("input[webkitdirectory]").setInputFiles(demoFolder);
+  await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();
+  await expect(page.locator('[data-render-item="hold"]')).toContainText("Press and hold");
+  await expect(page.locator('[data-render-item="loop"]')).toContainText("Endless loop");
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runSimulationProbe());
+  const ref = { scope: "", path: "Counter" };
+  expect(result.first).toMatchObject({
+    ok: true, value: { calls: 1, before: 4, code: 0 },
+    effects: { reads: expect.arrayContaining([ref]), writes: [{ path: "Counter", ref, value: 5 }] },
+  });
+  expect(result.pending).toMatchObject({ ok: true });
+  expect(result.pending.value).toBeUndefined();
+  expect(result.second).toMatchObject({ ok: true, value: { calls: 1, before: 5, code: 0 } });
+  expect(result.gap).toMatchObject({ ok: false, message: expect.stringContaining("Tags.SysFct.Unavailable") });
+  expect(result.recovered).toMatchObject({ ok: true, value: { calls: 2, before: 15, code: 0 } });
 });

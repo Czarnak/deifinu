@@ -1,0 +1,6 @@
+#Version: 2.0
+Screens:
+  Main:
+    ObjectType: HmiScreen
+    Width: 450
+    Height: 165

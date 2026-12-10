@@ -28,6 +28,12 @@ export interface TagWrite {
   readonly source: WriteSource;
 }
 
+export interface TagMirrorValue {
+  readonly ref: TagRef;
+  readonly value: ScalarTagValue;
+  readonly timestamp: number;
+}
+
 interface Entry {
   ref: TagRef;
   sample: TagSample;
@@ -36,6 +42,7 @@ interface Entry {
   children: Map<string, Entry>;
   start: TagValue;
   current: TagValue;
+  timestamp?: number;
   inferred?: true;
   inferredLeafType?: string;
   inferenceConflict?: true;
@@ -277,6 +284,58 @@ export class TagStore {
     };
   }
 
+  tagTimestamp(ref: TagRef): number | undefined {
+    const root = this.entry(this.resolve(ref));
+    if (!root || root.inferenceConflict) return undefined;
+    const pending = [root];
+    let timestamp: number | undefined;
+    while (pending.length > 0) {
+      const entry = pending.pop()!;
+      if (entry.inferenceConflict) continue;
+      if (entry.timestamp !== undefined) timestamp = Math.max(timestamp ?? entry.timestamp, entry.timestamp);
+      for (const child of entry.children.values()) pending.push(child);
+    }
+    return timestamp;
+  }
+
+  /** Mirrors written leaf values, including leaves changed back to their starts. */
+  snapshotScriptValues(refs?: readonly TagRef[]): readonly TagMirrorValue[] {
+    const pending = refs === undefined
+      ? [...this.scopes.values()].flatMap((entries) => [...entries.values()])
+      : refs.map((ref) => this.entry(this.resolve(ref)));
+    const seen = new Set<Entry>();
+    const values: TagMirrorValue[] = [];
+    for (let index = 0; index < pending.length; index++) {
+      const entry = pending[index];
+      if (!entry || seen.has(entry) || entry.inferenceConflict) continue;
+      seen.add(entry);
+      for (const child of entry.children.values()) pending.push(child);
+      if (entry.children.size > 0 || typeof entry.current === "object" || entry.timestamp === undefined ||
+          (entry.ref.scope === SYSTEM_SCOPE && entry.ref.path === CURRENT_LANGUAGE)) continue;
+      values.push({ ref: entry.ref, value: entry.current, timestamp: entry.timestamp });
+    }
+    return values;
+  }
+
+  /** Apply a trusted mirror batch to canonical leaves using the ordinary write conversions. */
+  applyScriptValues(values: readonly TagMirrorValue[]): WriteResult {
+    const writes = new Map<Entry, ScalarTagValue>();
+    const timestamps = new Map<Entry, number>();
+    for (const { ref, value, timestamp } of values) {
+      const entry = this.entry(ref);
+      if (!entry || entry.ref.scope !== ref.scope || entry.ref.path !== ref.path || entry.children.size > 0 ||
+          (entry.ref.scope === SYSTEM_SCOPE && entry.ref.path === CURRENT_LANGUAGE) || timestamps.has(entry) ||
+          !Number.isFinite(timestamp) || timestamp < 0) {
+        return { ok: false, error: "The script tag mirror contains an invalid scalar update." };
+      }
+      const result = planWrite(entry, value, writes);
+      if (!result.ok) return result;
+      timestamps.set(entry, timestamp);
+    }
+    this.update(writes, "script", [], timestamps);
+    return ok;
+  }
+
   inferredTags(scope: string): readonly { ref: TagRef; dataType: string }[] {
     const entries = scope === BUNDLE_SCOPE ? this.global : this.scopes.get(scope);
     return [...new Set(entries?.values())].flatMap((entry) =>
@@ -364,6 +423,7 @@ export class TagStore {
     entry.sample = { ...entry.sample, value, startValue: String(value) };
     entry.start = value;
     entry.current = value;
+    entry.timestamp = Date.now();
     this.notify([ref]);
   }
 
@@ -495,13 +555,15 @@ export class TagStore {
     return parent;
   }
 
-  private update(writes: ReadonlyMap<Entry, TagValue>, source: WriteSource, changed: readonly TagRef[] = []): void {
+  private update(writes: ReadonlyMap<Entry, TagValue>, source: WriteSource,
+    changed: readonly TagRef[] = [], timestamps?: ReadonlyMap<Entry, number>): void {
     const refs = new Set(changed);
     const parents = new Set<Entry>();
     const time = Date.now();
     for (const [entry, value] of writes) {
+      entry.timestamp = timestamps?.get(entry) ?? time;
       if (entry.current === value) continue;
-      this.logEntries.push({ time, ref: entry.ref, oldValue: entry.current, newValue: value, source });
+      this.logEntries.push({ time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value, source });
       entry.current = value;
       if (value === entry.start) this.modified.delete(entry);
       else if (typeof value !== "object") this.modified.set(entry, value);

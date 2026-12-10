@@ -36,6 +36,44 @@ function fixture() {
 }
 
 describe("simulator tag store", () => {
+  it("mirrors canonical scalar leaves and authoritative write times", () => {
+    const main = fixture();
+    const worker = fixture();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(5_000);
+
+    expect(main.store.write(main.ref("Motor"), { Ready: true, Counter: 8 }).ok).toBe(true);
+    const values = main.store.snapshotScriptValues([main.ref("Motor"), main.ref("Motor.Ready")]);
+    expect(values).toEqual([
+      { ref: main.ref("Motor.Ready"), value: true, timestamp: 5_000 },
+      { ref: main.ref("Motor.Counter"), value: 8, timestamp: 5_000 },
+    ]);
+
+    clock.mockReturnValue(5_120);
+    worker.store.write(worker.ref("Motor.Ready"), true, "script");
+    expect(worker.store.applyScriptValues(values).ok).toBe(true);
+    expect(worker.store.read(worker.ref("Motor"))?.value).toEqual({ Ready: true, Counter: 8 });
+    expect(worker.store.tagTimestamp(worker.ref("Motor"))).toBe(5_000);
+    expect(worker.store.tagTimestamp(worker.ref("Motor.Ready"))).toBe(5_000);
+
+    clock.mockReturnValue(6_000);
+    main.store.reset(main.ref("Motor"));
+    expect(main.store.snapshotScriptValues()).toContainEqual({
+      ref: main.ref("Motor.Ready"), value: false, timestamp: 6_000,
+    });
+  });
+
+  it("rejects an invalid mirror batch without applying a preceding value", () => {
+    const { store, ref } = fixture();
+    const result = store.applyScriptValues([
+      { ref: ref("Speed"), value: 25, timestamp: 1_000 },
+      { ref: ref("Missing"), value: 25, timestamp: 1_000 },
+    ]);
+    expect(result.ok).toBe(false);
+    expect(store.read(ref("Speed"))?.value).toBe(5);
+    expect(store.tagTimestamp(ref("Speed"))).toBeUndefined();
+    expect(store.log).toEqual([]);
+  });
+
   it("uses each device's own starts and shares a device between its windows", () => {
     const { store, scope, ref } = fixture();
     expect(store.tableScope(tagsPath)).toBe(scope);

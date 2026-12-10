@@ -1,0 +1,196 @@
+import { describe, expect, it, vi } from "vitest";
+import type { BundleTag, BundleTagTable } from "../src/bundle/types";
+import { TagStore } from "../src/render/bindings/tagStore";
+import { createScriptRuntime, ScriptApiGap, type ScriptTimerRequest } from "../src/scripts/scriptRuntime";
+
+const slice = { scope: "", startTime: 50 };
+const scalar = (name: string, dataType: string, startValue: string): BundleTag => ({ name, dataType, startValue, members: [] });
+const tables: BundleTagTable[] = [{
+  name: "Synthetic",
+  path: "Synthetic.hmi.yml",
+  tags: [
+    scalar("Bit", "Bool", "false"), scalar("Counter", "DInt", "4"), scalar("Long", "LInt", "0"),
+    scalar("Unsigned", "UInt", "0"), scalar("Source", "Int", "72"), scalar("Target", "Int", "0"),
+    scalar("Flags", "Word", "0"),
+    { name: "Record", dataType: "Struct", members: [
+      scalar("Active", "Bool", "false"),
+      { name: "Nested", dataType: "Struct", members: [scalar("Ready", "Bool", "false")] },
+    ] },
+    { name: "Array", dataType: "RefArray", members: [scalar("0", "Int", "8"), scalar("1", "Int", "9")] },
+  ],
+}];
+
+function fixture() {
+  const store = new TagStore(tables);
+  const context = createScriptRuntime({ store }).createContext("screen");
+  return { store, context };
+}
+
+describe("Tier 1 script runtime", () => {
+  it("uses buffered tag values and returns canonical writes under the original in-scope paths", () => {
+    const store = new TagStore(tables);
+    const context = createScriptRuntime({ store, timestampOf: ({ path }) => path === "Counter" ? 600 : undefined })
+      .createContext("screen");
+    const result = context.run(slice, () => {
+      const { Tags } = context.globals;
+      const tag = Tags.Item("Counter");
+      const before = tag.Read();
+      expect(tag.Name).toBe("Counter");
+      expect(tag.Quality).toBe(0xc0);
+      expect(tag.QualityCode).toBe(0xc0);
+      expect(tag.TimeStamp).toEqual(new Date(600));
+      tag.Value = "12";
+      expect(store.read({ ...slice, path: "Counter" })?.value).toBe(4);
+      expect(tag.Write()).toBe(0);
+      expect(tag.LastError).toBe(0);
+      return before;
+    });
+    expect(result).toMatchObject({
+      ok: true, value: 4, effects: {
+        reads: [{ scope: "", path: "Counter" }],
+        writes: [{ path: "Counter", ref: { scope: "", path: "Counter" }, value: 12 }],
+      },
+    });
+  });
+
+  it("handles all tag system functions with exact signed, unsigned, mask and device-only behavior", () => {
+    const { store, context } = fixture();
+    const result = context.run(slice, () => {
+      const sys = context.globals.Tags.SysFct;
+      expect(sys.SetTagValue("Counter", 6)).toBe(0);
+      expect(sys.IncreaseTag("Counter", 7)).toBe(0);
+      expect(sys.DecreaseTag("Counter", 5)).toBe(0);
+      expect(sys.SetBitInTag("Long", 63)).toBe(0);
+      expect(store.read({ scope: "", path: "Long" })?.value).toBe("-9223372036854775808");
+      expect(sys.ResetBitInTag("Long", 63)).toBe(0);
+      expect(sys.InvertBitInTag(context.globals.Tags("Long"), 63)).toBe(0);
+      expect(sys.InvertBitInTag("Long", 64)).not.toBe(0);
+      expect(sys.SetBitInTag("Unsigned", 0)).not.toBe(0);
+      expect(sys.SetBitInTag("Flags", 15)).toBe(0);
+      expect(sys.ShiftAndMask("Source", "Target", 3, 2478)).toBe(0);
+      expect(store.read({ scope: "", path: "Target" })?.value).toBe(8);
+      expect(sys.ShiftAndMask("Source", "Target", -1, 0xffff)).toBe(0);
+      expect(sys.ShiftAndMask("Source", "Counter", 0, 0xffff)).not.toBe(0);
+      expect(sys.UpdateTag(7)).not.toBe(0);
+      expect(sys.ChangeDBName("SyntheticData", "SyntheticBlock")).toBeInstanceOf(Promise);
+    });
+    expect(result.ok).toBe(true);
+    expect(store.read({ scope: "", path: "Counter" })?.value).toBe(8);
+    expect(store.read({ scope: "", path: "Unsigned" })?.value).toBe(0);
+    expect(store.read({ scope: "", path: "Flags" })?.value).toBe(32768);
+    expect(store.read({ scope: "", path: "Target" })?.value).toBe(144);
+    expect(result.effects.problems.filter(({ code }) => code === "not-simulated")).toHaveLength(2);
+  });
+
+  it("reports missing tags without throwing, supports scalar paths, and refuses whole arrays", () => {
+    const { context } = fixture();
+    const result = context.run(slice, () => {
+      const { Tags, HMIRuntime } = context.globals;
+      const missing = Tags("Absent");
+      expect(missing.Read()).toBeUndefined();
+      expect(missing.TimeStamp).toBe(0);
+      expect(missing.LastError).not.toBe(0);
+      expect(missing.ErrorDescription).toContain("Absent");
+      expect(HMIRuntime.GetDetailedErrorDescription(missing.LastError)).toMatch(/unavailable/i);
+      expect(missing.Write(true)).not.toBe(0);
+      expect(Tags("Record.Active").Write(true)).toBe(0);
+      expect(Tags("Array[1]").Read()).toBe(9);
+      expect(Tags("Array").Read()).toBeUndefined();
+      expect(Tags("Array").Write({ "0": 12 })).not.toBe(0);
+    });
+    if (!result.ok) throw new Error("Structured tag invocation failed.", { cause: result.error });
+    expect(result.effects.problems.map(({ code }) => code)).toEqual([
+      "unresolved-tag", "unresolved-tag", "invalid-tag-value", "invalid-tag-value",
+    ]);
+  });
+
+  it("reads and writes TagSets through stable handles and resolves an alias per invocation", () => {
+    const { store } = fixture();
+    store.registerInstance("first", [], "", { Member: "Source" });
+    store.registerInstance("second", [], "", { Member: "Target" });
+    const context = createScriptRuntime({ store }).createContext("faceplate");
+    const first = context.run({ ...slice, scope: "first" }, () => {
+      const tags = context.globals.Tags.CreateTagSet(["Member"]);
+      tags.Read();
+      expect(tags.Count).toBe(1);
+      expect(tags.Item(0)?.Value).toBe(72);
+      const [counter] = tags.Add([["Counter", 7]]);
+      expect(counter?.Value).toBe(7);
+      tags.Remove("Counter");
+      expect(tags.Item("Counter")).toBeUndefined();
+      const member = tags("Member")!;
+      member.Value = 11;
+      tags.Write();
+      return member;
+    });
+    expect(first).toMatchObject({
+      ok: true, effects: { writes: [{ path: "Member", ref: { scope: "", path: "Source" }, value: 11 }] },
+    });
+    if (!first.ok) throw new Error("The first invocation failed.");
+    const second = context.run({ ...slice, scope: "second" }, () => first.value.Read());
+    expect(second).toMatchObject({ ok: true, value: 0, effects: { reads: [{ scope: "", path: "Target" }] } });
+  });
+
+  it("keeps local edits to a structured Read result out of the tag store", () => {
+    const { store, context } = fixture();
+    const result = context.run(slice, () => {
+      const record = context.globals.Tags("Record").Read();
+      if (typeof record !== "object" || typeof record.Nested !== "object") {
+        throw new Error("Expected a nested record value.");
+      }
+      const local = record.Nested as { Ready: boolean };
+      local.Ready = true;
+      return local.Ready;
+    });
+    expect(result).toMatchObject({ ok: true, value: true, effects: {
+      reads: [{ scope: "", path: "Record" }], writes: [],
+    } });
+    expect(store.read({ scope: "", path: "Record.Nested.Ready" })?.value).toBe(false);
+    expect(store.read({ scope: "", path: "Record" })?.value).toEqual({ Active: false, Nested: { Ready: false } });
+    expect(store.log).toEqual([]);
+  });
+
+  it("rejects unknown API keys and one-key lookalikes without affecting the next invocation", () => {
+    const { context } = fixture();
+    const first = context.run(slice, () => {
+      const root = context.globals.HMIRuntime as unknown as Record<string, unknown>;
+      return root["Tags.SysFct.SetTagValue"];
+    });
+    expect(first.ok).toBe(false);
+    if (!first.ok) {
+      expect(first.error).toBeInstanceOf(ScriptApiGap);
+      expect(first.error).toMatchObject({ path: "HMIRuntime[Tags.SysFct.SetTagValue]" });
+    }
+    const second = context.run(slice, () => context.globals.Tags("Counter").Read());
+    expect(second).toMatchObject({ ok: true, value: 4 });
+  });
+
+  it("stops a faceplate invocation at the documented database name restriction", () => {
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("faceplate");
+    const result = context.run(slice, () => context.globals.Tags.SysFct.ChangeDBName("SyntheticData", "SyntheticBlock"));
+    expect(result).toMatchObject({ ok: false, error: { path: "Tags.SysFct.ChangeDBName" } });
+    expect(result.effects.problems).toEqual([]);
+  });
+
+  it("records trace severity, packs colors, and delegates timer creation and cancellation", () => {
+    const store = new TagStore(tables);
+    const fired = vi.fn();
+    const schedule = vi.fn<(timer: ScriptTimerRequest) => number>().mockReturnValue(3);
+    const clearTimer = vi.fn();
+    const context = createScriptRuntime({ store, schedule, clearTimer }).createContext("screen");
+    const result = context.run(slice, () => {
+      const { HMIRuntime } = context.globals;
+      HMIRuntime.Trace("Synthetic trace", 2);
+      expect(HMIRuntime.Math.RGB(1, 2, 3)).toBe(0xff010203);
+      expect(HMIRuntime.Math.RGBWeb(0x040506, 127)).toBe(0x7f040506);
+      const first = HMIRuntime.Timers.SetTimeout(fired, 200);
+      const second = HMIRuntime.Timers.SetInterval(fired, 500);
+      HMIRuntime.Timers.ClearTimeout(first);
+      HMIRuntime.Timers.ClearInterval(second);
+    });
+    expect(result).toMatchObject({ ok: true, effects: { traces: [{ message: "Synthetic trace", severity: 2 }] } });
+    expect(schedule).toHaveBeenNthCalledWith(1, { callback: fired, context, delay: 200, repeat: false, slice });
+    expect(schedule).toHaveBeenNthCalledWith(2, { callback: fired, context, delay: 500, repeat: true, slice });
+    expect(clearTimer).toHaveBeenCalledWith(3, context);
+  });
+});

@@ -1,9 +1,9 @@
-import { compileScriptFactory } from "../src/scripts/compileScriptFactory.ts";
+import { compileScriptModule } from "../src/scripts/compileScriptFactory.ts";
 import { ScriptWorker } from "../src/scripts/scriptWorker.ts";
 
 const browser = globalThis;
 
-const source = compileScriptFactory(`
+const source = compileScriptModule(`
 let calls = 0;
 export function increment() {
   return ++calls;
@@ -117,4 +117,37 @@ async function runWorkerProbe() {
   }
 }
 
-browser.deifinuScriptProbe = { checkPolicy, runWorkerProbe };
+async function runSimulationProbe() {
+  const runner = new ScriptWorker();
+  const moduleId = "simulation";
+  const ref = { scope: "", path: "Counter" };
+  const invoke = (contextId, exportName) => runner.invokeScript({ contextId, moduleId, kind: "screen", scope: "", exportName });
+  try {
+    await runner.initialize({
+      startTime: 1_000,
+      tables: [{ path: "Demo.hmi.yml", name: "Demo", tags: [{ name: "Counter", dataType: "Int", members: [] }] }],
+      values: [{ ref, value: 4, timestamp: 1_000 }],
+    });
+    await runner.load(moduleId, compileScriptModule(`
+      let calls = 0;
+      export function step() {
+        const before = Tags('Counter').Read();
+        const code = Tags.SysFct.IncreaseTag('Counter', 1);
+        return { calls: ++calls, before, code };
+      }
+      export function suspend() { return new Promise(() => {}); }
+      export async function gap() { Tags.SysFct.Unavailable('Counter'); }
+    `));
+    const first = await invoke("first", "step");
+    const pending = await invoke("first", "suspend");
+    const second = await invoke("second", "step");
+    const gap = await invoke("first", "gap");
+    await runner.synchronize({ values: [{ ref, value: 15, timestamp: 1_500 }] });
+    const recovered = await invoke("first", "step");
+    return { first, pending, second, gap, recovered };
+  } finally {
+    runner.terminate();
+  }
+}
+
+browser.deifinuScriptProbe = { checkPolicy, runWorkerProbe, runSimulationProbe };

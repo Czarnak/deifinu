@@ -1,0 +1,9 @@
+#Version: 2.0
+TagTables:
+  Demo:
+    ObjectType: HmiTagTable
+    Tags:
+      Pressed:
+        ObjectType: HmiSimpleTag
+        DataType: Bool
+        StartValue: False

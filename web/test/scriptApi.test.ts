@@ -18,7 +18,7 @@ describe("the shared script API table", () => {
 
   it.each([
     "SetTagValue", "SetBitInTag", "ResetBitInTag", "InvertBitInTag", "IncreaseTag", "DecreaseTag",
-    "ShiftAndMask", "UpdateTag", "ChangeDBName",
+    "ShiftAndMask",
   ])("exposes exactly the declared call operation for Tags.SysFct.%s", (member) => {
     const path = `Tags.SysFct.${member}`;
     expect(classifyScriptApi(path, "call").classification).toBe("tier1");
@@ -43,6 +43,12 @@ describe("the shared script API table", () => {
   });
 
   it("distinguishes known synchronous and Promise-returning offline calls", () => {
+    expect(classifyScriptApi("Tags.SysFct.UpdateTag", "call", "screen")).toMatchObject({
+      classification: "not-simulated", offlineResult: "error-code",
+    });
+    expect(classifyScriptApi("HMIRuntime.Tags.SysFct.ChangeDBName", "call", "screen")).toMatchObject({
+      classification: "not-simulated", offlineResult: "never-settles",
+    });
     expect(classifyScriptApi("HMIRuntime.FileSystem.ReadFile", "call")).toMatchObject({
       classification: "not-simulated", offlineResult: "never-settles",
     });
@@ -64,6 +70,8 @@ describe("the shared script API table", () => {
     expect(classifyScriptApi("UI.SysFct.LogOff", "call", "screen").classification).toBe("simulated-user");
     expect(classifyScriptApi("HMIRuntime.UserManagement.HasUserRole", "call").classification).toBe("simulated-user");
     expect(classifyScriptApi("Tags.SysFct.SetTagValue", "call", "faceplate").classification).toBe("tier1");
+    expect(classifyScriptApi("Tags.SysFct.ChangeDBName", "call", "faceplate").classification).toBe("gap");
+    expect(classifyScriptApi("Tags.SysFct.UpdateTag", "call", "faceplate").classification).toBe("not-simulated");
   });
 
   it("keeps faceplate interface names out of the classified path and permits reads only", () => {

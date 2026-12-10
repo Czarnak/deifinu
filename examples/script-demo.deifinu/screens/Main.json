@@ -1,0 +1,85 @@
+{
+  "name": "Main",
+  "sourcePath": "Simulator/Screens/Main.screen.hmi.yml",
+  "width": 450,
+  "height": 165,
+  "diagnostics": [],
+  "root": {
+    "id": "main",
+    "name": "Main",
+    "objectType": "HmiScreen",
+    "kind": "screen",
+    "visible": true,
+    "faceplateType": null,
+    "geometry": null,
+    "properties": {
+      "BackColor": "#f1f5f8"
+    },
+    "children": [
+      {
+        "id": "hold",
+        "name": "Hold",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 42,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 42,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Press and hold",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Hold_OnDown"
+            },
+            "Up": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Hold_OnUp"
+            }
+          }
+        }
+      },
+      {
+        "id": "loop",
+        "name": "Loop",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 42,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 42,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Endless loop",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Loop_OnDown"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

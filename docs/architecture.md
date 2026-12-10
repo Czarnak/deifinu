@@ -403,6 +403,11 @@ by script, with a link to the affected item where available. Its JSON export inc
 counts grouped by script. One table records operation support for the inventory and the worker, based on the
 [WinCC Unified V21 JavaScript object model](https://docs.tia.siemens.cloud/r/en-us/v21/wincc-unified-javascript-object-model-rt-unified).
 
+The worker mirrors the simulator's TagStore. It receives canonical scalar values and their write times,
+and resolves aliases and conversions with the same code as the app. A script context keeps its module
+state across invocations. Static imports and literal dynamic imports resolve through the bundle catalog.
+The offline mock reports `UpdateTag` and `ChangeDBName` as unavailable because both require PLC access.
+
 ## Accessibility and installation
 
 - Plain-language UI; English strings live in one module so the UI can be translated.
