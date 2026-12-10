@@ -2,12 +2,39 @@ import InlineScriptWorker from "./scriptWorkerBootstrap?worker&inline";
 import type { CompiledScriptModule } from "./compileScriptFactory";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "./scriptTagMirror";
 import type {
-  ScriptCommand, ScriptInvocation, ScriptInvocationReport, ScriptTimerOrigin, ScriptTimerReport, ScriptWorkerRequest,
+  ScriptCommand, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerRequest,
 } from "./scriptWorkerProtocol";
 
-export type { ScriptInvocation, ScriptInvocationReport, ScriptTimerReport } from "./scriptWorkerProtocol";
+export type { ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin } from "./scriptWorkerProtocol";
 
 const requestTimeoutMs = 2_000;
+const watchdogTickMs = 100;
+const watchdogLateMs = 250;
+
+export interface ScriptWorkerObserver {
+  onBegin?(origin: ScriptSliceOrigin): void;
+  onBackgroundReport?(origin: ScriptSliceOrigin, report: ScriptInvocationReport): void;
+  onStopped?(error: Error, origin: ScriptSliceOrigin | undefined): void;
+}
+
+function watch(expire: () => void): () => void {
+  let started = performance.now();
+  let scheduled = started;
+  function tick() {
+    const now = performance.now();
+    if (now - scheduled > watchdogTickMs + watchdogLateMs) {
+      // The window might have been minimized. Give the worker a fresh active window.
+      started = now;
+    } else if (now - started >= requestTimeoutMs) {
+      expire();
+      return;
+    }
+    scheduled = now;
+    timer = window.setTimeout(tick, watchdogTickMs);
+  }
+  let timer = window.setTimeout(tick, watchdogTickMs);
+  return () => window.clearTimeout(timer);
+}
 
 export class ScriptWorkerTimeoutError extends Error {
   constructor() {
@@ -18,7 +45,7 @@ export class ScriptWorkerTimeoutError extends Error {
 
 interface PendingRequest {
   id: number;
-  timer: number;
+  invocation: ScriptInvocation | undefined;
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
 }
@@ -27,9 +54,17 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
 
-function validTimerOrigin(value: unknown): value is ScriptTimerOrigin {
-  return record(value) && typeof value.timerId === "number" && Number.isSafeInteger(value.timerId) &&
-    value.timerId > 0 && typeof value.contextId === "string" && typeof value.scope === "string";
+function validSliceOrigin(value: unknown): value is ScriptSliceOrigin {
+  if (!record(value) || typeof value.id !== "number" || !Number.isSafeInteger(value.id) || value.id <= 0 ||
+      typeof value.contextId !== "string" || typeof value.moduleId !== "string" ||
+      typeof value.exportName !== "string" || typeof value.scope !== "string") return false;
+  if (value.kind === "invoke" || value.kind === "trigger") {
+    return value.source === "script" && typeof value.requestId === "number" &&
+      Number.isSafeInteger(value.requestId) && value.requestId > 0;
+  }
+  if ("requestId" in value) return false;
+  if (value.kind === "timer") return value.source === "timer";
+  return value.kind === "continuation" && (value.source === "script" || value.source === "timer");
 }
 
 function validTagRef(value: unknown): boolean {
@@ -42,7 +77,8 @@ function validScalar(value: unknown): boolean {
 }
 
 function validWrite(value: unknown): boolean {
-  return record(value) && typeof value.path === "string" && validTagRef(value.ref) && validScalar(value.value);
+  return record(value) && typeof value.path === "string" && validTagRef(value.ref) &&
+    validScalar(value.previousValue) && validScalar(value.value);
 }
 
 function validTrace(value: unknown): boolean {
@@ -71,9 +107,11 @@ export class ScriptWorker {
   #active: PendingRequest | undefined;
   #closed: Error | undefined;
   #nextId = 0;
-  #activeTimer: { origin: ScriptTimerOrigin; timeout: number } | undefined;
+  #lastSlice = 0;
+  #activeSlice: ScriptSliceOrigin | undefined;
+  #cancelWatchdog: (() => void) | undefined;
 
-  constructor(private readonly onTimerReport?: (report: ScriptTimerReport) => void) {
+  constructor(private readonly observer: ScriptWorkerObserver = {}) {
     const channel = new MessageChannel();
     this.#port = channel.port1;
     try {
@@ -136,8 +174,12 @@ export class ScriptWorker {
     await this.#request({ kind: "drop-context", contextId });
   }
 
+  async setPaused(paused: boolean): Promise<void> {
+    await this.#request({ kind: "pause", paused });
+  }
+
   terminate(): void {
-    this.#stop(new Error("Script worker was terminated."));
+    this.#stop(new Error("Script worker was terminated."), false);
   }
 
   #request(command: ScriptCommand): Promise<unknown> {
@@ -146,8 +188,9 @@ export class ScriptWorker {
 
     return new Promise((resolve, reject) => {
       const id = ++this.#nextId;
-      const timer = window.setTimeout(() => this.#stop(new ScriptWorkerTimeoutError()), requestTimeoutMs);
-      this.#active = { id, timer, resolve, reject };
+      this.#active = { id, invocation: command.kind === "invoke-script" ? command.invocation : undefined,
+        resolve, reject };
+      if (!this.#activeSlice) this.#monitor();
       try {
         this.#port.postMessage({ ...command, id } satisfies ScriptWorkerRequest);
       } catch (error) {
@@ -159,47 +202,76 @@ export class ScriptWorker {
 
   #onReply(message: unknown): void {
     if (!message || typeof message !== "object" || !("kind" in message) || this.#closed) return;
-    if (message.kind === "timer-begin" && "origin" in message && validTimerOrigin(message.origin)) {
-      if (this.#activeTimer) return;
-      const timeout = window.setTimeout(() => this.#stop(new ScriptWorkerTimeoutError()), requestTimeoutMs);
-      this.#activeTimer = { origin: message.origin, timeout };
+    if (message.kind === "slice-begin" && "origin" in message && validSliceOrigin(message.origin)) {
+      this.#begin(message.origin);
       return;
     }
-    if (message.kind === "timer-done" && "report" in message && validTimerOrigin(message.report)) {
-      const active = this.#activeTimer;
-      const report = message.report;
-      if (!active || active.origin.timerId !== report.timerId || active.origin.scope !== report.scope ||
-          active.origin.contextId !== report.contextId) return;
-      this.#clearTimerWatchdog();
-      if ("result" in report && validInvocationReport(report.result)) this.onTimerReport?.({ ...report, result: report.result });
+    if (message.kind === "slice-done" && this.#activeSlice && "id" in message && message.id === this.#activeSlice.id &&
+        "report" in message) {
+      if (validInvocationReport(message.report)) this.#done(message.report);
+      else this.#stop(new Error("Script worker sent an invalid invocation result."));
       return;
     }
     if (!this.#active || !("id" in message) || message.id !== this.#active.id) return;
-    if (message.kind === "result" && "value" in message) {
+    if (message.kind === "result" && "value" in message && !this.#active.invocation) {
       this.#takeActive()?.resolve(message.value);
     } else if (message.kind === "error" && "message" in message && typeof message.message === "string") {
       this.#takeActive()?.reject(new Error(message.message));
     }
   }
 
+  #begin(origin: ScriptSliceOrigin): void {
+    if (this.#activeSlice || origin.id <= this.#lastSlice) return;
+    if (origin.requestId !== undefined) {
+      const active = this.#active;
+      const invocation = active?.invocation;
+      if (!active || !invocation || active.id !== origin.requestId || invocation.contextId !== origin.contextId ||
+          invocation.moduleId !== origin.moduleId || invocation.exportName !== origin.exportName ||
+          invocation.scope !== origin.scope || origin.kind !== (invocation.kindOfEntry ?? "invoke")) return;
+    }
+    this.#lastSlice = origin.id;
+    this.#activeSlice = origin;
+    this.#monitor();
+    this.observer.onBegin?.(origin);
+  }
+
+  #done(report: ScriptInvocationReport): void {
+    const origin = this.#activeSlice;
+    if (!origin) return;
+    this.#activeSlice = undefined;
+    this.#cancelWatchdog?.();
+    this.#cancelWatchdog = undefined;
+    if (origin.requestId !== undefined) {
+      this.#takeActive()?.resolve(report);
+    } else {
+      if (this.#active) this.#monitor();
+      this.observer.onBackgroundReport?.(origin, report);
+    }
+  }
+
+  #monitor(): void {
+    this.#cancelWatchdog?.();
+    this.#cancelWatchdog = watch(() => this.#stop(new ScriptWorkerTimeoutError()));
+  }
+
   #takeActive(): PendingRequest | undefined {
     const active = this.#active;
     this.#active = undefined;
-    if (active) window.clearTimeout(active.timer);
+    if (!this.#activeSlice) {
+      this.#cancelWatchdog?.();
+      this.#cancelWatchdog = undefined;
+    }
     return active;
   }
 
-  #clearTimerWatchdog(): void {
-    if (this.#activeTimer) window.clearTimeout(this.#activeTimer.timeout);
-    this.#activeTimer = undefined;
-  }
-
-  #stop(error: Error): void {
+  #stop(error: Error, notify = true): void {
     if (this.#closed) return;
     this.#closed = error;
-    this.#clearTimerWatchdog();
+    const origin = this.#activeSlice;
+    this.#activeSlice = undefined;
     this.#port.close();
     this.#worker.terminate();
     this.#takeActive()?.reject(error);
+    if (notify) this.observer.onStopped?.(error, origin);
   }
 }

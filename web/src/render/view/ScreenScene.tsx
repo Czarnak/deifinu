@@ -1,5 +1,6 @@
 import {
-  createContext, memo, useContext, useEffect, useId, useMemo, useState, type CSSProperties, type MouseEvent,
+  createContext, memo, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState,
+  type CSSProperties, type MouseEvent,
 } from "react";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
@@ -14,7 +15,7 @@ const Language = createContext("");
 const ImageUrls = createContext<Images>(new Map());
 
 type Interaction = {
-  selectItem: (id: string) => void;
+  selectItem?: (id: string) => void;
   selection: string | null;
   selectedPath: ReadonlySet<string>;
   showHidden: boolean;
@@ -24,9 +25,10 @@ type Interaction = {
 };
 
 type WriteTag = (ref: TagRef, value: string) => WriteResult;
+type PointerArgs = readonly [x: number, y: number, modifiers: number, trigger: number];
+type DispatchScriptPointer = (id: string, event: "Down" | "Up", args: PointerArgs) => void;
 
 const SceneInteraction = createContext<Interaction>({
-  selectItem: () => undefined,
   selection: null,
   selectedPath: new Set(),
   showHidden: false,
@@ -96,7 +98,7 @@ function IoFieldInput({ id, name, formatted, display, format, language, unit, ta
         aria-invalid={Boolean(error)}
         aria-describedby={error ? errorId : undefined}
         value={draft ?? (focused ? formatted : display)}
-        onFocus={() => { setFocused(true); selectItem(id); }}
+        onFocus={() => { setFocused(true); selectItem?.(id); }}
         onClick={(event) => event.stopPropagation()}
         onChange={(event) => {
           setDraft(event.currentTarget.value);
@@ -317,7 +319,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
   };
   function onClick(event: MouseEvent) {
     event.stopPropagation();
-    selectItem(id);
+    selectItem?.(id);
   }
   return (
     <div
@@ -327,7 +329,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
       data-render-visible={visible}
       data-render-selected={selected}
       style={style}
-      onClick={canSelect ? onClick : undefined}
+      onClick={canSelect && selectItem ? onClick : undefined}
     >
       {visible && <ItemBody node={node} />}
       {!visible && node.embed && <EmbeddedScreen embed={node.embed} box={item.box} hidden />}
@@ -343,6 +345,66 @@ const NodeList = memo(function NodeList({ nodes }: { nodes: readonly ViewNode[] 
   return nodes.map((node) => <ScreenNodeView key={node.id} node={node} />);
 });
 
+function pointerArgs(event: PointerEvent, screen: HTMLElement, trigger: number): PointerArgs {
+  const { left, top, width, height } = screen.getBoundingClientRect();
+  const scaleX = width ? parseFloat(screen.style.width) / width : 1;
+  const scaleY = height ? parseFloat(screen.style.height) / height : 1;
+  const modifiers = (event.ctrlKey ? 1 : 0) | (event.shiftKey ? 2 : 0) | (event.altKey ? 4 : 0);
+  return [Math.round((event.clientX - left) * scaleX), Math.round((event.clientY - top) * scaleY), modifiers, trigger];
+}
+
+function useScriptPointerEvents(screenPath: string, onScriptPointer: DispatchScriptPointer | undefined) {
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const enabled = onScriptPointer !== undefined;
+  const dispatch = useEffectEvent((id: string, event: "Down" | "Up", args: PointerArgs) => {
+    onScriptPointer?.(id, event, args);
+  });
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    const browser = surface?.ownerDocument.defaultView;
+    if (!enabled || !surface || !browser) return;
+    const presses = new Map<number, { id: string; screen: HTMLElement; args: PointerArgs }>();
+
+    function down(event: PointerEvent) {
+      const hit = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-render-item]") : null;
+      const id = hit?.dataset.renderItem;
+      if (!id || !surface?.contains(hit) || hit?.dataset.renderKind === "group" || hit?.dataset.renderVisible !== "true") return;
+      const trigger = event.pointerType === "touch" ? 1 : event.button === 0 ? 16 : event.button === 2 ? 18 : undefined;
+      if (trigger === undefined) return;
+      const screen = hit.closest<HTMLElement>("[data-render-embed], [data-render-screen]") ?? surface;
+      const args = pointerArgs(event, screen, trigger);
+      presses.set(event.pointerId, { id, screen, args });
+      dispatch(id, "Down", args);
+    }
+
+    function release(event: PointerEvent) {
+      const press = presses.get(event.pointerId);
+      if (!press) return;
+      presses.delete(event.pointerId);
+      const args = press.screen.isConnected ? pointerArgs(event, press.screen, press.args[3]) : press.args;
+      dispatch(press.id, "Up", args);
+    }
+
+    function releaseOnBlur() {
+      const active = [...presses.values()];
+      presses.clear();
+      for (const press of active) dispatch(press.id, "Up", press.args);
+    }
+
+    surface.addEventListener("pointerdown", down);
+    browser.addEventListener("pointerup", release, true);
+    browser.addEventListener("pointercancel", release, true);
+    browser.addEventListener("blur", releaseOnBlur);
+    return () => {
+      surface.removeEventListener("pointerdown", down);
+      browser.removeEventListener("pointerup", release, true);
+      browser.removeEventListener("pointercancel", release, true);
+      browser.removeEventListener("blur", releaseOnBlur);
+    };
+  }, [enabled, screenPath]);
+  return surfaceRef;
+}
+
 export interface ScreenSceneProps {
   scene: ViewScene;
   language: string;
@@ -353,12 +415,14 @@ export interface ScreenSceneProps {
   showHidden?: boolean;
   onImageIssues?: (issues: readonly ViewIssue[]) => void;
   onWriteTag?: WriteTag | undefined;
+  onScriptPointer?: DispatchScriptPointer | undefined;
 }
 
 export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
-  onImageIssues, onWriteTag,
+  onImageIssues, onWriteTag, onScriptPointer,
 }: ScreenSceneProps) {
+  const surfaceRef = useScriptPointerEvents(scene.screen.sourcePath, onScriptPointer);
   const images = useImages(scene.images, scene.visibleImages);
   useEffect(() => {
     if (!onImageIssues) return;
@@ -382,11 +446,13 @@ export function ScreenScene({
   const pathKey = JSON.stringify([...path]);
   const selectedPath = useMemo(() => new Set(JSON.parse(pathKey) as string[]), [pathKey]);
   const interaction = useMemo(() => ({
-    selectItem, selection, selectedPath, showHidden, highlightFallbacks, stretchEmbeds, ...(onWriteTag && { onWriteTag }),
-  }), [selection, selectedPath, selectItem, showHidden, highlightFallbacks, stretchEmbeds, onWriteTag]);
+    ...(!onScriptPointer && { selectItem }), selection, selectedPath, showHidden, highlightFallbacks, stretchEmbeds,
+    ...(onWriteTag && { onWriteTag }),
+  }), [selection, selectedPath, selectItem, showHidden, highlightFallbacks, stretchEmbeds, onWriteTag, onScriptPointer]);
   const { screen, nodes } = scene;
   return (
     <div
+      ref={surfaceRef}
       className="render-screen"
       data-render-screen={screen.id}
       style={{ width: screen.width, height: screen.height, backgroundColor: screen.background }}

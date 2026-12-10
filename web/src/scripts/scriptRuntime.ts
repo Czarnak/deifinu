@@ -22,7 +22,7 @@ export interface ScriptRuntimeSlice {
 
 export interface ScriptRuntimeEffects {
   readonly reads: TagRef[];
-  readonly writes: { path: string; ref: TagRef; value: ScalarTagValue }[];
+  readonly writes: { path: string; ref: TagRef; previousValue: ScalarTagValue; value: ScalarTagValue }[];
   readonly traces: { message: string; severity: number }[];
   readonly problems: { code: string; message: string }[];
 }
@@ -78,6 +78,11 @@ interface ScriptHmiRuntime {
   GetDetailedErrorDescription(code: number): string;
 }
 
+export interface ScriptRuntimeLease {
+  readonly effects: ScriptRuntimeEffects;
+  readonly close: () => void;
+}
+
 export interface ScriptRuntimeContext {
   readonly globals: {
     readonly Tags: ScriptTags;
@@ -86,6 +91,7 @@ export interface ScriptRuntimeContext {
     readonly Screen: unknown;
     readonly Faceplate: unknown;
   };
+  begin(slice: ScriptRuntimeSlice): ScriptRuntimeLease;
   run<T>(slice: ScriptRuntimeSlice, callback: () => T): ScriptRuntimeResult<T>;
 }
 
@@ -194,6 +200,11 @@ export function createScriptRuntime(options: RuntimeOptions) {
           trackProblem("unresolved-tag", description);
           return { code: errorCode.missing, description };
         }
+        if (before.ref.path === "@UserName") {
+          const description = "@UserName can only change through UserManagement.";
+          trackProblem("invalid-tag-value", description);
+          return { code: errorCode.invalid, description };
+        }
         if (typeof before.value === "object" || isArrayTag(before)) {
           const description = `Write a scalar member of ${JSON.stringify(name)}.`;
           trackProblem("invalid-tag-value", description);
@@ -205,7 +216,9 @@ export function createScriptRuntime(options: RuntimeOptions) {
           return { code: errorCode.invalid, description: written.error };
         }
         const after = options.store.read(ref);
-        if (after && typeof after.value !== "object") append(effects.writes, { path: name, ref: after.ref, value: after.value });
+        if (after && typeof after.value !== "object") {
+          append(effects.writes, { path: name, ref: after.ref, previousValue: before.value, value: after.value });
+        }
         return { code: errorCode.ok, description: "" };
       }
 
@@ -446,6 +459,14 @@ export function createScriptRuntime(options: RuntimeOptions) {
         "HMIRuntime.Timers.ClearInterval": (id) => clearTimer(id, true),
       } };
 
+      function begin(slice: ScriptRuntimeSlice): ScriptRuntimeLease {
+        if (active) throw new Error("A script invocation is already active.");
+        const effects: ScriptRuntimeEffects = { reads: [], writes: [], traces: [], problems: [] };
+        const lease = { slice, effects };
+        active = lease;
+        return { effects, close: () => { if (active === lease) active = undefined; } };
+      }
+
       const context: ScriptRuntimeContext = {
         globals: {
           Tags: namespace("Tags") as ScriptTags,
@@ -454,16 +475,15 @@ export function createScriptRuntime(options: RuntimeOptions) {
           Screen: namespace("Screen"),
           Faceplate: namespace("Faceplate"),
         },
+        begin,
         run<T>(slice: ScriptRuntimeSlice, callback: () => T): ScriptRuntimeResult<T> {
-          if (active) throw new Error("A script invocation is already active.");
-          const effects: ScriptRuntimeEffects = { reads: [], writes: [], traces: [], problems: [] };
-          active = { slice, effects };
+          const { effects, close } = begin(slice);
           try {
             return { ok: true, value: callback(), effects };
           } catch (error) {
             return { ok: false, error, effects };
           } finally {
-            active = undefined;
+            close();
           }
         },
       };

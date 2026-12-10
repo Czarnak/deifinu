@@ -14,13 +14,19 @@ const FOLDER_INPUT = { webkitdirectory: "" };
 
 interface OpenBundleProps {
   onOpen: (entries: BundleEntry[] | Promise<BundleEntry[]>) => void;
+  onArchive?: ((file: File) => void) | undefined;
 }
 
 /** Opens a bundle folder or a portable ZIP archive from the picker or drop zone. */
-export function OpenBundle({ onOpen }: OpenBundleProps) {
+export function OpenBundle({ onOpen, onArchive }: OpenBundleProps) {
   const input = useRef<HTMLInputElement>(null);
   const archiveInput = useRef<HTMLInputElement>(null);
   const [isDragging, setDragging] = useState(false);
+
+  function openArchive(file: File) {
+    if (onArchive) onArchive(file);
+    else onOpen(entriesFromArchive(file));
+  }
 
   const dragOver = (event: DragEvent): void => {
     event.preventDefault();
@@ -42,7 +48,7 @@ export function OpenBundle({ onOpen }: OpenBundleProps) {
       && /\.(deifinu|zip)$/i.test(file.name)
       && items[0]?.webkitGetAsEntry()?.isDirectory !== true
     ) {
-      onOpen(entriesFromArchive(file));
+      openArchive(file);
     } else {
       onOpen(entriesFromDataTransfer(items));
     }
@@ -85,7 +91,7 @@ export function OpenBundle({ onOpen }: OpenBundleProps) {
           accept=".deifinu,.zip,application/zip"
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
-            if (file) onOpen(entriesFromArchive(file));
+            if (file) openArchive(file);
             event.currentTarget.value = "";
           }}
         />

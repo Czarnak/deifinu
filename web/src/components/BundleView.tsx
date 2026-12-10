@@ -28,7 +28,7 @@ export function graphicsSourceIssues(
     .map(({ message }) => ({ path: "graphics/index.json", message }));
 }
 
-function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
+function BundleInspector({ bundle, desktopProduced }: { bundle: OpenedBundle; desktopProduced: boolean }) {
   const model = useMemo(() => normalizeBundle(bundle), [bundle]);
   const live = useMemo(() => {
     const resolver = createLiveResolver(
@@ -51,6 +51,7 @@ function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
       screens={bundle.screens}
       faceplates={bundle.faceplates}
       scriptCatalog={bundle.scriptCatalog}
+      desktopProduced={desktopProduced}
       model={model}
       entries={bundle.entries}
       sourceIssues={sourceIssues}
@@ -146,7 +147,7 @@ function statusMessage(state: BundleState): string {
 }
 
 /** What came out of the last selection: progress, the errors, or the opened bundle. */
-export function BundleView({ state }: { state: BundleState }) {
+export function BundleView({ state, desktopProduced = false }: { state: BundleState; desktopProduced?: boolean }) {
   return (
     <>
       {/* Always in the page, so screen readers announce changes to it. */}
@@ -167,7 +168,7 @@ export function BundleView({ state }: { state: BundleState }) {
         <>
           <BundleSummary bundle={state.bundle} />
           {state.bundle.screens.length > 0 ? (
-            <BundleInspector key={state.openId} bundle={state.bundle} />
+            <BundleInspector key={state.openId} bundle={state.bundle} desktopProduced={desktopProduced} />
           ) : (state.bundle.scriptCatalog.modules.size > 0 || state.bundle.scriptCatalog.diagnostics.length > 0) && (
             <ScriptInventoryPanel key={state.openId} inventory={state.bundle.scriptCatalog.apiInventory}
               diagnostics={state.bundle.scriptCatalog.diagnostics} />

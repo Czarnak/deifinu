@@ -38,6 +38,16 @@ export const strings = {
   inspector: {
     scripts: {
       title: "Scripts",
+      execution: "Script execution",
+      inspect: "Inspect",
+      run: "Run",
+      reviewPermission: "Review script permission",
+      permissionPrompt: "Allow scripts for this bundle?",
+      permissionDenied: "Script permission is denied for this bundle.",
+      allow: "Allow scripts",
+      keepInspect: "Keep Inspect",
+      starting: "Starting script worker…",
+      pausing: "Pausing scripts…",
       download: "Download API inventory",
       byApi: "Calls by API",
       byScript: "Calls by script",

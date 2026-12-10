@@ -5,7 +5,7 @@ import {
 } from "./scriptRuntime";
 import { ScriptTagMirror, type ScriptTagSnapshot } from "./scriptTagMirror";
 import type {
-  ScriptInvocation, ScriptInvocationReport, ScriptTimerOrigin, ScriptWorkerReply, ScriptWorkerRequest,
+  ScriptEffects, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerReply, ScriptWorkerRequest,
 } from "./scriptWorkerProtocol";
 
 type ModuleExports = Readonly<Record<string, unknown>>;
@@ -25,13 +25,29 @@ interface SimulationContext {
 }
 
 interface ScheduledTimer {
-  context: ScriptRuntimeContext;
-  cancel: () => void;
+  readonly frame: InvocationFrame;
+  readonly callback: () => unknown;
+  readonly delay: number;
+  readonly repeat: boolean;
+  remaining: number;
+  due: number;
+  handle: number | undefined;
+  generation: number;
 }
 
-interface InvocationValue {
-  value: unknown;
+interface InvocationState {
   rejection: { reason: unknown } | null;
+  reported: boolean;
+}
+
+interface InvocationFrame {
+  readonly context: SimulationContext;
+  readonly origin: ScriptSliceOrigin;
+  readonly state: InvocationState;
+}
+
+interface AwaitValue {
+  readonly value: unknown;
 }
 
 const scope = globalThis as unknown as DedicatedWorkerGlobalScope;
@@ -92,17 +108,23 @@ function connect(port: MessagePort): void {
   const slice = String.prototype.slice;
   const WorkerError = Error;
   const copy = scope.structuredClone.bind(scope);
+  const WorkerPromise = Promise;
   const isPromise = Function.prototype[Symbol.hasInstance].bind(Promise);
   // eslint-disable-next-line @typescript-eslint/unbound-method
   const then = Promise.prototype.then;
+  const define = Object.defineProperty;
+  const create = Object.create;
+  const max = Math.max;
+  const min = Math.min;
+  const enqueueMicrotask = scope.queueMicrotask.bind(scope);
+  const clock = scope.performance.now.bind(scope.performance);
   const startTimeout = scope.setTimeout.bind(scope);
-  const startInterval = scope.setInterval.bind(scope);
   const cancelTimeout = scope.clearTimeout.bind(scope);
-  const cancelInterval = scope.clearInterval.bind(scope);
   const factories = registry<string, LoadedFactory>();
   const probeContexts = registry<string, ModuleExports>();
   let simulation: ReturnType<typeof createSimulation> | undefined;
   let checkpointPending = false;
+  let nextSliceId = 0;
 
   function failureMessage(error: unknown): string {
     try {
@@ -155,25 +177,25 @@ function connect(port: MessagePort): void {
     return apply(handler, receiver, args) as unknown;
   }
 
-  function invocationValue(value: unknown): InvocationValue {
+  function invocationValue(value: unknown, state: InvocationState): unknown {
     if (isPromise(value)) {
-      const observed: InvocationValue = { value: undefined, rejection: null };
-      void apply(then, value, [undefined, (reason: unknown) => { observed.rejection = { reason }; }]);
-      return observed;
+      void apply(then, value, [undefined, (reason: unknown) => { state.rejection = { reason }; }]);
+      return undefined;
     }
     try {
-      return { value: copy(value), rejection: null };
+      return copy(value);
     } catch {
       throw new WorkerError("Script returned a value that could not be copied.");
     }
   }
 
-  function report(result: ScriptRuntimeResult<InvocationValue>): ScriptInvocationReport {
+  function report(result: ScriptRuntimeResult<unknown>, state: InvocationState): ScriptInvocationReport {
     if (!result.ok) return { ok: false, message: failureMessage(result.error), effects: result.effects };
-    if (result.value.rejection) {
-      return { ok: false, message: failureMessage(result.value.rejection.reason), effects: result.effects };
+    if (state.rejection && !state.reported) {
+      state.reported = true;
+      return { ok: false, message: failureMessage(state.rejection.reason), effects: result.effects };
     }
-    return { ok: true, value: result.value.value, effects: result.effects };
+    return { ok: true, value: result.value, effects: result.effects };
   }
 
   function finishTurn(finish: () => void): void {
@@ -195,49 +217,189 @@ function connect(port: MessagePort): void {
     }
   }
 
+  function publish(origin: ScriptSliceOrigin, result: ScriptRuntimeResult<unknown>, state: InvocationState): void {
+    try {
+      send({ kind: "slice-done", id: origin.id, report: report(result, state) });
+    } catch {
+      const effects: ScriptEffects = { reads: [], writes: [], traces: [], problems: [] };
+      send({ kind: "slice-done", id: origin.id,
+        report: { ok: false, message: "Script effects could not be copied.", effects } });
+    }
+  }
+
+  function backgroundOrigin(previous: ScriptSliceOrigin, kind: "timer" | "continuation"): ScriptSliceOrigin {
+    const { contextId, moduleId, exportName, scope, source } = previous;
+    return { id: ++nextSliceId, kind, contextId, moduleId, exportName, scope,
+      source: kind === "timer" ? "timer" : source };
+  }
+
   function createSimulation(snapshot: ScriptTagSnapshot) {
     const mirror = new ScriptTagMirror(snapshot);
     const contexts = registry<string, SimulationContext>();
-    const timerOwners = registry<ScriptRuntimeContext, SimulationContext>();
     const timers = registry<number, ScheduledTimer>();
     let nextTimerId = 0;
+    let activeFrame: InvocationFrame | undefined;
+    let paused = false;
+
+    function withFrame<T>(frame: InvocationFrame, callback: () => T): ScriptRuntimeResult<T> {
+      return frame.context.api.run({ scope: frame.origin.scope, startTime: mirror.startTime }, () => {
+        activeFrame = frame;
+        try {
+          return callback();
+        } finally {
+          activeFrame = undefined;
+        }
+      });
+    }
+
+    function runFrame(frame: InvocationFrame, callback: () => unknown): ScriptRuntimeResult<unknown> {
+      return withFrame(frame, () => invocationValue(callback(), frame.state));
+    }
+
+    function whenIdle(run: () => void): void {
+      if (checkpointPending) startTimeout(() => whenIdle(run), 0);
+      else run();
+    }
+
+    function disarm(timer: ScheduledTimer): void {
+      timer.generation++;
+      if (timer.handle !== undefined) cancelTimeout(timer.handle);
+      timer.handle = undefined;
+    }
+
+    function arm(timer: ScheduledTimer, timerId: number): void {
+      const generation = ++timer.generation;
+      timer.due = clock() + timer.remaining;
+      const wait = min(timer.remaining, 0x7fff_ffff);
+      timer.handle = startTimeout(() => {
+        if (timer.generation !== generation) return;
+        timer.handle = undefined;
+        timer.remaining = max(0, timer.due - clock());
+        if (timer.remaining > 0) {
+          arm(timer, timerId);
+          return;
+        }
+        whenIdle(() => {
+          if (paused || timers.get(timerId) !== timer || timer.generation !== generation) return;
+          if (timer.repeat) {
+            timer.remaining = timer.delay;
+            arm(timer, timerId);
+          } else {
+            timers.delete(timerId);
+          }
+          const origin = backgroundOrigin(timer.frame.origin, "timer");
+          const state: InvocationState = { rejection: null, reported: false };
+          send({ kind: "slice-begin", origin });
+          const result = runFrame({ context: timer.frame.context, origin, state }, timer.callback);
+          finishTurn(() => publish(origin, result, state));
+        });
+      }, wait);
+    }
+
+    function setPaused(next: boolean): void {
+      if (paused === next) return;
+      paused = next;
+      const now = clock();
+      timers.forEach((timer, timerId) => {
+        if (paused) {
+          timer.remaining = max(0, timer.due - now);
+          disarm(timer);
+        } else {
+          arm(timer, timerId);
+        }
+      });
+    }
+
+    function resumeLater(previous: InvocationFrame, resume: () => void): void {
+      startTimeout(() => whenIdle(() => {
+        const { context, state } = previous;
+        if (contexts.get(context.id) !== context) return;
+        const origin = backgroundOrigin(previous.origin, "continuation");
+        const lease = context.api.begin({ scope: origin.scope, startTime: mirror.startTime });
+        activeFrame = { context, origin, state };
+        send({ kind: "slice-begin", origin });
+        let result: ScriptRuntimeResult<unknown>;
+        try {
+          resume();
+          result = { ok: true, value: undefined, effects: lease.effects };
+        } catch (error) {
+          result = { ok: false, error, effects: lease.effects };
+        }
+        // The native await reaction was queued by resume(). Keep the lease open
+        // for that reaction, then close it before any unrelated microtasks.
+        enqueueMicrotask(() => {
+          lease.close();
+          activeFrame = undefined;
+        });
+        finishTurn(() => publish(origin, result, state));
+      }), 0);
+    }
+
+    function awaitOperand(operand: unknown): Promise<AwaitValue> {
+      const frame = activeFrame;
+      if (!frame) throw new WorkerError("Script await has no active invocation.");
+      if (frame.context.kind === "faceplate") throw new WorkerError("Await is unavailable in faceplate scripts.");
+      const wrapped = new WorkerPromise<AwaitValue>((resolve, reject) => {
+        async function settle(caller: InvocationFrame): Promise<void> {
+          let value: unknown;
+          try {
+            value = await operand;
+          } catch (error) {
+            // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Await must throw the original reason.
+            resumeLater(caller, () => reject(error));
+            return;
+          }
+          const envelope = create(null) as { value: unknown };
+          envelope.value = value;
+          resumeLater(caller, () => resolve(envelope));
+        }
+        void settle(frame);
+      });
+      // Use native await's direct Promise path even if a script changes
+      // Promise.prototype.constructor before this invocation.
+      void define(wrapped, "constructor", { value: WorkerPromise });
+      return wrapped;
+    }
+
+    function wrapReaction(candidate: unknown): unknown {
+      const previous = activeFrame;
+      if (!previous || typeof candidate !== "function") return candidate;
+      return (value: unknown) => new WorkerPromise((resolve, reject) => {
+        startTimeout(() => whenIdle(() => {
+          const { context, state } = previous;
+          if (contexts.get(context.id) !== context) return;
+          const origin = backgroundOrigin(previous.origin, "continuation");
+          send({ kind: "slice-begin", origin });
+          const result = withFrame({ context, origin, state }, () => apply(candidate, undefined, [value]) as unknown);
+          if (result.ok) resolve(result.value);
+          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Preserve what the callback threw.
+          else reject(result.error);
+          // The outer Promise decides whether a rejection is caught or becomes
+          // an invocation error. Publish the effects after that reaction turn.
+          finishTurn(() => publish(origin, { ok: true, value: undefined, effects: result.effects }, state));
+        }), 0);
+      });
+    }
+
     const runtime = createScriptRuntime({
       store: mirror.store,
       timestampOf: mirror.timestampOf,
       schedule(timer: ScriptTimerRequest): number {
-        const context = timerOwners.get(timer.context);
-        if (!context) throw new WorkerError("Script timer context is unavailable.");
+        const frame = activeFrame;
+        if (!frame || frame.context.api !== timer.context) throw new WorkerError("Script timer context is unavailable.");
         const timerId = ++nextTimerId;
-        const origin: ScriptTimerOrigin = { timerId, contextId: context.id, scope: timer.slice.scope };
-        let deferred = false;
-        const runTimer = () => {
-          if (!timers.get(timerId)) return;
-          if (checkpointPending) {
-            deferred = true;
-            startTimeout(() => {
-              deferred = false;
-              runTimer();
-            }, 0);
-            return;
-          }
-          if (!timer.repeat) timers.delete(timerId);
-          send({ kind: "timer-begin", origin });
-          const result = context.api.run({ scope: origin.scope, startTime: mirror.startTime },
-            () => invocationValue(timer.callback()));
-          finishTurn(() => send({ kind: "timer-done", report: { ...origin, result: report(result) } }));
+        const scheduled: ScheduledTimer = {
+          frame, callback: timer.callback, repeat: timer.repeat, delay: timer.delay, remaining: timer.delay,
+          due: 0, handle: undefined, generation: 0,
         };
-        const tick = () => { if (!deferred) runTimer(); };
-        const handle = timer.repeat ? startInterval(tick, timer.delay) : startTimeout(tick, timer.delay);
-        timers.set(timerId, { context: timer.context, cancel: () => {
-          if (timer.repeat) cancelInterval(handle);
-          else cancelTimeout(handle);
-        } });
+        timers.set(timerId, scheduled);
+        if (!paused) arm(scheduled, timerId);
         return timerId;
       },
       clearTimer(id, context) {
         const timer = timers.get(id);
-        if (!timer || timer.context !== context) return;
-        timer.cancel();
+        if (!timer || timer.frame.context.api !== context) return;
+        disarm(timer);
         timers.delete(id);
       },
     });
@@ -271,7 +433,8 @@ function connect(port: MessagePort): void {
             return getExports(id);
           };
           const { Tags, UI, HMIRuntime, Screen, Faceplate } = api.globals;
-          const exports = moduleExports(apply(factory.create, undefined, [Tags, UI, HMIRuntime, Screen, Faceplate, imports]));
+          const exports = moduleExports(apply(factory.create, undefined,
+            [Tags, UI, HMIRuntime, Screen, Faceplate, imports, undefined, awaitOperand]));
           exportsByModule.set(moduleId, exports);
           return exports;
         } finally {
@@ -280,19 +443,19 @@ function connect(port: MessagePort): void {
       }
       const context = { id: contextId, kind, api, getExports };
       contexts.set(contextId, context);
-      timerOwners.set(api, context);
       return context;
     }
 
     function clearContexts(): void {
-      timers.forEach((timer) => timer.cancel());
+      timers.forEach(disarm);
       timers.clear();
-      timerOwners.clear();
       contexts.clear();
     }
 
     return {
       close: clearContexts,
+      setPaused,
+      wrapReaction,
       synchronize(update: Extract<ScriptWorkerRequest, { kind: "synchronize" }>["update"]) {
         try {
           mirror.synchronize(update);
@@ -302,23 +465,26 @@ function connect(port: MessagePort): void {
         }
         if (update.scenarioStartTime !== undefined) clearContexts();
       },
-      invoke(invocation: ScriptInvocation): ScriptRuntimeResult<InvocationValue> {
-        const startTime = mirror.startTime;
+      invoke(invocation: ScriptInvocation, requestId: number): void {
         const context = contextFor(invocation);
         const receiver = invocation.kind === "screen" ? context.api.globals.Screen : undefined;
-        return context.api.run({ scope: invocation.scope, startTime }, () =>
-          invocationValue(invoke(context.getExports(invocation.moduleId), invocation.exportName,
-            receiver, invocation.args ?? [])));
+        const { contextId, moduleId, exportName, scope, kindOfEntry } = invocation;
+        const origin: ScriptSliceOrigin = { id: ++nextSliceId, kind: kindOfEntry ?? "invoke",
+          contextId, moduleId, exportName, scope, source: "script", requestId };
+        const state: InvocationState = { rejection: null, reported: false };
+        send({ kind: "slice-begin", origin });
+        const result = runFrame({ context, origin, state }, () =>
+          invoke(context.getExports(moduleId), exportName, receiver, invocation.args ?? []));
+        finishTurn(() => publish(origin, result, state));
       },
       dropContext(id: string) {
         const context = contexts.get(id);
         if (!context) return;
         timers.forEach((timer, timerId) => {
-          if (timer.context !== context.api) return;
-          timer.cancel();
+          if (timer.frame.context !== context) return;
+          disarm(timer);
           timers.delete(timerId);
         });
-        timerOwners.delete(context.api);
         contexts.delete(id);
       },
     };
@@ -348,6 +514,8 @@ function connect(port: MessagePort): void {
         return undefined;
       case "synchronize":
         return initializedSimulation().synchronize(request.update);
+      case "pause":
+        return initializedSimulation().setPaused(request.paused);
       case "drop-context":
         return initializedSimulation().dropContext(request.contextId);
     }
@@ -360,8 +528,7 @@ function connect(port: MessagePort): void {
     }
     try {
       if (request.kind === "invoke-script") {
-        const result = initializedSimulation().invoke(request.invocation);
-        finishTurn(() => sendResult(request.id, report(result)));
+        initializedSimulation().invoke(request.invocation, request.id);
         return;
       }
       const result = execute(request);
@@ -374,6 +541,14 @@ function connect(port: MessagePort): void {
 
   for (const key of removedGlobals) disable(scope, key);
   disable(scope.navigator, "storage");
+  void define(WorkerPromise.prototype, "then", {
+    value(this: Promise<unknown>, onFulfilled: unknown, onRejected: unknown): unknown {
+      const wrap = simulation?.wrapReaction;
+      return apply(then, this, wrap ? [wrap(onFulfilled), wrap(onRejected)] : [onFulfilled, onRejected]) as unknown;
+    },
+    configurable: false,
+    writable: false,
+  });
   port.addEventListener("message", (event) => {
     const request = apply(readData, event, []) as ScriptWorkerRequest;
     void respond(request);

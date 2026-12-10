@@ -9,6 +9,7 @@ export interface ScriptInvocation {
   readonly scope: string;
   readonly exportName: string;
   readonly args?: readonly unknown[];
+  readonly kindOfEntry?: "trigger";
 }
 
 export type ScriptEffects = ScriptRuntimeResult<unknown>["effects"];
@@ -17,14 +18,15 @@ export type ScriptInvocationReport =
   | { ok: true; value: unknown; effects: ScriptEffects }
   | { ok: false; message: string; effects: ScriptEffects };
 
-export interface ScriptTimerOrigin {
+export interface ScriptSliceOrigin {
+  readonly id: number;
+  readonly kind: "invoke" | "trigger" | "timer" | "continuation";
   readonly contextId: string;
+  readonly moduleId: string;
+  readonly exportName: string;
   readonly scope: string;
-  readonly timerId: number;
-}
-
-export interface ScriptTimerReport extends ScriptTimerOrigin {
-  readonly result: ScriptInvocationReport;
+  readonly source: "script" | "timer";
+  readonly requestId?: number;
 }
 
 export type ScriptCommand =
@@ -34,6 +36,7 @@ export type ScriptCommand =
   | { kind: "initialize"; snapshot: ScriptTagSnapshot }
   | { kind: "synchronize"; update: ScriptTagDelta }
   | { kind: "invoke-script"; invocation: ScriptInvocation }
+  | { kind: "pause"; paused: boolean }
   | { kind: "drop-context"; contextId: string };
 
 export type ScriptWorkerRequest = ScriptCommand & { id: number };
@@ -41,5 +44,5 @@ export type ScriptWorkerRequest = ScriptCommand & { id: number };
 export type ScriptWorkerReply =
   | { kind: "result"; id: number; value: unknown }
   | { kind: "error"; id: number; message: string }
-  | { kind: "timer-begin"; origin: ScriptTimerOrigin }
-  | { kind: "timer-done"; report: ScriptTimerReport };
+  | { kind: "slice-begin"; origin: ScriptSliceOrigin }
+  | { kind: "slice-done"; id: number; report: ScriptInvocationReport };

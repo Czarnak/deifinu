@@ -1,4 +1,5 @@
 import type { BundleTag, BundleTagTable } from "../../bundle/types";
+import type { ScriptTagRegistration } from "../../scripts/scriptTagMirror";
 import type { TagSample, TagValue } from "./evaluate";
 import { languageId } from "./languageId";
 import { coerceTagInput } from "./tagInput";
@@ -17,7 +18,7 @@ export interface StoreTagSample extends Omit<TagSample, "source"> {
   source: "start" | "zero" | "simulated";
 }
 
-export type WriteSource = "you" | "scenario" | "io-field" | "script";
+export type WriteSource = "you" | "scenario" | "io-field" | "script" | "timer";
 export type WriteResult = { ok: true } | { ok: false; error: string };
 
 export interface TagWrite {
@@ -26,6 +27,7 @@ export interface TagWrite {
   readonly oldValue: TagValue;
   readonly newValue: TagValue;
   readonly source: WriteSource;
+  readonly scriptName?: string;
 }
 
 export interface TagMirrorValue {
@@ -51,6 +53,7 @@ interface Entry {
 interface InstanceScope {
   upstream: string;
   aliases: Readonly<Record<string, string>>;
+  localTags: readonly unknown[];
   deviceScope: string;
   address?: ScenarioInstanceAddress;
 }
@@ -241,7 +244,7 @@ export class TagStore {
     const entries = new Map<string, Entry | undefined>();
     this.scopes.set(scope, entries);
     const deviceScope = address ? this.screenScope(address.rootScreen) : this.instances.get(upstream)?.deviceScope ?? upstream;
-    this.instances.set(scope, { upstream, aliases, deviceScope, ...(address && { address }) });
+    this.instances.set(scope, { upstream, aliases, localTags, deviceScope, ...(address && { address }) });
 
     const visit = (tag: BundleTag, path: string, ref = this.resolve({ scope, path })) => {
       if (ref.scope !== scope) this.inferAlias(ref, tag);
@@ -332,8 +335,14 @@ export class TagStore {
       if (!result.ok) return result;
       timestamps.set(entry, timestamp);
     }
-    this.update(writes, "script", [], timestamps);
+    this.update(writes, "script", [], { timestamps });
     return ok;
+  }
+
+  snapshotScriptRegistrations(): readonly ScriptTagRegistration[] {
+    return [...this.instances].map(([scope, { localTags, upstream, aliases, address }]) => ({
+      scope, localTags, upstream, aliases, ...(address && { address }),
+    }));
   }
 
   inferredTags(scope: string): readonly { ref: TagRef; dataType: string }[] {
@@ -343,10 +352,10 @@ export class TagStore {
         ? [{ ref: entry.ref, dataType: entry.sample.dataType }] : []);
   }
 
-  write(ref: TagRef, value: unknown, source: WriteSource = "you"): WriteResult {
+  write(ref: TagRef, value: unknown, source: WriteSource = "you", scriptName?: string): WriteResult {
     const writes = new Map<Entry, ScalarTagValue>();
     const result = this.prepareWrite(ref, value, writes);
-    if (result.ok) this.update(writes, source);
+    if (result.ok) this.update(writes, source, [], scriptName !== undefined ? { scriptName } : undefined);
     return result;
   }
 
@@ -556,14 +565,15 @@ export class TagStore {
   }
 
   private update(writes: ReadonlyMap<Entry, TagValue>, source: WriteSource,
-    changed: readonly TagRef[] = [], timestamps?: ReadonlyMap<Entry, number>): void {
+    changed: readonly TagRef[] = [], metadata?: { timestamps?: ReadonlyMap<Entry, number>; scriptName?: string }): void {
     const refs = new Set(changed);
     const parents = new Set<Entry>();
     const time = Date.now();
     for (const [entry, value] of writes) {
-      entry.timestamp = timestamps?.get(entry) ?? time;
+      entry.timestamp = metadata?.timestamps?.get(entry) ?? time;
       if (entry.current === value) continue;
-      this.logEntries.push({ time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value, source });
+      this.logEntries.push({ time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value, source,
+        ...(metadata?.scriptName !== undefined && { scriptName: metadata.scriptName }) });
       entry.current = value;
       if (value === entry.start) this.modified.delete(entry);
       else if (typeof value !== "object") this.modified.set(entry, value);

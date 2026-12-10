@@ -120,15 +120,21 @@ export async function buildVciSession(
   });
 }
 
+interface VciSessionExport {
+  fileName: string;
+  graphics?: CompiledGraphicsReport | null;
+  archiveSha256?: string;
+}
+
 export async function exportVciSession(
   transport: HostTransport,
   workspaceId: string,
   selection: VciSelection,
   includeCompiledGraphics = false,
   onCompiledFolder?: UpdateCompiledFolder,
-): Promise<{ fileName: string; graphics?: CompiledGraphicsReport | null } | null> {
+): Promise<VciSessionExport | null> {
   const result = await transport.request<{
-    archive: { fileName: string; graphics?: CompiledGraphicsReport | null } | null;
+    archive: VciSessionExport | null;
   } & CompiledFolderState>(
     "host.vci.exportSession",
     { workspaceId, ...selection, ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}) },

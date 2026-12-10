@@ -408,6 +408,17 @@ and resolves aliases and conversions with the same code as the app. A script con
 state across invocations. Static imports and literal dynamic imports resolve through the bundle catalog.
 The offline mock reports `UpdateTag` and `ChangeDBName` as unavailable because both require PLC access.
 
+Bundles open in Inspect. Run requires permission tied to the SHA-256 of the script modules. A build from
+a desktop TIA read can enter Run automatically. A disk workspace still asks. On saving an archive, the
+desktop remembers a receipt for the exact saved bytes. Reopening that archive supplies desktop provenance
+to the same script-hash permission check.
+
+Each invocation, timer, and resumed await has its own watchdog. A timeout stops that worker and disables
+the originating handler until the user enters Run again. The session stops after three interruptions in
+30 seconds. Inspect pauses timers on acknowledgement and lets admitted asynchronous work finish. The main
+thread checks the whole write report against the invocation scope and the simulator's current values
+before it replays the writes.
+
 ## Accessibility and installation
 
 - Plain-language UI; English strings live in one module so the UI can be translated.

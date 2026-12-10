@@ -3,6 +3,10 @@ import { fullAncestor } from "acorn-walk";
 
 type ResolveImport = (specifier: string) => string | undefined;
 
+interface ScriptCompileOptions {
+  instrumentAwait?: boolean;
+}
+
 export interface CompiledScriptModule {
   source: string;
   dependencies: readonly string[];
@@ -124,8 +128,10 @@ function exportName(node: Identifier | Literal): string {
   throw new SyntaxError("Script module names must be strings.");
 }
 
-/** Lower bundle imports to context-local module lookups. The output has no native imports. */
-export function compileScriptModule(source: string, resolveImport?: ResolveImport): CompiledScriptModule {
+/** Lower bundle imports to context-local lookups and optionally route await resumption through the worker. */
+export function compileScriptModule(
+  source: string, resolveImport?: ResolveImport, { instrumentAwait = false }: ScriptCompileOptions = {},
+): CompiledScriptModule {
   const names = new Set<string>();
   const module = parse(source, {
     ecmaVersion: "latest",
@@ -145,6 +151,7 @@ export function compileScriptModule(source: string, resolveImport?: ResolveImpor
   const imports = freshName();
   const namespace = freshName();
   const helpers = freshName();
+  const awaitBridge = instrumentAwait ? freshName() : undefined;
   const dependencies = new Map<string, string>();
   const dynamicDependencies = new Set<string>();
   const namedImports = new Map<string, string>();
@@ -248,9 +255,20 @@ export function compileScriptModule(source: string, resolveImport?: ResolveImpor
       }
       const id = dependency(node.source.value, true);
       edits.push({ start: node.start, end: node.end, text: `(async () => ${imports}(${JSON.stringify(id)}))()` });
-    } else if ((node.type === "AwaitExpression" || (node.type === "ForOfStatement" && node.await)) &&
-      !path.some(isFunction)) {
-      throw new SyntaxError("Use await inside a script function, not in module initialization.");
+    } else if (node.type === "AwaitExpression") {
+      if (!path.some(isFunction)) throw new SyntaxError("Use await inside a script function, not in module initialization.");
+      if (awaitBridge) {
+        // Keep the operand text intact so nested awaits and import rewrites can compose.
+        // The bridge fulfills a value envelope to prevent a second thenable assimilation.
+        edits.push(
+          { start: node.start, end: node.start + "await".length, text: `(await ${awaitBridge}(` },
+          { start: node.end, end: node.end, text: ")).value" },
+        );
+      }
+    } else if ((node.type === "ForOfStatement" && node.await) ||
+      (node.type === "VariableDeclaration" && node.kind === "await using")) {
+      if (!path.some(isFunction)) throw new SyntaxError("Use await inside a script function, not in module initialization.");
+      if (awaitBridge) throw new SyntaxError("for await and await using are unavailable in simulated script functions.");
     } else if (node.type === "MetaProperty" && node.meta.name === "import") {
       throw new SyntaxError("import.meta is unavailable in bundle scripts.");
     }
@@ -290,7 +308,9 @@ const ${helpers} = (() => {
   };
 })();`;
   return {
-    source: `${staticHelpers}\nexport default (Tags, UI, HMIRuntime, Screen, Faceplate, ${imports}, Item) => {\n` +
+    source: `${staticHelpers}\nexport default (Tags, UI, HMIRuntime, Screen, Faceplate, ${imports}, Item${
+      awaitBridge ? `, ${awaitBridge}` : ""
+    }) => {\n` +
       `"use strict";\nreturn (() => {\n${prelude.join("\n")}\n${applyEdits(source, edits)}\n` +
       `const ${namespace} = { ${exportObject} };\nreturn ${helpers}.complete(${namespace}, [${[...stars].join(", ")}]);\n})();\n}`,
     dependencies: [...dependencies.keys()],

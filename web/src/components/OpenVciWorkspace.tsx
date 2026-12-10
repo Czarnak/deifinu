@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { rememberDesktopArchive } from "../scripts/archiveTrust";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
 import {
@@ -30,7 +31,7 @@ type Preview =
 
 interface OpenVciWorkspaceProps {
   transport: HostTransport;
-  onOpen: (entries: Promise<BundleEntry[]>) => Promise<void>;
+  onOpen: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean) => Promise<void>;
   onWorkspaceChange: () => void;
 }
 
@@ -173,15 +174,15 @@ export function OpenVciWorkspace({
     setProblem(null);
     setSavedArchive(null);
     try {
-      setSavedArchive(
-        await exportVciSession(
-          transport,
-          workspace.workspaceId,
-          selection,
-          compiledFolder !== null,
-          updateCompiledFolder,
-        ),
+      const archive = await exportVciSession(
+        transport,
+        workspace.workspaceId,
+        selection,
+        compiledFolder !== null,
+        updateCompiledFolder,
       );
+      setSavedArchive(archive);
+      if (transport.mode === "desktop" && archive?.archiveSha256) rememberDesktopArchive(archive.archiveSha256);
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -202,6 +203,7 @@ export function OpenVciWorkspace({
           compiledFolder !== null,
           updateCompiledFolder,
         ),
+        Boolean(workspace.liveTarget),
       );
     } catch (error: unknown) {
       setProblem(errorMessage(error));

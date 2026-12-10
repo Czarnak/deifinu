@@ -150,4 +150,46 @@ async function runSimulationProbe() {
   }
 }
 
-browser.deifinuScriptProbe = { checkPolicy, runWorkerProbe, runSimulationProbe };
+async function runContinuationProbe() {
+  const continuation = Promise.withResolvers();
+  const timer = Promise.withResolvers();
+  let timerRan = false;
+  const runner = new ScriptWorker({ onBackgroundReport(origin, report) {
+    if (origin.kind === "continuation") continuation.resolve({ origin, report });
+    if (origin.kind === "timer") {
+      timerRan = true;
+      timer.resolve({ origin, report });
+    }
+  } });
+  const moduleId = "scheduler";
+  const invoke = (exportName) => runner.invokeScript({
+    contextId: "scheduler-screen", moduleId, kind: "screen", scope: "", exportName,
+  });
+  try {
+    await runner.initialize({
+      startTime: 1_000,
+      tables: [{ path: "Demo.hmi.yml", name: "Demo", tags: [{ name: "Counter", dataType: "Int", members: [] }] }],
+    });
+    await runner.load(moduleId, compileScriptModule(`
+      export async function resume() {
+        const value = await Promise.resolve(Tags('Counter').Read());
+        Tags('Counter').Write(value + 2);
+      }
+      export function schedule() {
+        HMIRuntime.Timers.SetTimeout(() => Tags.SysFct.IncreaseTag('Counter', 3), 100);
+      }
+    `, undefined, { instrumentAwait: true }));
+    await runner.setPaused(true);
+    await invoke("resume");
+    const resumed = await continuation.promise;
+    await invoke("schedule");
+    await new Promise((resolve) => browser.setTimeout(resolve, 150));
+    const ranWhilePaused = timerRan;
+    await runner.setPaused(false);
+    return { resumed, ranWhilePaused, timer: await timer.promise };
+  } finally {
+    runner.terminate();
+  }
+}
+
+browser.deifinuScriptProbe = { checkPolicy, runWorkerProbe, runSimulationProbe, runContinuationProbe };

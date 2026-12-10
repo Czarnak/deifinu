@@ -78,3 +78,72 @@ test("worker contexts share mirrored tags and a pending Promise does not stop an
   expect(result.gap).toMatchObject({ ok: false, message: expect.stringContaining("Tags.SysFct.Unavailable") });
   expect(result.recovered).toMatchObject({ ok: true, value: { calls: 2, before: 15, code: 0 } });
 });
+
+async function openScriptDemo(page) {
+  await page.locator("input[webkitdirectory]").setInputFiles(demoFolder);
+  await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
+  return page.locator('[data-render-item="hold"]');
+}
+
+async function allowScriptDemo(page) {
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
+  await expect(prompt).toBeVisible();
+  await prompt.getByRole("button", { name: "Allow scripts" }).click();
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await expect(run).toHaveAttribute("aria-pressed", "true");
+  await expect(run).toBeEnabled();
+}
+
+test("Inspect selects items, Run pairs momentary writes, and permission follows the script hash", async ({ page }) => {
+  const hold = await openScriptDemo(page);
+  await hold.click();
+  await expect(page.locator(".screen-inspector__selected-name")).toHaveText("Hold");
+  const log = page.locator("summary").filter({ hasText: /^Write log/ });
+  await expect(log).toHaveText("Write log (0)");
+
+  await allowScriptDemo(page);
+  await log.click();
+  await hold.hover();
+  await page.mouse.down();
+  await expect(page.getByRole("row").filter({ hasText: /Pressed.*false.*true.*Script.*Hold_OnDown/ })).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByRole("row").filter({ hasText: /Pressed.*true.*false.*Script.*Hold_OnUp/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await hold.click();
+  await expect(log).toHaveText("Write log (2)");
+
+  await page.reload();
+  await openScriptDemo(page);
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await run.click();
+  await expect(run).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("dialog", { name: "Allow scripts for this bundle?" })).toHaveCount(0);
+});
+
+test("the user-visible watchdog disables the looping handler and restarts the script worker", async ({ page }) => {
+  const hold = await openScriptDemo(page);
+  await allowScriptDemo(page);
+  await page.locator('[data-render-item="loop"]').click();
+  await expect(page.getByRole("status").filter({ hasText: /time limit|timed out|watchdog/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  await hold.click();
+  await expect(page.getByRole("row").filter({ hasText: /Pressed.*true.*false.*Script.*Hold_OnUp/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("worker continuations and resumed timers retain their originating script and write source", async ({ page }) => {
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runContinuationProbe());
+  expect(result.resumed).toMatchObject({
+    origin: { kind: "continuation", source: "script", exportName: "resume" },
+    report: { ok: true, effects: { writes: [{ path: "Counter", previousValue: 0, value: 2 }] } },
+  });
+  expect(result.ranWhilePaused).toBe(false);
+  expect(result.timer).toMatchObject({
+    origin: { kind: "timer", source: "timer", exportName: "schedule" },
+    report: { ok: true, effects: { writes: [{ path: "Counter", previousValue: 2, value: 5 }] } },
+  });
+});

@@ -20,13 +20,14 @@ function downloadScenario(scenario: Scenario) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export function SimulatorControls({ store, scope, scenarios, scenarioReplay, schemaVersion, lastUpdateMs }: {
+export function SimulatorControls({ store, scope, scenarios, scenarioReplay, schemaVersion, lastUpdateMs, onResetScripts }: {
   store: SimulatorStore;
   scope: string;
   scenarios: readonly BundleScenario[];
   scenarioReplay?: ScenarioReplay | undefined;
   schemaVersion: Bundle["schemaVersion"];
   lastUpdateMs?: number | undefined;
+  onResetScripts?: (() => void) | undefined;
 }) {
   const revision = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [applied, setApplied] = useState<{ path: string; scope: string; revision: number }>();
@@ -58,6 +59,7 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
     if (result.ok) {
       setApplied({ path, scope, revision: store.getSnapshot() });
       setError(undefined);
+      onResetScripts?.();
     } else {
       setError(result.error);
     }
@@ -113,6 +115,7 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
       )}
       <button type="button" disabled={pending} onClick={() => {
         store.reset();
+        onResetScripts?.();
         setApplied(undefined);
         setError(undefined);
         setWarning(undefined);
@@ -142,6 +145,7 @@ const sourceNames = {
   scenario: "Scenario",
   "io-field": "I/O field",
   script: "Script",
+  timer: "Timer",
 } as const;
 const pageSize = 100;
 
@@ -160,7 +164,7 @@ export function SimulatorWriteLog({ store }: { store: WriteLogStore }) {
               <tr><th>Time</th><th>Tag</th><th>Old value</th><th>New value</th><th>Source</th></tr>
             </thead>
             <tbody>
-              {log.slice(-limit).reverse().map(({ time, ref, oldValue, newValue, source }, index) => {
+              {log.slice(-limit).reverse().map(({ time, ref, oldValue, newValue, source, scriptName }, index) => {
                 const timestamp = new Date(time);
                 return (
                   <tr key={log.length - index}>
@@ -168,7 +172,7 @@ export function SimulatorWriteLog({ store }: { store: WriteLogStore }) {
                     <th scope="row"><code>{ref.path}</code></th>
                     <td><code>{JSON.stringify(oldValue)}</code></td>
                     <td><code>{JSON.stringify(newValue)}</code></td>
-                    <td>{sourceNames[source]}</td>
+                    <td>{sourceNames[source]}{scriptName && <> · <code>{scriptName}</code></>}</td>
                   </tr>
                 );
               })}

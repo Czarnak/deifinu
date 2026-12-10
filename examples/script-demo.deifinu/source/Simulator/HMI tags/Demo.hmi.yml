@@ -2,7 +2,7 @@
 TagTables:
   Demo:
     ObjectType: HmiTagTable
-    Tags:
+    SimpleTags:
       Pressed:
         ObjectType: HmiSimpleTag
         DataType: Bool

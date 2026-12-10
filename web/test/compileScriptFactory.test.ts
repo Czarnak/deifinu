@@ -3,11 +3,13 @@ import { compileScriptFactory, compileScriptModule } from "../src/scripts/compil
 
 type Exports = Readonly<Record<string, unknown>>;
 type ImportModule = (id: string) => Exports;
+type AwaitBridge = (operand: unknown) => Promise<{ value: unknown }>;
 
 async function loadFactory(source: string) {
   const module: unknown = await import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(source)}`);
   const { default: factory } = module as { default: (...args: unknown[]) => Exports };
-  return (resolve?: ImportModule) => factory(undefined, undefined, undefined, undefined, undefined, resolve);
+  return (resolve?: ImportModule, awaitBridge?: AwaitBridge) =>
+    factory(undefined, undefined, undefined, undefined, undefined, resolve, undefined, awaitBridge);
 }
 
 function invoke(exports: Exports, name: string, ...args: unknown[]): unknown {
@@ -133,5 +135,51 @@ describe("compileScriptFactory", () => {
     `));
     expect(factory().default).toEqual({ Tags: 7, argumentType: "undefined", receiver: undefined });
     expect(() => compileScriptFactory("await Promise.resolve()")).toThrow("not in module initialization");
+  });
+
+  it("routes explicit awaited values through the bridge in execution order", async () => {
+    const compiled = compileScriptModule(`
+      import { value } from "shared";
+      export async function read() {
+        return (await await value) + (await import("shared")).value;
+      }
+    `, resolve, { instrumentAwait: true });
+    const bridged: unknown[] = [];
+    const factory = await loadFactory(compiled.source);
+    const exports = factory(() => ({ value: 5 }), async (operand) => {
+      const value = await operand;
+      bridged.push(value);
+      return { value };
+    });
+    expect(await invoke(exports, "read")).toBe(10);
+    expect(bridged).toEqual([5, 5, { value: 5 }]);
+  });
+
+  it("preserves await rejection identity and allows the script to catch it", async () => {
+    const compiled = compileScriptModule(`
+      export async function read(value) { return await value; }
+      export async function caught(value) {
+        try { return await value; } catch (reason) { return reason; }
+      }
+    `, undefined, { instrumentAwait: true });
+    const factory = await loadFactory(compiled.source);
+    const exports = factory(undefined, async (operand) => ({ value: await operand }));
+    const reason = { message: "Synthetic refusal" };
+    // Native await must preserve arbitrary rejection values, including non-Error objects.
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+    const rejected = Promise.reject(reason);
+    await expect(invoke(exports, "read", rejected)).rejects.toBe(reason);
+    expect(await invoke(exports, "caught", rejected)).toBe(reason);
+  });
+
+  it("refuses implicit asynchronous resumptions that the worker cannot monitor", () => {
+    expect(() => compileScriptModule(
+      'export async function read(values) { for await (const item of values) return item; }',
+      undefined, { instrumentAwait: true },
+    )).toThrow("for await");
+    expect(() => compileScriptModule(
+      'export async function read(value) { await using item = value; return item; }',
+      undefined, { instrumentAwait: true },
+    )).toThrow("await using");
   });
 });

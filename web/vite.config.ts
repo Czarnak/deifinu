@@ -1,18 +1,6 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
-
-const productionPolicy = [
-  "default-src 'none'",
-  "script-src 'self' blob:",
-  "worker-src blob:",
-  "connect-src 'none'",
-  "img-src 'self' blob: data:",
-  "style-src 'self'",
-  "font-src 'self'",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-].join("; ");
+import { scriptPolicy } from "./src/scripts/scriptPolicy.ts";
 
 export default defineConfig({
   // Relative base so the build works from https://app.deifinu.local/ and from GitHub Pages subpaths.
@@ -24,7 +12,7 @@ export default defineConfig({
       order: "pre",
       handler: () => [{
         tag: "meta",
-        attrs: { "http-equiv": "Content-Security-Policy", content: productionPolicy },
+        attrs: { "http-equiv": "Content-Security-Policy", content: scriptPolicy },
         injectTo: "head-prepend",
       }],
     },

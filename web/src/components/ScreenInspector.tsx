@@ -13,12 +13,14 @@ import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import { findTagUses } from "../render/view/tagUsage";
 import type { ScriptApiTarget } from "../scripts/scriptApiInventory";
 import type { ScriptCatalog, ScriptEvent } from "../scripts/scriptCatalog";
+import { ScriptSession } from "../scripts/scriptSession";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
 import { RenderProblems } from "./RenderProblems";
 import { RenderProperties } from "./RenderProperties";
 import { RenderViewport } from "./RenderViewport";
 import { ScriptInventoryPanel } from "./ScriptInventoryPanel";
+import { ScriptRunControls } from "./ScriptRunControls";
 import { SimulatorControls, SimulatorWriteLog } from "./SimulatorControls";
 import { TagsPanel } from "./TagsPanel";
 import { TagUses, type TagUse } from "./TagUses";
@@ -30,6 +32,9 @@ const noTagTables: readonly BundleTagTable[] = [];
 const noScenarios: readonly BundleScenario[] = [];
 const noSourceIssues: readonly { path: string; message: string }[] = [];
 const text = strings.inspector;
+const rootScriptInstance = "root";
+const absentScriptState = () => undefined;
+const absentScriptSubscription = () => () => undefined;
 
 interface IndexedNode {
   node: ScreenNode;
@@ -393,7 +398,8 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   };
 }
 
-function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scriptCatalog, resolveProperties, live, tagTables,
+function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scriptCatalog, scriptSession, scriptRunning, scriptPausing,
+  resolveProperties, live, tagTables,
   previewMode, setPreviewMode, paused, setPaused, scenarios, scenarioReplay, schemaVersion, requestedItem, navigate }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
@@ -401,6 +407,9 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
   entries: ReadonlyMap<string, BundleEntry>;
   sourceIssues: readonly { path: string; message: string }[];
   scriptCatalog: ScriptCatalog | undefined;
+  scriptSession: ScriptSession | undefined;
+  scriptRunning: boolean;
+  scriptPausing: boolean;
   resolveProperties: ResolveRenderProperties | undefined;
   live: LiveResolver | undefined;
   tagTables: readonly BundleTagTable[];
@@ -552,7 +561,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
         </p>
         <label>
           {text.preview}
-          <select aria-label={text.preview} value={previewMode}
+          <select aria-label={text.preview} value={previewMode} disabled={scriptRunning}
             onChange={(event) => setPreviewMode(event.currentTarget.value === "at-rest" ? "at-rest" : "editor")}>
             <option value="editor">{text.editor}</option>
             <option value="at-rest">{text.atRest}</option>
@@ -604,7 +613,8 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
         )}
       </div>
       {live && <SimulatorControls key={scope} store={live.store} scope={scope} scenarios={scenarios}
-        scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} lastUpdateMs={lastUpdateMs} />}
+        scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} lastUpdateMs={lastUpdateMs}
+        onResetScripts={scriptSession && (() => scriptSession.resetFromStore())} />}
       <div className="screen-inspector__layout">
         <section className="screen-inspector__panel" aria-label={text.objectTree}>
           {live ? <div className="screen-inspector__property-choices" role="group" aria-label="Screen sidebar">
@@ -653,7 +663,13 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
               <ScreenScene scene={scene} language={activeLanguage} selection={selected.id}
                 selectItem={selectRenderItem} highlightFallbacks={highlightFallbacks}
                 stretchEmbeds={stretchEmbeds} showHidden={outlineHidden} onImageIssues={reportImageIssues}
-                onWriteTag={live && writeTag} />
+                onWriteTag={live && writeTag}
+                onScriptPointer={scriptRunning && scriptSession ? (id, event, args) => {
+                  const target = scene.byId.get(id)?.item;
+                  if (!scriptPausing && target?.sourcePath === screen.sourcePath) {
+                    scriptSession.invokeEvent(rootScriptInstance, target.id, event, [undefined, ...args]);
+                  }
+                } : undefined} />
             </RenderViewport>
           ) : <div className="screen-inspector__stage">{wireframeView(false)}</div>}
         </section>
@@ -698,7 +714,8 @@ function saveModel(screen: RenderScreen) {
 }
 
 export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
-  sourceIssues = noSourceIssues, scriptCatalog, resolveProperties, live, tagTables = noTagTables, scenarios = noScenarios,
+  sourceIssues = noSourceIssues, scriptCatalog, desktopProduced = false, resolveProperties, live,
+  tagTables = noTagTables, scenarios = noScenarios,
   scenarioReplay, schemaVersion = "0.1" }: {
   screens: readonly ScreenView[];
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
@@ -706,6 +723,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   entries?: ReadonlyMap<string, BundleEntry>;
   sourceIssues?: readonly { path: string; message: string }[];
   scriptCatalog?: ScriptCatalog;
+  desktopProduced?: boolean;
   resolveProperties?: ResolveRenderProperties;
   live?: LiveResolver;
   tagTables?: readonly BundleTagTable[];
@@ -719,6 +737,22 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
   const [paused, setPaused] = useState(false);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
+  const scriptSession = useMemo(() => live && scriptCatalog?.modules.size ? new ScriptSession({
+    catalog: scriptCatalog, store: live.store, tables: tagTables, desktopProduced,
+  }) : undefined, [live, scriptCatalog, tagTables, desktopProduced]);
+  useEffect(() => {
+    scriptSession?.connect();
+    return () => scriptSession?.disconnect();
+  }, [scriptSession]);
+  useEffect(() => {
+    scriptSession?.setInstances(active ? [{ key: rootScriptInstance, sourcePath: active.sourcePath, rootItemId: active.root.id }] : []);
+  }, [active, scriptSession]);
+  const scriptState = useSyncExternalStore<ReturnType<ScriptSession["getSnapshot"]> | undefined>(
+    scriptSession?.subscribe ?? absentScriptSubscription,
+    scriptSession?.getSnapshot ?? absentScriptState,
+    scriptSession?.getSnapshot ?? absentScriptState,
+  );
+  const scriptRunning = scriptState?.mode === "run";
   if (!active) return null;
   const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === active.sourcePath);
   const names = new Set<string>();
@@ -773,10 +807,12 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
           <button type="button" onClick={() => saveModel(renderScreen)}>{text.render.saveModel}</button>
         )}
       </div>
+      {scriptSession && scriptState && <ScriptRunControls session={scriptSession} state={scriptState} />}
       <ScreenDocument screen={active} faceplates={faceplates} model={model}
         entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
+        scriptSession={scriptSession} scriptRunning={scriptRunning} scriptPausing={scriptState?.pausing === true}
         resolveProperties={resolveProperties} live={live} tagTables={tagTables}
-        previewMode={previewMode}
+        previewMode={scriptRunning ? "at-rest" : previewMode}
         scenarios={scenarios} scenarioReplay={scenarioReplay} schemaVersion={schemaVersion}
         requestedItem={requestedItem} navigate={(use) => navigateToItem(use.screenPath, use.id)}
         setPreviewMode={setPreviewMode} paused={paused} setPaused={setPaused} key={active.sourcePath} />

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Host;
@@ -163,6 +164,44 @@ public sealed class WorkspaceOperationTests : IDisposable
             Cancel(bridge, "retry");
         }
         Assert.Equal(ErrorCodes.Cancelled, (await retry.WaitAsync(Deadline)).Error?.Code);
+    }
+
+    [Fact]
+    public void ExportReceiptsThePublishedArchiveAndKeepsTheCurrentViewer()
+    {
+        var archivePath = Path.Combine(_root.FullName, "receipt.deifinu");
+        var screens = _root.CreateSubdirectory("offline/Panel/Screens");
+        File.WriteAllText(
+            Path.Combine(screens.FullName, "Main.screen.hmi.yml"),
+            "#Version: 2.0\nScreens:\n  Main:\n    ObjectType: HmiScreen\n"
+        );
+        using var bridge = new HostBridge(
+            "0.0.1",
+            () => new DoctorResult(),
+            () => Path.Combine(_root.FullName, "offline"),
+            new VciDesktopOptions(() => null, () => null, () => archivePath)
+        );
+        var workspace = Result(Send(bridge, "pick", HostMethods.PickVciWorkspace))
+            .GetProperty("workspace");
+        var selection = new
+        {
+            workspaceId = workspace.GetProperty("workspaceId").GetGuid(),
+            selected = new[] { "Panel/Screens/Main.screen.hmi.yml" },
+            excluded = Array.Empty<string>(),
+        };
+        var session = Result(Send(bridge, "build", HostMethods.BuildVciSession, selection))
+            .GetProperty("sessionId")
+            .GetGuid();
+
+        var archive = Result(Send(bridge, "export", HostMethods.ExportVciSession, selection))
+            .GetProperty("archive");
+
+        Assert.Equal("receipt.deifinu", archive.GetProperty("fileName").GetString());
+        Assert.Equal(
+            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(archivePath))),
+            archive.GetProperty("archiveSha256").GetString()
+        );
+        Assert.True(ReadManifest(bridge, session).Ok);
     }
 
     [Fact]

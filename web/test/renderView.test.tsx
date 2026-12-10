@@ -282,6 +282,39 @@ describe("static screen view", () => {
   });
 
   it.each([
+    { reason: "a drag", blur: false, releaseArgs: [80, 80, 2, 16] },
+    { reason: "window blur", blur: true, releaseArgs: [40, 60, 1, 16] },
+  ])("pairs a Run-mode release with the initially pressed item after $reason", ({ blur, releaseArgs }) => {
+    const main = screen("Example", [item("first", "button"), item("second", "button")]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const selectItem = vi.fn<(id: string) => void>();
+    const onScriptPointer = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={selectItem} onScriptPointer={onScriptPointer} />));
+
+    const surface = host.querySelector<HTMLElement>("[data-render-screen]")!;
+    const first = host.querySelector<HTMLElement>('[data-render-item="first"]')!;
+    const second = host.querySelector<HTMLElement>('[data-render-item="second"]')!;
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 200, 130));
+    act(() => {
+      first.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 30, clientY: 50, ctrlKey: true,
+      }));
+      second.click();
+      if (blur) window.dispatchEvent(new FocusEvent("blur"));
+      second.dispatchEvent(new PointerEvent("pointerup", {
+        bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 50, clientY: 60, shiftKey: true,
+      }));
+    });
+
+    expect(onScriptPointer.mock.calls).toEqual([
+      ["first", "Down", [40, 60, 1, 16]],
+      ["first", "Up", releaseArgs],
+    ]);
+    expect(selectItem).not.toHaveBeenCalled();
+  });
+
+  it.each([
     { exported: undefined, bound: "0", editorOpacity: "1" },
     { exported: "0.6", bound: "0", editorOpacity: "0.6" },
     { exported: "0", bound: "0", editorOpacity: "0" },
