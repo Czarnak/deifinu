@@ -151,4 +151,29 @@ it.skipIf(!corpus)("resolves every referenced script in the private bundle", asy
   expect(faceplateEvents.length).toBe(91);
   expect(unresolved).toBe(0);
   expect(problems).toBe(0);
+
+  const { totals } = scriptCatalog.apiInventory;
+  const publicApis = [
+    "HMIRuntime.UI.SysFct.OpenScreenInPopup", "HMIRuntime.UI.SysFct.ChangeScreen", "HMIRuntime.Trace",
+    "Tags().Read", "Tags().Write", "Tags().Value", "Tags.SysFct.SetTagValue", "Tags.SysFct.SetBitInTag",
+    "Tags.SysFct.ResetBitInTag", "Tags.SysFct.InvertBitInTag", "Tags.SysFct.IncreaseTag", "Tags.SysFct.DecreaseTag",
+    "HMIRuntime.UserManagement.HasUserRole", "HMIRuntime.UI.SysFct.LogOff",
+    "HMIRuntime.UI.UserManagement.SysFct.ShowLoginDialog", "HMIRuntime.UI.SysFct.SetLanguage",
+    "HMIRuntime.UI.SysFct.ClosePopup", "HMIRuntime.UI.SysFct.SetFocusOnElement", "Tags.CreateTagSet",
+    "Tags.CreateTagSet().Read", "Screen.Items().ProcessValue", "Screen.Items().Text",
+    "HMIRuntime.UI.RootWindow.InteractiveZooming", "HMIRuntime.Device.SysFct.StopRuntime",
+  ];
+  const fileSystem = totals.filter(({ api }) => api.startsWith("HMIRuntime.FileSystem."));
+  const gaps = totals.filter(({ classification }) => classification === "gap" || classification === "unknown");
+  const count = (path: string) => totals.filter(({ api }) => api === path).reduce((sum, use) => sum + use.count, 0);
+  const fileSystemCount = fileSystem.reduce((sum, use) => sum + use.count, 0);
+  console.log("Private API totals", {
+    ...Object.fromEntries(publicApis.map((api) => [api, count(api)])),
+    fileSystem: fileSystemCount,
+    gaps: gaps.reduce((sum, use) => sum + use.count, 0),
+    gapCounts: Object.fromEntries(gaps.map(({ api, classification, count }) => [`${api} (${classification})`, count])),
+  });
+  expect(fileSystemCount).toBe(19);
+  expect(fileSystem.filter(({ classification }) => classification !== "not-simulated").length).toBe(0);
+  expect(gaps.length).toBe(0);
 }, 60_000);

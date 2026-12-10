@@ -13,6 +13,7 @@ import type { BundleState } from "../store";
 import { strings } from "../strings";
 import { BundleSummary } from "./BundleSummary";
 import { ScreenInspector } from "./ScreenInspector";
+import { ScriptInventoryPanel } from "./ScriptInventoryPanel";
 
 const text = strings.open;
 
@@ -165,8 +166,11 @@ export function BundleView({ state }: { state: BundleState }) {
       {state.status === "ready" && (
         <>
           <BundleSummary bundle={state.bundle} />
-          {state.bundle.screens.length > 0 && (
+          {state.bundle.screens.length > 0 ? (
             <BundleInspector key={state.openId} bundle={state.bundle} />
+          ) : (state.bundle.scriptCatalog.modules.size > 0 || state.bundle.scriptCatalog.diagnostics.length > 0) && (
+            <ScriptInventoryPanel key={state.openId} inventory={state.bundle.scriptCatalog.apiInventory}
+              diagnostics={state.bundle.scriptCatalog.diagnostics} />
           )}
           {state.bundle.inventory !== null && (
             <Report inventory={state.bundle.inventory} />

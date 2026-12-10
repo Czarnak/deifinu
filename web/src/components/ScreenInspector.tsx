@@ -11,12 +11,14 @@ import { buildViewScene, ScreenScene, updateViewScene } from "../render/view";
 import type { ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
 import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import { findTagUses } from "../render/view/tagUsage";
+import type { ScriptApiTarget } from "../scripts/scriptApiInventory";
 import type { ScriptCatalog, ScriptEvent } from "../scripts/scriptCatalog";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
 import { RenderProblems } from "./RenderProblems";
 import { RenderProperties } from "./RenderProperties";
 import { RenderViewport } from "./RenderViewport";
+import { ScriptInventoryPanel } from "./ScriptInventoryPanel";
 import { SimulatorControls, SimulatorWriteLog } from "./SimulatorControls";
 import { TagsPanel } from "./TagsPanel";
 import { TagUses, type TagUse } from "./TagUses";
@@ -409,7 +411,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
   scenarios: readonly BundleScenario[];
   scenarioReplay?: ScenarioReplay | undefined;
   schemaVersion: Bundle["schemaVersion"];
-  requestedItem?: string | undefined;
+  requestedItem?: { id: string } | undefined;
   navigate: (use: TagUse) => void;
 }) {
   const [visibilityOverrides, setVisibilityOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -427,10 +429,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
   const indexed = useMemo(() => indexNodes(root), [root]);
   const sourceNodes = useMemo(() => indexNodes(screen.root), [screen.root]);
   const treeById = useMemo(() => new Map(indexed.map((entry) => [entry.node.id, entry])), [indexed]);
-  const [selectedId, setSelectedId] = useState(requestedItem ?? screen.root.id);
+  const [selectedId, setSelectedId] = useState(requestedItem?.id ?? screen.root.id);
   const [expanded, setExpanded] = useState(() => new Set([
     ...indexed.filter(({ node }) => node.kind === "screen" || node.kind === "layer").map(({ node }) => node.id),
-    ...treeById.get(requestedItem ?? screen.root.id)?.ancestors ?? [],
+    ...treeById.get(requestedItem?.id ?? screen.root.id)?.ancestors ?? [],
   ]));
   const [showHidden, setShowHidden] = useState(false);
   const [sidebar, setSidebar] = useState<"objects" | "tags">("objects");
@@ -442,7 +444,18 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
   const [stretchEmbeds, setStretchEmbeds] = useState(false);
   const [language, setLanguage] = useState<string>();
   const [imageIssues, setImageIssues] = useState<readonly ViewIssue[]>([]);
-  const [reveal, setReveal] = useState<{ id: string } | null>(requestedItem ? { id: requestedItem } : null);
+  const [reveal, setReveal] = useState<{ id: string } | null>(requestedItem ?? null);
+  const [appliedRequest, setAppliedRequest] = useState(requestedItem);
+  if (appliedRequest !== requestedItem) {
+    setAppliedRequest(requestedItem);
+    if (requestedItem) {
+      setSidebar("objects");
+      setSelectedId(requestedItem.id);
+      const ancestors = treeById.get(requestedItem.id)?.ancestors ?? [];
+      setExpanded((previous) => new Set([...previous, ...ancestors]));
+      setReveal(requestedItem);
+    }
+  }
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const tree = useRef<HTMLDivElement>(null);
   const selected = treeById.get(selectedId)?.node ?? root;
@@ -476,11 +489,12 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
     if (!reveal || !tree.current) return;
     const row = rows.current.get(reveal.id);
     if (!row) return;
+    if (reveal === requestedItem) row.focus();
     const frame = tree.current.getBoundingClientRect();
     const button = row.getBoundingClientRect();
     if (button.top < frame.top) tree.current.scrollTop += button.top - frame.top;
     if (button.bottom > frame.bottom) tree.current.scrollTop += button.bottom - frame.bottom;
-  }, [reveal]);
+  }, [reveal, requestedItem]);
 
   function toggle(id: string): void {
     setExpanded((previous) => {
@@ -701,7 +715,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
 }) {
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
-  const [requestedItem, setRequestedItem] = useState<string>();
+  const [requestedItem, setRequestedItem] = useState<{ id: string }>();
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
   const [paused, setPaused] = useState(false);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
@@ -712,6 +726,28 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   for (const { name } of screens) {
     if (names.has(name)) ambiguousNames.add(name);
     else names.add(name);
+  }
+  function navigateToItem(screenPath: string, id: string) {
+    setActivePath(screenPath);
+    setRequestedItem({ id });
+  }
+  function navigateToScript(target: ScriptApiTarget) {
+    if (target.kind === "screen") {
+      navigateToItem(target.sourcePath, target.itemId);
+      return;
+    }
+    if (!model) return;
+    const renderScreens = renderScreen ? [renderScreen, ...model.screens.filter((entry) => entry !== renderScreen)] : model.screens;
+    for (const screen of renderScreens) {
+      const scene = buildViewScene(screen, model, entries, resolveProperties, { mode: previewMode, visibility: new Map() });
+      const match = [...scene.byId.values()].find((node) =>
+        (node.item.sourcePath === target.sourcePath && node.item.id === target.itemId) ||
+        (target.itemId === target.sourcePath && node.embed?.screen.sourcePath === target.sourcePath));
+      if (match) {
+        navigateToItem(screen.sourcePath, match.id);
+        return;
+      }
+    }
   }
 
   return (
@@ -741,11 +777,12 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
         resolveProperties={resolveProperties} live={live} tagTables={tagTables}
         previewMode={previewMode}
-        scenarios={scenarios} scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} requestedItem={requestedItem} navigate={(use) => {
-          setRequestedItem(use.id);
-          setActivePath(use.screenPath);
-        }}
+        scenarios={scenarios} scenarioReplay={scenarioReplay} schemaVersion={schemaVersion}
+        requestedItem={requestedItem} navigate={(use) => navigateToItem(use.screenPath, use.id)}
         setPreviewMode={setPreviewMode} paused={paused} setPaused={setPaused} key={active.sourcePath} />
+      {scriptCatalog?.apiInventory && scriptCatalog.modules.size > 0 && (
+        <ScriptInventoryPanel inventory={scriptCatalog.apiInventory} onSelect={navigateToScript} />
+      )}
     </section>
   );
 }

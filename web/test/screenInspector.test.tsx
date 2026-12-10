@@ -6,8 +6,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FaceplateDefinition } from "../src/components/FaceplateDefinition";
 import { ScreenInspector } from "../src/components/ScreenInspector";
-import type { ScreenNode, ScreenView } from "../src/generated/types";
+import type { Bundle, ScreenNode, ScreenView } from "../src/generated/types";
+import { createLiveResolver } from "../src/render/bindings";
+import { TagStore } from "../src/render/bindings/tagStore";
 import { normalizeBundle, normalizeScreen } from "../src/render/normalize";
+import { serializeScriptApiInventory } from "../src/scripts/scriptApiInventory";
+import { readScriptCatalog } from "../src/scripts/scriptCatalog";
 
 function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
   return {
@@ -43,6 +47,53 @@ function screen(children: ScreenNode[]): ScreenView {
 }
 
 describe("ScreenInspector", () => {
+  it("jumps from a script inventory row to its item and exports only API counts", async () => {
+    const demo = screen([node("Start", { properties: { EventHandlers: {
+      Down: { ObjectType: "HmiScriptEventHandler", Script: "VirtualEventModule.Start_OnDown" },
+    } } })]);
+    demo.sourcePath = "Demo.screen.hmi.yml";
+    const companion = "source/Demo.screen.VirtualEventModule.hmi.js";
+    const manifest: Bundle = {
+      schemaVersion: "0.2", name: "Example", createdAt: "2026-01-01T00:00:00Z",
+      source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: null },
+      languages: [], registry: null,
+      contents: { screens: [], scenarios: [], sources: [companion], faceplates: [] },
+    };
+    const source = 'export function Start_OnDown() { Tags("NotARealTag").Write(true); }';
+    const entries = new Map([[companion, { path: companion, read: () => Promise.resolve(source) }]]);
+    const catalog = await readScriptCatalog(manifest, [demo], new Map(), entries);
+    const report = serializeScriptApiInventory(catalog.apiInventory);
+    expect(report).toContain("Tags().Write");
+    expect(report).not.toMatch(/NotARealTag|Start_OnDown|Demo\.screen|classification|true/);
+
+    const mount = document.createElement("div");
+    document.body.append(mount);
+    const root = createRoot(mount);
+    try {
+      const model = { screens: [normalizeScreen(demo, ["en-US"])], faceplates: new Map() };
+      const live = createLiveResolver(new TagStore([], "en-US"));
+      flushSync(() => root.render(<ScreenInspector screens={[demo]} model={model} live={live} scriptCatalog={catalog} />));
+      const tagTab = [...mount.querySelectorAll("button")].find((button) => button.textContent === "Tags");
+      flushSync(() => tagTab?.click());
+      expect(tagTab?.getAttribute("aria-pressed")).toBe("true");
+      const panel = mount.querySelector<HTMLDetailsElement>(".screen-inspector__scripts")!;
+      flushSync(() => {
+        panel.open = true;
+        panel.dispatchEvent(new Event("toggle"));
+      });
+      const jump = [...panel.querySelectorAll("button")].find((button) => button.textContent?.includes("Demo / Start"));
+      expect(jump).toBeDefined();
+      flushSync(() => jump?.click());
+      expect(tagTab?.getAttribute("aria-pressed")).toBe("false");
+      expect(document.activeElement?.textContent).toBe("Start");
+      expect(mount.querySelector(".screen-inspector__selected-name")?.textContent).toBe("Start");
+      expect([...mount.querySelectorAll(".screen-inspector__properties pre")].some((code) => code.textContent === source)).toBe(true);
+    } finally {
+      root.unmount();
+      mount.remove();
+    }
+  });
+
   it("can reveal hidden objects in the interactive wireframe", () => {
     const demo = screen([node("hidden", { visible: false })]);
     const mount = document.createElement("div");

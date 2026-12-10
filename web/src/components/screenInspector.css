@@ -251,6 +251,30 @@
   color: var(--muted);
 }
 
+.screen-inspector__scripts {
+  overflow-wrap: anywhere;
+}
+
+.screen-inspector__scripts table {
+  border-collapse: collapse;
+  color: var(--text);
+  text-align: start;
+}
+
+.screen-inspector__scripts td,
+.screen-inspector__scripts th {
+  border-bottom: 1px solid var(--border);
+  padding: 0.3rem 0.65rem;
+}
+
+.screen-inspector__scripts ul {
+  display: grid;
+  gap: 0.45rem;
+  max-height: 28rem;
+  overflow: auto;
+  padding-inline-start: 1.25rem;
+}
+
 .screen-inspector__render-tools {
   display: flex;
   flex-wrap: wrap;

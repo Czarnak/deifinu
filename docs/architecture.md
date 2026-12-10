@@ -398,6 +398,11 @@ endless loop. In a separate offline desktop check, WebView2 started the module w
 host, responded to a button click during the loop, and recovered after the watchdog stopped the loop in 2.001
 seconds. The desktop check used a temporary page with synthetic code.
 
+The Scripts panel analyzes bundle sources when a bundle opens. It lists recognized API use by member and
+by script, with a link to the affected item where available. Its JSON export includes only API names and
+counts grouped by script. One table records operation support for the inventory and the worker, based on the
+[WinCC Unified V21 JavaScript object model](https://docs.tia.siemens.cloud/r/en-us/v21/wincc-unified-javascript-object-model-rt-unified).
+
 ## Accessibility and installation
 
 - Plain-language UI; English strings live in one module so the UI can be translated.

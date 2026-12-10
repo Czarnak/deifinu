@@ -4,6 +4,7 @@ import type { BundleEntry, BundleFaceplate, BundleSourceDiagnostic } from "../bu
 import type { Bundle, ScreenView } from "../generated/types";
 import { record, stringValue } from "../render/normalize/values";
 import { normalizeFaceplateScripts } from "./faceplateScripts";
+import { analyzeScriptApi, buildScriptApiInventory, type ScriptApiInventory, type ScriptApiReport } from "./scriptApiInventory";
 
 const screenSuffix = ".screen.hmi.yml";
 const javascriptSuffix = ".hmi.js";
@@ -19,6 +20,7 @@ export interface ScriptModule {
   source: string;
   functions: ReadonlyMap<string, string>;
   imports: readonly string[];
+  api: readonly ScriptApiReport[];
 }
 
 interface ScriptTarget {
@@ -69,12 +71,14 @@ export interface ScriptCatalog {
   globals: ReadonlyMap<string, ScriptModule>;
   modules: ReadonlyMap<string, ScriptModule>;
   diagnostics: readonly ScriptDiagnostic[];
+  apiInventory: ScriptApiInventory;
 }
 
 function parseModule(id: string, path: string, kind: ScriptModule["kind"], source: string,
   diagnostics: ScriptDiagnostic[]): ScriptModule {
   const functions = new Map<string, string>();
   const imports = new Set<string>();
+  let api: readonly ScriptApiReport[] = [];
   try {
     const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
     const declarations = new Map<string, string>();
@@ -99,10 +103,11 @@ function parseModule(id: string, path: string, kind: ScriptModule["kind"], sourc
         if (typeof name === "string" && code !== undefined) functions.set(name, code);
       }
     }
+    api = analyzeScriptApi(ast, kind === "event" || kind === "trigger" ? "screen" : kind);
   } catch {
     diagnostics.push({ code: "invalid-script-module", path, message: "Could not parse JavaScript module." });
   }
-  return { id, path, kind, source, functions, imports: [...imports] };
+  return { id, path, kind, source, functions, imports: [...imports], api };
 }
 
 function filenameIndex(paths: readonly string[]) {
@@ -385,5 +390,6 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
       diagnostics.push({ code: "orphan-script-module", path: module.path, message: "No script references this module." });
     }
   }
-  return { screens: byScreen, faceplates: byFaceplate, globals, modules, diagnostics };
+  const catalog = { screens: byScreen, faceplates: byFaceplate, globals, modules, diagnostics };
+  return { ...catalog, apiInventory: buildScriptApiInventory(catalog) };
 }
