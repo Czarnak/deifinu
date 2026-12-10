@@ -16,6 +16,12 @@ public sealed class HmiCompileParams
 
     /// <summary>Must be true: compiling rewrites the device's compiled output in the project folder.</summary>
     public bool AllowProjectChanges { get; set; }
+
+    /// <summary>
+    /// Save the project after a compile without errors. Refused, before anything runs, when the project already
+    /// has unsaved changes, so only the compile's own output is ever saved.
+    /// </summary>
+    public bool Save { get; set; }
 }
 
 public sealed class HmiCompileResult
@@ -45,8 +51,14 @@ public sealed class HmiCompileResult
     /// <summary>Whether the project had unsaved changes before compiling.</summary>
     public bool IsModified { get; set; }
 
-    /// <summary>Whether compiling made the project modified.</summary>
+    /// <summary>Whether compiling made the project modified (checked before any save).</summary>
     public bool BecameModified { get; set; }
+
+    /// <summary>Whether the project was saved after compiling; only with <see cref="HmiCompileParams.Save"/>.</summary>
+    public bool Saved { get; set; }
+
+    /// <summary>With <see cref="HmiCompileParams.Save"/>: why the project was not saved, otherwise null.</summary>
+    public string? NotSavedReason { get; set; }
 
     public List<string> Warnings { get; set; } = new();
 }

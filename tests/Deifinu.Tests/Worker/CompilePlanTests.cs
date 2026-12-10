@@ -27,6 +27,57 @@ public class CompilePlanTests
         );
     }
 
+    // The four rows of the save rules in priv/plan/compile-action-plan.html (Q65).
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WithoutSaveAModifiedProjectCompilesAndIsNeverSaved(bool isModified)
+    {
+        var parameters = new HmiCompileParams { Save = false };
+
+        CompilePlan.RequireSaveAllowed(parameters, isModified);
+
+        Assert.Equal((false, null), CompilePlan.SaveDecision(parameters, "Success"));
+        Assert.Equal((false, null), CompilePlan.SaveDecision(parameters, "Error"));
+    }
+
+    [Fact]
+    public void SaveIsRefusedWhenTheProjectAlreadyHasUnsavedChanges()
+    {
+        var refused = Assert.Throws<WorkerRequestException>(() =>
+            CompilePlan.RequireSaveAllowed(new HmiCompileParams { Save = true }, isModified: true)
+        );
+
+        Assert.Equal(ErrorCodes.ProjectModified, refused.Code);
+        Assert.Contains("unsaved changes", refused.Message);
+        CompilePlan.RequireSaveAllowed(new HmiCompileParams { Save = true }, isModified: false);
+    }
+
+    [Theory]
+    [InlineData("Success")]
+    [InlineData("Information")]
+    [InlineData("Warning")]
+    public void ACompileWithoutErrorsIsSaved(string state)
+    {
+        Assert.Equal(
+            (true, null),
+            CompilePlan.SaveDecision(new HmiCompileParams { Save = true }, state)
+        );
+    }
+
+    [Theory]
+    [InlineData("Error")]
+    [InlineData("")]
+    [InlineData("SomethingNew")]
+    public void ACompileWithErrorsOrAnUnknownStateIsNotSaved(string state)
+    {
+        var (save, reason) = CompilePlan.SaveDecision(new HmiCompileParams { Save = true }, state);
+
+        Assert.False(save);
+        Assert.Contains("not saved", reason);
+    }
+
     [Fact]
     public void MessagesAreFlattenedDepthFirstWithTheirLevel()
     {

@@ -19,8 +19,9 @@ namespace Deifinu.Worker.Openness;
 
 /// <summary>
 /// One attachment to a TIA Portal the user already runs, and the project already open in it. It never starts
-/// TIA Portal, opens, saves or closes a project, and never touches another TIA Portal instance. Every call checks
-/// first that the process, project and path are still the ones attached to.
+/// TIA Portal, opens or closes a project, and never touches another TIA Portal instance. It saves only in a compile
+/// with save chosen, and only a project that had no unsaved changes before. Every call checks first that the
+/// process, project and path are still the ones attached to.
 /// </summary>
 internal sealed class OpennessLiveSession : IDisposable
 {
@@ -241,8 +242,9 @@ internal sealed class OpennessLiveSession : IDisposable
     }
 
     /// <summary>
-    /// Compiles one Unified device's HMI software. It rewrites compiled output in the project folder, so it runs
-    /// only with <c>allowProjectChanges</c>, and never in a transaction.
+    /// Compiles one Unified device's HMI software, and with <c>save</c> saves the project after a compile without
+    /// errors. It rewrites compiled output in the project folder, so it runs only with <c>allowProjectChanges</c>,
+    /// and never in a transaction.
     /// </summary>
     public HmiCompileResult Compile(HmiCompileParams parameters, RequestContext context)
     {
@@ -273,10 +275,37 @@ internal sealed class OpennessLiveSession : IDisposable
             SoftwareName = software.Name,
             IsModified = attachment.Project.IsModified,
         };
+        CompilePlan.RequireSaveAllowed(parameters, result.IsModified);
         result.Warnings.AddRange(warnings);
-        OpennessHmiCompile.Run(device, host, software, result, context);
+        var steps = parameters.Save ? 2 : 1;
+        OpennessHmiCompile.Run(device, host, software, result, context, steps);
         result.BecameModified = !result.IsModified && attachment.Project.IsModified;
+        var (save, notSavedReason) = CompilePlan.SaveDecision(parameters, result.State);
+        result.NotSavedReason = notSavedReason;
+        if (save)
+        {
+            context.Report(1, steps, "Saving the project");
+            Save(attachment.Project, result);
+        }
+
+        context.Report(steps, steps);
         return result;
+    }
+
+    /// <summary>Saves after a compile without errors; a refusal by TIA Portal is reported, not thrown.</summary>
+    private static void Save(Project project, HmiCompileResult result)
+    {
+        try
+        {
+            project.Save();
+            result.Saved = true;
+        }
+        catch (EngineeringException exception)
+            when (exception is not EngineeringObjectDisposedException)
+        {
+            // EngineeringProjectVersionException among them: saving would need a new project version.
+            result.NotSavedReason = "TIA Portal did not save the project: " + exception.Message;
+        }
     }
 
     /// <summary>The one Unified device whose device or HMI software has this name.</summary>

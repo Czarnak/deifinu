@@ -2,6 +2,7 @@ using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Tests.Core;
+using Deifinu.Worker.Dispatch;
 using Xunit;
 
 namespace Deifinu.Tests.Cli;
@@ -149,6 +150,70 @@ public sealed class CliCompileTests : IDisposable
         var error = _error.ToString();
         Assert.Contains("Warning: Compiling made the project modified.", error);
         Assert.Contains("more messages", error);
+    }
+
+    [Fact]
+    public void SaveParsesForCompileOnly()
+    {
+        Assert.True(CliParser.Parse(["live", "compile", .. Allowed(), "--save"]).LiveOptions!.Save);
+        Assert.Equal(
+            CliCommandKind.Invalid,
+            CliParser.Parse(["live", "compile", .. Allowed(), "--save", "--save"]).Kind
+        );
+        Assert.Equal(
+            CliCommandKind.Invalid,
+            CliParser.Parse(["live", "probe-defaults", .. Allowed(), "out", "--save"]).Kind
+        );
+    }
+
+    [Fact]
+    public async Task WithoutSaveASuccessfulCompileRemindsToSave()
+    {
+        Assert.Equal(0, await Run("yes\n", Allowed()));
+
+        Assert.False(_compiledWith!.Save);
+        Assert.Contains("Save the project in TIA Portal", _output.ToString());
+        Assert.DoesNotContain("saves the project", _output.ToString());
+    }
+
+    [Fact]
+    public async Task WithSaveTheConfirmationNamesItAndTheSummarySaysSaved()
+    {
+        _result.Saved = true;
+        _result.BecameModified = true;
+
+        Assert.Equal(0, await Run("yes\n", [.. Allowed(), "--save"]));
+
+        Assert.True(_compiledWith!.Save);
+        var output = _output.ToString();
+        Assert.Contains("Then it saves the project", output);
+        Assert.Contains("Compiled and saved.", output);
+        Assert.DoesNotContain("Save the project in TIA Portal", output);
+        Assert.DoesNotContain("made the project modified", _error.ToString());
+    }
+
+    [Fact]
+    public async Task WithSaveACompileThatWasNotSavedFails()
+    {
+        _result.State = "Error";
+        _result.ErrorCount = 1;
+        _result.NotSavedReason = "The compile reported errors, so the project was not saved.";
+
+        Assert.Equal(1, await Run("yes\n", [.. Allowed(), "--save"]));
+
+        Assert.Contains("Error: The compile reported errors", _error.ToString());
+        Assert.DoesNotContain("Compiled and saved.", _output.ToString());
+    }
+
+    [Fact]
+    public async Task ARefusedSaveIsReportedWithItsCode()
+    {
+        _workers.Handlers[WorkerMethods.HmiCompile] = (_, _) =>
+            throw new WorkerRequestException(ErrorCodes.ProjectModified, "unsaved changes");
+
+        Assert.Equal(1, await Run("yes\n", [.. Allowed(), "--save"]));
+
+        Assert.Contains("Error (project_modified)", _error.ToString());
     }
 
     public void Dispose() => _workers.Dispose();

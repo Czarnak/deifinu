@@ -217,10 +217,23 @@ graphics index gets an `unsaved-compile` diagnostic that asks the user to save t
 Openness can compile a Unified device (live spike W2, `hmi.compile`, CLI `live compile`), but only through
 `Device.GetService<ICompilable>()`: the HMI software and its device item offer no compile service. The device
 compile covers the hardware configuration and the HMI software, marks a clean project modified, and writes only
-`Context`. `Saved` stays untouched until the project is saved, and Deifinu never saves, so a compile started from
-Deifinu does not refresh what Deifinu reads. With no engineering change since the last save, the new `Context`
-equals `Saved` apart from a `config/config.levelDelta` file. TIA Portal also writes `Context` by itself after
-engineering changes.
+`Context`. `Saved` stays untouched until the project is saved. With no engineering change since the last save, the
+new `Context` equals `Saved` apart from a `config/config.levelDelta` file. TIA Portal also writes `Context` by
+itself after engineering changes.
+
+Deifinu saves a project only in one case: a compile with save chosen (decision Q65; `hmi.compile` with
+`"save": true`, CLI `live compile --save`). The rules, in `CompilePlan`:
+
+| Situation                                                  | Compile                                       | Save                                                  |
+| ---------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------- |
+| Save not chosen                                            | Runs, also on a modified project              | Never; the CLI reminds the user to save in TIA Portal |
+| Save chosen, project already has unsaved changes           | Refused with `project_modified`, nothing runs | Never                                                 |
+| Save chosen, compile `Success`, `Information` or `Warning` | Runs                                          | `Project.Save()` in the same worker call              |
+| Save chosen, compile `Error` (or an unknown state)         | Runs                                          | Not saved; `notSavedReason` says why                  |
+
+The result adds `saved` and `notSavedReason`; a save TIA Portal refuses (for example one that needs a new project
+version) is reported in `notSavedReason`, not thrown. Saving moves the compile into `Saved`, so Deifinu then reads
+it.
 
 The exporter runs the standalone WinCC Unified `RDF2XML.exe` on temporary copies. It uses its installed `Plugins`
 directory. `DEIFINU_RDF2XML_PATH` can point at an alternate installation of the tool. A running TIA Portal

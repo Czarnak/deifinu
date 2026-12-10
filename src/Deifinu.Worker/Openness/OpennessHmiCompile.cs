@@ -13,8 +13,9 @@ using Siemens.Engineering.HW;
 namespace Deifinu.Worker.Openness;
 
 /// <summary>
-/// The write spike W2 of the live-Openness plan: compiles one Unified device's HMI software through ICompilable,
-/// asked first of the software, then of the device item that hosts it, then of the device.
+/// Compiles one Unified device's HMI software through ICompilable, asked first of the software, then of the device
+/// item that hosts it, then of the device (in V21.1 only the device offers it). Reports the first of
+/// <c>steps</c> progress steps; the caller reports the rest.
 /// </summary>
 internal static class OpennessHmiCompile
 {
@@ -23,12 +24,13 @@ internal static class OpennessHmiCompile
         DeviceItem host,
         HmiSoftware software,
         HmiCompileResult result,
-        RequestContext context
+        RequestContext context,
+        int steps
     )
     {
         var (compiler, origin) = Compiler(device, host, software);
         result.CompiledWith = origin;
-        context.Report(0, 1, $"Compiling {software.Name} (TIA Portal may be busy for a while)");
+        context.Report(0, steps, $"Compiling {software.Name} (TIA Portal may be busy for a while)");
         var watch = Stopwatch.StartNew();
         var compiled = compiler.Compile();
         watch.Stop();
@@ -50,7 +52,6 @@ internal static class OpennessHmiCompile
         );
         result.Messages.AddRange(messages);
         result.MessagesTruncated = truncated;
-        context.Report(1, 1);
     }
 
     private static (ICompilable Compiler, string Origin) Compiler(

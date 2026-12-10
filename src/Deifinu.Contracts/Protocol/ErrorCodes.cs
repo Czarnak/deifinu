@@ -31,4 +31,10 @@ public static class ErrorCodes
     /// products that are not installed.
     /// </summary>
     public const string ProjectNotVisible = "project_not_visible";
+
+    /// <summary>
+    /// A compile with save was asked for, but the project already had unsaved changes; nothing was compiled or
+    /// saved.
+    /// </summary>
+    public const string ProjectModified = "project_modified";
 }

@@ -49,8 +49,10 @@ public sealed class CliApp(
               default properties to <destination>/defaults.json and deletes the screen. Use a
               disposable project and close it without saving afterwards. Asks for confirmation.
           deifinu-cli live compile --pid <process-id> [--project <path>] --device <name> --allow-project-changes
+              [--save]
               CHANGES COMPILED OUTPUT: compiles the device's HMI software and lists the compiler messages.
-              Asks for confirmation.
+              With --save it then saves the project, unless the compile has errors; it refuses to run
+              when the project already has unsaved changes. Asks for confirmation.
 
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
@@ -575,11 +577,16 @@ public sealed class CliApp(
         {
             var projectPath = compile.ProjectPath
                 ?? await LiveTia.OpenProjectAsync(client, compile.ProcessId);
-            if (
-                !Confirm(
-                    $"This compiles {compile.Device} in '{projectPath}'. It rewrites the device's compiled output in the project folder."
-                )
-            )
+            var what =
+                $"This compiles {compile.Device} in '{projectPath}'. It rewrites the device's compiled output in the project folder.";
+            if (compile.Save)
+            {
+                what +=
+                    " Then it saves the project, unless the compile has errors. It refuses to run if the project "
+                    + "already has unsaved changes.";
+            }
+
+            if (!Confirm(what))
             {
                 return Failure;
             }
@@ -603,6 +610,7 @@ public sealed class CliApp(
                     ProjectPath = projectPath,
                     Device = compile.Device!,
                     AllowProjectChanges = true,
+                    Save = compile.Save,
                 },
                 CompileTimeout,
                 progress
@@ -643,12 +651,30 @@ public sealed class CliApp(
                 );
             }
 
+            if (result.Saved)
+            {
+                output.WriteLine("Compiled and saved.");
+                return Success;
+            }
+
+            if (result.NotSavedReason is { } reason)
+            {
+                error.WriteLine($"Error: {reason}");
+                return Failure;
+            }
+
             if (result.BecameModified)
             {
                 error.WriteLine("Warning: Compiling made the project modified.");
             }
 
-            return result.State == "Error" ? Failure : Success;
+            if (result.State == "Error")
+            {
+                return Failure;
+            }
+
+            output.WriteLine("Save the project in TIA Portal so Deifinu reads this compile.");
+            return Success;
         }
         catch (WorkerException exception)
         {

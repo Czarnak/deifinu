@@ -102,7 +102,12 @@ namespace Siemens.Engineering
         }
     }
 
-    public abstract class Project : global::Siemens.Engineering.ProjectBase { }
+    // Project.Save() is declared on Project (V21.1 Siemens.Engineering.Base.xml; checked by compiling against V21.1).
+    // It throws EngineeringProjectVersionException, an EngineeringException, when saving needs a new version.
+    public abstract class Project : global::Siemens.Engineering.ProjectBase
+    {
+        public void Save() => throw new global::System.NotSupportedException();
+    }
 
     public abstract class ProjectComposition
         : global::System.Collections.Generic.IEnumerable<global::Siemens.Engineering.Project>

@@ -33,14 +33,16 @@ public sealed record CliCommand(
 /// <param name="Device">For a live bundle: the Unified device or HMI software name.</param>
 /// <param name="KeepExport">For a live bundle: where to keep the exported VCI workspace.</param>
 /// <param name="Destination">For the defaults probe: the new or empty folder for its results.</param>
-/// <param name="AllowProjectChanges">For the defaults probe: the user allowed it to change the project.</param>
+/// <param name="AllowProjectChanges">For the defaults probe and compile: the user allowed them to change the project.</param>
+/// <param name="Save">For compile: save the project after a compile without errors (Q67).</param>
 public sealed record LiveOptions(
     int ProcessId,
     string? ProjectPath = null,
     string? Device = null,
     string? KeepExport = null,
     string? Destination = null,
-    bool AllowProjectChanges = false
+    bool AllowProjectChanges = false,
+    bool Save = false
 );
 
 public sealed record VciBundleOptions(
@@ -117,12 +119,14 @@ public static class CliParser
             ["live", "probe-defaults", .. var options] => ParseProjectChange(
                 CliCommandKind.LiveProbeDefaults,
                 options,
-                withDestination: true
+                withDestination: true,
+                withSave: false
             ),
             ["live", "compile", .. var options] => ParseProjectChange(
                 CliCommandKind.LiveCompile,
                 options,
-                withDestination: false
+                withDestination: false,
+                withSave: true
             ),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
@@ -170,11 +174,14 @@ public static class CliParser
             : new(CliCommandKind.Invalid);
     }
 
-    /// <summary>A live command that changes the project: --pid, --device, --allow-project-changes, maybe a folder.</summary>
+    /// <summary>
+    /// A live command that changes the project: --pid, --device, --allow-project-changes, maybe a folder or --save.
+    /// </summary>
     private static CliCommand ParseProjectChange(
         CliCommandKind kind,
         IReadOnlyList<string> options,
-        bool withDestination
+        bool withDestination,
+        bool withSave
     )
     {
         int? processId = null;
@@ -182,6 +189,7 @@ public static class CliParser
         string? device = null;
         string? destination = null;
         var allow = false;
+        var save = false;
         for (var i = 0; i < options.Count; i++)
         {
             var option = options[i];
@@ -211,6 +219,9 @@ public static class CliParser
                 case "--allow-project-changes" when !allow:
                     allow = true;
                     break;
+                case "--save" when withSave && !save:
+                    save = true;
+                    break;
                 case var path when withDestination && destination is null && IsPathArgument(path):
                     destination = path;
                     break;
@@ -230,7 +241,8 @@ public static class CliParser
                     project,
                     device,
                     Destination: destination,
-                    AllowProjectChanges: allow
+                    AllowProjectChanges: allow,
+                    Save: save
                 )
             )
             : new(CliCommandKind.Invalid);
