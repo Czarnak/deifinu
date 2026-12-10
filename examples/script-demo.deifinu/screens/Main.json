@@ -79,6 +79,66 @@
             }
           }
         }
+      },
+      {
+        "id": "gap",
+        "name": "Gap",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 102,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 102,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Unsupported action",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Gap_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "trace",
+        "name": "Trace",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 102,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 102,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Write trace message",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Trace_OnDown"
+            }
+          }
+        }
       }
     ]
   }

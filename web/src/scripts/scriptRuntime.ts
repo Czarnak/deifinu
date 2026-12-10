@@ -10,6 +10,7 @@ const goodQuality = 0xc0;
 const apply = Reflect.apply;
 const nativePush = Reflect.get(Array.prototype, "push") as (value: object) => number;
 const clone = globalThis.structuredClone.bind(globalThis);
+const traceTime = Date.now.bind(Date);
 
 function append<T extends object>(list: T[], value: T): void {
   apply(nativePush, list, [value]);
@@ -23,7 +24,7 @@ export interface ScriptRuntimeSlice {
 export interface ScriptRuntimeEffects {
   readonly reads: TagRef[];
   readonly writes: { path: string; ref: TagRef; previousValue: ScalarTagValue; value: ScalarTagValue }[];
-  readonly traces: { message: string; severity: number }[];
+  readonly traces: { message: string; severity: number; time: number }[];
   readonly problems: { code: string; message: string }[];
 }
 
@@ -446,7 +447,8 @@ export function createScriptRuntime(options: RuntimeOptions) {
         "Tags.SysFct.DecreaseTag": (name, amount) => changeNumber(name, amount, -1),
         "Tags.SysFct.ShiftAndMask": shiftAndMask,
         "HMIRuntime.Trace": (message, severity = 0) => {
-          append(current().effects.traces, { message: String(message), severity: checkedNumber(severity, 4) });
+          const time = traceTime();
+          append(current().effects.traces, { message: String(message), severity: checkedNumber(severity, 4), time });
         },
         "HMIRuntime.GetDetailedErrorDescription": (code) =>
           typeof code === "number" ? errorDescriptions[code] ?? `Unknown error code ${code}.` : "Unknown error code.",

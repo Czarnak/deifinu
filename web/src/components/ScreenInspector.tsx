@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type { BundleEntry, BundleFaceplate, BundleScenario, BundleTagTable } from "../bundle";
 import type { Bundle, ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
 import type { LiveResolver } from "../render/bindings";
@@ -13,14 +13,15 @@ import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import { findTagUses } from "../render/view/tagUsage";
 import type { ScriptApiTarget } from "../scripts/scriptApiInventory";
 import type { ScriptCatalog, ScriptEvent } from "../scripts/scriptCatalog";
-import { ScriptSession } from "../scripts/scriptSession";
+import { ScriptSession, type ScriptTraceEntry } from "../scripts/scriptSession";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
-import { RenderProblems } from "./RenderProblems";
+import { RenderProblems, type ScriptProblemRow } from "./RenderProblems";
 import { RenderProperties } from "./RenderProperties";
 import { RenderViewport } from "./RenderViewport";
 import { ScriptInventoryPanel } from "./ScriptInventoryPanel";
 import { ScriptRunControls } from "./ScriptRunControls";
+import { ScriptTracePanel } from "./ScriptTracePanel";
 import { SimulatorControls, SimulatorWriteLog } from "./SimulatorControls";
 import { TagsPanel } from "./TagsPanel";
 import { TagUses, type TagUse } from "./TagUses";
@@ -35,6 +36,7 @@ const text = strings.inspector;
 const rootScriptInstance = "root";
 const absentScriptState = () => undefined;
 const absentScriptSubscription = () => () => undefined;
+const noStoppedScriptProblems: ReadonlySet<string> = new Set();
 
 interface IndexedNode {
   node: ScreenNode;
@@ -144,10 +146,11 @@ interface ObjectBranchProps {
   onToggle: (id: string) => void;
   onVisibility: (id: string, shown: boolean) => void;
   onRow: (id: string, element: HTMLButtonElement | null) => void;
+  renderBadge?: (node: ScreenNode) => ReactNode;
 }
 
 function ObjectBranch(props: ObjectBranchProps) {
-  const { node, selected, expanded, visibility, onSelect, onToggle, onVisibility, onRow } = props;
+  const { node, selected, expanded, visibility, onSelect, onToggle, onVisibility, onRow, renderBadge } = props;
   const open = expanded.has(node.id);
   const shown = visibility.get(node.id)?.own ?? node.visible;
   const visibilityLabel = shown ? text.hide(node.name) : text.show(node.name);
@@ -177,6 +180,7 @@ function ObjectBranch(props: ObjectBranchProps) {
           <span className="screen-inspector__object-name">{node.name}</span>
           {!node.visible && <span className="screen-inspector__hidden">{text.hidden}</span>}
         </button>
+        {renderBadge?.(node)}
         {node.kind !== "screen" && (
           <button type="button" className="screen-inspector__visibility"
             aria-label={visibilityLabel} title={visibilityLabel} onClick={() => onVisibility(node.id, !shown)}>
@@ -399,7 +403,7 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
 }
 
 function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scriptCatalog, scriptSession, scriptRunning, scriptPausing,
-  resolveProperties, live, tagTables,
+  scriptProblems, stoppedProblemIds, scriptTrace, navigateToScript, resolveProperties, live, tagTables,
   previewMode, setPreviewMode, paused, setPaused, scenarios, scenarioReplay, schemaVersion, requestedItem, navigate }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
@@ -410,6 +414,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
   scriptSession: ScriptSession | undefined;
   scriptRunning: boolean;
   scriptPausing: boolean;
+  scriptProblems: readonly ScriptProblemRow[];
+  stoppedProblemIds: ReadonlySet<string>;
+  scriptTrace: readonly ScriptTraceEntry[] | undefined;
+  navigateToScript: (target: ScriptApiTarget) => void;
   resolveProperties: ResolveRenderProperties | undefined;
   live: LiveResolver | undefined;
   tagTables: readonly BundleTagTable[];
@@ -455,6 +463,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
   const [imageIssues, setImageIssues] = useState<readonly ViewIssue[]>([]);
   const [reveal, setReveal] = useState<{ id: string } | null>(requestedItem ?? null);
   const [appliedRequest, setAppliedRequest] = useState(requestedItem);
+  const [problemRequest, setProblemRequest] = useState<{ id: string }>();
   if (appliedRequest !== requestedItem) {
     setAppliedRequest(requestedItem);
     if (requestedItem) {
@@ -478,6 +487,40 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
     ...(sourceScripts?.events.filter((handler) => handler.itemId === sourceItemId) ?? []),
     ...(faceplateScripts?.events.filter((handler) => handler.itemId === faceplateScripts.rootItemId) ?? []),
   ];
+  const scriptBadges = useMemo(() => {
+    const badges = new Map<string, ScriptProblemRow>();
+    for (const problem of scriptProblems) {
+      const { target } = problem;
+      if (!target || (!problem.stopped && problem.code !== "script-will-stop")) continue;
+      if (problem.stopped && (!target.instanceKey || !stoppedProblemIds.has(problem.id))) continue;
+      const key = JSON.stringify([target.sourcePath, target.itemId, problem.stopped ? target.instanceKey : null]);
+      if (problem.stopped || !badges.has(key)) badges.set(key, problem);
+    }
+    return badges;
+  }, [scriptProblems, stoppedProblemIds]);
+  const badge = useCallback((path: string, itemId: string, name: string, options: {
+    canvas: boolean; instanceKey?: string | undefined; definitionPath?: string | undefined;
+  }) => {
+    const { canvas, instanceKey, definitionPath } = options;
+    const problem = (instanceKey && scriptBadges.get(JSON.stringify([path, itemId, instanceKey])))
+      || scriptBadges.get(JSON.stringify([path, itemId, null])) || (definitionPath
+        ? scriptBadges.get(JSON.stringify([definitionPath, definitionPath, null])) : undefined);
+    if (!problem) return null;
+    const label = problem.stopped ? text.scripts.stopped : text.scripts.willStop;
+    return <button type="button" data-script-badge={problem.stopped ? "stopped" : "warning"}
+      className={`screen-inspector__script-badge${canvas ? " screen-inspector__script-badge--canvas" : ""}`}
+      aria-label={text.scripts.openProblem(name, label)} title={label} onClick={(event) => {
+        event.stopPropagation();
+        setProblemRequest({ id: problem.id });
+      }}>
+      <span aria-hidden="true">!</span>
+    </button>;
+  }, [scriptBadges]);
+  const renderCanvasBadge = useCallback(({ id, item }: ViewNode) =>
+    badge(item.sourcePath, item.id, item.name, {
+      canvas: true, definitionPath: item.faceplate?.definitionPath,
+      instanceKey: id === item.id && item.sourcePath === screen.sourcePath ? rootScriptInstance : undefined,
+    }), [badge, screen.sourcePath]);
   const counts = useMemo(() => {
     const items = sourceNodes.filter(({ node }) => node.kind === "item");
     const groups = sourceNodes.filter(({ node }) => node.kind === "group");
@@ -647,6 +690,15 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
                 onSelect={(node) => setSelectedId(node.id)}
                 onToggle={toggle}
                 onVisibility={setObjectVisibility}
+                {...(scriptBadges.size > 0 && { renderBadge: (node: ScreenNode) => {
+                  const item = scene?.byId.get(node.id)?.item;
+                  const path = item?.sourcePath ?? screen.sourcePath;
+                  const itemId = item?.id ?? node.id;
+                  return badge(path, itemId, node.name, {
+                    canvas: false, definitionPath: item?.faceplate?.definitionPath ?? node.faceplate?.path ?? undefined,
+                    instanceKey: node.id === itemId && path === screen.sourcePath ? rootScriptInstance : undefined,
+                  });
+                } })}
                 onRow={(id, row) => {
                   if (row) rows.current.set(id, row);
                   else rows.current.delete(id);
@@ -664,6 +716,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
                 selectItem={selectRenderItem} highlightFallbacks={highlightFallbacks}
                 stretchEmbeds={stretchEmbeds} showHidden={outlineHidden} onImageIssues={reportImageIssues}
                 onWriteTag={live && writeTag}
+                renderScriptBadge={scriptBadges.size > 0 ? renderCanvasBadge : undefined}
                 onScriptPointer={scriptRunning && scriptSession ? (id, event, args) => {
                   const target = scene.byId.get(id)?.item;
                   if (!scriptPausing && target?.sourcePath === screen.sourcePath) {
@@ -687,8 +740,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scri
       </div>
       {scene && (
         <RenderProblems scene={scene} imageIssues={currentImageIssues} selectItem={selectRenderItem}
-          sourceIssues={sourceIssues} />
+          sourceIssues={sourceIssues} scriptProblems={scriptProblems} {...(problemRequest && { problemRequest })}
+          navigateScriptProblem={(problem) => { if (problem.target) navigateToScript(problem.target); }} />
       )}
+      {scriptTrace && <ScriptTracePanel entries={scriptTrace} />}
       {live && <SimulatorWriteLog store={live.store} />}
       {screen.diagnostics.length > 0 && (
         <details className="screen-inspector__diagnostics">
@@ -753,6 +808,24 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
     scriptSession?.getSnapshot ?? absentScriptState,
   );
   const scriptRunning = scriptState?.mode === "run";
+  const staticProblems = useMemo((): ScriptProblemRow[] => {
+    if (!scriptCatalog) return [];
+    const sourceProblems: ScriptProblemRow[] = scriptCatalog.diagnostics.map(({ code, path, message }, index) => ({
+      id: `script-source-${index}`, code, severity: code === "orphan-script-module" ? "info" : "error",
+      message: `${path} · ${message}`, count: 1, stopped: false,
+    }));
+    const gaps = scriptCatalog.apiInventory.scripts.flatMap((script, index) => {
+      if (!script.willStop) return [];
+      const members = script.uses.filter(({ classification }) => classification === "gap" || classification === "unknown");
+      return script.targets.map((target, targetIndex): ScriptProblemRow => ({
+        id: `script-static-${index}-${targetIndex}`, code: "script-will-stop", severity: "warning", count: 1, stopped: false,
+        message: text.scripts.unsupportedApis(members.map(({ api }) => api)), target,
+        ...(script.functionName !== null && { script: script.functionName }),
+      }));
+    });
+    return [...sourceProblems, ...gaps];
+  }, [scriptCatalog]);
+  const scriptProblems = useMemo(() => [...staticProblems, ...scriptState?.problems ?? []], [staticProblems, scriptState?.problems]);
   if (!active) return null;
   const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === active.sourcePath);
   const names = new Set<string>();
@@ -811,6 +884,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
       <ScreenDocument screen={active} faceplates={faceplates} model={model}
         entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
         scriptSession={scriptSession} scriptRunning={scriptRunning} scriptPausing={scriptState?.pausing === true}
+        scriptProblems={scriptProblems} stoppedProblemIds={scriptState?.stoppedProblemIds ?? noStoppedScriptProblems}
+        scriptTrace={scriptState?.trace} navigateToScript={navigateToScript}
         resolveProperties={resolveProperties} live={live} tagTables={tagTables}
         previewMode={scriptRunning ? "at-rest" : previewMode}
         scenarios={scenarios} scenarioReplay={scenarioReplay} schemaVersion={schemaVersion}

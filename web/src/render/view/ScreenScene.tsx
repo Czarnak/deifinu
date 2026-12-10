@@ -1,6 +1,6 @@
 import {
   createContext, memo, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState,
-  type CSSProperties, type MouseEvent,
+  type CSSProperties, type MouseEvent, type ReactNode,
 } from "react";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
@@ -22,6 +22,7 @@ type Interaction = {
   highlightFallbacks: boolean;
   stretchEmbeds: boolean;
   onWriteTag?: WriteTag;
+  renderScriptBadge?: (node: ViewNode) => ReactNode;
 };
 
 type WriteTag = (ref: TagRef, value: string) => WriteResult;
@@ -290,7 +291,7 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
 
 const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }) {
   const { id, item, visible, children } = node;
-  const { selectItem, selection, selectedPath, showHidden, highlightFallbacks } = useContext(SceneInteraction);
+  const { selectItem, selection, selectedPath, showHidden, highlightFallbacks, renderScriptBadge } = useContext(SceneInteraction);
   if (node.hiddenByOverride || (!visible && !showHidden && !selectedPath.has(id))) return null;
 
   const selected = id === selection;
@@ -334,6 +335,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
       {visible && <ItemBody node={node} />}
       {!visible && node.embed && <EmbeddedScreen embed={node.embed} box={item.box} hidden />}
       {children.length > 0 && <NodeList nodes={children} />}
+      {visible && renderScriptBadge?.(node)}
       {visible && Object.values(item.bindingResults ?? {}).some(({ flash }) => flash) && (
         <span className="render-flashing-badge">Flashing</span>
       )}
@@ -366,7 +368,8 @@ function useScriptPointerEvents(screenPath: string, onScriptPointer: DispatchScr
     const presses = new Map<number, { id: string; screen: HTMLElement; args: PointerArgs }>();
 
     function down(event: PointerEvent) {
-      const hit = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-render-item]") : null;
+      if (!(event.target instanceof Element) || event.target.closest("[data-script-badge]")) return;
+      const hit = event.target.closest<HTMLElement>("[data-render-item]");
       const id = hit?.dataset.renderItem;
       if (!id || !surface?.contains(hit) || hit?.dataset.renderKind === "group" || hit?.dataset.renderVisible !== "true") return;
       const trigger = event.pointerType === "touch" ? 1 : event.button === 0 ? 16 : event.button === 2 ? 18 : undefined;
@@ -416,11 +419,12 @@ export interface ScreenSceneProps {
   onImageIssues?: (issues: readonly ViewIssue[]) => void;
   onWriteTag?: WriteTag | undefined;
   onScriptPointer?: DispatchScriptPointer | undefined;
+  renderScriptBadge?: ((node: ViewNode) => ReactNode) | undefined;
 }
 
 export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
-  onImageIssues, onWriteTag, onScriptPointer,
+  onImageIssues, onWriteTag, onScriptPointer, renderScriptBadge,
 }: ScreenSceneProps) {
   const surfaceRef = useScriptPointerEvents(scene.screen.sourcePath, onScriptPointer);
   const images = useImages(scene.images, scene.visibleImages);
@@ -448,7 +452,8 @@ export function ScreenScene({
   const interaction = useMemo(() => ({
     ...(!onScriptPointer && { selectItem }), selection, selectedPath, showHidden, highlightFallbacks, stretchEmbeds,
     ...(onWriteTag && { onWriteTag }),
-  }), [selection, selectedPath, selectItem, showHidden, highlightFallbacks, stretchEmbeds, onWriteTag, onScriptPointer]);
+    ...(renderScriptBadge && { renderScriptBadge }),
+  }), [selection, selectedPath, selectItem, showHidden, highlightFallbacks, stretchEmbeds, onWriteTag, onScriptPointer, renderScriptBadge]);
   const { screen, nodes } = scene;
   return (
     <div

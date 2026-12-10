@@ -297,6 +297,33 @@
   margin: 0 0 0.35rem;
 }
 
+.screen-inspector__script-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.25rem;
+  min-height: 1.25rem;
+  padding: 0.05rem 0.3rem;
+  border: 1px solid currentColor;
+  border-radius: 0.65rem;
+  color: #713e00;
+  background: #fff3cb;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.screen-inspector__script-badge[data-script-badge="stopped"] {
+  color: #8e1515;
+  background: #ffe2e2;
+}
+
+.screen-inspector__script-badge--canvas {
+  position: absolute;
+  inset-block-start: 0.1rem;
+  inset-inline-end: 0.1rem;
+  z-index: 1;
+}
+
 .screen-inspector__render-tools {
   display: flex;
   flex-wrap: wrap;

@@ -156,7 +156,6 @@ export function SimulatorWriteLog({ store }: { store: WriteLogStore }) {
   return (
     <details className="simulator-log">
       <summary>Write log ({log.length})</summary>
-      {log.some(({ source }) => source === "io-field") && <p className="muted">InputFinished scripts are deferred to M4.</p>}
       {log.length === 0 ? <p>No writes yet.</p> : (
         <div className="simulator-log__table">
           <table>

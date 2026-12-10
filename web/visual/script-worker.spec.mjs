@@ -127,12 +127,39 @@ test("the user-visible watchdog disables the looping handler and restarts the sc
   const hold = await openScriptDemo(page);
   await allowScriptDemo(page);
   await page.locator('[data-render-item="loop"]').click();
-  await expect(page.getByRole("status").filter({ hasText: /time limit|timed out|watchdog/i })).toBeVisible();
+  const badge = page.locator('[data-render-item="loop"] [data-script-badge="stopped"]');
+  await expect(badge).toBeVisible();
+  await badge.click();
+  await expect(page.locator("[data-script-problem]").filter({ hasText: /time limit|timed out|watchdog/i })).toBeVisible();
   await expect(page.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
   await page.locator("summary").filter({ hasText: /^Write log/ }).click();
   await hold.click();
   await expect(page.getByRole("row").filter({ hasText: /Pressed.*true.*false.*Script.*Hold_OnUp/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Run", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("problem badges open the matching diagnostic and Trace preserves the script name and severity", async ({ page }) => {
+  await openScriptDemo(page);
+  const gap = page.locator('[data-render-item="gap"]');
+  const warning = gap.locator('[data-script-badge="warning"]');
+  await expect(warning).toBeVisible();
+  await warning.click();
+  await expect(page.locator('[data-script-problem][data-severity="warning"]')
+    .filter({ hasText: "ChangeScreenNext" })).toBeVisible();
+
+  await allowScriptDemo(page);
+  await gap.click();
+  const stopped = gap.locator('[data-script-badge="stopped"]');
+  await expect(stopped).toBeVisible();
+  await stopped.click();
+  await expect(page.locator('[data-script-problem][data-severity="error"]')
+    .filter({ hasText: "ChangeScreenNext" })).toBeVisible();
+
+  await page.locator('[data-render-item="trace"]').click();
+  const trace = page.locator("summary").filter({ hasText: /^Trace \(1\)$/ });
+  await expect(trace).toBeVisible();
+  await trace.click();
+  await expect(page.locator("[data-trace-entry]").filter({ hasText: /Trace_OnDown.*Warning.*Synthetic trace message/ })).toBeVisible();
 });
 
 test("worker continuations and resumed timers retain their originating script and write source", async ({ page }) => {

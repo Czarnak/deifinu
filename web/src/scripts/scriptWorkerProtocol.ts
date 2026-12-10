@@ -2,12 +2,19 @@ import type { ScriptApiContext } from "./scriptApi";
 import type { ScriptRuntimeResult } from "./scriptRuntime";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "./scriptTagMirror";
 
+export function isScriptTraceTime(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) &&
+    Math.abs(value) <= 8_640_000_000_000_000;
+}
+
 export interface ScriptInvocation {
   readonly contextId: string;
   readonly moduleId: string;
   readonly kind: Exclude<ScriptApiContext, "global">;
   readonly scope: string;
   readonly exportName: string;
+  /** Stable diagnostic target within this context. */
+  readonly targetId?: string;
   readonly args?: readonly unknown[];
   readonly kindOfEntry?: "trigger";
 }
@@ -25,6 +32,7 @@ export interface ScriptSliceOrigin {
   readonly moduleId: string;
   readonly exportName: string;
   readonly scope: string;
+  readonly targetId?: string;
   readonly source: "script" | "timer";
   readonly requestId?: number;
 }

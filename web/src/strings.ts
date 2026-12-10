@@ -48,6 +48,13 @@ export const strings = {
       keepInspect: "Keep Inspect",
       starting: "Starting script worker…",
       pausing: "Pausing scripts…",
+      blocked: "Run stopped. Open Problems for details.",
+      willStop: "Script will stop",
+      stopped: "Script stopped",
+      openProblem: (item: string, label: string) => `${label} for ${item}. Open problem.`,
+      unsupportedApis: (apis: readonly string[]) => apis.length > 0
+        ? `This script reaches an unsupported API. ${apis.join(", ")}`
+        : "This script reaches an unsupported API.",
       download: "Download API inventory",
       byApi: "Calls by API",
       byScript: "Calls by script",

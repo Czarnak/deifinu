@@ -228,8 +228,9 @@ function connect(port: MessagePort): void {
   }
 
   function backgroundOrigin(previous: ScriptSliceOrigin, kind: "timer" | "continuation"): ScriptSliceOrigin {
-    const { contextId, moduleId, exportName, scope, source } = previous;
+    const { contextId, moduleId, exportName, scope, source, targetId } = previous;
     return { id: ++nextSliceId, kind, contextId, moduleId, exportName, scope,
+      ...(targetId === undefined ? {} : { targetId }),
       source: kind === "timer" ? "timer" : source };
   }
 
@@ -468,9 +469,10 @@ function connect(port: MessagePort): void {
       invoke(invocation: ScriptInvocation, requestId: number): void {
         const context = contextFor(invocation);
         const receiver = invocation.kind === "screen" ? context.api.globals.Screen : undefined;
-        const { contextId, moduleId, exportName, scope, kindOfEntry } = invocation;
+        const { contextId, moduleId, exportName, scope, kindOfEntry, targetId } = invocation;
         const origin: ScriptSliceOrigin = { id: ++nextSliceId, kind: kindOfEntry ?? "invoke",
-          contextId, moduleId, exportName, scope, source: "script", requestId };
+          contextId, moduleId, exportName, scope, source: "script", requestId,
+          ...(targetId === undefined ? {} : { targetId }) };
         const state: InvocationState = { rejection: null, reported: false };
         send({ kind: "slice-begin", origin });
         const result = runFrame({ context, origin, state }, () =>

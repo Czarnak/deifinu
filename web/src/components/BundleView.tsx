@@ -41,7 +41,6 @@ function BundleInspector({ bundle, desktopProduced }: { bundle: OpenedBundle; de
   const scenarioReplay = useMemo(() => createScenarioReplay(model, bundle, live.store), [bundle, model, live]);
   const sourceIssues = [
     ...bundle.sourceDiagnostics,
-    ...bundle.scriptCatalog.diagnostics,
     ...(bundle.graphicsDiagnostics ?? []),
     ...(bundle.listDiagnostics ?? []),
     ...graphicsSourceIssues(bundle.graphics?.diagnostics ?? []),

@@ -278,7 +278,7 @@ function readBinding(raw: RawProperties, converters: RawProperties, compiled: bo
       return conversion.kind === "tag" ? { ...conversion, kind: "property-link" } : conversion;
     }
     case "ScriptDynamic":
-      return { kind: "unsupported", reason: "Script dynamization is not run (M4)." };
+      return { kind: "unsupported", reason: "Script dynamization has no result." };
     default:
       return { kind: "unsupported", reason: `Unrecognized binding type ${type ?? "(unspecified)"}.` };
   }

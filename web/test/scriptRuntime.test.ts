@@ -193,4 +193,16 @@ describe("Tier 1 script runtime", () => {
     expect(schedule).toHaveBeenNthCalledWith(2, { callback: fired, context, delay: 500, repeat: true, slice });
     expect(clearTimer).toHaveBeenCalledWith(3, context);
   });
+
+  it("uses the captured clock when a script changes Date.now", () => {
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("screen");
+    const changedClock = vi.spyOn(Date, "now").mockReturnValue(0);
+    try {
+      const result = context.run(slice, () => context.globals.HMIRuntime.Trace("Synthetic trace"));
+      expect(result.ok).toBe(true);
+      expect(result.effects.traces[0]?.time).toBeGreaterThan(0);
+    } finally {
+      changedClock.mockRestore();
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import InlineScriptWorker from "./scriptWorkerBootstrap?worker&inline";
 import type { CompiledScriptModule } from "./compileScriptFactory";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "./scriptTagMirror";
+import { isScriptTraceTime } from "./scriptWorkerProtocol";
 import type {
   ScriptCommand, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerRequest,
 } from "./scriptWorkerProtocol";
@@ -57,7 +58,8 @@ function record(value: unknown): value is Record<string, unknown> {
 function validSliceOrigin(value: unknown): value is ScriptSliceOrigin {
   if (!record(value) || typeof value.id !== "number" || !Number.isSafeInteger(value.id) || value.id <= 0 ||
       typeof value.contextId !== "string" || typeof value.moduleId !== "string" ||
-      typeof value.exportName !== "string" || typeof value.scope !== "string") return false;
+      typeof value.exportName !== "string" || typeof value.scope !== "string" ||
+      ("targetId" in value && typeof value.targetId !== "string")) return false;
   if (value.kind === "invoke" || value.kind === "trigger") {
     return value.source === "script" && typeof value.requestId === "number" &&
       Number.isSafeInteger(value.requestId) && value.requestId > 0;
@@ -83,7 +85,7 @@ function validWrite(value: unknown): boolean {
 
 function validTrace(value: unknown): boolean {
   return record(value) && typeof value.message === "string" && typeof value.severity === "number" &&
-    Number.isFinite(value.severity);
+    Number.isFinite(value.severity) && isScriptTraceTime(value.time);
 }
 
 function validProblem(value: unknown): boolean {
@@ -227,7 +229,8 @@ export class ScriptWorker {
       const invocation = active?.invocation;
       if (!active || !invocation || active.id !== origin.requestId || invocation.contextId !== origin.contextId ||
           invocation.moduleId !== origin.moduleId || invocation.exportName !== origin.exportName ||
-          invocation.scope !== origin.scope || origin.kind !== (invocation.kindOfEntry ?? "invoke")) return;
+          invocation.scope !== origin.scope || invocation.targetId !== origin.targetId ||
+          origin.kind !== (invocation.kindOfEntry ?? "invoke")) return;
     }
     this.#lastSlice = origin.id;
     this.#activeSlice = origin;

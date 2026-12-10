@@ -74,14 +74,14 @@ class WorkerFixture {
 }
 
 function fixture(options: { decisions?: Map<string, ScriptTrustDecision>; desktopProduced?: boolean;
-  policy?: boolean; hash?: string | null; now?: () => number; holdFirstLoad?: boolean } = {}) {
+  policy?: boolean; hash?: string | null; now?: () => number; holdFirstLoad?: boolean; scriptCatalog?: ScriptCatalog } = {}) {
   const decisions = options.decisions ?? new Map<string, ScriptTrustDecision>();
   const trustStore: ScriptTrustStore = { read: (hash) => decisions.get(hash), write: (hash, decision) => {
     decisions.set(hash, decision);
   } };
   const store = new TagStore(tables);
   const workers: WorkerFixture[] = [];
-  const session = new ScriptSession({ catalog, store, tables, trustStore,
+  const session = new ScriptSession({ catalog: options.scriptCatalog ?? catalog, store, tables, trustStore,
     desktopProduced: options.desktopProduced ?? false, hasProductionPolicy: () => options.policy ?? true,
     hash: () => Promise.resolve(options.hash === null ? undefined : options.hash ?? "synthetic-digest"),
     ...(options.now && { now: options.now }),
@@ -262,13 +262,20 @@ describe("script session lifetime", () => {
     expect(session.getSnapshot().problems.map(({ code }) => code)).toEqual([
       "script-worker-timeout", "script-invocations-dropped",
     ]);
+    expect(session.getSnapshot().problems[0]).toMatchObject({ severity: "error", stopped: true, script: "Down",
+      target: { sourcePath: path, itemId: "button", event: "Down" } });
+    const stopped = session.getSnapshot().problems[0]!;
+    expect(session.getSnapshot().stoppedProblemIds.has(stopped.id)).toBe(true);
     const restarted = workers[1]!;
     await vi.waitFor(() => expect(restarted.invocations()).toEqual(["Loaded"]));
+    expect(session.getSnapshot().stoppedProblemIds.has(stopped.id)).toBe(true);
     session.invokeEvent("root", "button", "Down");
     session.invokeEvent("root", "button", "Up");
     await vi.waitFor(() => expect(restarted.invocations()).toEqual(["Loaded", "Up"]));
     await inspect(session);
     await enter(session);
+    expect(session.getSnapshot().stoppedProblemIds.size).toBe(0);
+    expect(session.getSnapshot().problems).toContain(stopped);
     session.invokeEvent("root", "button", "Down");
     await vi.waitFor(() => expect(restarted.invocations()).toEqual(["Loaded", "Up", "Down"]));
     session.disconnect();
@@ -376,6 +383,106 @@ describe("script session lifetime", () => {
     await vi.waitFor(() => expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-error"));
     expect(store.log.map(({ newValue }) => newValue)).toEqual([true, false]);
     expect(store.read(tag)?.value).toBe(false);
+    session.disconnect();
+  });
+});
+
+describe("bundle script diagnostics", () => {
+  it("preserves traces from a failed slice and groups repeated problems at the exact source item", async () => {
+    let time = 170;
+    const { session, workers } = fixture({ desktopProduced: true, now: () => time });
+    await enter(session);
+    const worker = workers[0]!;
+    const warning = { code: "unresolved-tag", message: "A synthetic tag could not be resolved." };
+    const information = { code: "not-simulated", message: "A synthetic call is not simulated." };
+    worker.delay = "Down";
+    session.invokeEvent("root", "button", "Down", ["This argument does not belong in diagnostics."]);
+    await vi.waitFor(() => expect(worker.pending).toBeDefined());
+    worker.finish({ ok: false, message: "A synthetic invocation failed.", effects: {
+      reads: [], writes: [], problems: [warning, warning, information],
+      traces: [{ message: "Before failure", severity: 3, time: 160 }],
+    } });
+    await vi.waitFor(() => expect(session.getSnapshot().problems).toHaveLength(3));
+    const [first, second, third] = session.getSnapshot().problems;
+    const target = { sourcePath: path, itemId: "button", itemPath: ["button"], event: "Down", instanceKey: "root" };
+    expect(first).toMatchObject({ ...warning, severity: "warning", count: 2, time: 170, script: "Down", target,
+      stopped: false });
+    expect(second).toMatchObject({ ...information, severity: "info", count: 1, stopped: false });
+    expect(third).toMatchObject({ severity: "error", count: 1, stopped: true, script: "Down", target });
+    expect(session.getSnapshot().stoppedProblemIds.has(third!.id)).toBe(true);
+    expect(session.getSnapshot().trace).toMatchObject([
+      { message: "Before failure", severity: 3, time: 160, script: "Down", target },
+    ]);
+    expect(JSON.stringify(session.getSnapshot())).not.toContain("This argument does not belong in diagnostics.");
+
+    time = 190;
+    session.invokeEvent("root", "button", "Down");
+    await vi.waitFor(() => expect(worker.pending).toBeDefined());
+    worker.finish({ ok: true, value: undefined, effects: { writes: [], reads: [], traces: [], problems: [warning] } });
+    await vi.waitFor(() => expect(session.getSnapshot().problems.at(-1)).toMatchObject({
+      ...warning, id: first?.id, count: 3, time: 190, severity: "warning", target,
+    }));
+    expect(session.getSnapshot().stoppedProblemIds.size).toBe(0);
+    expect(session.getSnapshot().problems).toContain(third);
+    session.disconnect();
+  });
+
+  it("keeps late timer diagnostics linked to the exact target when two items share the same handler", async () => {
+    const screen = catalog.screens.get(path)!;
+    const handler = screen.events.find(({ event }) => event === "Down")!;
+    const other = { ...handler, itemId: "other-item", itemPath: ["Other item"] };
+    const { session, workers } = fixture({ desktopProduced: true, scriptCatalog: { ...catalog,
+      screens: new Map([[path, { ...screen, events: [...screen.events, other] }]]),
+    } });
+    await enter(session);
+    const worker = workers[0]!;
+    session.invokeEvent("root", "button", "Down");
+    session.invokeEvent("root", "other-item", "Down");
+    await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Down", "Down"]));
+    const first = worker.invokeScript.mock.calls[1]![0];
+    const second = worker.invokeScript.mock.calls[2]![0];
+    expect(first.targetId).not.toBe(second.targetId);
+    const effects = { reads: [], writes: [], problems: [], traces: [{ message: "Synthetic timer", severity: 1, time: 100 }] };
+    for (const invocation of [first, second]) {
+      const owner = worker.origin(invocation, "timer");
+      worker.observers.onBegin?.(owner);
+      worker.observers.onBackgroundReport?.(owner, { ok: false, message: "Synthetic error", effects });
+    }
+    expect(session.getSnapshot().problems).toMatchObject([
+      { severity: "error", stopped: true, count: 1, script: "Down", target: { itemId: "button" } },
+      { severity: "error", stopped: true, count: 1, script: "Down", target: { itemId: "other-item" } },
+    ]);
+    const stopped = session.getSnapshot().problems.map(({ id }) => id);
+    expect([...session.getSnapshot().stoppedProblemIds]).toEqual(stopped);
+    const continuation = worker.origin(second, "continuation");
+    worker.observers.onBegin?.(continuation);
+    worker.observers.onBackgroundReport?.(continuation, result());
+    expect([...session.getSnapshot().stoppedProblemIds]).toEqual(stopped);
+
+    session.invokeEvent("root", "other-item", "Down");
+    await vi.waitFor(() => expect([...session.getSnapshot().stoppedProblemIds]).toEqual(stopped.slice(0, 1)));
+    expect(session.getSnapshot().problems.map(({ id }) => id)).toEqual(stopped);
+    expect(session.getSnapshot().trace.map(({ target }) => target?.itemId)).toEqual(["button", "other-item"]);
+    session.disconnect();
+  });
+
+  it("retains only the 2,000 most recent trace records across slices", async () => {
+    const { session, workers } = fixture({ desktopProduced: true });
+    await enter(session);
+    const worker = workers[0]!;
+    worker.delay = "Down";
+    for (const [first, count] of [[0, 1_999], [1_999, 3]] as const) {
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      const traces = Array.from(new Array<undefined>(count).keys(), (i) => ({ message: `Trace ${first + i}`,
+        severity: 0, time: first + i }));
+      worker.finish({ ok: true, value: undefined, effects: { traces, reads: [], writes: [], problems: [] } });
+      await vi.waitFor(() => expect(session.getSnapshot().trace.at(-1)?.time).toBe(first + count - 1));
+    }
+    const trace = session.getSnapshot().trace;
+    expect(trace).toHaveLength(2_000);
+    expect(trace[0]).toMatchObject({ message: "Trace 2", time: 2, severity: 0 });
+    expect(new Set(trace.map(({ id }) => id)).size).toBe(2_000);
     session.disconnect();
   });
 });
