@@ -23,7 +23,12 @@ test.beforeAll(async () => {
 test.beforeEach(async ({ page }) => {
   await page.route(probeUrl, (route) => route.fulfill({ contentType: "text/javascript", body: probe }));
   await page.goto("/");
-  await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute("content", /worker-src blob:/);
+  await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
+    "content",
+    "default-src 'none'; script-src 'self' blob:; worker-src blob:; connect-src 'none'; " +
+    "img-src 'self' blob: data:; style-src 'self'; font-src 'self'; object-src 'none'; " +
+    "base-uri 'none'; form-action 'none'",
+  );
   await page.addScriptTag({ type: "module", url: probeUrl });
 });
 
@@ -56,6 +61,7 @@ test("a blob worker isolates contexts and recovers when the watchdog stops a loo
     exposed: [], exposedMembers: [], hasNavigatorGetter: false, origin: "blob:", hour: "07",
   });
   expect(result.globalEvents).toEqual({ delivered: [], canceled: [] });
+  expect(result.dynamicCompilation).toEqual(["EvalError", "EvalError", "CompileError"]);
   expect(result.fakeWrite).toBe("TypeError");
   expect(result.changedPrototypes).toBe(true);
   expect(result.callsAfterChange).toBe(2);

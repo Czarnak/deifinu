@@ -134,7 +134,8 @@ class WorkerFixture {
 }
 
 function fixture(options: { decisions?: Map<string, ScriptTrustDecision>; desktopProduced?: boolean;
-  policy?: boolean; hash?: string | null; now?: () => number; holdFirstLoad?: boolean; scriptCatalog?: ScriptCatalog;
+  policy?: boolean; hash?: string | null; realHash?: boolean; now?: () => number; holdFirstLoad?: boolean;
+  scriptCatalog?: ScriptCatalog;
   tagTables?: readonly BundleTagTable[]; report?: (invocation: ScriptInvocation) => ScriptInvocationReport;
   applyUiEffects?: (origin: ScriptUiOrigin, effects: readonly ScriptUiEffect[]) => readonly ScriptUiProblem[] | void } = {}) {
   const decisions = options.decisions ?? new Map<string, ScriptTrustDecision>();
@@ -146,7 +147,9 @@ function fixture(options: { decisions?: Map<string, ScriptTrustDecision>; deskto
   const workers: WorkerFixture[] = [];
   const session = new ScriptSession({ catalog: options.scriptCatalog ?? catalog, store, tables: tagTables, trustStore,
     desktopProduced: options.desktopProduced ?? false, hasProductionPolicy: () => options.policy ?? true,
-    hash: () => Promise.resolve(options.hash === null ? undefined : options.hash ?? "synthetic-digest"),
+    ...(!options.realHash && {
+      hash: () => Promise.resolve(options.hash === null ? undefined : options.hash ?? "synthetic-digest"),
+    }),
     ...(options.now && { now: options.now }),
     ...(options.applyUiEffects && { applyUiEffects: options.applyUiEffects }),
     createWorker(observers) {
@@ -207,6 +210,44 @@ describe("bundle script trust", () => {
     await changed.session.requestRun();
     expect(changed.session.getSnapshot().trust).toBe("prompt");
     changed.session.disconnect();
+  });
+
+  it.each(["faceplate", "global"] as const)("prompts again when only a %s module changes source", async (kind) => {
+    const shared = "source/Demo/GlobalModules/Shared.hmi.js";
+    const sharedSource = "export function read() { return 7; }";
+    const globalModule: ScriptModule = { id: shared, path: shared, kind: "global", source: sharedSource,
+      functions: new Map([["read", sharedSource]]), imports: [], api: [] };
+    const base = faceplateCatalog();
+    const scriptCatalog: ScriptCatalog = { ...base,
+      globals: new Map([["Shared", globalModule]]), modules: new Map(base.modules).set(shared, globalModule) };
+    const first = fixture({ realHash: true, scriptCatalog });
+    await first.session.requestRun();
+    expect(first.session.getSnapshot().trust).toBe("prompt");
+    first.session.answerTrust(true);
+    first.session.disconnect();
+
+    const reopen = { decisions: first.decisions, realHash: true };
+    const unchanged = fixture({ ...reopen, scriptCatalog });
+    await unchanged.session.requestRun();
+    expect(unchanged.session.getSnapshot()).toMatchObject({ mode: "run", trust: "allowed" });
+    unchanged.session.disconnect();
+
+    const original = kind === "faceplate" ? scriptCatalog.modules.get(faceplateType)! : globalModule;
+    const changedModule = { ...original, source: original.source + "\n// One source-only edit." };
+    const changedCatalog: ScriptCatalog = {
+      ...scriptCatalog, modules: new Map(scriptCatalog.modules).set(original.id, changedModule),
+      ...(kind === "faceplate" ? {
+        faceplates: new Map(scriptCatalog.faceplates).set(faceplateType, {
+          ...scriptCatalog.faceplates.get(faceplateType)!, module: changedModule,
+        }),
+      } : { globals: new Map(scriptCatalog.globals).set("Shared", changedModule) }),
+    };
+    const changed = fixture({ ...reopen, scriptCatalog: changedCatalog });
+    await changed.session.requestRun();
+    expect(changed.session.getSnapshot()).toMatchObject({ mode: "inspect", trust: "prompt" });
+    expect(changed.workers).toHaveLength(0);
+    changed.session.disconnect();
+    expect([...first.decisions]).toEqual([[await hashScriptModules(scriptCatalog.modules.values()), "allow"]]);
   });
 
   it("prompts every time without crypto and requires the production policy independently", async () => {
@@ -629,6 +670,26 @@ describe("script session lifetime", () => {
     expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-worker-restart-limit");
     await session.requestRun();
     expect(workers).toHaveLength(3);
+    session.disconnect();
+  });
+
+  it("counts interruptions only within the last 30 seconds", async () => {
+    let now = 0;
+    const { session, workers } = fixture({ desktopProduced: true, now: () => now });
+    await enter(session);
+
+    for (const [index, time] of [0, 15_000, 30_000].entries()) {
+      now = time;
+      workers[index]!.stop();
+      expect(session.getSnapshot()).toMatchObject({ mode: "run", blocked: false });
+      expect(workers).toHaveLength(index + 2);
+    }
+
+    now = 44_999;
+    workers[3]!.stop();
+    expect(workers).toHaveLength(4);
+    expect(session.getSnapshot()).toMatchObject({ mode: "inspect", blocked: true });
+    expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-worker-restart-limit");
     session.disconnect();
   });
 

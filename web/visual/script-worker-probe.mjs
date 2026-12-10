@@ -55,6 +55,21 @@ export function globalEventIsolation() {
   }
   return { delivered, canceled };
 }
+export function dynamicCode() {
+  function resultOf(compile) {
+    try {
+      compile();
+      return 'allowed';
+    } catch (error) {
+      return error.name;
+    }
+  }
+  return [
+    resultOf(() => eval('1')),
+    resultOf(() => new Function('return 1')),
+    resultOf(() => new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))),
+  ];
+}
 export function fakeWrite() {
   try {
     globalThis.postMessage({ kind: 'write', name: 'SyntheticBit', value: true });
@@ -132,6 +147,7 @@ async function runWorkerProbe() {
     ];
     const environment = await runner.invoke("first", "environment");
     const globalEvents = await runner.invoke("first", "globalEventIsolation");
+    const dynamicCompilation = await runner.invoke("first", "dynamicCode");
     const fakeWrite = await runner.invoke("first", "fakeWrite");
     const changedPrototypes = await runner.invoke("first", "changeMessagePrototypes");
     const callsAfterChange = await runner.invoke("second", "increment");
@@ -143,7 +159,9 @@ async function runWorkerProbe() {
     );
     replacement = await initializeRunner();
     const recovered = await replacement.invoke("first", "increment");
-    return { calls, environment, globalEvents, fakeWrite, changedPrototypes, callsAfterChange, watchdog, recovered };
+    return {
+      calls, environment, globalEvents, dynamicCompilation, fakeWrite, changedPrototypes, callsAfterChange, watchdog, recovered,
+    };
   } finally {
     runner.terminate();
     replacement?.terminate();
