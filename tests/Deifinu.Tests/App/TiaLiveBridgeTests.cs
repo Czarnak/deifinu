@@ -19,6 +19,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
     private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
     private readonly ConcurrentQueue<string> _posted = new();
     private readonly List<HmiExportParams> _exports = [];
+    private readonly HashSet<string> _noFiles = new(StringComparer.Ordinal);
     private readonly string _project;
 
     public TiaLiveBridgeTests()
@@ -79,16 +80,26 @@ public sealed class TiaLiveBridgeTests : IDisposable
             for (var index = 0; index < chosen.Count; index++)
             {
                 context.Report(index, chosen.Count, "Screen " + chosen[index]);
-                var folder = chosen[index] == "Detail" ? "Screens/Content" : "Screens";
+                var name = chosen[index];
+                if (_noFiles.Contains(name))
+                {
+                    continue;
+                }
+
+                var folder = name == "Detail" ? "Screens/Content" : "Screens";
+                var path = $"{folder}/{name}.screen.hmi.yml";
                 var items =
-                    chosen[index] == "Main"
+                    name == "Main"
                         ? "    Layers:\n      Layer:\n        Items:\n          Window:\n"
                             + "            ObjectType: HmiScreenWindow\n            Screen: Detail\n"
                         : "";
                 Write(
                     parameters.WorkFolder,
-                    $"{folder}/{chosen[index]}.screen.hmi.yml",
-                    $"#Version: 2.0\nScreens:\n  {chosen[index]}:\n    ObjectType: HmiScreen\n{items}"
+                    path,
+                    $"#Version: 2.0\nScreens:\n  {name}:\n    ObjectType: HmiScreen\n{items}"
+                );
+                result.ExportedScreens.Add(
+                    new HmiExportedScreen { Name = name, Path = $"{DevicePath}/{path}" }
                 );
             }
 
@@ -239,7 +250,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
     }
 
     [Fact]
-    public void TheProjectFolderIsUsedForGraphicsWhenItHoldsCompiledFiles()
+    public void LiveReadNeverAssumesTheProjectFolderEvenWhenItHoldsCompiledFiles()
     {
         Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(_project)!, "IM", "HMI", "I"));
         using var bridge = Bridge();
@@ -256,9 +267,15 @@ public sealed class TiaLiveBridgeTests : IDisposable
             }
         );
 
+        var result = Result(response);
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("compiledFolder").ValueKind);
+        var workspace = result.GetProperty("workspace");
         Assert.Equal(
-            Path.GetDirectoryName(_project),
-            Result(response).GetProperty("compiledFolder").GetString()
+            "TH-1",
+            workspace.GetProperty("liveTarget").GetProperty("deviceName").GetString()
+        );
+        Assert.Contains(workspace.GetProperty("diagnostics").EnumerateArray(), diagnostic =>
+            diagnostic.GetProperty("code").GetString() == "live-compiled-device-unconfirmed"
         );
     }
 
@@ -281,6 +298,108 @@ public sealed class TiaLiveBridgeTests : IDisposable
 
         Assert.Equal(ErrorCodes.TargetNotFound, response.Error?.Code);
         Assert.Contains("Missing", response.Error?.Message);
+    }
+
+    [Fact]
+    public void AWholeDeviceReadSelectsOnlyConfirmedScreensAndReportsMissingRoots()
+    {
+        _noFiles.Add("Detail");
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var result = Result(
+            Send(bridge, HostMethods.TiaRead, new { device = "TH-1", allScreens = true })
+        );
+
+        Assert.Equal(
+            ["Main", "Other"],
+            result.GetProperty("confirmedRoots").EnumerateArray().Select(root => root.GetString())
+        );
+        Assert.Equal(
+            "Detail",
+            Assert.Single(result.GetProperty("missingRoots").EnumerateArray()).GetString()
+        );
+        Assert.Equal(2, result.GetProperty("selected").GetArrayLength());
+        Assert.Contains(result.GetProperty("warnings").EnumerateArray(), entry =>
+            entry.GetString()!.Contains("Detail")
+        );
+    }
+
+    [Fact]
+    public void AReadReportsMissingDependenciesWithoutDroppingTheRoot()
+    {
+        _noFiles.Add("Detail");
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var result = Result(
+            Send(
+                bridge,
+                HostMethods.TiaRead,
+                new
+                {
+                    device = "TH-1",
+                    allScreens = false,
+                    screens = new[] { "Main" },
+                }
+            )
+        );
+
+        Assert.Empty(result.GetProperty("missingRoots").EnumerateArray());
+        Assert.Equal(
+            "Detail",
+            Assert.Single(result.GetProperty("missingDependencies").EnumerateArray()).GetString()
+        );
+        Assert.Equal(
+            "TH-1/Screens/Main.screen.hmi.yml",
+            Assert.Single(result.GetProperty("selected").EnumerateArray()).GetString()
+        );
+    }
+
+    [Fact]
+    public void AnUnconfirmedRootLeavesThePreviousWorkspaceUsable()
+    {
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+        var previous = Result(
+            Send(
+                bridge,
+                HostMethods.TiaRead,
+                new
+                {
+                    device = "TH-1",
+                    allScreens = false,
+                    screens = new[] { "Main" },
+                }
+            )
+        );
+        var workspaceId = previous.GetProperty("workspace").GetProperty("workspaceId").GetString();
+        _noFiles.Add("Other");
+
+        var rejected = Send(
+            bridge,
+            HostMethods.TiaRead,
+            new
+            {
+                device = "TH-1",
+                allScreens = false,
+                screens = new[] { "Main", "Other" },
+            }
+        );
+
+        Assert.Equal(ErrorCodes.TargetNotFound, rejected.Error?.Code);
+        Assert.Contains("did not produce confirmed VCI files for: Other", rejected.Error?.Message);
+        var plan = Send(
+            bridge,
+            HostMethods.PlanVciSession,
+            new
+            {
+                workspaceId,
+                selected = new[] { "TH-1/Screens/Main.screen.hmi.yml" },
+                excluded = Array.Empty<string>(),
+            }
+        );
+        Assert.True(plan.Ok, plan.Error?.Message);
     }
 
     [Fact]
@@ -341,12 +460,14 @@ public sealed class TiaLiveBridgeTests : IDisposable
             )
         );
         Assert.True(started.Wait(TimeSpan.FromSeconds(10)));
-        var cancel = Send(bridge, HostMethods.TiaCancelRead);
+        var cancel = Send(bridge, HostMethods.TiaCancelRead, new { requestId = "tia" });
 
         Assert.True(Result(cancel).GetProperty("cancelled").GetBoolean());
         Assert.Equal(ErrorCodes.Cancelled, (await read).Error?.Code);
         Assert.False(
-            Result(Send(bridge, HostMethods.TiaCancelRead)).GetProperty("cancelled").GetBoolean()
+            Result(Send(bridge, HostMethods.TiaCancelRead, new { requestId = "tia" }))
+                .GetProperty("cancelled")
+                .GetBoolean()
         );
     }
 

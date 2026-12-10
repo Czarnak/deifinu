@@ -1,0 +1,319 @@
+using System.Text.Json;
+using Deifinu.App.Bridge;
+using Deifinu.Contracts.Host;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
+using Deifinu.Tests.Core;
+using Xunit;
+
+namespace Deifinu.Tests.App;
+
+public sealed class WorkspaceOperationTests : IDisposable
+{
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory(
+        "deifinu-workspace-lease-"
+    );
+    private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
+
+    public WorkspaceOperationTests()
+    {
+        var project = Path.Combine(_root.CreateSubdirectory("project").FullName, "Sample.ap21_1");
+        _workers.Lister.Result.Portals.Add(
+            new PortalInfo { ProcessId = 42, ProjectPath = project }
+        );
+        _workers.Handlers[WorkerMethods.SessionAttach] = (_, _) =>
+            new SessionAttachResult
+            {
+                ProcessId = 42,
+                ProjectPath = project,
+                Devices =
+                [
+                    new LiveHmiDevice
+                    {
+                        DeviceName = "Panel",
+                        SoftwareName = "HMI_RT",
+                        ScreenCount = 1,
+                    },
+                ],
+            };
+    }
+
+    [Fact]
+    public async Task ABlockedManualPickerOwnsTheWorkspaceUntilItReturns()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var bridge = Bridge(() =>
+        {
+            entered.SetResult();
+            return release.Wait(Deadline) ? null : throw new TimeoutException();
+        });
+        var pick = Task.Run(() => Send(bridge, "manual", HostMethods.PickVciWorkspace));
+        try
+        {
+            await entered.Task.WaitAsync(Deadline);
+            Assert.Equal("workspace-busy", Attach(bridge).Error?.Code);
+        }
+        finally
+        {
+            release.Set();
+            Assert.True((await pick.WaitAsync(Deadline)).Ok);
+        }
+
+        Assert.True(Attach(bridge).Ok);
+    }
+
+    [Fact]
+    public async Task AReadOwnsTheWorkspaceButKeepsThePreviousViewerAvailable()
+    {
+        using var entered = BlockExports();
+        var screens = _root.CreateSubdirectory("offline/Panel/Screens");
+        File.WriteAllText(
+            Path.Combine(screens.FullName, "Main.screen.hmi.yml"),
+            "#Version: 2.0\nScreens:\n  Main:\n    ObjectType: HmiScreen\n"
+        );
+        using var bridge = Bridge(() => Path.Combine(_root.FullName, "offline"));
+        var workspace = Result(Send(bridge, "pick", HostMethods.PickVciWorkspace))
+            .GetProperty("workspace");
+        var selection = new
+        {
+            workspaceId = workspace.GetProperty("workspaceId").GetGuid(),
+            selected = new[] { "Panel/Screens/Main.screen.hmi.yml" },
+            excluded = Array.Empty<string>(),
+            includeCompiledGraphics = false,
+        };
+        var session = Result(Send(bridge, "build", HostMethods.BuildVciSession, selection))
+            .GetProperty("sessionId")
+            .GetGuid();
+        Assert.True(Attach(bridge).Ok);
+
+        var read = Read(bridge, "read-a");
+        try
+        {
+            Assert.True(await entered.WaitAsync(Deadline));
+            Assert.Equal(
+                "workspace-busy",
+                Send(bridge, "pick-2", HostMethods.PickVciWorkspace).Error?.Code
+            );
+            Assert.Equal(
+                "workspace-busy",
+                Send(bridge, "build-2", HostMethods.BuildVciSession, selection).Error?.Code
+            );
+            Assert.Equal("workspace-busy", Attach(bridge).Error?.Code);
+            Assert.True(ReadManifest(bridge, session).Ok);
+        }
+        finally
+        {
+            Cancel(bridge, "read-a");
+        }
+        Assert.Equal(ErrorCodes.Cancelled, (await read.WaitAsync(Deadline)).Error?.Code);
+        Assert.True(ReadManifest(bridge, session).Ok);
+    }
+
+    [Fact]
+    public async Task ADelayedCancelCannotStopANewerRead()
+    {
+        using var entered = BlockExports();
+        using var bridge = Bridge(() => null);
+        Assert.True(Attach(bridge).Ok);
+        var first = Read(bridge, "first");
+        Assert.True(await entered.WaitAsync(Deadline));
+        Assert.True(Result(Cancel(bridge, "first")).GetProperty("cancelled").GetBoolean());
+        Assert.Equal(ErrorCodes.Cancelled, (await first.WaitAsync(Deadline)).Error?.Code);
+
+        var second = Read(bridge, "second");
+        try
+        {
+            Assert.True(await entered.WaitAsync(Deadline));
+            Assert.False(Result(Cancel(bridge, "first")).GetProperty("cancelled").GetBoolean());
+        }
+        finally
+        {
+            Cancel(bridge, "second");
+        }
+        Assert.Equal(ErrorCodes.Cancelled, (await second.WaitAsync(Deadline)).Error?.Code);
+    }
+
+    [Fact]
+    public async Task ATempFailureReleasesTheReadAndWorkspaceSlots()
+    {
+        using var entered = BlockExports();
+        var attempts = 0;
+        using var bridge = Bridge(
+            () => null,
+            () =>
+                Interlocked.Increment(ref attempts) == 1
+                    ? throw new IOException("Simulated unavailable temp storage.")
+                    : _root.CreateSubdirectory("read-retry")
+        );
+        Assert.True(Attach(bridge).Ok);
+        Assert.Contains(
+            "Simulated unavailable temp storage",
+            (await Read(bridge, "failure")).Error?.Message
+        );
+
+        var retry = Read(bridge, "retry");
+        try
+        {
+            Assert.True(await entered.WaitAsync(Deadline));
+        }
+        finally
+        {
+            Cancel(bridge, "retry");
+        }
+        Assert.Equal(ErrorCodes.Cancelled, (await retry.WaitAsync(Deadline)).Error?.Code);
+    }
+
+    [Fact]
+    public async Task ClosingTheHostDuringTheExportPickerLeavesNoArchive()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var archive = Path.Combine(_root.FullName, "late.deifinu");
+        var screens = _root.CreateSubdirectory("offline/Panel/Screens");
+        File.WriteAllText(
+            Path.Combine(screens.FullName, "Main.screen.hmi.yml"),
+            "#Version: 2.0\nScreens:\n  Main:\n    ObjectType: HmiScreen\n"
+        );
+        var options = new VciDesktopOptions(
+            () => null,
+            () => null,
+            () =>
+            {
+                entered.SetResult();
+                return release.Wait(Deadline) ? archive : throw new TimeoutException();
+            }
+        );
+        using var bridge = new HostBridge(
+            "0.0.1",
+            () => new DoctorResult(),
+            () => Path.Combine(_root.FullName, "offline"),
+            options
+        );
+        var workspace = Result(Send(bridge, "pick", HostMethods.PickVciWorkspace))
+            .GetProperty("workspace");
+        var selection = new
+        {
+            workspaceId = workspace.GetProperty("workspaceId").GetGuid(),
+            selected = new[] { "Panel/Screens/Main.screen.hmi.yml" },
+            excluded = Array.Empty<string>(),
+        };
+        var export = Task.Run(() =>
+            Send(bridge, "export", HostMethods.ExportVciSession, selection)
+        );
+        try
+        {
+            await entered.Task.WaitAsync(Deadline);
+            bridge.Dispose();
+        }
+        finally
+        {
+            release.Set();
+        }
+        Assert.Equal(ErrorCodes.Cancelled, (await export.WaitAsync(Deadline)).Error?.Code);
+        Assert.False(File.Exists(archive));
+    }
+
+    [Fact]
+    public async Task ClosingTheHostCancelsBeforeWorkspacePublication()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        using var bridge = Bridge(
+            () => null,
+            () =>
+            {
+                entered.SetResult();
+                return release.Wait(Deadline)
+                    ? _root.CreateSubdirectory("read-close")
+                    : throw new TimeoutException();
+            }
+        );
+        Assert.True(Attach(bridge).Ok);
+        var read = Read(bridge, "closing");
+        try
+        {
+            await entered.Task.WaitAsync(Deadline);
+            bridge.Dispose();
+        }
+        finally
+        {
+            release.Set();
+        }
+        Assert.Equal(ErrorCodes.Cancelled, (await read.WaitAsync(Deadline)).Error?.Code);
+        Assert.False(Directory.Exists(Path.Combine(_root.FullName, "read-close")));
+    }
+
+    private SemaphoreSlim BlockExports()
+    {
+        var entered = new SemaphoreSlim(0);
+        _workers.Handlers[WorkerMethods.HmiExport] = (_, context) =>
+        {
+            entered.Release();
+            if (!context.Cancellation.WaitHandle.WaitOne(Deadline))
+            {
+                throw new TimeoutException();
+            }
+            context.Cancellation.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("The fake export should have been cancelled.");
+        };
+        return entered;
+    }
+
+    private HostBridge Bridge(
+        Func<string?> pick,
+        Func<DirectoryInfo>? createLiveWorkspace = null
+    ) =>
+        new(
+            "0.0.1",
+            () => new DoctorResult(),
+            pick,
+            workers: _workers,
+            createLiveWorkspace: createLiveWorkspace
+        );
+
+    private static Task<RpcResponse> Read(HostBridge bridge, string id) =>
+        Task.Run(() =>
+            Send(bridge, id, HostMethods.TiaRead, new { device = "Panel", allScreens = true })
+        );
+
+    private static RpcResponse Attach(HostBridge bridge) =>
+        Send(bridge, "attach", HostMethods.TiaAttach, new { processId = 42 });
+
+    private static RpcResponse Cancel(HostBridge bridge, string id) =>
+        Send(bridge, "cancel", HostMethods.TiaCancelRead, new { requestId = id });
+
+    private static RpcResponse ReadManifest(HostBridge bridge, Guid sessionId) =>
+        Send(
+            bridge,
+            "manifest",
+            HostMethods.ReadVciSessionFile,
+            new { sessionId, path = "bundle.json" }
+        );
+
+    private static RpcResponse Send(
+        HostBridge bridge,
+        string id,
+        string method,
+        object? parameters = null
+    ) =>
+        ProtocolJson.ParseResponse(
+            bridge.Handle(
+                AppOrigin.StartPage,
+                ProtocolJson.SerializeLine(RpcRequest.Create(id, method, parameters))
+            )!
+        );
+
+    private static JsonElement Result(RpcResponse response)
+    {
+        Assert.True(response.Ok, response.Error?.Message);
+        return response.Result!.Value;
+    }
+
+    public void Dispose()
+    {
+        _workers.Dispose();
+        _root.Delete(recursive: true);
+    }
+}

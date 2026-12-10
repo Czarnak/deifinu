@@ -48,12 +48,23 @@ public sealed class HmiExportResult
     /// <summary>Requested screen names the device does not have.</summary>
     public List<string> NotFound { get; set; } = new();
 
+    /// <summary>Screens for which the worker observed a main VCI file.</summary>
+    public List<HmiExportedScreen> ExportedScreens { get; set; } = new();
+
     public bool IsModified { get; set; }
 
     public List<string> Warnings { get; set; } = new();
 
     /// <summary>Every file written, relative to the work folder.</summary>
     public WorkFolderManifest Manifest { get; set; } = new();
+}
+
+public sealed class HmiExportedScreen
+{
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>The main VCI file path relative to the work folder, with forward slashes.</summary>
+    public string Path { get; set; } = string.Empty;
 }
 
 /// <summary>A screen of a WinCC Unified device.</summary>

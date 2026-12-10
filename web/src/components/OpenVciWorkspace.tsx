@@ -8,6 +8,7 @@ import {
 } from "../transport";
 import {
   buildVciSession,
+  clearCompiledGraphicsFolder,
   exportVciSession,
   pickCompiledGraphicsFolder,
   pickVciWorkspace,
@@ -45,6 +46,8 @@ export function OpenVciWorkspace({
   const [busy, setBusy] = useState<
     "picking" | "picking-compiled" | "building" | "exporting" | null
   >(null);
+  const [liveBusy, setLiveBusy] = useState(false);
+  const workspaceBusy = busy !== null || liveBusy;
   const [problem, setProblem] = useState<string | null>(null);
   const [savedArchive, setSavedArchive] =
     useState<Awaited<ReturnType<typeof exportVciSession>>>(null);
@@ -142,6 +145,25 @@ export function OpenVciWorkspace({
     }
   };
 
+  const clearCompiled = async (): Promise<void> => {
+    if (!workspace) return;
+    setBusy("picking-compiled");
+    setProblem(null);
+    try {
+      await clearCompiledGraphicsFolder(transport, workspace.workspaceId);
+      setCompiledFolder(null);
+    } catch (error: unknown) {
+      setProblem(errorMessage(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const updateCompiledFolder = (folder: string | null, warning?: string | null): void => {
+    setCompiledFolder(folder);
+    if (warning) setProblem(warning);
+  };
+
   const saveArchive = async (): Promise<void> => {
     if (!workspace) return;
     setBusy("exporting");
@@ -154,6 +176,7 @@ export function OpenVciWorkspace({
           workspace.workspaceId,
           selection,
           compiledFolder !== null,
+          updateCompiledFolder,
         ),
       );
     } catch (error: unknown) {
@@ -174,6 +197,7 @@ export function OpenVciWorkspace({
           workspace.workspaceId,
           selection,
           compiledFolder !== null,
+          updateCompiledFolder,
         ),
       );
     } catch (error: unknown) {
@@ -224,7 +248,7 @@ export function OpenVciWorkspace({
       <h2 id="vci-heading">VCI workspace</h2>
       <button
         type="button"
-        disabled={busy !== null}
+        disabled={workspaceBusy}
         onClick={() => void pick()}
       >
         {busy === "picking" ? "Opening workspace…" : "Open VCI workspace"}
@@ -232,6 +256,8 @@ export function OpenVciWorkspace({
       <ReadFromTia
         transport={transport}
         disabled={busy !== null}
+        onBusyChange={setLiveBusy}
+        onAttachmentChange={() => { if (workspace?.liveTarget) setCompiledFolder(null); }}
         onRead={openRead}
       />
       <VciRegistryControls transport={transport} />
@@ -243,7 +269,15 @@ export function OpenVciWorkspace({
       {workspace && (
         <div className="vci-selection">
           <div className="vci-compiled">
-            <label htmlFor="vci-compiled-folder">Compiled project folder</label>
+            <label htmlFor="vci-compiled-folder">
+              {workspace.liveTarget ? "Saved folder for live compiled resources" : "Compiled project folder"}
+            </label>
+            {workspace.liveTarget && (
+              <p className="muted">
+                Choose the Saved folder for {workspace.liveTarget.deviceName} ({workspace.liveTarget.softwareName})
+                in {workspace.liveTarget.projectPath}.
+              </p>
+            )}
             <div className="vci-build">
               <input
                 id="vci-compiled-folder"
@@ -253,7 +287,7 @@ export function OpenVciWorkspace({
               />
               <button
                 type="button"
-                disabled={busy !== null}
+                disabled={workspaceBusy}
                 onClick={() => void pickCompiled()}
               >
                 Choose folder
@@ -261,8 +295,8 @@ export function OpenVciWorkspace({
               {compiledFolder && (
                 <button
                   type="button"
-                  disabled={busy !== null}
-                  onClick={() => setCompiledFolder(null)}
+                  disabled={workspaceBusy}
+                  onClick={() => void clearCompiled()}
                 >
                   Clear compiled folder
                 </button>
@@ -322,7 +356,7 @@ export function OpenVciWorkspace({
                         <input
                           type="checkbox"
                           checked={explicit || automatic}
-                          disabled={busy !== null}
+                          disabled={workspaceBusy}
                           onChange={(event) =>
                             toggle(screen.path, event.target.checked)
                           }
@@ -366,7 +400,7 @@ export function OpenVciWorkspace({
                 <button
                   type="button"
                   disabled={
-                    busy !== null ||
+                    workspaceBusy ||
                     !currentPreview ||
                     !("plan" in currentPreview)
                   }
@@ -394,7 +428,7 @@ export function OpenVciWorkspace({
                   type="button"
                   aria-describedby="vci-export-contents"
                   disabled={
-                    busy !== null ||
+                    workspaceBusy ||
                     !currentPreview ||
                     !("plan" in currentPreview)
                   }

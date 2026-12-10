@@ -68,6 +68,7 @@ it("opts in to compiled graphics for the selected workspace and keeps legacy req
     "host.vci.pickWorkspace": { workspace: { workspaceId, screens: [{ path, name: "Overview", diagnostics: [] }], diagnostics: [] } },
     "host.vci.planSession": { screens: [{ path, explicit: true, reasons: [] }] },
     "host.vci.pickCompiledGraphicsFolder": { folder },
+    "host.vci.clearCompiledGraphicsFolder": { cleared: true },
     "host.vci.buildSession": { sessionId: "synthetic-session", entries: [] },
     "host.vci.exportSession": { archive: { fileName: "synthetic.deifinu.zip" } },
   };
@@ -116,6 +117,8 @@ it("opts in to compiled graphics for the selected workspace and keeps legacy req
     await vi.waitFor(() => expect(button("Clear compiled folder").disabled).toBe(false));
 
     flushSync(() => button("Clear compiled folder").click());
+    expect(request).toHaveBeenLastCalledWith("host.vci.clearCompiledGraphicsFolder", { workspaceId });
+    await vi.waitFor(() => expect(container.querySelector<HTMLInputElement>("#vci-compiled-folder")?.value).toBe(""));
     flushSync(() => button("Save as .deifinu ZIP").click());
     expect(request).toHaveBeenLastCalledWith("host.vci.exportSession", selection, { timeoutMs: null });
     await vi.waitFor(() => expect(button("Save as .deifinu ZIP").disabled).toBe(false));

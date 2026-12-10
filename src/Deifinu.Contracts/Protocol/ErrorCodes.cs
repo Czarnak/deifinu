@@ -8,6 +8,9 @@ public static class ErrorCodes
     public const string OpennessUnavailable = "openness_unavailable";
     public const string InternalError = "internal_error";
 
+    /// <summary>A desktop workspace operation is already in progress.</summary>
+    public const string WorkspaceBusy = "workspace-busy";
+
     /// <summary>The host cancelled the request; the worker stopped it and kept running.</summary>
     public const string Cancelled = "cancelled";
 

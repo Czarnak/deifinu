@@ -102,6 +102,23 @@ internal sealed class VciSourceReader
     public static YamlMappingNode? Mapping(YamlMappingNode? mapping, string name) =>
         Property(mapping, name) as YamlMappingNode;
 
+    public static (string Name, YamlMappingNode Screen)? ScreenRoot(VciSource source)
+    {
+        if (
+            Mapping(source.Document, "Screens")?.Children is { Count: 1 } entries
+            && entries.Single()
+                is {
+                    Key: YamlScalarNode { Value: { Length: > 0 } name },
+                    Value: YamlMappingNode screen,
+                }
+        )
+        {
+            return (name, screen);
+        }
+
+        return null;
+    }
+
     private static (string? Version, bool DirectExport) ReadHeader(string yaml)
     {
         using var reader = new StringReader(yaml);

@@ -84,16 +84,4 @@ public static class LiveTia
             folder.Delete(recursive: true);
         }
     }
-
-    /// <summary>
-    /// The project's folder when it holds compiled HMI files (<c>IM\HMI\I</c>), the source of graphics and
-    /// resource lists; otherwise null.
-    /// </summary>
-    public static string? CompiledFolder(string projectPath)
-    {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(projectPath));
-        return directory is not null && Directory.Exists(Path.Combine(directory, "IM", "HMI", "I"))
-            ? directory
-            : null;
-    }
 }

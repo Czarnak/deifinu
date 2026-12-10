@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "../errorMessage";
 import { HostError, type HostProgress, type HostTransport } from "../transport";
 import {
@@ -17,6 +17,8 @@ interface ReadFromTiaProps {
   transport: HostTransport;
   /** True while the surrounding workspace view is busy. */
   disabled: boolean;
+  onAttachmentChange?: () => void;
+  onBusyChange?: (busy: boolean) => void;
   onRead: (read: TiaRead) => void;
 }
 
@@ -56,7 +58,9 @@ function stepText(progress: HostProgress | null): string {
 }
 
 /** "Read from TIA": attach to a running TIA Portal, choose a device's screens, export them live. */
-export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
+export function ReadFromTia({
+  transport, disabled, onAttachmentChange, onBusyChange, onRead,
+}: ReadFromTiaProps) {
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
@@ -65,22 +69,42 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
   const [problem, setProblem] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const activeRead = useRef<string | null>(null);
+  const lifetime = useRef(0);
+  const screenLoad = useRef(0);
+  const liveBusy = stage.kind === "listing" || stage.kind === "attaching" || stage.kind === "reading"
+    || (stage.kind === "attached" && stage.screens === null);
+
+  useEffect(() => {
+    onBusyChange?.(liveBusy);
+  }, [liveBusy, onBusyChange]);
+
+  useEffect(() => () => {
+    lifetime.current++;
+    const requestId = activeRead.current;
+    activeRead.current = null;
+    if (requestId) void cancelTiaRead(transport, requestId).catch(() => undefined);
+  }, [transport]);
 
   const loadScreens = async (
     attachment: TiaAttachment,
     device: string,
   ): Promise<void> => {
+    const owner = lifetime.current;
+    const request = ++screenLoad.current;
     setStage({ kind: "attached", attachment, device, screens: null });
     setChosen(new Set());
     setFilter("");
     try {
       const screens = await listTiaScreens(transport, device);
+      if (lifetime.current !== owner || screenLoad.current !== request) return;
       setStage((current) =>
         current.kind === "attached" && current.device === device
           ? { ...current, screens }
           : current,
       );
     } catch (error: unknown) {
+      if (lifetime.current !== owner || screenLoad.current !== request) return;
       setProblem(errorMessage(error));
       setStage((current) =>
         current.kind === "attached" && current.device === device
@@ -91,10 +115,14 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
   };
 
   const attach = async (processId: number): Promise<void> => {
+    const owner = lifetime.current;
+    screenLoad.current++;
     setStage({ kind: "attaching" });
     setProblem(null);
     try {
       const attachment = await attachToTia(transport, processId);
+      if (lifetime.current !== owner) return;
+      onAttachmentChange?.();
       setWarnings(attachment.warnings);
       const first = attachment.devices[0];
       if (!first) {
@@ -104,12 +132,15 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
       }
       await loadScreens(attachment, first.deviceName);
     } catch (error: unknown) {
+      if (lifetime.current !== owner) return;
       setProblem(errorMessage(error));
       setStage({ kind: "idle" });
     }
   };
 
   const start = async (): Promise<void> => {
+    const owner = lifetime.current;
+    screenLoad.current++;
     setStage({ kind: "listing" });
     setProblem(null);
     setNotice(null);
@@ -118,6 +149,7 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
       const portals = (await listTiaPortals(transport)).filter(
         (portal) => portal.projectPath !== null,
       );
+      if (lifetime.current !== owner) return;
       const [first] = portals;
       if (!first) {
         setProblem(
@@ -134,13 +166,16 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
         });
       }
     } catch (error: unknown) {
+      if (lifetime.current !== owner) return;
       setProblem(errorMessage(error));
       setStage({ kind: "idle" });
     }
   };
 
   const read = async (screens: "all" | string[]): Promise<void> => {
-    if (stage.kind !== "attached" || !stage.screens) return;
+    if (stage.kind !== "attached" || !stage.screens || activeRead.current !== null) return;
+    const requestId = crypto.randomUUID();
+    activeRead.current = requestId;
     const previous = stage;
     setStage({
       kind: "reading",
@@ -155,10 +190,14 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
     try {
       const result = await readFromTia(
         transport,
+        requestId,
         stage.device,
         screens,
-        setProgress,
+        (progress) => {
+          if (activeRead.current === requestId) setProgress(progress);
+        },
       );
+      if (activeRead.current !== requestId) return;
       onRead(result);
       const count = result.exportedScreens.length;
       setNotice(
@@ -167,19 +206,28 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
       setWarnings(result.warnings);
       setStage({ kind: "idle" });
     } catch (error: unknown) {
+      if (activeRead.current !== requestId) return;
       if (error instanceof HostError && error.code === "cancelled")
         setNotice("Read cancelled.");
       else setProblem(errorMessage(error));
       setStage(previous);
+    } finally {
+      if (activeRead.current === requestId) activeRead.current = null;
     }
   };
 
   const cancel = async (): Promise<void> => {
+    const requestId = activeRead.current;
+    if (requestId === null) return;
     setCancelling(true);
     try {
-      await cancelTiaRead(transport);
+      const cancelled = await cancelTiaRead(transport, requestId);
+      if (!cancelled && activeRead.current === requestId) setCancelling(false);
     } catch (error: unknown) {
-      setProblem(errorMessage(error));
+      if (activeRead.current === requestId) {
+        setProblem(errorMessage(error));
+        setCancelling(false);
+      }
     }
   };
 
@@ -192,11 +240,7 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
     });
   };
 
-  const busy =
-    disabled ||
-    stage.kind === "listing" ||
-    stage.kind === "attaching" ||
-    stage.kind === "reading";
+  const busy = disabled || liveBusy;
   const view =
     stage.kind === "attached" || stage.kind === "reading" ? stage : null;
   const device = view?.attachment.devices.find(
@@ -256,7 +300,7 @@ export function ReadFromTia({ transport, disabled, onRead }: ReadFromTiaProps) {
               </option>
             ))}
           </select>
-          <button type="button" onClick={() => void attach(stage.processId)}>
+          <button type="button" disabled={busy} onClick={() => void attach(stage.processId)}>
             Connect
           </button>
           <button type="button" onClick={() => setStage({ kind: "idle" })}>

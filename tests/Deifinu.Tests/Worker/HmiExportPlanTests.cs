@@ -127,4 +127,14 @@ public class HmiExportPlanTests
             folder.Delete(recursive: true);
         }
     }
+
+    [Fact]
+    public void OnlyOneNewMainScreenFileCanConfirmAnExport()
+    {
+        var main = new FileInfo("Overview.screen.hmi.yml");
+        var companion = new FileInfo("Overview.screen.TextLibrary.hmi.yml");
+        Assert.Null(HmiExportPlan.MainScreenFile([companion]));
+        Assert.Same(main, HmiExportPlan.MainScreenFile([companion, main]));
+        Assert.Null(HmiExportPlan.MainScreenFile([companion, main, new("Other.screen.hmi.yml")]));
+    }
 }

@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Deifinu.Core.Faceplates;
@@ -170,6 +172,134 @@ public sealed class VciSessionDocumentTests : IDisposable
     private string Workspace => Path.Combine(_temp.FullName, "workspace");
 
     [Fact]
+    public void RawLiveBundleRefusesFolderAndArchiveDestinationsInsideTheAttachedProject()
+    {
+        Screen("Overview", OverviewPath);
+        var project = _temp.CreateSubdirectory("project").FullName;
+        var document = VciSessionDocument.ReadLive(
+            Workspace,
+            Path.Combine(project, "Example.ap21_1"),
+            ["Overview"]
+        );
+        var inside = Path.Combine(project, "new-exports");
+        var folderError = Assert.Throws<ArgumentException>(() =>
+            document.Write(Path.Combine(inside, "bundle"), [OverviewPath], [])
+        );
+        var archiveError = Assert.Throws<ArgumentException>(() =>
+            VciBundleArchive.Write(
+                document,
+                Path.Combine(inside, "bundle.deifinu"),
+                [OverviewPath],
+                []
+            )
+        );
+        Assert.Contains("outside the live TIA Portal project", folderError.Message);
+        Assert.Contains("outside the live TIA Portal project", archiveError.Message);
+        Assert.False(Directory.Exists(inside));
+
+        var adjacent = Path.Combine(_temp.FullName, "project-review", "bundle.deifinu");
+        Assert.Equal(adjacent, VciBundleArchive.Write(document, adjacent, [OverviewPath], []));
+    }
+
+    [Fact]
+    public void InvalidUnselectedLegacyDefinitionDoesNotBlockOtherScreens()
+    {
+        FaceplateScreen("InvalidValve");
+        Screen("Detail", DetailPath);
+        var registryPath = Path.Combine(_temp.FullName, "legacy");
+        SeedLegacyFaceplate(registryPath, "InvalidValve", "\"screenItems\":{},");
+        var registry = FaceplateRegistry.Open(registryPath);
+        var session = VciSessionDocument.Read(Workspace);
+        session.Write(Path.Combine(_temp.FullName, "other-screen"), [DetailPath], [], registry);
+
+        var output = Path.Combine(_temp.FullName, "invalid-session");
+        var error = Assert.Throws<IOException>(() =>
+            session.Write(output, [OverviewPath], [], registry)
+        );
+        Assert.Contains("InvalidValve_V_1_0", error.Message);
+        Assert.Contains("screenItems", error.Message);
+        Assert.Contains("Reimport", error.Message);
+        Assert.False(Directory.Exists(output));
+    }
+
+    [Fact]
+    public void ProjectionBudgetIncludesFaceplatesAndInventoryAtTheExactByteLimit()
+    {
+        const int fileLimit = 16 * 1024 * 1024;
+        var types = new[] { "ValveA", "ValveB", "ValveC", "ValveD" };
+        FaceplateScreen(types);
+        var registryPath = Path.Combine(_temp.FullName, "registry");
+        var definitions = types.Select(type => SeedLegacyFaceplate(registryPath, type)).ToArray();
+        var session = VciSessionDocument.Read(Workspace);
+        var small = session.Write(
+            Path.Combine(_temp.FullName, "measure-session"),
+            [OverviewPath],
+            [],
+            FaceplateRegistry.Open(registryPath)
+        );
+        var overhead =
+            new FileInfo(Path.Combine(small.DirectoryPath, "screens", "0001.json")).Length
+            + new FileInfo(Path.Combine(small.DirectoryPath, "reports", "inventory.json")).Length;
+        foreach (var path in definitions.Take(3))
+        {
+            PadWithWhitespace(path, fileLimit);
+        }
+        PadWithWhitespace(definitions[3], fileLimit - overhead);
+
+        var exact = session.Write(
+            Path.Combine(_temp.FullName, "exact-limit"),
+            [OverviewPath],
+            [],
+            FaceplateRegistry.Open(registryPath)
+        );
+        Assert.Equal(
+            4 * (long)fileLimit,
+            exact
+                .Entries.Where(path =>
+                    path.StartsWith("faceplates/", StringComparison.Ordinal)
+                    || path.StartsWith("screens/", StringComparison.Ordinal)
+                    || path == "reports/inventory.json"
+                )
+                .Sum(path => new FileInfo(Path.Combine(exact.DirectoryPath, path)).Length)
+        );
+
+        PadWithWhitespace(definitions[3], fileLimit - overhead + 1);
+        var output = Path.Combine(_temp.FullName, "one-byte-over");
+        var error = Assert.Throws<IOException>(() =>
+            session.Write(output, [OverviewPath], [], FaceplateRegistry.Open(registryPath))
+        );
+        Assert.Contains("64 MiB projection", error.Message);
+        Assert.False(Directory.Exists(output));
+        Assert.Empty(_temp.EnumerateDirectories(".deifinu-*"));
+    }
+
+    [Fact]
+    public void RejectsOversizedRendererCompanionButAllowsArchiveOnlyScript()
+    {
+        const int size = 16 * 1024 * 1024 + 1;
+        const string script = "Station/Panel/Screens/Overview.screen.VirtualEventModule.hmi.js";
+        const string companion = "Station/Panel/Screens/Overview.screen.TextLibrary.hmi.yml";
+        Screen("Overview", OverviewPath);
+        WriteSource(script, "// archive-only script");
+        PadWithWhitespace(Path.Combine(Workspace, script), size);
+        var archiveOnly = VciSessionDocument
+            .Read(Workspace)
+            .Write(Path.Combine(_temp.FullName, "archival-source"), [OverviewPath], []);
+        Assert.Contains("source/" + script, archiveOnly.Entries);
+
+        WriteSource(companion, "#Version: 2.0\nTextLibraries: {}\n#");
+        PadWithWhitespace(Path.Combine(Workspace, companion), size);
+        var session = VciSessionDocument.Read(Workspace);
+        var output = Path.Combine(_temp.FullName, "too-big.deifinu");
+        var error = Assert.Throws<IOException>(() =>
+            VciBundleArchive.Write(session, output, [OverviewPath], [])
+        );
+        Assert.Contains(companion, error.Message);
+        Assert.Contains("16 MiB", error.Message);
+        Assert.False(File.Exists(output));
+    }
+
+    [Fact]
     public void WriteCollectsTheMatchingUdtCompanionsAndKeepsOtherDevicesOut()
     {
         const string type = "Station/Panel/HMI types/Demo.def.hmi.yml";
@@ -215,6 +345,63 @@ public sealed class VciSessionDocumentTests : IDisposable
         var full = Path.Combine(Workspace, path);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         File.WriteAllText(full, content);
+    }
+
+    private void FaceplateScreen(params string[] types)
+    {
+        const string prefix = """
+            #Version: 2.0
+            Screens:
+              Overview:
+                ObjectType: HmiScreen
+                Width: 100
+                Height: 100
+                Layers:
+                  Layer_0:
+                    ObjectType: HmiLayerPart
+                    Items:
+            """;
+        WriteSource(
+            OverviewPath,
+            prefix
+                + string.Concat(
+                    types.Select(type =>
+                        $"\n          {type}:\n            ObjectType: HmiFaceplateContainer\n            ContainedType: {type}_V_1_0"
+                    )
+                )
+        );
+    }
+
+    private static string SeedLegacyFaceplate(string registry, string type, string properties = "")
+    {
+        // A v1 registry hashes canonical property order and ignores insignificant whitespace.
+        var definition = Encoding.UTF8.GetBytes(
+            $$"""{"compiledName":"{{type}}_V_1_0",{{properties}}"type":"{{type}}","version":"1.0"}"""
+        );
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData("deifinu-faceplate-content-v1\0"u8);
+        Span<byte> size = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64BigEndian(size, definition.Length);
+        hash.AppendData(size);
+        hash.AppendData(definition);
+        var entry = Directory.CreateDirectory(
+            Path.Combine(registry, "entries", Convert.ToHexStringLower(hash.GetHashAndReset()))
+        );
+        File.WriteAllText(Path.Combine(entry.FullName, "entry.json"), """{"formatVersion":1}""");
+        var path = Path.Combine(entry.FullName, "definition.json");
+        File.WriteAllBytes(path, definition);
+        return path;
+    }
+
+    private static void PadWithWhitespace(string path, long targetLength)
+    {
+        using var file = new FileStream(path, FileMode.Append, FileAccess.Write);
+        var buffer = new byte[64 * 1024];
+        Array.Fill(buffer, (byte)' ');
+        while (file.Length < targetLength)
+        {
+            file.Write(buffer.AsSpan(0, (int)Math.Min(buffer.Length, targetLength - file.Length)));
+        }
     }
 
     private byte[] Screen(string name, string path, string? target = null)

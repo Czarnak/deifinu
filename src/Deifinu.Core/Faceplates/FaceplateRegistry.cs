@@ -275,7 +275,8 @@ public sealed class FaceplateRegistry
                     hash.FullName,
                     reader.Read(hash.FullName, FaceplateEntry.DefinitionPath),
                     reader.TryRead(hash.FullName, FaceplatePackage.DecodedPath),
-                    metadata.VersionGuid
+                    metadata.VersionGuid,
+                    requireViewerDefinition: false
                 );
                 if (hash.Name != entry.ContentHash)
                 {

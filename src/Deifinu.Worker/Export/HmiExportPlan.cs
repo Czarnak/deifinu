@@ -76,6 +76,17 @@ public static class HmiExportPlan
             .OrderBy(file => file.Name, StringComparer.Ordinal)
             .ToList();
 
+    public static FileInfo? MainScreenFile(IReadOnlyList<FileInfo> written)
+    {
+        var candidates = written
+            .Where(file =>
+                file.Name.EndsWith(".screen.hmi.yml", StringComparison.OrdinalIgnoreCase)
+            )
+            .Take(2)
+            .ToArray();
+        return candidates.Length == 1 ? candidates[0] : null;
+    }
+
     private static string Folder(string name)
     {
         if (

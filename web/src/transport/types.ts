@@ -12,6 +12,8 @@ export interface HostTransport {
 }
 
 export interface HostRequestOptions {
+  /** Supplies the envelope ID when a separate control request must address this operation. */
+  requestId?: string;
   /** Use null for a request that waits for a native dialog to close. */
   timeoutMs?: number | null;
   /** Receives the host's progress messages for this request, all before its response. */
