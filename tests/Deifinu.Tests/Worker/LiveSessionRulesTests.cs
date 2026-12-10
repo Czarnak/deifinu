@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Worker.Dispatch;
@@ -104,5 +106,46 @@ public class LiveSessionRulesTests
 
         Assert.Equal(ErrorCodes.TargetNotFound, error.Code);
         Assert.Contains(@"holds 'C:\Q\Other.ap21_1', '(no path)'", error.Message);
+    }
+
+    [Fact]
+    public void AnAssemblyThatCannotBeFoundMeansOpennessIsUnavailable()
+    {
+        var exception = new FileNotFoundException(
+            "Could not load file or assembly.",
+            "Siemens.Engineering, Version=21.1.0.0, Culture=neutral, PublicKeyToken=d29ec89bac048f84"
+        );
+
+        Assert.True(LiveSessionRules.IsOpennessLoadFailure(exception));
+    }
+
+    [Fact]
+    public void AMismatchedOpennessDllMeansOpennessIsUnavailable()
+    {
+        var exception = new FileNotFoundException(
+            "The TIA Portal Openness version does not match the requested assembly.",
+            @"C:\Program Files\Siemens\Automation\Portal V21\PublicAPI\V21.1\Siemens.Engineering.Base.dll"
+        );
+
+        Assert.True(LiveSessionRules.IsOpennessLoadFailure(exception));
+    }
+
+    [Fact]
+    public void AMissingExportFileIsNotAnOpennessLoadFailure()
+    {
+        var exception = new FileNotFoundException(
+            "Could not find file.",
+            @"C:\Temp\parts\TH-353E1\HMI tags\Default tag table"
+        );
+
+        Assert.False(LiveSessionRules.IsOpennessLoadFailure(exception));
+    }
+
+    [Fact]
+    public void LoaderFailuresMeanOpennessIsUnavailable()
+    {
+        Assert.True(LiveSessionRules.IsOpennessLoadFailure(new BadImageFormatException()));
+        Assert.True(LiveSessionRules.IsOpennessLoadFailure(new TypeLoadException()));
+        Assert.False(LiveSessionRules.IsOpennessLoadFailure(new IOException()));
     }
 }

@@ -154,6 +154,24 @@ public static class LiveSessionRules
             $"Session lost: {what}. Nothing was read. Attach again to continue."
         );
 
+    /// <summary>
+    /// Whether <paramref name="exception"/> means the Openness assemblies could not be loaded. A missing file
+    /// counts only when it names an assembly, never a file of the export.
+    /// </summary>
+    public static bool IsOpennessLoadFailure(Exception exception) =>
+        exception switch
+        {
+            FileNotFoundException missing => NamesAnAssembly(missing.FileName),
+            FileLoadException or BadImageFormatException or TypeLoadException => true,
+            _ => false,
+        };
+
+    private static bool NamesAnAssembly(string? fileName) =>
+        fileName is null
+        || !Path.IsPathRooted(fileName)
+        || fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+        || fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+
     public static WorkerRequestException NotAttached() =>
         new(ErrorCodes.NotAttached, "No TIA Portal is attached. Call session.attach first.");
 }

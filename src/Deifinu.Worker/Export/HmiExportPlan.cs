@@ -57,6 +57,25 @@ public static class HmiExportPlan
         );
     }
 
+    /// <summary>The names of the files directly in <paramref name="folder"/>.</summary>
+    public static ISet<string> FileNames(DirectoryInfo folder) =>
+        new HashSet<string>(
+            folder.EnumerateFiles().Select(file => file.Name),
+            StringComparer.OrdinalIgnoreCase
+        );
+
+    /// <summary>
+    /// The files directly in <paramref name="folder"/> that are not in <paramref name="before"/>, by name.
+    /// Openness reports some written files without their extension, so the folder is the record of what
+    /// an export wrote.
+    /// </summary>
+    public static IReadOnlyList<FileInfo> NewFiles(DirectoryInfo folder, ISet<string> before) =>
+        folder
+            .EnumerateFiles()
+            .Where(file => !before.Contains(file.Name))
+            .OrderBy(file => file.Name, StringComparer.Ordinal)
+            .ToList();
+
     private static string Folder(string name)
     {
         if (

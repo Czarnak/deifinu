@@ -78,13 +78,7 @@ internal sealed class OpennessLiveSession : IDisposable
         {
             return read();
         }
-        catch (Exception exception)
-            when (exception
-                    is FileNotFoundException
-                        or FileLoadException
-                        or BadImageFormatException
-                        or TypeLoadException
-            )
+        catch (Exception exception) when (LiveSessionRules.IsOpennessLoadFailure(exception))
         {
             throw new OpennessUnavailableException(
                 "TIA Portal V21.1 Openness could not be loaded: " + exception.Message,

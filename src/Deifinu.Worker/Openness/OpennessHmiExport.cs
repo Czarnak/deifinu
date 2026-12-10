@@ -75,12 +75,19 @@ internal static class OpennessHmiExport
             var folder = Directory.CreateDirectory(
                 Path.Combine(root, HmiExportPlan.GroupFolder("HMI tags", group))
             );
-            foreach (var file in table.Tags.Export(folder))
+            var before = HmiExportPlan.FileNames(folder);
+            table.Tags.Export(folder).ToList();
+            var written = HmiExportPlan.NewFiles(folder, before);
+            if (written.Count == 0)
+            {
+                result.Warnings.Add($"Tag table '{table.Name}' exported no files.");
+            }
+
+            foreach (var file in written)
             {
                 // Openness leaves out the table wrapper the VCI export writes; restore it.
-                var path = Path.Combine(folder.FullName, file.Name);
-                var text = File.ReadAllText(path, Utf8);
-                File.WriteAllText(path, VciTagTableText.ToVciForm(text, table.Name), Utf8);
+                var text = File.ReadAllText(file.FullName, Utf8);
+                File.WriteAllText(file.FullName, VciTagTableText.ToVciForm(text, table.Name), Utf8);
             }
 
             done++;

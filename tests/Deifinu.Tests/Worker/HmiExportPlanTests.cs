@@ -103,4 +103,28 @@ public class HmiExportPlanTests
         Assert.Contains("'TH-999'", exception.Message);
         Assert.Contains("TH-350E1 (HMI_RT_1)", exception.Message);
     }
+
+    [Fact]
+    public void FilesWrittenSinceTheSnapshotAreFoundByTheirRealNames()
+    {
+        // Openness returns "Default tag table" for the file it writes as "Default tag table.hmi.yml".
+        var folder = Directory.CreateTempSubdirectory("deifinu-plan-");
+        try
+        {
+            File.WriteAllText(Path.Combine(folder.FullName, "Alarms.hmi.yml"), "a");
+            var before = HmiExportPlan.FileNames(folder);
+            File.WriteAllText(Path.Combine(folder.FullName, "Default tag table.hmi.yml"), "b");
+
+            var written = HmiExportPlan.NewFiles(folder, before);
+
+            Assert.Equal(
+                [Path.Combine(folder.FullName, "Default tag table.hmi.yml")],
+                written.Select(file => file.FullName)
+            );
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
 }
