@@ -106,3 +106,19 @@
   padding: 0.3rem;
   font: inherit;
 }
+
+.tia-read {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  justify-items: start;
+}
+
+.tia-read fieldset {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.75rem;
+}

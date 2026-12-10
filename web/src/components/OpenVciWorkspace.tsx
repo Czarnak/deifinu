@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
-import { getDoctorReport, type DoctorCheck, type HostTransport } from "../transport";
+import {
+  getDoctorReport,
+  type DoctorCheck,
+  type HostTransport,
+} from "../transport";
 import {
   buildVciSession,
   exportVciSession,
@@ -12,6 +16,8 @@ import {
   type VciSessionPlan,
   type VciWorkspace,
 } from "../transport/vciSession";
+import type { TiaRead } from "../transport/tiaLive";
+import { ReadFromTia } from "./ReadFromTia";
 import { VciRegistryControls } from "./VciRegistryControls";
 import "./openVciWorkspace.css";
 
@@ -36,24 +42,35 @@ export function OpenVciWorkspace({
   const [selection, setSelection] = useState(EMPTY_SELECTION);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [filter, setFilter] = useState("");
-  const [busy, setBusy] = useState<"picking" | "picking-compiled" | "building" | "exporting" | null>(null);
+  const [busy, setBusy] = useState<
+    "picking" | "picking-compiled" | "building" | "exporting" | null
+  >(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [savedArchive, setSavedArchive] = useState<Awaited<ReturnType<typeof exportVciSession>>>(null);
+  const [savedArchive, setSavedArchive] =
+    useState<Awaited<ReturnType<typeof exportVciSession>>>(null);
   const [compiledFolder, setCompiledFolder] = useState<string | null>(null);
-  const [toolCheck, setToolCheck] = useState<DoctorCheck | "checking" | "unavailable">("checking");
+  const [toolCheck, setToolCheck] = useState<
+    DoctorCheck | "checking" | "unavailable"
+  >("checking");
 
   useEffect(() => {
     if (!workspace) return;
     let active = true;
     void getDoctorReport(transport).then(
       (report) => {
-        if (active) setToolCheck(report.checks?.find((check) => check.id === "rdf2xml") ?? "unavailable");
+        if (active)
+          setToolCheck(
+            report.checks?.find((check) => check.id === "rdf2xml") ??
+              "unavailable",
+          );
       },
       () => {
         if (active) setToolCheck("unavailable");
       },
     );
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [workspace, transport]);
 
   useEffect(() => {
@@ -96,12 +113,27 @@ export function OpenVciWorkspace({
     }
   };
 
+  const openRead = (read: TiaRead): void => {
+    onWorkspaceChange();
+    setProblem(null);
+    setSavedArchive(null);
+    setWorkspace(read.workspace);
+    setCompiledFolder(read.compiledFolder);
+    setToolCheck("checking");
+    setSelection({ selected: read.selected, excluded: [] });
+    setPreview(null);
+    setFilter("");
+  };
+
   const pickCompiled = async (): Promise<void> => {
     if (!workspace) return;
     setBusy("picking-compiled");
     setProblem(null);
     try {
-      const folder = await pickCompiledGraphicsFolder(transport, workspace.workspaceId);
+      const folder = await pickCompiledGraphicsFolder(
+        transport,
+        workspace.workspaceId,
+      );
       if (folder) setCompiledFolder(folder);
     } catch (error: unknown) {
       setProblem(errorMessage(error));
@@ -116,7 +148,14 @@ export function OpenVciWorkspace({
     setProblem(null);
     setSavedArchive(null);
     try {
-      setSavedArchive(await exportVciSession(transport, workspace.workspaceId, selection, compiledFolder !== null));
+      setSavedArchive(
+        await exportVciSession(
+          transport,
+          workspace.workspaceId,
+          selection,
+          compiledFolder !== null,
+        ),
+      );
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -129,7 +168,14 @@ export function OpenVciWorkspace({
     setBusy("building");
     setProblem(null);
     try {
-      await onOpen(buildVciSession(transport, workspace.workspaceId, selection, compiledFolder !== null));
+      await onOpen(
+        buildVciSession(
+          transport,
+          workspace.workspaceId,
+          selection,
+          compiledFolder !== null,
+        ),
+      );
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -164,49 +210,86 @@ export function OpenVciWorkspace({
   const excludedPaths = new Set(selection.excluded);
   const namesByPath = new Map(workspace?.screens.map((s) => [s.path, s.name]));
   const search = filter.trim().toLowerCase();
-  const matches = workspace?.screens.filter((screen) =>
-    screen.path.toLowerCase().includes(search) ||
-    screen.name.toLowerCase().includes(search),
+  const matches = workspace?.screens.filter(
+    (screen) =>
+      screen.path.toLowerCase().includes(search) ||
+      screen.name.toLowerCase().includes(search),
   );
-  const error = problem ?? (currentPreview && "error" in currentPreview ? currentPreview.error : null);
+  const error =
+    problem ??
+    (currentPreview && "error" in currentPreview ? currentPreview.error : null);
 
   return (
     <section aria-labelledby="vci-heading">
       <h2 id="vci-heading">VCI workspace</h2>
-      <button type="button" disabled={busy !== null} onClick={() => void pick()}>
+      <button
+        type="button"
+        disabled={busy !== null}
+        onClick={() => void pick()}
+      >
         {busy === "picking" ? "Opening workspace…" : "Open VCI workspace"}
       </button>
+      <ReadFromTia
+        transport={transport}
+        disabled={busy !== null}
+        onRead={openRead}
+      />
       <VciRegistryControls transport={transport} />
-      {error && <p role="alert" className="alert">{error}</p>}
+      {error && (
+        <p role="alert" className="alert">
+          {error}
+        </p>
+      )}
       {workspace && (
         <div className="vci-selection">
           <div className="vci-compiled">
             <label htmlFor="vci-compiled-folder">Compiled project folder</label>
             <div className="vci-build">
-              <input id="vci-compiled-folder" value={compiledFolder ?? ""} readOnly aria-describedby="vci-rdf2xml-check" />
-              <button type="button" disabled={busy !== null} onClick={() => void pickCompiled()}>
+              <input
+                id="vci-compiled-folder"
+                value={compiledFolder ?? ""}
+                readOnly
+                aria-describedby="vci-rdf2xml-check"
+              />
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void pickCompiled()}
+              >
                 Choose folder
               </button>
               {compiledFolder && (
-                <button type="button" disabled={busy !== null} onClick={() => setCompiledFolder(null)}>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => setCompiledFolder(null)}
+                >
                   Clear compiled folder
                 </button>
               )}
             </div>
             <small id="vci-rdf2xml-check" className="muted">
-              {toolCheck === "checking" ? "Checking RDF2XML…" : toolCheck === "unavailable" ? "RDF2XML check unavailable."
-                : `RDF2XML ${toolCheck.status === "pass" ? "available" : "unavailable"}. ${toolCheck.detail}`}
+              {toolCheck === "checking"
+                ? "Checking RDF2XML…"
+                : toolCheck === "unavailable"
+                  ? "RDF2XML check unavailable."
+                  : `RDF2XML ${toolCheck.status === "pass" ? "available" : "unavailable"}. ${toolCheck.detail}`}
             </small>
-            {compiledFolder && (busy === "building" || busy === "exporting") && (
-              <p role="status">Reading compiled screens and graphics…</p>
-            )}
+            {compiledFolder &&
+              (busy === "building" || busy === "exporting") && (
+                <p role="status">Reading compiled screens and graphics…</p>
+              )}
           </div>
           {workspace.diagnostics.length > 0 && (
             <details>
-              <summary>{workspace.diagnostics.length} workspace diagnostics</summary>
+              <summary>
+                {workspace.diagnostics.length} workspace diagnostics
+              </summary>
               <ul>
                 {workspace.diagnostics.map((diagnostic, index) => (
-                  <li key={index}>{diagnostic.path} · {diagnostic.message}</li>
+                  <li key={index}>
+                    {diagnostic.path} · {diagnostic.message}
+                  </li>
                 ))}
               </ul>
             </details>
@@ -230,7 +313,9 @@ export function OpenVciWorkspace({
                   const planned = selectedScreens.get(screen.path);
                   const explicit = explicitPaths.has(screen.path);
                   const automatic =
-                    planned !== undefined && !planned.explicit && !excludedPaths.has(screen.path);
+                    planned !== undefined &&
+                    !planned.explicit &&
+                    !excludedPaths.has(screen.path);
                   return (
                     <div className="vci-option" key={screen.path}>
                       <label>
@@ -238,28 +323,41 @@ export function OpenVciWorkspace({
                           type="checkbox"
                           checked={explicit || automatic}
                           disabled={busy !== null}
-                          onChange={(event) => toggle(screen.path, event.target.checked)}
+                          onChange={(event) =>
+                            toggle(screen.path, event.target.checked)
+                          }
                         />
                         <span>
                           <strong>{screen.name}</strong>
                           <small>{screen.path}</small>
                         </span>
                       </label>
-                      {!explicit && automatic && planned.reasons.map((reason) => (
-                        <small className="vci-reason" key={JSON.stringify(reason)}>
-                          Added from {namesByPath.get(reason.sourcePath) ?? reason.sourcePath} ({reason.reason})
-                        </small>
-                      ))}
-                      {(explicit || automatic) && screen.diagnostics.length > 0 && (
-                        <details className="vci-reason">
-                          <summary>{screen.diagnostics.length} reference diagnostics</summary>
-                          <ul>
-                            {screen.diagnostics.map((diagnostic, index) => (
-                              <li key={index}>{diagnostic}</li>
-                            ))}
-                          </ul>
-                        </details>
-                      )}
+                      {!explicit &&
+                        automatic &&
+                        planned.reasons.map((reason) => (
+                          <small
+                            className="vci-reason"
+                            key={JSON.stringify(reason)}
+                          >
+                            Added from{" "}
+                            {namesByPath.get(reason.sourcePath) ??
+                              reason.sourcePath}{" "}
+                            ({reason.reason})
+                          </small>
+                        ))}
+                      {(explicit || automatic) &&
+                        screen.diagnostics.length > 0 && (
+                          <details className="vci-reason">
+                            <summary>
+                              {screen.diagnostics.length} reference diagnostics
+                            </summary>
+                            <ul>
+                              {screen.diagnostics.map((diagnostic, index) => (
+                                <li key={index}>{diagnostic}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
                     </div>
                   );
                 })}
@@ -267,10 +365,16 @@ export function OpenVciWorkspace({
               <div className="vci-build">
                 <button
                   type="button"
-                  disabled={busy !== null || !currentPreview || !("plan" in currentPreview)}
+                  disabled={
+                    busy !== null ||
+                    !currentPreview ||
+                    !("plan" in currentPreview)
+                  }
                   onClick={() => void build()}
                 >
-                  {busy === "building" ? "Building session…" : "Open session bundle"}
+                  {busy === "building"
+                    ? "Building session…"
+                    : "Open session bundle"}
                 </button>
                 <span role="status" className="muted">
                   {currentPreview && "plan" in currentPreview
@@ -282,21 +386,29 @@ export function OpenVciWorkspace({
               </div>
               <div>
                 <p id="vci-export-contents" className="muted">
-                  The ZIP includes the available resources for each selected HMI device,
-                  selected screen sources, and resolved faceplate definitions with their graphics.
+                  The ZIP includes the available resources for each selected HMI
+                  device, selected screen sources, and resolved faceplate
+                  definitions with their graphics.
                 </p>
                 <button
                   type="button"
                   aria-describedby="vci-export-contents"
-                  disabled={busy !== null || !currentPreview || !("plan" in currentPreview)}
+                  disabled={
+                    busy !== null ||
+                    !currentPreview ||
+                    !("plan" in currentPreview)
+                  }
                   onClick={() => void saveArchive()}
                 >
-                  {busy === "exporting" ? "Saving archive…" : "Save as .deifinu ZIP"}
+                  {busy === "exporting"
+                    ? "Saving archive…"
+                    : "Save as .deifinu ZIP"}
                 </button>
                 {savedArchive && (
                   <p role="status">
                     Saved {savedArchive.fileName}.
-                    {savedArchive.graphics && ` Graphics: ${savedArchive.graphics.written} written, ${savedArchive.graphics.unnamed} unnamed, ${savedArchive.graphics.truncated ? "at least " : ""}${savedArchive.graphics.skipped} skipped.`}
+                    {savedArchive.graphics &&
+                      ` Graphics: ${savedArchive.graphics.written} written, ${savedArchive.graphics.unnamed} unnamed, ${savedArchive.graphics.truncated ? "at least " : ""}${savedArchive.graphics.skipped} skipped.`}
                   </p>
                 )}
               </div>
