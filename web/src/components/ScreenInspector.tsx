@@ -745,11 +745,14 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
       <span aria-hidden="true">!</span>
     </button>;
   }, [scriptBadges]);
-  const renderCanvasBadge = useCallback(({ id, item }: ViewNode) =>
-    badge(item.sourcePath, item.id, item.name, {
+  const renderSurfaceBadge = useCallback((surface: SceneSession, { id, item }: ViewNode) => {
+    const { scriptScenes } = surface.getSnapshot();
+    return badge(item.sourcePath, item.id, item.name, {
       canvas: true, definitionPath: item.faceplate?.definitionPath,
       instanceKey: scriptScenes.byNode.get(id)?.key, embedded: scriptScenes.byContainer.get(id),
-    }), [badge, scriptScenes]);
+    });
+  }, [badge]);
+  const renderCanvasBadge = useCallback((node: ViewNode) => renderSurfaceBadge(session, node), [renderSurfaceBadge, session]);
   const counts = useMemo(() => {
     const items = sourceNodes.filter(({ node }) => node.kind === "item");
     const groups = sourceNodes.filter(({ node }) => node.kind === "group");
@@ -807,8 +810,9 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
     const result = live.store.write(ref, value, "io-field");
     return result.ok ? { ...result, changed: !Object.is(previous, live.store.read(ref)?.value) } : result;
   }, [live]);
-  function dispatchScriptEvent({ scene, scriptScenes }: SceneSnapshot, id: string, event: ScriptSceneEvent): void {
+  const dispatchScriptEvent = useCallback((surface: SceneSession, id: string, event: ScriptSceneEvent): void => {
     if (scriptPausing || !scriptSession) return;
+    const { scene, scriptScenes } = surface.getSnapshot();
     const item = scene?.byId.get(id)?.item;
     const placement = scriptScenes.byNode.get(id);
     if (!item || !placement) return;
@@ -820,17 +824,18 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
       const embedded = scriptScenes.byContainer.get(id);
       if (embedded?.kind === "faceplate") scriptSession.invokeEvent(embedded.key, embedded.rootItemId, event.name, event.args);
     }
-  }
-  function focusableScriptItem({ scriptScenes }: SceneSnapshot, { id, item }: ViewNode): boolean {
-    const owner = scriptScenes.byNode.get(id);
-    const embedded = scriptScenes.byContainer.get(id);
-    function hasKeyHandler(placement: ScriptScenePlacement, itemId: string): boolean {
-      const programs = placement.kind === "faceplate" ? scriptCatalog?.faceplates : scriptCatalog?.screens;
-      return programs?.get(placement.screen.sourcePath)?.events.some((event) =>
+  }, [live, scriptPausing, scriptSession]);
+  const onScriptEvent = useCallback((id: string, event: ScriptSceneEvent) =>
+    dispatchScriptEvent(session, id, event), [dispatchScriptEvent, session]);
+  const isScriptFocusTarget = useCallback(({ item, embed }: ViewNode): boolean => {
+    const owner = (item.dialect === "faceplate" ? scriptCatalog?.faceplates : scriptCatalog?.screens)?.get(item.sourcePath);
+    const faceplate = embed?.faceplate && scriptCatalog?.faceplates.get(embed.screen.sourcePath);
+    function hasKeyHandler(events: readonly ScriptEvent[] | undefined, itemId: string): boolean {
+      return events?.some((event) =>
         event.itemId === itemId && (event.event === "KeyDown" || event.event === "KeyUp")) === true;
     }
-    return (owner !== undefined && hasKeyHandler(owner, item.id)) || (embedded?.kind === "faceplate" && hasKeyHandler(embedded, embedded.rootItemId));
-  }
+    return hasKeyHandler(owner?.events, item.id) || (faceplate !== undefined && hasKeyHandler(faceplate.events, faceplate.rootItemId));
+  }, [scriptCatalog]);
   function navigateToProblem(target: ScriptProblemTarget): void {
     const entry = target.instanceKey && scriptSurfaces.get(target.instanceKey);
     if (entry && entry.placement.screen.sourcePath === target.sourcePath) {
@@ -859,23 +864,26 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
   });
 
   const activeLanguage = bundleLanguage ?? language ?? scene?.screen.languages[0] ?? "";
+  const popupInteractions = useMemo(() => new Map(popups.map(({ key, session: surface }) => [key, {
+    selectItem: (id: string) => selectRenderItem(surfaceTreeId(key, id)),
+    onScriptEvent: (id: string, event: ScriptSceneEvent) => dispatchScriptEvent(surface, id, event),
+    renderScriptBadge: (node: ViewNode) => renderSurfaceBadge(surface, node),
+  }])), [dispatchScriptEvent, popups, renderSurfaceBadge, selectRenderItem]);
   const popupCanvases: ScriptPopupSurface[] = popupTrees.flatMap(({ popup, snapshot }) => {
     if (!snapshot.scene) return [];
+    const interaction = popupInteractions.get(popup.key)!;
     return [{
       key: popup.key, caption: popup.caption, left: popup.left, top: popup.top, hideCloseButton: popup.hideCloseButton,
       canvas: {
         scene: snapshot.scene, language: snapshot.language ?? activeLanguage,
         selection: selectedPopup?.popup.key === popup.key ? selectedLocalId : null,
-        selectItem: (id) => selectRenderItem(surfaceTreeId(popup.key, id)),
+        selectItem: interaction.selectItem,
         highlightFallbacks, stretchEmbeds, showHidden: outlineHidden,
         onWriteTag: live && writeTag,
         focusRequest: scriptFocus?.surfaceKey === popup.key ? scriptFocus.request : undefined,
-        onScriptEvent: scriptRunning ? (id, event) => dispatchScriptEvent(snapshot, id, event) : undefined,
-        isScriptFocusTarget: scriptRunning ? (node) => focusableScriptItem(snapshot, node) : undefined,
-        renderScriptBadge: scriptBadges.size > 0 ? ({ id, item }) => badge(item.sourcePath, item.id, item.name, {
-          canvas: true, instanceKey: snapshot.scriptScenes.byNode.get(id)?.key, definitionPath: item.faceplate?.definitionPath,
-          embedded: snapshot.scriptScenes.byContainer.get(id),
-        }) : undefined,
+        onScriptEvent: scriptRunning ? interaction.onScriptEvent : undefined,
+        isScriptFocusTarget: scriptRunning ? isScriptFocusTarget : undefined,
+        renderScriptBadge: scriptBadges.size > 0 ? interaction.renderScriptBadge : undefined,
       },
     }];
   });
@@ -1034,8 +1042,8 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
                 onWriteTag={live && writeTag}
                 renderScriptBadge={scriptBadges.size > 0 ? renderCanvasBadge : undefined}
                 focusRequest={scriptFocus?.surfaceKey === rootScriptInstance ? scriptFocus.request : undefined}
-                isScriptFocusTarget={scriptRunning ? (node) => focusableScriptItem(snapshot, node) : undefined}
-                onScriptEvent={scriptRunning ? (id, event) => dispatchScriptEvent(snapshot, id, event) : undefined} />
+                isScriptFocusTarget={scriptRunning ? isScriptFocusTarget : undefined}
+                onScriptEvent={scriptRunning ? onScriptEvent : undefined} />
             </RenderViewport>
           ) : <div className="screen-inspector__stage">{wireframeView(false)}</div>}
         </section>

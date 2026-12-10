@@ -3,15 +3,40 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BundleTagTable } from "../src/bundle";
 import { ScreenInspector } from "../src/components/ScreenInspector";
 import { rootScriptInstance } from "../src/components/scriptScene";
-import type { Bundle, ScreenView } from "../src/generated/types";
+import type { Bundle, ScreenNode, ScreenView } from "../src/generated/types";
 import { createLiveResolver } from "../src/render/bindings";
 import { TagStore } from "../src/render/bindings/tagStore";
 import { normalizeScreen } from "../src/render/normalize";
+import type { ScreenSceneProps } from "../src/render/view";
 import { readScriptCatalog } from "../src/scripts/scriptCatalog";
+import { scriptPolicy } from "../src/scripts/scriptPolicy";
 import { ScriptSession, type ScriptUiOrigin } from "../src/scripts/scriptSession";
 import type { ScriptUiEffect } from "../src/scripts/scriptWorkerProtocol";
+
+const recordedScenes = new Map<string, ScreenSceneProps>();
+
+vi.mock("../src/render/view", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/render/view")>();
+  return {
+    ...actual,
+    ScreenScene(props: ScreenSceneProps) {
+      recordedScenes.set(props.scene.screen.sourcePath, props);
+      return <actual.ScreenScene {...props} />;
+    },
+  };
+});
+
+vi.mock("../src/scripts/scriptWorker", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/scripts/scriptWorker")>(),
+  ScriptWorker: class {
+    initialize() { return Promise.resolve(); }
+    synchronize() { return Promise.resolve(); }
+    terminate() {}
+  },
+}));
 
 function screen(name: string, folder = "Screens", children: ScreenView["root"]["children"] = []): ScreenView {
   return {
@@ -31,12 +56,33 @@ const demo = screen("Demo", "Screens", [{
   id: "Window", name: "Window", objectType: "HmiScreenWindow", kind: "item", visible: true,
   properties: { Screen: "Initial" }, faceplateType: null,
   geometry: { kind: "box", x: 0, y: 0, width: 100, height: 60, points: null }, children: [],
-}]);
-const other = screen("Other");
+}, ...scriptItems()]);
+const other = screen("Other", "Screens", scriptItems());
 const remoteDuplicate = screen("Duplicate", "Screens/Remote");
 const screens = [demo, screen("Initial"), other, screen("Duplicate"), remoteDuplicate];
 const languages = ["en-US", "de-DE"];
 const demoOrigin = { instanceKey: rootScriptInstance, sourcePath: demo.sourcePath };
+const enabledTag = { scope: "", path: "Enabled" };
+const tagTables: BundleTagTable[] = [{
+  name: "Tags", path: "Tags.hmi.yml",
+  tags: [{ name: enabledTag.path, dataType: "Bool", startValue: "false", members: [] }],
+}];
+
+function scriptItems(): ScreenNode[] {
+  return [{
+    id: "KeyHandler", name: "KeyHandler", objectType: "HmiTextItem", kind: "item", visible: true,
+    properties: { EventHandlers: { KeyDown: {
+      ObjectType: "HmiScriptEventHandler", Script: "VirtualEventModule.OnKeyDown",
+    } } },
+    faceplateType: null,
+    geometry: { kind: "box", x: 0, y: 0, width: 20, height: 20, points: null }, children: [],
+  }, {
+    id: "BoundItem", name: "BoundItem", objectType: "HmiTextItem", kind: "item", visible: true,
+    properties: { Dynamics: { Visible: { ObjectType: "HmiTagDynamic", Tag: "Enabled" } } },
+    faceplateType: null,
+    geometry: { kind: "box", x: 0, y: 22, width: 20, height: 20, points: null }, children: [],
+  }];
+}
 
 function openPopup(overrides: Partial<Extract<ScriptUiEffect, { kind: "openPopup" }>> = {}): ScriptUiEffect {
   return {
@@ -46,19 +92,19 @@ function openPopup(overrides: Partial<Extract<ScriptUiEffect, { kind: "openPopup
 }
 
 async function mountInspector() {
-  const companion = "source/Screens/Demo.screen.VirtualEventModule.hmi.js";
+  const sources = [demo, other].map(({ name }) => `source/Screens/${name}.screen.VirtualEventModule.hmi.js`);
   const manifest: Bundle = {
     schemaVersion: "0.2", name: "Example", createdAt: "2026-01-01T00:00:00Z",
     source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: null },
     languages: [], registry: null,
-    contents: { screens: [], scenarios: [], sources: [companion], faceplates: [] },
+    contents: { screens: [], scenarios: [], sources, faceplates: [] },
   };
-  const entries = new Map([[companion, {
-    path: companion, read: () => Promise.resolve("export function OnLoaded() {}"),
-  }]]);
+  const entries = new Map(sources.map((path) => [path, {
+    path, read: () => Promise.resolve('export function OnKeyDown() { HMIRuntime.UI.SysFct.ChangeScreenAsync("Other", ""); }'),
+  }]));
   const catalog = await readScriptCatalog(manifest, screens, new Map(), entries);
   const model = { screens: screens.map((view) => normalizeScreen(view, languages)), faceplates: new Map() };
-  const store = new TagStore([], "en-US");
+  const store = new TagStore(tagTables, "en-US");
   const live = createLiveResolver(store);
   const routeHandlers = vi.spyOn(ScriptSession.prototype, "setUiEffectHandler");
   const placements = vi.spyOn(ScriptSession.prototype, "setInstances");
@@ -70,7 +116,8 @@ async function mountInspector() {
     mount.remove();
   };
   try {
-    flushSync(() => root.render(<ScreenInspector screens={screens} model={model} live={live} scriptCatalog={catalog} />));
+    flushSync(() => root.render(<ScreenInspector screens={screens} model={model} live={live}
+      scriptCatalog={catalog} tagTables={tagTables} />));
   } catch (error) {
     dispose();
     throw error;
@@ -81,6 +128,11 @@ async function mountInspector() {
       const handler = routeHandlers.mock.calls.at(-1)?.[0];
       if (!handler) throw new Error("ScreenInspector did not register a script UI handler.");
       return flushSync(() => handler(origin, effects));
+    },
+    scriptSession() {
+      const session = routeHandlers.mock.contexts.at(-1);
+      if (!(session instanceof ScriptSession)) throw new Error("ScreenInspector did not mount a script session.");
+      return session;
     },
     instances: () => placements.mock.calls.at(-1)?.[0] ?? [],
     popups: () => [...mount.querySelectorAll<HTMLElement>("[data-script-popup]")],
@@ -96,6 +148,7 @@ describe("ScreenInspector script routing", () => {
 
   afterEach(() => {
     inspector?.dispose();
+    recordedScenes.clear();
     vi.restoreAllMocks();
   });
 
@@ -181,5 +234,62 @@ describe("ScreenInspector script routing", () => {
     expect(inspector.route([openPopup(), { kind: "language", lcid: 1031 }])).toEqual([]);
     expect(inspector.popups()).toEqual([]);
     expect(inspector.store.language).toBe("en-US");
+  });
+
+  it("keeps the Run interaction callbacks stable across tag updates", async () => {
+    const policy = document.createElement("meta");
+    policy.httpEquiv = "Content-Security-Policy";
+    policy.content = scriptPolicy;
+    document.head.append(policy);
+    try {
+      expect(inspector.route([openPopup()])).toEqual([]);
+      const session = inspector.scriptSession();
+      await session.requestRun();
+      if (session.getSnapshot().trust === "prompt") flushSync(() => session.answerTrust(true));
+      await vi.waitFor(() => {
+        expect(session.getSnapshot()).toMatchObject({ mode: "run", starting: false });
+        expect(recordedScenes.get(demo.sourcePath)?.onScriptEvent).toBeTypeOf("function");
+      });
+
+      const sceneProps = (path: string) => {
+        const props = recordedScenes.get(path);
+        if (!props) throw new Error(`ScreenInspector did not render ${path}.`);
+        return props;
+      };
+      const initialRoot = sceneProps(demo.sourcePath);
+      const initialScenes = [initialRoot, sceneProps(other.sourcePath)];
+      const callbacks = ["selectItem", "onScriptEvent", "isScriptFocusTarget", "renderScriptBadge"] as const;
+      for (const props of initialScenes) {
+        for (const callback of callbacks) {
+          expect(props[callback], `${props.scene.screen.name} ${callback}`).toBeTypeOf("function");
+        }
+        const control = [...props.scene.byId.values()].find(({ item }) => item.id === "KeyHandler");
+        expect(control && props.isScriptFocusTarget?.(control)).toBe(true);
+      }
+      const canvasBadges = '[data-render-screen] [data-script-badge="warning"]';
+      expect(inspector.mount.querySelectorAll(canvasBadges)).toHaveLength(2);
+      flushSync(() => { expect(inspector.store.write(enabledTag, true).ok).toBe(true); });
+
+      for (const before of initialScenes) {
+        const after = sceneProps(before.scene.screen.sourcePath);
+        expect(after.scene).not.toBe(before.scene);
+        for (const callback of callbacks) {
+          expect.soft(after[callback], `${before.scene.screen.name} ${callback}`).toBe(before[callback]);
+        }
+      }
+      expect(inspector.mount.querySelectorAll(canvasBadges)).toHaveLength(2);
+
+      expect(inspector.route([{ kind: "changeScreen", screen: other.name, window: "Window" }])).toEqual([]);
+      const mountedControl = sceneProps(demo.sourcePath).scene.byId.get("Window")?.embed?.nodes
+        .find(({ item }) => item.id === "KeyHandler");
+      const embedded = inspector.instances().find(({ sourcePath, key }) => sourcePath === other.sourcePath
+        && !key.startsWith("popup:"));
+      if (!mountedControl || !embedded) throw new Error("ScreenInspector did not mount the changed screen window.");
+      const invoke = vi.spyOn(session, "invokeEvent").mockImplementation(() => {});
+      initialRoot.onScriptEvent?.(mountedControl.id, { name: "KeyDown", args: [65, 0] });
+      expect(invoke).toHaveBeenCalledWith(embedded.key, "KeyHandler", "KeyDown", [65, 0]);
+    } finally {
+      policy.remove();
+    }
   });
 });
