@@ -17,6 +17,7 @@ import type {
   BundleInventory,
   BundleResult,
   BundleScenario,
+  BundleSourceDiagnostic,
   OpenedBundle,
 } from "./types";
 import { readSources } from "./readSources";
@@ -26,6 +27,7 @@ const MIB = 1024 * 1024;
 const MAX_JSON_FILE_SIZE = 16 * MIB;
 const MAX_PROJECTION_JSON_SIZE = 64 * MIB;
 const MAX_ASSET_SIZE = 32 * MIB;
+const utf8 = new TextEncoder();
 
 type FileResult<T> =
   | { ok: true; value: T }
@@ -61,7 +63,8 @@ async function readJsonFile<T>(
       errors: [strings.bundleErrors.unreadable(name, errorMessage(error))],
     };
   }
-  const size = Math.max(text.length, bytes ?? 0);
+  if (text.length > limit) return tooLarge();
+  const size = Math.max(text.length, bytes ?? utf8.encode(text).byteLength);
   if (size > limit) return tooLarge();
   if (budget) budget.remaining -= size;
   let data: unknown;
@@ -358,12 +361,17 @@ export async function readBundle(
   }
 
   let inventory: BundleInventory | null = null;
+  let inventoryDiagnostics: BundleSourceDiagnostic[] = [];
   if (hasScreenViews && contents.inventory !== undefined) {
     const entry = files.get(root + contents.inventory);
     if (entry !== undefined) {
-    const result = await readJsonFile(entry, contents.inventory, validateInventoryReport, budget);
+      const result = await readJsonFile(entry, contents.inventory, validateInventoryReport, budget);
       if (!result.ok) invalid.push(...result.errors);
-      else inventory = summarizeInventory(result.value);
+      else {
+        inventory = summarizeInventory(result.value);
+        inventoryDiagnostics = (result.value.diagnostics ?? [])
+          .map(({ path, message }) => ({ path, message }));
+      }
     }
   }
 
@@ -413,7 +421,7 @@ export async function readBundle(
       ...graphics,
       ...lists,
       ...sources,
-      sourceDiagnostics: [...sources.sourceDiagnostics, ...scenarioDiagnostics],
+      sourceDiagnostics: [...sources.sourceDiagnostics, ...scenarioDiagnostics, ...inventoryDiagnostics],
     },
   };
 }

@@ -35,7 +35,7 @@ public sealed class CliApp(
               Write an offline session bundle.
           deifinu-cli vci bundle --live --pid <process-id> [--project <path>] --device <name> <destination>
               [--screen <name>]... [--exclude <name>]... [--registry <registry-directory>]
-              [--compiled <project-or-Saved>] [--zip] [--keep-export <folder>]
+              [--compiled <Saved>] [--zip] [--keep-export <folder>]
               Export the device's screens from a running TIA Portal (read only), then write the bundle.
           deifinu-cli graphics probe <Saved>   Inspect a compiled Unified HMI device offline.
           deifinu-cli faceplates add <registry-directory> <capture-directory>
@@ -57,8 +57,8 @@ public sealed class CliApp(
         Use --zip with a new .deifinu file path. Folder export is the default.
         Use --compiled to include graphics and resource lists for the selected VCI HMI device.
         A live bundle exports the selected screens and the screens they show, plus tag tables and
-        scripts (about 3 s per screen), and takes graphics from the project's compiled folder unless
-        --compiled names another. --keep-export keeps the exported VCI workspace in a new folder.
+        scripts. Use --compiled <Saved> to supply the selected device's compiled graphics and lists.
+        --keep-export keeps the exported VCI workspace in a new or empty folder.
         Live commands attach to the project already open in that TIA Portal (default) or check that
         --project is the one open. They never open, save or close a project.
 
@@ -191,11 +191,18 @@ public sealed class CliApp(
         return workspace.Diagnostics.Count == 0 ? Success : Failure;
     }
 
-    private int WriteVciBundle(string workspacePath, VciBundleOptions options)
+    private int WriteVciBundle(string workspacePath, VciBundleOptions options) =>
+        WriteVciBundle(() => VciSessionDocument.Read(workspacePath), options);
+
+    private int WriteVciBundle(
+        Func<VciSessionDocument> readWorkspace,
+        VciBundleOptions options,
+        string? liveTarget = null
+    )
     {
         try
         {
-            var document = VciSessionDocument.Read(workspacePath);
+            var document = readWorkspace();
             var selected =
                 options.Selected.Count > 0
                     ? options.Selected
@@ -203,9 +210,24 @@ public sealed class CliApp(
             var registry = options.RegistryDirectory is { } directory
                 ? FaceplateRegistry.Open(directory)
                 : null;
-            var compiled = options.CompiledPath is { } path
-                ? new VciCompiledGraphicsOptions(path)
-                : null;
+            VciCompiledGraphicsOptions? compiled = null;
+            if (document.IsLive)
+            {
+                var warning = VciSessionDocument.LiveCompiledDeviceUnconfirmed;
+                if (options.CompiledPath is { } saved)
+                {
+                    compiled = document.SelectLiveCompiledFolder(saved);
+                    output.WriteLine(
+                        $"Using the selected Saved folder '{compiled.InputPath}' for {liveTarget}."
+                    );
+                    warning = VciSessionDocument.CompiledFreshnessUnverified;
+                }
+                error.WriteLine($"Warning ({warning.Code}): {warning.Message}");
+            }
+            else if (options.CompiledPath is { } path)
+            {
+                compiled = new(path);
+            }
             string destination;
             VciGraphicsReport? graphics;
             if (options.Zip)
@@ -458,7 +480,10 @@ public sealed class CliApp(
                     options.Selected,
                     options.Excluded,
                     device.ScreenCount
-                ),
+                )
+                {
+                    ExpectedDevice = device,
+                },
                 workspace,
                 progress
             );
@@ -467,11 +492,9 @@ public sealed class CliApp(
                 error.WriteLine($"Warning: {warning}");
             }
 
-            if (export.NotFound.Count > 0)
+            if (export.RejectionMessage is { } rejection)
             {
-                error.WriteLine(
-                    $"Error: {export.DeviceName} has no screen named: {string.Join(", ", export.NotFound)}."
-                );
+                error.WriteLine($"Error: {rejection}");
                 return Failure;
             }
 
@@ -484,22 +507,20 @@ public sealed class CliApp(
                 output.WriteLine($"VCI workspace kept in {export.WorkspacePath}");
             }
 
-            var compiled = options.CompiledPath ?? LiveTia.CompiledFolder(projectPath);
-            if (compiled is null)
-            {
-                error.WriteLine(
-                    $"Warning: No compiled HMI folder in '{Path.GetDirectoryName(projectPath)}'. The bundle has no graphics or resource lists."
-                );
-            }
-
             var exported = export.ExportedScreens.ToHashSet(StringComparer.Ordinal);
             return WriteVciBundle(
-                export.WorkspacePath,
+                () =>
+                    VciSessionDocument.ReadLive(
+                        export.WorkspacePath,
+                        projectPath,
+                        export.AvailableScreens.Select(screen => screen.Name).ToArray()
+                    ),
                 options with
                 {
+                    Selected = export.ConfirmedRoots,
                     Excluded = options.Excluded.Where(exported.Contains).ToArray(),
-                    CompiledPath = compiled,
-                }
+                },
+                $"{export.DeviceName} ({export.SoftwareName}) in '{projectPath}'"
             );
         }
         catch (WorkerException exception)

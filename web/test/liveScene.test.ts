@@ -19,6 +19,58 @@ function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
 }
 
 describe("live scene dependency updates", () => {
+  it("keeps flashing graphics eligible and resolves both static and bound button images", () => {
+    const sourcePath = "Station/Panel/Screens/Test.screen.hmi.yml";
+    const primary = "art/primary.png";
+    const alternate = "art/alternate.png";
+    const replacement = "art/replacement.png";
+    const entries = new Map([primary, alternate, replacement].map((path) => [path, {
+      path, read: () => Promise.resolve(""), readBytes: () => Promise.resolve(Uint8Array.of(1)),
+    }]));
+    const root = node("root", { kind: "screen", children: [
+      node("flashing", { objectType: "HmiGraphicView", properties: {
+        Graphic: alternate,
+        Dynamics: { Visible: { ObjectType: "HmiFlashingDynamic", Value: true, AlternateValue: false,
+          FlashingCondition: "Always", FlashingRate: "Fast" } },
+      } }),
+      node("static", { objectType: "HmiButton", properties: { Graphic: primary, AlternateGraphic: alternate } }),
+      node("dynamic", { objectType: "HmiButton", properties: {
+        Graphic: primary,
+        Dynamics: { AlternateGraphic: { ObjectType: "HmiTagDynamic", Tag: "Alternate" } },
+      } }),
+    ] });
+    const store = new TagStore([{ path: "source/Station/Panel/HMI Tags/Globals.tagtable.hmi.yml", name: "Globals",
+      tags: [{ name: "Alternate", dataType: "WString", startValue: alternate, members: [] }] }], "en-US");
+    const screen = normalizeScreen({ name: "Test", sourcePath, width: 640, height: 480, root, diagnostics: [] },
+      ["en-US"], undefined, (path) => entries.has(path));
+    const model = { screens: [screen], faceplates: new Map() };
+    const resolver = createLiveResolver(store);
+    let scene = buildViewScene(screen, model, entries, undefined, undefined, { resolver });
+    const ref = { scope: store.screenScope(sourcePath), path: "Alternate" };
+    store.subscribe((refs) => { scene = updateViewScene(scene, model, entries, undefined, resolver, refs); });
+
+    expect(scene.byId.get("static")?.item.alternateImage?.path).toBe(alternate);
+    expect(scene.byId.get("dynamic")?.item.alternateImage?.path).toBe(alternate);
+    expect(scene.byId.get("flashing")?.visible).toBe(true);
+    expect(scene.images.get(alternate)).toBe(entries.get(alternate));
+    expect(store.write(ref, replacement)).toEqual({ ok: true });
+    scene = updateViewScene(scene, model, entries, undefined, resolver, [], { slow: false, medium: false, fast: true });
+    expect(scene.byId.get("flashing")?.visible).toBe(false);
+    expect(scene.images.get(alternate)).toBe(entries.get(alternate));
+    expect(scene.byId.get("dynamic")?.item.alternateImage?.path).toBe(replacement);
+    expect(scene.images.get(replacement)).toBe(entries.get(replacement));
+
+    expect(store.write(ref, "GraphicCollection.Absent")).toEqual({ ok: true });
+    expect(scene.issues).toContainEqual(expect.objectContaining({
+      selectionId: "dynamic", code: "missing-alternate-graphic", property: "AlternateGraphic",
+    }));
+    expect(store.write(ref, "")).toEqual({ ok: true });
+    expect(scene.byId.get("dynamic")?.item.alternateImage).toBeUndefined();
+    expect(scene.issues).not.toContainEqual(expect.objectContaining({
+      selectionId: "dynamic", code: "missing-alternate-graphic",
+    }));
+  });
+
   it("preserves unrelated nodes and refreshes the inherited visibility of a bound group", () => {
     const sourcePath = "source/Station/Panel/Screens/Test.screen.hmi.yml";
     const root = node("root", { kind: "screen", children: [

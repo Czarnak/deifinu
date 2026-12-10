@@ -15,13 +15,15 @@ namespace Deifinu.App.Bridge;
 internal sealed class TiaLiveBridge(
     IWorkerConnectionFactory workers,
     VciSessionBridge vci,
-    Action<string>? post
+    Action<string>? post,
+    Func<DirectoryInfo>? createLiveWorkspace = null
 ) : IDisposable
 {
     private readonly WorkerClient _client = new(workers);
     private readonly object _gate = new();
     private SessionAttachResult? _attached;
-    private CancellationTokenSource? _reading;
+    private Guid _attachment;
+    private ReadOperation? _reading;
     private DirectoryInfo? _liveRoot;
     private bool _disposed;
 
@@ -35,7 +37,11 @@ internal sealed class TiaLiveBridge(
             var attached = Wait(LiveTia.AttachAsync(_client, processId, projectPath));
             lock (_gate)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                var attachment = Guid.NewGuid();
+                vci.ChangeLiveAttachment(attachment);
                 _attached = attached;
+                _attachment = attachment;
             }
             return attached;
         });
@@ -43,7 +49,7 @@ internal sealed class TiaLiveBridge(
     public RpcResponse ListScreens(RpcRequest request) => Respond(request, () =>
         {
             var device = RequireString(RequireParams(request.Params), "device");
-            var attached = Attached();
+            var (attached, _) = Attached();
             var screens = Wait(
                 LiveTia.ListScreensAsync(_client, attached.ProcessId, attached.ProjectPath, device)
             );
@@ -61,14 +67,17 @@ internal sealed class TiaLiveBridge(
                 throw Invalid("Choose at least one screen, or the whole device.");
             }
 
-            var attached = Attached();
+            var (attached, attachment) = Attached();
             var known = attached.Devices.FirstOrDefault(candidate =>
                 candidate.DeviceName == device || candidate.SoftwareName == device
             );
-            using var reading = StartReading();
-            var root = Directory.CreateTempSubdirectory("deifinu-tia-");
+            using var reading = StartReading(request.Id);
+            DirectoryInfo? root = null;
             try
             {
+                root = createLiveWorkspace?.Invoke()
+                    ?? Directory.CreateTempSubdirectory("deifinu-tia-");
+                reading.Token.ThrowIfCancellationRequested();
                 var export = Wait(
                     LiveVciExport.ExportAsync(
                         _client,
@@ -79,36 +88,46 @@ internal sealed class TiaLiveBridge(
                             screens,
                             [],
                             known?.ScreenCount ?? screens.Length
-                        ),
+                        )
+                        {
+                            ExpectedDevice = known,
+                        },
                         Path.Combine(root.FullName, "workspace"),
                         new PostedProgress(request.Id, post),
                         reading.Token
                     )
                 );
-                if (export.NotFound.Count > 0)
+                if (export.RejectionMessage is { } rejection)
                 {
-                    throw new WorkerRemoteException(
-                        ErrorCodes.TargetNotFound,
-                        $"{export.DeviceName} has no screen named: {string.Join(", ", export.NotFound)}."
-                    );
+                    throw new WorkerRemoteException(ErrorCodes.TargetNotFound, rejection);
                 }
 
-                var document = VciSessionDocument.Read(export.WorkspacePath);
-                var compiled = LiveTia.CompiledFolder(attached.ProjectPath);
-                var workspace = vci.OpenHostWorkspace(document, compiled);
-                KeepLiveRoot(root);
+                var document = VciSessionDocument.ReadLive(
+                    export.WorkspacePath,
+                    attached.ProjectPath,
+                    export.AvailableScreens.Select(screen => screen.Name).ToArray()
+                );
+                var workspace = PublishWorkspace(
+                    document,
+                    new(attachment, attached.ProjectPath, export.DeviceName, export.SoftwareName),
+                    root,
+                    reading.Token
+                );
                 root = null;
-                var chosen = screens.ToHashSet(StringComparer.Ordinal);
+                var chosen = export.ConfirmedRoots.ToHashSet(StringComparer.Ordinal);
                 return new
                 {
                     Workspace = workspace,
-                    CompiledFolder = compiled,
+                    CompiledFolder = (string?)null,
                     Selected = document
-                        .Screens.Where(screen => all || chosen.Contains(screen.Name))
+                        .Screens.Where(screen => chosen.Contains(screen.Name))
                         .Select(screen => screen.Path),
                     export.DeviceName,
                     export.SoftwareName,
                     export.ExportedScreens,
+                    export.ConfirmedRoots,
+                    export.MissingRoots,
+                    export.MissingDependencies,
                     Warnings = attached.Warnings.Union(export.Warnings),
                 };
             }
@@ -124,23 +143,21 @@ internal sealed class TiaLiveBridge(
 
     public RpcResponse CancelRead(RpcRequest request) => Respond(request, () =>
         {
-            if (request.Params is not null)
-            {
-                throw Invalid("This desktop request does not accept parameters.");
-            }
+            var requestId = RequireString(RequireParams(request.Params), "requestId");
             lock (_gate)
             {
-                if (_reading is not { } reading)
+                if (_reading is not { } reading || reading.RequestId != requestId)
                 {
                     return new { Cancelled = false };
                 }
-                reading.Cancel();
+                reading.Cancellation.Cancel();
                 return new { Cancelled = true };
             }
         });
 
     public void Dispose()
     {
+        DirectoryInfo? root;
         lock (_gate)
         {
             if (_disposed)
@@ -148,25 +165,26 @@ internal sealed class TiaLiveBridge(
                 return;
             }
             _disposed = true;
-            _reading?.Cancel();
-            if (_liveRoot is { } root)
-            {
-                TryDelete(root);
-                _liveRoot = null;
-            }
+            _reading?.Cancellation.Cancel();
+            root = _liveRoot;
+            _liveRoot = null;
         }
         _client.Dispose();
+        if (root is not null)
+        {
+            TryDelete(root);
+        }
     }
 
-    private SessionAttachResult Attached()
+    private (SessionAttachResult Project, Guid Attachment) Attached()
     {
         lock (_gate)
         {
-            return _attached ?? throw Invalid("Attach to a TIA Portal first.");
+            return (_attached ?? throw Invalid("Attach to a TIA Portal first."), _attachment);
         }
     }
 
-    private CancellationTokenSource StartReading()
+    private CancellationTokenSource StartReading(string requestId)
     {
         lock (_gate)
         {
@@ -175,8 +193,9 @@ internal sealed class TiaLiveBridge(
             {
                 throw Invalid("A read from TIA Portal is already running.");
             }
-            _reading = new CancellationTokenSource();
-            return _reading;
+            var cancellation = new CancellationTokenSource();
+            _reading = new(requestId, cancellation);
+            return cancellation;
         }
     }
 
@@ -184,25 +203,46 @@ internal sealed class TiaLiveBridge(
     {
         lock (_gate)
         {
-            if (ReferenceEquals(_reading, reading))
+            if (ReferenceEquals(_reading?.Cancellation, reading))
             {
                 _reading = null;
             }
         }
     }
 
-    /// <summary>The new export is the open workspace now; the previous one is no longer needed.</summary>
-    private void KeepLiveRoot(DirectoryInfo root)
+    private object PublishWorkspace(
+        VciSessionDocument document,
+        LiveWorkspaceTarget target,
+        DirectoryInfo root,
+        CancellationToken cancellationToken
+    )
     {
+        DirectoryInfo? previous;
+        object workspace;
         lock (_gate)
         {
-            if (_liveRoot is { } previous)
+            cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_attachment != target.Attachment)
             {
-                TryDelete(previous);
+                throw new WorkerRemoteException(
+                    ErrorCodes.SessionLost,
+                    "The attached TIA project changed during the read."
+                );
             }
+            workspace = vci.OpenHostWorkspace(document, target);
+            previous = _liveRoot;
             _liveRoot = root;
+            _reading = null;
         }
+        if (previous is not null)
+        {
+            TryDelete(previous);
+        }
+        return workspace;
     }
+
+    private sealed record ReadOperation(string RequestId, CancellationTokenSource Cancellation);
 
     private static void TryDelete(DirectoryInfo directory)
     {

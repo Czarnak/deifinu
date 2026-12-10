@@ -246,6 +246,22 @@ describe("simulator tag store", () => {
     expect(store.scenarioValues(scope)).toEqual({});
   });
 
+  it("clears omitted instance values on a legacy scenario switch within the current device", () => {
+    const { store, scope } = fixture();
+    const localTags = [{ name: "Local", dataType: "ChromDataType_Int" }];
+    store.registerInstance("current-instance", localTags, scope);
+    store.registerInstance("other-instance", localTags, "other-device");
+    const current = { scope: "current-instance", path: "Local" };
+    const other = { scope: "other-instance", path: "Local" };
+    expect(store.write(current, 22).ok).toBe(true);
+    expect(store.write(other, 38).ok).toBe(true);
+
+    expect(store.applyScenario(scope, { Speed: 11 }).ok).toBe(true);
+
+    expect(store.read(current)?.value).toBe(0);
+    expect(store.read(other)?.value).toBe(38);
+  });
+
   it("changes the shared language tag and leaves it intact when values reset", () => {
     const { store, ref } = fixture();
     expect(store.read(ref("@CurrentLanguage"))?.value).toBe(1033);

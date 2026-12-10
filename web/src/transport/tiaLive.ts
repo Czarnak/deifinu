@@ -77,6 +77,7 @@ export async function listTiaScreens(
 /** Reads the screens (or every screen) of the device; the host ends the request on cancel. */
 export function readFromTia(
   transport: HostTransport,
+  requestId: string,
   device: string,
   screens: "all" | string[],
   onProgress: (progress: HostProgress) => void,
@@ -86,15 +87,17 @@ export function readFromTia(
     screens === "all"
       ? { device, screens: [], allScreens: true }
       : { device, screens, allScreens: false },
-    { timeoutMs: null, onProgress },
+    { timeoutMs: null, requestId, onProgress },
   );
 }
 
 export async function cancelTiaRead(
   transport: HostTransport,
+  requestId: string,
 ): Promise<boolean> {
   const { cancelled } = await transport.request<{ cancelled: boolean }>(
     "host.tia.cancelRead",
+    { requestId },
   );
   return cancelled;
 }

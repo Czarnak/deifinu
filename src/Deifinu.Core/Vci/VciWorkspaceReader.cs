@@ -178,13 +178,9 @@ public static class VciWorkspaceReader
         var files = ScreenCompanions
             .Select(c => sources.GetValueOrDefault(stem + c.Suffix))
             .ToArray();
-        var screens = VciSourceReader.Mapping(source.Document, "Screens");
-        if (
-            screens?.Children.Values is { Count: 1 } values
-            && values.First() is YamlMappingNode screen
-        )
+        if (VciSourceReader.ScreenRoot(source) is { } root)
         {
-            CheckCompanions(source.Path, screen, files, diagnostics);
+            CheckCompanions(source.Path, root.Screen, files, diagnostics);
         }
         else if (source.Document is not null)
         {

@@ -33,6 +33,23 @@ function listsBundle() {
 }
 
 describe("readBundle", () => {
+  it.each(["live-compiled-device-unconfirmed", "compiled-freshness-unverified"])(
+    "shows %s from inventory without a graphics index",
+    async (code) => {
+      const files = listsBundle();
+      const manifest = JSON.parse(files["bundle.json"]!) as Bundle;
+      const path = "reports/inventory.json";
+      manifest.contents.inventory = path;
+      files["bundle.json"] = JSON.stringify(manifest);
+      files[path] = JSON.stringify({ diagnostics: [{ code, path, message: "Compiled warning" }] });
+
+      const result = await readBundle(memoryEntries(files));
+
+      if (!result.ok) throw new Error(result.errors.join("\n"));
+      expect(result.bundle.sourceDiagnostics).toContainEqual({ path, message: "Compiled warning" });
+    },
+  );
+
   it("opens the example bundle selected as a folder", async () => {
     const result = await readBundle(memoryEntries(exampleEntries()));
 
@@ -215,6 +232,21 @@ describe("readBundle", () => {
     const errors = await expectErrors(files);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatch(/^scenarios\/all-off\.json: not valid JSON/);
+  });
+
+  it("counts UTF-8 JSON bytes at the file limit without entry size metadata", async () => {
+    const path = "minimal.deifinu/scenarios/all-off.json";
+    const prefix = '{"schemaVersion":"0.1","values":{},"name":"';
+    const suffix = '"}';
+    const paddingBytes = 16 * 1024 * 1024 - prefix.length - suffix.length;
+    const name = "ą".repeat(Math.floor(paddingBytes / 2)) + "a".repeat(paddingBytes % 2);
+    const files = withFile(exampleEntries(), path, prefix + name + suffix);
+
+    expect((await readBundle(memoryEntries(files))).ok).toBe(true);
+    files[path] = prefix + name + "a" + suffix;
+    expect(await expectErrors(files)).toEqual([
+      "scenarios/all-off.json: JSON exceeds the 16 MiB file limit",
+    ]);
   });
 
   it("reports files that cannot be read", async () => {

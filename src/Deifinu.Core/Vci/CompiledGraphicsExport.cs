@@ -10,7 +10,10 @@ public sealed record VciCompiledGraphicsOptions(
     string InputPath,
     Rdf2XmlDecoder? Decoder = null,
     CancellationToken CancellationToken = default
-);
+)
+{
+    internal (VciSessionDocument Workspace, CompiledHmiDevice Device)? LiveSelection { get; init; }
+}
 
 public sealed record VciGraphicsReport(
     int Written,
@@ -50,7 +53,8 @@ internal sealed record CompiledGraphicsExport(
         VciCompiledGraphicsOptions options,
         IReadOnlyList<VciScreenPackage> screens,
         IEnumerable<string> screenNames,
-        DateTimeOffset exportedAt,
+        DateTimeOffset? exportedAt,
+        CompiledHmiDevice? explicitLiveDevice,
         CancellationToken cancellationToken
     )
     {
@@ -58,9 +62,10 @@ internal sealed record CompiledGraphicsExport(
         CompiledHmiDevice device;
         try
         {
-            device = await new CompiledHmiLocator(decoder)
-                .LocateAsync(options.InputPath, screenNames, cancellationToken)
-                .ConfigureAwait(false);
+            device = explicitLiveDevice
+                ?? await new CompiledHmiLocator(decoder)
+                    .LocateAsync(options.InputPath, screenNames, cancellationToken)
+                    .ConfigureAwait(false);
         }
         catch (XmlException exception)
         {
@@ -70,7 +75,11 @@ internal sealed record CompiledGraphicsExport(
             );
         }
         var diagnostics = new List<GraphicsDiagnostic>();
-        if (device.CompiledAt is { } compiledAt && compiledAt < exportedAt)
+        var stale =
+            device.CompiledAt is { } compiledAt
+            && exportedAt is { } exported
+            && compiledAt < exported;
+        if (stale)
         {
             diagnostics.Add(
                 new("stale-compiled", "The compiled graphics are older than the VCI screen export.")
@@ -197,11 +206,7 @@ internal sealed record CompiledGraphicsExport(
                 )
             );
         }
-        if (
-            lists.Index is not null
-            && device.CompiledAt is { } listCompilation
-            && listCompilation < exportedAt
-        )
+        if (lists.Index is not null && stale)
         {
             listDiagnostics.Add(
                 new(
@@ -215,7 +220,7 @@ internal sealed record CompiledGraphicsExport(
         {
             Lists = lists.Index,
             ListDiagnostics = listDiagnostics,
-            OmitGraphicsIndex = lists.Index is not null && files.NeutralPath is null,
+            OmitGraphicsIndex = files.NeutralPath is null,
             Report = export.Report with
             {
                 Lists =

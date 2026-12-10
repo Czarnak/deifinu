@@ -1,3 +1,4 @@
+using System.IO;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Worker;
@@ -11,15 +12,18 @@ public sealed class HostBridge(
     Func<string?>? pickVciWorkspace = null,
     VciDesktopOptions? vciOptions = null,
     IWorkerConnectionFactory? workers = null,
-    Action<string>? post = null
+    Action<string>? post = null,
+    Func<DirectoryInfo>? createLiveWorkspace = null
 ) : IDisposable
 {
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
         ? null
         : new VciSessionBridge(pickVciWorkspace, vciOptions);
 
+    private readonly object _workspaceGate = new();
     private TiaLiveBridge? _tia;
-    private volatile bool _disposed;
+    private bool _workspaceBusy;
+    private bool _disposed;
 
     /// <summary>
     /// "Read from TIA" needs the worker and a VCI session to open the export in. Created on first use, so the
@@ -29,15 +33,14 @@ public sealed class HostBridge(
     {
         get
         {
-            if (_tia is null && !_disposed && workers is not null && _vci is not null)
+            lock (_workspaceGate)
             {
-                var created = new TiaLiveBridge(workers, _vci, post);
-                if (Interlocked.CompareExchange(ref _tia, created, null) is not null)
+                if (_disposed || workers is null || _vci is null)
                 {
-                    created.Dispose();
+                    return null;
                 }
+                return _tia ??= new TiaLiveBridge(workers, _vci, post, createLiveWorkspace);
             }
-            return _disposed ? null : _tia;
         }
     }
 
@@ -61,6 +64,31 @@ public sealed class HostBridge(
             return RpcResponse.Failure(id, exception.Code, exception.Message);
         }
 
+        var changesWorkspace = ChangesWorkspace(request.Method);
+        lock (_workspaceGate)
+        {
+            if (_disposed)
+            {
+                return RpcResponse.Failure(
+                    request.Id,
+                    ErrorCodes.Cancelled,
+                    "The desktop host is closed."
+                );
+            }
+            if (changesWorkspace && _workspaceBusy)
+            {
+                return RpcResponse.Failure(
+                    request.Id,
+                    ErrorCodes.WorkspaceBusy,
+                    "Wait for the current workspace operation to finish."
+                );
+            }
+            if (changesWorkspace)
+            {
+                _workspaceBusy = true;
+            }
+        }
+
         try
         {
             return request.Method switch
@@ -70,6 +98,8 @@ public sealed class HostBridge(
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
                 HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
                     _vci.PickCompiledGraphicsFolder(request),
+                HostMethods.ClearCompiledGraphicsFolder when _vci is not null =>
+                    _vci.ClearCompiledGraphicsFolder(request),
                 HostMethods.PlanVciSession when _vci is not null => _vci.Plan(request),
                 HostMethods.BuildVciSession when _vci is not null => _vci.Build(request),
                 HostMethods.ReadVciSessionFile when _vci is not null => _vci.ReadFile(request),
@@ -106,14 +136,50 @@ public sealed class HostBridge(
             System.Diagnostics.Trace.TraceError(exception.ToString());
             return RpcResponse.Failure(request.Id, ErrorCodes.InternalError, exception.Message);
         }
+        finally
+        {
+            if (changesWorkspace)
+            {
+                lock (_workspaceGate)
+                {
+                    _workspaceBusy = false;
+                }
+            }
+        }
     }
 
     public void Dispose()
     {
-        _disposed = true;
-        Interlocked.Exchange(ref _tia, null)?.Dispose();
+        TiaLiveBridge? tia;
+        lock (_workspaceGate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            _vci?.PreventPublication();
+            tia = _tia;
+            _tia = null;
+        }
+        tia?.Dispose();
         _vci?.Dispose();
     }
+
+    private static bool ChangesWorkspace(string method) =>
+        method
+            is HostMethods.PickVciWorkspace
+                or HostMethods.PickCompiledGraphicsFolder
+                or HostMethods.ClearCompiledGraphicsFolder
+                or HostMethods.BuildVciSession
+                or HostMethods.ExportVciSession
+                or HostMethods.PickFaceplateRegistry
+                or HostMethods.ImportFaceplateCapture
+                or HostMethods.RememberFaceplateRegistry
+                or HostMethods.ClearFaceplateRegistry
+                or HostMethods.ChooseFaceplateContent
+                or HostMethods.TiaAttach
+                or HostMethods.TiaRead;
 
     private HostInfoResult Info() =>
         new()

@@ -60,9 +60,32 @@ internal static class OpennessHmiExport
             var folder = Directory.CreateDirectory(
                 Path.Combine(root, HmiExportPlan.GroupFolder("Screens", picked.Group))
             );
-            if (!screen.Export(folder, screen.Name).Any())
+            var before = HmiExportPlan.FileNames(folder);
+            screen.Export(folder, screen.Name).ToList();
+            var main = HmiExportPlan.MainScreenFile(HmiExportPlan.NewFiles(folder, before));
+            if (main is null)
             {
-                result.Warnings.Add($"Screen '{picked.Name}' exported no files.");
+                result.Warnings.Add($"Screen '{picked.Name}' exported no unique main VCI file.");
+            }
+            else
+            {
+                result.ExportedScreens.Add(
+                    new HmiExportedScreen
+                    {
+                        Name = picked.Name,
+                        // This file was found directly in the new screen export folder under workFolder.
+                        Path = main
+                            .FullName.Substring(
+                                workFolder
+                                    .TrimEnd(
+                                        Path.DirectorySeparatorChar,
+                                        Path.AltDirectorySeparatorChar
+                                    )
+                                    .Length + 1
+                            )
+                            .Replace('\\', '/'),
+                    }
+                );
             }
 
             done++;

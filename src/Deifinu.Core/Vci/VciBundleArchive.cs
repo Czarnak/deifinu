@@ -26,9 +26,11 @@ public static class VciBundleArchive
         IReadOnlyList<string> selected,
         IReadOnlyList<string> excluded,
         FaceplateRegistry? registry,
-        VciCompiledGraphicsOptions? compiled = null
+        VciCompiledGraphicsOptions? compiled = null,
+        CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var output = Path.GetFullPath(outputArchive);
         if (
             !string.Equals(
@@ -58,8 +60,9 @@ public static class VciBundleArchive
                 compiled
             );
             var archive = Path.Combine(stage.FullName, "archive.tmp");
-            WriteArchive(bundle, archive);
+            WriteArchive(bundle, archive, cancellationToken);
             // The stage and destination share a parent volume, and a competing destination wins.
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(archive, output);
             return (output, bundle.Graphics);
         }
@@ -77,7 +80,11 @@ public static class VciBundleArchive
         }
     }
 
-    private static void WriteArchive(VciSessionBundle bundle, string archivePath)
+    private static void WriteArchive(
+        VciSessionBundle bundle,
+        string archivePath,
+        CancellationToken cancellationToken
+    )
     {
         if (bundle.Entries.Count > MaximumEntries)
         {
@@ -97,6 +104,7 @@ public static class VciBundleArchive
         {
             foreach (var path in bundle.Entries)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!paths.Add(path))
                 {
                     throw new IOException($"Multiple files share the same archive path: {path}");

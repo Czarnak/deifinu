@@ -43,8 +43,17 @@ culture, and graphic payloads use the project name or a compile-local `graphic-<
 
 The presence of the lists index selects version 0.4. A 0.4 bundle can include a
 graphics index. Bundles with graphics and no lists use 0.3, and VCI bundles with
-neither use 0.2. Version 0.1 manifests remain supported. A scenario file uses the
-same format across all supported versions and may state any of those versions.
+neither use 0.2. Version 0.1 manifests remain supported. Scenarios with device and
+system tag values use versions 0.1–0.4. A scenario with faceplate-local tag values
+uses scenario version 0.5 independently of the bundle manifest. Its `instances`
+list identifies each placement by the root screen source path and the ordered
+container item IDs and target paths through embedded screens and faceplates.
+`contentHashes` holds the SHA-256 digest of each corresponding projection or
+faceplate definition file, keyed by its bundle-relative path. This makes replay
+specific to the original definitions even when a later export reuses item IDs.
+Saving a scenario reports any faceplate-local overrides it omits from windows
+that target another HMI device. Device and supported faceplate values are saved.
+Existing scenario files can continue to use their original version.
 
 An example bundle that validates against these schemas lives in `examples/minimal.deifinu/`.
 `examples/render-demo.deifinu/` includes synthetic project graphics and lists.

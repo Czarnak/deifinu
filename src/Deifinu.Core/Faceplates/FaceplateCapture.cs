@@ -69,7 +69,8 @@ public sealed class FaceplateCapture
                         version.FullName,
                         definition,
                         xml,
-                        FindGuid(metadata, versionNumber)
+                        FindGuid(metadata, versionNumber),
+                        requireViewerDefinition: true
                     );
                     if (entry.Type != family.Name || entry.Version != versionNumber)
                     {
@@ -162,7 +163,8 @@ internal static class FaceplatePackage
         string directory,
         ReadOnlyMemory<byte> definition,
         ReadOnlyMemory<byte>? xml,
-        Guid? guid
+        Guid? guid,
+        bool requireViewerDefinition
     )
     {
         using var document = Parse(definition);
@@ -181,6 +183,10 @@ internal static class FaceplatePackage
             throw new IOException(
                 "Definition lacks an exact type, version and matching compiled token."
             );
+        }
+        if (requireViewerDefinition)
+        {
+            FaceplateDefinitionContract.Validate(root);
         }
         var files = new List<FaceplateFile> { new(FaceplateEntry.DefinitionPath, definition) };
         if (xml is { } sourceXml)

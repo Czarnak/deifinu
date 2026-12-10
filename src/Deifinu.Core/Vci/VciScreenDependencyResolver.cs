@@ -54,33 +54,15 @@ internal static class VciScreenDependencyResolver
 
     private static Screen? ReadScreen(VciScreenPackage package)
     {
-        var entries = VciSourceReader.Mapping(package.Screen.Document, "Screens")?.Children;
-        if (
-            entries is not { Count: 1 }
-            || entries.Single()
-                is not {
-                    Key: YamlScalarNode { Value: { Length: > 0 } name },
-                    Value: YamlMappingNode screen
-                }
-        )
-        {
-            return null;
-        }
-
-        // When the path has several Screens directories, the device prefix chosen
-        // by the workspace reader may identify an ancestor of several devices.
-        var directories = package.Screen.Path[..(package.Screen.Path.LastIndexOf('/') + 1)];
-        var hasAmbiguousBoundary =
-            directories
-                .Split('/')
-                .Count(segment => segment.Equals("Screens", StringComparison.OrdinalIgnoreCase))
-            > 1;
-        var scope =
-            !hasAmbiguousBoundary && package.DevicePath is { } device
-                ? "device:" + device
-                : "folder:" + directories;
-        return new(package, name, scope, screen);
+        return VciSourceReader.ScreenRoot(package.Screen) is { } root
+            ? new(package, root.Name, Scope(package), root.Screen)
+            : null;
     }
+
+    public static string Scope(VciScreenPackage package) =>
+        VciDeviceResources.ScreenDevice(package) is { } device
+            ? "device:" + device
+            : "folder:" + package.Screen.Path[..(package.Screen.Path.LastIndexOf('/') + 1)];
 
     private static VciSessionScreen Resolve(Screen screen, ILookup<string, Screen> byName)
     {
@@ -96,7 +78,15 @@ internal static class VciScreenDependencyResolver
                 continue;
             }
 
-            var matches = byName[reference.Target].Take(2).ToArray();
+            var candidates = byName[reference.Target];
+            var matches = candidates
+                .Where(candidate => candidate.Name == reference.Target)
+                .Take(2)
+                .ToArray();
+            if (matches.Length == 0)
+            {
+                matches = candidates.Take(2).ToArray();
+            }
             if (matches.Length == 0)
             {
                 diagnostics.Add(

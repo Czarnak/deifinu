@@ -11,7 +11,7 @@
       "description": "Optional reference to this schema, for editor support.",
       "type": "string"
     },
-    "schemaVersion": { "$ref": "common.schema.json#/$defs/schemaVersion" },
+    "schemaVersion": { "enum": ["0.1", "0.2", "0.3", "0.4", "0.5"] },
     "name": {
       "description": "Display name of the scenario.",
       "type": "string",
@@ -21,6 +21,18 @@
       "description": "Optional explanation of what the scenario shows.",
       "type": "string"
     },
+    "values": { "$ref": "#/$defs/values" },
+    "instances": {
+      "description": "Faceplate-local values addressed by their placement in the original bundle.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/instance" }
+    }
+  },
+  "if": { "properties": { "schemaVersion": { "const": "0.5" } }, "required": ["schemaVersion"] },
+  "then": { "properties": { "instances": true }, "required": ["instances"] },
+  "else": { "properties": { "instances": false } },
+  "$defs": {
     "values": {
       "title": "ScenarioValues",
       "description": "Tag values keyed by HMI tag name.",
@@ -29,6 +41,38 @@
       "additionalProperties": {
         "title": "TagValue",
         "type": ["number", "boolean", "string"]
+      }
+    },
+    "instance": {
+      "title": "ScenarioInstance",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rootScreen", "route", "contentHashes", "values"],
+      "properties": {
+        "rootScreen": { "$ref": "common.schema.json#/$defs/relativePath" },
+        "route": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "title": "ScenarioRouteStep",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["itemId", "targetPath"],
+            "properties": {
+              "itemId": { "type": "string", "minLength": 1 },
+              "targetPath": { "$ref": "common.schema.json#/$defs/relativePath" }
+            }
+          }
+        },
+        "contentHashes": {
+          "type": "object",
+          "minProperties": 2,
+          "maxProperties": 9,
+          "propertyNames": { "$ref": "common.schema.json#/$defs/relativePath" },
+          "additionalProperties": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        },
+        "values": { "$ref": "#/$defs/values" }
       }
     }
   }

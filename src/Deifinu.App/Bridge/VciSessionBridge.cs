@@ -8,6 +8,13 @@ using Deifinu.Core.Vci;
 
 namespace Deifinu.App.Bridge;
 
+internal sealed record LiveWorkspaceTarget(
+    Guid Attachment,
+    string ProjectPath,
+    string DeviceName,
+    string SoftwareName
+);
+
 /// <summary>Opens one native-picked workspace and serves the renderable bundle entries to the app origin.</summary>
 internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptions? options)
     : IDisposable
@@ -16,15 +23,17 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
     private const int MaximumGraphicBytes = 32 * 1024 * 1024;
 
     private readonly object _gate = new();
+    private readonly object _viewerGate = new();
     private readonly CancellationTokenSource _closing = new();
     private readonly VciRegistrySelection _registry = new(options?.DefaultRegistryFile);
     private int _picking;
-    private bool _disposed;
     private int _closeStarted;
     private DirectoryInfo? _temporaryRoot;
     private Guid _workspaceId;
     private VciSessionDocument? _workspace;
     private string? _compiledFolder;
+    private LiveWorkspaceTarget? _liveTarget;
+    private Guid _liveAttachment;
     private Guid _sessionId;
     private VciSessionBundle? _session;
     private Dictionary<string, ViewerFileKind> _viewerPaths = new(StringComparer.Ordinal);
@@ -38,33 +47,62 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 return new { Workspace = (object?)null };
             }
 
-            return new { Workspace = Open(VciSessionDocument.Read(folder), compiledFolder: null) };
+            return new { Workspace = Open(VciSessionDocument.Read(folder)) };
         });
 
-    /// <summary>
-    /// Makes a workspace the host wrote itself (a live export from TIA Portal) the current one, with the
-    /// compiled folder its graphics come from. Never reachable with a path from the UI.
-    /// </summary>
-    /// <returns>The workspace as <c>host.vci.pickWorkspace</c> describes it.</returns>
-    public object OpenHostWorkspace(VciSessionDocument workspace, string? compiledFolder) =>
-        Open(workspace, compiledFolder is null ? null : Path.GetFullPath(compiledFolder));
-
-    private object Open(VciSessionDocument workspace, string? compiledFolder)
+    public void ChangeLiveAttachment(Guid attachment)
     {
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            ClearSession();
-            _compiledFolder = compiledFolder;
-            _workspace = workspace;
-            _workspaceId = Guid.NewGuid();
-            return new
+            RequirePublication();
+            _liveAttachment = attachment;
+            if (_liveTarget is not null)
             {
-                WorkspaceId = _workspaceId,
-                workspace.Screens,
-                workspace.Diagnostics,
-            };
+                _compiledFolder = null;
+            }
         }
+    }
+
+    /// <summary>Makes an export from the active native attachment the current workspace.</summary>
+    public object OpenHostWorkspace(VciSessionDocument workspace, LiveWorkspaceTarget target) =>
+        Open(workspace, target);
+
+    private object Open(VciSessionDocument workspace, LiveWorkspaceTarget? target = null)
+    {
+        lock (_gate)
+            lock (_viewerGate)
+            {
+                RequirePublication();
+                if (target is not null && target.Attachment != _liveAttachment)
+                {
+                    throw Invalid("The TIA Portal attachment changed during the live read.");
+                }
+                ClearSession();
+                _compiledFolder = null;
+                _liveTarget = target;
+                _workspace = workspace;
+                _workspaceId = Guid.NewGuid();
+                return new
+                {
+                    WorkspaceId = _workspaceId,
+                    workspace.Screens,
+                    Diagnostics = target is null
+                        ? workspace.Diagnostics
+                        :
+                        [
+                            .. workspace.Diagnostics,
+                            VciSessionDocument.LiveCompiledDeviceUnconfirmed,
+                        ],
+                    LiveTarget = target is null
+                        ? null
+                        : new
+                        {
+                            target.ProjectPath,
+                            target.DeviceName,
+                            target.SoftwareName,
+                        },
+                };
+            }
     }
 
     public RpcResponse PickCompiledGraphicsFolder(RpcRequest request) =>
@@ -76,20 +114,35 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 lock (_gate)
                 {
                     GetWorkspace(workspaceId);
+                    RequireCurrentLiveTarget();
                 }
                 var folder = PickLocalPath(options?.PickCompiledGraphicsFolder);
                 lock (_gate)
                 {
-                    GetWorkspace(workspaceId);
+                    var workspace = GetWorkspace(workspaceId);
+                    RequireCurrentLiveTarget();
                     if (folder is not null)
                     {
-                        _compiledFolder = Path.GetFullPath(folder);
+                        _compiledFolder = workspace.IsLive
+                            ? ResolveLiveCompiledFolder(workspace, folder).InputPath
+                            : Path.GetFullPath(folder);
                     }
                     return new { Folder = folder is null ? null : _compiledFolder };
                 }
             },
             "The compiled project folder could not be opened."
         );
+
+    public RpcResponse ClearCompiledGraphicsFolder(RpcRequest request) => Respond(request, () =>
+        {
+            var workspaceId = RequireId(RequireParams(request.Params), "workspaceId");
+            lock (_gate)
+            {
+                GetWorkspace(workspaceId);
+                _compiledFolder = null;
+                return new { Cleared = true };
+            }
+        });
 
     public RpcResponse GetRegistry(RpcRequest request) => Respond(request, () =>
         {
@@ -203,29 +256,47 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 _temporaryRoot ??= Directory.CreateTempSubdirectory("deifinu-vci-");
                 var sessionId = Guid.NewGuid();
                 var output = Path.Combine(_temporaryRoot.FullName, sessionId.ToString("N"));
+                var (compiled, compiledWarning) = Compiled(
+                    workspace,
+                    selection.IncludeCompiledGraphics
+                );
                 var session = workspace.Write(
                     output,
                     selection.Selected,
                     selection.Excluded,
                     _registry.Active,
-                    Compiled(selection)
+                    compiled
                 );
-                var viewerPaths = ViewerPaths(session);
-                var entrySizes = viewerPaths.Keys.ToDictionary(
-                    path => path,
-                    path => new FileInfo(Path.Combine(session.DirectoryPath, path)).Length,
-                    StringComparer.Ordinal
-                );
-                ClearSession();
-                _session = session;
-                _sessionId = sessionId;
-                _viewerPaths = viewerPaths;
-                return new
+                try
                 {
-                    SessionId = sessionId,
-                    session.Entries,
-                    EntrySizes = entrySizes,
-                };
+                    var viewerPaths = ViewerPaths(session);
+                    var entrySizes = viewerPaths.Keys.ToDictionary(
+                        path => path,
+                        path => new FileInfo(Path.Combine(session.DirectoryPath, path)).Length,
+                        StringComparer.Ordinal
+                    );
+                    lock (_viewerGate)
+                    {
+                        RequirePublication();
+                        ClearSession();
+                        _session = session;
+                        _sessionId = sessionId;
+                        _viewerPaths = viewerPaths;
+                    }
+                    return new
+                    {
+                        SessionId = sessionId,
+                        session.Entries,
+                        EntrySizes = entrySizes,
+                        CompiledFolder = _compiledFolder,
+                        CompiledWarning = compiledWarning,
+                    };
+                }
+                catch
+                {
+                    RemoveOwnedDirectory(output);
+                    throw;
+                }
             }
         });
 
@@ -241,7 +312,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             {
                 throw Invalid("The VCI session file encoding must be text or base64.");
             }
-            lock (_gate)
+            lock (_viewerGate)
             {
                 if (_session is not { } session || sessionId != _sessionId)
                 {
@@ -311,14 +382,20 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
 
                 lock (_gate)
                 {
+                    RequirePublication();
                     var workspace = GetWorkspace(selection.WorkspaceId);
+                    var (compiled, compiledWarning) = Compiled(
+                        workspace,
+                        selection.IncludeCompiledGraphics
+                    );
                     var archive = VciBundleArchive.WriteWithReport(
                         workspace,
                         output,
                         selection.Selected,
                         selection.Excluded,
                         _registry.Active,
-                        Compiled(selection)
+                        compiled,
+                        _closing.Token
                     );
                     return new
                     {
@@ -327,11 +404,15 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                             FileName = Path.GetFileName(archive.Path),
                             archive.Graphics,
                         },
+                        CompiledFolder = _compiledFolder,
+                        CompiledWarning = compiledWarning,
                     };
                 }
             },
             "The bundle could not be exported. Check the export folder and selected data."
         );
+
+    public void PreventPublication() => _closing.Cancel();
 
     public void Dispose()
     {
@@ -339,21 +420,22 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         {
             return;
         }
-        _closing.Cancel();
+        PreventPublication();
         lock (_gate)
-        {
-            _disposed = true;
-            _workspace = null;
-            _compiledFolder = null;
-            _session = null;
-            _viewerPaths.Clear();
-            if (_temporaryRoot is { } root)
+            lock (_viewerGate)
             {
-                RemoveOwnedDirectory(root.FullName);
-                _temporaryRoot = null;
+                _workspace = null;
+                _compiledFolder = null;
+                _liveTarget = null;
+                _session = null;
+                _viewerPaths.Clear();
+                if (_temporaryRoot is { } root)
+                {
+                    RemoveOwnedDirectory(root.FullName);
+                    _temporaryRoot = null;
+                }
+                _closing.Dispose();
             }
-            _closing.Dispose();
-        }
     }
 
     private VciSessionDocument GetWorkspace(Guid workspaceId) =>
@@ -361,14 +443,81 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             ? workspace
             : throw Invalid("The selected VCI workspace is no longer available.");
 
-    private VciCompiledGraphicsOptions? Compiled(Selection selection) =>
-        selection.IncludeCompiledGraphics
-            ? new(
-                _compiledFolder ?? throw Invalid("Choose the compiled project folder first."),
-                options?.CompiledGraphicsDecoder,
-                _closing.Token
+    private void RequirePublication()
+    {
+        if (_closing.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The desktop host is closed.");
+        }
+    }
+
+    private (VciCompiledGraphicsOptions? Options, string? Warning) Compiled(
+        VciSessionDocument workspace,
+        bool include
+    )
+    {
+        if (!include)
+        {
+            return default;
+        }
+        if (!workspace.IsLive)
+        {
+            return (
+                new(
+                    _compiledFolder ?? throw Invalid("Choose the compiled project folder first."),
+                    options?.CompiledGraphicsDecoder,
+                    _closing.Token
+                ),
+                null
+            );
+        }
+        if (_compiledFolder is not { } folder)
+        {
+            return (null, VciSessionDocument.LiveCompiledDeviceUnconfirmed.Message);
+        }
+        try
+        {
+            var compiled = ResolveLiveCompiledFolder(workspace, folder);
+            if (!string.Equals(compiled.InputPath, folder, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(
+                    "The selected folder now points to a different directory."
+                );
+            }
+            return (compiled, null);
+        }
+        catch (Exception exception)
+            when (exception
+                    is IOException
+                        or InvalidDataException
+                        or UnauthorizedAccessException
+                        or TimeoutException
             )
-            : null;
+        {
+            _compiledFolder = null;
+            return (null, $"The selected Saved folder is no longer usable. {exception.Message}");
+        }
+    }
+
+    private VciCompiledGraphicsOptions ResolveLiveCompiledFolder(
+        VciSessionDocument workspace,
+        string folder
+    ) =>
+        workspace.SelectLiveCompiledFolder(
+            folder,
+            options?.CompiledGraphicsDecoder,
+            _closing.Token
+        );
+
+    private void RequireCurrentLiveTarget()
+    {
+        if (_liveTarget is { } target && target.Attachment != _liveAttachment)
+        {
+            throw Invalid(
+                "Read from the current TIA Portal attachment before selecting a Saved folder."
+            );
+        }
+    }
 
     private void ClearSession()
     {
@@ -573,6 +722,14 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         {
             return RpcResponse.Failure(request.Id, exception.Code, exception.Message);
         }
+        catch (OperationCanceledException)
+        {
+            return RpcResponse.Failure(
+                request.Id,
+                ErrorCodes.Cancelled,
+                "The workspace operation was cancelled."
+            );
+        }
         catch (InvalidDataException exception)
         {
             return RpcResponse.Failure(request.Id, ErrorCodes.InvalidRequest, exception.Message);
@@ -593,7 +750,6 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                         or JsonException
                         or KeyNotFoundException
                         or TimeoutException
-                        or OperationCanceledException
             )
         {
             return RpcResponse.Failure(request.Id, ErrorCodes.InternalError, failureMessage);

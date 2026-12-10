@@ -56,6 +56,55 @@ public sealed class VciScreenDependencyTests : IDisposable
         );
     }
 
+    [Theory]
+    [InlineData("Popup", true, true)]
+    [InlineData("popup", false, true)]
+    [InlineData("popup", true, false)]
+    public void FavorsExactCaseInsideTheDeviceThenAcceptsAUniqueCaseInsensitiveMatch(
+        string target,
+        bool addAlternative,
+        bool resolved
+    )
+    {
+        const string entry = "DeviceA/Screens/Entry.screen.hmi.yml";
+        const string expected = "DeviceA/Screens/First/Popup.screen.hmi.yml";
+        WriteScreen(entry, "Entry");
+        WriteScreen(expected, "Popup");
+        WriteScreen("DeviceB/Screens/popup.screen.hmi.yml", "popup");
+        if (addAlternative)
+        {
+            WriteScreen("DeviceA/Screens/Second/POPUP.screen.hmi.yml", "POPUP");
+        }
+        WriteSource(
+            "DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js",
+            $"UI.SysFct.OpenScreenInPopup(\"panel\", \"{target}\");"
+        );
+
+        var session = VciSessionDocument.Read(_workspace.FullName);
+        var screen = Assert.Single(session.Screens, candidate => candidate.Path == entry);
+
+        if (resolved)
+        {
+            Assert.Empty(screen.Diagnostics);
+            Assert.Equal(
+                new VciScreenDependency(expected, "Pop-up"),
+                Assert.Single(screen.Dependencies)
+            );
+            Assert.Contains(session.Select([entry], []).Screens, selected =>
+                selected.Path == expected && !selected.Explicit
+            );
+        }
+        else
+        {
+            Assert.Empty(screen.Dependencies);
+            Assert.Contains(
+                "ambiguous",
+                Assert.Single(screen.Diagnostics),
+                StringComparison.Ordinal
+            );
+        }
+    }
+
     [Fact]
     public void ReportsAmbiguousMissingAndComputedTargetsForManualSelection()
     {

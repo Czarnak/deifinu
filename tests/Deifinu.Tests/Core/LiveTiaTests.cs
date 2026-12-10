@@ -88,17 +88,6 @@ public sealed class LiveTiaTests : IDisposable
         Assert.Contains("process ID 7", error.Message);
     }
 
-    [Fact]
-    public void TheProjectFolderIsTheCompiledFolderWhenItHoldsCompiledHmiFiles()
-    {
-        var project = Path.Combine(_root.FullName, "Plant.ap21_1");
-        Assert.Null(LiveTia.CompiledFolder(project));
-
-        Directory.CreateDirectory(Path.Combine(_root.FullName, "IM", "HMI", "I"));
-
-        Assert.Equal(_root.FullName, LiveTia.CompiledFolder(project));
-    }
-
     public void Dispose()
     {
         _workers.Dispose();

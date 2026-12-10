@@ -1,6 +1,6 @@
 import type { BundleListsIndex, BundleTagTable } from "../../bundle/types";
 import type { RawProperties, RenderBindingInput, RenderDiagnostic, ResolvedRenderProperties } from "../normalize/types";
-import { evaluateBinding, integerValue } from "./evaluate";
+import { evaluateBinding } from "./evaluate";
 import type { Binding, BindingEvaluation, Converter, InterfaceValue, RangeRow, SingleBitRow, TagLookup } from "./evaluate";
 import { bindingField as field } from "./bindingField";
 import { readExpressionTable, readExpressionValue } from "./expressionBindings";
@@ -8,6 +8,7 @@ import { createExpressionTagResolver, expressionPropertyName, type ExpressionTag
 import type { FlashPhases } from "./flashClock";
 import { flashPattern, rowFlash } from "./flashValues";
 import { resolveResourceList, type ResourceListReference } from "./resourceLists";
+import { integerPrecisionLoss, integerValue, isUnsafeIntegerValue } from "./scalarValues";
 import { createFaceplateTagValues, createScreenTagLookup, record, stringValue } from "./tagValues";
 import type { TagRef, TagStore } from "./tagStore";
 
@@ -126,6 +127,9 @@ function evaluateList(binding: ResourceListBinding, property: string, tags: TagL
     status: "unresolved", code: "unresolved-tag", message: `Tag ${binding.name || "(unnamed)"} has no current value.`,
   };
   if (binding.name === undefined && processValue?.status === "unresolved") return processValue;
+  if (binding.name !== undefined && tag && isUnsafeIntegerValue(tag.dataType, tag.value)) {
+    return { ...integerPrecisionLoss("The tag value"), tag };
+  }
   const input = binding.name !== undefined ? tag?.value
     : processValue?.status === "resolved" ? processValue.value : binding.input;
   const match = resolveResourceList(lists?.index, kind, binding.reference, input, lists?.language);
@@ -155,7 +159,7 @@ export function createLiveResolver(store: TagStore, lists?: BundleListsIndex | n
         if (property) {
           const sample = interfaceValue?.(property);
           if (!sample || !["boolean", "number", "string"].includes(typeof sample.value)) return undefined;
-          return { name: property, dataType: sample.dataType ?? "", source: sample.tag?.source ?? "start",
+          return { name: property, dataType: sample.dataType ?? sample.tag?.dataType ?? "", source: sample.tag?.source ?? "start",
             value: sample.value as boolean | number | string, ...(sample.tag?.ref && { ref: sample.tag.ref }) };
         }
         const path = tagPath(reference);

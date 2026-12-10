@@ -1,6 +1,6 @@
 import { defaultGraphicStretch, styleDefaults } from "../defaults";
 import type { RenderProperties } from "./properties";
-import type { LocalizedText, RawProperties, RenderFont, RenderItem, RenderKind, RenderStyle } from "./types";
+import type { LocalizedText, RawProperties, RenderFont, RenderImage, RenderItem, RenderKind, RenderStyle } from "./types";
 import {
   booleanValue, enumParser, numberValue, parseColor, parseDash, parseFillPattern, parseFont,
   parseHorizontalAlignment, parseOpacity, parseStretch, parseVerticalAlignment, record, stringValue,
@@ -17,7 +17,7 @@ interface AppearanceContext extends Pick<RenderItem, "dialect" | "objectType"> {
   graphicPath?: ((name: string) => string | undefined) | undefined;
 }
 
-type Appearance = Pick<RenderItem, "style" | "text" | "alternateText" | "fonts" | "image" | "field">;
+type Appearance = Pick<RenderItem, "style" | "text" | "alternateText" | "fonts" | "image" | "alternateImage" | "field">;
 
 const wrapping = enumParser([[0, "NoWrap", false], [1, "WordWrap", true]]);
 const trimming = enumParser<RenderStyle["trim"]>([[0, "None", "none"], [1, "CharacterEllipsis", "ellipsis"]]);
@@ -143,8 +143,7 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
 }
 
 function graphicName(value: unknown): string | undefined {
-  const ref = typeof value === "string" ? value : stringValue(record(value)?.graphic);
-  return ref || undefined;
+  return typeof value === "string" ? value : stringValue(record(value)?.graphic);
 }
 
 export function normalizeAppearance(
@@ -178,12 +177,21 @@ export function normalizeAppearance(
     }
   }
 
-  if (kind === "graphic" || kind === "button" && (Object.hasOwn(props.raw, "Graphic")
-    || Object.hasOwn(props.overrides, "Graphic") || previous?.image !== undefined)) {
-    const name = props.take("Graphic", graphicName, "");
-    const stretch = props.read("GraphicStretchMode", parseStretch, defaultGraphicStretch());
-    const path = context.graphicPath?.(name) ?? (previous?.image?.name === name ? previous.image.path : undefined);
-    if (kind === "graphic" || name) output.image = { name, stretch, ...(path !== undefined ? { path } : {}) };
+  if (kind === "graphic" || kind === "button") {
+    function image(property: "Graphic" | "AlternateGraphic", prior?: RenderImage, required = false): RenderImage | undefined {
+      if (!required && !Object.hasOwn(props.raw, property) && !Object.hasOwn(props.overrides, property) && !prior) {
+        return undefined;
+      }
+      const name = props.take(property, graphicName, "");
+      if (!required && !name) return undefined;
+      const stretch = props.read("GraphicStretchMode", parseStretch, defaultGraphicStretch());
+      const path = context.graphicPath?.(name) ?? (prior?.name === name ? prior.path : undefined);
+      return { name, stretch, ...(path !== undefined ? { path } : {}) };
+    }
+    const primary = image("Graphic", previous?.image, kind === "graphic");
+    const alternate = kind === "button" ? image("AlternateGraphic", previous?.alternateImage) : undefined;
+    if (primary) output.image = primary;
+    if (alternate) output.alternateImage = alternate;
   }
 
   if (kind === "io" || kind === "symbolic-io") {

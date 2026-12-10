@@ -9,6 +9,7 @@ export interface VciWorkspace {
     diagnostics: string[];
   }[];
   diagnostics: { path: string; message: string }[];
+  liveTarget?: { projectPath: string; deviceName: string; softwareName: string } | null;
 }
 
 export interface VciSelection {
@@ -54,6 +55,20 @@ export async function pickCompiledGraphicsFolder(
   return folder;
 }
 
+export async function clearCompiledGraphicsFolder(
+  transport: HostTransport,
+  workspaceId: string,
+): Promise<void> {
+  await transport.request("host.vci.clearCompiledGraphicsFolder", { workspaceId });
+}
+
+interface CompiledFolderState {
+  compiledFolder?: string | null;
+  compiledWarning?: string | null;
+}
+
+type UpdateCompiledFolder = (folder: string | null, warning?: string | null) => void;
+
 export function planVciSession(
   transport: HostTransport,
   workspaceId: string,
@@ -70,16 +85,18 @@ export async function buildVciSession(
   workspaceId: string,
   selection: VciSelection,
   includeCompiledGraphics = false,
+  onCompiledFolder?: UpdateCompiledFolder,
 ): Promise<BundleEntry[]> {
-  const { sessionId, entries, entrySizes } = await transport.request<{
+  const { sessionId, entries, entrySizes, compiledFolder, compiledWarning } = await transport.request<{
     sessionId: string;
     entries: string[];
     entrySizes?: Record<string, number>;
-  }>(
+  } & CompiledFolderState>(
     "host.vci.buildSession",
     { workspaceId, ...selection, ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}) },
     { timeoutMs: includeCompiledGraphics ? null : 120_000 },
   );
+  if (compiledFolder !== undefined) onCompiledFolder?.(compiledFolder, compiledWarning);
   return entries.map((path) => {
     const size = entrySizes && Object.hasOwn(entrySizes, path) ? entrySizes[path] : undefined;
     const readFile = async (encoding?: "base64"): Promise<string> => {
@@ -108,13 +125,16 @@ export async function exportVciSession(
   workspaceId: string,
   selection: VciSelection,
   includeCompiledGraphics = false,
+  onCompiledFolder?: UpdateCompiledFolder,
 ): Promise<{ fileName: string; graphics?: CompiledGraphicsReport | null } | null> {
   const result = await transport.request<{
     archive: { fileName: string; graphics?: CompiledGraphicsReport | null } | null;
-  }>(
+  } & CompiledFolderState>(
     "host.vci.exportSession",
     { workspaceId, ...selection, ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}) },
     { timeoutMs: null },
   );
+  if (result.compiledFolder !== undefined)
+    onCompiledFolder?.(result.compiledFolder, result.compiledWarning);
   return result.archive;
 }

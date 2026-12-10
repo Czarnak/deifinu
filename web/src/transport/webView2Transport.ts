@@ -114,7 +114,10 @@ export class WebView2Transport implements HostTransport {
     if (this.disposed) {
       return Promise.reject(new HostError("disposed", strings.host.closed));
     }
-    const id = this.createId();
+    const id = options?.requestId ?? this.createId();
+    if (this.pending.has(id)) {
+      return Promise.reject(new HostError("invalid_request", "A desktop request already uses this ID."));
+    }
     const timeoutMs =
       options?.timeoutMs === null
         ? null

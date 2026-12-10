@@ -56,6 +56,7 @@ let calls: Call[];
 let portals: { processId: number; projectPath: string | null; mode: string }[];
 let finishRead: ((value: TiaRead) => void) | null;
 let failRead: ((error: Error) => void) | null;
+let cancelCompletesRead: boolean;
 
 const transport: HostTransport = {
   mode: "desktop",
@@ -86,10 +87,10 @@ const transport: HostTransport = {
           failRead = reject;
         });
       case "host.tia.cancelRead":
-        failRead?.(
-          new HostError("cancelled", "Reading from TIA Portal was cancelled."),
-        );
-        return Promise.resolve({ cancelled: true } as T);
+        if (cancelCompletesRead) {
+          failRead?.(new HostError("cancelled", "Reading from TIA Portal was cancelled."));
+        }
+        return Promise.resolve({ cancelled: cancelCompletesRead } as T);
       default:
         return Promise.reject(new Error(`Unexpected request: ${method}`));
     }
@@ -104,6 +105,7 @@ beforeEach(() => {
   ];
   finishRead = null;
   failRead = null;
+  cancelCompletesRead = true;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -220,9 +222,47 @@ it("cancels a running read without reporting an error", async () => {
   await vi.waitFor(() =>
     expect(container.textContent).toContain("Read cancelled."),
   );
-  expect(calls.map((call) => call.method)).toContain("host.tia.cancelRead");
+  expect(calls.find((call) => call.method === "host.tia.cancelRead")?.params).toEqual({
+    requestId: calls.find((call) => call.method === "host.tia.read")?.options?.requestId,
+  });
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(button(/Read whole device/).disabled).toBe(false);
+});
+
+it("keeps departed views from opening a workspace after a late success", async () => {
+  const onRead = vi.fn();
+  const onBusyChange = vi.fn();
+  cancelCompletesRead = false;
+  flushSync(() => root.render(
+    <ReadFromTia transport={transport} disabled={false} onRead={onRead} onBusyChange={onBusyChange} />,
+  ));
+  flushSync(() => button(/^Read from TIA Portal$/).click());
+  await vi.waitFor(() => expect(button(/Read whole device/).disabled).toBe(false));
+  flushSync(() => button(/Read whole device/).click());
+  expect(onBusyChange).toHaveBeenLastCalledWith(true);
+  const pending = calls.find((call) => call.method === "host.tia.read");
+  expect(pending?.options?.requestId).toBeTruthy();
+
+  flushSync(() => root.render(null));
+  expect(calls.find((call) => call.method === "host.tia.cancelRead")?.params).toEqual({
+    requestId: pending?.options?.requestId,
+  });
+  finishRead?.({} as TiaRead);
+  await Promise.resolve();
+  expect(onRead).not.toHaveBeenCalled();
+});
+
+it("keeps Cancel available when the request reaches the host before the read starts", async () => {
+  await connect();
+  cancelCompletesRead = false;
+  flushSync(() => button(/Read whole device/).click());
+  flushSync(() => button(/Cancel/).click());
+  await vi.waitFor(() => expect(button(/Cancel/).disabled).toBe(false));
+
+  cancelCompletesRead = true;
+  flushSync(() => button(/Cancel/).click());
+  await vi.waitFor(() => expect(container.textContent).toContain("Read cancelled."));
+  expect(calls.filter((call) => call.method === "host.tia.cancelRead")).toHaveLength(2);
 });
 
 it("lists another device's screens when the device changes", async () => {

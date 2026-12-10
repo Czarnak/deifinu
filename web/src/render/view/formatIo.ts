@@ -1,4 +1,4 @@
-import { integerValue, isTextType } from "../bindings/evaluate";
+import { integerValue, integerWidth, isRealType, isTextType } from "../bindings/scalarValues";
 
 type FieldValue = string | number | boolean | bigint;
 
@@ -37,7 +37,7 @@ function formatRadix(value: FieldValue, radix: string, digits: string, block: st
 }
 
 /** Format the steady-state value without interpreting the format as code. */
-export function formatIoOutput(value: unknown, format: string, locale: string): string {
+export function formatIoOutput(value: unknown, format: string, locale: string, dataType = ""): string {
   if (!isFieldValue(value)) return "";
   if (!format || !supportsIoFormat(format)) return String(value);
 
@@ -45,11 +45,14 @@ export function formatIoOutput(value: unknown, format: string, locale: string): 
     _match, radix: string | undefined, width: string, block: string | undefined,
     sign: string, specifier: string, digits: string,
   ) => {
-    if (radix) return formatRadix(value, radix, width, block);
+    if (radix) return isTextType(dataType) ? String(value) : formatRadix(value, radix, width, block);
     const type = specifier.toUpperCase();
     if (type === "S") return digits ? [...String(value)].slice(0, Number(digits)).join("") : String(value);
 
-    const numeric = typeof value === "bigint" ? value : Number(value);
+    if (isTextType(dataType)) return String(value);
+    const whole = typeof value === "bigint" ? value :
+      typeof value === "string" && !isRealType(dataType) ? integerValue(value) : undefined;
+    const numeric = whole ?? Number(value);
     if (typeof numeric === "number" && (!Number.isFinite(numeric) || value === "")) return String(value);
 
     const options: Intl.NumberFormatOptions = {
@@ -126,7 +129,11 @@ export function parseIoInput(input: string, format: string, locale: string, data
   const [match, radix, , , , specifier] = pattern;
   const start = pattern.index ?? 0;
   const value = stripAffixes(input, format.slice(0, start), format.slice(start + match.length));
-  if (radix) return parseRadixInput(value, radix.toUpperCase() === "B");
   if (isTextType(dataType) || specifier?.toUpperCase() === "S") return { ok: true, value };
-  return parseDecimal(value, locale);
+  if (radix) return parseRadixInput(value, radix.toUpperCase() === "B");
+  const parsed = parseDecimal(value, locale);
+  if (!parsed.ok || integerWidth(dataType) === undefined) return parsed;
+  // Fixed-point formats add decimal zeros even when the process value is an integer.
+  const whole = /^([+-]?\d+)\.0+$/.exec(parsed.value)?.[1];
+  return whole === undefined ? parsed : { ok: true, value: whole };
 }

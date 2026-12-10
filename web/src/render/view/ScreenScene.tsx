@@ -1,8 +1,8 @@
 import {
-  createContext, memo, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent,
+  createContext, memo, useContext, useEffect, useId, useMemo, useState, type CSSProperties, type MouseEvent,
 } from "react";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
-import type { RenderBox, RenderItem, RenderScreen } from "../normalize";
+import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
 import { formatIoOutput, parseIoInput } from "./formatIo";
 import type { ViewIssue, ViewNode, ViewScene } from "./scene";
 import { viewIssueText } from "./scene";
@@ -127,7 +127,10 @@ const ScreenText = memo(function ScreenText({ item, nodeId }: { item: RenderItem
   const { trim, padding, wrap, multiline } = style;
   const font = localized(item.fonts, language) ?? style.font;
   const unit = localized(field?.unit, language);
-  const formatted = field ? formatIoOutput(field.value, field.format, language) : "";
+  const process = item.bindingResults?.ProcessValue;
+  const dataType = process?.status === "resolved" && (process.strategy === "direct" || process.strategy === "property-link")
+    ? process.tag?.dataType : undefined;
+  const formatted = field ? formatIoOutput(field.value, field.format, language, dataType) : "";
   const localizedLabel = localized(item.text, language);
   const value = item.kind === "symbolic-io" || !field ? localizedLabel ?? formatted : formatted;
   const text = unit ? `${value} ${unit}` : value;
@@ -180,15 +183,17 @@ function Placeholder({ issue }: { issue: ViewIssue }) {
 
 const fitMode = { none: "none", fill: "fill", uniform: "contain", "uniform-to-fill": "cover" } as const;
 
-const ScreenGraphic = memo(function ScreenGraphic({ node }: { node: ViewNode }) {
+const ScreenGraphic = memo(function ScreenGraphic({ image, selectionId }: {
+  image: RenderImage | undefined;
+  selectionId: string;
+}) {
   const urls = useContext(ImageUrls);
-  const image = node.item.image;
   if (!image?.path) return null;
 
   const src = urls.get(image.path);
   if (src === undefined) return null;
   if (src === null) {
-    return <Placeholder issue={{ code: "graphic-read", selectionId: node.id, detail: image.name }} />;
+    return <Placeholder issue={{ code: "graphic-read", selectionId, detail: image.name }} />;
   }
   if (image.stretch === "tiled") {
     return (
@@ -202,6 +207,17 @@ const ScreenGraphic = memo(function ScreenGraphic({ node }: { node: ViewNode }) 
   }
   return <img className="render-bitmap" src={src} draggable={false} alt={image.name} style={{ objectFit: fitMode[image.stretch] }} />;
 });
+
+function ButtonGraphics({ node }: { node: ViewNode }) {
+  const urls = useContext(ImageUrls);
+  const { image, alternateImage } = node.item;
+  const primary = <ScreenGraphic image={image} selectionId={node.id} />;
+  if (!alternateImage?.path || !urls.get(alternateImage.path)) return primary;
+  return <>
+    <div className="render-button-base">{primary}</div>
+    <div className="render-button-alternate"><ScreenGraphic image={alternateImage} selectionId={node.id} /></div>
+  </>;
+}
 
 export function embedTransform(
   box: Pick<RenderBox, "width" | "height">, screen: Pick<RenderScreen, "width" | "height">, stretch: boolean,
@@ -255,14 +271,14 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
     case "symbolic-io":
       return <><ScreenShape item={item} /><ScreenText item={item} nodeId={node.id} /></>;
     case "button":
-      return <><ScreenShape item={item} /><ScreenGraphic node={node} />
+      return <><ScreenShape item={item} /><ButtonGraphics node={node} />
         {item.alternateText ? <>
           <div className="render-button-base"><ScreenText item={item} /></div>
           <div className="render-button-alternate"><ScreenText item={{ ...item, text: item.alternateText }} /></div>
         </> : <ScreenText item={item} />}
       </>;
     case "graphic":
-      return <><ScreenShape item={item} /><ScreenGraphic node={node} /></>;
+      return <><ScreenShape item={item} /><ScreenGraphic image={item.image} selectionId={node.id} /></>;
     case "group":
       return null;
     default:
@@ -335,27 +351,27 @@ export interface ScreenSceneProps {
   highlightFallbacks?: boolean;
   stretchEmbeds?: boolean;
   showHidden?: boolean;
-  onImageIssue?: (issue: ViewIssue) => void;
+  onImageIssues?: (issues: readonly ViewIssue[]) => void;
   onWriteTag?: WriteTag | undefined;
 }
 
 export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
-  onImageIssue, onWriteTag,
+  onImageIssues, onWriteTag,
 }: ScreenSceneProps) {
-  const images = useImages(scene.images);
-  const reportedImages = useRef(new WeakMap<ViewScene, Set<string>>());
+  const images = useImages(scene.images, scene.visibleImages);
   useEffect(() => {
-    if (!onImageIssue) return;
-    const reported = reportedImages.current.get(scene) ?? new Set<string>();
-    reportedImages.current.set(scene, reported);
+    if (!onImageIssues) return;
+    const issues: ViewIssue[] = [];
     for (const { id, item } of scene.byId.values()) {
-      if (item.image?.path && images.get(item.image.path) === null && !reported.has(id)) {
-        reported.add(id);
-        onImageIssue({ code: "graphic-read", selectionId: id, detail: item.image.name });
+      for (const [image, property] of [[item.image, "Graphic"], [item.alternateImage, "AlternateGraphic"]] as const) {
+        if (image?.path && images.get(image.path) === null) {
+          issues.push({ code: "graphic-read", selectionId: id, detail: image.name, property });
+        }
       }
     }
-  }, [images, scene, onImageIssue]);
+    onImageIssues(issues);
+  }, [images, scene, onImageIssues]);
 
   const path = new Set<string>();
   let id = selection;

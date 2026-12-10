@@ -1,6 +1,7 @@
 import type { OpenedBundle } from "../../bundle";
 import type { ScreenNode, ScreenView } from "../../generated/types";
 import { createAtRestResolver } from "../bindings";
+import { precisionLossCode } from "../bindings/scalarValues";
 import { measuredDefaultsFor } from "../defaults";
 import {
   localizedText,
@@ -161,6 +162,22 @@ function missingProjectGraphic(
   );
 }
 
+function diagnoseGraphics(
+  item: Pick<RenderItem, "image" | "alternateImage">,
+  props: RenderProperties,
+  context: NormalizeContext,
+  changed?: ReadonlySet<string>,
+) {
+  for (const [image, property, code] of [
+    [item.image, "Graphic", "missing-graphic"],
+    [item.alternateImage, "AlternateGraphic", "missing-alternate-graphic"],
+  ] as const) {
+    if (!image || image.path || (changed && !changed.has(property))) continue;
+    const message = missingProjectGraphic(image.name, context);
+    if (message) props.diagnostics.push({ code, property, message });
+  }
+}
+
 function bindingsOf(
   raw: RawProperties,
   dialect: RenderDialect,
@@ -248,32 +265,7 @@ function normalizeItem(
     resources: context.resources,
     graphicPath: (graphic) => graphicPath(graphic, context),
   });
-  if (appearance.image && !appearance.image.path) {
-    const message = missingProjectGraphic(appearance.image.name, context);
-    if (message)
-      props.diagnostics.push({
-        code: "missing-graphic",
-        property: "Graphic",
-        message,
-      });
-  }
-  if (
-    dialect === "screen" &&
-    kind === "button" &&
-    (Object.hasOwn(raw, "AlternateGraphic") ||
-      Object.hasOwn(resolved?.overrides ?? {}, "AlternateGraphic"))
-  ) {
-    const alternate = props.take("AlternateGraphic", stringValue, "");
-    if (alternate && !graphicPath(alternate, context)) {
-      const message = missingProjectGraphic(alternate, context);
-      if (message)
-        props.diagnostics.push({
-          code: "missing-alternate-graphic",
-          property: "AlternateGraphic",
-          message,
-        });
-    }
-  }
+  diagnoseGraphics(appearance, props, context);
   const ownVisible = props.take("Visible", booleanValue, true);
   const visible = ownVisible && input.layerVisible;
   const layer = props.store("Layer", input.layer, "explicit");
@@ -366,6 +358,8 @@ export function applyRenderProperties(
       return false;
     if ((windowChanged || faceplateChanged) && code === "adaption-preview")
       return false;
+    if ((code === "missing-graphic" || code === "missing-alternate-graphic") && property && changed.has(property))
+      return false;
     if (
       item.kind === "symbolic-io" &&
       results?.Text &&
@@ -376,7 +370,7 @@ export function applyRenderProperties(
       property === undefined ||
       !results ||
       !Object.hasOwn(results, property) ||
-      (code !== "unresolved-tag" && code !== "binding-not-evaluated")
+      (code !== "unresolved-tag" && code !== "binding-not-evaluated" && code !== precisionLossCode)
     );
   });
   const props = new RenderProperties(
@@ -402,21 +396,7 @@ export function applyRenderProperties(
     },
     item,
   );
-  if (changed.has("Graphic")) {
-    for (let index = props.diagnostics.length - 1; index >= 0; index--) {
-      if (props.diagnostics[index]?.code === "missing-graphic")
-        props.diagnostics.splice(index, 1);
-    }
-    if (context && appearance.image && !appearance.image.path) {
-      const message = missingProjectGraphic(appearance.image.name, context);
-      if (message)
-        props.diagnostics.push({
-          code: "missing-graphic",
-          property: "Graphic",
-          message,
-        });
-    }
-  }
+  if (context) diagnoseGraphics(appearance, props, context, changed);
   const ownVisible = props.take("Visible", booleanValue, true);
   const visible = ownVisible && !item.hiddenByLayer;
   const updated: RenderItem = {
@@ -434,6 +414,8 @@ export function applyRenderProperties(
   if (changed.has("Text") && !appearance.text) delete updated.text;
   if (changed.has("AlternateText") && !appearance.alternateText)
     delete updated.alternateText;
+  if (!appearance.image) delete updated.image;
+  if (!appearance.alternateImage) delete updated.alternateImage;
   if (geometryChanged) {
     const geometry = normalizeGeometry(props, item.kind);
     if (!geometry.points) delete updated.points;

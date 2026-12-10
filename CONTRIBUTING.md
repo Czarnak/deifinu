@@ -73,9 +73,18 @@ The visual workflow renders that synthetic bundle in the pinned Playwright Linux
 `npm --prefix web/visual ci` and `npm --prefix web/visual test` from the repository root.
 Update the committed screenshots when an intended visual change warrants it.
 
-The private corpus test is opt-in. Set `DEIFINU_PRIVATE_CORPUS` to the ignored `priv/` directory or directly to the
-local acceptance archive, then run `npm test -- test/privateRenderCorpus.test.ts` from `web/`. It verifies
-aggregate counts and coverage.
+The private corpus checks are opt-in. Run them separately because they use different fixtures. From `web/`:
+
+```powershell
+$env:DEIFINU_PRIVATE_CORPUS = (Resolve-Path ../priv/acceptance/m1.deifinu).Path
+npm test -- test/privateRenderCorpus.test.ts
+$env:DEIFINU_PRIVATE_CORPUS = (Resolve-Path ../priv/acceptance/m3/compiled-bundle-v04).Path
+npm test -- test/privateLiveCorpus.test.ts
+Remove-Item Env:DEIFINU_PRIVATE_CORPUS
+```
+
+The first check opens the M1 archive. The second evaluates the M3 live bindings from a complete local 0.4
+bundle folder or archive. Both report aggregate results. Keep fixture files and private diagnostics local.
 
 ## The private-data rule
 

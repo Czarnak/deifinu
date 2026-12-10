@@ -44,6 +44,21 @@ interface Entry {
 interface InstanceScope {
   upstream: string;
   aliases: Readonly<Record<string, string>>;
+  deviceScope: string;
+  address?: ScenarioInstanceAddress;
+}
+export interface ScenarioInstanceAddress {
+  rootScreen: string;
+  route: readonly { itemId: string; targetPath: string }[];
+}
+export interface ScenarioInstanceValues extends ScenarioInstanceAddress {
+  values: Readonly<Record<string, ScalarTagValue>>;
+}
+export interface ScenarioInstanceRegistration {
+  address: ScenarioInstanceAddress;
+  localTags: readonly unknown[];
+  upstream: string;
+  aliases: Readonly<Record<string, string>>;
 }
 
 type Subscriptions = (changed: readonly TagRef[]) => void;
@@ -62,6 +77,10 @@ const ok: WriteResult = { ok: true };
 
 export function tagRefKey({ scope, path }: TagRef): string {
   return JSON.stringify([scope, path]);
+}
+
+export function scenarioInstanceScope({ rootScreen, route }: ScenarioInstanceAddress): string {
+  return "\0faceplate:" + JSON.stringify([rootScreen, ...route.map(({ itemId, targetPath }) => [itemId, targetPath])]);
 }
 
 function entryFor(ref: TagRef, sample: TagSample, parent?: Entry): Entry {
@@ -160,15 +179,15 @@ function refreshAncestors(owner: Entry | undefined): void {
 }
 
 export class TagStore {
-  private readonly scopes = new Map<string, Entries>();
-  private readonly global = new Map<string, Entry | undefined>();
-  private readonly instances = new Map<string, InstanceScope>();
-  private readonly modified = new Map<Entry, ScalarTagValue>();
+  private scopes = new Map<string, Entries>();
+  private global = new Map<string, Entry | undefined>();
+  private instances = new Map<string, InstanceScope>();
+  private modified = new Map<Entry, ScalarTagValue>();
   private readonly listeners = new Set<Subscriptions>();
   private readonly logEntries: TagWrite[] = [];
   private version = 0;
   private culture: string;
-  private readonly hasDeviceScopes: boolean;
+  private hasDeviceScopes: boolean;
 
   constructor(tables: readonly BundleTagTable[], language = "en-US") {
     this.culture = language;
@@ -209,11 +228,13 @@ export class TagStore {
 
   registerInstance(
     scope: string, localTags: readonly unknown[], upstream: string, aliases: Readonly<Record<string, string>> = {},
+    address?: ScenarioInstanceAddress,
   ): void {
     if (this.scopes.has(scope)) return;
     const entries = new Map<string, Entry | undefined>();
     this.scopes.set(scope, entries);
-    this.instances.set(scope, { upstream, aliases });
+    const deviceScope = address ? this.screenScope(address.rootScreen) : this.instances.get(upstream)?.deviceScope ?? upstream;
+    this.instances.set(scope, { upstream, aliases, deviceScope, ...(address && { address }) });
 
     const visit = (tag: BundleTag, path: string, ref = this.resolve({ scope, path })) => {
       if (ref.scope !== scope) this.inferAlias(ref, tag);
@@ -270,24 +291,57 @@ export class TagStore {
     return result;
   }
 
-  applyScenario(scope: string, values: Readonly<Record<string, ScalarTagValue>>): WriteResult {
+  applyScenario(scope: string, values: Readonly<Record<string, ScalarTagValue>>,
+    instances: readonly ScenarioInstanceValues[] = [], registrations: readonly ScenarioInstanceRegistration[] = []): WriteResult {
+    // Cold placements can infer aliases and change existing tag definitions. Keep those
+    // changes private until every value has been checked against the inferred types.
+    const pending = registrations.filter(({ address }) => !this.instances.has(scenarioInstanceScope(address)));
+    const staged = pending.length ? this.stageRegistrations(pending) : this;
     const overrides = new Map<Entry, ScalarTagValue>();
     for (const [path, value] of Object.entries(values)) {
-      const result = this.prepareWrite({ scope, path }, value, overrides);
+      const result = staged.prepareWrite({ scope, path }, value, overrides, "device");
       if (!result.ok) return result;
     }
+    const seen = new Set<string>();
+    for (const instance of instances) {
+      const instanceScope = scenarioInstanceScope(instance);
+      if (seen.has(instanceScope)) return { ok: false, error: "The scenario repeats a faceplate placement." };
+      if (staged.instances.get(instanceScope)?.deviceScope !== scope) {
+        return { ok: false, error: "The scenario's faceplate placement is unavailable on this device." };
+      }
+      seen.add(instanceScope);
+      for (const [path, value] of Object.entries(instance.values)) {
+        const result = staged.prepareWrite({ scope: instanceScope, path }, value, overrides, "instance");
+        if (!result.ok) return result;
+      }
+    }
     const writes = new Map<Entry, TagValue>();
-    for (const entry of this.modified.keys()) {
-      if (this.scenarioIncludes(scope, entry)) writes.set(entry, entry.start);
+    for (const entry of staged.modified.keys()) {
+      if (staged.scenarioIncludes(scope, entry) || staged.instances.get(entry.ref.scope)?.deviceScope === scope) {
+        writes.set(entry, entry.start);
+      }
     }
     for (const [entry, value] of overrides) writes.set(entry, value);
-    this.update(writes, "scenario");
+    const changed = staged === this ? [] : this.commitRegistrations(staged);
+    this.update(writes, "scenario", changed);
     return ok;
   }
 
   scenarioValues(scope: string): Readonly<Record<string, ScalarTagValue>> {
     return Object.fromEntries([...this.modified].filter(([entry]) => this.scenarioIncludes(scope, entry))
       .map(([entry, value]) => [entry.ref.path, value]));
+  }
+
+  scenarioInstanceValues(scope: string): readonly ScenarioInstanceValues[] {
+    const valuesByInstance = new Map<ScenarioInstanceAddress, Map<string, ScalarTagValue>>();
+    for (const [entry, value] of this.modified) {
+      const instance = this.instances.get(entry.ref.scope);
+      if (instance?.deviceScope !== scope || !instance.address) continue;
+      const values = valuesByInstance.get(instance.address) ?? new Map<string, ScalarTagValue>();
+      values.set(entry.ref.path, value);
+      valuesByInstance.set(instance.address, values);
+    }
+    return [...valuesByInstance].map(([address, values]) => ({ ...address, values: Object.fromEntries(values) }));
   }
 
   reset(ref?: TagRef): void {
@@ -322,13 +376,61 @@ export class TagStore {
       || scope === BUNDLE_SCOPE && this.global.get(entry.ref.path) === entry;
   }
 
-  private prepareWrite(ref: TagRef, value: unknown, writes: Map<Entry, ScalarTagValue>): WriteResult {
+  private prepareWrite(ref: TagRef, value: unknown, writes: Map<Entry, ScalarTagValue>,
+    scenario?: "device" | "instance"): WriteResult {
     const resolved = this.resolve(ref);
+    if (scenario === "instance" && resolved.scope !== ref.scope) {
+      return { ok: false, error: `Tag ${ref.path} is an alias and must be applied through its device or system value.` };
+    }
     if (resolved.scope === SYSTEM_SCOPE && resolved.path === CURRENT_LANGUAGE) {
       return { ok: false, error: "Change @CurrentLanguage using the language selector." };
     }
     const entry = this.entry(resolved);
+    if (scenario && entry && writes.has(entry)) return { ok: false, error: `The scenario repeats tag ${ref.path}.` };
     return entry ? planWrite(entry, value, writes) : { ok: false, error: `Tag ${ref.path} is unavailable.` };
+  }
+
+  private stageRegistrations(registrations: readonly ScenarioInstanceRegistration[]): TagStore {
+    const staged = new TagStore([], this.culture);
+    const copies = new Map<Entry, Entry>();
+    function copy(entry: Entry): Entry {
+      const existing = copies.get(entry);
+      if (existing) return existing;
+      const clone: Entry = { ...entry, children: new Map() };
+      copies.set(entry, clone);
+      clone.parent = entry.parent && copy(entry.parent);
+      for (const [key, child] of entry.children) clone.children.set(key, copy(child));
+      return clone;
+    }
+    function copyEntries(entries: Entries): Entries {
+      return new Map([...entries].map(([path, entry]) => [path, entry && copy(entry)]));
+    }
+    staged.scopes = new Map([...this.scopes].map(([scope, entries]) => [scope, copyEntries(entries)]));
+    staged.global = copyEntries(this.global);
+    staged.instances = new Map(this.instances);
+    staged.modified = new Map([...this.modified].map(([entry, value]) => [copy(entry), value]));
+    staged.hasDeviceScopes = this.hasDeviceScopes;
+    for (const { address, localTags, upstream, aliases } of registrations) {
+      staged.registerInstance(scenarioInstanceScope(address), localTags, upstream, aliases, address);
+    }
+    return staged;
+  }
+
+  private commitRegistrations(staged: TagStore): readonly TagRef[] {
+    const changed: TagRef[] = [];
+    for (const entries of staged.scopes.values()) {
+      for (const entry of entries.values()) {
+        if (!entry) continue;
+        const previous = this.entry(entry.ref);
+        if (!previous || previous.sample !== entry.sample || previous.current !== entry.current
+          || previous.inferenceConflict !== entry.inferenceConflict) changed.push(entry.ref);
+      }
+    }
+    this.scopes = staged.scopes;
+    this.global = staged.global;
+    this.instances = staged.instances;
+    this.modified = staged.modified;
+    return changed;
   }
 
   private inferAlias(ref: TagRef, tag: BundleTag): void {
@@ -393,8 +495,8 @@ export class TagStore {
     return parent;
   }
 
-  private update(writes: ReadonlyMap<Entry, TagValue>, source: WriteSource): void {
-    const refs: TagRef[] = [];
+  private update(writes: ReadonlyMap<Entry, TagValue>, source: WriteSource, changed: readonly TagRef[] = []): void {
+    const refs = new Set(changed);
     const parents = new Set<Entry>();
     const time = Date.now();
     for (const [entry, value] of writes) {
@@ -403,14 +505,14 @@ export class TagStore {
       entry.current = value;
       if (value === entry.start) this.modified.delete(entry);
       else if (typeof value !== "object") this.modified.set(entry, value);
-      refs.push(entry.ref);
+      refs.add(entry.ref);
       for (let parent = entry.parent; parent; parent = parent.parent) parents.add(parent);
     }
     for (const parent of [...parents].sort((a, b) => b.depth - a.depth)) {
       refreshValue(parent);
-      refs.push(parent.ref);
+      refs.add(parent.ref);
     }
-    if (refs.length > 0) this.notify(refs);
+    if (refs.size > 0) this.notify([...refs]);
   }
 
   private notify(refs: readonly TagRef[]): void {

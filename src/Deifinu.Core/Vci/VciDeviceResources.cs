@@ -32,6 +32,7 @@ internal sealed record VciDeviceResources(
 )
 {
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
+    private const string GraphicPrefix = "GraphicCollection.";
     private static readonly string[] TagGroups = ["SimpleTags", "StructureTags", "ArrayTags"];
     private static readonly Regex ArrayIndex = new(
         @"\[([0-9]+)\]",
@@ -60,7 +61,8 @@ internal sealed record VciDeviceResources(
         VciWorkspace workspace,
         IReadOnlyCollection<string?> selectedDevicePaths,
         IReadOnlyCollection<VciScreenPackage> selectedScreens,
-        CompiledListIndex? lists = null
+        CompiledListIndex? lists,
+        GraphicsIndex? graphics
     )
     {
         var selected = selectedDevicePaths.OfType<string>().ToHashSet(PathComparer);
@@ -167,7 +169,22 @@ internal sealed record VciDeviceResources(
         Add("Connections", 0, []);
         AddLists("Text lists", lists?.TextLists.Count);
         AddLists("Graphic lists", lists?.GraphicLists.Count);
-        Add("Project graphics", 0, []);
+        if (graphics is { Graphics.Count: > 0 })
+        {
+            categories.Add(
+                new(
+                    "Project graphics",
+                    "included",
+                    graphics.Graphics.Count,
+                    [GraphicsIndex.RelativePath],
+                    null
+                )
+            );
+        }
+        else
+        {
+            Add("Project graphics", 0, []);
+        }
         var scripts = workspace
             .GlobalScripts.Where(package => InSelectedDevice(package.Metadata))
             .ToArray();
@@ -182,7 +199,11 @@ internal sealed record VciDeviceResources(
                 : null
         );
 
-        var languages = new SortedSet<string>(StringComparer.Ordinal);
+        var languages = new SortedSet<string>(lists?.Languages ?? [], StringComparer.Ordinal);
+        var graphicNames = graphics
+            ?.Graphics.Select(entry => entry.Name)
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
         var references = new Dictionary<(string Kind, string Status, string Reference), int>();
         foreach (var screen in selectedScreens)
         {
@@ -225,9 +246,16 @@ internal sealed record VciDeviceResources(
                     else if (names?.Contains(ArrayIndex.Replace(value, ".$1")) != true)
                         Note("HMI tag", names is null ? "unavailable" : "unresolved", value);
                 }
-                else if (value.StartsWith("GraphicCollection.", StringComparison.Ordinal))
+                else if (
+                    value.StartsWith(GraphicPrefix, StringComparison.Ordinal)
+                    && graphicNames?.Contains(value[GraphicPrefix.Length..]) != true
+                )
                 {
-                    Note("Project graphic", "unavailable", value);
+                    Note(
+                        "Project graphic",
+                        graphicNames is null ? "unavailable" : "unresolved",
+                        value
+                    );
                 }
                 else if (
                     key == "ResourceList"

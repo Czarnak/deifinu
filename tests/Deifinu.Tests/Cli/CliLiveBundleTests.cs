@@ -15,6 +15,8 @@ public sealed class CliLiveBundleTests : IDisposable
     private readonly StringWriter _error = new();
     private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
     private readonly List<HmiExportParams> _exports = [];
+    private readonly HashSet<string> _noFiles = new(StringComparer.Ordinal);
+    private bool _mainReferencesOther;
 
     public CliLiveBundleTests()
     {
@@ -62,18 +64,25 @@ public sealed class CliLiveBundleTests : IDisposable
             };
             foreach (var name in new[] { "Main", "Other" })
             {
-                if (parameters.AllScreens || parameters.Screens.Contains(name))
+                if (
+                    (parameters.AllScreens || parameters.Screens.Contains(name))
+                    && !_noFiles.Contains(name)
+                )
                 {
-                    var path = Path.Combine(
-                        parameters.WorkFolder,
-                        "Panel_1",
-                        "Screens",
-                        name + ".screen.hmi.yml"
-                    );
+                    var relative = $"Panel_1/Screens/{name}.screen.hmi.yml";
+                    var path = Path.Combine(parameters.WorkFolder, relative);
                     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    var window =
+                        name == "Main" && _mainReferencesOther
+                            ? "    Layers:\n      Layer:\n        Items:\n          Window:\n"
+                                + "            ObjectType: HmiScreenWindow\n            Screen: Other\n"
+                            : string.Empty;
                     File.WriteAllText(
                         path,
-                        $"#Version: 2.0\nScreens:\n  {name}:\n    ObjectType: HmiScreen\n"
+                        $"#Version: 2.0\nScreens:\n  {name}:\n    ObjectType: HmiScreen\n{window}"
+                    );
+                    result.ExportedScreens.Add(
+                        new HmiExportedScreen { Name = name, Path = relative }
                     );
                     context.Report(1, 1, "Screen " + name);
                 }
@@ -156,7 +165,11 @@ public sealed class CliLiveBundleTests : IDisposable
         var output = _output.ToString();
         Assert.Contains("Exported 1 screen of Panel_1 (HMI_RT_1)", output);
         Assert.Contains($"Bundle written to {destination}", output);
-        Assert.Contains("No compiled HMI folder", _error.ToString());
+        Assert.Contains("live-compiled-device-unconfirmed", _error.ToString());
+        Assert.Contains(
+            "live-compiled-device-unconfirmed",
+            File.ReadAllText(Path.Combine(destination, "reports", "inventory.json"))
+        );
     }
 
     [Fact]
@@ -197,6 +210,99 @@ public sealed class CliLiveBundleTests : IDisposable
 
         Assert.Equal(1, code);
         Assert.Contains("Panel_1 has no screen named: Nope", _error.ToString());
+    }
+
+    [Fact]
+    public async Task AWholeDeviceBundleUsesOnlyConfirmedRootsAndReportsUnavailableScreens()
+    {
+        _noFiles.Add("Other");
+        var destination = Path.Combine(_root.FullName, "bundle");
+
+        var code = await Run(
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--device",
+            "Panel_1",
+            destination
+        );
+
+        Assert.Equal(0, code);
+        Assert.Contains("Exported 1 screen", _output.ToString());
+        Assert.Contains("Selected screen exports could not be confirmed: Other", _error.ToString());
+        Assert.True(
+            File.Exists(
+                Path.Combine(destination, "source", "Panel_1", "Screens", "Main.screen.hmi.yml")
+            )
+        );
+        Assert.False(
+            File.Exists(
+                Path.Combine(destination, "source", "Panel_1", "Screens", "Other.screen.hmi.yml")
+            )
+        );
+    }
+
+    [Fact]
+    public async Task AReferencedScreenWithoutFilesWarnsAndLeavesTheRootInTheBundle()
+    {
+        _mainReferencesOther = true;
+        _noFiles.Add("Other");
+        var destination = Path.Combine(_root.FullName, "bundle");
+
+        var code = await Run(
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--device",
+            "Panel_1",
+            destination,
+            "--screen",
+            "Main"
+        );
+
+        Assert.Equal(0, code);
+        Assert.Contains("Exported 1 screen", _output.ToString());
+        Assert.Contains("Referenced screens could not be exported: Other", _error.ToString());
+        Assert.Equal(2, _exports.Count);
+        Assert.True(
+            File.Exists(
+                Path.Combine(destination, "source", "Panel_1", "Screens", "Main.screen.hmi.yml")
+            )
+        );
+    }
+
+    [Fact]
+    public async Task AnUnconfirmedRequestedRootLeavesBothOutputPathsAbsent()
+    {
+        _noFiles.Add("Other");
+        var destination = Path.Combine(_root.FullName, "bundle");
+        var export = Path.Combine(_root.FullName, "export");
+
+        var code = await Run(
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--device",
+            "Panel_1",
+            destination,
+            "--screen",
+            "Main",
+            "--screen",
+            "Other",
+            "--keep-export",
+            export
+        );
+
+        Assert.Equal(1, code);
+        Assert.Contains("did not produce confirmed VCI files for: Other", _error.ToString());
+        Assert.False(Directory.Exists(export));
+        Assert.False(Directory.Exists(destination));
     }
 
     public void Dispose()

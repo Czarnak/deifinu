@@ -99,6 +99,33 @@ public sealed class FaceplateRegistryTests : IDisposable
         Assert.Single(invalid.Diagnostics);
     }
 
+    [Theory]
+    [InlineData("\"screenItems\": {}", "screenItems")]
+    [InlineData("\"screenItems\": [{\"elementId\": 1.5}]", "screenItems[0].elementId")]
+    [InlineData("\"faceplate\": {\"dynamics\": {\"Text\": []}}", "faceplate.dynamics.Text")]
+    [InlineData("\"faceplate\": {\"parts\": [true]}", "faceplate.parts[0]")]
+    [InlineData("\"interface\": [{\"name\": 7}]", "interface[0].name")]
+    [InlineData("\"localTags\": [{\"dataType\": false}]", "localTags[0].dataType")]
+    [InlineData("\"scriptModules\": [null]", "scriptModules[0]")]
+    public void MixedCaptureImportsOnlyDefinitionsTheViewerCanRead(string property, string field)
+    {
+        var capturePath = Capture("mixed", Definition, [1, 2, 3]);
+        var invalid = Directory.CreateDirectory(Path.Combine(capturePath, "DemoValve", "v1.1"));
+        File.WriteAllText(
+            Path.Combine(invalid.FullName, "DemoValve.json"),
+            $$"""{"type":"DemoValve","version":"1.1","compiledName":"DemoValve_V_1_1",{{property}}}"""
+        );
+
+        var capture = FaceplateCapture.Read(capturePath);
+        Assert.Equal(Token, Assert.Single(capture.Entries).ContainedType);
+        var diagnostic = Assert.Single(capture.Diagnostics);
+        Assert.Equal("DemoValve/v1.1", diagnostic.Path);
+        Assert.Contains(field, diagnostic.Message);
+        var registry = FaceplateRegistry.Open(Path.Combine(_temp.FullName, "registry"));
+        Assert.Equal(1, registry.Import(capture).Added);
+        Assert.Equal(FaceplateResolutionStatus.Missing, registry.Resolve("DemoValve_V_1_1").Status);
+    }
+
     [Fact]
     public void RefusesToOpenARegistryWithTamperedContent()
     {

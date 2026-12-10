@@ -16,6 +16,218 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
     private readonly FakeRdfTool _tool = new();
 
     [Fact]
+    public async Task LiveSubsetRequiresAnExplicitSavedFolderEvenWhenAnotherCatalogExactlyMatches()
+    {
+        var saved = PrepareCompiledProject();
+        File.Delete(Path.Combine(Workspace, "Demo", "Hmi", "Screens", "Other.screen.hmi.yml"));
+        var compiledRoot = Path.Combine(_tool.Root, "project");
+        const string other = "project/IM/HMI/I/1/Saved";
+        Put(
+            $"{other}/general/ChromIdentification.rdf",
+            """
+            <RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+              <object><data xsi:type="ObjectMap"><objectId>1</objectId><objectTypeId>Screen,0x00060003</objectTypeId><objectName>Overview</objectName></data></object>
+            </RDF>
+            """
+        );
+        Put($"{other}/screens/screen_1.rdf", "<RDF />");
+        var oldHeuristic = await new CompiledHmiLocator(_tool.CreateDecoder()).LocateAsync(
+            compiledRoot,
+            ["Overview"]
+        );
+        Assert.Equal("I/1", oldHeuristic.Device);
+        var doc = VciSessionDocument.ReadLive(
+            Workspace,
+            Path.Combine(compiledRoot, "Plant.ap21_1"),
+            ["Overview", "Other"]
+        );
+
+        var raw = doc.Write(Path.Combine(_tool.Root, "raw"), ["Overview"], []);
+        Assert.Null(raw.Graphics);
+        Assert.DoesNotContain(GraphicsIndex.RelativePath, raw.Entries);
+        Assert.Contains("live-compiled-device-unconfirmed", ReadInventoryCodes(raw.DirectoryPath));
+        Assert.Throws<InvalidDataException>(() =>
+            doc.SelectLiveCompiledFolder(compiledRoot, _tool.CreateDecoder())
+        );
+        Assert.Throws<InvalidDataException>(() =>
+            doc.SelectLiveCompiledFolder(
+                Path.Combine(_tool.Root, "elsewhere", "IM", "HMI", "I", "2", "Saved"),
+                _tool.CreateDecoder()
+            )
+        );
+
+        var chosen = doc.SelectLiveCompiledFolder(saved, _tool.CreateDecoder());
+        var bundle = doc.Write(
+            Path.Combine(_tool.Root, "explicit"),
+            ["Overview"],
+            [],
+            compiled: chosen
+        );
+        using var graphics = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(bundle.DirectoryPath, GraphicsIndex.RelativePath))
+        );
+        Assert.Equal(
+            "I/2",
+            graphics.RootElement.GetProperty("source").GetProperty("device").GetString()
+        );
+    }
+
+    [Fact]
+    public void LiveExportTimeDoesNotMakeSavedGraphicsOrListsStale()
+    {
+        var saved = PrepareCompiledProject();
+        var stamp = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+        File.WriteAllText(
+            Path.Combine(saved, "config", "CompileTimestamp.txt"),
+            stamp.ToString("O")
+        );
+        foreach (
+            var screen in Directory.EnumerateFiles(
+                Workspace,
+                "*.screen.hmi.yml",
+                SearchOption.AllDirectories
+            )
+        )
+        {
+            File.SetLastWriteTimeUtc(screen, stamp.AddSeconds(1));
+        }
+        Put("project/IM/HMI/I/2/Context/config/different.txt", "Compile output changed");
+        Put(
+            "project/IM/HMI/I/2/Saved/general/textListLibrary.rdf",
+            ListLibrary(
+                17,
+                "<entry><flags>0</flags><value>1</value><refElementID>42</refElementID></entry>"
+            )
+        );
+        Put("project/IM/HMI/I/2/Saved/general/textLibrary_2_1033.rdf", TextLibrary("Idle", "Open"));
+        var options = new VciCompiledGraphicsOptions(saved, _tool.CreateDecoder());
+        var offline = VciSessionDocument
+            .Read(Workspace)
+            .Write(Path.Combine(_tool.Root, "offline"), ["Overview"], [], compiled: options);
+        var live = VciSessionDocument
+            .ReadLive(
+                Workspace,
+                Path.Combine(_tool.Root, "project", "Plant.ap21_1"),
+                ["Overview", "Other"]
+            )
+            .Write(Path.Combine(_tool.Root, "live"), ["Overview"], [], compiled: options);
+
+        string[] liveDiagnostics = ReadInventoryCodes(live.DirectoryPath);
+        Assert.Single(liveDiagnostics, code => code == "compiled-freshness-unverified");
+        Assert.DoesNotContain("live-compiled-device-unconfirmed", liveDiagnostics);
+        Assert.DoesNotContain("stale-compiled-lists", liveDiagnostics);
+        Assert.Contains("stale-compiled-lists", ReadInventoryCodes(offline.DirectoryPath));
+        Assert.Contains(ResourceListsIndex.RelativePath, live.Entries);
+        Assert.Contains("stale-compiled", ReadGraphicsCodes(offline.DirectoryPath));
+        Assert.DoesNotContain("stale-compiled", ReadGraphicsCodes(live.DirectoryPath));
+        Assert.Contains("unsaved-compile", ReadGraphicsCodes(live.DirectoryPath));
+    }
+
+    [Fact]
+    public void NativeSavedSelectionCanBeCancelledClearedAndInvalidated()
+    {
+        var saved = PrepareCompiledProject();
+        string? chosen = saved;
+        var project = Path.Combine(_tool.Root, "project", "Plant.ap21_1");
+        var workspace = VciSessionDocument.ReadLive(Workspace, project, ["Overview", "Other"]);
+        using var bridge = new VciSessionBridge(
+            () => null,
+            new VciDesktopOptions(
+                () => null,
+                () => null,
+                () => null,
+                PickCompiledGraphicsFolder: () => chosen,
+                CompiledGraphicsDecoder: _tool.CreateDecoder()
+            )
+        );
+        var epoch = Guid.NewGuid();
+        bridge.ChangeLiveAttachment(epoch);
+        var opened = JsonSerializer.SerializeToElement(
+            bridge.OpenHostWorkspace(workspace, new(epoch, project, "Panel", "HMI"))
+        );
+        var workspaceId = opened.GetProperty("WorkspaceId").GetGuid();
+        var picker = RpcRequest.Create(
+            "pick",
+            HostMethods.PickCompiledGraphicsFolder,
+            new { workspaceId }
+        );
+        var build = RpcRequest.Create(
+            "build",
+            HostMethods.BuildVciSession,
+            new
+            {
+                workspaceId,
+                selected = new[] { "Overview" },
+                excluded = Array.Empty<string>(),
+                includeCompiledGraphics = true,
+            }
+        );
+        Assert.True(bridge.PickCompiledGraphicsFolder(picker).Ok);
+        chosen = null;
+        Assert.True(bridge.PickCompiledGraphicsFolder(picker).Ok);
+        Assert.Equal(
+            saved,
+            bridge.Build(build).Result!.Value.GetProperty("compiledFolder").GetString()
+        );
+
+        var wrongClear = RpcRequest.Create(
+            "clear",
+            HostMethods.ClearCompiledGraphicsFolder,
+            new { workspaceId = Guid.NewGuid() }
+        );
+        Assert.False(bridge.ClearCompiledGraphicsFolder(wrongClear).Ok);
+        Assert.True(
+            bridge
+                .ClearCompiledGraphicsFolder(
+                    RpcRequest.Create(
+                        "clear",
+                        HostMethods.ClearCompiledGraphicsFolder,
+                        new { workspaceId }
+                    )
+                )
+                .Ok
+        );
+        Assert.Equal(
+            JsonValueKind.Null,
+            bridge.Build(build).Result!.Value.GetProperty("compiledFolder").ValueKind
+        );
+
+        chosen = saved;
+        Assert.True(bridge.PickCompiledGraphicsFolder(picker).Ok);
+        Directory.Move(saved, saved + "-moved");
+        var fallback = bridge.Build(build);
+        Assert.True(fallback.Ok, fallback.Error?.Message);
+        Assert.Equal(
+            JsonValueKind.Null,
+            fallback.Result!.Value.GetProperty("compiledFolder").ValueKind
+        );
+        Assert.Contains(
+            "no longer usable",
+            fallback.Result!.Value.GetProperty("compiledWarning").GetString()
+        );
+        bridge.ChangeLiveAttachment(Guid.NewGuid());
+        Assert.False(bridge.PickCompiledGraphicsFolder(picker).Ok);
+    }
+
+    private static string[] ReadInventoryCodes(string directory) =>
+        ReadCodes(directory, "reports/inventory.json");
+
+    private static string[] ReadGraphicsCodes(string directory) =>
+        ReadCodes(directory, GraphicsIndex.RelativePath);
+
+    private static string[] ReadCodes(string directory, string relativePath)
+    {
+        using var json = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(directory, relativePath))
+        );
+        return json
+            .RootElement.GetProperty("diagnostics")
+            .EnumerateArray()
+            .Select(issue => issue.GetProperty("code").GetString()!)
+            .ToArray();
+    }
+
+    [Fact]
     public void WritesWholeDeviceGraphicsAndFreshnessToASelectionArchive()
     {
         var source = PrepareCompiledProject();
@@ -415,6 +627,33 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
             new JsonSerializerOptions(JsonSerializerDefaults.Web)
         )!;
         return index.Diagnostics ?? [];
+    }
+
+    [Fact]
+    public void CompiledBundleRetainsMalformedSiblingDiagnosticWithoutJoiningIt()
+    {
+        const string malformed = "Demo/Hmi/Screens/Broken.screen.hmi.yml";
+        var saved = PrepareCompiledProject();
+        Put("workspace/" + malformed, "#Version: 2.0\nScreens: [");
+        Put("workspace/Other/Device/Screens/Broken.screen.hmi.yml", "#Version: 2.0\nScreens: [");
+        var session = VciSessionDocument.Read(Workspace);
+        Assert.Contains(session.Diagnostics, issue =>
+            issue.Path == malformed && issue.Code == "invalid-yaml"
+        );
+        var missing = Assert.Throws<ArgumentException>(() => session.Select([malformed], []));
+        Assert.Contains(malformed, missing.Message);
+        Assert.Contains("invalid", missing.Message, StringComparison.OrdinalIgnoreCase);
+        var folder = Path.Combine(_tool.Root, "valid-bundle");
+        session.Write(folder, ["Overview"], [], compiled: new(saved, _tool.CreateDecoder()));
+
+        using var report = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(folder, "reports", "inventory.json"))
+        );
+        var sibling = Assert.Single(
+            report.RootElement.GetProperty("diagnostics").EnumerateArray(),
+            issue => issue.GetProperty("code").GetString() == "invalid-yaml"
+        );
+        Assert.Equal(malformed, sibling.GetProperty("path").GetString());
     }
 
     private string PrepareCompiledProject(int graphicCollection = 257, int systemId = 3)
