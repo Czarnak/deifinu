@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { App } from "../src/App";
 import { readBundle } from "../src/bundle";
-import { BundleView } from "../src/components/BundleView";
+import { BundleView, graphicsSourceIssues } from "../src/components/BundleView";
 import { SystemCheck } from "../src/components/SystemCheck";
 import type { HostMode, HostTransport } from "../src/transport";
 import { exampleEntries, memoryEntries } from "./helpers";
@@ -125,6 +125,19 @@ describe("SystemCheck", () => {
 });
 
 describe("BundleView", () => {
+  it("shows compile-state graphics diagnostics as source issues", () => {
+    expect(
+      graphicsSourceIssues([
+        { code: "stale-compiled", message: "Older than the export." },
+        { code: "unsaved-compile", message: "I/0 has an unsaved compile." },
+        { code: "unnamed", message: "Graphic 7 has no name." },
+      ]),
+    ).toEqual([
+      { path: "graphics/index.json", message: "Older than the export." },
+      { path: "graphics/index.json", message: "I/0 has an unsaved compile." },
+    ]);
+  });
+
   it("summarises the opened bundle and lists its scenarios", async () => {
     const result = await readBundle(memoryEntries(exampleEntries()));
     if (!result.ok) throw new Error(result.errors.join("\n"));

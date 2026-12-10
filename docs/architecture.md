@@ -200,6 +200,11 @@ offers the same option through **Compiled project folder**. Both accept the proj
 the screen names match more than one device or when an older compile contains a different set of screens.
 `deifinu-cli graphics probe <Saved>` reports the device, compile time, tool version and neutral library entry count.
 
+Deifinu reads only `Saved` (decision Q58). A compile without saving goes to `IM/HMI/I/<device>/Context`. Saving
+moves it into `Saved`, but closing TIA Portal without saving leaves it behind as discarded work. When a device also
+has a `Context` folder, the graphics index gets an `unsaved-compile` diagnostic that asks the user to save the
+project in TIA Portal.
+
 The exporter runs the standalone WinCC Unified `RDF2XML.exe` on temporary copies. It uses its installed `Plugins`
 directory. `DEIFINU_RDF2XML_PATH` can point at an alternate installation of the tool. A running TIA Portal
 instance and its Openness interface are unnecessary. The compile timestamp is compared with the VCI screen

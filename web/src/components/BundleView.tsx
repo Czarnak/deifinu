@@ -1,5 +1,9 @@
 import { useMemo } from "react";
-import type { BundleInventory, BundleResourceCoverage, OpenedBundle } from "../bundle/types";
+import type {
+  BundleInventory,
+  BundleResourceCoverage,
+  OpenedBundle,
+} from "../bundle/types";
 import { createLiveResolver } from "../render/bindings";
 import { TagStore } from "../render/bindings/tagStore";
 import { normalizeBundle } from "../render/normalize";
@@ -11,10 +15,24 @@ import { ScreenInspector } from "./ScreenInspector";
 
 const text = strings.open;
 
+/** Graphics diagnostics about the compile itself, which concern every screen of the bundle. */
+const COMPILE_STATE_CODES = new Set(["stale-compiled", "unsaved-compile"]);
+
+export function graphicsSourceIssues(
+  diagnostics: readonly { code: string; message: string }[],
+): { path: string; message: string }[] {
+  return diagnostics
+    .filter(({ code }) => COMPILE_STATE_CODES.has(code))
+    .map(({ message }) => ({ path: "graphics/index.json", message }));
+}
+
 function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
   const model = useMemo(() => normalizeBundle(bundle), [bundle]);
   const live = useMemo(() => {
-    const resolver = createLiveResolver(new TagStore(bundle.tagTables, bundle.manifest.languages[0]), bundle.lists);
+    const resolver = createLiveResolver(
+      new TagStore(bundle.tagTables, bundle.manifest.languages[0]),
+      bundle.lists,
+    );
     prepareBundleTagAliases(model, resolver);
     return resolver;
   }, [bundle, model]);
@@ -22,13 +40,20 @@ function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
     ...bundle.sourceDiagnostics,
     ...(bundle.graphicsDiagnostics ?? []),
     ...(bundle.listDiagnostics ?? []),
-    ...(bundle.graphics?.diagnostics ?? []).filter(({ code }) => code === "stale-compiled")
-      .map(({ message }) => ({ path: "graphics/index.json", message })),
+    ...graphicsSourceIssues(bundle.graphics?.diagnostics ?? []),
   ];
   return (
-    <ScreenInspector screens={bundle.screens} faceplates={bundle.faceplates} model={model}
-      entries={bundle.entries} sourceIssues={sourceIssues} live={live} tagTables={bundle.tagTables}
-      scenarios={bundle.scenarios} schemaVersion={bundle.manifest.schemaVersion} />
+    <ScreenInspector
+      screens={bundle.screens}
+      faceplates={bundle.faceplates}
+      model={model}
+      entries={bundle.entries}
+      sourceIssues={sourceIssues}
+      live={live}
+      tagTables={bundle.tagTables}
+      scenarios={bundle.scenarios}
+      schemaVersion={bundle.manifest.schemaVersion}
+    />
   );
 }
 
@@ -49,7 +74,9 @@ function Resources({ coverage }: { coverage: BundleResourceCoverage }) {
       <h2 id="resources-heading">Resource coverage</h2>
       <p>
         {resourceScopes[coverage.scope]} · {coverage.referenceIssues}{" "}
-        {coverage.referenceIssues === 1 ? "reference issue" : "reference issues"}
+        {coverage.referenceIssues === 1
+          ? "reference issue"
+          : "reference issues"}
       </p>
       {coverage.languages.length > 0 && (
         <p>Resource languages · {coverage.languages.join(", ")}</p>
@@ -78,11 +105,26 @@ function Report({ inventory }: { inventory: BundleInventory }) {
         <section aria-labelledby="faceplate-coverage-heading">
           <h2 id="faceplate-coverage-heading">Faceplate coverage</h2>
           <dl>
-            <div><dt>Resolved instances</dt><dd>{faceplates.resolved}</dd></div>
-            <div><dt>Missing instances</dt><dd>{faceplates.missing}</dd></div>
-            <div><dt>Conflicts</dt><dd>{faceplates.conflicts}</dd></div>
-            <div><dt>Embedded definitions</dt><dd>{faceplates.types}</dd></div>
-            <div><dt>Missing graphics</dt><dd>{faceplates.missingGraphics}</dd></div>
+            <div>
+              <dt>Resolved instances</dt>
+              <dd>{faceplates.resolved}</dd>
+            </div>
+            <div>
+              <dt>Missing instances</dt>
+              <dd>{faceplates.missing}</dd>
+            </div>
+            <div>
+              <dt>Conflicts</dt>
+              <dd>{faceplates.conflicts}</dd>
+            </div>
+            <div>
+              <dt>Embedded definitions</dt>
+              <dd>{faceplates.types}</dd>
+            </div>
+            <div>
+              <dt>Missing graphics</dt>
+              <dd>{faceplates.missingGraphics}</dd>
+            </div>
           </dl>
         </section>
       )}
@@ -118,8 +160,12 @@ export function BundleView({ state }: { state: BundleState }) {
       {state.status === "ready" && (
         <>
           <BundleSummary bundle={state.bundle} />
-          {state.bundle.screens.length > 0 && <BundleInspector key={state.openId} bundle={state.bundle} />}
-          {state.bundle.inventory !== null && <Report inventory={state.bundle.inventory} />}
+          {state.bundle.screens.length > 0 && (
+            <BundleInspector key={state.openId} bundle={state.bundle} />
+          )}
+          {state.bundle.inventory !== null && (
+            <Report inventory={state.bundle.inventory} />
+          )}
         </>
       )}
     </>

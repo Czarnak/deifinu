@@ -76,6 +76,15 @@ internal sealed record CompiledGraphicsExport(
                 new("stale-compiled", "The compiled graphics are older than the VCI screen export.")
             );
         }
+        if (device.HasUnsavedCompile)
+        {
+            diagnostics.Add(
+                new(
+                    "unsaved-compile",
+                    $"{device.Device} also has a compile that is not saved (its Context folder). Deifinu reads only the saved compile; save the project in TIA Portal to include a newer one."
+                )
+            );
+        }
 
         var files = ImageLibraryFiles.Discover(device.SavedDirectory);
         IReadOnlyList<DecodedGraphic> images = [];

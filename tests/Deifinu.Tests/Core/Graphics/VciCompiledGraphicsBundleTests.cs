@@ -58,6 +58,7 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
         )!;
         Assert.Equal("I/2", index.Source.Device);
         Assert.Contains(index.Diagnostics!, issue => issue.Code == "stale-compiled");
+        Assert.DoesNotContain(index.Diagnostics!, issue => issue.Code == "unsaved-compile");
         Assert.Equal(
             new string?[] { null, "marker/blue", "marker:blue" },
             index.Graphics.Select(entry => entry.Name)
@@ -344,6 +345,34 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
                 ProtocolJson.SerializeLine(RpcRequest.Create("graphics-test", method, parameters))
             )!
         );
+
+    [Fact]
+    public void AnUnsavedCompileNextToSavedIsReportedButNotRead()
+    {
+        // TIA Portal leaves I/<n>/Context behind when it closes without saving (live-Openness Q58).
+        var saved = PrepareCompiledProject();
+        Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(saved)!, "Context"));
+        var archivePath = Path.Combine(_tool.Root, "unsaved.deifinu");
+
+        VciBundleArchive.WriteWithReport(
+            VciSessionDocument.Read(Workspace),
+            archivePath,
+            ["Overview"],
+            [],
+            registry: null,
+            new VciCompiledGraphicsOptions(saved, _tool.CreateDecoder())
+        );
+
+        using var archive = ZipFile.OpenRead(archivePath);
+        using var indexStream = archive.GetEntry(GraphicsIndex.RelativePath)!.Open();
+        var index = JsonSerializer.Deserialize<GraphicsIndex>(
+            indexStream,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        )!;
+        var issue = Assert.Single(index.Diagnostics!, issue => issue.Code == "unsaved-compile");
+        Assert.Contains("I/2", issue.Message);
+        Assert.Contains("save the project in TIA Portal", issue.Message);
+    }
 
     private string PrepareCompiledProject(int graphicCollection = 257, int systemId = 3)
     {

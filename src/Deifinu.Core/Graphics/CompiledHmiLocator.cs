@@ -13,6 +13,12 @@ public sealed record CompiledHmiDevice(
 {
     public IReadOnlyList<CompiledGraphicName> GraphicNames { get; init; } = [];
 
+    /// <summary>
+    /// True when the device folder also holds <c>Context</c>: a compile that was never saved. TIA Portal leaves it
+    /// behind when it closes without saving, so it may be discarded work; only <c>Saved</c> is read.
+    /// </summary>
+    public bool HasUnsavedCompile { get; init; }
+
     /// <summary>The object ID of the device's GraphicCollection, which differs between devices.</summary>
     public int GraphicCollectionId { get; init; } = DefaultGraphicCollectionId;
 
@@ -258,6 +264,7 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
             : CompiledHmiDevice.DefaultGraphicCollectionId;
         return device with
         {
+            HasUnsavedCompile = Directory.Exists(Path.Combine(deviceDirectory.FullName, "Context")),
             GraphicCollectionId = graphicCollectionId,
             GraphicNames = elementNames
                 .Where(entry => entry.ObjectId == graphicCollectionId)
