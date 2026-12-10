@@ -31,6 +31,8 @@ internal static class Program
         {
             [WorkerMethods.SessionAttach] = (request, context) =>
                 session.Attach(ProtocolJson.ReadParams<SessionAttachParams>(request), context),
+            [WorkerMethods.HmiExport] = (request, context) =>
+                session.Export(ProtocolJson.ReadParams<HmiExportParams>(request), context),
         };
         WorkerLoop.Run(input, output, new WorkerDispatcher(new OpennessPortalLister(), handlers));
     }

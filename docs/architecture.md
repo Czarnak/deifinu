@@ -105,6 +105,18 @@ Live methods (step L1 of the live-Openness plan):
 - Its codes: `target_not_found` (no such process, no user interface, or another project open), `project_not_visible`
   (TIA Portal shows the project but gives Openness an empty project list, as when the project uses products that are
   not installed), `openness_access_denied`, `session_lost` and `not_attached`.
+- `hmi.export` (step L6) takes `{"processId","projectPath","device","screens","allScreens","tags","scripts","workFolder"}`
+  and returns
+  `{"deviceName","softwareName","devicePath","availableScreens":[{"name","group"}],"notFound","isModified","warnings","manifest"}`.
+  `device` is a Unified device name or its HMI software name. The worker writes the chosen
+  screens, the tag tables and the global scripts into the empty work folder with the read-only Openness `Export`
+  methods, laid out like the TIA Portal UI's VCI export (`<device>/Screens/<group>/...`, `<device>/HMI tags/...`,
+  `<device>/Scripts/...`; a PC station adds its HMI software folder). Openness writes tag tables without the
+  `TagTables:` wrapper of the VCI export; the worker restores it, so both exports are byte-identical. Unknown screen
+  names come back in `notFound`; an unknown device is `target_not_found`.
+- The host (`LiveVciExport`) calls `hmi.export` again for each screen that an exported screen shows in a screen
+  window or pop-up but that is not exported yet, until none is missing, then reads the result as a VCI workspace.
+  `deifinu-cli vci bundle --live` writes the bundle from it, taking graphics from the project's compiled folder.
 
 Siemens assemblies are resolved at run time from the local TIA Portal installation by an assembly resolver. They
 are never copied into the repository or the product.

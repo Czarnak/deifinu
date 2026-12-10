@@ -1,0 +1,210 @@
+using Deifinu.Cli;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
+using Deifinu.Tests.Core;
+using Xunit;
+
+namespace Deifinu.Tests.Cli;
+
+public sealed class CliLiveBundleTests : IDisposable
+{
+    private const string Project = @"C:\Projects\Plant\Plant.ap21_1";
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-live-bundle-");
+    private readonly StringWriter _output = new();
+    private readonly StringWriter _error = new();
+    private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
+    private readonly List<HmiExportParams> _exports = [];
+
+    public CliLiveBundleTests()
+    {
+        _workers.Lister.Result = new ListPortalsResult
+        {
+            Portals =
+            {
+                new PortalInfo
+                {
+                    ProcessId = 42,
+                    ProjectPath = Project,
+                    Mode = "WithUserInterface",
+                },
+            },
+        };
+        _workers.Handlers[WorkerMethods.SessionAttach] = (request, _) =>
+            new SessionAttachResult
+            {
+                ProcessId = 42,
+                ProjectPath = Project,
+                Devices =
+                {
+                    new LiveHmiDevice
+                    {
+                        DeviceName = "Panel_1",
+                        SoftwareName = "HMI_RT_1",
+                        ScreenCount = 2,
+                    },
+                },
+            };
+        _workers.Handlers[WorkerMethods.HmiExport] = (request, context) =>
+        {
+            var parameters = ProtocolJson.ReadParams<HmiExportParams>(request);
+            _exports.Add(parameters);
+            var result = new HmiExportResult
+            {
+                DeviceName = "Panel_1",
+                SoftwareName = "HMI_RT_1",
+                DevicePath = "Panel_1",
+                AvailableScreens =
+                {
+                    new LiveScreen { Name = "Main" },
+                    new LiveScreen { Name = "Other" },
+                },
+            };
+            foreach (var name in new[] { "Main", "Other" })
+            {
+                if (parameters.AllScreens || parameters.Screens.Contains(name))
+                {
+                    var path = Path.Combine(
+                        parameters.WorkFolder,
+                        "Panel_1",
+                        "Screens",
+                        name + ".screen.hmi.yml"
+                    );
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    File.WriteAllText(
+                        path,
+                        $"#Version: 2.0\nScreens:\n  {name}:\n    ObjectType: HmiScreen\n"
+                    );
+                    context.Report(1, 1, "Screen " + name);
+                }
+            }
+
+            result.NotFound.AddRange(
+                parameters.Screens.Where(name => name is not "Main" and not "Other")
+            );
+            result.Manifest = WorkFolderManifest.Describe(parameters.WorkFolder);
+            return result;
+        };
+    }
+
+    [Fact]
+    public void ALiveBundleParses()
+    {
+        var command = CliParser.Parse([
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--device",
+            "Panel_1",
+            @"C:\Out\b",
+            "--screen",
+            "Main",
+            "--keep-export",
+            @"C:\Out\export",
+            "--zip",
+        ]);
+
+        Assert.Equal(CliCommandKind.VciBundleLive, command.Kind);
+        Assert.Equal(new LiveOptions(42, null, "Panel_1", @"C:\Out\export"), command.LiveOptions);
+        Assert.Equal(@"C:\Out\b", command.BundleOptions!.Destination);
+        Assert.Equal(["Main"], command.BundleOptions.Selected);
+        Assert.True(command.BundleOptions.Zip);
+    }
+
+    [Theory]
+    [InlineData("vci", "bundle", "--live", "--device", "D", "out")]
+    [InlineData("vci", "bundle", "--live", "--pid", "1", "out")]
+    [InlineData("vci", "bundle", "--live", "--pid", "1", "--device", "D")]
+    [InlineData("vci", "bundle", "--live", "--pid", "1", "--device", "D", "out", "extra")]
+    [InlineData("vci", "bundle", "--live", "--pid", "1", "--device", "D", "out", "--exclude", "X")]
+    [InlineData("vci", "bundle", "--live", "--pid", "1", "--device", "D", "--device", "E", "out")]
+    [InlineData("vci", "bundle", "--live", "--pid", "1", "--device", "D", "out", "--keep-export")]
+    public void InvalidLiveBundlesAreUsageErrors(params string[] args)
+    {
+        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(args).Kind);
+    }
+
+    [Fact]
+    public async Task ALiveBundleExportsTheSelectedScreensAndWritesTheBundle()
+    {
+        var destination = Path.Combine(_root.FullName, "bundle");
+        var export = Path.Combine(_root.FullName, "export");
+
+        var code = await Run(
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--device",
+            "HMI_RT_1",
+            destination,
+            "--screen",
+            "Main",
+            "--keep-export",
+            export
+        );
+
+        Assert.Equal(0, code);
+        var call = Assert.Single(_exports);
+        Assert.Equal("HMI_RT_1", call.Device);
+        Assert.Equal(["Main"], call.Screens);
+        Assert.True(File.Exists(Path.Combine(export, "Panel_1", "Screens", "Main.screen.hmi.yml")));
+        Assert.True(Directory.Exists(destination));
+        var output = _output.ToString();
+        Assert.Contains("Exported 1 screen of Panel_1 (HMI_RT_1)", output);
+        Assert.Contains($"Bundle written to {destination}", output);
+        Assert.Contains("No compiled HMI folder", _error.ToString());
+    }
+
+    [Fact]
+    public async Task AnUnknownDeviceIsAnErrorBeforeExporting()
+    {
+        var code = await Run(
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--device",
+            "Nope",
+            Path.Combine(_root.FullName, "bundle")
+        );
+
+        Assert.Equal(1, code);
+        Assert.Contains("No WinCC Unified device or HMI software named 'Nope'", _error.ToString());
+        Assert.Contains("Panel_1 (HMI_RT_1)", _error.ToString());
+        Assert.Empty(_exports);
+    }
+
+    [Fact]
+    public async Task AnUnknownScreenIsAnError()
+    {
+        var code = await Run(
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--device",
+            "Panel_1",
+            Path.Combine(_root.FullName, "bundle"),
+            "--screen",
+            "Nope"
+        );
+
+        Assert.Equal(1, code);
+        Assert.Contains("Panel_1 has no screen named: Nope", _error.ToString());
+    }
+
+    public void Dispose()
+    {
+        _workers.Dispose();
+        _root.Delete(recursive: true);
+    }
+
+    private Task<int> Run(params string[] args) =>
+        new CliApp(() => new(), _workers, _output, _error).RunAsync(args);
+}

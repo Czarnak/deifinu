@@ -37,6 +37,10 @@
       Link="WorkerDispatch\%(Filename)%(Extension)"
     />
     <Compile
+      Include="..\..\src\Deifinu.Worker\Export\*.cs"
+      Link="WorkerExport\%(Filename)%(Extension)"
+    />
+    <Compile
       Include="..\..\src\Deifinu.Worker\Openness\OpennessDirectory.cs"
       Link="WorkerOpenness\OpennessDirectory.cs"
     />

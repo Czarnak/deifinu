@@ -22,6 +22,36 @@ internal static class VciScreenDependencyResolver
         return screens.Select(screen => Resolve(screen, byScope[screen.Scope])).ToArray();
     }
 
+    /// <summary>
+    /// Screen names that screens reference but that no screen of their device or folder has. Computed and
+    /// unsupported targets are not included.
+    /// </summary>
+    public static IReadOnlySet<string> MissingTargets(IReadOnlyList<VciScreenPackage> packages)
+    {
+        var screens = packages.Select(ReadScreen).OfType<Screen>().ToArray();
+        var names = screens
+            .GroupBy(screen => screen.Scope, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                    group.Select(screen => screen.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                StringComparer.OrdinalIgnoreCase
+            );
+        var missing = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var screen in screens)
+        {
+            foreach (var reference in References(screen))
+            {
+                if (reference.Target is { } target && !names[screen.Scope].Contains(target))
+                {
+                    missing.Add(target);
+                }
+            }
+        }
+
+        return missing;
+    }
+
     private static Screen? ReadScreen(VciScreenPackage package)
     {
         var entries = VciSourceReader.Mapping(package.Screen.Document, "Screens")?.Children;

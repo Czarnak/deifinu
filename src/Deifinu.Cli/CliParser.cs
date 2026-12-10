@@ -7,6 +7,7 @@ public enum CliCommandKind
     WorkerListPortals,
     VciInventory,
     VciBundle,
+    VciBundleLive,
     GraphicsProbe,
     FaceplatesAdd,
     FaceplatesList,
@@ -27,7 +28,14 @@ public sealed record CliCommand(
 );
 
 /// <summary>Which running TIA Portal to attach to; without a project path, the one it has open.</summary>
-public sealed record LiveOptions(int ProcessId, string? ProjectPath = null);
+/// <param name="Device">For a live bundle: the Unified device or HMI software name.</param>
+/// <param name="KeepExport">For a live bundle: where to keep the exported VCI workspace.</param>
+public sealed record LiveOptions(
+    int ProcessId,
+    string? ProjectPath = null,
+    string? Device = null,
+    string? KeepExport = null
+);
 
 public sealed record VciBundleOptions(
     string Destination,
@@ -63,6 +71,7 @@ public static class CliParser
                 Json: true,
                 WorkspacePath: path
             ),
+            ["vci", "bundle", "--live", .. var options] => ParseLiveBundle(options),
             ["vci", "bundle", var source, var destination, .. var options]
                 when IsPathArgument(source) && IsPathArgument(destination) => ParseVciBundle(
                 source,
@@ -143,6 +152,84 @@ public static class CliParser
         return processId is { } pid
             ? new(kind, Json: json, LiveOptions: new(pid, project))
             : new(CliCommandKind.Invalid);
+    }
+
+    private static CliCommand ParseLiveBundle(IReadOnlyList<string> options)
+    {
+        int? processId = null;
+        string? project = null;
+        string? device = null;
+        string? keep = null;
+        string? destination = null;
+        var rest = new List<string>();
+        for (var i = 0; i < options.Count; i++)
+        {
+            var option = options[i];
+            var value = i + 1 < options.Count ? options[i + 1] : null;
+            switch (option)
+            {
+                case "--pid"
+                    when processId is null
+                        && int.TryParse(
+                            value,
+                            System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            out var parsed
+                        )
+                        && parsed > 0:
+                    processId = parsed;
+                    i++;
+                    break;
+                case "--project" when project is null && value is not null && IsPathArgument(value):
+                    project = value;
+                    i++;
+                    break;
+                case "--device" when device is null && value is not null && IsPathArgument(value):
+                    device = value;
+                    i++;
+                    break;
+                case "--keep-export"
+                    when keep is null && value is not null && IsPathArgument(value):
+                    keep = value;
+                    i++;
+                    break;
+                case "--pid" or "--project" or "--device" or "--keep-export":
+                    return new(CliCommandKind.Invalid);
+                case "--zip":
+                    rest.Add(option);
+                    break;
+                case "--screen" or "--exclude" or "--registry" or "--compiled":
+                    rest.Add(option);
+                    if (value is not null)
+                    {
+                        rest.Add(value);
+                        i++;
+                    }
+                    break;
+                default:
+                    if (destination is not null || !IsPathArgument(option))
+                    {
+                        return new(CliCommandKind.Invalid);
+                    }
+                    destination = option;
+                    break;
+            }
+        }
+
+        if (processId is not { } pid || device is null || destination is null)
+        {
+            return new(CliCommandKind.Invalid);
+        }
+
+        var bundle = ParseVciBundle("(live)", destination, rest);
+        return bundle.Kind == CliCommandKind.Invalid
+            ? bundle
+            : bundle with
+            {
+                Kind = CliCommandKind.VciBundleLive,
+                WorkspacePath = null,
+                LiveOptions = new(pid, project, device, keep),
+            };
     }
 
     private static CliCommand ParseVciBundle(

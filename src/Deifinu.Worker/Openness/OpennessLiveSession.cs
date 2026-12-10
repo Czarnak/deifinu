@@ -8,6 +8,7 @@ using System.Runtime.CompilerServices;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Worker.Dispatch;
+using Deifinu.Worker.Export;
 using Siemens.Engineering;
 using Siemens.Engineering.HmiUnified;
 using Siemens.Engineering.HmiUnified.UI.ScreenGroup;
@@ -29,6 +30,31 @@ internal sealed class OpennessLiveSession : IDisposable
     {
         var projectPath = LiveSessionRules.Validate(parameters);
         return Guard(() => AttachAndList(parameters.ProcessId, projectPath, context));
+    }
+
+    /// <summary>
+    /// Exports screens, and on request tag tables and scripts, of one Unified device into the work folder, laid
+    /// out like the TIA Portal UI's VCI export. Uses only the read-only Export methods.
+    /// </summary>
+    public HmiExportResult Export(HmiExportParams parameters, RequestContext context)
+    {
+        var projectPath = LiveSessionRules.Validate(
+            new SessionAttachParams
+            {
+                ProcessId = parameters.ProcessId,
+                ProjectPath = parameters.ProjectPath,
+            }
+        );
+        if (string.IsNullOrWhiteSpace(parameters.Device))
+        {
+            throw new WorkerRequestException(
+                ErrorCodes.InvalidRequest,
+                "\"device\" must name a WinCC Unified device or its HMI software."
+            );
+        }
+
+        var workFolder = WorkFolder.Require(parameters.WorkFolder);
+        return Guard(() => ExportFrom(parameters, projectPath, workFolder, context));
     }
 
     /// <summary>Detaches. The TIA Portal and its project stay as they are.</summary>
@@ -99,21 +125,7 @@ internal sealed class OpennessLiveSession : IDisposable
         RequestContext context
     )
     {
-        if (
-            _attachment is { } current
-            && current.ProcessId == processId
-            && LiveSessionRules.SameProject(current.ProjectPath, projectPath)
-        )
-        {
-            CheckIdentity(current);
-        }
-        else
-        {
-            Detach();
-            _attachment = Open(processId, projectPath);
-        }
-
-        var attachment = _attachment!;
+        var attachment = Ensure(processId, projectPath);
         var result = new SessionAttachResult
         {
             ProcessId = attachment.ProcessId,
@@ -133,6 +145,98 @@ internal sealed class OpennessLiveSession : IDisposable
         }
 
         return result;
+    }
+
+    /// <summary>The attachment to this process and project: the current one if it still holds, else a new one.</summary>
+    private Attachment Ensure(int processId, string projectPath)
+    {
+        if (
+            _attachment is { } current
+            && current.ProcessId == processId
+            && LiveSessionRules.SameProject(current.ProjectPath, projectPath)
+        )
+        {
+            CheckIdentity(current);
+        }
+        else
+        {
+            Detach();
+            _attachment = Open(processId, projectPath);
+        }
+
+        return _attachment!;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private HmiExportResult ExportFrom(
+        HmiExportParams parameters,
+        string projectPath,
+        string workFolder,
+        RequestContext context
+    )
+    {
+        var attachment = Ensure(parameters.ProcessId, projectPath);
+        var wasModified = attachment.Project.IsModified;
+        var warnings = new List<string>();
+        if (wasModified)
+        {
+            warnings.Add(LiveSessionRules.UnsavedChangesWarning);
+        }
+
+        var found = AllDevices(attachment.Project)
+            .SelectMany(device =>
+                UnifiedSoftware(device.DeviceItems, warnings)
+                    .Select(entry => (Device: device, entry.Host, entry.Software))
+            )
+            .ToList();
+        var matches = found
+            .Where(entry =>
+                entry.Device.Name == parameters.Device || entry.Software.Name == parameters.Device
+            )
+            .ToList();
+        if (matches.Count == 0)
+        {
+            throw LiveSessionRules.DeviceNotFound(
+                parameters.Device,
+                found.Select(entry => $"{entry.Device.Name} ({entry.Software.Name})").ToList()
+            );
+        }
+
+        if (matches.Count > 1)
+        {
+            throw LiveSessionRules.DeviceAmbiguous(parameters.Device);
+        }
+
+        var (device, _, software) = matches[0];
+        var result = new HmiExportResult
+        {
+            DeviceName = device.Name,
+            SoftwareName = software.Name,
+            DevicePath = HmiExportPlan.DevicePath(device.Name, software.Name, DeviceType(device)),
+            IsModified = wasModified,
+        };
+        OpennessHmiExport.Run(software, parameters, workFolder, result, context);
+        result.Warnings.InsertRange(0, warnings);
+        if (!wasModified && attachment.Project.IsModified)
+        {
+            result.Warnings.Add(LiveSessionRules.BecameModifiedWarning);
+        }
+
+        result.Manifest = WorkFolderManifest.Describe(workFolder);
+        return result;
+    }
+
+    private static string? DeviceType(Device device)
+    {
+        try
+        {
+            return device.TypeIdentifier;
+        }
+        catch (EngineeringException exception)
+            when (exception is not EngineeringObjectDisposedException)
+        {
+            return null;
+        }
     }
 
     private static Attachment Open(int processId, string projectPath)

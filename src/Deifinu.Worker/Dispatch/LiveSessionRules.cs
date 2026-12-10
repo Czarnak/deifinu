@@ -16,8 +16,9 @@ public static class LiveSessionRules
         + "group, sign out and in again, then retry.";
 
     public const string UnsavedChangesWarning =
-        "The project has unsaved changes. A live read sees them; the compiled folder used for graphics "
-        + "may not, until you compile again.";
+        "The project has unsaved changes. A live read sees them, but graphics and lists come from the last "
+        + "compile of the saved project (IM\\HMI\\I\\<n>\\Saved): a compile without saving goes to a separate "
+        + "folder until you save.";
 
     public const string BecameModifiedWarning =
         "The project became modified while Deifinu read it. Close it without saving if you did not change it "
@@ -70,6 +71,24 @@ public static class LiveSessionRules
             return false;
         }
     }
+
+    /// <param name="devices">The Unified devices there are, as "device (software)".</param>
+    public static WorkerRequestException DeviceNotFound(
+        string requested,
+        IReadOnlyList<string> devices
+    ) =>
+        new(
+            ErrorCodes.TargetNotFound,
+            $"The project has no WinCC Unified device or HMI software named '{requested}'. Devices: "
+                + (devices.Count == 0 ? "(none)" : string.Join(", ", devices))
+                + "."
+        );
+
+    public static WorkerRequestException DeviceAmbiguous(string requested) =>
+        new(
+            ErrorCodes.InvalidRequest,
+            $"More than one WinCC Unified device or HMI software is named '{requested}'. Name the device instead."
+        );
 
     public static WorkerRequestException ProcessNotFound(int processId) =>
         new(

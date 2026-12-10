@@ -33,6 +33,10 @@ public sealed class CliApp(
               [--exclude <name-or-relative-path>]... [--registry <registry-directory>]
               [--compiled <project-or-Saved>] [--zip]
               Write an offline session bundle.
+          deifinu-cli vci bundle --live --pid <process-id> [--project <path>] --device <name> <destination>
+              [--screen <name>]... [--exclude <name>]... [--registry <registry-directory>]
+              [--compiled <project-or-Saved>] [--zip] [--keep-export <folder>]
+              Export the device's screens from a running TIA Portal (read only), then write the bundle.
           deifinu-cli graphics probe <Saved>   Inspect a compiled Unified HMI device offline.
           deifinu-cli faceplates add <registry-directory> <capture-directory>
           deifinu-cli faceplates list <registry-directory> [--json]
@@ -44,6 +48,9 @@ public sealed class CliApp(
         With --screen, use --exclude to omit automatically added screens.
         Use --zip with a new .deifinu file path. Folder export is the default.
         Use --compiled to include graphics and resource lists for the selected VCI HMI device.
+        A live bundle exports the selected screens and the screens they show, plus tag tables and
+        scripts (about 3 s per screen), and takes graphics from the project's compiled folder unless
+        --compiled names another. --keep-export keeps the exported VCI workspace in a new folder.
         Live commands attach to the project already open in that TIA Portal (default) or check that
         --project is the one open. They never open, save or close a project.
 
@@ -66,6 +73,9 @@ public sealed class CliApp(
             case CliCommandKind.VciBundle
                 when command is { WorkspacePath: { } source, BundleOptions: { } options }:
                 return WriteVciBundle(source, options);
+            case CliCommandKind.VciBundleLive
+                when command is { LiveOptions: { Device: { } } live, BundleOptions: { } options }:
+                return await LiveBundleAsync(live, options);
             case CliCommandKind.GraphicsProbe when command.CompiledPath is { } compiledPath:
                 return await GraphicsProbeAsync(compiledPath);
             case CliCommandKind.FaceplatesAdd
@@ -385,6 +395,128 @@ public sealed class CliApp(
             output.WriteLine(
                 $"{device.DeviceName}  {device.SoftwareName}  {device.TypeIdentifier ?? "(type unknown)"}  {device.ScreenCount} screens"
             );
+        }
+    }
+
+    private async Task<int> LiveBundleAsync(LiveOptions live, VciBundleOptions options)
+    {
+        using var client = new WorkerClient(workers);
+        DirectoryInfo? scratch = null;
+        try
+        {
+            var projectPath = live.ProjectPath ?? await OpenProjectAsync(client, live.ProcessId);
+            output.WriteLine(
+                $"Attaching to TIA Portal {live.ProcessId}. If TIA Portal asks whether to allow access, answer there."
+            );
+            var attached = await client.CallAsync<SessionAttachResult>(
+                WorkerMethods.SessionAttach,
+                new SessionAttachParams { ProcessId = live.ProcessId, ProjectPath = projectPath },
+                AttachTimeout
+            );
+            var device = attached.Devices.FirstOrDefault(candidate =>
+                candidate.DeviceName == live.Device || candidate.SoftwareName == live.Device
+            );
+            if (device is null)
+            {
+                var devices = attached.Devices.Select(d => $"{d.DeviceName} ({d.SoftwareName})");
+                error.WriteLine(
+                    $"Error: No WinCC Unified device or HMI software named '{live.Device}'. Devices: {string.Join(", ", devices)}."
+                );
+                return Failure;
+            }
+
+            string workspace;
+            if (live.KeepExport is { } keep)
+            {
+                workspace = keep;
+            }
+            else
+            {
+                scratch = Directory.CreateTempSubdirectory("deifinu-live-");
+                workspace = Path.Combine(scratch.FullName, "workspace");
+            }
+
+            var progress = new Progress<WorkerProgress>(step =>
+            {
+                if (step.Message is { } message)
+                {
+                    output.WriteLine($"  {step.Done + 1}/{step.Total}: {message}");
+                }
+            });
+            var export = await LiveVciExport.ExportAsync(
+                client,
+                new LiveVciExportOptions(
+                    live.ProcessId,
+                    projectPath,
+                    live.Device!,
+                    options.Selected,
+                    options.Excluded,
+                    device.ScreenCount
+                ),
+                workspace,
+                progress
+            );
+            foreach (var warning in attached.Warnings.Union(export.Warnings))
+            {
+                error.WriteLine($"Warning: {warning}");
+            }
+
+            if (export.NotFound.Count > 0)
+            {
+                error.WriteLine(
+                    $"Error: {export.DeviceName} has no screen named: {string.Join(", ", export.NotFound)}."
+                );
+                return Failure;
+            }
+
+            var count = export.ExportedScreens.Count;
+            output.WriteLine(
+                $"Exported {count} screen{(count == 1 ? "" : "s")} of {export.DeviceName} ({export.SoftwareName})."
+            );
+            if (live.KeepExport is not null)
+            {
+                output.WriteLine($"VCI workspace kept in {export.WorkspacePath}");
+            }
+
+            var compiled = options.CompiledPath;
+            var projectDirectory = Path.GetDirectoryName(projectPath)!;
+            if (
+                compiled is null
+                && Directory.Exists(Path.Combine(projectDirectory, "IM", "HMI", "I"))
+            )
+            {
+                compiled = projectDirectory;
+            }
+            else if (compiled is null)
+            {
+                error.WriteLine(
+                    $"Warning: No compiled HMI folder in '{projectDirectory}'. The bundle has no graphics or resource lists."
+                );
+            }
+
+            var exported = export.ExportedScreens.ToHashSet(StringComparer.Ordinal);
+            return WriteVciBundle(
+                export.WorkspacePath,
+                options with
+                {
+                    Excluded = options.Excluded.Where(exported.Contains).ToArray(),
+                    CompiledPath = compiled,
+                }
+            );
+        }
+        catch (WorkerException exception)
+        {
+            error.WriteLine($"Error ({exception.Code}): {exception.Message}");
+            return Failure;
+        }
+        catch (Exception exception) when (IsFileError(exception))
+        {
+            error.WriteLine($"Error exporting from TIA Portal: {exception.Message}");
+            return Failure;
+        }
+        finally
+        {
+            scratch?.Delete(recursive: true);
         }
     }
 
