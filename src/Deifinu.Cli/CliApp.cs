@@ -13,7 +13,8 @@ public sealed class CliApp(
     Func<DoctorResult> runDoctor,
     IWorkerConnectionFactory workers,
     TextWriter output,
-    TextWriter error
+    TextWriter error,
+    TextReader? input = null
 )
 {
     private const int Success = 0;
@@ -42,6 +43,11 @@ public sealed class CliApp(
           deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
           deifinu-cli live devices --pid <process-id> [--project <path>] [--json]
               Attach to a running TIA Portal (read only) and list its WinCC Unified devices.
+          deifinu-cli live probe-defaults --pid <process-id> [--project <path>] --device <name>
+              --allow-project-changes <destination>
+              CHANGES THE PROJECT: creates a scratch screen with one item of each type, writes their
+              default properties to <destination>/defaults.json and deletes the screen. Use a
+              disposable project and close it without saving afterwards. Asks for confirmation.
 
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
@@ -96,6 +102,8 @@ public sealed class CliApp(
                 return await WithWorkerAsync(client =>
                     LiveDevicesAsync(client, live, command.Json)
                 );
+            case CliCommandKind.LiveProbeDefaults when command.LiveOptions is { } probe:
+                return await ProbeDefaultsAsync(probe);
             case CliCommandKind.Help:
                 output.WriteLine(Usage);
                 return Success;
@@ -502,6 +510,120 @@ public sealed class CliApp(
         finally
         {
             scratch?.Delete(recursive: true);
+        }
+    }
+
+    // Creating items and reading every attribute takes a few seconds each; attaching may wait for the access prompt.
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMinutes(10);
+
+    private async Task<int> ProbeDefaultsAsync(LiveOptions probe)
+    {
+        if (!probe.AllowProjectChanges)
+        {
+            error.WriteLine(
+                "Error: probe-defaults creates and deletes a screen, which leaves the project modified. "
+                    + "Run it only in a disposable project, and pass --allow-project-changes."
+            );
+            return UsageError;
+        }
+
+        var destination = Path.GetFullPath(probe.Destination!);
+        if (
+            File.Exists(destination)
+            || Directory.Exists(destination)
+                && Directory.EnumerateFileSystemEntries(destination).Any()
+        )
+        {
+            error.WriteLine($"Error: '{destination}' must be a new or empty folder.");
+            return Failure;
+        }
+
+        using var client = new WorkerClient(workers);
+        var created = false;
+        try
+        {
+            var projectPath = probe.ProjectPath
+                ?? await LiveTia.OpenProjectAsync(client, probe.ProcessId);
+            output.WriteLine(
+                $"This creates a screen in '{projectPath}' on {probe.Device}, reads its items and deletes it again. "
+                    + "The project stays modified: close it without saving afterwards."
+            );
+            output.Write("Type yes to continue: ");
+            if (input?.ReadLine()?.Trim() != "yes")
+            {
+                output.WriteLine();
+                error.WriteLine("Cancelled. The project was not changed.");
+                return Failure;
+            }
+
+            output.WriteLine(
+                $"Attaching to TIA Portal {probe.ProcessId}. If TIA Portal asks whether to allow access, answer there."
+            );
+            await LiveTia.AttachAsync(client, probe.ProcessId, projectPath);
+            created = !Directory.Exists(destination);
+            Directory.CreateDirectory(destination);
+            var progress = new Progress<WorkerProgress>(step =>
+            {
+                if (step.Message is { } message)
+                {
+                    output.WriteLine($"  {step.Done + 1}/{step.Total}: {message}");
+                }
+            });
+            var result = await client.CallAsync<HmiDefaultsProbeResult>(
+                WorkerMethods.HmiProbeDefaults,
+                new HmiDefaultsProbeParams
+                {
+                    ProcessId = probe.ProcessId,
+                    ProjectPath = projectPath,
+                    Device = probe.Device!,
+                    AllowProjectChanges = true,
+                    WorkFolder = destination,
+                },
+                ProbeTimeout,
+                progress
+            );
+            created = false;
+            foreach (var warning in result.Warnings.Concat(result.Failed))
+            {
+                error.WriteLine($"Warning: {warning}");
+            }
+
+            foreach (var problem in result.Manifest.Check(destination))
+            {
+                error.WriteLine($"Warning: {problem}");
+            }
+
+            var count = result.Probed.Count;
+            output.WriteLine(
+                $"Read {count} item type{(count == 1 ? "" : "s")} of {result.DeviceName} ({result.SoftwareName}) into {Path.Combine(destination, "defaults.json")}."
+            );
+            if (result.ScreenDeleted)
+            {
+                output.WriteLine($"Scratch screen {result.ScreenName} deleted.");
+            }
+
+            output.WriteLine("The project is modified now: close it in TIA Portal without saving.");
+            return result.ScreenDeleted ? Success : Failure;
+        }
+        catch (WorkerException exception)
+        {
+            error.WriteLine($"Error ({exception.Code}): {exception.Message}");
+            error.WriteLine(
+                "If the probe started, check the project for a DeifinuDefaultsProbe screen and close it without saving."
+            );
+            return Failure;
+        }
+        catch (Exception exception) when (IsFileError(exception))
+        {
+            error.WriteLine($"Error probing defaults: {exception.Message}");
+            return Failure;
+        }
+        finally
+        {
+            if (created && Directory.Exists(destination))
+            {
+                Directory.Delete(destination, recursive: true);
+            }
         }
     }
 

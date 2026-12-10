@@ -177,31 +177,7 @@ internal sealed class OpennessLiveSession : IDisposable
             warnings.Add(LiveSessionRules.UnsavedChangesWarning);
         }
 
-        var found = AllDevices(attachment.Project)
-            .SelectMany(device =>
-                UnifiedSoftware(device.DeviceItems, warnings)
-                    .Select(entry => (Device: device, entry.Host, entry.Software))
-            )
-            .ToList();
-        var matches = found
-            .Where(entry =>
-                entry.Device.Name == parameters.Device || entry.Software.Name == parameters.Device
-            )
-            .ToList();
-        if (matches.Count == 0)
-        {
-            throw LiveSessionRules.DeviceNotFound(
-                parameters.Device,
-                found.Select(entry => $"{entry.Device.Name} ({entry.Software.Name})").ToList()
-            );
-        }
-
-        if (matches.Count > 1)
-        {
-            throw LiveSessionRules.DeviceAmbiguous(parameters.Device);
-        }
-
-        var (device, _, software) = matches[0];
+        var (device, software) = FindDevice(attachment.Project, parameters.Device, warnings);
         var result = new HmiExportResult
         {
             DeviceName = device.Name,
@@ -218,6 +194,82 @@ internal sealed class OpennessLiveSession : IDisposable
 
         result.Manifest = WorkFolderManifest.Describe(workFolder);
         return result;
+    }
+
+    /// <summary>
+    /// Creates a scratch screen with one item of each probed type, reads every attribute and deletes the screen
+    /// again. It changes the project, so it runs only with <c>allowProjectChanges</c>, and never in a transaction.
+    /// </summary>
+    public HmiDefaultsProbeResult ProbeDefaults(
+        HmiDefaultsProbeParams parameters,
+        RequestContext context
+    )
+    {
+        DefaultsProbePlan.RequireAllowed(parameters);
+        var projectPath = LiveSessionRules.Validate(
+            new SessionAttachParams
+            {
+                ProcessId = parameters.ProcessId,
+                ProjectPath = parameters.ProjectPath,
+            }
+        );
+        var workFolder = WorkFolder.Require(parameters.WorkFolder);
+        return Guard(() => ProbeFrom(parameters, projectPath, workFolder, context));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private HmiDefaultsProbeResult ProbeFrom(
+        HmiDefaultsProbeParams parameters,
+        string projectPath,
+        string workFolder,
+        RequestContext context
+    )
+    {
+        var attachment = Ensure(parameters.ProcessId, projectPath);
+        var warnings = new List<string>();
+        var (device, software) = FindDevice(attachment.Project, parameters.Device, warnings);
+        var result = new HmiDefaultsProbeResult
+        {
+            DeviceName = device.Name,
+            SoftwareName = software.Name,
+            DeviceType = DeviceType(device),
+        };
+        result.Warnings.AddRange(warnings);
+        OpennessDefaultsProbe.Run(software, workFolder, result, context);
+        result.Manifest = WorkFolderManifest.Describe(workFolder);
+        return result;
+    }
+
+    /// <summary>The one Unified device whose device or HMI software has this name.</summary>
+    private static (Device Device, HmiSoftware Software) FindDevice(
+        Project project,
+        string name,
+        List<string> warnings
+    )
+    {
+        var found = AllDevices(project)
+            .SelectMany(device =>
+                UnifiedSoftware(device.DeviceItems, warnings)
+                    .Select(entry => (Device: device, entry.Software))
+            )
+            .ToList();
+        var matches = found
+            .Where(entry => entry.Device.Name == name || entry.Software.Name == name)
+            .ToList();
+        if (matches.Count == 0)
+        {
+            throw LiveSessionRules.DeviceNotFound(
+                name,
+                found.Select(entry => $"{entry.Device.Name} ({entry.Software.Name})").ToList()
+            );
+        }
+
+        if (matches.Count > 1)
+        {
+            throw LiveSessionRules.DeviceAmbiguous(name);
+        }
+
+        return matches[0];
     }
 
     private static string? DeviceType(Device device)

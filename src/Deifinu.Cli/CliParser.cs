@@ -13,6 +13,7 @@ public enum CliCommandKind
     FaceplatesList,
     FaceplatesSelect,
     LiveDevices,
+    LiveProbeDefaults,
     Help,
     Invalid,
 }
@@ -30,11 +31,15 @@ public sealed record CliCommand(
 /// <summary>Which running TIA Portal to attach to; without a project path, the one it has open.</summary>
 /// <param name="Device">For a live bundle: the Unified device or HMI software name.</param>
 /// <param name="KeepExport">For a live bundle: where to keep the exported VCI workspace.</param>
+/// <param name="Destination">For the defaults probe: the new or empty folder for its results.</param>
+/// <param name="AllowProjectChanges">For the defaults probe: the user allowed it to change the project.</param>
 public sealed record LiveOptions(
     int ProcessId,
     string? ProjectPath = null,
     string? Device = null,
-    string? KeepExport = null
+    string? KeepExport = null,
+    string? Destination = null,
+    bool AllowProjectChanges = false
 );
 
 public sealed record VciBundleOptions(
@@ -108,6 +113,7 @@ public static class CliParser
                 )
             ),
             ["live", "devices", .. var options] => ParseLive(CliCommandKind.LiveDevices, options),
+            ["live", "probe-defaults", .. var options] => ParseProbeDefaults(options),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };
@@ -151,6 +157,64 @@ public static class CliParser
 
         return processId is { } pid
             ? new(kind, Json: json, LiveOptions: new(pid, project))
+            : new(CliCommandKind.Invalid);
+    }
+
+    private static CliCommand ParseProbeDefaults(IReadOnlyList<string> options)
+    {
+        int? processId = null;
+        string? project = null;
+        string? device = null;
+        string? destination = null;
+        var allow = false;
+        for (var i = 0; i < options.Count; i++)
+        {
+            var option = options[i];
+            var value = i + 1 < options.Count ? options[i + 1] : null;
+            switch (option)
+            {
+                case "--pid"
+                    when processId is null
+                        && int.TryParse(
+                            value,
+                            System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            out var parsed
+                        )
+                        && parsed > 0:
+                    processId = parsed;
+                    i++;
+                    break;
+                case "--project" when project is null && value is not null && IsPathArgument(value):
+                    project = value;
+                    i++;
+                    break;
+                case "--device" when device is null && value is not null && IsPathArgument(value):
+                    device = value;
+                    i++;
+                    break;
+                case "--allow-project-changes" when !allow:
+                    allow = true;
+                    break;
+                case var path when destination is null && IsPathArgument(path):
+                    destination = path;
+                    break;
+                default:
+                    return new(CliCommandKind.Invalid);
+            }
+        }
+
+        return processId is { } pid && device is not null && destination is not null
+            ? new(
+                CliCommandKind.LiveProbeDefaults,
+                LiveOptions: new(
+                    pid,
+                    project,
+                    device,
+                    Destination: destination,
+                    AllowProjectChanges: allow
+                )
+            )
             : new(CliCommandKind.Invalid);
     }
 

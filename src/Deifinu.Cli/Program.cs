@@ -9,7 +9,8 @@ var app = new CliApp(
     () => DoctorRunner.CreateDefault().Run(),
     new ProcessWorkerConnectionFactory(),
     Console.IsOutputRedirected ? Utf8Writer(Console.OpenStandardOutput()) : Console.Out,
-    Console.IsErrorRedirected ? Utf8Writer(Console.OpenStandardError()) : Console.Error
+    Console.IsErrorRedirected ? Utf8Writer(Console.OpenStandardError()) : Console.Error,
+    Console.In
 );
 
 return await app.RunAsync(args);

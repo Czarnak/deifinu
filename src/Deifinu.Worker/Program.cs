@@ -33,6 +33,11 @@ internal static class Program
                 session.Attach(ProtocolJson.ReadParams<SessionAttachParams>(request), context),
             [WorkerMethods.HmiExport] = (request, context) =>
                 session.Export(ProtocolJson.ReadParams<HmiExportParams>(request), context),
+            [WorkerMethods.HmiProbeDefaults] = (request, context) =>
+                session.ProbeDefaults(
+                    ProtocolJson.ReadParams<HmiDefaultsProbeParams>(request),
+                    context
+                ),
         };
         WorkerLoop.Run(input, output, new WorkerDispatcher(new OpennessPortalLister(), handlers));
     }

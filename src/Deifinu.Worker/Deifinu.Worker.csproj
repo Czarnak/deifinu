@@ -35,6 +35,11 @@
     />
   </ItemGroup>
 
+  <!-- Openness attribute values use System.Drawing.Color (defaults probe). -->
+  <ItemGroup>
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+
   <!-- Never copied to the output: Siemens assemblies are resolved from the TIA installation. -->
   <ItemGroup>
     <Reference Include="Siemens.Engineering.Base">

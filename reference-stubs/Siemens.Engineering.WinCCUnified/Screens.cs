@@ -4,7 +4,9 @@
 // Siemens.Engineering.WinCCUnified.dll: HmiSoftware derives from Siemens.Engineering.HW.Software; Screens is
 // HmiScreenComposition and ScreenGroups is HmiScreenGroupComposition; HmiScreen takes Name from HmiScreenBase.
 // TagTables, TagTableGroups, Scripts and HmiScreen.Export were type-checked by a scratch compile against the
-// installed assembly; HmiScreen.Export returns IEnumerable<FileInfo>.
+// installed assembly; HmiScreen.Export returns IEnumerable<FileInfo>. For the defaults probe (reflection-checked):
+// HmiScreenComposition.Create(string), HmiScreen.ScreenItems (HmiScreenItemBaseComposition, whose generic
+// Create<T>(string) the worker calls by reflection) and Delete, declared on HmiScreenBase.
 #nullable disable // V21.1 net48 signatures have no nullable annotations.
 namespace Siemens.Engineering.HmiUnified
 {
@@ -41,13 +43,23 @@ namespace Siemens.Engineering.HmiUnified.UI.Base
         {
             get => throw new global::System.NotSupportedException();
         }
+
+        public void Delete() => throw new global::System.NotSupportedException();
     }
+
+    // Create<T>(string) is called by reflection, so the item types need no declarations.
+    public abstract class HmiScreenItemBaseComposition { }
 }
 
 namespace Siemens.Engineering.HmiUnified.UI.Screens
 {
     public abstract class HmiScreen : global::Siemens.Engineering.HmiUnified.UI.Base.HmiScreenBase
     {
+        public global::Siemens.Engineering.HmiUnified.UI.Base.HmiScreenItemBaseComposition ScreenItems
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+
         public global::System.Collections.Generic.IEnumerable<global::System.IO.FileInfo> Export(
             global::System.IO.DirectoryInfo destinationLocation,
             string fileName
@@ -61,6 +73,9 @@ namespace Siemens.Engineering.HmiUnified.UI.Screens
         {
             get => throw new global::System.NotSupportedException();
         }
+
+        public global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreen Create(string name) =>
+            throw new global::System.NotSupportedException();
 
         public global::System.Collections.Generic.IEnumerator<global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreen> GetEnumerator() =>
             throw new global::System.NotSupportedException();

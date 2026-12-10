@@ -114,6 +114,36 @@ namespace Siemens.Engineering
             throw new global::System.NotSupportedException();
     }
 
+    // Only the members the defaults probe reads; checked by reflection against the installed V21.1 assembly.
+    public interface IEngineeringObject
+    {
+        object GetAttribute(string name);
+
+        global::System.Collections.Generic.IList<global::Siemens.Engineering.EngineeringAttributeInfo> GetAttributeInfos();
+    }
+
+    public sealed class EngineeringAttributeInfo
+    {
+        private EngineeringAttributeInfo() { }
+
+        public string Name
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+        public global::Siemens.Engineering.EngineeringAttributeAccessMode AccessMode
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+    }
+
+    public enum EngineeringAttributeAccessMode : int
+    {
+        None = 0,
+        Read = 1,
+        Write = 2,
+        ReadWrite = 3,
+    }
+
     public abstract class EngineeringException : global::System.Exception { }
 
     public abstract class EngineeringSecurityException

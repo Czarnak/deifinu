@@ -10,4 +10,10 @@ public static class WorkerMethods
 
     /// <summary>Exports screens, tag tables and scripts of one Unified device into a work folder (read only).</summary>
     public const string HmiExport = "hmi.export";
+
+    /// <summary>
+    /// Creates a scratch screen with one item of each probed type, reads every attribute, then deletes the screen.
+    /// Changes the project: only with <c>allowProjectChanges</c>, in a disposable project.
+    /// </summary>
+    public const string HmiProbeDefaults = "hmi.probeDefaults";
 }
