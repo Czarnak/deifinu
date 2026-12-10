@@ -128,7 +128,8 @@ protocol: request `{id, method, params}`, response `{id, ok, result | error}`. T
 `web/src/transport`:
 
 - `HostTransport` is the interface `{ mode: "desktop" | "web"; request<T>(method, params?) }`.
-- `WebView2Transport` posts messages, correlates responses by `id` and times out after 10 seconds.
+- `WebView2Transport` posts messages, correlates responses by `id` and times out after 10 seconds. The
+  `onProgress` option of a request receives the host's `{id, progress}` messages for it.
 - `WebOnlyTransport` is used in Deifinu Web; host methods fail with a clear message.
 - `createTransport()` picks one based on whether `window.chrome.webview` exists.
 

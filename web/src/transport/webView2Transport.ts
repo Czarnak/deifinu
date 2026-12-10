@@ -2,6 +2,7 @@ import { errorMessage } from "../errorMessage";
 import { strings } from "../strings";
 import {
   HostError,
+  type HostProgress,
   type HostRequestOptions,
   type HostResponse,
   type HostTransport,
@@ -22,6 +23,7 @@ interface Pending {
   resolve: (value: unknown) => void;
   reject: (error: HostError) => void;
   timer: ReturnType<typeof setTimeout> | undefined;
+  onProgress: ((progress: HostProgress) => void) | undefined;
 }
 
 function defaultId(): string {
@@ -32,16 +34,41 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function parseJson(data: unknown): unknown {
+  if (typeof data !== "string") return data;
+  try {
+    return JSON.parse(data) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** A progress message `{id, progress: {done, total, message}}`, or null for anything else. */
+export function parseHostProgress(
+  data: unknown,
+): { id: string; progress: HostProgress } | null {
+  const value = parseJson(data);
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    !isRecord(value.progress)
+  )
+    return null;
+  const { done, total, message } = value.progress;
+  if (typeof done !== "number") return null;
+  return {
+    id: value.id,
+    progress: {
+      done,
+      total: typeof total === "number" ? total : null,
+      message: typeof message === "string" ? message : null,
+    },
+  };
+}
+
 /** Accepts messages posted by the host either as JSON (PostWebMessageAsJson) or as a JSON string. */
 export function parseHostResponse(data: unknown): HostResponse | null {
-  let value = data;
-  if (typeof value === "string") {
-    try {
-      value = JSON.parse(value) as unknown;
-    } catch {
-      return null;
-    }
-  }
+  const value = parseJson(data);
   if (!isRecord(value) || typeof value.id !== "string") return null;
   if (value.ok === true)
     return { id: value.id, ok: true, result: value.result };
@@ -89,7 +116,9 @@ export class WebView2Transport implements HostTransport {
     }
     const id = this.createId();
     const timeoutMs =
-      options?.timeoutMs === null ? null : options?.timeoutMs ?? this.timeoutMs;
+      options?.timeoutMs === null
+        ? null
+        : (options?.timeoutMs ?? this.timeoutMs);
     return new Promise<T>((resolve, reject) => {
       const timer =
         timeoutMs === null
@@ -107,6 +136,7 @@ export class WebView2Transport implements HostTransport {
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
+        onProgress: options?.onProgress,
       });
       try {
         this.webview.postMessage({ id, method, params: params ?? null });
@@ -138,6 +168,11 @@ export class WebView2Transport implements HostTransport {
   }
 
   private readonly onMessage = (event: WebViewMessageEvent): void => {
+    const step = parseHostProgress(event.data);
+    if (step) {
+      this.pending.get(step.id)?.onProgress?.(step.progress);
+      return;
+    }
     const response = parseHostResponse(event.data);
     if (!response) return;
     const entry = this.settle(response.id);

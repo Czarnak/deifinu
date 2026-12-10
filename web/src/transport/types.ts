@@ -14,6 +14,15 @@ export interface HostTransport {
 export interface HostRequestOptions {
   /** Use null for a request that waits for a native dialog to close. */
   timeoutMs?: number | null;
+  /** Receives the host's progress messages for this request, all before its response. */
+  onProgress?: (progress: HostProgress) => void;
+}
+
+/** One step of a long host request: `{id, progress}` in the worker protocol's form. */
+export interface HostProgress {
+  done: number;
+  total: number | null;
+  message: string | null;
 }
 
 export interface HostRequest {

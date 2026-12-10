@@ -12,6 +12,7 @@ export {
   type ClientErrorCode,
   type HostErrorBody,
   type HostMode,
+  type HostProgress,
   type HostRequest,
   type HostRequestOptions,
   type HostResponse,
@@ -24,6 +25,7 @@ export { WebOnlyTransport } from "./webOnlyTransport";
 export {
   DEFAULT_TIMEOUT_MS,
   WebView2Transport,
+  parseHostProgress,
   parseHostResponse,
   type WebView2TransportOptions,
 } from "./webView2Transport";

@@ -127,6 +127,51 @@ describe("WebView2Transport", () => {
     await expect(pending).resolves.toBe("right");
   });
 
+  it("hands progress messages of a request to its listener and keeps it pending", async () => {
+    const steps: unknown[] = [];
+    const pending = transport.request("host.tia.read", undefined, {
+      timeoutMs: null,
+      onProgress: (progress) => steps.push(progress),
+    });
+
+    webview.emit({
+      id: "req-1",
+      progress: { done: 0, total: 2, message: "Screen Main" },
+    });
+    webview.emit(
+      JSON.stringify({
+        id: "req-1",
+        progress: { done: 1, total: null, message: null },
+      }),
+    );
+    webview.emit({
+      id: "other",
+      progress: { done: 5, total: 9, message: "Not mine" },
+    });
+    webview.emit({ id: "req-1", progress: { done: "x" } });
+    webview.emit({ id: "req-1", ok: true, result: "done" });
+    webview.emit({
+      id: "req-1",
+      progress: { done: 2, total: 2, message: "Too late" },
+    });
+
+    await expect(pending).resolves.toBe("done");
+    expect(steps).toEqual([
+      { done: 0, total: 2, message: "Screen Main" },
+      { done: 1, total: null, message: null },
+    ]);
+  });
+
+  it("ignores progress for a request without a listener", async () => {
+    const pending = transport.request("host.info");
+    webview.emit({
+      id: "req-1",
+      progress: { done: 0, total: 1, message: "Step" },
+    });
+    webview.emit({ id: "req-1", ok: true, result: 1 });
+    await expect(pending).resolves.toBe(1);
+  });
+
   it("times out after 10 seconds and ignores a late response", async () => {
     vi.useFakeTimers();
     const pending = transport.request("host.doctor");
@@ -174,12 +219,19 @@ describe("WebView2Transport", () => {
   });
 
   it("uses the desktop session's file sizes and reads graphics as bytes on demand", async () => {
-    const pending = buildVciSession(transport, "workspace", { selected: ["Example"], excluded: [] });
+    const pending = buildVciSession(transport, "workspace", {
+      selected: ["Example"],
+      excluded: [],
+    });
     const graphic = "faceplates/0001/content/graphics/example.png";
     webview.emit({
       id: "req-1",
       ok: true,
-      result: { sessionId: "session", entries: ["bundle.json", graphic], entrySizes: { [graphic]: 3 } },
+      result: {
+        sessionId: "session",
+        entries: ["bundle.json", graphic],
+        entrySizes: { [graphic]: 3 },
+      },
     });
     const [manifest, image] = await pending;
     expect(await image?.byteLength?.()).toBe(3);
@@ -188,8 +240,16 @@ describe("WebView2Transport", () => {
     const json = manifest?.read();
     const bytes = image?.readBytes?.();
     expect(webview.posted.slice(1)).toEqual([
-      { id: "req-2", method: "host.vci.readSessionFile", params: { sessionId: "session", path: "bundle.json" } },
-      { id: "req-3", method: "host.vci.readSessionFile", params: { sessionId: "session", path: graphic, encoding: "base64" } },
+      {
+        id: "req-2",
+        method: "host.vci.readSessionFile",
+        params: { sessionId: "session", path: "bundle.json" },
+      },
+      {
+        id: "req-3",
+        method: "host.vci.readSessionFile",
+        params: { sessionId: "session", path: graphic, encoding: "base64" },
+      },
     ]);
     webview.emit({ id: "req-2", ok: true, result: { content: "{}" } });
     webview.emit({ id: "req-3", ok: true, result: { content: "AP+J" } });
