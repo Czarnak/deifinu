@@ -1,13 +1,6 @@
-import { integerValue, isTextType, numberValue } from "./evaluate";
+import { integerValue, integerWidth, isTextType, numberValue, scalarType } from "./scalarValues";
 
 export type ScalarTagValue = boolean | number | string;
-
-const integerTypes: Readonly<Record<string, number>> = {
-  sint: 8, usint: -8, byte: -8,
-  int: 16, uint: -16, word: -16,
-  dint: 32, udint: -32, dword: -32,
-  lint: 64, ulint: -64, lword: -64,
-};
 
 const durationUnits: Readonly<Record<string, bigint>> = {
   d: 86_400_000_000_000n, h: 3_600_000_000_000n, m: 60_000_000_000n,
@@ -65,14 +58,14 @@ function durationValue(input: unknown, long: boolean): number | string | undefin
 }
 
 export function coerceTagInput(dataType: string, rawValue: unknown): ScalarTagValue | undefined {
-  const type = dataType.trim().replace(/^chromdatatype_/i, "").toLowerCase();
+  const type = scalarType(dataType);
   if (type === "bool") {
     if (typeof rawValue === "boolean") return rawValue;
     if (rawValue === 1 || typeof rawValue === "string" && /^(?:true|1)$/i.test(rawValue.trim())) return true;
     if (rawValue === 0 || typeof rawValue === "string" && /^(?:false|0)$/i.test(rawValue.trim())) return false;
     return undefined;
   }
-  const width = Object.hasOwn(integerTypes, type) ? integerTypes[type] : undefined;
+  const width = integerWidth(type);
   if (width !== undefined) return boundedInteger(readInteger(rawValue), width);
   if (type === "real" || type === "lreal") {
     const value = typeof rawValue === "boolean" ? undefined : numberValue(rawValue);

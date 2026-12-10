@@ -4,7 +4,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { SimulatorControls, SimulatorWriteLog } from "../src/components/SimulatorControls";
-import { TagStore } from "../src/render/bindings/tagStore";
+import { scenarioInstanceScope, TagStore } from "../src/render/bindings/tagStore";
+import type { ScenarioReplay } from "../src/render/view/scenarioReplay";
 
 it("applies and reapplies a scenario, shows I/O writes, and resets the current values", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -113,6 +114,78 @@ it("downloads a scenario whose values reproduce the current state from start val
     expect(store.read(ref)?.value).toBe(22);
     vi.runAllTimers();
     expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:scenario");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    click.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("downloads a guarded 0.5 snapshot after collecting the active device's instance values", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:instance-scenario");
+  const revokeObjectURL = vi.fn();
+  vi.stubGlobal("URL", class extends URL {
+    static override createObjectURL = createObjectURL;
+    static override revokeObjectURL = revokeObjectURL;
+  });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const store = new TagStore([]);
+  const address = { rootScreen: "Station/Panel/Screens/Home.screen.hmi.yml",
+    route: [{ itemId: "7", targetPath: "faceplates/Drive/definition.json" }] };
+  const scope = store.screenScope(address.rootScreen);
+  const instance = scenarioInstanceScope(address);
+  store.registerInstance(instance, [{ name: "Count", dataType: "ChromDataType_Int" }], scope, {}, address);
+  expect(store.write({ scope: instance, path: "Count" }, 42).ok).toBe(true);
+  const saveSnapshot = vi.fn<ScenarioReplay["save"]>(() => Promise.resolve({
+    ok: true, warning: "Skipped 1 faceplate placement in windows targeting another HMI device.",
+    scenario: {
+      schemaVersion: "0.5", name: "Guarded", values: {}, instances: [{
+        ...address, route: [address.route[0]!], values: { Count: 42 },
+        contentHashes: { "screens/Home.json": "a".repeat(64), "faceplates/Drive/definition.json": "b".repeat(64) },
+      }],
+    },
+  }));
+  const replay: ScenarioReplay = {
+    save: saveSnapshot,
+    apply: vi.fn<ScenarioReplay["apply"]>(() => Promise.resolve({ ok: true })),
+  };
+  try {
+    act(() => root.render(<SimulatorControls store={store} scope={scope} schemaVersion="0.4"
+      scenarioReplay={replay} scenarios={[]} />));
+    const save = [...host.querySelectorAll("button")].find((button) => button.textContent === "Save scenario");
+    act(() => save?.click());
+    const input = host.querySelector("input")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "Guarded");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>("button[type=submit]")?.click();
+      await Promise.resolve();
+    });
+    expect(saveSnapshot).toHaveBeenCalledExactlyOnceWith(scope, "Guarded", "0.4", [{ ...address, values: { Count: 42 } }]);
+    expect(click).toHaveBeenCalledOnce();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("Skipped 1 faceplate placement");
+    const blob = createObjectURL.mock.calls[0]?.[0];
+    expect(blob?.type).toBe("application/json");
+    const downloaded = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") resolve(reader.result);
+        else reject(new Error("Expected scenario text."));
+      };
+      reader.onerror = reject;
+      reader.readAsText(blob!);
+    });
+    expect(JSON.parse(downloaded)).toMatchObject({ schemaVersion: "0.5", instances: [{ values: { Count: 42 } }] });
+    vi.runAllTimers();
   } finally {
     act(() => root.unmount());
     host.remove();

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { createAtRestResolver, evaluateBinding } from '../src/render/bindings';
+import { createAtRestResolver, createLiveResolver, evaluateBinding } from '../src/render/bindings';
+import { TagStore } from '../src/render/bindings/tagStore';
 import { applyRenderProperties, normalizeFaceplate } from '../src/render/normalize';
 
 const sourcePath = 'Device/Screens/Demo.hmi.yml';
@@ -27,6 +28,43 @@ const resolver = createAtRestResolver([
     ],
   },
 ]);
+
+function legacyNumericCapture() {
+  const definition = JSON.parse(`{
+    "faceplate": { "properties": { "Width": 100, "Height": 100 } },
+    "localTags": [{ "name": "Counter", "objectId": 7, "dataType": "LInt", "startValue": 9007199254740993 }],
+    "screenItems": [{ "type": "HmiIOField", "elementId": 1,
+      "properties": { "Width": 50, "Height": 20, "Visible": true, "ProcessValue": 0 },
+      "dynamics": {
+        "ProcessValue": { "dynamicType": "TagDynamic", "tagDynamic": { "tag": { "name": "Counter" } } },
+        "Visible": { "dynamicType": "ExpressionDynamic", "valueConverter": { "mappingTable": {
+          "defaultValue": false, "mappingEntry": [
+            { "condition": "1 == 1", "value": true },
+            { "condition": "'Counter' == 9007199254740992", "value": false }
+          ]
+        }}},
+        "Text": { "dynamicType": "ResourceListDynamic", "resourceListDynamic": {
+          "resourceList": "State", "tag": { "systemId": 4294967295, "objectId": 7, "elementId": 1 }
+        }}
+      }
+    }]
+  }`) as Record<string, unknown>;
+  const path = 'faceplates/Counter/1.0/definition.json';
+  const faceplate = normalizeFaceplate(definition, 'Counter', path, ['en-US']);
+  const prototype = faceplate.items[0]!;
+  const store = new TagStore([], 'en-US');
+  const scope = 'counter-instance';
+  const localTags = faceplate.localTags ?? [];
+  store.registerInstance(scope, localTags, store.screenScope(sourcePath));
+  const live = createLiveResolver(store, { schemaVersion: '0.4', textLists: {
+    State: { mode: 'value', entries: [{ value: 1, text: { 'en-US': 'One' } }],
+      default: { text: { 'en-US': 'Default' } } },
+  }, graphicLists: {} });
+  const resolve = () => live.resolve({ raw: prototype.raw, bindings: prototype.bindings, dialect: prototype.dialect,
+    sourcePath: path, converters: {}, localTags }, { scope, sourcePath, tagAliases: {} }, () => {});
+
+  return { prototype, store, scope, resolve };
+}
 
 describe('bindings at rest', () => {
   it('uses the screen device’s start value and typed zeros for structure members', () => {
@@ -57,6 +95,100 @@ describe('bindings at rest', () => {
     });
     expect(result.overrides).toEqual({ BackColor: 'White 0%', BorderColor: '0xFF000000' });
     expect(result.results?.BorderColor).toMatchObject({ status: 'resolved', strategy: 'converter-default' });
+  });
+
+  it('distinguishes adjacent wide integer values in ordered inclusive and one-sided ranges', () => {
+    const binding = { kind: 'tag', name: 'Counter', converter: { kind: 'range', rows: [
+      { to: '-9223372036854775808', value: 'signed min' },
+      { from: '9007199254740992', to: '9007199254740992', value: 'first only' },
+      { from: '9007199254740993', to: '9007199254740993', value: 'second only' },
+      { from: '9007199254740993', value: 'remaining' },
+    ], otherwise: 'default' } } as const;
+    const compare = (value: string, dataType: string) => evaluateBinding(binding, new Map([
+      ['Counter', { name: 'Counter', dataType, source: 'start', value }],
+    ]));
+
+    expect(compare('-9223372036854775808', 'LInt')).toMatchObject({ value: 'signed min', matched: 0 });
+    expect(compare('9007199254740992', 'LWord')).toMatchObject({ value: 'first only', matched: 1 });
+    expect(compare('9007199254740993', 'LWord')).toMatchObject({ value: 'second only', matched: 2 });
+    expect(compare('18446744073709551615', 'ULInt')).toMatchObject({ value: 'remaining', matched: 3 });
+    expect(compare('1', 'LInt')).toMatchObject({ value: 'default', matched: 'default' });
+  });
+
+  it('retains lexical text ranges and floors Real samples and limits', () => {
+    const binding = { kind: 'tag', name: 'Value', converter: { kind: 'range', rows: [
+      { to: '2', value: 'before two' },
+      { from: '4.9', to: '4.9', value: 'four' },
+    ], otherwise: 'default' } } as const;
+
+    expect(evaluateBinding(binding, new Map([['Value', {
+      name: 'Value', dataType: 'WString', source: 'start', value: '10',
+    }]]))).toMatchObject({ value: 'before two', matched: 0 });
+    expect(evaluateBinding(binding, new Map([['Value', {
+      name: 'Value', dataType: 'ChromDataType_LReal', source: 'start', value: 4.1,
+    }]]))).toMatchObject({ value: 'four', matched: 1 });
+  });
+
+  it('reports an unsafe captured integer sample or bound before choosing a Range result', () => {
+    const capture = JSON.parse(`{
+      "localTags": [
+        { "name": "Exact", "dataType": "LInt", "startValue": "9007199254740992" },
+        { "name": "Rounded", "dataType": "LInt", "startValue": 9007199254740993 }
+      ],
+      "dynamics": {
+        "Exact": { "dynamicType": "TagDynamic", "tagDynamic": { "tag": { "name": "Exact" } },
+          "valueConverter": { "mappingTable": { "conditionType": "Range", "defaultValue": "default",
+            "mappingEntry": [ { "from": "9007199254740992", "to": "9007199254740992", "value": "match" } ] } } },
+        "Rounded": { "dynamicType": "TagDynamic", "tagDynamic": { "tag": { "name": "Rounded" } },
+          "valueConverter": { "mappingTable": { "conditionType": "Range", "defaultValue": "default",
+            "mappingEntry": [ { "from": "9007199254740992", "to": "9007199254740992", "value": "match" } ] } } },
+        "UnsafeBound": { "dynamicType": "TagDynamic", "tagDynamic": { "tag": { "name": "Exact" } },
+          "valueConverter": { "mappingTable": { "conditionType": "Range", "defaultValue": "default",
+            "mappingEntry": [
+              { "from": "9007199254740992", "to": "9007199254740992", "value": "match" },
+              { "from": 9007199254740993, "to": "9007199254740993", "value": "unsafe" }
+            ] } } }
+      }
+    }`) as { localTags: readonly unknown[]; dynamics: Record<string, unknown> };
+    const result = resolver({ dialect: 'faceplate', sourcePath, bindings: [], converters: {},
+      localTags: capture.localTags, raw: { dynamics: capture.dynamics } });
+
+    expect(result.overrides).toEqual({ Exact: 'match' });
+    expect(result.diagnostics).toMatchObject([
+      { property: 'Rounded', code: 'binding-precision-loss' },
+      { property: 'UnsafeBound', code: 'binding-precision-loss' },
+    ]);
+    expect(result.diagnostics?.[0]?.message).toMatch(/tag value.*precision/i);
+    expect(result.diagnostics?.[1]?.message).toMatch(/bound.*precision/i);
+  });
+
+  it('refuses a legacy unsafe integer in any live expression row before selecting a winner', () => {
+    const result = legacyNumericCapture().resolve();
+    expect(result.results?.Visible).toMatchObject({ status: 'unresolved', code: 'binding-precision-loss',
+      reads: [{ name: 'Counter', dataType: 'LInt' }], tag: { name: 'Counter', dataType: 'LInt' } });
+    expect(result.overrides).not.toHaveProperty('Visible');
+  });
+
+  it('diagnoses a legacy unsafe integer used by an explicitly tagged resource list', () => {
+    const result = legacyNumericCapture().resolve();
+    expect(result.results?.Text).toMatchObject({ status: 'unresolved', code: 'binding-precision-loss',
+      tag: { name: 'Counter', dataType: 'LInt' } });
+    expect(result.overrides).not.toHaveProperty('Text');
+  });
+
+  it('clears stale precision diagnostics after a valid write repairs the captured integer', () => {
+    const { prototype, store, scope, resolve } = legacyNumericCapture();
+    const before = resolve();
+    const broken = applyRenderProperties(prototype, before.overrides, before.diagnostics, before.results);
+    expect(broken.diagnostics).toContainEqual({ property: 'ProcessValue', code: 'binding-precision-loss',
+      message: 'The tag value has lost integer precision. Use an exact decimal string.' });
+
+    expect(store.write({ scope, path: 'Counter' }, '1')).toEqual({ ok: true });
+    const after = resolve();
+    const repaired = applyRenderProperties(broken, after.overrides, after.diagnostics, after.results);
+    expect(repaired.diagnostics.some(({ code }) => code === 'binding-precision-loss')).toBe(false);
+    expect(repaired.field?.value).toBe(1);
+    expect(after.overrides.Text).toEqual({ text: 'One' });
   });
 
   it('matches a VCI SingleBit pattern above 32 bits without truncating the start value', () => {

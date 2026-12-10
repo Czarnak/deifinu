@@ -2,6 +2,7 @@ import { bindingField } from "./bindingField";
 import { compileExpression, evaluateExpression, expressionTruth, type CompiledExpression } from "./expression";
 import type { TagLookup, TagSample } from "./evaluate";
 import { rowFlash, type FlashPattern } from "./flashValues";
+import { integerPrecisionLoss, isUnsafeIntegerValue } from "./scalarValues";
 import { record, stringValue } from "./tagValues";
 
 export interface ExpressionRow {
@@ -46,26 +47,29 @@ type ResolvableExpression = Exclude<ExpressionBinding, { kind: "unsupported" }>;
 
 export function evaluateExpressionBinding(binding: ResolvableExpression, tags: TagLookup) {
   const samples = new Map<string, TagSample>();
-  const read = (expression: CompiledExpression) => {
+  const expressions = binding.kind === "expression" ? binding.rows.map(({ expression }) => expression) : [binding.expression];
+  // Keep reads for all rows, even when a preceding row wins.
+  for (const expression of expressions) {
     for (const name of expression.tags) {
       const sample = tags.get(name);
       if (sample) samples.set(name, sample);
     }
-    return evaluateExpression(expression, (name) => samples.get(name)?.value);
-  };
-  // Keep reads for all rows, even when a preceding row wins.
-  const results = binding.kind === "expression"
-    ? binding.rows.map(({ expression }) => read(expression)) : [read(binding.expression)];
+  }
   const reads = [...samples.values()];
+  const unsafe = reads.find(({ dataType, value }) => isUnsafeIntegerValue(dataType, value));
+  if (unsafe) return { ...integerPrecisionLoss("The tag value"), tag: unsafe, reads };
+
+  const evaluate = (expression: CompiledExpression) => evaluateExpression(expression, (name) => samples.get(name)?.value);
   if (binding.kind === "expression-value") {
-    const result = results[0]!;
+    const result = evaluate(binding.expression);
     return result.ok ? { status: "resolved" as const, value: result.value, reads }
       : { status: "unresolved" as const, message: result.message, reads };
   }
-  for (const [index, result] of results.entries()) {
+  for (const [index, { expression, value }] of binding.rows.entries()) {
+    const result = evaluate(expression);
     if (!result.ok) return { status: "unresolved" as const, message: result.message, reads };
-    if (expressionTruth(result.value) && binding.rows[index]?.value != null) {
-      return { status: "resolved" as const, value: binding.rows[index].value, reads, matched: index };
+    if (expressionTruth(result.value) && value != null) {
+      return { status: "resolved" as const, value, reads, matched: index };
     }
   }
   return binding.otherwise == null

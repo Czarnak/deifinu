@@ -1,5 +1,5 @@
 import type { BundleListsIndex } from "../../bundle";
-import { integerValue, numberValue } from "./evaluate";
+import { integerValue, numberValue } from "./scalarValues";
 
 type ListKind = "text" | "graphic";
 type Match = number | "default" | "first";

@@ -425,6 +425,66 @@ describe("static screen view", () => {
     expect(revokeUrl).toHaveBeenCalledWith("blob:http://localhost/graphic");
   });
 
+  it("keeps unaffected URLs and discards an obsolete same-path decode", async () => {
+    const retainedPath = "art/retained.png";
+    const replacedPath = "art/replaced.png";
+    const retainedUrl = "blob:http://localhost/retained";
+    const obsoleteUrl = "blob:http://localhost/obsolete";
+    const replacementUrl = "blob:http://localhost/replacement";
+    const makeUrl = vi.fn<() => string>()
+      .mockReturnValueOnce(retainedUrl).mockReturnValueOnce(obsoleteUrl).mockReturnValueOnce(replacementUrl);
+    const revokeUrl = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static override createObjectURL = makeUrl;
+      static override revokeObjectURL = revokeUrl;
+    });
+    let finishObsolete = () => {};
+    vi.stubGlobal("Image", class {
+      src = "";
+      decode = () => this.src === obsoleteUrl
+        ? new Promise<void>((resolve) => { finishObsolete = resolve; }) : Promise.resolve();
+    });
+    const asset = (path: string) => ({
+      path, read: () => Promise.resolve(""),
+      readBytes: vi.fn(() => Promise.resolve(Uint8Array.of(1))),
+    });
+    const retained = asset(retainedPath);
+    const obsolete = asset(replacedPath);
+    const replacement = asset(replacedPath);
+    const main = screen("Example", [
+      item("retained", "graphic", { image: { name: "Retained", path: retainedPath, stretch: "uniform" } }),
+      item("replaced", "graphic", { image: { name: "Replaced", path: replacedPath, stretch: "uniform" } }),
+    ]);
+    const model = { screens: [main], faceplates: new Map() };
+    const render = async (changed: typeof obsolete) => {
+      const entries = new Map([[retainedPath, retained], [replacedPath, changed]]);
+      const scene = buildViewScene(main, model, entries);
+      await act(async () => {
+        root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={() => {}} />);
+        await Promise.resolve();
+      });
+    };
+    const src = (id: string) => host.querySelector(`[data-render-item="${id}"] img`)?.getAttribute("src");
+
+    await render(obsolete);
+    expect(src("retained")).toBe(retainedUrl);
+    expect(src("replaced")).toBeUndefined();
+    await render(replacement);
+    expect(src("retained")).toBe(retainedUrl);
+    expect(src("replaced")).toBe(replacementUrl);
+    expect(retained.readBytes).toHaveBeenCalledTimes(1);
+    expect(replacement.readBytes).toHaveBeenCalledTimes(1);
+    expect(revokeUrl.mock.calls).toEqual([[obsoleteUrl]]);
+
+    await act(async () => {
+      finishObsolete();
+      await Promise.resolve();
+    });
+    expect(src("replaced")).toBe(replacementUrl);
+    act(() => root.render(null));
+    expect(revokeUrl.mock.calls).toEqual([[obsoleteUrl], [retainedUrl], [replacementUrl]]);
+  });
+
   it("limits simultaneous bitmap reads and drops the queue on a screen change", async () => {
     const pending: (() => void)[] = [];
     const readBytes = vi.fn(() => new Promise<Uint8Array<ArrayBuffer>>((resolve) => {
@@ -454,6 +514,56 @@ describe("static screen view", () => {
       await Promise.resolve();
     });
     expect(readBytes).toHaveBeenCalledTimes(4);
+  });
+
+  it("starts visible bitmap reads before hidden references and retains loaded images when hidden", async () => {
+    const url = "blob:http://localhost/graphic";
+    const makeUrl = vi.fn(() => url);
+    const revokeUrl = vi.fn();
+    vi.stubGlobal("URL", class extends URL {
+      static override createObjectURL = makeUrl;
+      static override revokeObjectURL = revokeUrl;
+    });
+    vi.stubGlobal("Image", class {
+      src = "";
+      decode = () => Promise.resolve();
+    });
+    const started: number[] = [];
+    const pending = new Map<number, () => void>();
+    const entries = new Map(Array.from({ length: 9 }, (_value, index) => {
+      const path = `art/logo-${index}.png`;
+      return [path, { path, read: () => Promise.resolve(""), readBytes: () => {
+        started.push(index);
+        return new Promise<Uint8Array<ArrayBuffer>>((resolve) => {
+          pending.set(index, () => resolve(Uint8Array.of(1)));
+        });
+      } }];
+    }));
+    function render(visible: readonly number[]) {
+      const main = screen("Example", Array.from(entries.keys(), (path, index) =>
+        item(String(index), "graphic", { visible: visible.includes(index), image: { name: path, path, stretch: "uniform" } })
+      ));
+      const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, entries);
+      act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={() => {}} />));
+    }
+
+    render([4, 5, 6, 7, 8]);
+    expect(started).toEqual([4, 5, 6, 7]);
+    render([0, 5, 6, 7]);
+    await act(async () => {
+      pending.get(4)!();
+      await Promise.resolve();
+    });
+    expect(started).toEqual([4, 5, 6, 7, 0]);
+
+    render([0, 4, 5, 6, 7]);
+    expect(host.querySelector('[data-render-item="4"] img')?.getAttribute("src")).toBe(url);
+    expect(started).toEqual([4, 5, 6, 7, 0]);
+    expect(revokeUrl).not.toHaveBeenCalled();
+    await act(async () => {
+      pending.forEach((complete) => complete());
+      await Promise.resolve();
+    });
   });
 });
 

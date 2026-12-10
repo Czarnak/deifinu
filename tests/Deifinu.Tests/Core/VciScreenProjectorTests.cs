@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Deifinu.Core.Vci;
 using Xunit;
 using YamlDotNet.RepresentationModel;
@@ -278,6 +279,68 @@ public sealed class VciScreenProjectorTests
         Assert.Equal("null", Map(dynamics["Visible"])["Tag"]);
         Assert.Equal("False", Map(dynamics["Graphic"])["ResourceList"]);
         Assert.Equal("007", Map(dynamics["Graphic"])["Tag"]);
+    }
+
+    [Fact]
+    public void WideRangeBoundsSurviveProjectionJsonAsDistinctStrings()
+    {
+        var view = Project(
+            """
+            Screens:
+              Example:
+                Width: 320
+                Height: 240
+                ValueConverters:
+                  CounterRange:
+                    ConditionType: Range
+                    Entries:
+                      Safe:
+                        RangeType: To
+                        To AS LInt: 9007199254740991
+                      First:
+                        RangeType: Range
+                        From AS LInt: 9007199254740992
+                        To AS LInt: 9007199254740992
+                      Second:
+                        RangeType: Range
+                        From AS LInt: 9007199254740993
+                        To AS LInt: 9007199254740993
+                      Limits:
+                        RangeType: Range
+                        From AS LInt: -9223372036854775808
+                        To AS ULInt: 18446744073709551615
+            """
+        );
+
+        var json = JsonSerializer.Serialize(view, JsonSerializerOptions.Web);
+        using var reopened = JsonDocument.Parse(json);
+        var entries = reopened
+            .RootElement.GetProperty("root")
+            .GetProperty("properties")
+            .GetProperty("ValueConverters")
+            .GetProperty("CounterRange")
+            .GetProperty("Entries");
+
+        Assert.Equal(
+            9_007_199_254_740_991,
+            entries.GetProperty("Safe").GetProperty("To AS LInt").GetInt64()
+        );
+        Assert.Equal(
+            "9007199254740992",
+            entries.GetProperty("First").GetProperty("From AS LInt").GetString()
+        );
+        Assert.Equal(
+            "9007199254740993",
+            entries.GetProperty("Second").GetProperty("From AS LInt").GetString()
+        );
+        Assert.Equal(
+            "-9223372036854775808",
+            entries.GetProperty("Limits").GetProperty("From AS LInt").GetString()
+        );
+        Assert.Equal(
+            "18446744073709551615",
+            entries.GetProperty("Limits").GetProperty("To AS ULInt").GetString()
+        );
     }
 
     private static IReadOnlyDictionary<string, object?> Map(object? value) =>

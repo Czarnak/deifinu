@@ -1,6 +1,6 @@
 import type { BundleTag, BundleTagTable } from "../../bundle/types";
-import { integerValue, isTextType, numberValue } from "./evaluate";
 import type { TagLookup, TagSample, TagValue } from "./evaluate";
+import { integerValue, integerWidth, isTextType, isUnsafeInteger, numberValue } from "./scalarValues";
 
 export function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -79,7 +79,11 @@ export function createFaceplateTagValues(
   return output;
 }
 
-export function compiledTag(raw: unknown): BundleTag | undefined {
+interface CapturedTag extends BundleTag {
+  unsafeNumericStart?: number;
+}
+
+export function compiledTag(raw: unknown): CapturedTag | undefined {
   const tag = record(raw);
   const name = stringValue(tag?.name);
   const dataType = stringValue(tag?.dataType);
@@ -87,7 +91,11 @@ export function compiledTag(raw: unknown): BundleTag | undefined {
   const children = Array.isArray(tag.member) ? tag.member : tag.member == null ? [] : [tag.member];
   const members = children.map(compiledTag).filter((child) => child !== undefined);
   const startValue = stringValue(tag.startValue) ?? stringValue(tag.initialValue);
-  return { name, dataType, members, ...(startValue !== undefined && { startValue }) };
+  const numericStart = tag.startValue ?? tag.initialValue;
+  const unsafeNumericStart = startValue === undefined && integerWidth(dataType) !== undefined && isUnsafeInteger(numericStart)
+    ? numericStart : undefined;
+  return { name, dataType, members, ...(startValue !== undefined && { startValue }),
+    ...(unsafeNumericStart !== undefined && { unsafeNumericStart }) };
 }
 
 const arrayIndex = /^-?\d+(?:,-?\d+)*$/;
@@ -103,15 +111,17 @@ export function tagMemberPath(parent: string, dataType: string, member: string):
   return /array$/i.test(dataType) && arrayIndex.test(key) ? `${parent}[${key}]` : `${parent}.${key}`;
 }
 
-export function samples(tag: BundleTag, name = tag.name, forceZero = false): readonly [TagSample, ...TagSample[]] {
+export function samples(tag: CapturedTag, name = tag.name, forceZero = false): readonly [TagSample, ...TagSample[]] {
   const members = tag.members.map((member) => {
     const key = tagMemberKey(tag.dataType, member.name);
     return { key, values: samples(member, tagMemberPath(name, tag.dataType, key), forceZero) };
   });
   const startValue = forceZero ? undefined : tag.startValue;
-  const value = members.length === 0 ? scalar(tag.dataType, startValue)
+  const unsafeNumericStart = forceZero ? undefined : tag.unsafeNumericStart;
+  // Keep the numeric representation so the evaluator can diagnose lost precision instead of inventing a zero.
+  const value = members.length === 0 ? unsafeNumericStart ?? scalar(tag.dataType, startValue)
     : Object.fromEntries(members.map(({ key, values }) => [key, values[0].value]));
-  const source = startValue === undefined ? "zero" : "start";
+  const source = startValue === undefined && unsafeNumericStart === undefined ? "zero" : "start";
   return [
     { name, dataType: tag.dataType, source, value, ...(startValue !== undefined && { startValue }) },
     ...members.flatMap(({ values }) => values),

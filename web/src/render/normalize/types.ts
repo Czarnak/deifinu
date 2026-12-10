@@ -119,6 +119,12 @@ export type RenderBindingResult = {
   | { status: "unresolved"; code?: string; message: string }
 );
 
+export interface RenderImage {
+  name: string;
+  path?: string;
+  stretch: GraphicStretch;
+}
+
 export interface RenderItem {
   id: string;
   name: string;
@@ -140,7 +146,8 @@ export interface RenderItem {
   text?: LocalizedText;
   alternateText?: LocalizedText;
   fonts?: Readonly<Record<string, RenderFont>>;
-  image?: { name: string; path?: string; stretch: GraphicStretch };
+  image?: RenderImage;
+  alternateImage?: RenderImage;
   field?: { value: unknown; format: string; unit: LocalizedText };
   faceplate?: {
     type: string;

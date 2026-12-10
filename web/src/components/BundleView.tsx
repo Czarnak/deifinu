@@ -7,6 +7,7 @@ import type {
 import { createLiveResolver } from "../render/bindings";
 import { TagStore } from "../render/bindings/tagStore";
 import { normalizeBundle } from "../render/normalize";
+import { createScenarioReplay } from "../render/view/scenarioReplay";
 import { prepareBundleTagAliases } from "../render/view/scene";
 import type { BundleState } from "../store";
 import { strings } from "../strings";
@@ -36,6 +37,7 @@ function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
     prepareBundleTagAliases(model, resolver);
     return resolver;
   }, [bundle, model]);
+  const scenarioReplay = useMemo(() => createScenarioReplay(model, bundle, live.store), [bundle, model, live]);
   const sourceIssues = [
     ...bundle.sourceDiagnostics,
     ...(bundle.graphicsDiagnostics ?? []),
@@ -52,6 +54,7 @@ function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
       live={live}
       tagTables={bundle.tagTables}
       scenarios={bundle.scenarios}
+      scenarioReplay={scenarioReplay}
       schemaVersion={bundle.manifest.schemaVersion}
     />
   );

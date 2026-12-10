@@ -310,8 +310,24 @@ describe("scenario validation", () => {
 
   it("reports an unknown schema version", () => {
     expect(scenarioErrors((s) => (s.schemaVersion = "9.9"))).toContain(
-      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4"',
+      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4", "0.5"',
     );
+  });
+
+  it("accepts guarded instance values in scenario 0.5 only", () => {
+    const instances = [{
+      rootScreen: "device/Screens/Start.screen.hmi.yml",
+      route: [{ itemId: "7", targetPath: "faceplates/Drive/definition.json" }],
+      contentHashes: { "screens/Start.json": "a".repeat(64), "faceplates/Drive/definition.json": "b".repeat(64) },
+      values: { Local: 42, Armed: true },
+    }];
+    expect(validateScenarioFile({ schemaVersion: "0.5", name: "Start", values: {}, instances }).ok).toBe(true);
+    expect(validateScenarioFile({ schemaVersion: "0.4", name: "Start", values: {}, instances }).ok).toBe(false);
+    expect(validateScenarioFile({ schemaVersion: "0.5", name: "Start", values: {} }).ok).toBe(false);
+    expect(validateScenarioFile({
+      schemaVersion: "0.5", name: "Start", values: {},
+      instances: [{ ...instances[0], contentHashes: { "screens/Start.json": "not-a-hash" } }],
+    }).ok).toBe(false);
   });
 
   it("accepts an optional description", () => {

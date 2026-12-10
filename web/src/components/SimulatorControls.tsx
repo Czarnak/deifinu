@@ -1,10 +1,12 @@
-import { useState, useSyncExternalStore, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { BundleScenario } from "../bundle";
-import type { Scenario } from "../generated/types";
-import type { TagStore } from "../render/bindings/tagStore";
+import type { Bundle, Scenario } from "../generated/types";
+import type { TagStore, WriteResult } from "../render/bindings/tagStore";
+import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import "./simulatorControls.css";
 
-type SimulatorStore = Pick<TagStore, "applyScenario" | "scenarioValues" | "reset" | "subscribe" | "getSnapshot">;
+type SimulatorStore = Pick<TagStore, "applyScenario" | "scenarioValues" | "scenarioInstanceValues"
+  | "reset" | "subscribe" | "getSnapshot">;
 type WriteLogStore = Pick<TagStore, "log" | "subscribe" | "getSnapshot">;
 
 function downloadScenario(scenario: Scenario) {
@@ -18,26 +20,41 @@ function downloadScenario(scenario: Scenario) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export function SimulatorControls({ store, scope, scenarios, schemaVersion, lastUpdateMs }: {
+export function SimulatorControls({ store, scope, scenarios, scenarioReplay, schemaVersion, lastUpdateMs }: {
   store: SimulatorStore;
   scope: string;
   scenarios: readonly BundleScenario[];
-  schemaVersion: Scenario["schemaVersion"];
+  scenarioReplay?: ScenarioReplay | undefined;
+  schemaVersion: Bundle["schemaVersion"];
   lastUpdateMs?: number | undefined;
 }) {
   const revision = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [applied, setApplied] = useState<{ path: string; scope: string; revision: number }>();
   const [error, setError] = useState<string>();
+  const [warning, setWarning] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState("");
+  const operation = useRef<AbortController | null>(null);
+  const [pending, setPending] = useState(false);
+  useLayoutEffect(() => () => { operation.current?.abort(); }, []);
   const active = applied?.scope === scope && applied.revision === revision ? applied.path : "";
 
-  function applyScenario(path: string) {
-    const entry = scenarios.find((candidate) => candidate.path === path);
-    if (!entry) return;
-    const values = Object.fromEntries(Object.entries(entry.scenario.values).flatMap(([name, value]) =>
-      value === undefined ? [] : [[name, value] as const]));
-    const result = store.applyScenario(scope, values);
+  function run<T>(start: (signal: AbortSignal) => Promise<T>, finish: (result: T) => void) {
+    if (operation.current) return;
+    const request = new AbortController();
+    operation.current = request;
+    setPending(true);
+    void start(request.signal).then((result) => {
+      if (!request.signal.aborted) finish(result);
+    }).catch(() => {
+      if (!request.signal.aborted) setError("The scenario operation did not complete.");
+    }).finally(() => {
+      operation.current = null;
+      if (!request.signal.aborted) setPending(false);
+    });
+  }
+
+  function appliedScenario(path: string, result: WriteResult) {
     if (result.ok) {
       setApplied({ path, scope, revision: store.getSnapshot() });
       setError(undefined);
@@ -46,12 +63,41 @@ export function SimulatorControls({ store, scope, scenarios, schemaVersion, last
     }
   }
 
+  function applyScenario(path: string) {
+    const entry = scenarios.find((candidate) => candidate.path === path);
+    if (!entry) return;
+    setWarning(undefined);
+    if (entry.scenario.instances?.length) {
+      if (!scenarioReplay) setError("The bundle cannot verify the scenario's faceplate placements.");
+      else run((signal) => scenarioReplay.apply(scope, entry.scenario, signal), (result) => appliedScenario(path, result));
+      return;
+    }
+    const values = Object.fromEntries(Object.entries(entry.scenario.values).flatMap(([name, value]) =>
+      value === undefined ? [] : [[name, value] as const]));
+    appliedScenario(path, store.applyScenario(scope, values));
+  }
+
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
+    setWarning(undefined);
+    const instances = store.scenarioInstanceValues(scope);
+    if (instances.length) {
+      if (!scenarioReplay) setError("The bundle cannot verify the scenario's faceplate placements.");
+      else run(() => scenarioReplay.save(scope, trimmed, schemaVersion, instances), (result) => {
+        if (result.ok) {
+          downloadScenario(result.scenario);
+          setSaving(false);
+          setError(undefined);
+          setWarning(result.warning);
+        } else setError(result.error);
+      });
+      return;
+    }
     downloadScenario({ schemaVersion, name: trimmed, values: { ...store.scenarioValues(scope) } });
     setSaving(false);
+    setError(undefined);
   }
 
   return (
@@ -59,32 +105,34 @@ export function SimulatorControls({ store, scope, scenarios, schemaVersion, last
       {scenarios.length > 0 && (
         <label>
           Scenario{" "}
-          <select aria-label="Scenario" value={active} onChange={(event) => applyScenario(event.currentTarget.value)}>
+          <select aria-label="Scenario" disabled={pending} value={active} onChange={(event) => applyScenario(event.currentTarget.value)}>
             <option value="" disabled>Choose scenario…</option>
             {scenarios.map(({ path, scenario }) => <option key={path} value={path}>{scenario.name}</option>)}
           </select>
         </label>
       )}
-      <button type="button" onClick={() => {
+      <button type="button" disabled={pending} onClick={() => {
         store.reset();
         setApplied(undefined);
         setError(undefined);
+        setWarning(undefined);
       }}>Reset to start values</button>
-      {!saving && <button type="button" onClick={() => setSaving(true)}>Save scenario</button>}
+      {!saving && <button type="button" disabled={pending} onClick={() => setSaving(true)}>Save scenario</button>}
       {saving && (
         <form onSubmit={save}>
           <label>
             Scenario name{" "}
-            <input required value={name} onChange={(event) => setName(event.currentTarget.value)} />
+            <input required disabled={pending} value={name} onChange={(event) => setName(event.currentTarget.value)} />
           </label>
-          <button type="submit" disabled={!name.trim()}>Download scenario</button>
-          <button type="button" onClick={() => setSaving(false)}>Cancel</button>
+          <button type="submit" disabled={pending || !name.trim()}>Download scenario</button>
+          <button type="button" disabled={pending} onClick={() => setSaving(false)}>Cancel</button>
         </form>
       )}
       {lastUpdateMs !== undefined && (
         <output aria-label="Last update" aria-live="off">Last update {lastUpdateMs.toFixed(1)} ms</output>
       )}
       {error && <span role="alert">{error}</span>}
+      {warning && <span role="status">{warning}</span>}
     </div>
   );
 }
