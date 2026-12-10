@@ -417,7 +417,11 @@ Each invocation, timer, and resumed await has its own watchdog. A timeout stops 
 the originating handler until the user enters Run again. The session stops after three interruptions in
 30 seconds. Inspect pauses timers on acknowledgement and lets admitted asynchronous work finish. The main
 thread checks the whole write report against the invocation scope and the simulator's current values
-before it replays the writes.
+before it replays the writes. Invalid writes, contradictory reports and a previous-value mismatch on a
+tag the simulator has never written stop the handler and resynchronize the worker. When a write is
+based on a stale value for a tag the simulator has changed, that write and subsequent writes to the
+same tag in the report are dropped. The simulator sends its current value back to the worker and
+applies the rest of the report.
 
 ## Accessibility and installation
 

@@ -681,20 +681,178 @@ describe("script session lifetime", () => {
     session.disconnect();
   });
 
-  it("preserves a simulator edit made while a script held an older copy of the tag", async () => {
+  it("does not mirror a replayed script write back to the worker", async () => {
+    const { session, workers, store } = fixture({ desktopProduced: true,
+      scriptCatalog: triggerCatalog([["Tagged", { kind: "tag", tags: ["Bit"] }]]),
+    });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded"]));
+      const timer = worker.origin(worker.invokeScript.mock.calls[0]![0], "timer");
+      worker.observers.onBegin?.(timer);
+      worker.observers.onBackgroundReport?.(timer, result([{ path: tag.path, ref: tag, previousValue: false, value: true }]));
+
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Tagged"]));
+      expect(store.read(tag)?.value).toBe(true);
+      expect(worker.synchronize).not.toHaveBeenCalled();
+    } finally {
+      session.disconnect();
+    }
+  });
+  it("mirrors a replayed write again when its report crossed a tag mirror request", async () => {
+    const { session, workers, store } = fixture({ desktopProduced: true, tagTables: triggerTables });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded"]));
+      let releaseSync: (() => void) | undefined;
+      worker.synchronize.mockImplementationOnce(() => new Promise<void>((resolve) => { releaseSync = resolve; }));
+      expect(store.applyScenario("", { Bit: true, OtherBit: true }).ok).toBe(true);
+      await vi.waitFor(() => expect(releaseSync).toBeDefined());
+
+      const timer = worker.origin(worker.invokeScript.mock.calls[0]![0], "timer");
+      worker.observers.onBegin?.(timer);
+      worker.observers.onBackgroundReport?.(timer, result([
+        { path: tag.path, ref: tag, previousValue: true, value: false },
+        { path: otherTag.path, ref: otherTag, previousValue: false, value: false },
+      ]));
+      expect(store.read(tag)?.value).toBe(false);
+      expect(store.read(otherTag)?.value).toBe(true);
+      expect(worker.synchronize).toHaveBeenCalledTimes(1);
+      releaseSync?.();
+
+      await vi.waitFor(() => expect(worker.synchronize).toHaveBeenCalledTimes(2));
+      expect(worker.synchronize.mock.calls[0]?.[0].values).toEqual([
+        expect.objectContaining({ ref: tag, value: true }),
+        expect.objectContaining({ ref: otherTag, value: true }),
+      ]);
+      const repaired = worker.synchronize.mock.calls[1]?.[0].values;
+      expect(repaired).toHaveLength(2);
+      expect(repaired).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ref: tag, value: false }),
+        expect.objectContaining({ ref: otherTag, value: true }),
+      ]));
+    } finally {
+      session.disconnect();
+    }
+  });
+  it("keeps a simulator edit that raced a script write and re-sends it without stopping the handler", async () => {
+    const { session, workers, store } = fixture({ desktopProduced: true, tagTables: triggerTables });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      store.write(tag, true);
+      worker.finish(result([
+        { path: tag.path, ref: tag, previousValue: false, value: true },
+        { path: otherTag.path, ref: otherTag, previousValue: false, value: true },
+        { path: tag.path, ref: tag, previousValue: true, value: false },
+      ]));
+
+      await vi.waitFor(() => expect(worker.synchronize).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        values: [expect.objectContaining({ ref: tag, value: true })],
+      })));
+      expect(store.read(tag)?.value).toBe(true);
+      expect(store.read(otherTag)?.value).toBe(true);
+      expect(store.log.map(({ ref, source }) => ({ ref, source }))).toEqual([
+        { ref: tag, source: "you" }, { ref: otherTag, source: "script" },
+      ]);
+      expect(workers).toHaveLength(1);
+      expect(session.getSnapshot().disabled.size).toBe(0);
+      expect(session.getSnapshot().problems).toEqual([]);
+    } finally {
+      session.disconnect();
+    }
+  });
+  it("stops a handler whose write is based on a value the simulator never had", async () => {
     const { session, workers, store } = fixture({ desktopProduced: true });
-    await enter(session);
-    const worker = workers[0]!;
-    worker.delay = "Down";
-    session.invokeEvent("root", "button", "Down");
-    await vi.waitFor(() => expect(worker.pending).toBeDefined());
-    store.write(tag, true);
-    worker.finish(result([{ path: "Bit", ref: tag, previousValue: false, value: false }]));
-    await vi.waitFor(() => expect(workers[1]?.initialize).toHaveBeenCalled());
-    expect(store.read(tag)?.value).toBe(true);
-    expect(store.log).toHaveLength(1);
-    expect(workers[1]?.initialize.mock.calls[0]?.[0].values).toMatchObject([{ ref: tag, value: true }]);
-    session.disconnect();
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      worker.finish(result([{ path: tag.path, ref: tag, previousValue: true, value: false }]));
+
+      await vi.waitFor(() => expect(workers[1]?.initialize).toHaveBeenCalled());
+      expect(store.read(tag)?.value).toBe(false);
+      expect(store.log).toEqual([]);
+      expect(session.getSnapshot().disabled.size).toBe(1);
+      expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-mirror-diverged");
+    } finally {
+      session.disconnect();
+    }
+  });
+  it("rejects a stale previous value with the wrong scalar type", async () => {
+    const { session, workers, store } = fixture({ desktopProduced: true });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      store.write(tag, true);
+      worker.finish(result([{ path: tag.path, ref: tag, previousValue: "false", value: false }]));
+
+      await vi.waitFor(() => expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-mirror-diverged"));
+      expect(workers[1]?.initialize).toHaveBeenCalled();
+      expect(store.read(tag)?.value).toBe(true);
+      expect(session.getSnapshot().disabled.size).toBe(1);
+    } finally {
+      session.disconnect();
+    }
+  });
+  it("still accepts a stale previous value that exactly matches the parsed start", async () => {
+    const day = { scope: "", path: "Day" };
+    const { session, workers, store } = fixture({ desktopProduced: true,
+      tagTables: [{ name: "Demo", path: "Demo.hmi.yml", tags: [{ name: day.path, dataType: "Date", members: [] }] }],
+    });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      expect(store.read(day)?.value).toBe(0);
+      expect(store.write(day, "2026-12-10").ok).toBe(true);
+      worker.finish(result([{ path: day.path, ref: day, previousValue: 0, value: "2026-12-11" }]));
+
+      await vi.waitFor(() => expect(worker.synchronize).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        values: [expect.objectContaining({ ref: day, value: "2026-12-10" })],
+      })));
+      expect(store.read(day)?.value).toBe("2026-12-10");
+      expect(workers).toHaveLength(1);
+      expect(session.getSnapshot().disabled.size).toBe(0);
+      expect(session.getSnapshot().problems).toEqual([]);
+    } finally {
+      session.disconnect();
+    }
+  });
+  it("rejects a contradictory chain even when the first write was stale", async () => {
+    const { session, workers, store } = fixture({ desktopProduced: true, tagTables: triggerTables });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(worker.pending).toBeDefined());
+      store.write(tag, true);
+      worker.finish(result([
+        { path: tag.path, ref: tag, previousValue: false, value: true },
+        { path: otherTag.path, ref: otherTag, previousValue: false, value: true },
+        { path: tag.path, ref: tag, previousValue: false, value: true },
+      ]));
+
+      await vi.waitFor(() => expect(workers[1]?.initialize).toHaveBeenCalled());
+      expect(store.read(tag)?.value).toBe(true);
+      expect(store.read(otherTag)?.value).toBe(false);
+      expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-mirror-diverged");
+    } finally {
+      session.disconnect();
+    }
   });
 
   it("validates all writes before replay, while preserving ordered writes from a legitimate script error", async () => {

@@ -327,6 +327,11 @@ export class TagStore {
     };
   }
 
+  tagStartValue(ref: TagRef): TagValue | undefined {
+    const entry = this.entry(this.resolve(ref));
+    return entry?.inferenceConflict ? undefined : entry?.start;
+  }
+
   tagTimestamp(ref: TagRef): number | undefined {
     const root = this.entry(this.resolve(ref));
     if (!root || root.inferenceConflict) return undefined;

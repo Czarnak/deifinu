@@ -161,6 +161,7 @@ interface WorkerState {
   paused: boolean;
   pauseChange?: boolean;
   draining: boolean;
+  mirroring: boolean;
   language: string;
   user: SimulatedUser | undefined;
   current?: { invocation: ScriptInvocation; admitted: AdmittedOwner; started: boolean; loaded?: MountedInstance };
@@ -237,6 +238,7 @@ export class ScriptSession {
   readonly #retirements = new Map<MountedInstance, () => void>();
   #applyUiEffects: SessionOptions["applyUiEffects"];
   #replayingTrigger: { readonly target: ScriptTriggerTarget; ownChange: boolean } | undefined;
+  #replayingWorkerWrite = false;
   #mounts = new Map<string, MountedInstance>();
   #tasks: SessionTask[] = [];
   #worker: WorkerState | undefined;
@@ -276,8 +278,12 @@ export class ScriptSession {
     this.#unsubscribe = this.#options.store.subscribe((refs) => {
       const replay = this.#replayingTrigger;
       if (this.#triggers.changed(refs, replay?.target) && replay) replay.ownChange = true;
-      if (!this.#worker) return;
-      for (const ref of refs) this.#refs.set(tagRefKey(ref), ref);
+      const state = this.#worker;
+      if (!state) return;
+      // The worker already has its own write, unless an older mirror update may overwrite it.
+      if (!this.#replayingWorkerWrite || state.mirroring) {
+        for (const ref of refs) this.#refs.set(tagRefKey(ref), ref);
+      }
       this.#schedule();
     });
     if (this.#options.desktopProduced) void this.#checkTrust();
@@ -476,7 +482,7 @@ export class ScriptSession {
         });
         construction.state = { worker, loadedModules: new Set(), registeredScopes: new Set(), owners: new Map(),
           background: new Map(), itemGrants: new Map(), nextItemGrant: 0,
-          initialized: false, paused: false, draining: false, language: "", user: undefined };
+          initialized: false, paused: false, draining: false, mirroring: false, language: "", user: undefined };
         this.#worker = construction.state;
       } catch (error) {
         this.#pauseRequested = true;
@@ -677,8 +683,13 @@ export class ScriptSession {
       await state.worker.initialize(snapshot);
       state.initialized = true;
     } else if (refs.length || registrations.length || removedScopes.length || language !== state.language || userChanged) {
-      await state.worker.synchronize({ language, registrations, values: store.snapshotScriptValues(refs),
-        ...(removedScopes.length > 0 && { removedScopes }), ...(userChanged && { user: user ?? null }) });
+      state.mirroring = true;
+      try {
+        await state.worker.synchronize({ language, registrations, values: store.snapshotScriptValues(refs),
+          ...(removedScopes.length > 0 && { removedScopes }), ...(userChanged && { user: user ?? null }) });
+      } finally {
+        state.mirroring = false;
+      }
     }
     state.language = language;
     state.user = user;
@@ -846,6 +857,7 @@ export class ScriptSession {
       return false;
     }
     const staged = new Map<string, ScalarTagValue>();
+    const stale = new Map<string, TagRef>();
     const writes: { ref: TagRef; value: ScalarTagValue }[] = [];
     for (const effect of report.effects.writes) {
       if (!effect || typeof effect.path !== "string" || !effect.ref || !scalar(effect.value) ||
@@ -858,13 +870,23 @@ export class ScriptSession {
       const key = current && tagRefKey(current.ref);
       if (!current || key === undefined || current.ref.scope !== effect.ref.scope || current.ref.path !== effect.ref.path ||
           current.ref.path === "@UserName" || current.ref.path === "@CurrentLanguage" ||
-          (staged.get(key) ?? current.value) !== effect.previousValue ||
           coerceTagInput(current.dataType, effect.value) !== effect.value) {
         this.#mirrorDiverged(owner);
         return false;
       }
+      const previous = staged.get(key);
+      if ((previous ?? current.value) !== effect.previousValue) {
+        // A captured start can differ from the format accepted for writes, such as a Date's typed zero.
+        if (previous !== undefined || store.tagTimestamp(current.ref) === undefined ||
+            (coerceTagInput(current.dataType, effect.previousValue) !== effect.previousValue &&
+            store.tagStartValue(current.ref) !== effect.previousValue)) {
+          this.#mirrorDiverged(owner);
+          return false;
+        }
+        stale.set(key, current.ref);
+      }
       staged.set(key, effect.value);
-      writes.push({ ref, value: effect.value });
+      if (!stale.has(key)) writes.push({ ref, value: effect.value });
     }
     this.#appendTrace(owner, report.effects.traces);
     this.#recordProblems(report.effects.problems, owner);
@@ -876,9 +898,13 @@ export class ScriptSession {
       if (state !== this.#worker) return false;
       const replay = trigger && { target: trigger, ownChange: this.#triggers.watches(trigger, ref) };
       this.#replayingTrigger = replay;
+      this.#replayingWorkerWrite = true;
       let applied: ReturnType<TagStore["write"]>;
       try { applied = store.write(ref, value, source, owner.exportName); }
-      finally { this.#replayingTrigger = undefined; }
+      finally {
+        this.#replayingWorkerWrite = false;
+        this.#replayingTrigger = undefined;
+      }
       ownTriggerWrite ||= replay?.ownChange === true;
       if (!applied.ok || store.read(ref)?.value !== value) {
         this.#mirrorDiverged(owner);
@@ -897,6 +923,10 @@ export class ScriptSession {
     }
     if (uiEffects.length && state === this.#worker) {
       this.#applyUiBatch(state, owner, uiEffects, source);
+    }
+    if (stale.size > 0 && state === this.#worker) {
+      for (const [key, ref] of stale) this.#refs.set(key, ref);
+      this.#schedule();
     }
     return true;
   }
