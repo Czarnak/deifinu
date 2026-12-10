@@ -16,4 +16,10 @@ public static class WorkerMethods
     /// Changes the project: only with <c>allowProjectChanges</c>, in a disposable project.
     /// </summary>
     public const string HmiProbeDefaults = "hmi.probeDefaults";
+
+    /// <summary>
+    /// Compiles one Unified device's HMI software (live-Openness W2 spike). Rewrites compiled output in the project
+    /// folder: only with <c>allowProjectChanges</c>.
+    /// </summary>
+    public const string HmiCompile = "hmi.compile";
 }

@@ -14,6 +14,7 @@ public enum CliCommandKind
     FaceplatesSelect,
     LiveDevices,
     LiveProbeDefaults,
+    LiveCompile,
     Help,
     Invalid,
 }
@@ -113,7 +114,16 @@ public static class CliParser
                 )
             ),
             ["live", "devices", .. var options] => ParseLive(CliCommandKind.LiveDevices, options),
-            ["live", "probe-defaults", .. var options] => ParseProbeDefaults(options),
+            ["live", "probe-defaults", .. var options] => ParseProjectChange(
+                CliCommandKind.LiveProbeDefaults,
+                options,
+                withDestination: true
+            ),
+            ["live", "compile", .. var options] => ParseProjectChange(
+                CliCommandKind.LiveCompile,
+                options,
+                withDestination: false
+            ),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };
@@ -160,7 +170,12 @@ public static class CliParser
             : new(CliCommandKind.Invalid);
     }
 
-    private static CliCommand ParseProbeDefaults(IReadOnlyList<string> options)
+    /// <summary>A live command that changes the project: --pid, --device, --allow-project-changes, maybe a folder.</summary>
+    private static CliCommand ParseProjectChange(
+        CliCommandKind kind,
+        IReadOnlyList<string> options,
+        bool withDestination
+    )
     {
         int? processId = null;
         string? project = null;
@@ -196,7 +211,7 @@ public static class CliParser
                 case "--allow-project-changes" when !allow:
                     allow = true;
                     break;
-                case var path when destination is null && IsPathArgument(path):
+                case var path when withDestination && destination is null && IsPathArgument(path):
                     destination = path;
                     break;
                 default:
@@ -204,9 +219,12 @@ public static class CliParser
             }
         }
 
-        return processId is { } pid && device is not null && destination is not null
+        return
+            processId is { } pid
+            && device is not null
+            && (destination is not null || !withDestination)
             ? new(
-                CliCommandKind.LiveProbeDefaults,
+                kind,
                 LiveOptions: new(
                     pid,
                     project,

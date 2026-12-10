@@ -88,6 +88,11 @@ namespace Siemens.Engineering.HW
         {
             get => throw new global::System.NotSupportedException();
         }
+
+        // Software is an IEngineeringServiceProvider in V21.1; the compile spike asks it for ICompilable.
+        public T GetService<T>()
+            where T : global::Siemens.Engineering.IEngineeringService =>
+            throw new global::System.NotSupportedException();
     }
 }
 

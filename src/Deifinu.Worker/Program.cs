@@ -33,6 +33,8 @@ internal static class Program
                 session.Attach(ProtocolJson.ReadParams<SessionAttachParams>(request), context),
             [WorkerMethods.HmiExport] = (request, context) =>
                 session.Export(ProtocolJson.ReadParams<HmiExportParams>(request), context),
+            [WorkerMethods.HmiCompile] = (request, context) =>
+                session.Compile(ProtocolJson.ReadParams<HmiCompileParams>(request), context),
             [WorkerMethods.HmiProbeDefaults] = (request, context) =>
                 session.ProbeDefaults(
                     ProtocolJson.ReadParams<HmiDefaultsProbeParams>(request),

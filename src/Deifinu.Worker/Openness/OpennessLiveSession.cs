@@ -240,6 +240,45 @@ internal sealed class OpennessLiveSession : IDisposable
         return result;
     }
 
+    /// <summary>
+    /// Compiles one Unified device's HMI software. It rewrites compiled output in the project folder, so it runs
+    /// only with <c>allowProjectChanges</c>, and never in a transaction.
+    /// </summary>
+    public HmiCompileResult Compile(HmiCompileParams parameters, RequestContext context)
+    {
+        CompilePlan.RequireAllowed(parameters);
+        var projectPath = LiveSessionRules.Validate(
+            new SessionAttachParams
+            {
+                ProcessId = parameters.ProcessId,
+                ProjectPath = parameters.ProjectPath,
+            }
+        );
+        return Guard(() => CompileFrom(parameters, projectPath, context));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private HmiCompileResult CompileFrom(
+        HmiCompileParams parameters,
+        string projectPath,
+        RequestContext context
+    )
+    {
+        var attachment = Ensure(parameters.ProcessId, projectPath);
+        var warnings = new List<string>();
+        var (device, host, software) = FindDevice(attachment.Project, parameters.Device, warnings);
+        var result = new HmiCompileResult
+        {
+            DeviceName = device.Name,
+            SoftwareName = software.Name,
+            IsModified = attachment.Project.IsModified,
+        };
+        result.Warnings.AddRange(warnings);
+        OpennessHmiCompile.Run(device, host, software, result, context);
+        result.BecameModified = !result.IsModified && attachment.Project.IsModified;
+        return result;
+    }
+
     /// <summary>The one Unified device whose device or HMI software has this name.</summary>
     private static (Device Device, DeviceItem Host, HmiSoftware Software) FindDevice(
         Project project,

@@ -48,6 +48,9 @@ public sealed class CliApp(
               CHANGES THE PROJECT: creates a scratch screen with one item of each type, writes their
               default properties to <destination>/defaults.json and deletes the screen. Use a
               disposable project and close it without saving afterwards. Asks for confirmation.
+          deifinu-cli live compile --pid <process-id> [--project <path>] --device <name> --allow-project-changes
+              CHANGES COMPILED OUTPUT: compiles the device's HMI software and lists the compiler messages.
+              Asks for confirmation.
 
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
@@ -104,6 +107,8 @@ public sealed class CliApp(
                 );
             case CliCommandKind.LiveProbeDefaults when command.LiveOptions is { } probe:
                 return await ProbeDefaultsAsync(probe);
+            case CliCommandKind.LiveCompile when command.LiveOptions is { } compile:
+                return await CompileAsync(compile);
             case CliCommandKind.Help:
                 output.WriteLine(Usage);
                 return Success;
@@ -513,6 +518,127 @@ public sealed class CliApp(
         }
     }
 
+    /// <summary>Says what a project change does and asks for "yes"; anything else cancels it.</summary>
+    private bool Confirm(string what)
+    {
+        output.WriteLine(what);
+        output.Write("Type yes to continue: ");
+        if (input?.ReadLine()?.Trim() == "yes")
+        {
+            return true;
+        }
+
+        output.WriteLine();
+        error.WriteLine("Cancelled. The project was not changed.");
+        return false;
+    }
+
+    // A whole Unified device can take many minutes to compile; attaching may wait for the access prompt.
+    private static readonly TimeSpan CompileTimeout = TimeSpan.FromMinutes(30);
+
+    private const int PrintedCompileMessages = 100;
+
+    private async Task<int> CompileAsync(LiveOptions compile)
+    {
+        if (!compile.AllowProjectChanges)
+        {
+            error.WriteLine(
+                "Error: compile rewrites the device's compiled output in the project folder. "
+                    + "Pass --allow-project-changes to run it."
+            );
+            return UsageError;
+        }
+
+        using var client = new WorkerClient(workers);
+        try
+        {
+            var projectPath = compile.ProjectPath
+                ?? await LiveTia.OpenProjectAsync(client, compile.ProcessId);
+            if (
+                !Confirm(
+                    $"This compiles {compile.Device} in '{projectPath}'. It rewrites the device's compiled output in the project folder."
+                )
+            )
+            {
+                return Failure;
+            }
+
+            output.WriteLine(
+                $"Attaching to TIA Portal {compile.ProcessId}. If TIA Portal asks whether to allow access, answer there."
+            );
+            await LiveTia.AttachAsync(client, compile.ProcessId, projectPath);
+            var progress = new Progress<WorkerProgress>(step =>
+            {
+                if (step.Message is { } message)
+                {
+                    output.WriteLine($"  {message}");
+                }
+            });
+            var result = await client.CallAsync<HmiCompileResult>(
+                WorkerMethods.HmiCompile,
+                new HmiCompileParams
+                {
+                    ProcessId = compile.ProcessId,
+                    ProjectPath = projectPath,
+                    Device = compile.Device!,
+                    AllowProjectChanges = true,
+                },
+                CompileTimeout,
+                progress
+            );
+            foreach (var warning in result.Warnings)
+            {
+                error.WriteLine($"Warning: {warning}");
+            }
+
+            var origin = result.CompiledWith switch
+            {
+                "deviceItem" => "its device item",
+                "device" => "its device",
+                _ => "its software",
+            };
+            var seconds = (result.DurationMs / 1000.0).ToString(
+                "0.0",
+                System.Globalization.CultureInfo.InvariantCulture
+            );
+            output.WriteLine(
+                $"Compiled {result.DeviceName} ({result.SoftwareName}) through {origin} in {seconds} s: {result.State}, "
+                    + $"{Count(result.ErrorCount, "error")}, {Count(result.WarningCount, "warning")}."
+            );
+            foreach (var message in result.Messages.Take(PrintedCompileMessages))
+            {
+                var text = string.IsNullOrEmpty(message.Description)
+                    ? message.Path
+                    : $"{message.Path}: {message.Description}";
+                output.WriteLine(
+                    $"{new string(' ', 2 + 2 * message.Depth)}{message.State}  {text}"
+                );
+            }
+
+            if (result.MessagesTruncated || result.Messages.Count > PrintedCompileMessages)
+            {
+                error.WriteLine(
+                    "Warning: There are more messages; see the compiler output in TIA Portal."
+                );
+            }
+
+            if (result.BecameModified)
+            {
+                error.WriteLine("Warning: Compiling made the project modified.");
+            }
+
+            return result.State == "Error" ? Failure : Success;
+        }
+        catch (WorkerException exception)
+        {
+            error.WriteLine($"Error ({exception.Code}): {exception.Message}");
+            return Failure;
+        }
+    }
+
+    private static string Count(int count, string noun) =>
+        $"{count} {noun}{(count == 1 ? "" : "s")}";
+
     // Creating items and reading every attribute takes a few seconds each; attaching may wait for the access prompt.
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMinutes(10);
 
@@ -544,15 +670,13 @@ public sealed class CliApp(
         {
             var projectPath = probe.ProjectPath
                 ?? await LiveTia.OpenProjectAsync(client, probe.ProcessId);
-            output.WriteLine(
-                $"This creates a screen in '{projectPath}' on {probe.Device}, reads its items and deletes it again. "
-                    + "The project stays modified: close it without saving afterwards."
-            );
-            output.Write("Type yes to continue: ");
-            if (input?.ReadLine()?.Trim() != "yes")
+            if (
+                !Confirm(
+                    $"This creates a screen in '{projectPath}' on {probe.Device}, reads its items and deletes it again. "
+                        + "The project stays modified: close it without saving afterwards."
+                )
+            )
             {
-                output.WriteLine();
-                error.WriteLine("Cancelled. The project was not changed.");
                 return Failure;
             }
 
