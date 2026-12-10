@@ -233,4 +233,11 @@ describe("compileScriptFactory", () => {
       undefined, { instrumentAwait: true },
     )).toThrow("await using");
   });
+
+  it.each([
+    ["function", "export async function* read() { yield 1; }"],
+    ["method", "export const reader = { async *read() { yield 1; } };"],
+  ])("refuses an async generator %s in simulated scripts", (_form, source) => {
+    expect(() => compileScriptModule(source, undefined, { instrumentAwait: true })).toThrow("Async generators");
+  });
 });

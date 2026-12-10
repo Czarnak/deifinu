@@ -13,15 +13,47 @@ export function environment() {
     'fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'WebTransport', 'EventSource',
     'FontFace', 'fonts', 'Worker', 'SharedWorker', 'indexedDB', 'caches', 'BroadcastChannel',
     'chrome', 'postMessage', 'onmessage', 'close',
+    'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'cancelAnimationFrame',
+    'navigator', 'webkitRequestFileSystem', 'webkitRequestFileSystemSync',
+    'webkitResolveLocalFileSystemURL', 'webkitResolveLocalFileSystemSyncURL',
+    'MessageChannel', 'scheduler', 'FileReader', 'PerformanceObserver', 'ReportingObserver', 'PressureObserver',
+    'Notification', 'AudioDecoder', 'AudioEncoder', 'ImageDecoder', 'VideoDecoder', 'VideoEncoder',
+    'FinalizationRegistry', 'AsyncDisposableStack', 'Observable', 'Subscriber', 'OffscreenCanvas',
+    'ReadableStream', 'WritableStream', 'TransformStream', 'Response', 'Request',
   ];
+  const members = [
+    ['AbortSignal.timeout', AbortSignal.timeout],
+    ['Array.fromAsync', Array.fromAsync],
+    ['EventTarget.prototype.when', EventTarget.prototype.when],
+    ['Blob.prototype.stream', Blob.prototype.stream],
+  ];
+  let hasNavigatorGetter = false;
+  for (let owner = globalThis; owner; owner = Object.getPrototypeOf(owner)) {
+    if (typeof Object.getOwnPropertyDescriptor(owner, 'navigator')?.get === 'function') hasNavigatorGetter = true;
+  }
   return {
     exposed: removed.filter((name) => typeof globalThis[name] !== 'undefined'),
-    storage: typeof navigator.storage,
+    exposedMembers: members.filter(([, member]) => typeof member !== 'undefined').map(([name]) => name),
+    hasNavigatorGetter,
     origin: location.protocol,
     hour: new Intl.DateTimeFormat('en-GB', {
       timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23',
     }).format(new Date(Date.UTC(2026, 0, 1, 12))),
   };
+}
+export function globalEventIsolation() {
+  const delivered = [];
+  const canceled = [];
+  for (const name of [
+    'error', 'unhandledrejection', 'rejectionhandled', 'languagechange', 'messageerror',
+    'securitypolicyviolation', 'online', 'offline',
+  ]) {
+    const listener = () => delivered.push(name);
+    globalThis.addEventListener(name, listener, { capture: true });
+    if (!globalThis.dispatchEvent(new Event(name, { cancelable: true }))) canceled.push(name);
+    globalThis.removeEventListener(name, listener, { capture: true });
+  }
+  return { delivered, canceled };
 }
 export function fakeWrite() {
   try {
@@ -99,6 +131,7 @@ async function runWorkerProbe() {
       await runner.invoke("second", "increment"),
     ];
     const environment = await runner.invoke("first", "environment");
+    const globalEvents = await runner.invoke("first", "globalEventIsolation");
     const fakeWrite = await runner.invoke("first", "fakeWrite");
     const changedPrototypes = await runner.invoke("first", "changeMessagePrototypes");
     const callsAfterChange = await runner.invoke("second", "increment");
@@ -110,7 +143,7 @@ async function runWorkerProbe() {
     );
     replacement = await initializeRunner();
     const recovered = await replacement.invoke("first", "increment");
-    return { calls, environment, fakeWrite, changedPrototypes, callsAfterChange, watchdog, recovered };
+    return { calls, environment, globalEvents, fakeWrite, changedPrototypes, callsAfterChange, watchdog, recovered };
   } finally {
     runner.terminate();
     replacement?.terminate();

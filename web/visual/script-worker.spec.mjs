@@ -52,7 +52,10 @@ test("a blob worker isolates contexts and recovers when the watchdog stops a loo
   await expect(page.getByRole("button", { name: "UI responded" })).toBeVisible();
   const result = await probe;
   expect(result.calls).toEqual([1, 2, 1]);
-  expect(result.environment).toEqual({ exposed: [], storage: "undefined", origin: "blob:", hour: "07" });
+  expect(result.environment).toEqual({
+    exposed: [], exposedMembers: [], hasNavigatorGetter: false, origin: "blob:", hour: "07",
+  });
+  expect(result.globalEvents).toEqual({ delivered: [], canceled: [] });
   expect(result.fakeWrite).toBe("TypeError");
   expect(result.changedPrototypes).toBe(true);
   expect(result.callsAfterChange).toBe(2);

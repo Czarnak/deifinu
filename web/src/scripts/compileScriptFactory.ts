@@ -251,7 +251,9 @@ export function compileScriptModule(
 
   const expressionStatementStarts = new Set<number>();
   fullAncestor(module, (node, _state, path) => {
-    if (node.type === "ExpressionStatement") {
+    if (awaitBridge && isFunction(node) && node.async && node.generator) {
+      throw new SyntaxError("Async generators are unavailable in simulated script functions.");
+    } else if (node.type === "ExpressionStatement") {
       const owner = path.at(-2)?.type;
       // An empty statement would detach an unbraced if, loop, or label body.
       if (owner === "Program" || owner === "BlockStatement" || owner === "StaticBlock" || owner === "SwitchCase") {

@@ -67,6 +67,16 @@ const removedGlobals = [
   "fetch", "XMLHttpRequest", "WebSocket", "WebSocketStream", "WebTransport", "EventSource", "FontFace", "fonts",
   "Worker", "SharedWorker", "indexedDB", "caches", "BroadcastChannel", "chrome", "postMessage", "onmessage", "close",
   "setTimeout", "clearTimeout", "setInterval", "clearInterval", "requestAnimationFrame", "cancelAnimationFrame",
+  "navigator", "webkitRequestFileSystem", "webkitRequestFileSystemSync",
+  "webkitResolveLocalFileSystemURL", "webkitResolveLocalFileSystemSyncURL",
+  "MessageChannel", "scheduler", "FileReader", "PerformanceObserver", "ReportingObserver", "PressureObserver",
+  "Notification", "AudioDecoder", "AudioEncoder", "ImageDecoder", "VideoDecoder", "VideoEncoder",
+  "FinalizationRegistry", "AsyncDisposableStack", "Observable", "Subscriber", "OffscreenCanvas",
+  "ReadableStream", "WritableStream", "TransformStream", "Response", "Request",
+];
+const blockedGlobalEvents = [
+  "error", "unhandledrejection", "rejectionhandled", "languagechange", "messageerror",
+  "securitypolicyviolation", "online", "offline",
 ];
 
 function disable(target: object, key: string): void {
@@ -620,8 +630,15 @@ function connect(port: MessagePort): void {
     }
   }
 
+  disable(AbortSignal, "timeout");
+  disable(Array, "fromAsync");
+  disable(EventTarget.prototype, "when");
+  disable(Blob.prototype, "stream");
+  // Stream instances can still be returned by native APIs. Clear each own link without touching Object.prototype.
+  for (const stream of [ReadableStream, WritableStream, TransformStream]) {
+    void define(stream.prototype, "constructor", { value: undefined, configurable: false, writable: false });
+  }
   for (const key of removedGlobals) disable(scope, key);
-  disable(scope.navigator, "storage");
   void define(WorkerPromise.prototype, "then", {
     value(this: Promise<unknown>, onFulfilled: unknown, onRejected: unknown): unknown {
       const wrap = simulation?.wrapReaction;
@@ -636,6 +653,14 @@ function connect(port: MessagePort): void {
   });
   port.start();
 }
+
+// Register before scripts can subscribe. Leave default error handling intact so the host sees worker failures.
+// eslint-disable-next-line @typescript-eslint/unbound-method -- Reflect.apply supplies the event receiver.
+const stopImmediatePropagation = Event.prototype.stopImmediatePropagation;
+function stopGlobalEvent(event: Event): void {
+  apply(stopImmediatePropagation, event, []);
+}
+for (const type of blockedGlobalEvents) scope.addEventListener(type, stopGlobalEvent, { capture: true });
 
 scope.addEventListener("message", (event) => {
   const port = event.ports[0];
