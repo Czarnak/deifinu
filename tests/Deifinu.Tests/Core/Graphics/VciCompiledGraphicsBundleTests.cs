@@ -351,8 +351,53 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
     {
         // TIA Portal leaves I/<n>/Context behind when it closes without saving (live-Openness Q58).
         var saved = PrepareCompiledProject();
-        Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(saved)!, "Context"));
-        var archivePath = Path.Combine(_tool.Root, "unsaved.deifinu");
+        Put("project/IM/HMI/I/2/Context/general/ChromIdentification.rdf", "<RDF />");
+
+        var issue = Assert.Single(UnsavedCompileIssues(saved), issue =>
+            issue.Code == "unsaved-compile"
+        );
+        Assert.Contains("I/2", issue.Message);
+        Assert.Contains("save the project in TIA Portal", issue.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AContextThatMatchesSavedIsNotReported(bool empty)
+    {
+        // Right after a compile with nothing changed, Context is Saved plus config.levelDelta (live-Openness Q63).
+        var saved = PrepareCompiledProject();
+        var context = Path.Combine(Path.GetDirectoryName(saved)!, "Context");
+        Directory.CreateDirectory(context);
+        if (!empty)
+        {
+            foreach (var file in Directory.EnumerateFiles(saved, "*", SearchOption.AllDirectories))
+            {
+                var copy = Path.Combine(context, Path.GetRelativePath(saved, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(file, copy);
+            }
+
+            Put("project/IM/HMI/I/2/Context/config/config.levelDelta", "1");
+        }
+
+        Assert.DoesNotContain(UnsavedCompileIssues(saved), issue =>
+            issue.Code == "unsaved-compile"
+        );
+    }
+
+    [Fact]
+    public void AContextFileMissingFromSavedIsReported()
+    {
+        var saved = PrepareCompiledProject();
+        Put("project/IM/HMI/I/2/Context/deltas/deltalist", "6");
+
+        Assert.Contains(UnsavedCompileIssues(saved), issue => issue.Code == "unsaved-compile");
+    }
+
+    private IReadOnlyList<GraphicsIndexDiagnostic> UnsavedCompileIssues(string saved)
+    {
+        var archivePath = Path.Combine(_tool.Root, $"unsaved-{Guid.NewGuid():N}.deifinu");
 
         VciBundleArchive.WriteWithReport(
             VciSessionDocument.Read(Workspace),
@@ -369,9 +414,7 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
             indexStream,
             new JsonSerializerOptions(JsonSerializerDefaults.Web)
         )!;
-        var issue = Assert.Single(index.Diagnostics!, issue => issue.Code == "unsaved-compile");
-        Assert.Contains("I/2", issue.Message);
-        Assert.Contains("save the project in TIA Portal", issue.Message);
+        return index.Diagnostics ?? [];
     }
 
     private string PrepareCompiledProject(int graphicCollection = 257, int systemId = 3)

@@ -14,8 +14,10 @@ public sealed record CompiledHmiDevice(
     public IReadOnlyList<CompiledGraphicName> GraphicNames { get; init; } = [];
 
     /// <summary>
-    /// True when the device folder also holds <c>Context</c>: a compile that was never saved. TIA Portal leaves it
-    /// behind when it closes without saving, so it may be discarded work; only <c>Saved</c> is read.
+    /// True when the device's <c>Context</c> folder holds a compile that was never saved: a file that is not in
+    /// <c>Saved</c> or differs from it. TIA Portal leaves it behind when it closes without saving, so it may be
+    /// discarded work; only <c>Saved</c> is read. Right after a compile with nothing changed, Context equals Saved
+    /// apart from <c>config/config.levelDelta</c>, which does not count (live-Openness Q63).
     /// </summary>
     public bool HasUnsavedCompile { get; init; }
 
@@ -264,13 +266,51 @@ public sealed class CompiledHmiLocator(Rdf2XmlDecoder decoder)
             : CompiledHmiDevice.DefaultGraphicCollectionId;
         return device with
         {
-            HasUnsavedCompile = Directory.Exists(Path.Combine(deviceDirectory.FullName, "Context")),
+            HasUnsavedCompile = ContextDiffersFromSaved(deviceDirectory, cancellationToken),
             GraphicCollectionId = graphicCollectionId,
             GraphicNames = elementNames
                 .Where(entry => entry.ObjectId == graphicCollectionId)
                 .Select(entry => new CompiledGraphicName(entry.ElementId, entry.Name))
                 .ToArray(),
         };
+    }
+
+    private static readonly string LevelDelta = Path.Combine("config", "config.levelDelta");
+
+    /// <summary>Whether <c>Context</c> has a file, other than the level delta, that Saved lacks or holds differently.</summary>
+    private static bool ContextDiffersFromSaved(
+        DirectoryInfo deviceDirectory,
+        CancellationToken cancellationToken
+    )
+    {
+        var context = Path.Combine(deviceDirectory.FullName, "Context");
+        if (!Directory.Exists(context))
+        {
+            return false;
+        }
+
+        var saved = Path.Combine(deviceDirectory.FullName, "Saved");
+        foreach (var file in Directory.EnumerateFiles(context, "*", SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var relative = Path.GetRelativePath(context, file);
+            if (string.Equals(relative, LevelDelta, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var counterpart = Path.Combine(saved, relative);
+            if (
+                !File.Exists(counterpart)
+                || new FileInfo(file).Length != new FileInfo(counterpart).Length
+                || !File.ReadAllBytes(file).AsSpan().SequenceEqual(File.ReadAllBytes(counterpart))
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static void ReadElementNames(

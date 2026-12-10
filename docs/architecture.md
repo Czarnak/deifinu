@@ -201,9 +201,9 @@ the screen names match more than one device or when an older compile contains a 
 `deifinu-cli graphics probe <Saved>` reports the device, compile time, tool version and neutral library entry count.
 
 Deifinu reads only `Saved` (decision Q58). A compile without saving goes to `IM/HMI/I/<device>/Context`. Saving
-moves it into `Saved`, but closing TIA Portal without saving leaves it behind as discarded work. When a device also
-has a `Context` folder, the graphics index gets an `unsaved-compile` diagnostic that asks the user to save the
-project in TIA Portal.
+moves it into `Saved`, but closing TIA Portal without saving leaves it behind as discarded work. When a device's
+`Context` holds a file that `Saved` lacks or holds differently (`config/config.levelDelta` aside, decision Q63), the
+graphics index gets an `unsaved-compile` diagnostic that asks the user to save the project in TIA Portal.
 
 Openness can compile a Unified device (live spike W2, `hmi.compile`, CLI `live compile`), but only through
 `Device.GetService<ICompilable>()`: the HMI software and its device item offer no compile service. The device
