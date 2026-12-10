@@ -1,0 +1,6 @@
+#Version: 2.0
+Screens:
+  WindowControls:
+    ObjectType: HmiScreen
+    Width: 183
+    Height: 82

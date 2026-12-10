@@ -56,6 +56,70 @@ public sealed class VciScreenDependencyTests : IDisposable
         );
     }
 
+    [Fact]
+    public void FollowsSynchronousAndAsynchronousScreenChangesInBothModules()
+    {
+        const string entry = "DeviceA/Screens/Entry.screen.hmi.yml";
+        const string nested = "DeviceA/Screens/Sections/Nested.screen.hmi.yml";
+        const string target = "DeviceA/Screens/Sections/Target.screen.hmi.yml";
+        WriteScreen(entry, "Entry");
+        WriteScreen(nested, "Nested");
+        WriteScreen(target, "Target");
+        WriteScreen("DeviceB/Screens/Target.screen.hmi.yml", "Target");
+        WriteSource(
+            "DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js",
+            """HMIRuntime.UI.SysFct.ChangeScreen("Nested", chooseWindow("../Window"));"""
+        );
+        WriteSource(
+            "DeviceA/Screens/Sections/Nested.screen.VirtualTriggerModule.hmi.js",
+            """UI /* trigger */ . SysFct.ChangeScreenAsync('Targ\u0065t', "");"""
+        );
+
+        var document = VciSessionDocument.Read(_workspace.FullName);
+
+        Assert.All(document.Screens, screen => Assert.Empty(screen.Diagnostics));
+        Assert.Equal(
+            [entry, nested, target],
+            document.Select([entry], []).Screens.Select(s => s.Path)
+        );
+        Assert.Equal(
+            new VciScreenDependency(nested, "Screen change"),
+            Assert.Single(document.Screens.Single(s => s.Path == entry).Dependencies)
+        );
+        Assert.Equal(
+            new VciScreenDependency(target, "Screen change"),
+            Assert.Single(document.Screens.Single(s => s.Path == nested).Dependencies)
+        );
+    }
+
+    [Fact]
+    public void ReportsComputedScreenChangeTargetsAndIgnoresUnrelatedCalls()
+    {
+        const string entry = "DeviceA/Screens/Entry.screen.hmi.yml";
+        WriteScreen(entry, "Entry");
+        WriteScreen("DeviceA/Screens/Target.screen.hmi.yml", "Target");
+        WriteSource(
+            "DeviceA/Screens/Entry.screen.VirtualEventModule.hmi.js",
+            """
+            UI.SysFct.ChangeScreen("Target" + suffix, "");
+            // UI.SysFct.ChangeScreen("Target", "");
+            anotherRuntime.HMIRuntime.UI.SysFct.ChangeScreen("Target", "");
+            UI.SysFct.ChangeScreenNext("Target");
+            UI.SysFct.ChangeScreenByNumber("Target", "");
+            UI.SysFct.ChangeScreen("Entry", "");
+            """
+        );
+
+        var screen = Assert.Single(VciSessionDocument.Read(_workspace.FullName).Screens, s =>
+            s.Path == entry
+        );
+        Assert.Empty(screen.Dependencies);
+        Assert.Equal(
+            "Screen change target is computed or unsupported. Select the target screen manually.",
+            Assert.Single(screen.Diagnostics)
+        );
+    }
+
     [Theory]
     [InlineData("Popup", true, true)]
     [InlineData("popup", false, true)]

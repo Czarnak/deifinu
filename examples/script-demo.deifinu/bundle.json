@@ -15,12 +15,23 @@
   "registry": null,
   "contents": {
     "screens": [
-      "screens/Main.json"
+      "screens/Main.json",
+      "screens/Next.json",
+      "screens/Details.json",
+      "screens/WindowControls.json",
+      "screens/DisplayStart.json"
     ],
     "sources": [
       "source/Simulator/Screens/Main.screen.hmi.yml",
       "source/Simulator/Screens/Main.screen.VirtualEventModule.hmi.js",
-      "source/Simulator/Screens/Main.screen.VirtualTriggerModule.hmi.js"
+      "source/Simulator/Screens/Main.screen.VirtualTriggerModule.hmi.js",
+      "source/Simulator/Screens/Next.screen.hmi.yml",
+      "source/Simulator/Screens/Next.screen.VirtualEventModule.hmi.js",
+      "source/Simulator/Screens/Details.screen.hmi.yml",
+      "source/Simulator/Screens/Details.screen.VirtualEventModule.hmi.js",
+      "source/Simulator/Screens/WindowControls.screen.hmi.yml",
+      "source/Simulator/Screens/WindowControls.screen.VirtualEventModule.hmi.js",
+      "source/Simulator/Screens/DisplayStart.screen.hmi.yml"
     ],
     "resources": [
       "source/Simulator/HMI tags/Demo.hmi.yml"

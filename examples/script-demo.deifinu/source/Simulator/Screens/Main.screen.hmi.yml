@@ -3,4 +3,11 @@ Screens:
   Main:
     ObjectType: HmiScreen
     Width: 450
-    Height: 310
+    Height: 462
+    Items:
+      ControlsWindow:
+        ObjectType: HmiScreenWindow
+        Screen: WindowControls
+      DisplayWindow:
+        ObjectType: HmiScreenWindow
+        Screen: DisplayStart

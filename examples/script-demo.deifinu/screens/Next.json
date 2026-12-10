@@ -1,0 +1,51 @@
+{
+  "name": "Next",
+  "sourcePath": "Simulator/Screens/Next.screen.hmi.yml",
+  "width": 450,
+  "height": 310,
+  "diagnostics": [],
+  "root": {
+    "id": "next",
+    "name": "Next",
+    "kind": "screen",
+    "objectType": "HmiScreen",
+    "visible": true,
+    "faceplateType": null,
+    "geometry": null,
+    "properties": {
+      "BackColor": "#f1f5f8"
+    },
+    "children": [
+      {
+        "id": "back-screen",
+        "name": "Back screen",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 42,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 42,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Back to main",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.BackScreen_OnDown"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

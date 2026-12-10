@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { BundleTag, BundleTagTable } from "../src/bundle/types";
 import { TagStore } from "../src/render/bindings/tagStore";
 import { createScriptItemView, createScriptRuntime, ScriptApiGap, type ScriptTimerRequest } from "../src/scripts/scriptRuntime";
+import { isScriptUiEffect, type ScriptUiEffect } from "../src/scripts/scriptWorkerProtocol";
 
 const slice = { scope: "", startTime: 50 };
 const scalar = (name: string, dataType: string, startValue: string): BundleTag => ({ name, dataType, startValue, members: [] });
@@ -216,6 +217,69 @@ describe("Tier 1 script runtime", () => {
     const result = context.run(slice, () => context.globals.Tags.SysFct.ChangeDBName("SyntheticData", "SyntheticBlock"));
     expect(result).toMatchObject({ ok: false, error: { path: "Tags.SysFct.ChangeDBName" } });
     expect(result.effects.problems).toEqual([]);
+  });
+
+  it("reports screen transitions, pop-ups, language and focus as ordered worker intents", () => {
+    const { context } = fixture();
+    const { UI, HMIRuntime } = context.globals;
+    const result = context.run(slice, () => {
+      expect(UI.SysFct.ChangeScreen("Overview", "")).toBe(0);
+      expect(HMIRuntime.UI.SysFct.ChangeScreen("Detail", "~/Frame")).toBe(0);
+      expect(UI.SysFct.OpenScreenInPopup("Details", "Detail", true, "", -12, 24, false, "~/Frame")).toBe(0);
+      expect(UI.SysFct.OpenScreenInPopup("Unlinked", "Detail", false, "Caption", 0, 0, true)).toBe(0);
+      expect(UI.SysFct.ClosePopup("/Details")).toBe(0);
+      expect(UI.SysFct.SetLanguage(1033)).toBe(0);
+      expect(UI.SysFct.SetFocusOnElement("Input")).toBe(0);
+      UI.RootWindow.InteractiveZooming = false;
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.effects.ui).toEqual([
+      { kind: "changeScreen", screen: "Overview", window: "" },
+      { kind: "changeScreen", screen: "Detail", window: "~/Frame" },
+      { kind: "openPopup", name: "Details", screen: "Detail", toggleOpen: true, caption: "",
+        left: -12, top: 24, hideCloseButton: false, parentScreenPath: "~/Frame" },
+      { kind: "openPopup", name: "Unlinked", screen: "Detail", toggleOpen: false, caption: "Caption",
+        left: 0, top: 0, hideCloseButton: true },
+      { kind: "closePopup", path: "/Details" },
+      { kind: "language", lcid: 1033 },
+      { kind: "focus", path: "Input" },
+    ] satisfies ScriptUiEffect[]);
+    expect(result.effects.problems.map(({ code }) => code)).toEqual(["ui-call-ignored"]);
+  });
+
+  it("rejects malformed effect payloads and keeps invalid UI call arguments out of reports", () => {
+    const { context } = fixture();
+    const { UI } = context.globals;
+    const result = context.run(slice, () => [
+      UI.SysFct.OpenScreenInPopup("Details", "Detail", true, "", 3.5, 0, false),
+      UI.SysFct.OpenScreenInPopup("Details", "Detail", true, "", 0, -0x8000_0001, false),
+      UI.SysFct.SetLanguage(0x1_0000_0000),
+    ]);
+
+    expect(result).toMatchObject({ ok: true, value: [2, 2, 2], effects: { ui: [] } });
+    expect(result.effects.problems.map(({ code }) => code)).toEqual([
+      "invalid-ui-arguments", "invalid-ui-arguments", "invalid-ui-arguments",
+    ]);
+    expect(isScriptUiEffect({ kind: "focus", path: "Input", extra: true })).toBe(false);
+    expect(isScriptUiEffect({ kind: "changeScreen", screen: "Detail", window: { path: "~/Frame" } })).toBe(false);
+    expect(isScriptUiEffect({ kind: "language", lcid: "1033" })).toBe(false);
+    expect(isScriptUiEffect({ kind: "language", lcid: 0xffff_ffff })).toBe(true);
+  });
+
+  it("keeps screen navigation unavailable to faceplates and asynchronous variants unsupported", () => {
+    const { store, context } = fixture();
+    const faceplate = createScriptRuntime({ store }).createContext("faceplate");
+    const denied = faceplate.run(slice, () => faceplate.globals.UI.SysFct.ChangeScreen("Overview", ""));
+    expect(denied).toMatchObject({ ok: false, error: { path: "HMIRuntime.UI.SysFct" }, effects: { ui: [] } });
+
+    const obsolete = context.run(slice, () => {
+      const sys = context.globals.UI.SysFct as unknown as Readonly<Record<string, unknown>>;
+      return sys.ChangeScreenAsync;
+    });
+    expect(obsolete).toMatchObject({
+      ok: false, error: { path: "HMIRuntime.UI.SysFct.ChangeScreenAsync" }, effects: { ui: [] },
+    });
   });
 
   it("records trace severity, packs colors, and delegates timer creation and cancellation", () => {

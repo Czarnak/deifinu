@@ -15,3 +15,7 @@ TagTables:
         ObjectType: HmiSimpleTag
         DataType: Int
         StartValue: 0
+      PopupWrites:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 0

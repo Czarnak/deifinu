@@ -56,6 +56,7 @@ interface InstanceScope {
   localTags: readonly unknown[];
   deviceScope: string;
   address?: ScenarioInstanceAddress;
+  instanceNamespace?: string;
 }
 export interface ScenarioInstanceAddress {
   rootScreen: string;
@@ -238,13 +239,14 @@ export class TagStore {
 
   registerInstance(
     scope: string, localTags: readonly unknown[], upstream: string, aliases: Readonly<Record<string, string>> = {},
-    address?: ScenarioInstanceAddress,
+    address?: ScenarioInstanceAddress, instanceNamespace?: string,
   ): void {
     if (this.scopes.has(scope)) return;
     const entries = new Map<string, Entry | undefined>();
     this.scopes.set(scope, entries);
     const deviceScope = address ? this.screenScope(address.rootScreen) : this.instances.get(upstream)?.deviceScope ?? upstream;
-    this.instances.set(scope, { upstream, aliases, localTags, deviceScope, ...(address && { address }) });
+    this.instances.set(scope, { upstream, aliases, localTags, deviceScope,
+      ...(address && { address }), ...(instanceNamespace !== undefined && { instanceNamespace }) });
 
     const visit = (tag: BundleTag, path: string, ref = this.resolve({ scope, path })) => {
       if (ref.scope !== scope) this.inferAlias(ref, tag);
@@ -257,6 +259,33 @@ export class TagStore {
       if (ref.scope === scope) addTree(entries, scope, tag);
       visit(tag, tag.name, ref);
     }
+  }
+
+  retireInstanceNamespace(instanceNamespace: string): void {
+    const scopes = [...this.instances].flatMap(([scope, instance]) =>
+      instance.instanceNamespace === instanceNamespace ? [scope] : []);
+    this.retireInstanceScopes(scopes);
+  }
+
+  /** Drop temporary instance state while keeping aliased device values and write history. */
+  retireInstanceScopes(scopes: readonly string[]): void {
+    const refs: TagRef[] = [];
+    for (const scope of scopes) {
+      const instance = this.instances.get(scope);
+      if (instance?.instanceNamespace === undefined || instance.address) continue;
+      const entries = this.scopes.get(scope);
+      const previousRefs = refs.length;
+      for (const entry of entries?.values() ?? []) {
+        if (!entry) continue;
+        this.modified.delete(entry);
+        refs.push(entry.ref);
+      }
+      // Alias-only instances still need a registration update on subscribers.
+      if (refs.length === previousRefs) refs.push({ scope, path: "" });
+      this.instances.delete(scope);
+      this.scopes.delete(scope);
+    }
+    if (refs.length) this.notify(refs);
   }
 
   resolve(ref: TagRef): TagRef {
@@ -340,8 +369,8 @@ export class TagStore {
   }
 
   snapshotScriptRegistrations(): readonly ScriptTagRegistration[] {
-    return [...this.instances].map(([scope, { localTags, upstream, aliases, address }]) => ({
-      scope, localTags, upstream, aliases, ...(address && { address }),
+    return [...this.instances].map(([scope, { localTags, upstream, aliases, address, instanceNamespace }]) => ({
+      scope, localTags, upstream, aliases, ...(address && { address }), ...(instanceNamespace !== undefined && { instanceNamespace }),
     }));
   }
 

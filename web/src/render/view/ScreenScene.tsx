@@ -1,13 +1,12 @@
 import {
-  createContext, memo, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState,
+  createContext, memo, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode,
 } from "react";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
-import { booleanValue } from "../normalize/values";
 import { formatIoOutput, parseIoInput } from "./formatIo";
 import type { ViewIssue, ViewNode, ViewScene } from "./scene";
-import { viewIssueText } from "./scene";
+import { scriptItemEnabled, scriptNodeOperable, viewIssueText } from "./scene";
 import { ScreenShape } from "./shapes";
 import { useImages, type Images } from "./useImages";
 import "./screenScene.css";
@@ -54,11 +53,6 @@ function localized<T>(values: Readonly<Record<string, T>> | undefined, language:
 
 const alignVertical = { top: "flex-start", center: "center", bottom: "flex-end" } as const;
 const fontFallback = '"Siemens Sans", Arial, "Liberation Sans", sans-serif';
-
-function scriptItemEnabled(item: RenderItem): boolean {
-  const binding = item.bindingResults?.Enabled;
-  return booleanValue(item.effective.Enabled ?? (binding?.status === "resolved" ? binding.value : item.raw.Enabled)) !== false;
-}
 
 function inputTag(item: RenderItem) {
   const process = item.bindingResults?.ProcessValue;
@@ -315,7 +309,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
   const group = item.kind === "group";
   const fallback = highlightFallbacks && Object.values(item.provenance).includes("fallback");
   const canSelect = material && !group;
-  const scriptEnabled = visible && !group && scriptItemEnabled(item);
+  const scriptEnabled = scriptNodeOperable(node);
   const hasEditableInput = item.field && onWriteTag && inputTag(item);
   const focusable = onScriptEvent && scriptEnabled && !hasEditableInput;
   const className = [
@@ -504,6 +498,10 @@ function useScriptSceneEvents(screenPath: string, onScriptEvent: DispatchScriptE
   return surfaceRef;
 }
 
+export interface ScreenSceneFocusRequest {
+  readonly nodeId: string;
+}
+
 export interface ScreenSceneProps {
   scene: ViewScene;
   language: string;
@@ -516,14 +514,30 @@ export interface ScreenSceneProps {
   onWriteTag?: WriteTag | undefined;
   onScriptEvent?: DispatchScriptEvent | undefined;
   isScriptFocusTarget?: ((node: ViewNode) => boolean) | undefined;
+  focusRequest?: ScreenSceneFocusRequest | undefined;
   renderScriptBadge?: ((node: ViewNode) => ReactNode) | undefined;
 }
 
 export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
-  onImageIssues, onWriteTag, onScriptEvent, isScriptFocusTarget, renderScriptBadge,
+  onImageIssues, onWriteTag, onScriptEvent, isScriptFocusTarget, focusRequest, renderScriptBadge,
 }: ScreenSceneProps) {
   const surfaceRef = useScriptSceneEvents(scene.screen.sourcePath, onScriptEvent);
+  const handledFocus = useRef<ScreenSceneFocusRequest>(undefined);
+  const running = onScriptEvent !== undefined;
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (!running || !surface || !focusRequest || handledFocus.current === focusRequest) return;
+    handledFocus.current = focusRequest;
+    const item = Array.from(surface.querySelectorAll<HTMLElement>("[data-render-script-enabled=true]")).find(
+      (node) => node.dataset.renderItem === focusRequest.nodeId && node.closest("[data-render-screen]") === surface,
+    );
+    if (!item) return;
+    const input = Array.from(item.querySelectorAll<HTMLInputElement>("input:not(:disabled)")).find(
+      (node) => node.closest("[data-render-item]") === item,
+    );
+    (input ?? item).focus({ preventScroll: true });
+  }, [focusRequest, running, surfaceRef]);
   const images = useImages(scene.images, scene.visibleImages);
   useEffect(() => {
     if (!onImageIssues) return;

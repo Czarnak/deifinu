@@ -29,6 +29,57 @@ export interface ScriptItemWrite {
   readonly value: ScriptItemValue;
 }
 
+export type ScriptUiEffect =
+  | { readonly kind: "changeScreen"; readonly screen: string; readonly window: string }
+  | { readonly kind: "openPopup"; readonly name: string; readonly screen: string; readonly toggleOpen: boolean;
+    readonly caption: string; readonly left: number; readonly top: number; readonly hideCloseButton: boolean;
+    readonly parentScreenPath?: string }
+  | { readonly kind: "closePopup"; readonly path: string }
+  | { readonly kind: "language"; readonly lcid: number }
+  | { readonly kind: "focus"; readonly path: string };
+
+const own = Object.hasOwn;
+const keys = Object.keys;
+const isArray = Array.isArray;
+const isInteger = Number.isInteger;
+const popupFields = ["kind", "name", "screen", "toggleOpen", "caption", "left", "top", "hideCloseButton"];
+
+function exactKeys(value: object, required: readonly string[], optional?: string): boolean {
+  const optionalCount = optional !== undefined && own(value, optional) ? 1 : 0;
+  if (keys(value).length !== required.length + optionalCount) return false;
+  for (let index = 0; index < required.length; index++) {
+    if (!own(value, required[index]!)) return false;
+  }
+  return true;
+}
+
+function integerBetween(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && isInteger(value) && value >= min && value <= max;
+}
+
+export function isScriptUiEffect(effect: unknown): effect is ScriptUiEffect {
+  if (typeof effect !== "object" || effect === null || isArray(effect) || !("kind" in effect)) return false;
+  const value = effect as Readonly<Record<string, unknown>>;
+  switch (value.kind) {
+    case "changeScreen":
+      return exactKeys(value, ["kind", "screen", "window"]) &&
+        typeof value.screen === "string" && typeof value.window === "string";
+    case "openPopup":
+      return exactKeys(value, popupFields, "parentScreenPath") &&
+        typeof value.name === "string" && typeof value.screen === "string" && typeof value.caption === "string" &&
+        typeof value.toggleOpen === "boolean" && typeof value.hideCloseButton === "boolean" &&
+        integerBetween(value.left, -0x8000_0000, 0x7fff_ffff) && integerBetween(value.top, -0x8000_0000, 0x7fff_ffff) &&
+        (!own(value, "parentScreenPath") || typeof value.parentScreenPath === "string");
+    case "closePopup":
+    case "focus":
+      return exactKeys(value, ["kind", "path"]) && typeof value.path === "string";
+    case "language":
+      return exactKeys(value, ["kind", "lcid"]) && integerBetween(value.lcid, 0, 0xffff_ffff);
+    default:
+      return false;
+  }
+}
+
 export interface ScriptTriggerTag {
   readonly name: string;
   readonly value: TagValue | undefined;

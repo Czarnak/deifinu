@@ -4,7 +4,9 @@ import type { ScalarTagValue } from "../render/bindings/tagInput";
 import type { StoreTagSample, TagRef, TagStore } from "../render/bindings/tagStore";
 import { canonicalScriptApiPath, classifyScriptApi, type ScriptApiContext, type ScriptApiOperation } from "./scriptApi";
 import { normalizeScriptItemWrite, scriptItemFields, type ScriptItemValue } from "./scriptItemValues";
-import type { ScriptItemsSnapshot, ScriptItemWrite, ScriptTriggerTag } from "./scriptWorkerProtocol";
+import {
+  isScriptUiEffect, type ScriptItemsSnapshot, type ScriptItemWrite, type ScriptTriggerTag, type ScriptUiEffect,
+} from "./scriptWorkerProtocol";
 
 const errorCode = { ok: 0, missing: 1, invalid: 2, offline: 3 } as const;
 const errorDescriptions = ["No error.", "Tag is unavailable.", "Value or operation is invalid.", "Not simulated."];
@@ -69,7 +71,10 @@ export interface ScriptRuntimeEffects {
   readonly traces: { message: string; severity: number; time: number }[];
   readonly problems: { code: string; message: string }[];
   readonly itemWrites?: ScriptItemWrite[];
+  readonly ui?: ScriptUiEffect[];
 }
+
+type ActiveScriptEffects = ScriptRuntimeEffects & { readonly ui: ScriptUiEffect[] };
 
 export type ScriptRuntimeResult<T> =
   | { ok: true; value: T; effects: ScriptRuntimeEffects }
@@ -106,8 +111,21 @@ type ScriptTags = ((name: string) => ScriptTag) & {
   >> & { ChangeDBName(...args: unknown[]): Promise<never> };
 };
 
+interface ScriptUi {
+  readonly SysFct: {
+    ChangeScreen(screen: string, window: string): number;
+    OpenScreenInPopup(name: string, screen: string, toggleOpen: boolean, caption: string,
+      left: number, top: number, hideCloseButton: boolean, parentScreenPath?: string): number;
+    ClosePopup(path: string): number;
+    SetLanguage(lcid: number): number;
+    SetFocusOnElement(path: string): number;
+  };
+  readonly RootWindow: { InteractiveZooming: boolean };
+}
+
 interface ScriptHmiRuntime {
   readonly Tags: ScriptTags;
+  readonly UI: ScriptUi;
   readonly Math: {
     RGB(red: number, green: number, blue: number, alpha?: number): number;
     RGBWeb(rgb: number, alpha?: number): number;
@@ -130,7 +148,7 @@ export interface ScriptRuntimeLease {
 export interface ScriptRuntimeContext {
   readonly globals: {
     readonly Tags: ScriptTags;
-    readonly UI: unknown;
+    readonly UI: ScriptUi;
     readonly HMIRuntime: ScriptHmiRuntime;
     readonly Screen: unknown;
     readonly Faceplate: unknown;
@@ -219,7 +237,7 @@ function normalizedTagSet(input: unknown): { name: string; initial?: unknown }[]
 export function createScriptRuntime(options: RuntimeOptions) {
   return {
     createContext(kind: ScriptApiContext): ScriptRuntimeContext {
-      let active: { slice: ScriptRuntimeSlice; effects: ScriptRuntimeEffects } | undefined;
+      let active: { slice: ScriptRuntimeSlice; effects: ActiveScriptEffects } | undefined;
       const handles = new WeakMap<object, string>();
       const namespaces = new Map<string, object>();
 
@@ -337,7 +355,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
           },
           set(_target, key, value: unknown) {
             const member = childPath(path, key);
-            const handler = handlers.write?.[member];
+            const handler = handlers.write?.[member] ?? rootHandlers.write?.[member];
             if (!admits(member, "write") || !handler) return unavailable(member);
             handler(value);
             return true;
@@ -560,6 +578,15 @@ export function createScriptRuntime(options: RuntimeOptions) {
         options.clearTimer(checkedNumber(id, 0x7fff_ffff), context);
       }
 
+      function recordUiEffect(method: string, effect: unknown): number {
+        if (!isScriptUiEffect(effect)) {
+          trackProblem("invalid-ui-arguments", `${method} received invalid arguments.`);
+          return errorCode.invalid;
+        }
+        append(current().effects.ui, effect);
+        return errorCode.ok;
+      }
+
       const rootHandlers: MemberHandlers = { call: {
         Tags: (name) => makeTag(tagName(name)),
         "Tags.Item": (name) => makeTag(tagName(name)),
@@ -584,15 +611,31 @@ export function createScriptRuntime(options: RuntimeOptions) {
         "HMIRuntime.Timers.SetInterval": (callback, delay) => schedule(callback, delay, true),
         "HMIRuntime.Timers.ClearTimeout": (id) => clearTimer(id, false),
         "HMIRuntime.Timers.ClearInterval": (id) => clearTimer(id, true),
+        "HMIRuntime.UI.SysFct.ChangeScreen": (screen, window) =>
+          recordUiEffect("ChangeScreen", { kind: "changeScreen", screen, window }),
+        "HMIRuntime.UI.SysFct.OpenScreenInPopup": (name, screen, toggleOpen, caption, left, top, hideCloseButton, parentScreenPath) =>
+          recordUiEffect("OpenScreenInPopup", { kind: "openPopup", name, screen, toggleOpen, caption, left, top,
+            hideCloseButton, ...(parentScreenPath === undefined ? {} : { parentScreenPath }) }),
+        "HMIRuntime.UI.SysFct.ClosePopup": (path) => recordUiEffect("ClosePopup", { kind: "closePopup", path }),
+        "HMIRuntime.UI.SysFct.SetLanguage": (lcid) => recordUiEffect("SetLanguage", { kind: "language", lcid }),
+        "HMIRuntime.UI.SysFct.SetFocusOnElement": (path) => recordUiEffect("SetFocusOnElement", { kind: "focus", path }),
         "Screen.Items": (name) => namedItem("Screen.Items()", name),
         "Screen.Items.Item": (name) => namedItem("Screen.Items()", name),
         "Faceplate.Items": (name) => namedItem("Faceplate.Items()", name),
         "Faceplate.Items.Item": (name) => namedItem("Faceplate.Items()", name),
+      }, write: {
+        "HMIRuntime.UI.RootWindow.InteractiveZooming": (value) => {
+          if (typeof value !== "boolean") {
+            trackProblem("invalid-ui-arguments", "InteractiveZooming requires a Boolean value.");
+          } else {
+            trackProblem("ui-call-ignored", "InteractiveZooming is ignored by the simulator.");
+          }
+        },
       } };
 
       function begin(slice: ScriptRuntimeSlice): ScriptRuntimeLease {
         if (active) throw new Error("A script invocation is already active.");
-        const effects: ScriptRuntimeEffects = { reads: [], writes: [], traces: [], problems: [],
+        const effects: ActiveScriptEffects = { reads: [], writes: [], traces: [], problems: [], ui: [],
           ...(slice.items ? { itemWrites: [] } : {}) };
         const lease = { slice, effects };
         active = lease;
@@ -602,7 +645,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
       const context: ScriptRuntimeContext = {
         globals: {
           Tags: namespace("Tags") as ScriptTags,
-          UI: namespace("HMIRuntime.UI"),
+          UI: namespace("HMIRuntime.UI") as ScriptUi,
           HMIRuntime: namespace("HMIRuntime") as ScriptHmiRuntime,
           Screen: makeObject("Screen", { read: {
             "Screen.Name": () => current().slice.items?.screenName ?? unavailable("Screen.Name"),

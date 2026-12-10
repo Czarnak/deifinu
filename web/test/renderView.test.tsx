@@ -7,7 +7,7 @@ import type { ScreenNode } from "../src/generated/types";
 import { createAtRestResolver } from "../src/render/bindings";
 import { normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
 import type { RenderItem, RenderModel, RenderScreen } from "../src/render/normalize";
-import { buildViewScene, ScreenScene, type ScriptSceneEvent } from "../src/render/view";
+import { buildViewScene, ScreenScene, type ScreenSceneFocusRequest, type ScriptSceneEvent } from "../src/render/view";
 import { embedTransform } from "../src/render/view/ScreenScene";
 import { formatIoOutput, supportsIoFormat } from "../src/render/view/formatIo";
 import { ellipticalPath } from "../src/render/view/shapes";
@@ -422,6 +422,53 @@ describe("static screen view", () => {
       ["button", { name: "KeyUp", args: [13, 2] }],
       ["button", { name: "Up", args: [80, 80, 2, 256] }],
     ]);
+  });
+
+  it("focuses the requested canvas's native input once even when another canvas has the same item ID", () => {
+    const ref = { scope: "device", path: "Level" };
+    const field = item("same", "io", {
+      raw: { IOFieldType: "InputOutput" },
+      field: { value: 80, format: "{B8,4}", unit: {} },
+      bindingResults: {
+        ProcessValue: {
+          status: "resolved", strategy: "direct", value: 80, message: "Tag",
+          tag: { name: "Level", dataType: "Byte", source: "start", value: 80, ref },
+        },
+      },
+    });
+    const primary = screen("primary", [item("same", "button")]);
+    const popup = screen("popup", [field]);
+    const model = { screens: [primary, popup], faceplates: new Map() };
+    const primaryScene = buildViewScene(primary, model, new Map());
+    const popupScene = buildViewScene(popup, model, new Map());
+    const onScriptEvent = vi.fn();
+    const write = () => ({ ok: true as const });
+    const selectItem = vi.fn();
+    const paint = (focusRequest?: ScreenSceneFocusRequest, running = true) => act(() => root.render(
+      <>
+        <ScreenScene scene={primaryScene} language="en-US" selection={null}
+          selectItem={selectItem} onScriptEvent={onScriptEvent} />
+        <ScreenScene scene={popupScene} language="en-US" selection={null} selectItem={selectItem}
+          onWriteTag={write} onScriptEvent={running ? onScriptEvent : undefined} focusRequest={focusRequest} />
+      </>,
+    ));
+
+    paint();
+    const button = host.querySelector<HTMLElement>('[data-render-screen="primary"] [data-render-item="same"]')!;
+    const input = host.querySelector<HTMLInputElement>('[data-render-screen="popup"] input')!;
+    const request = { nodeId: "same" };
+    act(() => button.focus());
+    paint(request);
+    expect(document.activeElement).toBe(input);
+    act(() => button.focus());
+    paint(request);
+    expect(document.activeElement).toBe(button);
+
+    paint({ ...request }, false);
+    expect(document.activeElement).toBe(button);
+    paint({ ...request });
+    expect(document.activeElement).toBe(input);
+    expect(selectItem).not.toHaveBeenCalled();
   });
 
   it.each([

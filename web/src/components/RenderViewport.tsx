@@ -4,10 +4,11 @@ import { strings } from "../strings";
 
 const text = strings.inspector.render;
 
-export function RenderViewport({ width, height, overlay, children }: {
+export function RenderViewport({ width, height, overlay, foreground, children }: {
   width: number;
   height: number;
   overlay: ReactNode;
+  foreground?: ReactNode;
   children: ReactNode;
 }) {
   const frame = useRef<HTMLDivElement>(null);
@@ -102,6 +103,7 @@ export function RenderViewport({ width, height, overlay, children }: {
               {children}
             </div>
             {overlay && <div className="screen-inspector__render-overlay">{overlay}</div>}
+            {foreground}
           </div>
         </div>
       </div>

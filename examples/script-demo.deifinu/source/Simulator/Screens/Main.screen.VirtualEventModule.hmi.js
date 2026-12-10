@@ -26,3 +26,16 @@ export function Setpoint_OnInputFinished(item, value) {
   Screen.Items("Readout").Text = `${value} accepted`;
   Screen.Items("Hint").Visible = false;
 }
+
+export function OpenPopup_OnDown() {
+  HMIRuntime.UI.SysFct.OpenScreenInPopup("DetailsPopup", "Details", true, "Details panel", 24, 24, false);
+}
+
+export function NextScreen_OnDown() {
+  HMIRuntime.UI.SysFct.ChangeScreen("Next", "");
+  HMIRuntime.UI.SysFct.SetFocusOnElement("Back screen");
+}
+
+export function FocusInput_OnDown() {
+  HMIRuntime.UI.SysFct.SetFocusOnElement("./Setpoint");
+}

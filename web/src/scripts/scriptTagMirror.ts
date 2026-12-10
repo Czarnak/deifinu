@@ -7,11 +7,13 @@ export interface ScriptTagRegistration {
   readonly localTags: readonly unknown[];
   readonly aliases: Readonly<Record<string, string>>;
   readonly address?: ScenarioInstanceAddress;
+  readonly instanceNamespace?: string;
 }
 
 export interface ScriptTagDelta {
   readonly language?: string;
   readonly registrations?: readonly ScriptTagRegistration[];
+  readonly removedScopes?: readonly string[];
   readonly values?: readonly TagMirrorValue[];
   /** Present on a scenario apply or reset, even when no tag values changed. */
   readonly scenarioStartTime?: number;
@@ -48,9 +50,10 @@ export class ScriptTagMirror {
     // validation fails, the host must send a full snapshot before another slice starts.
     this.#checkSynchronized();
     this.#synchronized = false;
+    if (delta.removedScopes) this.store.retireInstanceScopes(delta.removedScopes);
     for (const registration of delta.registrations ?? []) {
-      const { scope, localTags, upstream, aliases, address } = registration;
-      this.store.registerInstance(scope, localTags, upstream, aliases, address);
+      const { scope, localTags, upstream, aliases, address, instanceNamespace } = registration;
+      this.store.registerInstance(scope, localTags, upstream, aliases, address, instanceNamespace);
     }
     if (delta.language !== undefined) this.store.setLanguage(delta.language);
     if (delta.values) {

@@ -11,18 +11,20 @@ export interface ScriptScenePlacement {
   readonly screen: RenderScreen;
   readonly rootItemId: string;
   readonly containerId?: string;
+  readonly parentKey?: string;
   readonly items: readonly ViewNode[];
 }
 
-export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: ReadonlyMap<string, string>) {
+export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: ReadonlyMap<string, string>, rootKey = rootScriptInstance) {
   const byKey = new Map<string, ScriptScenePlacement>();
   const byNode = new Map<string, ScriptScenePlacement>();
-  function visitScreen(screen: RenderScreen, nodes: readonly ViewNode[], sources: readonly string[], containerId?: string) {
+  function visitScreen(screen: RenderScreen, nodes: readonly ViewNode[], sources: readonly string[],
+    embedding?: { containerId: string; parentKey: string }) {
     const rootItemId = rootIds.get(screen.sourcePath);
     if (rootItemId === undefined) return;
     const items: ViewNode[] = [];
-    const key = containerId === undefined ? rootScriptInstance : JSON.stringify(["window", containerId, ...sources]);
-    const placement: ScriptScenePlacement = { key, screen, rootItemId, items, ...(containerId !== undefined && { containerId }) };
+    const key = embedding ? JSON.stringify([rootKey, "window", embedding.containerId, ...sources]) : rootKey;
+    const placement: ScriptScenePlacement = { key, screen, rootItemId, items, ...embedding };
     byKey.set(key, placement);
     function visit(children: readonly ViewNode[]): void {
       for (const node of children) {
@@ -31,7 +33,7 @@ export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: Rea
         visit(node.children);
         if (node.item.kind === "window" && node.embed) {
           const nested = node.embed.screen;
-          visitScreen(nested, node.embed.nodes, [...sources, nested.sourcePath], node.id);
+          visitScreen(nested, node.embed.nodes, [...sources, nested.sourcePath], { containerId: node.id, parentKey: key });
         }
       }
     }
@@ -39,6 +41,47 @@ export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: Rea
   }
   if (scene) visitScreen(scene.screen, scene.nodes, [scene.screen.sourcePath]);
   return { byKey, byNode };
+}
+
+export function resolveScriptSceneItem(placements: ReadonlyMap<string, ScriptScenePlacement>, originKey: string,
+  objectPath: string): { placement: ScriptScenePlacement; node: ViewNode } | undefined {
+  const path = uniformScriptObjectPath(objectPath);
+  const top = path.startsWith("~/");
+  const parts = (top ? path.slice(2) : path).split("/").filter((part) => part !== "" && part !== ".");
+  let placement = placements.get(path.startsWith("/") ? rootScriptInstance : originKey);
+  if (top) {
+    while (placement?.parentKey !== undefined) placement = placements.get(placement.parentKey);
+  }
+  for (const [index, part] of parts.entries()) {
+    if (!placement) return undefined;
+    if (part === "..") {
+      placement = placement.parentKey === undefined ? undefined : placements.get(placement.parentKey);
+      continue;
+    }
+    const matches = placement.items.filter(({ item }) => item.name === part);
+    if (matches.length !== 1) return undefined;
+    const [node] = matches;
+    if (!node) return undefined;
+    if (index === parts.length - 1) return { placement, node };
+    const parentKey = placement.key;
+    placement = [...placements.values()].find((child) => child.parentKey === parentKey && child.containerId === node.id);
+  }
+}
+
+export function uniformScriptObjectPath(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+export function scriptObjectPath(path: string, parent = "/", branchRoot = "/"): string {
+  const normalized = uniformScriptObjectPath(path);
+  const top = normalized.startsWith("~/");
+  const base = top ? branchRoot : normalized.startsWith("/") ? "" : parent;
+  const parts = base.split("/").filter(Boolean);
+  for (const part of (top ? normalized.slice(2) : normalized).split("/")) {
+    if (part === "..") parts.pop();
+    else if (part !== "." && part !== "") parts.push(part);
+  }
+  return `/${parts.join("/")}`;
 }
 
 const snapshots = new WeakMap<RenderItem, { language: string; fields: Pick<ScriptItemSnapshot, "values" | "writable"> }>();

@@ -1,7 +1,7 @@
 import type { BundleEntry } from "../../bundle";
 import type { AtRestResolver, FaceplateTagContext, LiveResolver, ReadInterface, ScriptResult } from "../bindings";
 import { firstFlashPhases, type FlashPhases, type FlashRate } from "../bindings/flashClock";
-import { scenarioInstanceScope, tagRefKey, type ScenarioInstanceAddress, type TagRef } from "../bindings/tagStore";
+import { scenarioInstanceScope, tagRefKey, type ScenarioInstanceAddress, type TagRef, type TagStore } from "../bindings/tagStore";
 import { styleDefaults } from "../defaults";
 import {
   applyRenderProperties,
@@ -15,7 +15,7 @@ import {
   type RenderScreen,
   type ResolvedRenderProperties,
 } from "../normalize";
-import { parseOpacity } from "../normalize/values";
+import { booleanValue, parseOpacity } from "../normalize/values";
 import { faceplateInterface, maxEmbedDepth, resolveScreen } from "./faceplateInstances";
 import { supportsIoFormat } from "./formatIo";
 
@@ -40,6 +40,15 @@ export interface ViewNode {
   children: readonly ViewNode[];
   embed?: { screen: RenderScreen; nodes: readonly ViewNode[] };
   placeholder?: ViewIssue;
+}
+
+export function scriptItemEnabled(item: RenderItem): boolean {
+  const binding = item.bindingResults?.Enabled;
+  return booleanValue(item.effective.Enabled ?? (binding?.status === "resolved" ? binding.value : item.raw.Enabled)) !== false;
+}
+
+export function scriptNodeOperable({ visible, item }: ViewNode): boolean {
+  return visible && item.kind !== "group" && scriptItemEnabled(item);
 }
 
 export type ViewPreviewMode = "editor" | "at-rest";
@@ -80,6 +89,7 @@ export interface ViewScene {
   flashPhases?: FlashPhases;
   scriptOverrides?: ScriptItemOverrides;
   scriptResults?: ScriptResults;
+  instanceNamespace?: string;
 }
 
 export type ScriptItemOverrides = ReadonlyMap<string, { readonly sourcePath: string; readonly values: RawProperties }>;
@@ -101,6 +111,7 @@ interface LiveViewOptions {
   phases?: FlashPhases;
   scriptOverrides?: ScriptItemOverrides;
   scriptResults?: ScriptResults;
+  instanceNamespace?: string;
 }
 
 const maxEmbeddedItems = 12_000;
@@ -136,13 +147,18 @@ function retainScriptWrites(writes: RawProperties, former: RenderItem, item: Ren
 }
 
 function faceplateScope(definition: RenderScreen, container: RenderItem, owner: RenderScreen,
-  live?: { resolver: LiveResolver; address: ScenarioInstanceAddress; upstreamScope?: string | undefined }): FaceplateScope {
+  live?: { resolver: LiveResolver; address: ScenarioInstanceAddress; upstreamScope?: string | undefined;
+    instanceNamespace?: string | undefined }): FaceplateScope {
   const { interfaceValues, aliases: tagAliases, dataTypes } = faceplateInterface(definition, container);
   if (live) {
     const store = live.resolver.store;
     const upstream = live.upstreamScope ?? store.screenScope(owner.sourcePath);
-    const scope = scenarioInstanceScope(live.address);
-    store.registerInstance(scope, definition.localTags ?? [], upstream, tagAliases, live.address);
+    const scenarioScope = scenarioInstanceScope(live.address);
+    const namespaced = live.instanceNamespace !== undefined;
+    const scope = namespaced ? "\0live-faceplate:" + JSON.stringify([live.instanceNamespace, scenarioScope]) : scenarioScope;
+    // Scenario addresses identify root-screen routes and cannot distinguish popup instances.
+    store.registerInstance(scope, definition.localTags ?? [], upstream, tagAliases,
+      namespaced ? undefined : live.address, live.instanceNamespace);
     const input = bindingInput(container);
     const read: ReadInterface = (name, onRead) => live.resolver.readInterface(input, upstream, name,
       Object.hasOwn(interfaceValues, name) ? interfaceValues[name] : undefined, dataTypes.get(name), onRead);
@@ -154,6 +170,10 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
     interfaceValues,
     tags: { localTags: definition.localTags, context: { sourcePath: owner.sourcePath, tagAliases } },
   };
+}
+
+export function retirePopupTagScopes(store: TagStore, namespace: string): void {
+  store.retireInstanceNamespace(namespace);
 }
 
 /** Register device aliases before a saved scenario can be applied on any screen. */
@@ -385,6 +405,7 @@ export function buildViewScene(
           const nestedRoute = [...route, { itemId: item.id, targetPath: definitionPath ?? embedded.sourcePath }];
           const nestedScope = item.kind === "faceplate" ? faceplateScope(embedded, item, owner, live && {
             resolver: live.resolver, address: { rootScreen: screen.sourcePath, route: nestedRoute }, upstreamScope: tagScope,
+            instanceNamespace: live.instanceNamespace,
           }) : undefined;
           node.embed = {
             screen: embedded,
@@ -446,7 +467,8 @@ export function buildViewScene(
     visibleImages: unchangedVisibleImages ? previousVisibleImages : visibleImages,
     ...(live && { dependencies, flashPhases: phases }),
     ...(scriptOverrides && { scriptOverrides }),
-    ...(live?.scriptResults && { scriptResults: live.scriptResults }) };
+    ...(live?.scriptResults && { scriptResults: live.scriptResults }),
+    ...(live?.instanceNamespace !== undefined && { instanceNamespace: live.instanceNamespace }) };
 }
 
 export function updateViewScene(previous: ViewScene, model: RenderModel, entries: ReadonlyMap<string, BundleEntry>,
@@ -464,6 +486,7 @@ export function updateViewScene(previous: ViewScene, model: RenderModel, entries
     ? buildViewScene(previous.screen, model, entries, undefined, preview, {
       resolver, previous, dirty, phases, ...(scriptOverrides && { scriptOverrides }),
       ...(scriptResults && { scriptResults }),
+      ...(previous.instanceNamespace !== undefined && { instanceNamespace: previous.instanceNamespace }),
     })
     : previous;
 }

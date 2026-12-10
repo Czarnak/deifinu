@@ -5,11 +5,13 @@ import { describe, expect, it } from "vitest";
 import { readBundle } from "../src/bundle";
 import type { ScreenNode } from "../src/generated/types";
 import { createLiveResolver, type ScriptResult } from "../src/render/bindings";
-import { TagStore } from "../src/render/bindings/tagStore";
+import { scenarioInstanceScope, TagStore } from "../src/render/bindings/tagStore";
 import {
-  normalizeBundle, normalizeFaceplate, normalizeScreen, readScriptItemValue, scriptItemWritableFields,
+  normalizeBundle, normalizeFaceplate, normalizeScreen, readScriptItemValue, scriptItemWritableFields, type RenderScreen,
 } from "../src/render/normalize";
-import { buildViewScene, updateViewScene, type ScriptItemOverrides, type ScriptResults } from "../src/render/view";
+import {
+  buildViewScene, retirePopupTagScopes, updateViewScene, type ScriptItemOverrides, type ScriptResults,
+} from "../src/render/view";
 import { prepareBundleTagAliases } from "../src/render/view/scene";
 import { findTagUses } from "../src/render/view/tagUsage";
 
@@ -196,6 +198,64 @@ describe("live scene dependency updates", () => {
     const scope = store.screenScope(sourcePath);
     expect(store.applyScenario(scope, { UnlistedSignal: true })).toEqual({ ok: true });
     expect(store.read({ scope, path: "UnlistedSignal" })).toMatchObject({ value: true, source: "simulated" });
+  });
+
+  it("isolates popup faceplate locals through nested aliases and saves only the root placement", () => {
+    const sourcePath = "source/Station/Panel/Screens/Home.screen.hmi.yml";
+    const outerPath = "faceplates/Outer/1.0/definition.json";
+    const innerPath = "faceplates/Inner/1.0/definition.json";
+    const languages = ["en-US"];
+    const screen = normalizeScreen({ name: "Home", sourcePath, width: 640, height: 480,
+      root: node("root", { kind: "screen", children: [
+        node("container", { objectType: "HmiFaceplateContainer", faceplateType: "Outer",
+          faceplate: { status: "resolved", path: outerPath, contentHash: null } }),
+      ] }), diagnostics: [] }, languages);
+    const outerDefinition = normalizeFaceplate({
+      localTags: [{ name: "Local", dataType: "Bool", startValue: "False" }],
+      screenItems: [{ elementId: 1, type: "HmiFaceplateContainer" }],
+    }, "Outer", outerPath, languages);
+    const outer: RenderScreen = { ...outerDefinition, items: [{ ...outerDefinition.items[0]!, faceplate: {
+      type: "Inner", definitionPath: innerPath, interface: { Input: { tag: "Local" } },
+    } }] };
+    const inner = normalizeFaceplate({
+      interface: [{ name: "Input", localTagName: "Signal" }],
+      localTags: [{ name: "Signal", dataType: "Bool" }],
+      screenItems: [{ elementId: 2, type: "HmiRectangle", dynamics: {
+        Visible: { dynamicType: "TagDynamic", tagDynamic: { isDirect: true, tag: { name: "Signal" } } },
+      } }],
+    }, "Inner", innerPath, languages);
+    const model = { screens: [screen], faceplates: new Map([[outerPath, outer], [innerPath, inner]]) };
+    const store = new TagStore([], "en-US");
+    const resolver = createLiveResolver(store);
+    const entries = new Map();
+    const root = buildViewScene(screen, model, entries, undefined, undefined, { resolver });
+    const first = buildViewScene(screen, model, entries, undefined, undefined, { resolver, instanceNamespace: "popup-1" });
+    const second = buildViewScene(screen, model, entries, undefined, undefined, { resolver, instanceNamespace: "popup-2" });
+    const children = [root, first, second].map((scene) => {
+      const nested = scene.byId.get("container")!.embed!.nodes[0]!;
+      return { outerScope: nested.tagScope!, inner: nested.embed!.nodes[0]! };
+    });
+    expect(new Set(children.map(({ outerScope }) => outerScope)).size).toBe(3);
+    expect(children.map(({ inner }) => inner.visible)).toEqual([false, false, false]);
+    const [rootInstance, firstPopup, secondPopup] = children;
+    const address = { rootScreen: sourcePath, route: [{ itemId: "container", targetPath: outerPath }] };
+    expect(rootInstance!.outerScope).toBe(scenarioInstanceScope(address));
+    const alias = { scope: firstPopup!.inner.tagScope!, path: "Signal" };
+    const firstLocal = { scope: firstPopup!.outerScope, path: "Local" };
+    expect(store.resolve(alias)).toEqual(firstLocal);
+    expect(store.write(alias, true)).toEqual({ ok: true });
+
+    const updated = updateViewScene(first, model, entries, undefined, resolver, [firstLocal]);
+    expect(updated.instanceNamespace).toBe("popup-1");
+    expect(updated.byId.get(firstPopup!.inner.id)).toMatchObject({ visible: true, tagScope: firstPopup!.inner.tagScope });
+    expect(store.read({ scope: secondPopup!.outerScope, path: "Local" })?.value).toBe(false);
+    expect(store.write({ scope: rootInstance!.outerScope, path: "Local" }, true)).toEqual({ ok: true });
+    expect(store.scenarioInstanceValues(store.screenScope(sourcePath))).toEqual([{ ...address, values: { Local: true } }]);
+    retirePopupTagScopes(store, "popup-1");
+    expect(store.read(firstLocal)).toBeUndefined();
+    expect(store.read(alias)).toBeUndefined();
+    expect(store.read({ scope: secondPopup!.outerScope, path: "Local" })?.value).toBe(false);
+    expect(store.scenarioInstanceValues(store.screenScope(sourcePath))).toEqual([{ ...address, values: { Local: true } }]);
   });
 });
 

@@ -2,15 +2,16 @@ import InlineScriptWorker from "./scriptWorkerBootstrap?worker&inline";
 import type { CompiledScriptModule } from "./compileScriptFactory";
 import { normalizeScriptItemWrite } from "./scriptItemValues";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "./scriptTagMirror";
-import { isScriptTraceTime } from "./scriptWorkerProtocol";
+import { isScriptTraceTime, isScriptUiEffect } from "./scriptWorkerProtocol";
 import type {
   ScriptCommand, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerRequest,
 } from "./scriptWorkerProtocol";
 
 export type {
   ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemSnapshot, ScriptItemWrite, ScriptSliceOrigin,
-  ScriptTriggerTag,
+  ScriptTriggerTag, ScriptUiEffect,
 } from "./scriptWorkerProtocol";
+export { isScriptUiEffect } from "./scriptWorkerProtocol";
 
 const requestTimeoutMs = 2_000;
 const watchdogTickMs = 100;
@@ -110,7 +111,8 @@ function validInvocationReport(value: unknown): value is ScriptInvocationReport 
       !Array.isArray(effects.writes) || !effects.writes.every(validWrite) ||
       !Array.isArray(effects.traces) || !effects.traces.every(validTrace) ||
       !Array.isArray(effects.problems) || !effects.problems.every(validProblem) ||
-      ("itemWrites" in effects && (!Array.isArray(effects.itemWrites) || !effects.itemWrites.every(validItemWrite)))) return false;
+      ("itemWrites" in effects && (!Array.isArray(effects.itemWrites) || !effects.itemWrites.every(validItemWrite))) ||
+      ("ui" in effects && (!Array.isArray(effects.ui) || !effects.ui.every(isScriptUiEffect)))) return false;
   return value.ok === true ? "value" in value :
     value.ok === false && "message" in value && typeof value.message === "string";
 }

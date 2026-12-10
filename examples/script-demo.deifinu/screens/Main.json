@@ -2,7 +2,7 @@
   "name": "Main",
   "sourcePath": "Simulator/Screens/Main.screen.hmi.yml",
   "width": 450,
-  "height": 310,
+  "height": 462,
   "diagnostics": [],
   "root": {
     "id": "main",
@@ -273,6 +273,146 @@
               "Triggers": { "Tick": { "Cycle": "T1s" } }
             }
           }
+        }
+      },
+      {
+        "id": "open-popup",
+        "name": "Open popup",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 309,
+          "width": 123,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 309,
+          "Width": 123,
+          "Height": 42,
+          "Text": "Open details",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.OpenPopup_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "next-screen",
+        "name": "Next screen",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 164,
+          "y": 309,
+          "width": 123,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 164,
+          "Top": 309,
+          "Width": 123,
+          "Height": 42,
+          "Text": "Next screen",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.NextScreen_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "focus-input",
+        "name": "Focus input",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 304,
+          "y": 309,
+          "width": 123,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 304,
+          "Top": 309,
+          "Width": 123,
+          "Height": 42,
+          "Text": "Focus input",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.FocusInput_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "controls-window",
+        "name": "ControlsWindow",
+        "kind": "item",
+        "objectType": "HmiScreenWindow",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 366,
+          "width": 183,
+          "height": 82,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 366,
+          "Width": 183,
+          "Height": 82,
+          "Screen": "WindowControls",
+          "BackColor": "#dfeaf1"
+        }
+      },
+      {
+        "id": "display-window",
+        "name": "DisplayWindow",
+        "kind": "item",
+        "objectType": "HmiScreenWindow",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 366,
+          "width": 183,
+          "height": 82,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 366,
+          "Width": 183,
+          "Height": 82,
+          "Screen": "DisplayStart",
+          "BackColor": "#dfeaf1"
         }
       }
     ]

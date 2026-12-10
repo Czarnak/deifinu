@@ -222,3 +222,49 @@ test("cyclic scripts update their property and tag triggers receive the changed 
   await expect(page.getByRole("row").filter({ hasText: /LastSetpoint.*0.*27.*Script.*RecordSetpoint/ })).toBeVisible();
   await expect(readout).toHaveText("27 accepted");
 });
+
+test("pop-ups keep their contexts through root navigation and can be inspected and closed", async ({ page }) => {
+  await openScriptDemo(page);
+  await allowScriptDemo(page);
+  const open = page.locator('[data-render-item="open-popup"]');
+  const popup = page.getByRole("region", { name: "Details panel" });
+  await open.click();
+  await expect(popup.locator('[data-render-item="details-status"]')).toHaveText("Details ready");
+  await open.click();
+  await expect(popup).toHaveCount(0);
+  await open.click();
+  await expect(popup).toBeVisible();
+
+  await page.locator('[data-render-item="next-screen"]').click();
+  const back = page.locator('[data-render-item="back-screen"]');
+  await expect(back).toBeVisible();
+  await expect(back).toBeFocused();
+  await expect(popup.locator('[data-render-item="details-status"]')).toHaveText("Details ready");
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const finish = popup.locator('[data-render-item="close-details"]');
+  await finish.click();
+  await expect(page.getByRole("button", { name: "Close details", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await finish.click();
+  await expect(popup).toHaveCount(0);
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  await expect(page.getByRole("row").filter({ hasText: /PopupWrites.*0.*1.*Script/ })).toBeVisible();
+  await back.click();
+  await expect(open).toBeVisible();
+});
+
+test("a window script navigates its sibling and a focus call selects the native input", async ({ page }) => {
+  await openScriptDemo(page);
+  await allowScriptDemo(page);
+  await page.locator('[data-render-item="focus-input"]').click();
+  await expect(page.getByRole("textbox", { name: "Setpoint", exact: true })).toBeFocused();
+
+  const controls = page.locator('[data-render-item="controls-window"]');
+  const display = page.locator('[data-render-item="display-window"]');
+  await expect(display.locator('[data-render-item*="close-details"]')).toHaveCount(0);
+  await controls.locator('[data-render-item*="switch-display"]').click();
+  await expect(display.locator('[data-render-item*="details-status"]')).toHaveText("Details ready");
+  await expect(controls.locator('[data-render-item*="switch-display"]')).toBeVisible();
+});

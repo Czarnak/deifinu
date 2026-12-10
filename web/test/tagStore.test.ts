@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BundleTag, BundleTagTable } from "../src/bundle/types";
-import { TagStore, tagRefKey } from "../src/render/bindings/tagStore";
+import { scenarioInstanceScope, TagStore, tagRefKey } from "../src/render/bindings/tagStore";
 import type { TagRef } from "../src/render/bindings/tagStore";
+import { ScriptTagMirror } from "../src/scripts/scriptTagMirror";
 
 const sourcePath = "Project/Panel/Screens/Home.screen.hmi.yml";
 const tagsPath = "source/Project/Panel/HMI tags/Demo.hmi.yml";
@@ -32,7 +33,7 @@ function fixture() {
   }];
   const store = new TagStore(tables);
   const scope = store.screenScope(sourcePath);
-  return { store, scope, ref: (path: string) => ({ scope, path }) };
+  return { store, tables, scope, ref: (path: string) => ({ scope, path }) };
 }
 
 describe("simulator tag store", () => {
@@ -60,6 +61,44 @@ describe("simulator tag store", () => {
     expect(main.store.snapshotScriptValues()).toContainEqual({
       ref: main.ref("Motor.Ready"), value: false, timestamp: 6_000,
     });
+  });
+
+  it("retires closed popup registrations and mirrored locals without retiring their shared aliases or saved placements", () => {
+    const { store, tables, scope, ref } = fixture();
+    const address = { rootScreen: sourcePath, route: [{ itemId: "faceplate", targetPath: "faceplate.json" }] };
+    const persisted = scenarioInstanceScope(address);
+    const locals = [{ name: "Local", dataType: "Int", startValue: "3" }, { name: "DeviceAlias", dataType: "Bool" }];
+    store.registerInstance(persisted, locals, scope, { DeviceAlias: "Enabled" }, address);
+    store.registerInstance("popup-outer", locals, scope, { DeviceAlias: "Enabled" }, undefined, "popup");
+    store.registerInstance("popup-inner", [{ name: "OuterAlias", dataType: "Int" }], "popup-outer",
+      { OuterAlias: "Local" }, undefined, "popup");
+    const rootLocal = { scope: persisted, path: "Local" };
+    const popupLocal = { scope: "popup-outer", path: "Local" };
+    expect(store.write(rootLocal, 9)).toEqual({ ok: true });
+    expect(store.write({ scope: "popup-inner", path: "OuterAlias" }, 12)).toEqual({ ok: true });
+    expect(store.write({ scope: "popup-outer", path: "DeviceAlias" }, false)).toEqual({ ok: true });
+    const worker = new ScriptTagMirror({ tables, startTime: 0, registrations: store.snapshotScriptRegistrations(),
+      values: store.snapshotScriptValues() });
+    expect(worker.store.read(popupLocal)?.value).toBe(12);
+    const changed = vi.fn<(refs: readonly TagRef[]) => void>();
+    const unsubscribe = store.subscribe(changed);
+    store.retireInstanceNamespace("popup");
+    unsubscribe();
+    expect(changed).toHaveBeenCalledWith(expect.arrayContaining([popupLocal, { scope: "popup-inner", path: "" }]));
+    expect(store.snapshotScriptRegistrations().map(({ scope }) => scope)).toEqual([persisted]);
+
+    worker.synchronize({ removedScopes: ["popup-outer", "popup-inner", persisted] });
+    for (const tags of [store, worker.store]) {
+      expect(tags.read(popupLocal)).toBeUndefined();
+      expect(tags.tagTimestamp(popupLocal)).toBeUndefined();
+      expect(tags.read({ scope: "popup-inner", path: "OuterAlias" })).toBeUndefined();
+      expect(tags.read(ref("Enabled"))?.value).toBe(false);
+      expect(tags.scenarioInstanceValues(scope)).toEqual([{ ...address, values: { Local: 9 } }]);
+    }
+    expect(store.log).toContainEqual(expect.objectContaining({ ref: popupLocal, newValue: 12 }));
+    store.registerInstance("popup-outer", locals, scope, { DeviceAlias: "Enabled" }, undefined, "popup");
+    expect(store.read(popupLocal)?.value).toBe(3);
+    expect(store.tagTimestamp(popupLocal)).toBeUndefined();
   });
 
   it("rejects an invalid mirror batch without applying a preceding value", () => {
