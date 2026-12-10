@@ -1,0 +1,399 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Deifinu.App.Bridge;
+using Deifinu.Contracts.Host;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
+using Deifinu.Core.Worker;
+using Deifinu.Tests.Core;
+using Xunit;
+
+namespace Deifinu.Tests.App;
+
+public sealed class TiaLiveBridgeTests : IDisposable
+{
+    private const string Source = "https://app.deifinu.local/index.html";
+    private const string DevicePath = "TH-1";
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-tia-bridge-");
+    private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
+    private readonly ConcurrentQueue<string> _posted = new();
+    private readonly List<HmiExportParams> _exports = [];
+    private readonly string _project;
+
+    public TiaLiveBridgeTests()
+    {
+        _project = Path.Combine(_root.FullName, "Plant", "Plant.ap21_1");
+        Directory.CreateDirectory(Path.GetDirectoryName(_project)!);
+        _workers.Lister.Result.Portals.Add(
+            new PortalInfo
+            {
+                ProcessId = 42,
+                ProjectPath = _project,
+                Mode = "WithUserInterface",
+            }
+        );
+        _workers.Handlers[WorkerMethods.SessionAttach] = (request, _) =>
+        {
+            var parameters = ProtocolJson.ReadParams<SessionAttachParams>(request);
+            var result = new SessionAttachResult
+            {
+                ProcessId = parameters.ProcessId,
+                ProjectPath = parameters.ProjectPath,
+            };
+            result.Devices.Add(
+                new LiveHmiDevice
+                {
+                    DeviceName = "TH-1",
+                    SoftwareName = "HMI_RT_1",
+                    ScreenCount = 3,
+                }
+            );
+            return result;
+        };
+        _workers.Handlers[WorkerMethods.HmiExport] = (request, context) =>
+        {
+            var parameters = ProtocolJson.ReadParams<HmiExportParams>(request);
+            lock (_exports)
+            {
+                _exports.Add(parameters);
+            }
+
+            var result = new HmiExportResult
+            {
+                DeviceName = "TH-1",
+                SoftwareName = "HMI_RT_1",
+                DevicePath = DevicePath,
+            };
+            string[] names = ["Main", "Detail", "Other"];
+            var chosen = names
+                .Where(name => parameters.AllScreens || parameters.Screens.Contains(name))
+                .ToList();
+            foreach (var name in names)
+            {
+                result.AvailableScreens.Add(
+                    new LiveScreen { Name = name, Group = name == "Detail" ? "Content" : "" }
+                );
+            }
+
+            for (var index = 0; index < chosen.Count; index++)
+            {
+                context.Report(index, chosen.Count, "Screen " + chosen[index]);
+                var folder = chosen[index] == "Detail" ? "Screens/Content" : "Screens";
+                var items =
+                    chosen[index] == "Main"
+                        ? "    Layers:\n      Layer:\n        Items:\n          Window:\n"
+                            + "            ObjectType: HmiScreenWindow\n            Screen: Detail\n"
+                        : "";
+                Write(
+                    parameters.WorkFolder,
+                    $"{folder}/{chosen[index]}.screen.hmi.yml",
+                    $"#Version: 2.0\nScreens:\n  {chosen[index]}:\n    ObjectType: HmiScreen\n{items}"
+                );
+            }
+
+            result.NotFound.AddRange(parameters.Screens.Where(name => !names.Contains(name)));
+            result.Manifest = WorkFolderManifest.Describe(parameters.WorkFolder);
+            return result;
+        };
+    }
+
+    [Fact]
+    public void PortalsAreListedFromTheWorker()
+    {
+        using var bridge = Bridge();
+
+        var response = Send(bridge, HostMethods.TiaListPortals);
+
+        var portal = Assert.Single(Result(response).GetProperty("portals").EnumerateArray());
+        Assert.Equal(42, portal.GetProperty("processId").GetInt32());
+        Assert.Equal(_project, portal.GetProperty("projectPath").GetString());
+    }
+
+    [Fact]
+    public void AttachingListsTheDevicesOfTheOpenProject()
+    {
+        using var bridge = Bridge();
+
+        var response = Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var result = Result(response);
+        Assert.Equal(_project, result.GetProperty("projectPath").GetString());
+        var device = Assert.Single(result.GetProperty("devices").EnumerateArray());
+        Assert.Equal("TH-1", device.GetProperty("deviceName").GetString());
+    }
+
+    [Fact]
+    public void ScreensAndReadsNeedAnAttachFirst()
+    {
+        using var bridge = Bridge();
+
+        var screens = Send(bridge, HostMethods.TiaListScreens, new { device = "TH-1" });
+        var read = Send(
+            bridge,
+            HostMethods.TiaRead,
+            new
+            {
+                device = "TH-1",
+                screens = new[] { "Main" },
+                allScreens = false,
+            }
+        );
+
+        Assert.Equal(ErrorCodes.InvalidRequest, screens.Error?.Code);
+        Assert.Equal(ErrorCodes.InvalidRequest, read.Error?.Code);
+        Assert.Empty(_exports);
+    }
+
+    [Fact]
+    public void TheDevicesScreensAreListedWithTheirGroups()
+    {
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var response = Send(bridge, HostMethods.TiaListScreens, new { device = "TH-1" });
+
+        var screens = Result(response).GetProperty("screens").EnumerateArray().ToList();
+        Assert.Equal(
+            ["Main", "Detail", "Other"],
+            screens.Select(screen => screen.GetProperty("name").GetString())
+        );
+        Assert.Equal("Content", screens[1].GetProperty("group").GetString());
+        Assert.Equal(_project, Assert.Single(_exports).ProjectPath);
+    }
+
+    [Fact]
+    public void AReadOpensTheExportAsTheWorkspaceWithTheChosenScreensSelected()
+    {
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var response = Send(
+            bridge,
+            HostMethods.TiaRead,
+            new
+            {
+                device = "TH-1",
+                screens = new[] { "Main" },
+                allScreens = false,
+            }
+        );
+
+        var result = Result(response);
+        var workspace = result.GetProperty("workspace");
+        Assert.Equal(
+            ["TH-1/Screens/Content/Detail.screen.hmi.yml", "TH-1/Screens/Main.screen.hmi.yml"],
+            workspace
+                .GetProperty("screens")
+                .EnumerateArray()
+                .Select(screen => screen.GetProperty("path").GetString())
+                .Order(StringComparer.Ordinal)
+        );
+        Assert.Equal(
+            ["TH-1/Screens/Main.screen.hmi.yml"],
+            result.GetProperty("selected").EnumerateArray().Select(path => path.GetString())
+        );
+        Assert.Equal(JsonValueKind.Null, result.GetProperty("compiledFolder").ValueKind);
+
+        var plan = Send(
+            bridge,
+            HostMethods.PlanVciSession,
+            new
+            {
+                workspaceId = workspace.GetProperty("workspaceId").GetString(),
+                selected = new[] { "TH-1/Screens/Main.screen.hmi.yml" },
+                excluded = Array.Empty<string>(),
+            }
+        );
+        Assert.True(plan.Ok, plan.Error?.Message);
+    }
+
+    [Fact]
+    public void AReadReportsEachStepToTheUiBeforeItsAnswer()
+    {
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var request = RpcRequest.Create(
+            "read-1",
+            HostMethods.TiaRead,
+            new
+            {
+                device = "TH-1",
+                screens = Array.Empty<string>(),
+                allScreens = true,
+            }
+        );
+        var response = ProtocolJson.ParseResponse(
+            bridge.Handle(Source, ProtocolJson.SerializeLine(request))!
+        );
+
+        Assert.True(response.Ok, response.Error?.Message);
+        var steps = _posted.Select(ProtocolJson.ParseWorkerLine).ToList();
+        Assert.All(steps, line => Assert.Equal("read-1", line.Id));
+        Assert.Equal(
+            ["Screen Main", "Screen Detail", "Screen Other"],
+            steps.Select(line => line.Progress!.Message)
+        );
+        Assert.Equal(3, Result(response).GetProperty("selected").GetArrayLength());
+    }
+
+    [Fact]
+    public void TheProjectFolderIsUsedForGraphicsWhenItHoldsCompiledFiles()
+    {
+        Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(_project)!, "IM", "HMI", "I"));
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var response = Send(
+            bridge,
+            HostMethods.TiaRead,
+            new
+            {
+                device = "TH-1",
+                screens = new[] { "Other" },
+                allScreens = false,
+            }
+        );
+
+        Assert.Equal(
+            Path.GetDirectoryName(_project),
+            Result(response).GetProperty("compiledFolder").GetString()
+        );
+    }
+
+    [Fact]
+    public void AScreenTheDeviceDoesNotHaveIsReported()
+    {
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var response = Send(
+            bridge,
+            HostMethods.TiaRead,
+            new
+            {
+                device = "TH-1",
+                screens = new[] { "Missing" },
+                allScreens = false,
+            }
+        );
+
+        Assert.Equal(ErrorCodes.TargetNotFound, response.Error?.Code);
+        Assert.Contains("Missing", response.Error?.Message);
+    }
+
+    [Fact]
+    public void AReadWithoutScreensIsRefused()
+    {
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var response = Send(
+            bridge,
+            HostMethods.TiaRead,
+            new
+            {
+                device = "TH-1",
+                screens = Array.Empty<string>(),
+                allScreens = false,
+            }
+        );
+
+        Assert.Equal(ErrorCodes.InvalidRequest, response.Error?.Code);
+    }
+
+    [Fact]
+    public void WorkerErrorsKeepTheirCode()
+    {
+        using var bridge = Bridge();
+
+        var response = Send(bridge, HostMethods.TiaAttach, new { processId = 7 });
+
+        Assert.Equal(ErrorCodes.TargetNotFound, response.Error?.Code);
+        Assert.Contains("process ID 7", response.Error?.Message);
+    }
+
+    [Fact]
+    public async Task ARunningReadCanBeCancelled()
+    {
+        using var started = new ManualResetEventSlim();
+        _workers.Handlers[WorkerMethods.HmiExport] = (_, context) =>
+        {
+            started.Set();
+            context.Cancellation.WaitHandle.WaitOne(TimeSpan.FromSeconds(30));
+            context.Cancellation.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("The read was not cancelled.");
+        };
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var read = Task.Run(() =>
+            Send(
+                bridge,
+                HostMethods.TiaRead,
+                new
+                {
+                    device = "TH-1",
+                    screens = new[] { "Main" },
+                    allScreens = false,
+                }
+            )
+        );
+        Assert.True(started.Wait(TimeSpan.FromSeconds(10)));
+        var cancel = Send(bridge, HostMethods.TiaCancelRead);
+
+        Assert.True(Result(cancel).GetProperty("cancelled").GetBoolean());
+        Assert.Equal(ErrorCodes.Cancelled, (await read).Error?.Code);
+        Assert.False(
+            Result(Send(bridge, HostMethods.TiaCancelRead)).GetProperty("cancelled").GetBoolean()
+        );
+    }
+
+    [Fact]
+    public void TiaMethodsAreUnknownWithoutAWorker()
+    {
+        using var bridge = new HostBridge("1.2.3", () => new DoctorResult(), () => null);
+
+        Assert.Equal(
+            ErrorCodes.UnknownMethod,
+            Send(bridge, HostMethods.TiaListPortals).Error?.Code
+        );
+    }
+
+    public void Dispose()
+    {
+        _workers.Dispose();
+        _root.Delete(recursive: true);
+    }
+
+    private HostBridge Bridge() =>
+        new(
+            "1.2.3",
+            () => new DoctorResult(),
+            () => null,
+            workers: _workers,
+            post: _posted.Enqueue
+        );
+
+    private static RpcResponse Send(HostBridge bridge, string method, object? parameters = null) =>
+        ProtocolJson.ParseResponse(
+            bridge.Handle(
+                Source,
+                ProtocolJson.SerializeLine(RpcRequest.Create("tia", method, parameters))
+            )!
+        );
+
+    private static JsonElement Result(RpcResponse response)
+    {
+        Assert.True(response.Ok, response.Error?.Message);
+        return response.Result!.Value;
+    }
+
+    private static void Write(string workFolder, string relative, string text)
+    {
+        var path = Path.Combine(workFolder, DevicePath, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
+    }
+}

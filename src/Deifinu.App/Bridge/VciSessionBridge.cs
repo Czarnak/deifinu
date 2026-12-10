@@ -38,25 +38,34 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 return new { Workspace = (object?)null };
             }
 
-            var workspace = VciSessionDocument.Read(folder);
-            lock (_gate)
-            {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                ClearSession();
-                _compiledFolder = null;
-                _workspace = workspace;
-                _workspaceId = Guid.NewGuid();
-                return new
-                {
-                    Workspace = new
-                    {
-                        WorkspaceId = _workspaceId,
-                        workspace.Screens,
-                        workspace.Diagnostics,
-                    },
-                };
-            }
+            return new { Workspace = Open(VciSessionDocument.Read(folder), compiledFolder: null) };
         });
+
+    /// <summary>
+    /// Makes a workspace the host wrote itself (a live export from TIA Portal) the current one, with the
+    /// compiled folder its graphics come from. Never reachable with a path from the UI.
+    /// </summary>
+    /// <returns>The workspace as <c>host.vci.pickWorkspace</c> describes it.</returns>
+    public object OpenHostWorkspace(VciSessionDocument workspace, string? compiledFolder) =>
+        Open(workspace, compiledFolder is null ? null : Path.GetFullPath(compiledFolder));
+
+    private object Open(VciSessionDocument workspace, string? compiledFolder)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ClearSession();
+            _compiledFolder = compiledFolder;
+            _workspace = workspace;
+            _workspaceId = Guid.NewGuid();
+            return new
+            {
+                WorkspaceId = _workspaceId,
+                workspace.Screens,
+                workspace.Diagnostics,
+            };
+        }
+    }
 
     public RpcResponse PickCompiledGraphicsFolder(RpcRequest request) =>
         Respond(

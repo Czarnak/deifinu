@@ -1,5 +1,6 @@
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Worker;
 
 namespace Deifinu.App.Bridge;
 
@@ -8,12 +9,37 @@ public sealed class HostBridge(
     string appVersion,
     Func<DoctorResult> runDoctor,
     Func<string?>? pickVciWorkspace = null,
-    VciDesktopOptions? vciOptions = null
+    VciDesktopOptions? vciOptions = null,
+    IWorkerConnectionFactory? workers = null,
+    Action<string>? post = null
 ) : IDisposable
 {
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
         ? null
         : new VciSessionBridge(pickVciWorkspace, vciOptions);
+
+    private TiaLiveBridge? _tia;
+    private volatile bool _disposed;
+
+    /// <summary>
+    /// "Read from TIA" needs the worker and a VCI session to open the export in. Created on first use, so the
+    /// app starts no worker until the user reads from TIA Portal; messages arrive on parallel threads.
+    /// </summary>
+    private TiaLiveBridge? Tia
+    {
+        get
+        {
+            if (_tia is null && !_disposed && workers is not null && _vci is not null)
+            {
+                var created = new TiaLiveBridge(workers, _vci, post);
+                if (Interlocked.CompareExchange(ref _tia, created, null) is not null)
+                {
+                    created.Dispose();
+                }
+            }
+            return _disposed ? null : _tia;
+        }
+    }
 
     /// <summary>
     /// Returns the response JSON, or null when the message does not come from the app origin and is
@@ -62,6 +88,11 @@ public sealed class HostBridge(
                 ),
                 HostMethods.ChooseFaceplateContent when _vci is not null =>
                     _vci.ChooseFaceplateContent(request),
+                HostMethods.TiaListPortals when Tia is { } tia => tia.ListPortals(request),
+                HostMethods.TiaAttach when Tia is { } tia => tia.Attach(request),
+                HostMethods.TiaListScreens when Tia is { } tia => tia.ListScreens(request),
+                HostMethods.TiaRead when Tia is { } tia => tia.Read(request),
+                HostMethods.TiaCancelRead when Tia is { } tia => tia.CancelRead(request),
                 _ => RpcResponse.Failure(
                     request.Id,
                     ErrorCodes.UnknownMethod,
@@ -77,7 +108,12 @@ public sealed class HostBridge(
         }
     }
 
-    public void Dispose() => _vci?.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        Interlocked.Exchange(ref _tia, null)?.Dispose();
+        _vci?.Dispose();
+    }
 
     private HostInfoResult Info() =>
         new()

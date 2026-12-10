@@ -135,6 +135,21 @@ protocol: request `{id, method, params}`, response `{id, ok, result | error}`. T
 M0 host methods: `host.info` returns `{appVersion, protocolVersion, mode: "desktop"}`; `host.doctor` returns
 `{checks: [{id, title, status: "pass" | "warn" | "fail", detail, fix | null}]}`.
 
+"Read from TIA" (live-Openness L6) goes through the same worker as the CLI:
+
+- `host.tia.listPortals` returns the worker's `{portals}`.
+- `host.tia.attach` takes `{processId}`, attaches to the project open there, and returns the `session.attach` result.
+- `host.tia.listScreens` takes `{device}` and returns `{screens: [{name, group}]}` of the attached project.
+- `host.tia.read` takes `{device, screens, allScreens}`. The host exports the screens, every screen they show, the tag
+  tables and the scripts into a VCI workspace it owns. That workspace becomes the current one, as if it had been
+  picked, with the project folder as compiled folder when it holds `IM\HMI\I`. The result is
+  `{workspace, compiledFolder, selected, deviceName, softwareName, exportedScreens, warnings}`, where `selected` holds
+  the paths of the requested screens.
+- `host.tia.cancelRead` stops a running read and returns `{cancelled}`.
+- While a read runs, the host posts progress messages for its request id, in the worker protocol's form
+  `{id, progress: {done, total, message}}`. They all arrive before the response.
+- The UI never passes a path: the project comes from the attach, and the workspace folder from the host.
+
 The desktop app serves the UI from the virtual host `https://app.deifinu.local/`, mapped to the `wwwroot` folder next
 to `Deifinu.exe`. If the UI has not been built, the window shows a plain message instead.
 

@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Windows;
 using Deifinu.App.Bridge;
 using Deifinu.Core.Doctor;
+using Deifinu.Core.Worker;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
 
@@ -33,7 +34,9 @@ public partial class MainWindow : Window
                 ),
                 PickCompiledGraphicsFolder: () =>
                     Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
-            )
+            ),
+            new ProcessWorkerConnectionFactory(),
+            PostToUi
         );
         Loaded += OnLoaded;
         Closed += (_, _) =>
@@ -145,6 +148,19 @@ public partial class MainWindow : Window
             Browser.CoreWebView2.PostWebMessageAsJson(response);
         }
     }
+
+    /// <summary>
+    /// Posts a message the host sends on its own, such as a progress step, in order and ahead of the response
+    /// of the same request, which is also posted through the dispatcher.
+    /// </summary>
+    private void PostToUi(string json) =>
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (!_closed)
+            {
+                Browser.CoreWebView2?.PostWebMessageAsJson(json);
+            }
+        });
 
     private void ShowMessage(string text)
     {
