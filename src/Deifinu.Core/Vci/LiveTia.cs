@@ -1,0 +1,99 @@
+using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
+using Deifinu.Core.Worker;
+
+namespace Deifinu.Core.Vci;
+
+/// <summary>The steps before a live export that the CLI and the app share: project, attach, screen list.</summary>
+public static class LiveTia
+{
+    /// <summary>Long enough for the user to answer TIA Portal's Openness access dialog.</summary>
+    public static readonly TimeSpan AttachTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>The project open in the TIA Portal with this process ID.</summary>
+    /// <exception cref="WorkerRemoteException">No such TIA Portal, or it has no project open.</exception>
+    public static async Task<string> OpenProjectAsync(
+        WorkerClient client,
+        int processId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var portal = (
+            await client.ListPortalsAsync(cancellationToken).ConfigureAwait(false)
+        ).Portals.FirstOrDefault(candidate => candidate.ProcessId == processId);
+        return portal switch
+        {
+            null => throw new WorkerRemoteException(
+                ErrorCodes.TargetNotFound,
+                $"No running TIA Portal has process ID {processId}. Run 'deifinu-cli worker list-portals'."
+            ),
+            { ProjectPath: null } => throw new WorkerRemoteException(
+                ErrorCodes.TargetNotFound,
+                $"TIA Portal {processId} has no project open. Open the project in TIA Portal first."
+            ),
+            _ => portal.ProjectPath,
+        };
+    }
+
+    /// <summary>Attaches to the project and lists its WinCC Unified devices.</summary>
+    /// <exception cref="WorkerException">The worker refused or failed the attach.</exception>
+    public static Task<SessionAttachResult> AttachAsync(
+        WorkerClient client,
+        int processId,
+        string projectPath,
+        CancellationToken cancellationToken = default
+    ) =>
+        client.CallAsync<SessionAttachResult>(
+            WorkerMethods.SessionAttach,
+            new SessionAttachParams { ProcessId = processId, ProjectPath = projectPath },
+            AttachTimeout,
+            cancellationToken: cancellationToken
+        );
+
+    /// <summary>The device's screens with their groups, read without exporting any.</summary>
+    /// <exception cref="WorkerException">The worker refused or failed the request.</exception>
+    public static async Task<IReadOnlyList<LiveScreen>> ListScreensAsync(
+        WorkerClient client,
+        int processId,
+        string projectPath,
+        string device,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var folder = Directory.CreateTempSubdirectory("deifinu-live-list-");
+        try
+        {
+            var result = await client
+                .CallAsync<HmiExportResult>(
+                    WorkerMethods.HmiExport,
+                    new HmiExportParams
+                    {
+                        ProcessId = processId,
+                        ProjectPath = projectPath,
+                        Device = device,
+                        WorkFolder = folder.FullName,
+                    },
+                    AttachTimeout,
+                    cancellationToken: cancellationToken
+                )
+                .ConfigureAwait(false);
+            return result.AvailableScreens;
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The project's folder when it holds compiled HMI files (<c>IM\HMI\I</c>), the source of graphics and
+    /// resource lists; otherwise null.
+    /// </summary>
+    public static string? CompiledFolder(string projectPath)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(projectPath));
+        return directory is not null && Directory.Exists(Path.Combine(directory, "IM", "HMI", "I"))
+            ? directory
+            : null;
+    }
+}

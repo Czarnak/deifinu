@@ -21,7 +21,6 @@ public sealed class CliApp(
     private const int UsageError = 2;
 
     // Long enough for the user to notice and answer TIA Portal's Openness access prompt on the first attach.
-    private static readonly TimeSpan AttachTimeout = TimeSpan.FromMinutes(5);
 
     private const string Usage = """
         Usage:
@@ -364,7 +363,8 @@ public sealed class CliApp(
 
     private async Task LiveDevicesAsync(WorkerClient client, LiveOptions live, bool json)
     {
-        var projectPath = live.ProjectPath ?? await OpenProjectAsync(client, live.ProcessId);
+        var projectPath = live.ProjectPath
+            ?? await LiveTia.OpenProjectAsync(client, live.ProcessId);
         if (!json)
         {
             output.WriteLine(
@@ -372,11 +372,7 @@ public sealed class CliApp(
             );
         }
 
-        var attached = await client.CallAsync<SessionAttachResult>(
-            WorkerMethods.SessionAttach,
-            new SessionAttachParams { ProcessId = live.ProcessId, ProjectPath = projectPath },
-            AttachTimeout
-        );
+        var attached = await LiveTia.AttachAsync(client, live.ProcessId, projectPath);
         if (json)
         {
             output.WriteLine(ProtocolJson.Serialize(attached));
@@ -404,15 +400,12 @@ public sealed class CliApp(
         DirectoryInfo? scratch = null;
         try
         {
-            var projectPath = live.ProjectPath ?? await OpenProjectAsync(client, live.ProcessId);
+            var projectPath = live.ProjectPath
+                ?? await LiveTia.OpenProjectAsync(client, live.ProcessId);
             output.WriteLine(
                 $"Attaching to TIA Portal {live.ProcessId}. If TIA Portal asks whether to allow access, answer there."
             );
-            var attached = await client.CallAsync<SessionAttachResult>(
-                WorkerMethods.SessionAttach,
-                new SessionAttachParams { ProcessId = live.ProcessId, ProjectPath = projectPath },
-                AttachTimeout
-            );
+            var attached = await LiveTia.AttachAsync(client, live.ProcessId, projectPath);
             var device = attached.Devices.FirstOrDefault(candidate =>
                 candidate.DeviceName == live.Device || candidate.SoftwareName == live.Device
             );
@@ -478,19 +471,11 @@ public sealed class CliApp(
                 output.WriteLine($"VCI workspace kept in {export.WorkspacePath}");
             }
 
-            var compiled = options.CompiledPath;
-            var projectDirectory = Path.GetDirectoryName(projectPath)!;
-            if (
-                compiled is null
-                && Directory.Exists(Path.Combine(projectDirectory, "IM", "HMI", "I"))
-            )
-            {
-                compiled = projectDirectory;
-            }
-            else if (compiled is null)
+            var compiled = options.CompiledPath ?? LiveTia.CompiledFolder(projectPath);
+            if (compiled is null)
             {
                 error.WriteLine(
-                    $"Warning: No compiled HMI folder in '{projectDirectory}'. The bundle has no graphics or resource lists."
+                    $"Warning: No compiled HMI folder in '{Path.GetDirectoryName(projectPath)}'. The bundle has no graphics or resource lists."
                 );
             }
 
@@ -518,27 +503,6 @@ public sealed class CliApp(
         {
             scratch?.Delete(recursive: true);
         }
-    }
-
-    /// <summary>The project open in the TIA Portal with this process ID.</summary>
-    /// <exception cref="WorkerRemoteException">No such TIA Portal, or it has no project open.</exception>
-    private static async Task<string> OpenProjectAsync(WorkerClient client, int processId)
-    {
-        var portal = (await client.ListPortalsAsync()).Portals.FirstOrDefault(candidate =>
-            candidate.ProcessId == processId
-        );
-        return portal switch
-        {
-            null => throw new WorkerRemoteException(
-                ErrorCodes.TargetNotFound,
-                $"No running TIA Portal has process ID {processId}. Run 'deifinu-cli worker list-portals'."
-            ),
-            { ProjectPath: null } => throw new WorkerRemoteException(
-                ErrorCodes.TargetNotFound,
-                $"TIA Portal {processId} has no project open. Open the project in TIA Portal first."
-            ),
-            _ => portal.ProjectPath,
-        };
     }
 
     private async Task ListPortalsAsync(WorkerClient client)
