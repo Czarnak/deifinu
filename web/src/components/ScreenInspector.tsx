@@ -463,10 +463,11 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
       scriptOverrides = next;
       publish(update([], [...dirty]));
     },
-    changeWindow(key: string, nodeId: string, screen: string) {
-      if (!scene || !model || !live || scriptScenes.byNode.get(nodeId)?.key !== key) return;
+    changeWindow(key: string, nodeId: string, target: RenderScreen) {
+      const owner = scriptScenes.byNode.get(nodeId);
+      if (!scene || !model || !live || owner?.key !== key) return;
       const base = scene.byId.get(nodeId);
-      if (base?.item.kind !== "window" || base.embed?.screen.sourcePath === screen) return;
+      if (base?.item.kind !== "window" || base.embed?.screen.sourcePath === target.sourcePath) return;
       const retired = new Set(base.embed?.nodes.map(({ id }) => id));
       for (const id of retired) {
         const node = scene.byId.get(id);
@@ -475,6 +476,8 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
       }
       scriptOverrides = new Map([...scriptOverrides].filter(([id]) => !retired.has(id)));
       scriptResults = new Map([...scriptResults].filter(([id]) => !retired.has(id)));
+      const screen = resolveScreen(model.screens, owner.screen, target.name)?.sourcePath === target.sourcePath
+        ? target.name : target.sourcePath;
       this.applyItemWrites(key, [{ nodeId, property: "Screen", value: screen }]);
     },
     recordScriptResult(key: string, target: ScriptDynamization, result: unknown, completedAt: number) {
@@ -1247,7 +1250,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
           } else {
             const resolved = findObject(effect.window);
             if (resolved?.node.item.kind === "window") {
-              resolved.surface.session.changeWindow(resolved.placement.key, resolved.node.id, target.sourcePath);
+              resolved.surface.session.changeWindow(resolved.placement.key, resolved.node.id, target);
             } else problems.push({ code: "screen-window-not-found", message: `Screen window not found: ${effect.window}.` });
           }
           continue;
