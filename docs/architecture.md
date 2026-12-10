@@ -205,6 +205,14 @@ moves it into `Saved`, but closing TIA Portal without saving leaves it behind as
 has a `Context` folder, the graphics index gets an `unsaved-compile` diagnostic that asks the user to save the
 project in TIA Portal.
 
+Openness can compile a Unified device (live spike W2, `hmi.compile`, CLI `live compile`), but only through
+`Device.GetService<ICompilable>()`: the HMI software and its device item offer no compile service. The device
+compile covers the hardware configuration and the HMI software, marks a clean project modified, and writes only
+`Context`. `Saved` stays untouched until the project is saved, and Deifinu never saves, so a compile started from
+Deifinu does not refresh what Deifinu reads. With no engineering change since the last save, the new `Context`
+equals `Saved` apart from a `config/config.levelDelta` file. TIA Portal also writes `Context` by itself after
+engineering changes.
+
 The exporter runs the standalone WinCC Unified `RDF2XML.exe` on temporary copies. It uses its installed `Plugins`
 directory. `DEIFINU_RDF2XML_PATH` can point at an alternate installation of the tool. A running TIA Portal
 instance and its Openness interface are unnecessary. The compile timestamp is compared with the VCI screen
