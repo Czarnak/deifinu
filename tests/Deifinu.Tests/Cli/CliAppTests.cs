@@ -184,7 +184,7 @@ public sealed class CliAppTests : IDisposable
     {
         Assert.Equal(0, await Run("worker", "ping"));
 
-        Assert.Contains("protocol 0.1", _output.ToString());
+        Assert.Contains("protocol 0.2", _output.ToString());
         Assert.Contains("64-bit", _output.ToString());
     }
 

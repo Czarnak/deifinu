@@ -11,6 +11,8 @@ namespace Deifinu.Contracts.Protocol;
 /// </summary>
 public static class ProtocolJson
 {
+    public const string CancelMethod = "cancel";
+
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -27,6 +29,102 @@ public static class ProtocolJson
     public static string SerializeLine(RpcRequest request) => Serialize(request);
 
     public static string SerializeLine(RpcResponse response) => Serialize(response);
+
+    /// <summary><c>{"id":"..","progress":{..}}</c>: progress of the request with this id.</summary>
+    public static string SerializeProgressLine(string id, WorkerProgress progress) =>
+        Serialize(new { id, progress });
+
+    /// <summary>
+    /// <c>{"method":"cancel","params":{"id":".."}}</c>: a notification without an id of its own, asking the
+    /// worker to stop the request with this id. The worker answers the cancelled request, never the notification.
+    /// </summary>
+    public static string SerializeCancelLine(string id) =>
+        Serialize(new { method = CancelMethod, @params = new { id } });
+
+    /// <summary>True for a well-formed cancel notification; <paramref name="id"/> names the request to stop.</summary>
+    public static bool TryParseCancel(string line, out string id)
+    {
+        id = string.Empty;
+        try
+        {
+            var root = ParseObject(line);
+            if (
+                TryGetMember(root, "id", out _)
+                || ReadString(root, "method") != CancelMethod
+                || !TryGetMember(root, "params", out var parameters)
+                || parameters.ValueKind != JsonValueKind.Object
+                || ReadString(parameters, "id") is not { Length: > 0 } target
+            )
+            {
+                return false;
+            }
+
+            id = target;
+            return true;
+        }
+        catch (ProtocolException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Reads a worker line, which is either a progress report or a response.</summary>
+    /// <exception cref="ProtocolException">The line is neither.</exception>
+    public static WorkerLine ParseWorkerLine(string line)
+    {
+        var root = ParseObject(line);
+        if (!TryGetMember(root, "progress", out var progress))
+        {
+            return WorkerLine.ForResponse(ParseResponse(line));
+        }
+
+        var id = ReadString(root, "id") ?? throw Invalid("A progress line needs a string \"id\".");
+        if (progress.ValueKind != JsonValueKind.Object)
+        {
+            throw Invalid("\"progress\" must be an object.");
+        }
+
+        try
+        {
+            return WorkerLine.ForProgress(
+                id,
+                JsonSerializer.Deserialize<WorkerProgress>(progress.GetRawText(), Options)
+                    ?? throw Invalid("\"progress\" is empty.")
+            );
+        }
+        catch (JsonException exception)
+        {
+            throw new ProtocolException(
+                ErrorCodes.InvalidRequest,
+                "Unexpected progress: " + exception.Message,
+                exception
+            );
+        }
+    }
+
+    /// <summary>Reads typed request parameters; a missing <c>params</c> reads as an empty object.</summary>
+    /// <exception cref="ProtocolException">The parameters have the wrong shape.</exception>
+    public static T ReadParams<T>(RpcRequest request)
+        where T : class, new()
+    {
+        if (request.Params is not { } parameters)
+        {
+            return new T();
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<T>(parameters.GetRawText(), Options) ?? new T();
+        }
+        catch (JsonException exception)
+        {
+            throw new ProtocolException(
+                ErrorCodes.InvalidRequest,
+                $"Invalid parameters for \"{request.Method}\": {exception.Message}",
+                exception
+            );
+        }
+    }
 
     /// <exception cref="ProtocolException">The line is not a valid request.</exception>
     public static RpcRequest ParseRequest(string line)

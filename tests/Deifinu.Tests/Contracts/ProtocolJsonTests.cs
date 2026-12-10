@@ -9,9 +9,9 @@ namespace Deifinu.Tests.Contracts;
 public class ProtocolJsonTests
 {
     [Fact]
-    public void ProtocolVersionIsZeroPointOne()
+    public void ProtocolVersionIsZeroPointTwo()
     {
-        Assert.Equal("0.1", ProtocolInfo.Version);
+        Assert.Equal("0.2", ProtocolInfo.Version);
     }
 
     [Fact]
@@ -105,7 +105,7 @@ public class ProtocolJsonTests
         var ping = ProtocolJson.ReadResult<PingResult>(parsed);
 
         Assert.True(parsed.Ok);
-        Assert.Equal("0.1", ping.ProtocolVersion);
+        Assert.Equal("0.2", ping.ProtocolVersion);
         Assert.Equal("0.0.1", ping.WorkerVersion);
         Assert.Equal(".NET Framework 4.8.9300.0", ping.Framework);
         Assert.True(ping.Is64Bit);
@@ -150,7 +150,7 @@ public class ProtocolJsonTests
         );
 
         Assert.Equal(
-            "{\"appVersion\":\"0.0.1\",\"protocolVersion\":\"0.1\",\"mode\":\"desktop\"}",
+            "{\"appVersion\":\"0.0.1\",\"protocolVersion\":\"0.2\",\"mode\":\"desktop\"}",
             json
         );
     }

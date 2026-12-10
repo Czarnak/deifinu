@@ -10,7 +10,7 @@ namespace Deifinu.Tests.Core;
 /// <summary>How a fake worker behaves after it reads a request line.</summary>
 internal enum FakeWorkerBehavior
 {
-    /// <summary>Runs the real worker dispatcher (Siemens-free) with a fake portal lister.</summary>
+    /// <summary>Runs the real worker loop and dispatcher (Siemens-free) with fake handlers.</summary>
     Real,
 
     /// <summary>Reads one request and exits without answering, like a crash.</summary>
@@ -44,7 +44,11 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
     private readonly Task _worker;
     private int _killed;
 
-    public InProcessWorkerConnection(FakeWorkerBehavior behavior, IPortalLister lister)
+    public InProcessWorkerConnection(
+        FakeWorkerBehavior behavior,
+        IPortalLister lister,
+        IReadOnlyDictionary<string, WorkerHandler>? handlers = null
+    )
     {
         _hostToWorker = new AnonymousPipeServerStream(PipeDirection.Out);
         _workerReads = new AnonymousPipeClientStream(
@@ -68,7 +72,7 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
             return;
         }
 
-        _worker = Task.Run(() => RunWorker(behavior, lister));
+        _worker = Task.Run(() => RunWorker(behavior, lister, handlers));
     }
 
     public TextWriter Input { get; }
@@ -106,7 +110,11 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
         Output.Dispose();
     }
 
-    private void RunWorker(FakeWorkerBehavior behavior, IPortalLister lister)
+    private void RunWorker(
+        FakeWorkerBehavior behavior,
+        IPortalLister lister,
+        IReadOnlyDictionary<string, WorkerHandler>? handlers
+    )
     {
         using var reader = new StreamReader(_workerReads, Utf8NoBom);
         using var writer = new StreamWriter(_workerToHost, Utf8NoBom) { NewLine = "\n" };
@@ -114,7 +122,7 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
         {
             if (behavior == FakeWorkerBehavior.Real)
             {
-                WorkerLoop.Run(reader, writer, new WorkerDispatcher(lister));
+                WorkerLoop.Run(reader, writer, new WorkerDispatcher(lister, handlers));
                 return;
             }
 
@@ -173,13 +181,16 @@ internal sealed class ScriptedWorkerFactory : IWorkerConnectionFactory, IDisposa
 
     public FakePortalLister Lister { get; } = new();
 
+    /// <summary>Extra methods the real dispatcher answers, standing in for Openness-backed ones.</summary>
+    public Dictionary<string, WorkerHandler> Handlers { get; } = new();
+
     public int Starts => _started.Count;
 
     public IWorkerConnection Start()
     {
         var behavior = _script.Count > 0 ? _script.Dequeue() : _last;
         _last = behavior;
-        var connection = new InProcessWorkerConnection(behavior, Lister);
+        var connection = new InProcessWorkerConnection(behavior, Lister, Handlers);
         _started.Add(connection);
         return connection;
     }

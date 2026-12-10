@@ -56,7 +56,7 @@ public sealed class HostBridgeTests
         var info = ProtocolJson.ReadResult<HostInfoResult>(response);
         Assert.Equal("1", response.Id);
         Assert.Equal("1.2.3", info.AppVersion);
-        Assert.Equal("0.1", info.ProtocolVersion);
+        Assert.Equal("0.2", info.ProtocolVersion);
         Assert.Equal("desktop", info.Mode);
         Assert.Equal(0, _doctorRuns);
     }
