@@ -9,8 +9,8 @@ namespace Deifinu.App.Bridge;
 
 /// <summary>
 /// "Read from TIA": attaches to a running TIA Portal through the worker, lists a device's screens, and exports
-/// the chosen ones into a host-owned VCI workspace that opens like a picked folder. The UI never passes a path:
-/// the project comes from the attach, the workspace folder from the host.
+/// the chosen ones into a host-owned VCI workspace that opens like a picked folder; it can also compile a device.
+/// The UI never passes a path: the project comes from the attach, the workspace folder from the host.
 /// </summary>
 internal sealed class TiaLiveBridge(
     IWorkerConnectionFactory workers,
@@ -24,6 +24,7 @@ internal sealed class TiaLiveBridge(
     private SessionAttachResult? _attached;
     private Guid _attachment;
     private ReadOperation? _reading;
+    private bool _compiling;
     private DirectoryInfo? _liveRoot;
     private bool _disposed;
 
@@ -155,6 +156,45 @@ internal sealed class TiaLiveBridge(
             }
         });
 
+    /// <summary>
+    /// Compiles a device of the attached project, and with <c>save</c> saves it after a compile without errors
+    /// (the worker refuses that on a project with unsaved changes). A running compile cannot be cancelled, and no
+    /// read runs beside it.
+    /// </summary>
+    public RpcResponse Compile(RpcRequest request) => Respond(request, () =>
+        {
+            var parameters = RequireParams(request.Params);
+            var device = RequireString(parameters, "device");
+            var save = RequireBoolean(parameters, "save");
+            var (attached, _) = Attached();
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                RequireIdle();
+                _compiling = true;
+            }
+            try
+            {
+                return Wait(
+                    LiveTia.CompileAsync(
+                        _client,
+                        attached.ProcessId,
+                        attached.ProjectPath,
+                        device,
+                        save,
+                        new PostedProgress(request.Id, post)
+                    )
+                );
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _compiling = false;
+                }
+            }
+        });
+
     public void Dispose()
     {
         DirectoryInfo? root;
@@ -189,13 +229,23 @@ internal sealed class TiaLiveBridge(
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (_reading is not null)
-            {
-                throw Invalid("A read from TIA Portal is already running.");
-            }
+            RequireIdle();
             var cancellation = new CancellationTokenSource();
             _reading = new(requestId, cancellation);
             return cancellation;
+        }
+    }
+
+    /// <summary>One TIA Portal operation at a time. Call under the gate.</summary>
+    private void RequireIdle()
+    {
+        if (_reading is not null)
+        {
+            throw Invalid("A read from TIA Portal is already running.");
+        }
+        if (_compiling)
+        {
+            throw Invalid("A compile is running in TIA Portal; wait until it ends.");
         }
     }
 

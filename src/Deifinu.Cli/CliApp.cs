@@ -556,9 +556,6 @@ public sealed class CliApp(
         return false;
     }
 
-    // A whole Unified device can take many minutes to compile; attaching may wait for the access prompt.
-    private static readonly TimeSpan CompileTimeout = TimeSpan.FromMinutes(30);
-
     private const int PrintedCompileMessages = 100;
 
     private async Task<int> CompileAsync(LiveOptions compile)
@@ -602,17 +599,12 @@ public sealed class CliApp(
                     output.WriteLine($"  {message}");
                 }
             });
-            var result = await client.CallAsync<HmiCompileResult>(
-                WorkerMethods.HmiCompile,
-                new HmiCompileParams
-                {
-                    ProcessId = compile.ProcessId,
-                    ProjectPath = projectPath,
-                    Device = compile.Device!,
-                    AllowProjectChanges = true,
-                    Save = compile.Save,
-                },
-                CompileTimeout,
+            var result = await LiveTia.CompileAsync(
+                client,
+                compile.ProcessId,
+                projectPath,
+                compile.Device!,
+                compile.Save,
                 progress
             );
             foreach (var warning in result.Warnings)

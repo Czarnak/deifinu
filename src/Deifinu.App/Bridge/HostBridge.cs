@@ -123,6 +123,7 @@ public sealed class HostBridge(
                 HostMethods.TiaListScreens when Tia is { } tia => tia.ListScreens(request),
                 HostMethods.TiaRead when Tia is { } tia => tia.Read(request),
                 HostMethods.TiaCancelRead when Tia is { } tia => tia.CancelRead(request),
+                HostMethods.TiaCompile when Tia is { } tia => tia.Compile(request),
                 _ => RpcResponse.Failure(
                     request.Id,
                     ErrorCodes.UnknownMethod,

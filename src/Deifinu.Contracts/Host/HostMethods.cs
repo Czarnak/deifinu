@@ -23,4 +23,5 @@ public static class HostMethods
     public const string TiaListScreens = "host.tia.listScreens";
     public const string TiaRead = "host.tia.read";
     public const string TiaCancelRead = "host.tia.cancelRead";
+    public const string TiaCompile = "host.tia.compile";
 }

@@ -148,7 +148,10 @@ M0 host methods: `host.info` returns `{appVersion, protocolVersion, mode: "deskt
   paths of the confirmed root screens. A new live workspace starts with compiled resources off.
 - `host.tia.cancelRead` takes `{requestId}` and returns `{cancelled}`. It addresses one active read by the ID in
   its request envelope. A delayed cancellation cannot stop the next read.
-- While a read runs, the host posts progress messages for its request id, in the worker protocol's form
+- `host.tia.compile` takes `{device, save}` and returns the `hmi.compile` result of the attached project (state,
+  counts, messages, `saved`, `notSavedReason`), including a compile with errors. It keeps the worker's error codes,
+  `project_modified` among them. A running compile cannot be cancelled, and no read runs beside it.
+- While a read or compile runs, the host posts progress messages for its request id, in the worker protocol's form
   `{id, progress: {done, total, message}}`. They all arrive before the response.
 - The UI never passes a path: the project comes from the attach, and the workspace folder from the host.
 - Attach, read and desktop workspace mutations share an operation lease. Conflicting operations return

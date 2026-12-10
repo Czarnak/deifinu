@@ -6,6 +6,7 @@ using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Core.Worker;
 using Deifinu.Tests.Core;
+using Deifinu.Worker.Dispatch;
 using Xunit;
 
 namespace Deifinu.Tests.App;
@@ -469,6 +470,148 @@ public sealed class TiaLiveBridgeTests : IDisposable
                 .GetProperty("cancelled")
                 .GetBoolean()
         );
+    }
+
+    [Fact]
+    public void ACompileNeedsAnAttachAndADeviceAndASaveChoice()
+    {
+        using var bridge = Bridge();
+        Assert.Equal(
+            ErrorCodes.InvalidRequest,
+            Send(bridge, HostMethods.TiaCompile, new { device = "TH-1", save = false }).Error?.Code
+        );
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        Assert.Equal(
+            ErrorCodes.InvalidRequest,
+            Send(bridge, HostMethods.TiaCompile, new { device = "TH-1" }).Error?.Code
+        );
+        Assert.Equal(
+            ErrorCodes.InvalidRequest,
+            Send(bridge, HostMethods.TiaCompile, new { save = true }).Error?.Code
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACompileUsesTheAttachedProjectAndPostsItsSteps(bool save)
+    {
+        HmiCompileParams? sent = null;
+        _workers.Handlers[WorkerMethods.HmiCompile] = (request, context) =>
+        {
+            sent = ProtocolJson.ReadParams<HmiCompileParams>(request);
+            context.Report(0, 2, "Compiling HMI_RT_1");
+            context.Report(1, 2, "Saving the project");
+            return new HmiCompileResult
+            {
+                DeviceName = "TH-1",
+                SoftwareName = "HMI_RT_1",
+                State = "Success",
+                Saved = sent.Save,
+            };
+        };
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var result = Result(Send(bridge, HostMethods.TiaCompile, new { device = "TH-1", save }));
+
+        Assert.Equal(42, sent!.ProcessId);
+        Assert.Equal(_project, sent.ProjectPath);
+        Assert.Equal("TH-1", sent.Device);
+        Assert.True(sent.AllowProjectChanges);
+        Assert.Equal(save, sent.Save);
+        Assert.Equal("Success", result.GetProperty("state").GetString());
+        Assert.Equal(save, result.GetProperty("saved").GetBoolean());
+        Assert.Equal(
+            ["Compiling HMI_RT_1", "Saving the project"],
+            _posted.Select(ProtocolJson.ParseWorkerLine).Select(line => line.Progress!.Message)
+        );
+    }
+
+    [Fact]
+    public void CompilerErrorsComeBackAsTheResult()
+    {
+        _workers.Handlers[WorkerMethods.HmiCompile] = (_, _) =>
+            new HmiCompileResult
+            {
+                State = "Error",
+                ErrorCount = 1,
+                NotSavedReason = "The compile reported errors, so the project was not saved.",
+                Messages =
+                {
+                    new HmiCompileMessage
+                    {
+                        Path = "HMI_RT_1/Screens/Main",
+                        Description = "Broken",
+                        State = "Error",
+                    },
+                },
+            };
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var result = Result(
+            Send(bridge, HostMethods.TiaCompile, new { device = "TH-1", save = true })
+        );
+
+        Assert.Equal("Error", result.GetProperty("state").GetString());
+        Assert.False(result.GetProperty("saved").GetBoolean());
+        Assert.Contains("not saved", result.GetProperty("notSavedReason").GetString());
+        Assert.Equal(1, result.GetProperty("messages").GetArrayLength());
+    }
+
+    [Theory]
+    [InlineData(ErrorCodes.ProjectModified)]
+    [InlineData(ErrorCodes.SessionLost)]
+    public void ARefusedOrLostCompileKeepsTheWorkersCode(string code)
+    {
+        _workers.Handlers[WorkerMethods.HmiCompile] = (_, _) =>
+            throw new WorkerRequestException(code, "refused");
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var response = Send(bridge, HostMethods.TiaCompile, new { device = "TH-1", save = true });
+
+        Assert.Equal(code, response.Error?.Code);
+    }
+
+    [Fact]
+    public async Task ARunningCompileBlocksReadsAndCannotBeCancelled()
+    {
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        _workers.Handlers[WorkerMethods.HmiCompile] = (_, _) =>
+        {
+            started.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            return new HmiCompileResult { State = "Success" };
+        };
+        using var bridge = Bridge();
+        Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        var compile = Task.Run(() =>
+            Send(bridge, HostMethods.TiaCompile, new { device = "TH-1", save = false })
+        );
+        Assert.True(started.Wait(TimeSpan.FromSeconds(10)));
+        var read = Send(
+            bridge,
+            HostMethods.TiaRead,
+            new
+            {
+                device = "TH-1",
+                screens = new[] { "Main" },
+                allScreens = false,
+            }
+        );
+        var cancel = Send(bridge, HostMethods.TiaCancelRead, new { requestId = "tia" });
+        release.Set();
+
+        Assert.Equal(ErrorCodes.InvalidRequest, read.Error?.Code);
+        Assert.Contains("compile", read.Error?.Message);
+        Assert.False(Result(cancel).GetProperty("cancelled").GetBoolean());
+        Assert.True((await compile).Ok);
+        Assert.Empty(_exports);
     }
 
     [Fact]

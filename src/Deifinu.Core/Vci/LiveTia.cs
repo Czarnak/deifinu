@@ -4,7 +4,7 @@ using Deifinu.Core.Worker;
 
 namespace Deifinu.Core.Vci;
 
-/// <summary>The steps before a live export that the CLI and the app share: project, attach, screen list.</summary>
+/// <summary>The live steps the CLI and the app share: project, attach, screen list, compile.</summary>
 public static class LiveTia
 {
     /// <summary>Long enough for the user to answer TIA Portal's Openness access dialog.</summary>
@@ -84,4 +84,35 @@ public static class LiveTia
             folder.Delete(recursive: true);
         }
     }
+
+    /// <summary>A whole Unified device can take many minutes to compile; saving adds to it.</summary>
+    public static readonly TimeSpan CompileTimeout = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// Compiles the device, and with <paramref name="save"/> saves the project after a compile without errors. The
+    /// worker refuses a save on a project with unsaved changes (<c>project_modified</c>). A running compile cannot
+    /// be stopped, so this takes no cancellation.
+    /// </summary>
+    /// <exception cref="WorkerException">The worker refused or failed the compile.</exception>
+    public static Task<HmiCompileResult> CompileAsync(
+        WorkerClient client,
+        int processId,
+        string projectPath,
+        string device,
+        bool save,
+        IProgress<WorkerProgress>? progress = null
+    ) =>
+        client.CallAsync<HmiCompileResult>(
+            WorkerMethods.HmiCompile,
+            new HmiCompileParams
+            {
+                ProcessId = processId,
+                ProjectPath = projectPath,
+                Device = device,
+                AllowProjectChanges = true,
+                Save = save,
+            },
+            CompileTimeout,
+            progress
+        );
 }
