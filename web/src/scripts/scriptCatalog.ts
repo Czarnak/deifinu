@@ -1,0 +1,389 @@
+import { parse } from "acorn";
+import { parseDocument } from "yaml";
+import type { BundleEntry, BundleFaceplate, BundleSourceDiagnostic } from "../bundle/types";
+import type { Bundle, ScreenView } from "../generated/types";
+import { record, stringValue } from "../render/normalize/values";
+import { normalizeFaceplateScripts } from "./faceplateScripts";
+
+const screenSuffix = ".screen.hmi.yml";
+const javascriptSuffix = ".hmi.js";
+const eventCompanion = "VirtualEventModule";
+const triggerCompanion = "VirtualTriggerModule";
+const maxFileSize = 16 * 1024 * 1024;
+const maxSourceSize = 64 * 1024 * 1024;
+
+export interface ScriptModule {
+  id: string;
+  path: string;
+  kind: "event" | "trigger" | "faceplate" | "global";
+  source: string;
+  functions: ReadonlyMap<string, string>;
+  imports: readonly string[];
+}
+
+interface ScriptTarget {
+  itemId: string;
+  itemPath: readonly string[];
+  functionName: string;
+  moduleId?: string;
+  source?: string;
+}
+
+export interface ScriptEvent extends ScriptTarget {
+  event: string;
+}
+
+export type ScriptTrigger =
+  | { kind: "automatic" }
+  | { kind: "cyclic"; cycle: string }
+  | { kind: "tag"; tags: readonly string[] }
+  | { kind: "unknown" };
+
+export interface ScriptDynamization extends ScriptTarget {
+  property: string;
+  propertyPath: readonly string[];
+  trigger: ScriptTrigger;
+}
+
+export interface ScreenScripts {
+  eventModule?: ScriptModule;
+  triggerModule?: ScriptModule;
+  events: readonly ScriptEvent[];
+  dynamizations: readonly ScriptDynamization[];
+}
+
+export interface FaceplateScripts {
+  module?: ScriptModule;
+  rootItemId: string;
+  events: readonly ScriptEvent[];
+}
+
+export interface ScriptDiagnostic extends BundleSourceDiagnostic {
+  code: "unreadable-script-source" | "invalid-script-module" | "ambiguous-script-module" |
+    "missing-script-function" | "orphan-script-module";
+}
+
+export interface ScriptCatalog {
+  screens: ReadonlyMap<string, ScreenScripts>;
+  faceplates: ReadonlyMap<string, FaceplateScripts>;
+  globals: ReadonlyMap<string, ScriptModule>;
+  modules: ReadonlyMap<string, ScriptModule>;
+  diagnostics: readonly ScriptDiagnostic[];
+}
+
+function parseModule(id: string, path: string, kind: ScriptModule["kind"], source: string,
+  diagnostics: ScriptDiagnostic[]): ScriptModule {
+  const functions = new Map<string, string>();
+  const imports = new Set<string>();
+  try {
+    const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
+    const declarations = new Map<string, string>();
+    for (const statement of ast.body) {
+      const declaration = statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+      if (declaration?.type === "FunctionDeclaration" && declaration.id) {
+        const name = declaration.id.name;
+        const code = source.slice(statement.start, statement.end);
+        declarations.set(name, code);
+        if (statement.type === "ExportNamedDeclaration") functions.set(name, code);
+      }
+      if (statement.type === "ImportDeclaration" || statement.type === "ExportAllDeclaration" ||
+        statement.type === "ExportNamedDeclaration") {
+        if (typeof statement.source?.value === "string") imports.add(statement.source.value);
+      }
+    }
+    for (const statement of ast.body) {
+      if (statement.type !== "ExportNamedDeclaration" || statement.source) continue;
+      for (const { local, exported } of statement.specifiers) {
+        const name = exported.type === "Identifier" ? exported.name : exported.value;
+        const code = local.type === "Identifier" ? declarations.get(local.name) : undefined;
+        if (typeof name === "string" && code !== undefined) functions.set(name, code);
+      }
+    }
+  } catch {
+    diagnostics.push({ code: "invalid-script-module", path, message: "Could not parse JavaScript module." });
+  }
+  return { id, path, kind, source, functions, imports: [...imports] };
+}
+
+function filenameIndex(paths: readonly string[]) {
+  const index = new Map<string, string | undefined>();
+  for (const path of new Set(paths)) {
+    const key = path.toLowerCase();
+    index.set(key, index.has(key) ? undefined : path);
+  }
+  return index;
+}
+
+function cleanProperty(name: string) {
+  return name.replace(/^\./, "");
+}
+
+function triggerOf(binding: Readonly<Record<string, unknown>>): ScriptTrigger {
+  if (binding.TagTriggerMode === "Automatic") return { kind: "automatic" };
+  const tags = new Set<string>();
+  for (const value of Object.values(record(binding.Triggers) ?? {})) {
+    const trigger = record(value);
+    const cycle = stringValue(trigger?.Cycle);
+    if (cycle) return { kind: "cyclic", cycle };
+    const tag = stringValue(trigger?.Tag ?? trigger?.TagName);
+    if (tag) tags.add(tag);
+  }
+  return tags.size > 0 ? { kind: "tag", tags: [...tags] } : { kind: "unknown" };
+}
+
+function target(path: string, itemId: string, itemPath: readonly string[], reference: unknown,
+  module: ScriptModule | undefined, diagnostics: ScriptDiagnostic[], inline?: string): ScriptTarget {
+  const qualifiedName = stringValue(reference) ?? "";
+  const functionName = qualifiedName.slice(qualifiedName.indexOf(".") + 1);
+  const declaredSource = module?.functions.get(functionName);
+  if (declaredSource === undefined) {
+    diagnostics.push({ code: "missing-script-function", path, message: `Missing JavaScript function for ${
+      itemPath.join(" / ")}${qualifiedName ? ` (${qualifiedName})` : ""}.` });
+  }
+  const source = declaredSource ?? inline;
+  return { itemId, itemPath, functionName, ...(module ? { moduleId: module.id } : {}),
+    ...(source !== undefined ? { source } : {}) };
+}
+
+function scriptBindingModule(reference: unknown, fallback: ScriptModule | undefined,
+  eventModule: ScriptModule | undefined, triggerModule: ScriptModule | undefined): ScriptModule | undefined {
+  const name = stringValue(reference) ?? "";
+  if (name.startsWith(`${eventCompanion}.`)) return eventModule;
+  if (name.startsWith(`${triggerCompanion}.`)) return triggerModule;
+  return name.includes(".") ? undefined : fallback;
+}
+
+function screenScripts(screen: ScreenView, eventModule: ScriptModule | undefined,
+  triggerModule: ScriptModule | undefined, diagnostics: ScriptDiagnostic[]): ScreenScripts {
+  const events: ScriptEvent[] = [];
+  const dynamizations: ScriptDynamization[] = [];
+  function visit(node: ScreenView["root"], parent: readonly string[]) {
+    const itemPath = [...parent, node.name];
+    const stack = [Object.entries(node.properties).values()];
+    const prefix: string[] = [];
+    // Unknown property records may be deeply nested. Keep one path and only copy it for a match.
+    while (stack.length > 0) {
+      const entry = stack.at(-1)?.next();
+      if (!entry || entry.done) {
+        stack.pop();
+        prefix.pop();
+        continue;
+      }
+      const [key, raw] = entry.value;
+      const value = record(raw);
+      if (!value) continue;
+      if (key === "EventHandlers") {
+        for (const [name, rawHandler] of Object.entries(value)) {
+          const handler = record(rawHandler);
+          if (!handler || (handler.ObjectType !== "HmiScriptEventHandler" && typeof handler.Script !== "string")) continue;
+          const module = scriptBindingModule(handler.Script, eventModule, eventModule, triggerModule);
+          events.push({ event: cleanProperty(stringValue(handler.EventName) ?? name),
+            ...target(screen.sourcePath, node.id, itemPath, handler.Script, module, diagnostics) });
+        }
+      } else if (key === "Dynamics") {
+        for (const [name, rawBinding] of Object.entries(value)) {
+          const binding = record(rawBinding);
+          if (binding?.ObjectType !== "HmiScriptDynamic") continue;
+          const property = cleanProperty(stringValue(binding.Property) ?? name);
+          const module = scriptBindingModule(binding.Script, triggerModule, eventModule, triggerModule);
+          dynamizations.push({ property, propertyPath: [...prefix, property], trigger: triggerOf(binding),
+            ...target(screen.sourcePath, node.id, itemPath, binding.Script, module, diagnostics) });
+        }
+      } else {
+        prefix.push(cleanProperty(key));
+        stack.push(Object.entries(value).values());
+      }
+    }
+    for (const child of node.children) visit(child, itemPath);
+  }
+  visit(screen.root, []);
+  return { events, dynamizations, ...(eventModule ? { eventModule } : {}), ...(triggerModule ? { triggerModule } : {}) };
+}
+
+function compiledEventName(event: { eventName?: string | null; eventId?: string | null; propertyId?: string | null },
+  functionName: string, fallback: string): string {
+  const named = event.eventName?.replace(/^\.?On/, "");
+  const suffix = /_On([A-Za-z]+)$/.exec(functionName)?.[1];
+  return named || suffix || event.eventId || event.propertyId || fallback;
+}
+
+function identityKey(objectId?: number, elementId?: number): string | undefined {
+  return objectId !== undefined && elementId !== undefined ? `${objectId}:${elementId}` : undefined;
+}
+
+function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics: ScriptDiagnostic[]): FaceplateScripts {
+  const { modules, elements } = normalizeFaceplateScripts(faceplate.definition);
+  const sections = new Set<string>();
+  const declared = new Set<string>();
+  const bySource = new Map<string, string>();
+  const byIdentity = new Map<string, string>();
+
+  for (const module of modules) {
+    if (module.globalSection) sections.add(module.globalSection.trim());
+    for (const script of module.scripts) {
+      if (!script.code || !script.functionName) continue;
+      const code = script.code.trim();
+      declared.add(code);
+      bySource.set(code, script.functionName);
+      const key = identityKey(module.objectID, script.elementID);
+      if (key) byIdentity.set(key, script.functionName);
+    }
+  }
+
+  const inline = new Set<string>();
+  for (const { events } of elements) {
+    for (const event of events) {
+      const code = event.script?.trim();
+      const key = identityKey(event.eventHandler?.objectId, event.eventHandler?.elementId);
+      if (code && !(key && byIdentity.has(key)) && !declared.has(code)) inline.add(code);
+    }
+  }
+  const source = [...sections, ...declared, ...inline].join("\n");
+  const module = source ? parseModule(path, path, "faceplate", source, diagnostics) : undefined;
+  for (const [name, code] of module?.functions ?? []) bySource.set(code.trim(), name);
+
+  const events = elements.flatMap(({ element, index, events }) => {
+    const id = element.elementId;
+    const itemId = index === null ? path :
+      (typeof id === "string" && id !== "" || typeof id === "number" && Number.isSafeInteger(id) ? String(id) : `item-${index}`);
+    const name = stringValue(record(element.properties)?.Name) ?? itemId;
+    const itemPath = index === null ? [faceplate.reference.type] : [faceplate.reference.type, name];
+    return events.flatMap((event, eventIndex): ScriptEvent[] => {
+      if (event.eventType !== "Script" && !event.script) return [];
+      const key = identityKey(event.eventHandler?.objectId, event.eventHandler?.elementId);
+      const functionName = (key ? byIdentity.get(key) : undefined) ??
+        bySource.get(event.script?.trim() ?? "") ?? "";
+      return [{ event: compiledEventName(event, functionName, `Event ${eventIndex + 1}`),
+        ...target(path, itemId, itemPath, functionName, module, diagnostics, event.script ?? undefined) }];
+    });
+  });
+  return { rootItemId: path, events, ...(module ? { module } : {}) };
+}
+
+function declaredModuleName(source: string): string | undefined {
+  const document = parseDocument(source, { schema: "failsafe", stringKeys: true, prettyErrors: false });
+  if (document.errors.length > 0 || document.warnings.length > 0) return undefined;
+  const root: unknown = document.toJS({ maxAliasCount: 0 });
+  const names = Object.keys(record(record(root)?.ScriptModules) ?? {});
+  return names.length === 1 ? names[0] : undefined;
+}
+
+export async function readScriptCatalog(manifest: Bundle, screens: readonly ScreenView[],
+  faceplates: ReadonlyMap<string, BundleFaceplate>, entries: ReadonlyMap<string, BundleEntry>): Promise<ScriptCatalog> {
+  const diagnostics: ScriptDiagnostic[] = [];
+  const byScreen = new Map<string, ScreenScripts>();
+  const byFaceplate = new Map<string, FaceplateScripts>();
+  const globals = new Map<string, ScriptModule>();
+  const modules = new Map<string, ScriptModule>();
+  const attempted = new Set<string>();
+  const screenFiles = filenameIndex(manifest.contents.sources ?? []);
+  const resourceFiles = filenameIndex(manifest.contents.resources ?? []);
+  const encoder = new TextEncoder();
+  let remaining = maxSourceSize;
+
+  async function read(path: string): Promise<string | undefined> {
+    const limit = Math.min(maxFileSize, remaining);
+    try {
+      const entry = entries.get(path);
+      if (!entry) throw new Error("missing");
+      if (limit === 0 || (await entry.byteLength?.() ?? 0) > limit) throw new Error("size");
+      const source = await entry.read();
+      if (source.length > limit) throw new Error("size");
+      const bytes = encoder.encode(source).byteLength;
+      if (bytes > limit) throw new Error("size");
+      remaining -= bytes;
+      return source;
+    } catch (error) {
+      const tooLarge = error instanceof Error && error.message === "size";
+      diagnostics.push({ code: "unreadable-script-source", path, message: tooLarge ?
+        "Script source exceeds the file or bundle size limit." : "Could not read script source from the bundle." });
+      return undefined;
+    }
+  }
+
+  async function load(path: string, kind: ScriptModule["kind"]): Promise<ScriptModule | undefined> {
+    if (attempted.has(path)) return modules.get(path);
+    attempted.add(path);
+    const source = await read(path);
+    if (source === undefined) return undefined;
+    const module = parseModule(path, path, kind, source, diagnostics);
+    modules.set(path, module);
+    return module;
+  }
+
+  async function companion(path: string, kind: "event" | "trigger"): Promise<ScriptModule | undefined> {
+    const key = path.toLowerCase();
+    const actual = screenFiles.get(key);
+    if (actual) return load(actual, kind);
+    if (screenFiles.has(key)) diagnostics.push({ code: "ambiguous-script-module", path,
+      message: "Several entries match this screen script companion." });
+    return undefined;
+  }
+
+  const referenced = new Set<string>();
+  for (const screen of screens) {
+    const stem = screen.sourcePath.toLowerCase().endsWith(screenSuffix) ?
+      `source/${screen.sourcePath.slice(0, -".hmi.yml".length)}` : undefined;
+    const events = stem && await companion(`${stem}.${eventCompanion}${javascriptSuffix}`, "event");
+    const triggers = stem && await companion(`${stem}.${triggerCompanion}${javascriptSuffix}`, "trigger");
+    const scripts = screenScripts(screen, events || undefined, triggers || undefined, diagnostics);
+    byScreen.set(screen.sourcePath, scripts);
+    for (const handler of [...scripts.events, ...scripts.dynamizations]) {
+      if (handler.moduleId && handler.source !== undefined) referenced.add(handler.moduleId);
+    }
+  }
+  for (const [lower, path] of screenFiles) {
+    if (!path || attempted.has(path)) continue;
+    const kind = lower.endsWith(`.${eventCompanion.toLowerCase()}${javascriptSuffix}`) ? "event" :
+      lower.endsWith(`.${triggerCompanion.toLowerCase()}${javascriptSuffix}`) ? "trigger" : undefined;
+    if (kind) await load(path, kind);
+  }
+  const globalNames = new Set<string>();
+  for (const [lower, path] of resourceFiles) {
+    if (!lower.endsWith(javascriptSuffix)) continue;
+    if (!path) {
+      diagnostics.push({ code: "ambiguous-script-module", path: lower, message: "Several entries match this global script." });
+      continue;
+    }
+    const module = await load(path, "global");
+    if (!module) continue;
+    const metadata = resourceFiles.get(lower.slice(0, -javascriptSuffix.length) + ".hmi.yml");
+    let name = path.split("/").at(-1)?.slice(0, -javascriptSuffix.length) ?? path;
+    if (metadata) {
+      const description = await read(metadata);
+      if (description !== undefined) {
+        try { name = declaredModuleName(description) ?? name; }
+        catch { /* The filename remains the name when optional metadata cannot be converted. */ }
+      }
+    }
+    if (globalNames.has(name)) {
+      globals.delete(name);
+      diagnostics.push({ code: "ambiguous-script-module", path,
+        message: `More than one global script module is named ${name}.` });
+    } else {
+      globalNames.add(name);
+      globals.set(name, module);
+    }
+  }
+
+  for (const [path, faceplate] of faceplates) {
+    const scripts = faceplateScripts(path, faceplate, diagnostics);
+    byFaceplate.set(path, scripts);
+    if (scripts.module) {
+      modules.set(scripts.module.id, scripts.module);
+      if (scripts.events.some(({ source }) => source !== undefined)) referenced.add(scripts.module.id);
+    }
+  }
+  for (const module of modules.values()) {
+    for (const name of module.imports) {
+      const imported = globals.get(name);
+      if (imported) referenced.add(imported.id);
+    }
+  }
+  for (const module of modules.values()) {
+    if (module.functions.size > 0 && !referenced.has(module.id)) {
+      diagnostics.push({ code: "orphan-script-module", path: module.path, message: "No script references this module." });
+    }
+  }
+  return { screens: byScreen, faceplates: byFaceplate, globals, modules, diagnostics };
+}

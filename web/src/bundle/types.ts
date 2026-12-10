@@ -1,4 +1,5 @@
-import type { Bundle, FaceplateRef, GraphicsIndex, ListsIndex, Scenario, ScreenView } from "../generated/types";
+import type { Bundle, FaceplateDefinition, FaceplateRef, GraphicsIndex, ListsIndex, Scenario, ScreenView } from "../generated/types";
+import type { ScriptCatalog } from "../scripts/scriptCatalog";
 
 export type BundleListsIndex = ListsIndex;
 
@@ -18,7 +19,7 @@ export interface BundleScenario {
 
 export interface BundleFaceplate {
   reference: FaceplateRef;
-  definition: Readonly<Record<string, unknown>>;
+  definition: Readonly<FaceplateDefinition>;
 }
 
 export interface BundleResourceCategory {
@@ -93,6 +94,7 @@ export interface OpenedBundle {
   /** Libraries are scoped to a screen's sourcePath because exports reuse library and entry names. */
   screenLibraries: ReadonlyMap<string, BundleScreenLibraries>;
   tagTables: readonly BundleTagTable[];
+  scriptCatalog: ScriptCatalog;
   sourceDiagnostics: readonly BundleSourceDiagnostic[];
 }
 

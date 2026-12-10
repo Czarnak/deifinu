@@ -81,18 +81,11 @@ describe("live binding inspector", () => {
     expect(color?.querySelector("pre")?.textContent).toBe('"#ff0000"');
   });
 
-  it("lists VCI and compiled script handlers by event without exposing script bodies in the binding panel", () => {
-    const selected = item({}, {
-      events: [{ eventName: null, eventId: "CompiledDown", eventType: "Script", script: "demoCompiledScript()" }],
-    });
-    act(() => { root.render(<RenderProperties item={selected} />); });
-    expect(host.textContent).toContain("CompiledDownScript, not run (M4)");
-    expect(host.textContent).not.toContain("demoCompiledScript()");
-
-    act(() => { root.render(<RenderProperties eventSource={{
-      EventHandlers: { Down: { ObjectType: "HmiScriptEventHandler", Script: "demoScreenScript()" } },
-    }} />); });
-    expect(host.textContent).toContain("DownScript, not run (M4)");
-    expect(host.textContent).not.toContain("demoScreenScript()");
+  it("shows event source as read-only code and identifies a missing script body", () => {
+    const source = 'export function Start_OnDown() { return "<button>"; }';
+    act(() => { root.render(<RenderProperties events={[{ event: "Down", source }, { event: "Up" }]} />); });
+    expect(host.querySelector("dd pre")?.textContent).toBe(source);
+    expect(host.querySelector("button")).toBeNull();
+    expect(host.textContent).toContain("UpScript source unavailable");
   });
 });

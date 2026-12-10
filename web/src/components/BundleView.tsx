@@ -40,6 +40,7 @@ function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
   const scenarioReplay = useMemo(() => createScenarioReplay(model, bundle, live.store), [bundle, model, live]);
   const sourceIssues = [
     ...bundle.sourceDiagnostics,
+    ...bundle.scriptCatalog.diagnostics,
     ...(bundle.graphicsDiagnostics ?? []),
     ...(bundle.listDiagnostics ?? []),
     ...graphicsSourceIssues(bundle.graphics?.diagnostics ?? []),
@@ -48,6 +49,7 @@ function BundleInspector({ bundle }: { bundle: OpenedBundle }) {
     <ScreenInspector
       screens={bundle.screens}
       faceplates={bundle.faceplates}
+      scriptCatalog={bundle.scriptCatalog}
       model={model}
       entries={bundle.entries}
       sourceIssues={sourceIssues}

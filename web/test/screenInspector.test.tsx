@@ -249,7 +249,10 @@ describe("FaceplateDefinition", () => {
         embedded={{
           reference: { type: "Demo", version: "1.2.3", path },
           definition: {
-            interface: [{ name: "Input", tagType: "Bool" }],
+            type: "Demo",
+            version: "1.2.3",
+            compiledName: "Demo_1_2_3",
+            interface: [{ name: "Input", dataType: "Bool" }],
             screenItems: [{ type: "Button" }, { type: "Text" }],
           },
         }}

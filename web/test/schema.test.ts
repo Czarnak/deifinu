@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   validateBundleManifest,
+  validateFaceplateDefinition,
   validateGraphicsIndex,
   validateListsIndex,
   validateScenarioFile,
 } from "../src/schema/validate";
+import { normalizeFaceplateScripts } from "../src/scripts/faceplateScripts";
 import { clone, readExampleJson } from "./helpers";
 
 type Json = Record<string, unknown>;
@@ -353,5 +355,55 @@ describe("list index validation", () => {
     const list = { id: 8, objectId: 1, mode: "bit", entries: [{ value: 0, text: { "en-US": "Off" } }] };
     expect(validateListsIndex({ ...index, textLists: { First: list, Duplicate: list } }).ok).toBe(false);
     expect(validateListsIndex({ ...index, textLists: { First: list, Second: { ...list, objectId: 2 } } }).ok).toBe(true);
+  });
+});
+
+describe("faceplate script fields", () => {
+  const identity = { type: "Demo", version: "1.0", compiledName: "Demo_V_1_0" };
+
+  it("normalizes singleton and array collections without changing the decoded values", () => {
+    const script = {
+      elementID: 8, functionName: "Press", scriptType: "Event",
+      code: "function Press() { return 7; }",
+    };
+    const event = {
+      eventId: "Down", eventName: null, eventType: "Script", script: script.code,
+      eventHandler: { objectId: 12, elementId: 8, systemId: 0, flags: 4 },
+    };
+    const definition = {
+      ...identity,
+      faceplate: { events: event },
+      screenItems: [{}, { events: [event], proprietaryShape: true }],
+      scriptModules: [
+        {},
+        { objectID: 12, name: "Events", scriptType: "Event", globalSection: "", scripts: script },
+        { scripts: [script] },
+      ],
+    };
+    const result = validateFaceplateDefinition(definition);
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+
+    const normalized = normalizeFaceplateScripts(result.value);
+    expect(normalized.modules.map(({ scripts }) => scripts)).toEqual([[], [script], [script]]);
+    expect(normalized.elements.map(({ index, events }) => ({ index, events }))).toEqual([
+      { index: null, events: [event] },
+      { index: 1, events: [event] },
+    ]);
+    expect(normalized.elements[1]?.element.proprietaryShape).toBe(true);
+    expect(result.value).toBe(definition);
+    expect(result.value.faceplate?.events).toBe(event);
+    expect(result.value.scriptModules?.[1]?.scripts).toBe(script);
+  });
+
+  it.each([
+    [{ scriptModules: [{ objectID: 1.5 }] }, "scriptModules[0].objectID"],
+    [{ scriptModules: [{ scripts: { code: 4 } }] }, "scriptModules[0].scripts.code"],
+    [{ scriptModules: [{ scripts: [false] }] }, "scriptModules[0].scripts[0]"],
+    [{ faceplate: { events: false } }, "faceplate.events"],
+    [{ screenItems: [{ events: [{ eventName: 9 }] }] }, "screenItems[0].events[0].eventName"],
+  ])("rejects malformed script data at %j (%s)", (fields, path) => {
+    const result = validateFaceplateDefinition({ ...identity, ...fields });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors).toContainEqual(expect.stringContaining(`${path}:`));
   });
 });

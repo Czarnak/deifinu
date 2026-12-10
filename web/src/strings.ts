@@ -104,7 +104,7 @@ export const strings = {
       flashFirstPhase: "First phase",
       flashAlternatePhase: "Alternate phase",
       eventHandlers: "Event handlers",
-      scriptNotRun: "Script, not run (M4)",
+      scriptSourceUnavailable: "Script source unavailable",
       unnamedEvent: (index: number) => `Event ${index}`,
       exportedProperties: "Exported properties",
       fontFallback:

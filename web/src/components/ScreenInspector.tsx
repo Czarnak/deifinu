@@ -11,6 +11,7 @@ import { buildViewScene, ScreenScene, updateViewScene } from "../render/view";
 import type { ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
 import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import { findTagUses } from "../render/view/tagUsage";
+import type { ScriptCatalog, ScriptEvent } from "../scripts/scriptCatalog";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
 import { RenderProblems } from "./RenderProblems";
@@ -289,11 +290,12 @@ function Wireframe({ screen, nodes, visibility, selected, showHidden, onSelect, 
   );
 }
 
-function Properties({ node, faceplates, view, screen, onSelectTag }: {
+function Properties({ node, faceplates, view, screen, events, onSelectTag }: {
   node: ScreenNode;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   view?: ViewNode | undefined;
   screen?: RenderScreen | undefined;
+  events?: readonly ScriptEvent[] | undefined;
   onSelectTag?: ((ref: TagRef) => void) | undefined;
 }) {
   const [propertyPane, setPropertyPane] = useState<"render" | "export">("render");
@@ -336,10 +338,11 @@ function Properties({ node, faceplates, view, screen, onSelectTag }: {
             </button>
           </div>
           {propertyPane === "render" ? <RenderProperties item={view?.item} screen={screen}
-            eventSource={node.properties} onSelectTag={onSelectTag} />
+            events={events} onSelectTag={onSelectTag} />
             : <pre>{JSON.stringify(node.properties, null, 2)}</pre>}
         </>
       )}
+      {!rendered && events?.length ? <RenderProperties events={events} /> : null}
       {!view && node.kind === "item" && node.geometry === null && (
         <p className="muted">{text.noWireframeGeometry}</p>
       )}
@@ -388,13 +391,14 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   };
 }
 
-function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, live, tagTables,
+function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, scriptCatalog, resolveProperties, live, tagTables,
   previewMode, setPreviewMode, paused, setPaused, scenarios, scenarioReplay, schemaVersion, requestedItem, navigate }: {
   screen: ScreenView;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
   entries: ReadonlyMap<string, BundleEntry>;
   sourceIssues: readonly { path: string; message: string }[];
+  scriptCatalog: ScriptCatalog | undefined;
   resolveProperties: ResolveRenderProperties | undefined;
   live: LiveResolver | undefined;
   tagTables: readonly BundleTagTable[];
@@ -443,6 +447,15 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   const tree = useRef<HTMLDivElement>(null);
   const selected = treeById.get(selectedId)?.node ?? root;
   const selectedView = scene?.byId.get(selected.id);
+  const selectedSource = selectedView?.item.sourcePath ?? screen.sourcePath;
+  const sourceScripts = scriptCatalog?.screens.get(selectedSource) ?? scriptCatalog?.faceplates.get(selectedSource);
+  const sourceItemId = selectedView?.item.id ?? selected.id;
+  const definitionPath = selectedView?.item.faceplate?.definitionPath ?? selected.faceplate?.path;
+  const faceplateScripts = definitionPath ? scriptCatalog?.faceplates.get(definitionPath) : undefined;
+  const selectedEvents = [
+    ...(sourceScripts?.events.filter((handler) => handler.itemId === sourceItemId) ?? []),
+    ...(faceplateScripts?.events.filter((handler) => handler.itemId === faceplateScripts.rootItemId) ?? []),
+  ];
   const counts = useMemo(() => {
     const items = sourceNodes.filter(({ node }) => node.kind === "item");
     const groups = sourceNodes.filter(({ node }) => node.kind === "group");
@@ -634,6 +647,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
           <h3>{text.properties}</h3>
           <Properties node={selected} faceplates={faceplates} view={selectedView}
             screen={selected.id === root.id ? scene?.screen : undefined}
+            events={selectedEvents}
             onSelectTag={live ? (ref) => {
               setSelectedTag(live.store.resolve(ref));
               setUsage(undefined);
@@ -670,13 +684,14 @@ function saveModel(screen: RenderScreen) {
 }
 
 export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
-  sourceIssues = noSourceIssues, resolveProperties, live, tagTables = noTagTables, scenarios = noScenarios,
+  sourceIssues = noSourceIssues, scriptCatalog, resolveProperties, live, tagTables = noTagTables, scenarios = noScenarios,
   scenarioReplay, schemaVersion = "0.1" }: {
   screens: readonly ScreenView[];
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
   model?: RenderModel;
   entries?: ReadonlyMap<string, BundleEntry>;
   sourceIssues?: readonly { path: string; message: string }[];
+  scriptCatalog?: ScriptCatalog;
   resolveProperties?: ResolveRenderProperties;
   live?: LiveResolver;
   tagTables?: readonly BundleTagTable[];
@@ -723,7 +738,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
         )}
       </div>
       <ScreenDocument screen={active} faceplates={faceplates} model={model}
-        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} live={live} tagTables={tagTables}
+        entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
+        resolveProperties={resolveProperties} live={live} tagTables={tagTables}
         previewMode={previewMode}
         scenarios={scenarios} scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} requestedItem={requestedItem} navigate={(use) => {
           setRequestedItem(use.id);

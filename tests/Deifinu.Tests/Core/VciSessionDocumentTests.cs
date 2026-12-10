@@ -340,6 +340,31 @@ public sealed class VciSessionDocumentTests : IDisposable
         );
     }
 
+    [Fact]
+    public void WriteOfSelectedScreensRetainsTheDeviceGlobalScriptModuleAndItsMetadata()
+    {
+        const string module = "Station/Panel/Scripts/Shared.hmi.js";
+        const string metadata = "Station/Panel/Scripts/Shared.hmi.yml";
+        const string source = "export function readShared() { return 7; }\n";
+        Screen("Overview", OverviewPath);
+        Screen("Detail", DetailPath);
+        WriteSource(module, source);
+        WriteSource(metadata, "#Version: 2.0\nScriptModules: { Shared: { ObjectType: HmiScriptModule } }");
+        WriteSource("Station/Peer/Scripts/Other.hmi.js", "export function readOther() { return 3; }\n");
+        var session = VciSessionDocument.Read(Workspace);
+        var output = Path.Combine(_temp.FullName, "script-session");
+
+        session.Write(output, [OverviewPath], []);
+
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(output, "bundle.json")));
+        var resources = manifest.RootElement.GetProperty("contents").GetProperty("resources");
+        Assert.Equal(
+            new[] { "source/" + module, "source/" + metadata },
+            resources.EnumerateArray().Select(value => value.GetString()).Order(StringComparer.Ordinal)
+        );
+        Assert.Equal(source, File.ReadAllText(Path.Combine(output, "source", module)));
+    }
+
     private void WriteSource(string path, string content)
     {
         var full = Path.Combine(Workspace, path);

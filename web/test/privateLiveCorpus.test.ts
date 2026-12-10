@@ -127,3 +127,28 @@ it.skipIf(!corpus)("evaluates supported live bindings across the private M3 bund
     key !== "live" && key !== liveNoMatch && key !== "script dynamization")))
     .toEqual({});
 }, 60_000);
+
+it.skipIf(!corpus)("resolves every referenced script in the private bundle", async () => {
+  if (!corpus) throw new Error("Set DEIFINU_PRIVATE_CORPUS to the complete local bundle.");
+  const opened = await corpusEntries(corpus).then(readBundle).catch(() => {
+    throw new Error("Could not read the private script bundle.");
+  });
+  if (!opened.ok) throw new Error("The private script bundle did not pass validation.");
+  const { scriptCatalog } = opened.bundle;
+  const screens = [...scriptCatalog.screens.values()];
+  const screenEvents = screens.flatMap(({ events }) => events);
+  const dynamizations = screens.flatMap((screen) => screen.dynamizations);
+  const faceplateEvents = [...scriptCatalog.faceplates.values()].flatMap(({ events }) => events);
+  const unresolved = [...screenEvents, ...dynamizations, ...faceplateEvents]
+    .filter(({ source }) => source === undefined).length;
+  const problems = scriptCatalog.diagnostics.filter(({ code }) => code !== "orphan-script-module").length;
+  console.log("Private script catalog", {
+    screenEvents: screenEvents.length, dynamizations: dynamizations.length, faceplateEvents: faceplateEvents.length,
+    modules: scriptCatalog.modules.size, orphanModules: scriptCatalog.diagnostics.length - problems, unresolved, problems,
+  });
+  expect(screenEvents.length).toBe(399);
+  expect(dynamizations.length).toBe(8);
+  expect(faceplateEvents.length).toBe(91);
+  expect(unresolved).toBe(0);
+  expect(problems).toBe(0);
+}, 60_000);

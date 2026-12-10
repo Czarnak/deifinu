@@ -10,6 +10,7 @@ import {
   validateScreenView,
   type ValidationResult,
 } from "../schema/validate";
+import { readScriptCatalog } from "../scripts/scriptCatalog";
 import { strings } from "../strings";
 import type {
   BundleEntry,
@@ -407,7 +408,10 @@ export async function readBundle(
   const lists = contents.lists === undefined
     ? {}
     : await readLists(contents.lists, root, files, declaredEntries, budget);
-  const sources = await readSources(manifest.value, screens, declaredEntries);
+  const [sources, scriptCatalog] = await Promise.all([
+    readSources(manifest.value, screens, declaredEntries),
+    readScriptCatalog(manifest.value, screens, faceplates, declaredEntries),
+  ]);
   return {
     ok: true,
     bundle: {
@@ -416,6 +420,7 @@ export async function readBundle(
       scenarios,
       screens,
       faceplates,
+      scriptCatalog,
       inventory,
       entries: declaredEntries,
       ...graphics,
