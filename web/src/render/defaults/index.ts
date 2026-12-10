@@ -1,4 +1,14 @@
-import type { GraphicStretch, Provenance, RenderKind, RenderStyle } from "../normalize/types";
+import type {
+  GraphicStretch,
+  Provenance,
+  RawProperties,
+  RenderDialect,
+  RenderKind,
+  RenderStyle,
+} from "../normalize/types";
+import { measuredDefaults } from "./measured";
+
+export { measuredSource } from "./measured";
 
 export interface DefaultValue<T> {
   value: T;
@@ -10,10 +20,15 @@ export function neutral<T>(value: T): DefaultValue<T> {
   return { value, provenance: "fallback" };
 }
 
-const objectDocumentation = "https://docs.tia.siemens.cloud/r/en-us/v21/configuring-screens-rt-unified/overview-of-screen-objects-rt-unified/basic-objects-rt-unified/";
+const objectDocumentation =
+  "https://docs.tia.siemens.cloud/r/en-us/v21/configuring-screens-rt-unified/overview-of-screen-objects-rt-unified/basic-objects-rt-unified/";
 
 function quarterRevolution(itemPage: string): DefaultValue<number> {
-  return { value: 90, provenance: "documented", source: objectDocumentation + itemPage };
+  return {
+    value: 90,
+    provenance: "documented",
+    source: objectDocumentation + itemPage,
+  };
 }
 
 const commonStyle: RenderStyle = {
@@ -25,7 +40,14 @@ const commonStyle: RenderStyle = {
   strokeWidth: 1,
   dash: [],
   opacity: 1,
-  font: { family: "Siemens Sans", size: 14, bold: false, italic: false, underline: false, strikethrough: false },
+  font: {
+    family: "Siemens Sans",
+    size: 14,
+    bold: false,
+    italic: false,
+    underline: false,
+    strikethrough: false,
+  },
   color: "#000000",
   horizontalAlign: "left",
   verticalAlign: "center",
@@ -42,17 +64,44 @@ interface ItemDefaults {
   stretch?: DefaultValue<GraphicStretch>;
 }
 
-// Keep per-kind defaults separate so a measured style can supply the same values.
+// Used where no measured default applies: compiled faceplate content, and properties a type does not have.
 const itemDefaults: Partial<Record<RenderKind, ItemDefaults>> = {
   text: { style: { strokeWidth: 0 } },
   graphic: { style: { strokeWidth: 0 }, stretch: neutral("uniform") },
-  button: { style: { fill: "#f3f4f6", horizontalAlign: "center", padding: [2, 4, 2, 4] } },
+  button: {
+    style: {
+      fill: "#f3f4f6",
+      horizontalAlign: "center",
+      padding: [2, 4, 2, 4],
+    },
+  },
   io: { style: { fill: "#ffffff", padding: [2, 4, 2, 4], multiline: false } },
   "circular-arc": { angleRange: quarterRevolution("circular-arc-rt-unified") },
-  "elliptical-arc": { angleRange: quarterRevolution("elliptical-arc-rt-unified") },
-  "circular-segment": { angleRange: quarterRevolution("circle-segment-rt-unified") },
-  "elliptical-segment": { angleRange: quarterRevolution("ellipse-segment-rt-unified") },
+  "elliptical-arc": {
+    angleRange: quarterRevolution("elliptical-arc-rt-unified"),
+  },
+  "circular-segment": {
+    angleRange: quarterRevolution("circle-segment-rt-unified"),
+  },
+  "elliptical-segment": {
+    angleRange: quarterRevolution("ellipse-segment-rt-unified"),
+  },
 };
+
+const noMeasuredDefaults: RawProperties = {};
+
+/**
+ * The defaults TIA Portal gives a new object of this type (live defaults probe), in VCI export form. A VCI export
+ * leaves out every value equal to them. Compiled faceplate content has its own form and gets none.
+ */
+export function measuredDefaultsFor(
+  dialect: RenderDialect,
+  objectType: string,
+): RawProperties {
+  if (dialect !== "screen" || !Object.hasOwn(measuredDefaults, objectType))
+    return noMeasuredDefaults;
+  return measuredDefaults[objectType] ?? noMeasuredDefaults;
+}
 
 export function styleDefaults(kind: RenderKind): RenderStyle {
   return { ...commonStyle, ...itemDefaults[kind]?.style };

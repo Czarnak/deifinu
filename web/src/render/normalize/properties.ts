@@ -12,8 +12,13 @@ export class RenderProperties {
     readonly raw: RawProperties,
     readonly overrides: RawProperties,
     diagnostics: readonly RenderDiagnostic[],
-    previous?: { effective: RawProperties; provenance: Readonly<Record<string, Provenance>> },
+    previous?: {
+      effective: RawProperties;
+      provenance: Readonly<Record<string, Provenance>>;
+    },
     readonly resetProperties?: ReadonlySet<string>,
+    /** The measured TIA Portal defaults of the object's type, tried before the fallback. */
+    readonly measured: RawProperties = {},
   ) {
     this.effective = { ...previous?.effective };
     this.provenance = { ...previous?.provenance };
@@ -28,30 +33,57 @@ export class RenderProperties {
     aliases: readonly string[] = [],
   ): T {
     const keys = [key, ...aliases];
-    const bindingKey = keys.find((candidate) => Object.hasOwn(this.overrides, candidate));
-    const usePrevious = Object.hasOwn(this.effective, key) && !keys.some((candidate) => this.resetProperties?.has(candidate));
+    const bindingKey = keys.find((candidate) =>
+      Object.hasOwn(this.overrides, candidate),
+    );
+    const usePrevious =
+      Object.hasOwn(this.effective, key) &&
+      !keys.some((candidate) => this.resetProperties?.has(candidate));
     if (bindingKey === undefined && usePrevious) {
       return this.effective[key] as T;
     }
 
-    const candidate = bindingKey === undefined ? source : this.overrides[bindingKey];
+    const candidate =
+      bindingKey === undefined ? source : this.overrides[bindingKey];
     const value = parse(candidate);
     if (value !== undefined) {
       for (let index = this.diagnostics.length - 1; index >= 0; index--) {
-        if (this.diagnostics[index]?.property === key && this.diagnostics[index]?.code === "invalid-property") {
+        if (
+          this.diagnostics[index]?.property === key &&
+          this.diagnostics[index]?.code === "invalid-property"
+        ) {
           this.diagnostics.splice(index, 1);
         }
       }
-      return this.store(key, value, bindingKey === undefined ? "explicit" : "binding");
+      return this.store(
+        key,
+        value,
+        bindingKey === undefined ? "explicit" : "binding",
+      );
     }
     if (candidate !== undefined && candidate !== null) {
-      this.diagnostics.push({ code: "invalid-property", property: key, message: `Cannot render the value of ${key}.` });
+      this.diagnostics.push({
+        code: "invalid-property",
+        property: key,
+        message: `Cannot render the value of ${key}.`,
+      });
     }
-    if (bindingKey !== undefined && usePrevious) return this.effective[key] as T;
+    if (bindingKey !== undefined && usePrevious)
+      return this.effective[key] as T;
+    const measured = Object.hasOwn(this.measured, key)
+      ? parse(this.measured[key])
+      : undefined;
+    if (measured !== undefined) return this.store(key, measured, "measured");
     return this.store(key, fallback.value, fallback.provenance);
   }
 
-  take<T>(key: string, parse: Parser<T>, fallback: T, source?: unknown, aliases?: readonly string[]): T {
+  take<T>(
+    key: string,
+    parse: Parser<T>,
+    fallback: T,
+    source?: unknown,
+    aliases?: readonly string[],
+  ): T {
     return this.read(key, parse, neutral(fallback), source, aliases);
   }
 

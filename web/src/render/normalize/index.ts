@@ -1,15 +1,36 @@
 import type { OpenedBundle } from "../../bundle";
 import type { ScreenNode, ScreenView } from "../../generated/types";
 import { createAtRestResolver } from "../bindings";
-import { localizedText, normalizeAppearance, type ScreenResources } from "./appearance";
+import { measuredDefaultsFor } from "../defaults";
+import {
+  localizedText,
+  normalizeAppearance,
+  type ScreenResources,
+} from "./appearance";
 import { normalizeContainer, normalizeWindow } from "./embedding";
 import { hasGeometryProperty, normalizeGeometry } from "./geometry";
 import { RenderProperties } from "./properties";
 import type {
-  RawProperties, RenderBox, RenderDiagnostic, RenderDialect, RenderItem, RenderKind, RenderLayer, RenderModel, RenderScreen,
-  RenderBindingInput, ResolveRenderProperties,
+  RawProperties,
+  RenderBox,
+  RenderDiagnostic,
+  RenderDialect,
+  RenderItem,
+  RenderKind,
+  RenderLayer,
+  RenderModel,
+  RenderScreen,
+  RenderBindingInput,
+  ResolveRenderProperties,
 } from "./types";
-import { booleanValue, numberValue, parseColor, parseFillPattern, record, stringValue } from "./values";
+import {
+  booleanValue,
+  numberValue,
+  parseColor,
+  parseFillPattern,
+  record,
+  stringValue,
+} from "./values";
 
 export type * from "./types";
 export { parseColor, parseFont } from "./values";
@@ -50,11 +71,21 @@ interface NormalizeContext {
 
 const itemContexts = new WeakMap<RenderItem, NormalizeContext>();
 
-export function bindingInput(item: RenderItem, localTags?: readonly unknown[]): RenderBindingInput {
+export function bindingInput(
+  item: RenderItem,
+  localTags?: readonly unknown[],
+): RenderBindingInput {
   const { raw, bindings, dialect, sourcePath } = item;
   const context = itemContexts.get(item);
   const tags = localTags ?? context?.localTags;
-  return { raw, bindings, dialect, sourcePath, converters: context?.converters ?? {}, ...(tags && { localTags: tags }) };
+  return {
+    raw,
+    bindings,
+    dialect,
+    sourcePath,
+    converters: context?.converters ?? {},
+    ...(tags && { localTags: tags }),
+  };
 }
 
 interface ItemInput {
@@ -72,7 +103,10 @@ interface ItemInput {
   children: readonly RenderItem[];
 }
 
-type RenderBundleSource = Pick<OpenedBundle, "manifest" | "screens" | "faceplates" | "graphics"> & {
+type RenderBundleSource = Pick<
+  OpenedBundle,
+  "manifest" | "screens" | "faceplates" | "graphics"
+> & {
   entries?: ReadonlyMap<string, unknown>;
   screenLibraries?: ReadonlyMap<string, ScreenResources>;
   tagTables?: OpenedBundle["tagTables"];
@@ -86,44 +120,87 @@ interface ProjectGraphics {
 const projectGraphicPrefix = "GraphicCollection.";
 
 function isRelativePath(path: string): boolean {
-  return !/[\\:\0]/.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+  return (
+    !/[\\:\0]/.test(path) &&
+    path
+      .split("/")
+      .every((part) => part !== "" && part !== "." && part !== "..")
+  );
 }
 
-function graphicPath(name: string, context: NormalizeContext): string | undefined {
+function graphicPath(
+  name: string,
+  context: NormalizeContext,
+): string | undefined {
   if (name.startsWith(projectGraphicPrefix)) {
-    const path = context.projectGraphics?.paths.get(name.slice(projectGraphicPrefix.length));
-    return path && isRelativePath(path) && context.hasEntry(path) ? path : undefined;
+    const path = context.projectGraphics?.paths.get(
+      name.slice(projectGraphicPrefix.length),
+    );
+    return path && isRelativePath(path) && context.hasEntry(path)
+      ? path
+      : undefined;
   }
   if (!isRelativePath(name)) return undefined;
-  const directory = context.sourcePath.slice(0, context.sourcePath.lastIndexOf("/") + 1);
+  const directory = context.sourcePath.slice(
+    0,
+    context.sourcePath.lastIndexOf("/") + 1,
+  );
   const path = context.dialect === "faceplate" ? directory + name : name;
   return context.hasEntry(path) ? path : undefined;
 }
 
-function missingProjectGraphic(name: string, context: NormalizeContext): string | undefined {
+function missingProjectGraphic(
+  name: string,
+  context: NormalizeContext,
+): string | undefined {
   if (!name.startsWith(projectGraphicPrefix)) return undefined;
   const projectName = name.slice(projectGraphicPrefix.length);
-  return context.projectGraphics?.issues.get(projectName) ?? `${name} is missing from this bundle.`;
+  return (
+    context.projectGraphics?.issues.get(projectName) ??
+    `${name} is missing from this bundle.`
+  );
 }
 
-function bindingsOf(raw: RawProperties, dialect: RenderDialect): readonly unknown[] {
+function bindingsOf(
+  raw: RawProperties,
+  dialect: RenderDialect,
+): readonly unknown[] {
   const source = record(dialect === "faceplate" ? raw.dynamics : raw.Dynamics);
-  return Object.entries(source ?? {}).map(([property, definition]) => ({ property, definition }));
+  return Object.entries(source ?? {}).map(([property, definition]) => ({
+    property,
+    definition,
+  }));
 }
 
-function containerProperties(raw: RawProperties, context: NormalizeContext): RawProperties {
+function containerProperties(
+  raw: RawProperties,
+  context: NormalizeContext,
+): RawProperties {
   const entries = Object.entries(record(raw[".CustomProperties"]) ?? {});
-  return Object.fromEntries(entries.flatMap(([field, entry]): [string, unknown][] => {
-    if (!field.startsWith(".") || field.length < 2) return [];
-    const name = field.slice(1);
-    const property = record(entry);
-    if (typeof property?.Tag === "string" && property.Tag.length > 0) return [[name, { tag: property.Tag }]];
-    if (!property || !Object.hasOwn(property, "Value") || property.Value === null) return [];
-    const value = property.Value;
-    if (typeof value !== "string" || !/^TextLibrary\./i.test(value)) return [[name, value]];
-    const translated = localizedText(value, context.resources, context.languages[0]);
-    return translated ? [[name, translated]] : [];
-  }));
+  return Object.fromEntries(
+    entries.flatMap(([field, entry]): [string, unknown][] => {
+      if (!field.startsWith(".") || field.length < 2) return [];
+      const name = field.slice(1);
+      const property = record(entry);
+      if (typeof property?.Tag === "string" && property.Tag.length > 0)
+        return [[name, { tag: property.Tag }]];
+      if (
+        !property ||
+        !Object.hasOwn(property, "Value") ||
+        property.Value === null
+      )
+        return [];
+      const value = property.Value;
+      if (typeof value !== "string" || !/^TextLibrary\./i.test(value))
+        return [[name, value]];
+      const translated = localizedText(
+        value,
+        context.resources,
+        context.languages[0],
+      );
+      return translated ? [[name, translated]] : [];
+    }),
+  );
 }
 
 function projectionOrder(left: RenderItem, right: RenderItem): number {
@@ -132,62 +209,122 @@ function projectionOrder(left: RenderItem, right: RenderItem): number {
 
 function elementId(value: unknown): string | undefined {
   if (typeof value === "string" && value !== "") return value;
-  return typeof value === "number" && Number.isSafeInteger(value) ? String(value) : undefined;
+  return typeof value === "number" && Number.isSafeInteger(value)
+    ? String(value)
+    : undefined;
 }
 
-function normalizeItem(input: ItemInput, context: NormalizeContext): RenderItem {
+function normalizeItem(
+  input: ItemInput,
+  context: NormalizeContext,
+): RenderItem {
   const { id, name, objectType, raw, children } = input;
   const { sourcePath, dialect, converters, localTags } = context;
-  const kind = Object.hasOwn(kinds, objectType) ? kinds[objectType] ?? "unsupported" : "unsupported";
+  const kind = Object.hasOwn(kinds, objectType)
+    ? (kinds[objectType] ?? "unsupported")
+    : "unsupported";
   const bindings = bindingsOf(raw, dialect);
   const resolved = context.resolveProperties?.({
-    raw, bindings, dialect, sourcePath, converters, ...(localTags !== undefined ? { localTags } : {}),
+    raw,
+    bindings,
+    dialect,
+    sourcePath,
+    converters,
+    ...(localTags !== undefined ? { localTags } : {}),
   });
-  const props = new RenderProperties(raw, resolved?.overrides ?? {}, resolved?.diagnostics ?? []);
+  const props = new RenderProperties(
+    raw,
+    resolved?.overrides ?? {},
+    resolved?.diagnostics ?? [],
+    undefined,
+    undefined,
+    measuredDefaultsFor(dialect, objectType),
+  );
   const geometry = normalizeGeometry(props, kind, input.projected);
   const appearance = normalizeAppearance(props, kind, {
-    dialect, objectType,
-    languages: context.languages, resources: context.resources, graphicPath: (graphic) => graphicPath(graphic, context),
+    dialect,
+    objectType,
+    languages: context.languages,
+    resources: context.resources,
+    graphicPath: (graphic) => graphicPath(graphic, context),
   });
   if (appearance.image && !appearance.image.path) {
     const message = missingProjectGraphic(appearance.image.name, context);
-    if (message) props.diagnostics.push({ code: "missing-graphic", property: "Graphic", message });
+    if (message)
+      props.diagnostics.push({
+        code: "missing-graphic",
+        property: "Graphic",
+        message,
+      });
   }
-  if (dialect === "screen" && kind === "button" && (Object.hasOwn(raw, "AlternateGraphic")
-    || Object.hasOwn(resolved?.overrides ?? {}, "AlternateGraphic"))) {
+  if (
+    dialect === "screen" &&
+    kind === "button" &&
+    (Object.hasOwn(raw, "AlternateGraphic") ||
+      Object.hasOwn(resolved?.overrides ?? {}, "AlternateGraphic"))
+  ) {
     const alternate = props.take("AlternateGraphic", stringValue, "");
     if (alternate && !graphicPath(alternate, context)) {
       const message = missingProjectGraphic(alternate, context);
-      if (message) props.diagnostics.push({ code: "missing-alternate-graphic", property: "AlternateGraphic", message });
+      if (message)
+        props.diagnostics.push({
+          code: "missing-alternate-graphic",
+          property: "AlternateGraphic",
+          message,
+        });
     }
   }
   const ownVisible = props.take("Visible", booleanValue, true);
   const visible = ownVisible && input.layerVisible;
   const layer = props.store("Layer", input.layer, "explicit");
   if (kind === "unsupported") {
-    props.diagnostics.push({ code: "unsupported-type", message: `No renderer is available for ${objectType}.` });
+    props.diagnostics.push({
+      code: "unsupported-type",
+      message: `No renderer is available for ${objectType}.`,
+    });
   }
   if (kind === "symbolic-io") {
     const reference = props.take("ResourceList", stringValue, "");
     props.diagnostics.push({
-      code: "missing-text-list", property: "ResourceList",
-      message: reference ? `Text list unavailable: ${reference}` : "The symbolic I/O field has no available text list.",
+      code: "missing-text-list",
+      property: "ResourceList",
+      message: reference
+        ? `Text list unavailable: ${reference}`
+        : "The symbolic I/O field has no available text list.",
     });
   }
 
   const item: RenderItem = {
-    id, name, sourcePath, objectType, dialect, kind, layer, order: input.order, visible, ownVisible, ...geometry, ...appearance,
-    raw, effective: props.effective, provenance: props.provenance, bindings, children,
+    id,
+    name,
+    sourcePath,
+    objectType,
+    dialect,
+    kind,
+    layer,
+    order: input.order,
+    visible,
+    ownVisible,
+    ...geometry,
+    ...appearance,
+    raw,
+    effective: props.effective,
+    provenance: props.provenance,
+    bindings,
+    children,
     diagnostics: props.diagnostics,
     ...(input.layerId === undefined ? {} : { layerId: input.layerId }),
     ...(input.layerVisible ? {} : { hiddenByLayer: true }),
-    ...(resolved?.results !== undefined ? { bindingResults: resolved.results } : {}),
+    ...(resolved?.results !== undefined
+      ? { bindingResults: resolved.results }
+      : {}),
   };
   if (kind === "faceplate") {
     const type = input.faceplateType ?? stringValue(raw.ContainedType) ?? "";
     const interfaceValues = containerProperties(raw, context);
     item.faceplate = normalizeContainer(props, {
-      type, interface: interfaceValues,
+      type,
+      interface: interfaceValues,
       ...(input.definitionPath ? { definitionPath: input.definitionPath } : {}),
     });
   }
@@ -198,48 +335,105 @@ function normalizeItem(input: ItemInput, context: NormalizeContext): RenderItem 
 
 /** Reinterpret linked values with the same parsers while retaining the other at-rest values. */
 export function applyRenderProperties(
-  item: RenderItem, overrides: RawProperties, diagnostics: readonly RenderDiagnostic[] = [],
+  item: RenderItem,
+  overrides: RawProperties,
+  diagnostics: readonly RenderDiagnostic[] = [],
   results?: RenderItem["bindingResults"],
 ): RenderItem {
-  if (Object.keys(overrides).length === 0 && diagnostics.length === 0 && !results) return item;
-  const reset = new Set(Object.entries(results ?? {}).flatMap(([property, result]) =>
-    result.status === "unresolved" ? [property] : []));
+  if (
+    Object.keys(overrides).length === 0 &&
+    diagnostics.length === 0 &&
+    !results
+  )
+    return item;
+  const reset = new Set(
+    Object.entries(results ?? {}).flatMap(([property, result]) =>
+      result.status === "unresolved" ? [property] : [],
+    ),
+  );
   const changed = new Set([...Object.keys(overrides), ...reset]);
   const geometryChanged = hasGeometryProperty([...changed]);
-  const windowChanged = item.window && (changed.has("Screen") || changed.has("Adaption"));
+  const windowChanged =
+    item.window && (changed.has("Screen") || changed.has("Adaption"));
   const faceplate = item.faceplate;
-  const faceplateChanged = faceplate && (changed.has("ContainedType") || changed.has("Adaption"));
+  const faceplateChanged =
+    faceplate && (changed.has("ContainedType") || changed.has("Adaption"));
   const previousDiagnostics = item.diagnostics.filter(({ code, property }) => {
-    if (geometryChanged && (code === "missing-geometry" || code === "missing-points")) return false;
-    if ((windowChanged || faceplateChanged) && code === "adaption-preview") return false;
-    if (item.kind === "symbolic-io" && results?.Text && code === "missing-text-list") return false;
-    return property === undefined || !results || !Object.hasOwn(results, property)
-      || (code !== "unresolved-tag" && code !== "binding-not-evaluated");
+    if (
+      geometryChanged &&
+      (code === "missing-geometry" || code === "missing-points")
+    )
+      return false;
+    if ((windowChanged || faceplateChanged) && code === "adaption-preview")
+      return false;
+    if (
+      item.kind === "symbolic-io" &&
+      results?.Text &&
+      code === "missing-text-list"
+    )
+      return false;
+    return (
+      property === undefined ||
+      !results ||
+      !Object.hasOwn(results, property) ||
+      (code !== "unresolved-tag" && code !== "binding-not-evaluated")
+    );
   });
-  const props = new RenderProperties(item.raw, overrides, [...previousDiagnostics, ...diagnostics], item, reset);
+  const props = new RenderProperties(
+    item.raw,
+    overrides,
+    [...previousDiagnostics, ...diagnostics],
+    item,
+    reset,
+    measuredDefaultsFor(item.dialect, item.objectType),
+  );
   const context = itemContexts.get(item);
-  const appearance = normalizeAppearance(props, item.kind, {
-    dialect: item.dialect, objectType: item.objectType, languages: context?.languages ?? Object.keys(item.text ?? {}),
-    resources: context?.resources,
-    ...(context && { graphicPath: (graphic: string) => graphicPath(graphic, context) }),
-  }, item);
+  const appearance = normalizeAppearance(
+    props,
+    item.kind,
+    {
+      dialect: item.dialect,
+      objectType: item.objectType,
+      languages: context?.languages ?? Object.keys(item.text ?? {}),
+      resources: context?.resources,
+      ...(context && {
+        graphicPath: (graphic: string) => graphicPath(graphic, context),
+      }),
+    },
+    item,
+  );
   if (changed.has("Graphic")) {
     for (let index = props.diagnostics.length - 1; index >= 0; index--) {
-      if (props.diagnostics[index]?.code === "missing-graphic") props.diagnostics.splice(index, 1);
+      if (props.diagnostics[index]?.code === "missing-graphic")
+        props.diagnostics.splice(index, 1);
     }
     if (context && appearance.image && !appearance.image.path) {
       const message = missingProjectGraphic(appearance.image.name, context);
-      if (message) props.diagnostics.push({ code: "missing-graphic", property: "Graphic", message });
+      if (message)
+        props.diagnostics.push({
+          code: "missing-graphic",
+          property: "Graphic",
+          message,
+        });
     }
   }
   const ownVisible = props.take("Visible", booleanValue, true);
   const visible = ownVisible && !item.hiddenByLayer;
   const updated: RenderItem = {
-    ...item, ...appearance, visible, ownVisible, effective: props.effective, provenance: props.provenance,
-    diagnostics: props.diagnostics, ...(results ? { bindingResults: { ...item.bindingResults, ...results } } : {}),
+    ...item,
+    ...appearance,
+    visible,
+    ownVisible,
+    effective: props.effective,
+    provenance: props.provenance,
+    diagnostics: props.diagnostics,
+    ...(results
+      ? { bindingResults: { ...item.bindingResults, ...results } }
+      : {}),
   };
   if (changed.has("Text") && !appearance.text) delete updated.text;
-  if (changed.has("AlternateText") && !appearance.alternateText) delete updated.alternateText;
+  if (changed.has("AlternateText") && !appearance.alternateText)
+    delete updated.alternateText;
   if (geometryChanged) {
     const geometry = normalizeGeometry(props, item.kind);
     if (!geometry.points) delete updated.points;
@@ -248,77 +442,167 @@ export function applyRenderProperties(
     Object.assign(updated, geometry);
   }
   if (windowChanged) updated.window = normalizeWindow(props);
-  if (faceplateChanged) updated.faceplate = normalizeContainer(props, faceplate);
+  if (faceplateChanged)
+    updated.faceplate = normalizeContainer(props, faceplate);
   if (context) itemContexts.set(updated, context);
   return updated;
 }
 
-function screenBackground(props: RenderProperties, dialect: RenderDialect): string {
-  const color = props.take("BackColor", parseColor, dialect === "faceplate" ? "transparent" : "#f8fafc");
+function screenBackground(
+  props: RenderProperties,
+  dialect: RenderDialect,
+): string {
+  const color = props.take(
+    "BackColor",
+    parseColor,
+    dialect === "faceplate" ? "transparent" : "#f8fafc",
+  );
   const pattern = props.take("BackFillPattern", parseFillPattern, "solid");
   return pattern === "transparent" ? "transparent" : color;
 }
 
-function screenItems(root: ScreenNode, context: NormalizeContext): { items: RenderItem[]; layers: RenderLayer[] } {
+function screenItems(
+  root: ScreenNode,
+  context: NormalizeContext,
+): { items: RenderItem[]; layers: RenderLayer[] } {
   const layers: RenderLayer[] = [];
 
   function visit(
-    nodes: readonly ScreenNode[], activeLayer: { id?: string; index: number; visible: boolean }, topLevel: boolean,
+    nodes: readonly ScreenNode[],
+    activeLayer: { id?: string; index: number; visible: boolean },
+    topLevel: boolean,
   ): RenderItem[] {
-    return nodes.flatMap((node, order) => {
-      if (node.kind === "layer") {
-        const index = Number(/\d+$/.exec(node.name)?.[0] ?? order);
-        const visible = activeLayer.visible ? node.visible : booleanValue(node.properties.Visible) ?? true;
-        const layer = {
-          id: node.id, name: node.name, visible,
-          ...(activeLayer.id === undefined ? {} : { parentLayerId: activeLayer.id }),
-        };
-        layers.push(layer);
-        return visit(node.children, { id: layer.id, index, visible: activeLayer.visible && visible }, true);
-      }
-      const { id, name, objectType, properties, geometry, faceplateType, faceplate } = node;
-      const definitionPath = faceplate?.status === "resolved" ? faceplate.path : undefined;
-      const children = visit(node.children, activeLayer, false);
-      return [normalizeItem({
-        id, name, objectType, layer: activeLayer.index, order, layerVisible: activeLayer.visible,
-        raw: properties, faceplateType, children,
-        ...(activeLayer.id === undefined ? {} : { layerId: activeLayer.id }),
-        ...(definitionPath ? { definitionPath } : {}),
-        // The wireframe's projected geometry is in screen coordinates. Prefer exported local geometry.
-        ...(topLevel && geometry && !geometry.points && !numberValue(properties.RotationAngle)
-          ? { projected: geometry } : {}),
-      }, context)];
-    }).sort(projectionOrder);
+    return nodes
+      .flatMap((node, order) => {
+        if (node.kind === "layer") {
+          const index = Number(/\d+$/.exec(node.name)?.[0] ?? order);
+          const visible = activeLayer.visible
+            ? node.visible
+            : (booleanValue(node.properties.Visible) ?? true);
+          const layer = {
+            id: node.id,
+            name: node.name,
+            visible,
+            ...(activeLayer.id === undefined
+              ? {}
+              : { parentLayerId: activeLayer.id }),
+          };
+          layers.push(layer);
+          return visit(
+            node.children,
+            { id: layer.id, index, visible: activeLayer.visible && visible },
+            true,
+          );
+        }
+        const {
+          id,
+          name,
+          objectType,
+          properties,
+          geometry,
+          faceplateType,
+          faceplate,
+        } = node;
+        const definitionPath =
+          faceplate?.status === "resolved" ? faceplate.path : undefined;
+        const children = visit(node.children, activeLayer, false);
+        return [
+          normalizeItem(
+            {
+              id,
+              name,
+              objectType,
+              layer: activeLayer.index,
+              order,
+              layerVisible: activeLayer.visible,
+              raw: properties,
+              faceplateType,
+              children,
+              ...(activeLayer.id === undefined
+                ? {}
+                : { layerId: activeLayer.id }),
+              ...(definitionPath ? { definitionPath } : {}),
+              // The wireframe's projected geometry is in screen coordinates. Prefer exported local geometry.
+              ...(topLevel &&
+              geometry &&
+              !geometry.points &&
+              !numberValue(properties.RotationAngle)
+                ? { projected: geometry }
+                : {}),
+            },
+            context,
+          ),
+        ];
+      })
+      .sort(projectionOrder);
   }
   const items = visit(root.children, { index: 0, visible: root.visible }, true);
   return { items, layers };
 }
 
 export function normalizeScreen(
-  screen: ScreenView, languages: readonly string[], resources?: ScreenResources,
-  hasEntry: (path: string) => boolean = () => false, resolveProperties?: ResolveRenderProperties,
+  screen: ScreenView,
+  languages: readonly string[],
+  resources?: ScreenResources,
+  hasEntry: (path: string) => boolean = () => false,
+  resolveProperties?: ResolveRenderProperties,
   projectGraphics?: ProjectGraphics,
 ): RenderScreen {
   const { root, name, sourcePath, width, height } = screen;
   const context: NormalizeContext = {
-    sourcePath, languages, resources, dialect: "screen", hasEntry, resolveProperties, projectGraphics,
+    sourcePath,
+    languages,
+    resources,
+    dialect: "screen",
+    hasEntry,
+    resolveProperties,
+    projectGraphics,
     converters: record(root.properties.ValueConverters) ?? {},
   };
-  const props = new RenderProperties(root.properties, {}, []);
+  const props = new RenderProperties(
+    root.properties,
+    {},
+    [],
+    undefined,
+    undefined,
+    measuredDefaultsFor("screen", "HmiScreen"),
+  );
   const background = screenBackground(props, "screen");
-  props.store("Width", width, Object.hasOwn(root.properties, "Width") ? "explicit" : "fallback");
-  props.store("Height", height, Object.hasOwn(root.properties, "Height") ? "explicit" : "fallback");
+  props.store(
+    "Width",
+    width,
+    Object.hasOwn(root.properties, "Width") ? "explicit" : "fallback",
+  );
+  props.store(
+    "Height",
+    height,
+    Object.hasOwn(root.properties, "Height") ? "explicit" : "fallback",
+  );
   return {
-    id: sourcePath, name, sourcePath, width, height, background, languages,
-    ...screenItems(root, context), rootVisible: root.visible, provenance: props.provenance,
+    id: sourcePath,
+    name,
+    sourcePath,
+    width,
+    height,
+    background,
+    languages,
+    ...screenItems(root, context),
+    rootVisible: root.visible,
+    provenance: props.provenance,
   };
 }
 
-function faceplateItems(elements: unknown, root: RawProperties, context: NormalizeContext): RenderItem[] {
+function faceplateItems(
+  elements: unknown,
+  root: RawProperties,
+  context: NormalizeContext,
+): RenderItem[] {
   const itemEntries = Array.isArray(elements) ? elements : [];
   const entries = itemEntries.flatMap((element, index) => {
     const raw = record(element);
-    return raw ? [{ id: elementId(raw.elementId) ?? `item-${index}`, raw, index }] : [];
+    return raw
+      ? [{ id: elementId(raw.elementId) ?? `item-${index}`, raw, index }]
+      : [];
   });
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const parentOf = new Map<string, string>();
@@ -328,7 +612,8 @@ function faceplateItems(elements: unknown, root: RawProperties, context: Normali
   for (const part of orderedLayers) {
     const layer = record(part);
     const id = elementId(layer?.elementId);
-    if (layer?.type === "HmiLayerPart" && id !== undefined) layerOrder.set(id, layerOrder.size);
+    if (layer?.type === "HmiLayerPart" && id !== undefined)
+      layerOrder.set(id, layerOrder.size);
   }
 
   for (const { id, raw } of entries) {
@@ -337,9 +622,16 @@ function faceplateItems(elements: unknown, root: RawProperties, context: Normali
     if (!Array.isArray(children)) continue;
     for (const reference of children) {
       const child = elementId(reference);
-      if (child === undefined || !byId.has(child) || child === id || parentOf.has(child)) continue;
+      if (
+        child === undefined ||
+        !byId.has(child) ||
+        child === id ||
+        parentOf.has(child)
+      )
+        continue;
       let ancestor = parentOf.get(id);
-      while (ancestor !== undefined && ancestor !== child) ancestor = parentOf.get(ancestor);
+      while (ancestor !== undefined && ancestor !== child)
+        ancestor = parentOf.get(ancestor);
       if (ancestor === child) continue;
       parentOf.set(child, id);
       const orderedChildren = childrenOf.get(id) ?? [];
@@ -348,44 +640,96 @@ function faceplateItems(elements: unknown, root: RawProperties, context: Normali
     }
   }
 
-  function visit(entry: typeof entries[number], order: number, inheritedLayer: number): RenderItem {
+  function visit(
+    entry: (typeof entries)[number],
+    order: number,
+    inheritedLayer: number,
+  ): RenderItem {
     const { id, raw } = entry;
     const properties = record(raw.properties) ?? {};
     const rawLayer = numberValue(properties.Layer);
-    const layer = rawLayer === undefined ? inheritedLayer : layerOrder.get(String(rawLayer)) ?? rawLayer;
-    const children = (childrenOf.get(id) ?? []).flatMap((child, childOrder) => {
-      const nested = byId.get(child);
-      return nested ? [visit(nested, childOrder, layer)] : [];
-    }).sort(projectionOrder);
-    return normalizeItem({
-      id, name: stringValue(properties.Name) ?? stringValue(raw.name) ?? id,
-      objectType: stringValue(raw.type) ?? stringValue(raw.$type) ?? "Unknown",
-      raw: { ...properties, ...(raw.dynamics !== undefined ? { dynamics: raw.dynamics } : {}),
-        ...(raw.parts !== undefined ? { parts: raw.parts } : {}), ...(raw.events !== undefined ? { events: raw.events } : {}) },
-      layer, order, layerVisible: true, children,
-    }, context);
+    const layer =
+      rawLayer === undefined
+        ? inheritedLayer
+        : (layerOrder.get(String(rawLayer)) ?? rawLayer);
+    const children = (childrenOf.get(id) ?? [])
+      .flatMap((child, childOrder) => {
+        const nested = byId.get(child);
+        return nested ? [visit(nested, childOrder, layer)] : [];
+      })
+      .sort(projectionOrder);
+    return normalizeItem(
+      {
+        id,
+        name: stringValue(properties.Name) ?? stringValue(raw.name) ?? id,
+        objectType:
+          stringValue(raw.type) ?? stringValue(raw.$type) ?? "Unknown",
+        raw: {
+          ...properties,
+          ...(raw.dynamics !== undefined ? { dynamics: raw.dynamics } : {}),
+          ...(raw.parts !== undefined ? { parts: raw.parts } : {}),
+          ...(raw.events !== undefined ? { events: raw.events } : {}),
+        },
+        layer,
+        order,
+        layerVisible: true,
+        children,
+      },
+      context,
+    );
   }
 
-  return entries.filter(({ id }) => !parentOf.has(id)).map((entry) => visit(entry, entry.index, 0)).sort(projectionOrder);
+  return entries
+    .filter(({ id }) => !parentOf.has(id))
+    .map((entry) => visit(entry, entry.index, 0))
+    .sort(projectionOrder);
 }
 
 export function normalizeFaceplate(
-  definition: RawProperties, name: string, path: string, languages: readonly string[],
-  hasEntry: (path: string) => boolean = () => false, resolveProperties?: ResolveRenderProperties,
+  definition: RawProperties,
+  name: string,
+  path: string,
+  languages: readonly string[],
+  hasEntry: (path: string) => boolean = () => false,
+  resolveProperties?: ResolveRenderProperties,
   projectGraphics?: ProjectGraphics,
 ): RenderScreen {
   const root = record(definition.faceplate) ?? {};
   const properties = record(root.properties) ?? {};
-  const localTags = Array.isArray(definition.localTags) ? definition.localTags : [];
-  const interfaceDefinitions = Array.isArray(definition.interface) ? definition.interface : [];
-  const interfaceDefaults = Object.fromEntries(interfaceDefinitions.flatMap((raw): [string, unknown][] => {
-    const entry = record(raw);
-    if (typeof entry?.name !== "string" || !Object.hasOwn(entry, "defaultValue")) return [];
-    const compiledText = record(entry.defaultValue)?.text;
-    return [[entry.name, compiledText !== undefined ? localizedText(entry.defaultValue) ?? entry.defaultValue : entry.defaultValue]];
-  }));
+  const localTags = Array.isArray(definition.localTags)
+    ? definition.localTags
+    : [];
+  const interfaceDefinitions = Array.isArray(definition.interface)
+    ? definition.interface
+    : [];
+  const interfaceDefaults = Object.fromEntries(
+    interfaceDefinitions.flatMap((raw): [string, unknown][] => {
+      const entry = record(raw);
+      if (
+        typeof entry?.name !== "string" ||
+        !Object.hasOwn(entry, "defaultValue")
+      )
+        return [];
+      const compiledText = record(entry.defaultValue)?.text;
+      return [
+        [
+          entry.name,
+          compiledText !== undefined
+            ? (localizedText(entry.defaultValue) ?? entry.defaultValue)
+            : entry.defaultValue,
+        ],
+      ];
+    }),
+  );
   const context: NormalizeContext = {
-    sourcePath: path, dialect: "faceplate", hasEntry, languages, converters: {}, localTags, resolveProperties, projectGraphics,
+    sourcePath: path,
+    dialect: "faceplate",
+    hasEntry,
+    languages,
+    converters: {},
+    localTags,
+    resolveProperties,
+    projectGraphics,
   };
   const props = new RenderProperties(properties, {}, []);
   const positive = (value: unknown) => {
@@ -395,13 +739,27 @@ export function normalizeFaceplate(
   const width = props.take("Width", positive, 1);
   const height = props.take("Height", positive, 1);
   const background = screenBackground(props, "faceplate");
-  return { id: path, name, sourcePath: path, width, height, background, languages, interfaceDefaults, localTags,
-    interfaceDefinitions, items: faceplateItems(definition.screenItems, root, context), provenance: props.provenance };
+  return {
+    id: path,
+    name,
+    sourcePath: path,
+    width,
+    height,
+    background,
+    languages,
+    interfaceDefaults,
+    localTags,
+    interfaceDefinitions,
+    items: faceplateItems(definition.screenItems, root, context),
+    provenance: props.provenance,
+  };
 }
 
 export function normalizeBundle(
   bundle: RenderBundleSource,
-  resolveProperties: ResolveRenderProperties = createAtRestResolver(bundle.tagTables ?? []),
+  resolveProperties: ResolveRenderProperties = createAtRestResolver(
+    bundle.tagTables ?? [],
+  ),
 ): RenderModel {
   const { languages } = bundle.manifest;
   const hasEntry = (path: string) => bundle.entries?.has(path) ?? false;
@@ -414,9 +772,28 @@ export function normalizeBundle(
     if (name !== undefined && !issues.has(name)) issues.set(name, message);
   }
   const screens = bundle.screens.map((screen) =>
-    normalizeScreen(screen, languages, bundle.screenLibraries?.get(screen.sourcePath), hasEntry, resolveProperties, { paths, issues }));
-  const faceplates = new Map([...bundle.faceplates].map(([path, faceplate]) =>
-    [path, normalizeFaceplate(faceplate.definition, faceplate.reference.type, path, languages,
-      hasEntry, resolveProperties, { paths, issues })]));
+    normalizeScreen(
+      screen,
+      languages,
+      bundle.screenLibraries?.get(screen.sourcePath),
+      hasEntry,
+      resolveProperties,
+      { paths, issues },
+    ),
+  );
+  const faceplates = new Map(
+    [...bundle.faceplates].map(([path, faceplate]) => [
+      path,
+      normalizeFaceplate(
+        faceplate.definition,
+        faceplate.reference.type,
+        path,
+        languages,
+        hasEntry,
+        resolveProperties,
+        { paths, issues },
+      ),
+    ]),
+  );
   return { screens, faceplates };
 }

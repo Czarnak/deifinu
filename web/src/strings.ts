@@ -82,7 +82,8 @@ export const strings = {
       offsetY: "Y offset (px)",
       saveModel: "Save render model",
       model: "Render model",
-      faceplatesDrawn: (drawn: number, total: number) => `${drawn} of ${total} faceplates drawn`,
+      faceplatesDrawn: (drawn: number, total: number) =>
+        `${drawn} of ${total} faceplates drawn`,
       problems: (count: number) => `Problems (${count})`,
       noProblems: "No rendering problems found.",
       fallbackCount: (property: string, count: number) =>
@@ -106,13 +107,16 @@ export const strings = {
       scriptNotRun: "Script, not run (M4)",
       unnamedEvent: (index: number) => `Event ${index}`,
       exportedProperties: "Exported properties",
-      fontFallback: "Siemens Sans is unavailable. The render uses a substitute font.",
+      fontFallback:
+        "Siemens Sans is unavailable. The render uses a substitute font.",
       provenance: {
         explicit: "Export",
         documented: "Siemens documentation",
+        measured: "TIA Portal default",
         fallback: "No default yet",
         binding: "Binding",
       },
+      measuredSource: (source: string) => `TIA Portal defaults: ${source}.`,
     },
     faceplate: {
       heading: "Faceplate definition",

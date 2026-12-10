@@ -233,8 +233,18 @@ Project graphic references resolve by name through the graphics index. The viewe
 image Blob URLs. Unresolved references retain a placeholder and appear in Problems.
 
 The normalizer derives a render model when a bundle opens. The inspector records whether each rendered value came
-from the export, Siemens documentation, a neutral fallback, or a binding. The viewer draws window and faceplate
-instances recursively with clipping and cycle and depth limits. Saving the render model is an explicit debugging action.
+from the export, a binding, a measured TIA Portal default, Siemens documentation, or a neutral fallback. The viewer
+draws window and faceplate instances recursively with clipping and cycle and depth limits. Saving the render model is
+an explicit debugging action.
+
+A VCI export leaves out every value equal to its type's default. The measured defaults fill those gaps for screen
+items and screens. They come from the live defaults probe (`hmi.probeDefaults`, CLI `live probe-defaults`), which
+creates one object of each rendered type on a scratch screen in a disposable project, reads every attribute and
+deletes the screen again. `web/scripts/measured-defaults.mjs` turns the probe folders into
+`web/src/render/defaults/measured.ts`. It drops the keys the probe screen's export writes anyway (size, position,
+points), because those are creation values, not defaults, and it refuses probes that disagree. In V21.1 a Unified
+Basic and a Unified Comfort panel report identical defaults. Compiled faceplate content has its own form and keeps the
+documented and neutral defaults.
 
 The screen inspector opens in **Editor** preview and draws objects hidden at rest. **At rest** applies exported
 and evaluated visibility. Both previews use the current simulated tag values, which initially come from exported

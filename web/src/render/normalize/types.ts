@@ -3,24 +3,52 @@ import type { BindingFlash } from "../bindings/flashValues";
 
 export type RawProperties = Readonly<Record<string, unknown>>;
 export type LocalizedText = Readonly<Record<string, string>>;
-export type Provenance = "explicit" | "documented" | "fallback" | "binding";
+/** Where a value came from: the export, a binding, a measured TIA Portal default, Siemens documentation, or a guess. */
+export type Provenance =
+  "explicit" | "documented" | "measured" | "fallback" | "binding";
 export type RenderDialect = "screen" | "faceplate";
 
 export type RenderKind =
-  | "group" | "rectangle" | "line" | "polyline" | "polygon" | "circle" | "ellipse"
-  | "circular-arc" | "elliptical-arc" | "circular-segment" | "elliptical-segment"
-  | "text" | "button" | "io" | "symbolic-io" | "graphic" | "faceplate" | "window"
+  | "group"
+  | "rectangle"
+  | "line"
+  | "polyline"
+  | "polygon"
+  | "circle"
+  | "ellipse"
+  | "circular-arc"
+  | "elliptical-arc"
+  | "circular-segment"
+  | "elliptical-segment"
+  | "text"
+  | "button"
+  | "io"
+  | "symbolic-io"
+  | "graphic"
+  | "faceplate"
+  | "window"
   | "unsupported";
 
 export type FillPattern =
-  | "solid" | "transparent" | "horizontal" | "vertical"
-  | "forward-diagonal" | "backward-diagonal" | "cross" | "diagonal-cross"
-  | "gradient-horizontal" | "gradient-vertical"
-  | "gradient-forward-diagonal" | "gradient-backward-diagonal"
-  | "gradient-horizontal-tricolor" | "gradient-vertical-tricolor"
-  | "gradient-forward-diagonal-tricolor" | "gradient-backward-diagonal-tricolor";
+  | "solid"
+  | "transparent"
+  | "horizontal"
+  | "vertical"
+  | "forward-diagonal"
+  | "backward-diagonal"
+  | "cross"
+  | "diagonal-cross"
+  | "gradient-horizontal"
+  | "gradient-vertical"
+  | "gradient-forward-diagonal"
+  | "gradient-backward-diagonal"
+  | "gradient-horizontal-tricolor"
+  | "gradient-vertical-tricolor"
+  | "gradient-forward-diagonal-tricolor"
+  | "gradient-backward-diagonal-tricolor";
 
-export type GraphicStretch = "none" | "fill" | "uniform" | "uniform-to-fill" | "tiled";
+export type GraphicStretch =
+  "none" | "fill" | "uniform" | "uniform-to-fill" | "tiled";
 
 export interface RenderPoint {
   x: number;
@@ -114,7 +142,12 @@ export interface RenderItem {
   fonts?: Readonly<Record<string, RenderFont>>;
   image?: { name: string; path?: string; stretch: GraphicStretch };
   field?: { value: unknown; format: string; unit: LocalizedText };
-  faceplate?: { type: string; definitionPath?: string; adaption?: unknown; interface: RawProperties };
+  faceplate?: {
+    type: string;
+    definitionPath?: string;
+    adaption?: unknown;
+    interface: RawProperties;
+  };
   window?: { screenName: string; adaption?: unknown };
   raw: RawProperties;
   effective: RawProperties;
@@ -169,4 +202,6 @@ export interface ResolvedRenderProperties {
   results?: Readonly<Record<string, RenderBindingResult>>;
 }
 
-export type ResolveRenderProperties = (input: RenderBindingInput) => ResolvedRenderProperties;
+export type ResolveRenderProperties = (
+  input: RenderBindingInput,
+) => ResolvedRenderProperties;
