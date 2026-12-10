@@ -32,7 +32,8 @@ async function graphicsFixture(folder, primaryWidth = 48) {
     const box = { x, y: 30, width: 134, height: 52 };
     return { id, name: id, kind: "item", objectType: type, visible: true, faceplateType: null,
       geometry: { kind: "box", ...box, points: null }, children: [],
-      properties: { ObjectType: type, GraphicStretchMode: "Uniform", ...properties } };
+      properties: { ObjectType: type, Left: box.x, Top: box.y, Width: box.width, Height: box.height,
+        GraphicStretchMode: "Uniform", ...properties } };
   }
   const projection = join(folder, "screens", "Dynamics.json");
   const screen = JSON.parse(await readFile(projection, "utf8"));
@@ -117,9 +118,7 @@ async function openDynamics(page, folder, primaryWidth = 48) {
 }
 
 async function press(page, button) {
-  const bounds = await button.boundingBox();
-  if (!bounds) throw new Error("The test button is missing.");
-  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await button.hover();
   await page.mouse.down();
 }
 
