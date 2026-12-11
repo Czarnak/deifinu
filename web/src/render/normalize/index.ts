@@ -32,6 +32,7 @@ import {
   numberValue,
   parseColor,
   parseFillPattern,
+  parseVerticalAlignment,
   record,
   stringValue,
 } from "./values";
@@ -631,6 +632,7 @@ export function normalizeScreen(
     measuredDefaultsFor("screen", "HmiScreen"),
   );
   const background = screenBackground(props, "screen");
+  const verticalAlignment = props.take("VerticalAlignment", parseVerticalAlignment, "top");
   props.store(
     "Width",
     width,
@@ -648,6 +650,7 @@ export function normalizeScreen(
     width,
     height,
     background,
+    verticalAlignment,
     languages,
     ...screenItems(root, context),
     rootVisible: root.visible,

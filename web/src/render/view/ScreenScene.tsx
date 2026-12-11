@@ -233,23 +233,27 @@ function ButtonGraphics({ node }: { node: ViewNode }) {
 
 export function embedTransform(
   box: Pick<RenderBox, "width" | "height">, screen: Pick<RenderScreen, "width" | "height">, stretch: boolean,
+  verticalAlignment: RenderScreen["verticalAlignment"] = "center",
 ) {
   const horizontal = box.width / screen.width;
   const vertical = box.height / screen.height;
   const scale = Math.min(horizontal, vertical);
   const scaleX = stretch ? horizontal : scale;
   const scaleY = stretch ? vertical : scale;
-  return { scaleX, scaleY, x: (box.width - screen.width * scaleX) / 2, y: (box.height - screen.height * scaleY) / 2 };
+  const verticalSpace = Math.max(0, box.height - screen.height * scaleY);
+  const verticalOffset = { top: 0, center: 0.5, bottom: 1 }[verticalAlignment];
+  return { scaleX, scaleY, x: (box.width - screen.width * scaleX) / 2, y: verticalSpace * verticalOffset };
 }
 
-function EmbeddedScreen({ embed, box, hidden = false }: {
+function EmbeddedScreen({ embed, item, hidden = false }: {
   embed: NonNullable<ViewNode["embed"]>;
-  box: RenderBox;
+  item: RenderItem;
   hidden?: boolean;
 }) {
   const { stretchEmbeds } = useContext(SceneInteraction);
   const { screen, nodes } = embed;
-  const { x, y, scaleX, scaleY } = embedTransform(box, screen, stretchEmbeds);
+  const verticalAlignment = item.window?.adaption === "ScreenToWindow" ? screen.verticalAlignment ?? "top" : "center";
+  const { x, y, scaleX, scaleY } = embedTransform(item.box, screen, stretchEmbeds, verticalAlignment);
   return (
     <div className="render-embed">
       <div
@@ -275,7 +279,7 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
   if (node.placeholder && !(item.kind === "symbolic-io" && inputTag(item))) {
     return <Placeholder issue={node.placeholder} />;
   }
-  if (node.embed) return <EmbeddedScreen embed={node.embed} box={item.box} />;
+  if (node.embed) return <EmbeddedScreen embed={node.embed} item={item} />;
 
   switch (item.kind) {
     case "text":
@@ -348,7 +352,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
       onClick={canSelect && selectItem ? onClick : undefined}
     >
       {visible && <ItemBody node={node} />}
-      {!visible && node.embed && <EmbeddedScreen embed={node.embed} box={item.box} hidden />}
+      {!visible && node.embed && <EmbeddedScreen embed={node.embed} item={item} hidden />}
       {children.length > 0 && <NodeList nodes={children} />}
       {visible && renderScriptBadge?.(node)}
       {visible && Object.values(item.bindingResults ?? {}).some(({ flash }) => flash) && (

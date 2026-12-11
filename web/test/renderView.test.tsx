@@ -562,6 +562,32 @@ describe("static screen view", () => {
     expect(host.querySelectorAll("[data-render-embed]")).toHaveLength(3);
   });
 
+  it.each([
+    { verticalAlignment: undefined, top: "0px" },
+    { verticalAlignment: "Center", top: "25px" },
+    { verticalAlignment: "Bottom", top: "50px" },
+  ])("places a scaled screen window at $top with alignment $verticalAlignment", ({ verticalAlignment, top }) => {
+    const inside = normalizeScreen({
+      name: "Inside", sourcePath: "Inside.screen.hmi.yml", width: 200, height: 100, diagnostics: [],
+      root: {
+        id: "Inside", name: "Inside", objectType: "HmiScreen", kind: "screen", visible: true,
+        faceplateType: null, geometry: null, children: [],
+        properties: verticalAlignment ? { VerticalAlignment: verticalAlignment } : {},
+      },
+    }, ["en-US"]);
+    const main = screen("Outside", [item("window", "window", {
+      box: { x: 8, y: 12, width: 100, height: 100 },
+      window: { screenName: inside.name, adaption: "ScreenToWindow" },
+    })]);
+    const scene = buildViewScene(main, { screens: [main, inside], faceplates: new Map() }, new Map());
+    const selectItem = vi.fn<(id: string) => void>();
+
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={selectItem} />));
+
+    const embed = host.querySelector<HTMLElement>("[data-render-embed]");
+    expect(embed?.style.top).toBe(top);
+  });
+
   it("selects hidden diagnostics without painting the hidden item", () => {
     const missing = item("graphic", "graphic", {
       visible: false,
