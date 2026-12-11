@@ -181,6 +181,7 @@ export interface RenderScreen {
   width: number;
   height: number;
   background: string;
+  verticalAlignment?: RenderItem["style"]["verticalAlign"];
   languages: readonly string[];
   items: readonly RenderItem[];
   layers?: readonly RenderLayer[];
