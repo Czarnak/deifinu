@@ -1,10 +1,12 @@
 import type { BundleEntry } from "../../bundle";
-import type { AtRestResolver, FaceplateTagContext, LiveResolver, ReadInterface } from "../bindings";
+import type { ScriptFaceplateProperties } from "../../scripts/scriptWorkerProtocol";
+import type { AtRestResolver, FaceplateTagContext, LiveResolver, ReadInterface, ScriptResult, TagValue } from "../bindings";
 import { firstFlashPhases, type FlashPhases, type FlashRate } from "../bindings/flashClock";
-import { scenarioInstanceScope, tagRefKey, type ScenarioInstanceAddress, type TagRef } from "../bindings/tagStore";
+import { scenarioInstanceScope, tagRefKey, type ScenarioInstanceAddress, type TagRef, type TagStore } from "../bindings/tagStore";
 import { styleDefaults } from "../defaults";
 import {
   applyRenderProperties,
+  applyScriptItemProperties,
   bindingInput,
   type RawProperties,
   type RenderDiagnostic,
@@ -14,7 +16,7 @@ import {
   type RenderScreen,
   type ResolvedRenderProperties,
 } from "../normalize";
-import { parseOpacity } from "../normalize/values";
+import { booleanValue, parseOpacity } from "../normalize/values";
 import { faceplateInterface, maxEmbedDepth, resolveScreen } from "./faceplateInstances";
 import { supportsIoFormat } from "./formatIo";
 
@@ -37,8 +39,22 @@ export interface ViewNode {
   hiddenByOverride?: true;
   previewOpacity?: number;
   children: readonly ViewNode[];
-  embed?: { screen: RenderScreen; nodes: readonly ViewNode[] };
+  embed?: { screen: RenderScreen; nodes: readonly ViewNode[]; faceplate?: ViewFaceplateMetadata };
   placeholder?: ViewIssue;
+}
+
+export interface ViewFaceplateMetadata {
+  readonly tagScope: string;
+  readonly snapshotProperties: () => ScriptFaceplateProperties;
+}
+
+export function scriptItemEnabled(item: RenderItem): boolean {
+  const binding = item.bindingResults?.Enabled;
+  return booleanValue(item.effective.Enabled ?? (binding?.status === "resolved" ? binding.value : item.raw.Enabled)) !== false;
+}
+
+export function scriptNodeOperable({ visible, item }: ViewNode): boolean {
+  return visible && item.kind !== "group" && scriptItemEnabled(item);
 }
 
 export type ViewPreviewMode = "editor" | "at-rest";
@@ -77,7 +93,16 @@ export interface ViewScene {
   visibleImages: ReadonlySet<string>;
   dependencies?: ViewDependencies;
   flashPhases?: FlashPhases;
+  scriptOverrides?: ScriptItemOverrides;
+  scriptResults?: ScriptResults;
+  instanceNamespace?: string;
 }
+
+export type ScriptItemOverrides = ReadonlyMap<string, { readonly sourcePath: string; readonly values: RawProperties }>;
+export type ScriptResults = ReadonlyMap<string, {
+  readonly sourcePath: string;
+  readonly values: Readonly<Record<string, ScriptResult>>;
+}>;
 
 interface ViewDependencies {
   byNode: ReadonlyMap<string, readonly TagRef[]>;
@@ -90,6 +115,9 @@ interface LiveViewOptions {
   previous?: ViewScene;
   dirty?: ReadonlySet<string>;
   phases?: FlashPhases;
+  scriptOverrides?: ScriptItemOverrides;
+  scriptResults?: ScriptResults;
+  instanceNamespace?: string;
 }
 
 const maxEmbeddedItems = 12_000;
@@ -98,6 +126,7 @@ interface FaceplateScope {
   interfaceValues: RawProperties;
   tags?: { context: FaceplateTagContext; localTags: readonly unknown[] };
   read?: ReadInterface;
+  metadata?: ViewFaceplateMetadata;
 }
 
 interface ScreenInstance {
@@ -112,18 +141,83 @@ function record(value: unknown): RawProperties {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as RawProperties : {};
 }
 
+const maxInterfaceValueDepth = 24;
+const maxInterfaceValueWork = 256;
+const maxInterfaceSnapshotWork = 4_096;
+
+function snapshotInterfaceValue(value: unknown, budget: { remaining: number }, depth = 0,
+  ancestors = new Set<object>()): TagValue | undefined {
+  // Scalar properties require no nested copy and stay available after structured work is exhausted.
+  if (depth !== 0 || typeof value === "object") {
+    if (depth > maxInterfaceValueDepth || budget.remaining === 0) return undefined;
+    budget.remaining--;
+  }
+  if (typeof value === "boolean" || typeof value === "string") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (value === null || typeof value !== "object" || ancestors.has(value)) return undefined;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+
+  ancestors.add(value);
+  try {
+    const members: [string, TagValue][] = [];
+    for (const name in value) {
+      if (!Object.hasOwn(value, name)) continue;
+      const snapshot = snapshotInterfaceValue((value as RawProperties)[name], budget, depth + 1, ancestors);
+      if (snapshot === undefined) return undefined;
+      members.push([name, snapshot]);
+    }
+    return Object.fromEntries(members);
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+function snapshotInterface(definition: RenderScreen, read: ReadInterface): ScriptFaceplateProperties {
+  const names = new Set((definition.interfaceDefinitions ?? []).flatMap((raw) => {
+    const { name } = record(raw);
+    return typeof name === "string" ? [name] : [];
+  }));
+  let remaining = maxInterfaceSnapshotWork;
+  return Object.fromEntries([...names].map((name): [string, TagValue | undefined] => {
+    // One oversized property cannot consume the whole snapshot budget.
+    const available = Math.min(maxInterfaceValueWork, remaining);
+    const budget = { remaining: available };
+    const value = snapshotInterfaceValue(read(name, () => undefined)?.value, budget);
+    remaining -= available - budget.remaining;
+    return [name, value];
+  }));
+}
+
+function retainScriptWrites(writes: RawProperties, former: RenderItem, item: RenderItem): RawProperties {
+  const entries = Object.entries(writes);
+  const retained = entries.filter(([property]) => {
+    const binding = item.bindingResults?.[property];
+    if (binding?.status !== "resolved" || binding.strategy === "script") return true;
+    if (item.diagnostics.some((issue) => issue.property === property && issue.code === "invalid-property")) return true;
+    const previous = former.bindingResults?.[property];
+    return previous?.status === "resolved" && Object.is(previous.value, binding.value);
+  });
+  return retained.length === entries.length ? writes : Object.fromEntries(retained);
+}
+
 function faceplateScope(definition: RenderScreen, container: RenderItem, owner: RenderScreen,
-  live?: { resolver: LiveResolver; address: ScenarioInstanceAddress; upstreamScope?: string | undefined }): FaceplateScope {
+  live?: { resolver: LiveResolver; address: ScenarioInstanceAddress; upstreamScope?: string | undefined;
+    instanceNamespace?: string | undefined }): FaceplateScope {
   const { interfaceValues, aliases: tagAliases, dataTypes } = faceplateInterface(definition, container);
   if (live) {
     const store = live.resolver.store;
     const upstream = live.upstreamScope ?? store.screenScope(owner.sourcePath);
-    const scope = scenarioInstanceScope(live.address);
-    store.registerInstance(scope, definition.localTags ?? [], upstream, tagAliases, live.address);
+    const scenarioScope = scenarioInstanceScope(live.address);
+    const namespaced = live.instanceNamespace !== undefined;
+    const scope = namespaced ? "\0live-faceplate:" + JSON.stringify([live.instanceNamespace, scenarioScope]) : scenarioScope;
+    // Scenario addresses identify root-screen routes and cannot distinguish popup instances.
+    store.registerInstance(scope, definition.localTags ?? [], upstream, tagAliases,
+      namespaced ? undefined : live.address, live.instanceNamespace);
     const input = bindingInput(container);
     const read: ReadInterface = (name, onRead) => live.resolver.readInterface(input, upstream, name,
       Object.hasOwn(interfaceValues, name) ? interfaceValues[name] : undefined, dataTypes.get(name), onRead);
-    return { interfaceValues, read,
+    return { interfaceValues, read, metadata: { tagScope: scope, snapshotProperties: () => snapshotInterface(definition, read) },
       tags: { localTags: definition.localTags ?? [], context: { sourcePath: owner.sourcePath, scope, tagAliases } } };
   }
   if (!definition.localTags?.length || !Object.keys(tagAliases).length) return { interfaceValues };
@@ -131,6 +225,10 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
     interfaceValues,
     tags: { localTags: definition.localTags, context: { sourcePath: owner.sourcePath, tagAliases } },
   };
+}
+
+export function retirePopupTagScopes(store: TagStore, namespace: string): void {
+  store.retireInstanceNamespace(namespace);
 }
 
 /** Register device aliases before a saved scenario can be applied on any screen. */
@@ -211,6 +309,7 @@ export function buildViewScene(
     byFlash: new Map<FlashRate, Set<string>>(),
   };
   const phases = live?.phases ?? firstFlashPhases;
+  let prunedOverrides: Map<string, { readonly sourcePath: string; readonly values: RawProperties }> | undefined;
   let embeddedItems = 0;
 
   function rememberReads(id: string, reads: readonly TagRef[]): void {
@@ -224,9 +323,9 @@ export function buildViewScene(
     }
   }
 
-  function resolveVisibility(id: string, atRest: boolean, gate: VisibilityGate): ViewVisibility {
+  function resolveVisibility(id: string, atRest: boolean, gate: VisibilityGate, fromScript = false): ViewVisibility {
     const choice = preview?.visibility.get(id);
-    const own = choice ?? (editor || atRest);
+    const own = choice ?? (editor && !fromScript || atRest);
     const state: ViewVisibility = {
       own, visible: own && gate.visible,
       ...(choice === false || gate.hiddenByOverride ? { hiddenByOverride: true } : {}),
@@ -271,19 +370,35 @@ export function buildViewScene(
       if (path.length) embeddedItems++;
       const id = path.length ? JSON.stringify([...path, original.id]) : original.id;
       const former = live?.previous?.byId.get(id);
-      const reusable = former && former.item.raw === original.raw && former.tagScope === tagScope ? former : undefined;
+      const reusable = former && former.item.sourcePath === original.sourcePath && former.item.raw === original.raw
+        && former.tagScope === tagScope ? former : undefined;
       let item = original;
       if (live) {
         if (reusable && !live.dirty?.has(id)) {
           item = reusable.item;
           rememberReads(id, live.previous?.dependencies?.byNode.get(id) ?? []);
-        } else if (original.bindings.length || original.kind === "symbolic-io") {
-          const reads: TagRef[] = [];
-          const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
-            scope?.tags?.context, (ref) => reads.push(ref), scope?.read, phases);
-          rememberReads(id, reads);
-          item = scope ? applyInterface(original, scope, undefined, resolved)
-            : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);
+        } else {
+          if (original.bindings.length || original.kind === "symbolic-io") {
+            const reads: TagRef[] = [];
+            const script = live.scriptResults?.get(id);
+            const scriptValues = script?.sourcePath === original.sourcePath ? script.values : undefined;
+            const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
+              scope?.tags?.context, (ref) => reads.push(ref), scope?.read, phases,
+              scriptValues && ((property) => Object.hasOwn(scriptValues, property) ? scriptValues[property] : undefined));
+            rememberReads(id, reads);
+            item = scope ? applyInterface(original, scope, undefined, resolved)
+              : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);
+          }
+          const script = live.scriptOverrides?.get(id);
+          if (script?.sourcePath === original.sourcePath) {
+            const values = reusable ? retainScriptWrites(script.values, reusable.item, item) : script.values;
+            if (values !== script.values) {
+              prunedOverrides ??= new Map(live.scriptOverrides);
+              if (Object.keys(values).length) prunedOverrides.set(id, { sourcePath: script.sourcePath, values });
+              else prunedOverrides.delete(id);
+            }
+            item = applyScriptItemProperties(item, values);
+          }
         }
       } else if (scope) {
         item = applyInterface(original, scope, resolveAtRest);
@@ -302,7 +417,7 @@ export function buildViewScene(
         ...(parent.hiddenByOverride || layer.hiddenByOverride ? { hiddenByOverride: true } : {}),
       } : parent;
       const atRest = layer ? item.ownVisible ?? item.visible : item.visible;
-      const state = resolveVisibility(id, atRest, gate);
+      const state = resolveVisibility(id, atRest, gate, item.provenance.Visible === "script");
       const { own, visible, hiddenByOverride } = state;
       const previewOpacity = editor && item.style.opacity === 0 && item.provenance.Opacity === "binding"
         ? parseOpacity(item.raw.Opacity) ?? styleDefaults(item.kind).opacity
@@ -345,10 +460,12 @@ export function buildViewScene(
           const nestedRoute = [...route, { itemId: item.id, targetPath: definitionPath ?? embedded.sourcePath }];
           const nestedScope = item.kind === "faceplate" ? faceplateScope(embedded, item, owner, live && {
             resolver: live.resolver, address: { rootScreen: screen.sourcePath, route: nestedRoute }, upstreamScope: tagScope,
+            instanceNamespace: live.instanceNamespace,
           }) : undefined;
           node.embed = {
             screen: embedded,
             nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], nestedRoute, id, state, nestedScope),
+            ...(nestedScope?.metadata && { faceplate: nestedScope.metadata }),
           };
         }
       } else if (item.kind === "graphic" || item.image || item.alternateImage) {
@@ -366,8 +483,10 @@ export function buildViewScene(
           collectImage(item.image, "missing-graphic", item.kind === "graphic");
         }
         if (item.alternateImage) collectImage(item.alternateImage, "missing-alternate-graphic", false);
-      } else if (item.kind === "symbolic-io" && item.bindingResults?.Text?.status !== "resolved") {
-        const code = item.bindingResults?.Text?.code ?? "missing-text-list";
+      } else if (item.kind === "symbolic-io" && item.provenance.Text !== "script" && item.bindingResults?.Text?.status !== "resolved"
+        && !(item.bindingResults?.Text?.status === "pending" && item.text)) {
+        const binding = item.bindingResults?.Text;
+        const code = binding?.status === "unresolved" ? binding.code ?? "missing-text-list" : "missing-text-list";
         problem(code, typeof item.raw.ResourceList === "string" ? item.raw.ResourceList : undefined);
       } else if (item.kind === "unsupported") {
         problem("unsupported-item", item.objectType);
@@ -380,7 +499,8 @@ export function buildViewScene(
         && node.visible === reusable.visible && node.ownVisible === reusable.ownVisible
         && node.hiddenByOverride === reusable.hiddenByOverride && node.previewOpacity === reusable.previewOpacity
         && node.placeholder?.code === reusable.placeholder?.code && node.placeholder?.detail === reusable.placeholder?.detail
-        && node.embed?.screen === reusable.embed?.screen && node.embed?.nodes === reusable.embed?.nodes;
+        && node.embed?.screen === reusable.embed?.screen && node.embed?.nodes === reusable.embed?.nodes
+        && node.embed?.faceplate?.tagScope === reusable.embed?.faceplate?.tagScope;
       const final = unchanged ? reusable : node;
       byId.set(id, final);
       nodes.push(final);
@@ -399,20 +519,32 @@ export function buildViewScene(
   const previousVisibleImages = live?.previous?.visibleImages;
   const unchangedVisibleImages = previousVisibleImages?.size === visibleImages.size
     && [...visibleImages].every((path) => previousVisibleImages.has(path));
+  const scriptOverrides = prunedOverrides ?? live?.scriptOverrides;
   return { screen, nodes, byId, layers, visibility, issues, images: unchangedImages ? previousImages : images,
     visibleImages: unchangedVisibleImages ? previousVisibleImages : visibleImages,
-    ...(live && { dependencies, flashPhases: phases }) };
+    ...(live && { dependencies, flashPhases: phases }),
+    ...(scriptOverrides && { scriptOverrides }),
+    ...(live?.scriptResults && { scriptResults: live.scriptResults }),
+    ...(live?.instanceNamespace !== undefined && { instanceNamespace: live.instanceNamespace }) };
 }
 
 export function updateViewScene(previous: ViewScene, model: RenderModel, entries: ReadonlyMap<string, BundleEntry>,
   preview: ViewPreview | undefined, resolver: LiveResolver, changed: readonly TagRef[],
-  phases = previous.flashPhases ?? firstFlashPhases): ViewScene {
-  const dirty = new Set(changed.flatMap((ref) => [...previous.dependencies?.byTag.get(tagRefKey(ref)) ?? []]));
+  phases = previous.flashPhases ?? firstFlashPhases, dirtyNodeIds: readonly string[] = [],
+  scriptOverrides = previous.scriptOverrides, scriptResults = previous.scriptResults): ViewScene {
+  const dirty = new Set(dirtyNodeIds);
+  for (const ref of changed) {
+    for (const id of previous.dependencies?.byTag.get(tagRefKey(ref)) ?? []) dirty.add(id);
+  }
   for (const [rate, ids] of previous.dependencies?.byFlash ?? []) {
     if (phases[rate] !== previous.flashPhases?.[rate]) for (const id of ids) dirty.add(id);
   }
   return dirty.size
-    ? buildViewScene(previous.screen, model, entries, undefined, preview, { resolver, previous, dirty, phases })
+    ? buildViewScene(previous.screen, model, entries, undefined, preview, {
+      resolver, previous, dirty, phases, ...(scriptOverrides && { scriptOverrides }),
+      ...(scriptResults && { scriptResults }),
+      ...(previous.instanceNamespace !== undefined && { instanceNamespace: previous.instanceNamespace }),
+    })
     : previous;
 }
 

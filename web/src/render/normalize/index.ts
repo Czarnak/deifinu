@@ -1,5 +1,8 @@
 import type { OpenedBundle } from "../../bundle";
 import type { ScreenNode, ScreenView } from "../../generated/types";
+import {
+  normalizeScriptItemWrite, scriptItemFields, scriptItemRenderValue, type ScriptItemValue,
+} from "../../scripts/scriptItemValues";
 import { createAtRestResolver } from "../bindings";
 import { precisionLossCode } from "../bindings/scalarValues";
 import { measuredDefaultsFor } from "../defaults";
@@ -9,7 +12,7 @@ import {
   type ScreenResources,
 } from "./appearance";
 import { normalizeContainer, normalizeWindow } from "./embedding";
-import { hasGeometryProperty, normalizeGeometry } from "./geometry";
+import { applyScriptGeometry, hasGeometryProperty, normalizeGeometry } from "./geometry";
 import { RenderProperties } from "./properties";
 import type {
   RawProperties,
@@ -267,6 +270,7 @@ function normalizeItem(
   });
   diagnoseGraphics(appearance, props, context);
   const ownVisible = props.take("Visible", booleanValue, true);
+  props.take("Enabled", booleanValue, true);
   const visible = ownVisible && input.layerVisible;
   const layer = props.store("Layer", input.layer, "explicit");
   if (kind === "unsupported") {
@@ -331,6 +335,7 @@ export function applyRenderProperties(
   overrides: RawProperties,
   diagnostics: readonly RenderDiagnostic[] = [],
   results?: RenderItem["bindingResults"],
+  overrideSource: "binding" | "script" = "binding",
 ): RenderItem {
   if (
     Object.keys(overrides).length === 0 &&
@@ -353,8 +358,11 @@ export function applyRenderProperties(
   const previousDiagnostics = item.diagnostics.filter(({ code, property }) => {
     if (
       geometryChanged &&
+      overrideSource === "binding" &&
       (code === "missing-geometry" || code === "missing-points")
     )
+      return false;
+    if (overrideSource === "script" && code === "missing-geometry" && (changed.has("Width") || changed.has("Height")))
       return false;
     if ((windowChanged || faceplateChanged) && code === "adaption-preview")
       return false;
@@ -362,7 +370,7 @@ export function applyRenderProperties(
       return false;
     if (
       item.kind === "symbolic-io" &&
-      results?.Text &&
+      (results?.Text || overrideSource === "script" && changed.has("Text")) &&
       code === "missing-text-list"
     )
       return false;
@@ -380,6 +388,7 @@ export function applyRenderProperties(
     item,
     reset,
     measuredDefaultsFor(item.dialect, item.objectType),
+    overrideSource,
   );
   const context = itemContexts.get(item);
   const appearance = normalizeAppearance(
@@ -398,6 +407,7 @@ export function applyRenderProperties(
   );
   if (context) diagnoseGraphics(appearance, props, context, changed);
   const ownVisible = props.take("Visible", booleanValue, true);
+  props.take("Enabled", booleanValue, true);
   const visible = ownVisible && !item.hiddenByLayer;
   const updated: RenderItem = {
     ...item,
@@ -417,7 +427,7 @@ export function applyRenderProperties(
   if (!appearance.image) delete updated.image;
   if (!appearance.alternateImage) delete updated.alternateImage;
   if (geometryChanged) {
-    const geometry = normalizeGeometry(props, item.kind);
+    const geometry = overrideSource === "script" ? applyScriptGeometry(props, item) : normalizeGeometry(props, item.kind);
     if (!geometry.points) delete updated.points;
     if (!geometry.arc) delete updated.arc;
     if (!geometry.transform) delete updated.transform;
@@ -428,6 +438,77 @@ export function applyRenderProperties(
     updated.faceplate = normalizeContainer(props, faceplate);
   if (context) itemContexts.set(updated, context);
   return updated;
+}
+
+export function scriptItemWritableFields(item: RenderItem): readonly string[] {
+  return scriptItemFields.filter((property) => {
+    switch (property) {
+      case "Left":
+      case "Top":
+      case "Width":
+      case "Height":
+        return true;
+      case "AlternateText":
+      case "AlternateGraphic":
+        return item.kind === "button";
+      case "Graphic":
+        return item.kind === "graphic" || item.kind === "button";
+      case "AlternateBackColor":
+        return Object.hasOwn(item.effective, "BackColor");
+      default:
+        return Object.hasOwn(item.effective, property);
+    }
+  });
+}
+
+export function readScriptItemValue(item: RenderItem, property: string, language: string): ScriptItemValue | undefined {
+  switch (property) {
+    case "Name":
+      return item.name;
+    case "Visible":
+      return item.ownVisible ?? item.visible;
+    case "Left":
+      return item.box.x;
+    case "Top":
+      return item.box.y;
+    case "Width":
+      return item.box.width;
+    case "Height":
+      return item.box.height;
+    case "Text":
+    case "AlternateText": {
+      const translations = property === "Text" ? item.text : item.alternateText;
+      if (!translations) return "";
+      const base = language.split("-")[0]?.toLowerCase();
+      const related = Object.entries(translations).find(([culture]) => culture.split("-")[0]?.toLowerCase() === base);
+      return translations[language] ?? related?.[1] ?? Object.values(translations)[0] ?? "";
+    }
+    case "Graphic":
+      return item.image?.name ?? "";
+    case "AlternateGraphic":
+      return item.alternateImage?.name ?? "";
+    default:
+      return normalizeScriptItemWrite(property, item.effective[property]);
+  }
+}
+
+export function applyScriptItemProperties(item: RenderItem, writes: RawProperties): RenderItem {
+  const writable = new Set(scriptItemWritableFields(item));
+  const overrides = new Map<string, unknown>();
+  const diagnostics: RenderDiagnostic[] = [];
+  for (const [property, input] of Object.entries(writes)) {
+    if (!writable.has(property)) {
+      diagnostics.push({ code: "unsupported-script-property", property, message: `Unknown item property ${property}.` });
+      continue;
+    }
+    const value = normalizeScriptItemWrite(property, input);
+    if (value === undefined) {
+      diagnostics.push({ code: "invalid-property", property, message: `Cannot render the value of ${property}.` });
+      continue;
+    }
+    overrides.set(property, scriptItemRenderValue(property, value));
+  }
+  return applyRenderProperties(item, Object.fromEntries(overrides), diagnostics, undefined, "script");
 }
 
 function screenBackground(

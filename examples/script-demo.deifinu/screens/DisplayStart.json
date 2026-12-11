@@ -1,0 +1,45 @@
+{
+  "name": "DisplayStart",
+  "sourcePath": "Simulator/Screens/DisplayStart.screen.hmi.yml",
+  "width": 183,
+  "height": 82,
+  "diagnostics": [],
+  "root": {
+    "id": "display-start",
+    "name": "DisplayStart",
+    "kind": "screen",
+    "objectType": "HmiScreen",
+    "visible": true,
+    "faceplateType": null,
+    "geometry": null,
+    "properties": {
+      "BackColor": "#f1f5f8"
+    },
+    "children": [
+      {
+        "id": "display-start-label",
+        "name": "Initial display",
+        "kind": "item",
+        "objectType": "HmiTextBox",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 8,
+          "y": 19,
+          "width": 167,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 8,
+          "Top": 19,
+          "Width": 167,
+          "Height": 42,
+          "Text": "Display is ready"
+        }
+      }
+    ]
+  }
+}

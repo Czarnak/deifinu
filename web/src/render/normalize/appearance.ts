@@ -120,7 +120,9 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
   if (!isLine) {
     style.fill = props.take("BackColor", parseColor, style.fill);
     style.fillPattern = props.take("BackFillPattern", parseFillPattern, style.fillPattern);
-    if (style.fillPattern.includes("gradient") || style.fillPattern !== "solid" && style.fillPattern !== "transparent") {
+    if (Object.hasOwn(raw, "AlternateBackColor") || Object.hasOwn(props.overrides, "AlternateBackColor")
+      || Object.hasOwn(props.effective, "AlternateBackColor")
+      || style.fillPattern.includes("gradient") || style.fillPattern !== "solid" && style.fillPattern !== "transparent") {
       style.alternateFill = props.take("AlternateBackColor", parseColor, style.alternateFill);
     }
     if (style.fillPattern.endsWith("tricolor")) {

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   validateBundleManifest,
+  validateFaceplateDefinition,
   validateGraphicsIndex,
   validateListsIndex,
   validateScenarioFile,
 } from "../src/schema/validate";
+import { normalizeFaceplateScripts } from "../src/scripts/faceplateScripts";
 import { clone, readExampleJson } from "./helpers";
 
 type Json = Record<string, unknown>;
@@ -310,11 +312,11 @@ describe("scenario validation", () => {
 
   it("reports an unknown schema version", () => {
     expect(scenarioErrors((s) => (s.schemaVersion = "9.9"))).toContain(
-      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4", "0.5"',
+      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4", "0.5", "0.6"',
     );
   });
 
-  it("accepts guarded instance values in scenario 0.5 only", () => {
+  it("requires guarded instances in 0.5 and accepts them in 0.6", () => {
     const instances = [{
       rootScreen: "device/Screens/Start.screen.hmi.yml",
       route: [{ itemId: "7", targetPath: "faceplates/Drive/definition.json" }],
@@ -322,12 +324,29 @@ describe("scenario validation", () => {
       values: { Local: 42, Armed: true },
     }];
     expect(validateScenarioFile({ schemaVersion: "0.5", name: "Start", values: {}, instances }).ok).toBe(true);
+    expect(validateScenarioFile({ schemaVersion: "0.6", name: "Start", values: {}, instances }).ok).toBe(true);
     expect(validateScenarioFile({ schemaVersion: "0.4", name: "Start", values: {}, instances }).ok).toBe(false);
     expect(validateScenarioFile({ schemaVersion: "0.5", name: "Start", values: {} }).ok).toBe(false);
+    expect(validateScenarioFile({ schemaVersion: "0.5", name: "Start", values: {}, instances: [] }).ok).toBe(false);
+    expect(validateScenarioFile({
+      schemaVersion: "0.5", name: "Start", values: {}, instances, user: { name: "Operator", roles: [] },
+    }).ok).toBe(false);
     expect(validateScenarioFile({
       schemaVersion: "0.5", name: "Start", values: {},
       instances: [{ ...instances[0], contentHashes: { "screens/Start.json": "not-a-hash" } }],
     }).ok).toBe(false);
+  });
+
+  it("accepts an optional simulated user and enforces unauthenticated roles in scenario 0.6", () => {
+    const scenario = { schemaVersion: "0.6", name: "Start", values: {} };
+    expect(validateScenarioFile(scenario).ok).toBe(true);
+    expect(validateScenarioFile({ ...scenario, user: { name: "Operator", roles: [] } }).ok).toBe(true);
+    expect(validateScenarioFile({ ...scenario, user: { name: "Operator", roles: ["Start"] } }).ok).toBe(true);
+    expect(validateScenarioFile({ ...scenario, user: { name: "", roles: [] } }).ok).toBe(true);
+    expect(validateScenarioFile({ ...scenario, user: { name: "", roles: ["Start"] } }).ok).toBe(false);
+    expect(validateScenarioFile({ ...scenario, user: { name: "  ", roles: [] } }).ok).toBe(false);
+    expect(validateScenarioFile({ ...scenario, user: { name: "Operator", roles: [42] } }).ok).toBe(false);
+    expect(validateScenarioFile({ ...scenario, schemaVersion: "0.4", user: { name: "Operator", roles: [] } }).ok).toBe(false);
   });
 
   it("accepts an optional description", () => {
@@ -353,5 +372,55 @@ describe("list index validation", () => {
     const list = { id: 8, objectId: 1, mode: "bit", entries: [{ value: 0, text: { "en-US": "Off" } }] };
     expect(validateListsIndex({ ...index, textLists: { First: list, Duplicate: list } }).ok).toBe(false);
     expect(validateListsIndex({ ...index, textLists: { First: list, Second: { ...list, objectId: 2 } } }).ok).toBe(true);
+  });
+});
+
+describe("faceplate script fields", () => {
+  const identity = { type: "Demo", version: "1.0", compiledName: "Demo_V_1_0" };
+
+  it("normalizes singleton and array collections without changing the decoded values", () => {
+    const script = {
+      elementID: 8, functionName: "Press", scriptType: "Event",
+      code: "function Press() { return 7; }",
+    };
+    const event = {
+      eventId: "Down", eventName: null, eventType: "Script", script: script.code,
+      eventHandler: { objectId: 12, elementId: 8, systemId: 0, flags: 4 },
+    };
+    const definition = {
+      ...identity,
+      faceplate: { events: event },
+      screenItems: [{}, { events: [event], proprietaryShape: true }],
+      scriptModules: [
+        {},
+        { objectID: 12, name: "Events", scriptType: "Event", globalSection: "", scripts: script },
+        { scripts: [script] },
+      ],
+    };
+    const result = validateFaceplateDefinition(definition);
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+
+    const normalized = normalizeFaceplateScripts(result.value);
+    expect(normalized.modules.map(({ scripts }) => scripts)).toEqual([[], [script], [script]]);
+    expect(normalized.elements.map(({ index, events }) => ({ index, events }))).toEqual([
+      { index: null, events: [event] },
+      { index: 1, events: [event] },
+    ]);
+    expect(normalized.elements[1]?.element.proprietaryShape).toBe(true);
+    expect(result.value).toBe(definition);
+    expect(result.value.faceplate?.events).toBe(event);
+    expect(result.value.scriptModules?.[1]?.scripts).toBe(script);
+  });
+
+  it.each([
+    [{ scriptModules: [{ objectID: 1.5 }] }, "scriptModules[0].objectID"],
+    [{ scriptModules: [{ scripts: { code: 4 } }] }, "scriptModules[0].scripts.code"],
+    [{ scriptModules: [{ scripts: [false] }] }, "scriptModules[0].scripts[0]"],
+    [{ faceplate: { events: false } }, "faceplate.events"],
+    [{ screenItems: [{ events: [{ eventName: 9 }] }] }, "screenItems[0].events[0].eventName"],
+  ])("rejects malformed script data at %j (%s)", (fields, path) => {
+    const result = validateFaceplateDefinition({ ...identity, ...fields });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors).toContainEqual(expect.stringContaining(`${path}:`));
   });
 });

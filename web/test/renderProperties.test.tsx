@@ -81,18 +81,24 @@ describe("live binding inspector", () => {
     expect(color?.querySelector("pre")?.textContent).toBe('"#ff0000"');
   });
 
-  it("lists VCI and compiled script handlers by event without exposing script bodies in the binding panel", () => {
-    const selected = item({}, {
-      events: [{ eventName: null, eventId: "CompiledDown", eventType: "Script", script: "demoCompiledScript()" }],
-    });
-    act(() => { root.render(<RenderProperties item={selected} />); });
-    expect(host.textContent).toContain("CompiledDownScript, not run (M4)");
-    expect(host.textContent).not.toContain("demoCompiledScript()");
+  it("shows event source as read-only code and identifies a missing script body", () => {
+    const source = 'export function Start_OnDown() { return "<button>"; }';
+    act(() => { root.render(<RenderProperties events={[{ event: "Down", source }, { event: "Up" }]} />); });
+    expect(host.querySelector("dd pre")?.textContent).toBe(source);
+    expect(host.querySelector("button")).toBeNull();
+    expect(host.textContent).toContain("UpScript source unavailable");
+  });
 
-    act(() => { root.render(<RenderProperties eventSource={{
-      EventHandlers: { Down: { ObjectType: "HmiScriptEventHandler", Script: "demoScreenScript()" } },
-    }} />); });
-    expect(host.textContent).toContain("DownScript, not run (M4)");
-    expect(host.textContent).not.toContain("demoScreenScript()");
+  it("shows the last script value and completion time, including runs that left a property unchanged", () => {
+    act(() => { root.render(<RenderProperties item={item({
+      Text: { status: "resolved", strategy: "script", value: "12:00", message: "Script dynamization.", completedAt: 1_000 },
+      Visible: { status: "pending", strategy: "script", message: "The script left this property unchanged.", completedAt: 2_000 },
+    })} />); });
+    expect(host.querySelector("dd pre")?.textContent).toBe('"12:00"');
+    expect(host.textContent).toContain("The script left this property unchanged.");
+    expect([...host.querySelectorAll("time")].map((time) => time.dateTime)).toEqual([
+      "1970-01-01T00:00:01.000Z",
+      "1970-01-01T00:00:02.000Z",
+    ]);
   });
 });

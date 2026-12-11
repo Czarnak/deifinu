@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { entriesFromArchive } from "./bundle/fromArchive";
+import { prepareDesktopArchive } from "./scripts/archiveTrust";
 import { BundleView } from "./components/BundleView";
 import { OpenBundle } from "./components/OpenBundle";
 import { OpenVciWorkspace } from "./components/OpenVciWorkspace";
@@ -54,8 +56,12 @@ export function App({ transport }: { transport: HostTransport }) {
             onWorkspaceChange={discardVciBundle}
           />
         )}
-        <OpenBundle onOpen={(entries) => void openBundle(entries)} />
-        <BundleView state={bundle} />
+        <OpenBundle onOpen={(entries) => void openBundle(entries)} onArchive={isDesktop ? (file) => {
+          const prepared = prepareDesktopArchive(file);
+          void openBundle(prepared.then(({ archive }) => entriesFromArchive(archive)),
+            prepared.then(({ desktopProduced }) => desktopProduced));
+        } : undefined} />
+        <BundleView state={bundle} desktopProduced={isDesktop && bundle.status === "ready" && bundle.desktopProduced === true} />
       </main>
     </>
   );

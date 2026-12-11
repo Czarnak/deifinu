@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using Deifinu.Core.Faceplates;
 
@@ -28,6 +29,54 @@ public static class VciBundleArchive
         FaceplateRegistry? registry,
         VciCompiledGraphicsOptions? compiled = null,
         CancellationToken cancellationToken = default
+    )
+    {
+        var archive = WriteCore(
+            document,
+            outputArchive,
+            selected,
+            excluded,
+            registry,
+            compiled,
+            includeReceipt: false,
+            cancellationToken
+        );
+        return (archive.Path, archive.Graphics);
+    }
+
+    /// <summary>Returns a SHA-256 receipt for the exact archive bytes published.</summary>
+    public static (string Path, VciGraphicsReport? Graphics, string ArchiveSha256) WriteWithReceipt(
+        VciSessionDocument document,
+        string outputArchive,
+        IReadOnlyList<string> selected,
+        IReadOnlyList<string> excluded,
+        FaceplateRegistry? registry,
+        VciCompiledGraphicsOptions? compiled = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var archive = WriteCore(
+            document,
+            outputArchive,
+            selected,
+            excluded,
+            registry,
+            compiled,
+            includeReceipt: true,
+            cancellationToken
+        );
+        return (archive.Path, archive.Graphics, archive.ArchiveSha256!);
+    }
+
+    private static (string Path, VciGraphicsReport? Graphics, string? ArchiveSha256) WriteCore(
+        VciSessionDocument document,
+        string outputArchive,
+        IReadOnlyList<string> selected,
+        IReadOnlyList<string> excluded,
+        FaceplateRegistry? registry,
+        VciCompiledGraphicsOptions? compiled,
+        bool includeReceipt,
+        CancellationToken cancellationToken
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -60,11 +109,11 @@ public static class VciBundleArchive
                 compiled
             );
             var archive = Path.Combine(stage.FullName, "archive.tmp");
-            WriteArchive(bundle, archive, cancellationToken);
+            var archiveSha256 = WriteArchive(bundle, archive, includeReceipt, cancellationToken);
             // The stage and destination share a parent volume, and a competing destination wins.
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(archive, output);
-            return (output, bundle.Graphics);
+            return (output, bundle.Graphics, archiveSha256);
         }
         finally
         {
@@ -80,9 +129,10 @@ public static class VciBundleArchive
         }
     }
 
-    private static void WriteArchive(
+    private static string? WriteArchive(
         VciSessionBundle bundle,
         string archivePath,
+        bool includeReceipt,
         CancellationToken cancellationToken
     )
     {
@@ -92,7 +142,11 @@ public static class VciBundleArchive
         }
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long expandedBytes = 0;
-        using var destination = new FileStream(archivePath, FileMode.CreateNew, FileAccess.Write);
+        using var destination = new FileStream(
+            archivePath,
+            FileMode.CreateNew,
+            includeReceipt ? FileAccess.ReadWrite : FileAccess.Write
+        );
         using (
             var zip = new ZipArchive(
                 destination,
@@ -127,5 +181,13 @@ public static class VciBundleArchive
         {
             throw new IOException("The .deifinu archive file exceeds 128 MiB.");
         }
+        if (!includeReceipt)
+        {
+            return null;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        destination.Position = 0;
+        return Convert.ToHexStringLower(SHA256.HashData(destination));
     }
 }

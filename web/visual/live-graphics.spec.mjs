@@ -125,6 +125,9 @@ async function press(page, button) {
 test("keeps bitmap URLs across live visibility flashes and renders button alternates while pressed", async ({ page }, testInfo) => {
   const folder = testInfo.outputPath("First");
   await graphicsFixture(folder);
+  const time = Date.UTC(2026, 0, 1);
+  await page.clock.install({ time });
+  await page.clock.pauseAt(time + 1_000);
   await trackGraphics(page);
   await page.goto("/");
   await page.context().setOffline(true);
@@ -132,13 +135,20 @@ test("keeps bitmap URLs across live visibility flashes and renders button altern
   await page.getByRole("combobox", { name: "Preview", exact: true }).selectOption({ label: "At rest" });
 
   const flashing = scene.locator('[data-render-item="flashing-image"] img');
+  const readCount = () => page.evaluate(() => globalThis.graphicsProbe.reads["First/graphics/flash-symbol.svg"]);
+  await expect.poll(readCount).toBe(1);
+  // The fixture delays the read by 325 ms. Give it a complete flash cycle before capturing the URL.
+  await page.clock.runFor(500);
   await expect(flashing).toBeVisible();
   const flashUrl = await flashing.getAttribute("src");
+  await page.clock.runFor(250);
   await expect(flashing).toBeHidden();
+  await page.clock.runFor(250);
   await expect(flashing).toBeVisible();
   await expect(flashing).toHaveAttribute("src", flashUrl);
-  expect(await page.evaluate(() => globalThis.graphicsProbe.reads["First/graphics/flash-symbol.svg"])).toBe(1);
+  expect(await readCount()).toBe(1);
   expect(await page.evaluate((url) => globalThis.graphicsProbe.revoked.includes(url), flashUrl)).toBe(false);
+  await page.clock.resume();
 
   const choose = page.getByRole("combobox", { name: "Scenario", exact: true });
   await choose.selectOption({ label: "All OK" });

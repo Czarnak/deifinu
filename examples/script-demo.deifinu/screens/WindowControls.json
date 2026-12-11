@@ -1,0 +1,51 @@
+{
+  "name": "WindowControls",
+  "sourcePath": "Simulator/Screens/WindowControls.screen.hmi.yml",
+  "width": 183,
+  "height": 82,
+  "diagnostics": [],
+  "root": {
+    "id": "window-controls",
+    "name": "WindowControls",
+    "kind": "screen",
+    "objectType": "HmiScreen",
+    "visible": true,
+    "faceplateType": null,
+    "geometry": null,
+    "properties": {
+      "BackColor": "#f1f5f8"
+    },
+    "children": [
+      {
+        "id": "switch-display",
+        "name": "Switch display",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 8,
+          "y": 19,
+          "width": 167,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 8,
+          "Top": 19,
+          "Width": 167,
+          "Height": 42,
+          "Text": "Switch display",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.SwitchDisplay_OnDown"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

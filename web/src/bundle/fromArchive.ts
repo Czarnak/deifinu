@@ -1,7 +1,7 @@
 import type { BundleEntry } from "./types";
 
 const MIB = 1024 * 1024;
-const MAX_ARCHIVE_BYTES = 128 * MIB;
+export const MAX_ARCHIVE_BYTES = 128 * MIB;
 const MAX_TOTAL_BYTES = 128 * MIB;
 const MAX_FILE_BYTES = 32 * MIB;
 const MAX_DIRECTORY_BYTES = 16 * MIB;

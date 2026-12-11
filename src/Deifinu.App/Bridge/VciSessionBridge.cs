@@ -388,7 +388,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                         workspace,
                         selection.IncludeCompiledGraphics
                     );
-                    var archive = VciBundleArchive.WriteWithReport(
+                    var archive = VciBundleArchive.WriteWithReceipt(
                         workspace,
                         output,
                         selection.Selected,
@@ -403,6 +403,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                         {
                             FileName = Path.GetFileName(archive.Path),
                             archive.Graphics,
+                            ArchiveSha256 = workspace.IsLive ? archive.ArchiveSha256 : null,
                         },
                         CompiledFolder = _compiledFolder,
                         CompiledWarning = compiledWarning,

@@ -83,6 +83,8 @@ it.skipIf(!corpus)("evaluates supported live bindings across the private M3 bund
       for (const result of results) {
         if (result.status === "resolved") {
           count("live");
+        } else if (result.status === "pending") {
+          count("script dynamization");
         } else if (result.code === "unresolved-list-entry" && result.tag?.ref
           && scene.dependencies?.byTag.get(tagRefKey(result.tag.ref))?.has(id)) {
           count(liveNoMatch);
@@ -126,4 +128,85 @@ it.skipIf(!corpus)("evaluates supported live bindings across the private M3 bund
   expect(Object.fromEntries([...counts].filter(([key]) =>
     key !== "live" && key !== liveNoMatch && key !== "script dynamization")))
     .toEqual({});
+}, 60_000);
+
+it.skipIf(!corpus)("resolves every referenced script in the private bundle", async () => {
+  if (!corpus) throw new Error("Set DEIFINU_PRIVATE_CORPUS to the complete local bundle.");
+  const opened = await corpusEntries(corpus).then(readBundle).catch(() => {
+    throw new Error("Could not read the private script bundle.");
+  });
+  if (!opened.ok) throw new Error("The private script bundle did not pass validation.");
+  const { scriptCatalog } = opened.bundle;
+  const screens = [...scriptCatalog.screens.values()];
+  const screenEvents = screens.flatMap(({ events }) => events);
+  const dynamizations = screens.flatMap((screen) => screen.dynamizations);
+  const faceplateEvents = [...scriptCatalog.faceplates.values()].flatMap(({ events }) => events);
+  const unresolved = [...screenEvents, ...dynamizations, ...faceplateEvents]
+    .filter(({ source }) => source === undefined).length;
+  const problems = scriptCatalog.diagnostics.filter(({ code }) => code !== "orphan-script-module").length;
+  const orphanModules = scriptCatalog.diagnostics.length - problems;
+  const scriptedFaceplateTypes = [...scriptCatalog.faceplates.values()].filter(({ events }) => events.length > 0).length;
+  console.log("Private script catalog", {
+    screenEvents: screenEvents.length, dynamizations: dynamizations.length, faceplateEvents: faceplateEvents.length,
+    modules: scriptCatalog.modules.size, orphanModules, scriptedFaceplateTypes, unresolved, problems,
+  });
+  expect(screenEvents.length).toBe(399);
+  for (const [type, expected] of Object.entries({ Loaded: 25, Down: 304, Up: 24, Tapped: 6, InputFinished: 40 })) {
+    expect(screenEvents.filter(({ event }) => event === type).length).toBe(expected);
+  }
+  expect(dynamizations.length).toBe(8);
+  expect(dynamizations.filter(({ trigger }) => trigger.kind === "cyclic" && trigger.cycle === "T1s").length).toBe(6);
+  expect(dynamizations.filter(({ trigger }) => trigger.kind === "automatic").length).toBe(2);
+  expect(faceplateEvents.length).toBe(91);
+  expect(faceplateEvents.filter(({ event }) => event === "Down").length).toBe(78);
+  expect(faceplateEvents.filter(({ event }) => event === "Up").length).toBe(13);
+  expect(scriptedFaceplateTypes).toBe(17);
+  expect(scriptCatalog.modules.size).toBe(104);
+  expect(orphanModules).toBe(1);
+  expect(scriptCatalog.globals.size).toBe(1);
+  expect([...scriptCatalog.modules.values()].reduce((sum, module) => sum + module.imports.length, 0)).toBe(0);
+  expect(unresolved).toBe(0);
+  expect(problems).toBe(0);
+
+  const { totals } = scriptCatalog.apiInventory;
+  const expectedApiCounts = {
+    "HMIRuntime.UI.SysFct.OpenScreenInPopup": 155,
+    "HMIRuntime.UI.SysFct.ChangeScreen": 67,
+    "HMIRuntime.Trace": 88,
+    "Tags().Read": 162,
+    "Tags().Write": 48,
+    "Tags().Value": 31,
+    "Tags.SysFct.SetTagValue": 69,
+    "Tags.SysFct.SetBitInTag": 83,
+    "Tags.SysFct.ResetBitInTag": 60,
+    "Tags.SysFct.InvertBitInTag": 43,
+    "Tags.SysFct.IncreaseTag": 4,
+    "Tags.SysFct.DecreaseTag": 4,
+    "HMIRuntime.UserManagement.HasUserRole": 9,
+    "HMIRuntime.UI.SysFct.LogOff": 8,
+    "HMIRuntime.UI.UserManagement.SysFct.ShowLoginDialog": 3,
+    "HMIRuntime.UI.SysFct.SetLanguage": 2,
+    "HMIRuntime.UI.SysFct.ClosePopup": 1,
+    "HMIRuntime.UI.SysFct.SetFocusOnElement": 0,
+    "Tags.CreateTagSet": 5,
+    "Tags.CreateTagSet().Read": 5,
+    "Screen.Items().ProcessValue": 2,
+    "Screen.Items().Text": 1,
+    "HMIRuntime.UI.RootWindow.InteractiveZooming": 0,
+    "HMIRuntime.Device.SysFct.StopRuntime": 0,
+  };
+  const fileSystem = totals.filter(({ api }) => api.startsWith("HMIRuntime.FileSystem."));
+  const count = (path: string) => totals.filter(({ api }) => api === path).reduce((sum, use) => sum + use.count, 0);
+  const observedApiCounts = Object.fromEntries(Object.keys(expectedApiCounts).map((api) => [api, count(api)]));
+  const fileSystemCount = fileSystem.reduce((sum, use) => sum + use.count, 0);
+  const gapCount = totals.filter(({ classification }) => classification === "gap").reduce((sum, use) => sum + use.count, 0);
+  const unknownCount = totals.filter(({ classification }) => classification === "unknown").reduce((sum, use) => sum + use.count, 0);
+  console.log("Private API totals", {
+    ...observedApiCounts, fileSystem: fileSystemCount, gaps: gapCount, unknown: unknownCount,
+  });
+  expect(observedApiCounts).toEqual(expectedApiCounts);
+  expect(fileSystemCount).toBe(19);
+  expect(fileSystem.filter(({ classification }) => classification !== "not-simulated").length).toBe(0);
+  expect(gapCount).toBe(0);
+  expect(unknownCount).toBe(0);
 }, 60_000);

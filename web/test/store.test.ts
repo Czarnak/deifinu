@@ -90,6 +90,30 @@ describe("openBundle", () => {
     expect(state().bundle).toEqual({ status: "idle" });
   });
 
+  it("keeps desktop provenance separate from a manually selected VCI workspace", async () => {
+    const entries = Promise.resolve(memoryEntries(exampleEntries()));
+    await state().openVciBundle(entries, true);
+    expect(state().bundle).toMatchObject({ status: "ready", source: "vciSession", desktopProduced: true });
+
+    await state().openVciBundle(entries);
+    expect(state().bundle).toMatchObject({ status: "ready", source: "vciSession" });
+    expect(state().bundle).not.toHaveProperty("desktopProduced");
+  });
+
+  it("does not give a new bundle the receipt of an earlier archive", async () => {
+    let accept: (value: boolean) => void = () => undefined;
+    const receipt = new Promise<boolean>((resolve) => { accept = resolve; });
+    const entries = memoryEntries(exampleEntries());
+    const oldArchive = state().openBundle(entries, receipt);
+    await state().openBundle(entries);
+    const latest = state().bundle;
+
+    accept(true);
+    await oldArchive;
+    expect(state().bundle).toBe(latest);
+    expect(state().bundle).not.toHaveProperty("desktopProduced");
+  });
+
   it("keeps a discarded VCI session from publishing when its pending load finishes", async () => {
     const entries = deferredEntries();
     const opening = state().openVciBundle(entries.promise);

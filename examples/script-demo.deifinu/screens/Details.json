@@ -1,0 +1,81 @@
+{
+  "name": "Details",
+  "sourcePath": "Simulator/Screens/Details.screen.hmi.yml",
+  "width": 180,
+  "height": 82,
+  "diagnostics": [],
+  "root": {
+    "id": "details",
+    "name": "Details",
+    "kind": "screen",
+    "objectType": "HmiScreen",
+    "visible": true,
+    "faceplateType": null,
+    "geometry": null,
+    "properties": {
+      "BackColor": "#f1f5f8",
+      "EventHandlers": {
+        "Loaded": {
+          "ObjectType": "HmiScriptEventHandler",
+          "Script": "VirtualEventModule.Details_OnLoaded"
+        }
+      }
+    },
+    "children": [
+      {
+        "id": "details-status",
+        "name": "DetailsStatus",
+        "kind": "item",
+        "objectType": "HmiTextBox",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 12,
+          "y": 5,
+          "width": 156,
+          "height": 24,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 12,
+          "Top": 5,
+          "Width": 156,
+          "Height": 24,
+          "Text": "Waiting for details"
+        }
+      },
+      {
+        "id": "close-details",
+        "name": "Close details",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 12,
+          "y": 37,
+          "width": 156,
+          "height": 34,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 12,
+          "Top": 37,
+          "Width": 156,
+          "Height": 34,
+          "Text": "Finish details",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.CloseDetails_OnDown"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

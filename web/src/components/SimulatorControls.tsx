@@ -2,11 +2,14 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent
 import type { BundleScenario } from "../bundle";
 import type { Bundle, Scenario } from "../generated/types";
 import type { TagStore, WriteResult } from "../render/bindings/tagStore";
-import type { ScenarioReplay } from "../render/view/scenarioReplay";
+import { scenarioSnapshot, type ScenarioReplay } from "../render/view/scenarioReplay";
+import { strings } from "../strings";
+import { SimulatedUserPicker } from "./SimulatedUserPicker";
 import "./simulatorControls.css";
 
+const userText = strings.inspector.simulatedUser;
 type SimulatorStore = Pick<TagStore, "applyScenario" | "scenarioValues" | "scenarioInstanceValues"
-  | "reset" | "subscribe" | "getSnapshot">;
+  | "reset" | "subscribe" | "getSnapshot" | "simulatedUser" | "setSimulatedUser">;
 type WriteLogStore = Pick<TagStore, "log" | "subscribe" | "getSnapshot">;
 
 function downloadScenario(scenario: Scenario) {
@@ -20,13 +23,20 @@ function downloadScenario(scenario: Scenario) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
-export function SimulatorControls({ store, scope, scenarios, scenarioReplay, schemaVersion, lastUpdateMs }: {
+export function SimulatorControls({
+  store, scope, scenarios, scenarioReplay, schemaVersion, lastUpdateMs, onResetScripts, roleChoices = [], loginRequest,
+  onDismissLogin,
+}: {
   store: SimulatorStore;
   scope: string;
   scenarios: readonly BundleScenario[];
   scenarioReplay?: ScenarioReplay | undefined;
   schemaVersion: Bundle["schemaVersion"];
   lastUpdateMs?: number | undefined;
+  onResetScripts?: (() => void) | undefined;
+  roleChoices?: readonly string[] | undefined;
+  loginRequest?: object | undefined;
+  onDismissLogin?: ((request: object) => void) | undefined;
 }) {
   const revision = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [applied, setApplied] = useState<{ path: string; scope: string; revision: number }>();
@@ -36,8 +46,14 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
   const [name, setName] = useState("");
   const operation = useRef<AbortController | null>(null);
   const [pending, setPending] = useState(false);
+  const [editingUser, setEditingUser] = useState(false);
+  const [dismissedLogin, setDismissedLogin] = useState<object>();
   useLayoutEffect(() => () => { operation.current?.abort(); }, []);
   const active = applied?.scope === scope && applied.revision === revision ? applied.path : "";
+  const user = store.simulatedUser;
+  const pendingLogin = loginRequest !== dismissedLogin ? loginRequest : undefined;
+  const identity = user === undefined ? userText.defaultIdentity
+    : user.name ? userText.identity(user.name, user.roles) : userText.loggedOut;
 
   function run<T>(start: (signal: AbortSignal) => Promise<T>, finish: (result: T) => void) {
     if (operation.current) return;
@@ -58,6 +74,7 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
     if (result.ok) {
       setApplied({ path, scope, revision: store.getSnapshot() });
       setError(undefined);
+      onResetScripts?.();
     } else {
       setError(result.error);
     }
@@ -74,7 +91,7 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
     }
     const values = Object.fromEntries(Object.entries(entry.scenario.values).flatMap(([name, value]) =>
       value === undefined ? [] : [[name, value] as const]));
-    appliedScenario(path, store.applyScenario(scope, values));
+    appliedScenario(path, store.applyScenario(scope, values, [], [], entry.scenario.user));
   }
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -95,7 +112,7 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
       });
       return;
     }
-    downloadScenario({ schemaVersion, name: trimmed, values: { ...store.scenarioValues(scope) } });
+    downloadScenario(scenarioSnapshot(trimmed, schemaVersion, store.scenarioValues(scope), user));
     setSaving(false);
     setError(undefined);
   }
@@ -113,6 +130,7 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
       )}
       <button type="button" disabled={pending} onClick={() => {
         store.reset();
+        onResetScripts?.();
         setApplied(undefined);
         setError(undefined);
         setWarning(undefined);
@@ -133,6 +151,19 @@ export function SimulatorControls({ store, scope, scenarios, scenarioReplay, sch
       )}
       {error && <span role="alert">{error}</span>}
       {warning && <span role="status">{warning}</span>}
+      <div className="simulator-user">
+        <span>{identity}</span>
+        <button type="button" disabled={pending} onClick={() => setEditingUser(true)}>{userText.edit}</button>
+      </div>
+      {(editingUser || pendingLogin) && <SimulatedUserPicker user={user} roleChoices={roleChoices} disabled={pending}
+        onApply={(selected) => store.setSimulatedUser(selected)}
+        onDismiss={() => {
+          setEditingUser(false);
+          if (pendingLogin !== undefined) {
+            setDismissedLogin(pendingLogin);
+            onDismissLogin?.(pendingLogin);
+          }
+        }} />}
     </div>
   );
 }
@@ -142,6 +173,7 @@ const sourceNames = {
   scenario: "Scenario",
   "io-field": "I/O field",
   script: "Script",
+  timer: strings.inspector.scripts.timer,
 } as const;
 const pageSize = 100;
 
@@ -152,7 +184,6 @@ export function SimulatorWriteLog({ store }: { store: WriteLogStore }) {
   return (
     <details className="simulator-log">
       <summary>Write log ({log.length})</summary>
-      {log.some(({ source }) => source === "io-field") && <p className="muted">InputFinished scripts are deferred to M4.</p>}
       {log.length === 0 ? <p>No writes yet.</p> : (
         <div className="simulator-log__table">
           <table>
@@ -160,7 +191,7 @@ export function SimulatorWriteLog({ store }: { store: WriteLogStore }) {
               <tr><th>Time</th><th>Tag</th><th>Old value</th><th>New value</th><th>Source</th></tr>
             </thead>
             <tbody>
-              {log.slice(-limit).reverse().map(({ time, ref, oldValue, newValue, source }, index) => {
+              {log.slice(-limit).reverse().map(({ time, ref, oldValue, newValue, source, scriptName }, index) => {
                 const timestamp = new Date(time);
                 return (
                   <tr key={log.length - index}>
@@ -168,7 +199,7 @@ export function SimulatorWriteLog({ store }: { store: WriteLogStore }) {
                     <th scope="row"><code>{ref.path}</code></th>
                     <td><code>{JSON.stringify(oldValue)}</code></td>
                     <td><code>{JSON.stringify(newValue)}</code></td>
-                    <td>{sourceNames[source]}</td>
+                    <td>{sourceNames[source]}{scriptName && <> · <code>{scriptName}</code></>}</td>
                   </tr>
                 );
               })}

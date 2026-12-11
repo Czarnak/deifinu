@@ -226,6 +226,29 @@ describe("VCI session bundles", () => {
     expect(result.bundle.screens).toEqual([screen]);
   });
 
+  it("resolves a projected handler to the original source in its declared companion", async () => {
+    const companion = bundleSourcePath.replace(/\.hmi\.yml$/, ".VirtualEventModule.hmi.js");
+    const source = "export function Station_OnLoaded() { return 7; }";
+    const result = await readBundle(memoryEntries({
+      ...sessionFiles(),
+      "bundle.json": JSON.stringify({
+        ...manifest,
+        contents: { ...manifest.contents, sources: [bundleSourcePath, companion] },
+      }),
+      [screenViewPath]: JSON.stringify({ ...screen, root: { ...screen.root, properties: { EventHandlers: {
+        Loaded: { ObjectType: "HmiScriptEventHandler", Script: "VirtualEventModule.Station_OnLoaded" },
+      } } } }),
+      [companion]: source,
+    }));
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.bundle.scriptCatalog.screens.get(screenSourcePath)?.events).toMatchObject([
+      { itemId: "n1", event: "Loaded", source },
+    ]);
+    expect(result.bundle.scriptCatalog.diagnostics).toEqual([]);
+  });
+
   it.each([
     [bundleSourcePath, "contents.sources[0]"],
     [inventoryPath, "contents.inventory"],

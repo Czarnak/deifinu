@@ -2,7 +2,7 @@ import type { OpenedBundle } from "../../bundle";
 import type { Bundle, Scenario, ScenarioInstance } from "../../generated/types";
 import {
   scenarioInstanceScope, type ScenarioInstanceAddress, type ScenarioInstanceRegistration,
-  type ScenarioInstanceValues, type TagStore, type WriteResult,
+  type ScenarioInstanceValues, type SimulatedUser, type TagStore, type WriteResult,
 } from "../bindings/tagStore";
 import type { ScalarTagValue } from "../bindings/tagInput";
 import type { RenderModel } from "../normalize";
@@ -17,6 +17,21 @@ function scalarValues(values: Scenario["values"]): Readonly<Record<string, Scala
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : "The bundle could not verify the scenario's faceplate placements.";
+}
+
+export function scenarioSnapshot(name: string, schemaVersion: Bundle["schemaVersion"],
+  values: Readonly<Record<string, ScalarTagValue>>, user?: SimulatedUser,
+  instances: readonly ScenarioInstance[] = []): Scenario {
+  const [first, ...others] = instances;
+  const instanceValues: Scenario["instances"] = first ? [first, ...others] : undefined;
+  return {
+    name,
+    schemaVersion: user !== undefined ? "0.6" : instanceValues ? "0.5" : schemaVersion,
+    values: Object.fromEntries(Object.entries(values)
+      .filter(([path]) => user === undefined || path.toLowerCase() !== "@username")),
+    ...(instanceValues && { instances: instanceValues }),
+    ...(user !== undefined && { user: { name: user.name, roles: [...user.roles] } }),
+  };
 }
 
 export function createScenarioReplay(model: RenderModel, source: ScenarioSource, store: TagStore) {
@@ -60,26 +75,27 @@ export function createScenarioReplay(model: RenderModel, source: ScenarioSource,
   return {
     async save(scope: string, name: string, schemaVersion: Bundle["schemaVersion"],
       instances: readonly ScenarioInstanceValues[]): Promise<SaveResult> {
-      const values = { ...store.scenarioValues(scope) };
-      if (!instances.length) return { ok: true, scenario: { name, schemaVersion, values } };
+      const values = store.scenarioValues(scope);
+      const user = store.simulatedUser;
+      if (!instances.length) return { ok: true, scenario: scenarioSnapshot(name, schemaVersion, values, user) };
+      const localSnapshots = instances.map(({ rootScreen, route, values: localValues }) => ({
+        rootScreen, route: route.map((step) => ({ ...step })), values: { ...localValues },
+      }));
       try {
         const snapshots: ScenarioInstance[] = [];
         let omitted = 0;
-        for (const { rootScreen, route, values: localValues } of instances) {
+        for (const { rootScreen, route, values: localValues } of localSnapshots) {
           const current = await resolve({ rootScreen, route }, scope);
           if (current === "cross-device-window") {
             omitted++;
             continue;
           }
           snapshots.push({
-            rootScreen, route: [...route] as ScenarioInstance["route"], values: { ...localValues },
+            rootScreen, route: route as ScenarioInstance["route"], values: localValues,
             contentHashes: current.contentHashes,
           });
         }
-        const [first, ...others] = snapshots;
-        const scenario: Scenario = first
-          ? { name, schemaVersion: "0.5", values, instances: [first, ...others] }
-          : { name, schemaVersion, values };
+        const scenario = scenarioSnapshot(name, schemaVersion, values, user, snapshots);
         const warning = omitted ? `Skipped ${omitted} faceplate placement${omitted === 1 ? "" : "s"} in windows targeting another HMI device.` : undefined;
         return { ok: true, scenario, ...(warning && { warning }) };
       } catch (cause) {
@@ -108,7 +124,7 @@ export function createScenarioReplay(model: RenderModel, source: ScenarioSource,
           instances.push({ ...address, values: scalarValues(values) });
         }
         signal?.throwIfAborted();
-        return store.applyScenario(scope, scalarValues(scenario.values), instances, [...registrations.values()]);
+        return store.applyScenario(scope, scalarValues(scenario.values), instances, [...registrations.values()], scenario.user);
       } catch (cause) {
         return { ok: false, error: errorText(cause) };
       }

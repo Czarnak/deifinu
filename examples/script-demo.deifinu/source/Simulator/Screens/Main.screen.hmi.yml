@@ -1,0 +1,69 @@
+#Version: 2.0
+Screens:
+  Main:
+    ObjectType: HmiScreen
+    Width: 450
+    Height: 568
+    Items:
+      ControlsWindow:
+        ObjectType: HmiScreenWindow
+        Screen: WindowControls
+      DisplayWindow:
+        ObjectType: HmiScreenWindow
+        Screen: DisplayStart
+      Left toggle:
+        ObjectType: HmiFaceplateContainer
+        ContainedType: BitToggle_V_1_0
+        .CustomProperties:
+          .InputBits:
+            Tag: LeftBits
+      Right toggle:
+        ObjectType: HmiFaceplateContainer
+        ContainedType: BitToggle_V_1_0
+        .CustomProperties:
+          .InputBits:
+            Tag: RightBits
+      Guarded action:
+        ObjectType: HmiButton
+        Left: 24
+        Top: 460
+        Width: 183
+        Height: 42
+        Text: Guarded action
+        EventHandlers:
+          Down:
+            ObjectType: HmiScriptEventHandler
+            Script: VirtualEventModule.Guarded_OnDown
+      Read file:
+        ObjectType: HmiButton
+        Left: 244
+        Top: 460
+        Width: 183
+        Height: 42
+        Text: Read file
+        EventHandlers:
+          Down:
+            ObjectType: HmiScriptEventHandler
+            Script: VirtualEventModule.NotSimulated_OnDown
+      Log in:
+        ObjectType: HmiButton
+        Left: 24
+        Top: 510
+        Width: 183
+        Height: 42
+        Text: Log in
+        EventHandlers:
+          Down:
+            ObjectType: HmiScriptEventHandler
+            Script: VirtualEventModule.Login_OnDown
+      Log off:
+        ObjectType: HmiButton
+        Left: 244
+        Top: 510
+        Width: 183
+        Height: 42
+        Text: Log off
+        EventHandlers:
+          Down:
+            ObjectType: HmiScriptEventHandler
+            Script: VirtualEventModule.Logoff_OnDown

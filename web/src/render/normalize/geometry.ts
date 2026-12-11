@@ -135,3 +135,29 @@ export function normalizeGeometry(props: RenderProperties, kind: RenderKind, pro
   }
   return geometry;
 }
+
+/** Runtime item coordinates describe the normalized bounding box, including point and radius shapes. */
+export function applyScriptGeometry(props: RenderProperties, item: RenderItem): Geometry {
+  const { box: atRest } = item;
+  const boxValue = (property: string, value: number, parse: typeof numberValue) =>
+    Object.hasOwn(props.overrides, property) ? props.take(property, parse, value) : value;
+  const box = {
+    x: boxValue("Left", atRest.x, numberValue),
+    y: boxValue("Top", atRest.y, numberValue),
+    width: boxValue("Width", atRest.width, size),
+    height: boxValue("Height", atRest.height, size),
+  };
+  const transform = rotation(props, box);
+  const scaleX = atRest.width > 0 && box.width !== atRest.width;
+  const scaleY = atRest.height > 0 && box.height !== atRest.height;
+  const points = scaleX || scaleY ? item.points?.map(({ x, y }) => ({
+    x: scaleX ? x / atRest.width * box.width : x,
+    y: scaleY ? y / atRest.height * box.height : y,
+  })) : item.points;
+  return {
+    box,
+    ...(points && { points }),
+    ...(item.arc && { arc: item.arc }),
+    ...(transform && { transform }),
+  };
+}

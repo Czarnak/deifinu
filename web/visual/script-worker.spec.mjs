@@ -1,0 +1,354 @@
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+import { build } from "vite";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const entry = fileURLToPath(new URL("./script-worker-probe.mjs", import.meta.url));
+const demoFolder = fileURLToPath(new URL("../../examples/script-demo.deifinu/", import.meta.url));
+const probeUrl = "/__deifinu_script_worker_probe__.js";
+let probe;
+
+test.beforeAll(async () => {
+  const result = await build({
+    root,
+    configFile: false,
+    logLevel: "error",
+    worker: { format: "es" },
+    build: { write: false, lib: { entry, formats: ["es"] } },
+  });
+  const [built] = Array.isArray(result) ? result : [result];
+  probe = built.output.find((file) => file.type === "chunk" && file.isEntry).code;
+});
+
+test.beforeEach(async ({ page }) => {
+  await page.route(probeUrl, (route) => route.fulfill({ contentType: "text/javascript", body: probe }));
+  await page.goto("/");
+  await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute(
+    "content",
+    "default-src 'none'; script-src 'self' blob:; worker-src blob:; connect-src 'none'; " +
+    "img-src 'self' blob: data:; style-src 'self'; font-src 'self'; object-src 'none'; " +
+    "base-uri 'none'; form-action 'none'",
+  );
+  await page.addScriptTag({ type: "module", url: probeUrl });
+});
+
+test("the production policy blocks nested-worker connections and foreign fonts", async ({ page }) => {
+  const requests = [];
+  await page.context().route("https://deifinu-csp-probe.invalid/**", async (route) => {
+    requests.push(route.request().url());
+    await route.abort();
+  });
+  const violations = await page.evaluate(() => globalThis.deifinuScriptProbe.checkPolicy());
+  expect(violations).toEqual(["connect-src", "font-src"]);
+  expect(requests).toEqual([]);
+});
+
+test("a blob worker isolates contexts and recovers when the watchdog stops a loop", async ({ page }) => {
+  const probe = page.evaluate(() => globalThis.deifinuScriptProbe.runWorkerProbe());
+  await expect(page.locator("html")).toHaveAttribute("data-script-probe", "loop");
+  await page.evaluate(() => {
+    const { document } = globalThis;
+    const button = document.createElement("button");
+    button.textContent = "Respond during script";
+    button.addEventListener("click", () => { button.textContent = "UI responded"; });
+    document.body.append(button);
+  });
+  await page.getByRole("button", { name: "Respond during script" }).click();
+  await expect(page.getByRole("button", { name: "UI responded" })).toBeVisible();
+  const result = await probe;
+  expect(result.calls).toEqual([1, 2, 1]);
+  expect(result.environment).toEqual({
+    exposed: [], exposedMembers: [], hasNavigatorGetter: false, origin: "blob:", hour: "07",
+  });
+  expect(result.globalEvents).toEqual({ delivered: [], canceled: [] });
+  expect(result.dynamicCompilation).toEqual(["EvalError", "EvalError", "CompileError"]);
+  expect(result.fakeWrite).toBe("TypeError");
+  expect(result.changedPrototypes).toBe(true);
+  expect(result.callsAfterChange).toBe(2);
+  expect(result.watchdog.name).toBe("ScriptWorkerTimeoutError");
+  expect(result.watchdog.elapsed).toBeLessThan(2_500);
+  expect(result.recovered).toBe(1);
+});
+
+test("worker contexts share mirrored tags and a pending Promise does not stop another handler", async ({ page }) => {
+  await page.locator("input[webkitdirectory]").setInputFiles(demoFolder);
+  await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();
+  await expect(page.locator('[data-render-item="hold"]')).toContainText("Press and hold");
+  await expect(page.locator('[data-render-item="loop"]')).toContainText("Endless loop");
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runSimulationProbe());
+  const ref = { scope: "", path: "Counter" };
+  expect(result.first).toMatchObject({
+    ok: true, value: { calls: 1, before: 4, code: 0 },
+    effects: { reads: expect.arrayContaining([ref]), writes: [{ path: "Counter", ref, value: 5 }] },
+  });
+  expect(result.pending).toMatchObject({ ok: true });
+  expect(result.pending.value).toBeUndefined();
+  expect(result.second).toMatchObject({ ok: true, value: { calls: 1, before: 5, code: 0 } });
+  expect(result.gap).toMatchObject({ ok: false, message: expect.stringContaining("Tags.SysFct.Unavailable") });
+  expect(result.recovered).toMatchObject({ ok: true, value: { calls: 2, before: 15, code: 0 } });
+});
+
+async function openScriptDemo(page) {
+  await page.locator("input[webkitdirectory]").setInputFiles(demoFolder);
+  await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
+  return page.locator('[data-render-item="hold"]');
+}
+
+async function allowScriptDemo(page) {
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
+  await expect(prompt).toBeVisible();
+  await prompt.getByRole("button", { name: "Allow scripts" }).click();
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await expect(run).toHaveAttribute("aria-pressed", "true");
+  await expect(run).toBeEnabled();
+}
+
+test("Inspect selects items, Run pairs momentary writes, and permission follows the script hash", async ({ page }) => {
+  const hold = await openScriptDemo(page);
+  await hold.click();
+  await expect(page.locator(".screen-inspector__selected-name")).toHaveText("Hold");
+  const log = page.locator("summary").filter({ hasText: /^Write log/ });
+  await expect(log).toHaveText("Write log (0)");
+
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
+  await run.click();
+  await expect(prompt.getByRole("button", { name: "Keep Inspect" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(prompt).toHaveCount(0);
+  await expect(run).toBeFocused();
+
+  await allowScriptDemo(page);
+  await log.click();
+  await hold.hover();
+  await page.mouse.down();
+  await expect(page.getByRole("row").filter({ hasText: /Pressed.*false.*true.*Script.*Hold_OnDown/ })).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByRole("row").filter({ hasText: /Pressed.*true.*false.*Script.*Hold_OnUp/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await hold.click();
+  await expect(log).toHaveText("Write log (2)");
+
+  await page.reload();
+  await openScriptDemo(page);
+  await run.click();
+  await expect(run).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("dialog", { name: "Allow scripts for this bundle?" })).toHaveCount(0);
+});
+
+test("the user-visible watchdog disables the looping handler and restarts the script worker", async ({ page }) => {
+  const hold = await openScriptDemo(page);
+  await allowScriptDemo(page);
+  await page.locator('[data-render-item="loop"]').click();
+  const badge = page.locator('[data-render-item="loop"] [data-script-badge="stopped"]');
+  await expect(badge).toBeVisible();
+  await badge.click();
+  await expect(page.locator("[data-script-problem]").filter({ hasText: /time limit|timed out|watchdog/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toBeEnabled();
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  await hold.click();
+  await expect(page.getByRole("row").filter({ hasText: /Pressed.*true.*false.*Script.*Hold_OnUp/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("problem badges open the matching diagnostic and Trace preserves the script name and severity", async ({ page }) => {
+  await openScriptDemo(page);
+  const gap = page.locator('[data-render-item="gap"]');
+  const warning = gap.locator('[data-script-badge="warning"]');
+  await expect(warning).toBeVisible();
+  await warning.click();
+  await expect(page.locator('[data-script-problem][data-severity="warning"]')
+    .filter({ hasText: "ChangeScreenNext" })).toBeVisible();
+
+  await allowScriptDemo(page);
+  await gap.click();
+  const stopped = gap.locator('[data-script-badge="stopped"]');
+  await expect(stopped).toBeVisible();
+  await stopped.click();
+  await expect(page.locator('[data-script-problem][data-severity="error"]')
+    .filter({ hasText: "ChangeScreenNext" })).toBeVisible();
+
+  await page.locator('[data-render-item="trace"]').click();
+  const trace = page.locator("summary").filter({ hasText: /^Trace \(1\)$/ });
+  await expect(trace).toBeVisible();
+  await trace.click();
+  await expect(page.locator("[data-trace-entry]").filter({ hasText: /Trace_OnDown.*Warning.*Synthetic trace message/ })).toBeVisible();
+});
+
+test("worker continuations and resumed timers retain their originating script and write source", async ({ page }) => {
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runContinuationProbe());
+  expect(result.resumed).toMatchObject({
+    origin: { kind: "continuation", source: "script", exportName: "resume" },
+    report: { ok: true, effects: { writes: [{ path: "Counter", previousValue: 0, value: 2 }] } },
+  });
+  expect(result.ranWhilePaused).toBe(false);
+  expect(result.timer).toMatchObject({
+    origin: { kind: "timer", source: "timer", exportName: "schedule" },
+    report: { ok: true, effects: { writes: [{ path: "Counter", previousValue: 2, value: 5 }] } },
+  });
+});
+
+test("dropping a faceplate placement cancels its timer and preserves the shared type context", async ({ page }) => {
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runFaceplatePlacementProbe());
+  expect(result.alpha).toMatchObject({ ok: true, value: { count: 1, caption: "First" } });
+  expect(result.beta).toMatchObject({ ok: true, value: { count: 2, caption: "Second" } });
+  expect(result.wrongScope).toContain("Faceplate placement scope changed");
+  expect(result.survivingTimer).toMatchObject({
+    origin: { kind: "timer", placementId: "placement-b", scope: "scope-b", exportName: "arm" },
+    report: { ok: true, value: "Second", effects: { writes: [
+      { path: "PanelValue", ref: { scope: "", path: "Beta" }, previousValue: 5, value: 7 },
+    ] } },
+  });
+  expect(result.survivingContext).toMatchObject({ ok: true, value: { count: 2, caption: "Second" } });
+});
+
+test("Loaded and InputFinished update unbound items with the typed value", async ({ page }) => {
+  await openScriptDemo(page);
+  const hint = page.locator('[data-render-item="hint"]');
+  const readout = page.locator('[data-render-item="readout"]');
+  await expect(hint).toBeVisible();
+  await expect(readout).toHaveText("Waiting for Run");
+  await allowScriptDemo(page);
+  await expect(readout).toHaveText("Ready for input");
+
+  const field = page.getByRole("textbox", { name: "Setpoint", exact: true });
+  await expect(field).toHaveValue("4");
+  await field.fill("19");
+  await field.press("Enter");
+  await expect(readout).toHaveText("19 accepted");
+  await expect(hint).toBeHidden();
+
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(hint).toBeHidden();
+  await page.getByRole("button", { name: "Hint Hidden", exact: true }).click();
+  await expect(page.getByRole("term").filter({ hasText: "Visible · Set by script" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Reset to start values" }).click();
+  await expect(hint).toBeVisible();
+  await expect(readout).toHaveText("Waiting for Run");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(readout).toHaveText("Ready for input");
+});
+
+test("cyclic scripts update their property and tag triggers receive the changed value", async ({ page }) => {
+  await openScriptDemo(page);
+  const clock = page.locator('[data-render-item="clock"]');
+  const readout = page.locator('[data-render-item="readout"]');
+  await expect(clock).toHaveText("Clock stopped");
+  await allowScriptDemo(page);
+  await expect(clock).toHaveText(/^\d{2}:\d{2}:\d{2}$/);
+  const firstTick = await clock.textContent();
+  await expect(clock).not.toHaveText(firstTick);
+
+  const field = page.getByRole("textbox", { name: "Setpoint", exact: true });
+  await field.fill("27");
+  await field.press("Enter");
+  await expect(readout).toHaveText("27 accepted");
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  await expect(page.getByRole("row").filter({ hasText: /LastSetpoint.*0.*27.*Script.*RecordSetpoint/ })).toBeVisible();
+  await expect(readout).toHaveText("27 accepted");
+});
+
+test("pop-ups keep their contexts through root navigation and can be inspected and closed", async ({ page }) => {
+  await openScriptDemo(page);
+  await allowScriptDemo(page);
+  const open = page.locator('[data-render-item="open-popup"]');
+  const popup = page.getByRole("region", { name: "Details panel" });
+  await open.click();
+  await expect(popup.locator('[data-render-item="details-status"]')).toHaveText("Details ready");
+  await open.click();
+  await expect(popup).toHaveCount(0);
+  await open.click();
+  await expect(popup).toBeVisible();
+
+  await page.locator('[data-render-item="next-screen"]').click();
+  const back = page.locator('[data-render-item="back-screen"]');
+  await expect(back).toBeVisible();
+  await expect(back).toBeFocused();
+  await expect(popup.locator('[data-render-item="details-status"]')).toHaveText("Details ready");
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const finish = popup.locator('[data-render-item="close-details"]');
+  await finish.click();
+  await expect(page.getByRole("button", { name: "Close details", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Run", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await finish.click();
+  await expect(popup).toHaveCount(0);
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  await expect(page.getByRole("row").filter({ hasText: /PopupWrites.*0.*1.*Script/ })).toBeVisible();
+  await back.click();
+  await expect(open).toBeVisible();
+});
+
+test("a window script navigates its sibling and a focus call selects the native input", async ({ page }) => {
+  await openScriptDemo(page);
+  await allowScriptDemo(page);
+  await page.locator('[data-render-item="focus-input"]').click();
+  await expect(page.getByRole("textbox", { name: "Setpoint", exact: true })).toBeFocused();
+
+  const controls = page.locator('[data-render-item="controls-window"]');
+  const display = page.locator('[data-render-item="display-window"]');
+  await expect(display.locator('[data-render-item*="close-details"]')).toHaveCount(0);
+  await controls.locator('[data-render-item*="switch-display"]').click();
+  await expect(display.locator('[data-render-item*="details-status"]')).toHaveText("Details ready");
+  await expect(controls.locator('[data-render-item*="switch-display"]')).toBeVisible();
+});
+
+test("two faceplates share module state and write only their own upstream tags", async ({ page }) => {
+  await openScriptDemo(page);
+  await allowScriptDemo(page);
+  const left = page.locator('[data-render-item="toggle-left"] [data-render-kind="button"]');
+  const right = page.locator('[data-render-item="toggle-right"] [data-render-kind="button"]');
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  await left.click();
+  await expect(page.getByRole("row").filter({ hasText: /LeftBits.*0.*1.*Script.*Toggle_OnDown/ })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: /RightBits/ })).toHaveCount(0);
+  await right.click();
+  await expect(page.getByRole("row").filter({ hasText: /RightBits.*0.*1.*Script.*Toggle_OnDown/ })).toBeVisible();
+  await left.click();
+  await expect(page.getByRole("row").filter({ hasText: /LeftBits.*1.*0.*Script.*Toggle_OnDown/ })).toBeVisible();
+
+  await page.locator("summary").filter({ hasText: /^Trace \(3\)$/ }).click();
+  const rows = page.locator("[data-trace-entry]");
+  await expect(rows).toHaveCount(3);
+  for (const count of [1, 2, 3]) await expect(rows.filter({ hasText: `Faceplate toggles: ${count}` })).toBeVisible();
+});
+
+test("simulated roles gate writes and unavailable file access lets the caller continue", async ({ page }) => {
+  await openScriptDemo(page);
+  const editor = page.getByRole("dialog", { name: "Simulated user" });
+  await page.getByRole("button", { name: "Edit simulated user" }).click();
+  await editor.getByRole("textbox", { name: "User name" }).fill("Operator");
+  await expect(editor.getByRole("checkbox", { name: "Can operate" })).not.toBeChecked();
+  await editor.getByRole("button", { name: "Apply user" }).click();
+  await allowScriptDemo(page);
+
+  const guarded = page.locator('[data-render-item="guarded"]');
+  await guarded.click();
+  await page.locator('[data-render-item="not-simulated"]').click();
+  await page.locator("summary").filter({ hasText: /^Trace \(1\)$/ }).click();
+  const trace = page.locator("[data-trace-entry]");
+  await expect(trace.filter({ hasText: "Simulator continued" })).toBeVisible();
+  await page.locator("summary").filter({ hasText: /^Write log/ }).click();
+  const guardedWrites = page.getByRole("row").filter({ hasText: /GuardedAllowed/ });
+  await expect(guardedWrites).toHaveCount(0);
+
+  await page.locator('[data-render-item="login"]').click();
+  await expect(editor).toBeVisible();
+  await editor.getByRole("checkbox", { name: "Can operate" }).check();
+  await editor.getByRole("button", { name: "Apply user" }).click();
+  await guarded.click();
+  await expect(guardedWrites.filter({ hasText: /false.*true.*Script/ })).toBeVisible();
+  await page.locator('[data-render-item="logoff"]').click();
+  await expect(page.getByText("Logged out", { exact: true })).toBeVisible();
+  await expect(trace.filter({ hasText: /Unexpected file success|Unexpected file failure/ })).toHaveCount(0);
+
+  await page.locator("summary").filter({ hasText: /^Problems/ }).click();
+  await expect(page.locator('[data-script-problem][data-severity="info"]').filter({ hasText: /FileSystem\.ReadFile.*not simulated/i }))
+    .toBeVisible();
+});

@@ -1,0 +1,33 @@
+#Version: 2.0
+TagTables:
+  Demo:
+    ObjectType: HmiTagTable
+    SimpleTags:
+      Pressed:
+        ObjectType: HmiSimpleTag
+        DataType: Bool
+        StartValue: False
+      Setpoint:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 4
+      LastSetpoint:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 0
+      PopupWrites:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 0
+      LeftBits:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 0
+      RightBits:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+        StartValue: 0
+      GuardedAllowed:
+        ObjectType: HmiSimpleTag
+        DataType: Bool
+        StartValue: False

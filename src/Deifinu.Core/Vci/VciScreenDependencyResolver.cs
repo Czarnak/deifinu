@@ -8,6 +8,7 @@ internal static class VciScreenDependencyResolver
 {
     private const string ScreenWindow = "Screen window";
     private const string PopUp = "Pop-up";
+    private const string ScreenChange = "Screen change";
 
     public static IReadOnlyList<VciSessionScreen> Resolve(IReadOnlyList<VciScreenPackage> packages)
     {
@@ -127,7 +128,7 @@ internal static class VciScreenDependencyResolver
             if (module is not null)
             {
                 foreach (
-                    var reference in PopUpReferences(Encoding.UTF8.GetString(module.Content.Span))
+                    var reference in ScriptReferences(Encoding.UTF8.GetString(module.Content.Span))
                 )
                 {
                     yield return reference;
@@ -169,43 +170,68 @@ internal static class VciScreenDependencyResolver
         }
     }
 
-    private static IEnumerable<Reference> PopUpReferences(string script)
+    private static IEnumerable<Reference> ScriptReferences(string script)
     {
         var reader = new ScriptReader(script);
         var previous = default(Token);
         while (reader.Read(out var token))
         {
             var call = reader;
-            if (!previous.Is(script, ".") && IsPopUpCall(token, script, ref call))
+            if (
+                !previous.Is(script, ".") && ScriptCallReason(token, script, ref call) is { } reason
+            )
             {
-                yield return new(ReadPopUpTarget(call, script), PopUp);
+                // ChangeScreen takes the screen name first. The pop-up variants take it second.
+                var target = reason == PopUp
+                    ? ReadPopUpTarget(call, script)
+                    : ReadLiteralTarget(call, script);
+                yield return new(target, reason);
             }
             previous = token;
         }
     }
 
-    // Siemens' OpenScreenInPopup and OpenScreenInPopupAsync take the screen name second.
-    private static bool IsPopUpCall(Token head, string script, ref ScriptReader reader)
+    private static string? ScriptCallReason(Token head, string script, ref ScriptReader reader)
     {
         if (head.Is(script, "HMIRuntime"))
         {
             if (!reader.Take(".") || !reader.Take("UI"))
             {
-                return false;
+                return null;
             }
         }
         else if (!head.Is(script, "UI"))
         {
-            return false;
+            return null;
         }
 
-        return reader.Take(".")
-            && reader.Take("SysFct")
-            && reader.Take(".")
-            && reader.Read(out var name)
-            && (name.Is(script, "OpenScreenInPopup") || name.Is(script, "OpenScreenInPopupAsync"))
-            && reader.Take("(");
+        if (
+            !reader.Take(".")
+            || !reader.Take("SysFct")
+            || !reader.Take(".")
+            || !reader.Read(out var name)
+            || !reader.Take("(")
+        )
+        {
+            return null;
+        }
+
+        if (name.Is(script, "OpenScreenInPopup") || name.Is(script, "OpenScreenInPopupAsync"))
+        {
+            return PopUp;
+        }
+        return name.Is(script, "ChangeScreen") || name.Is(script, "ChangeScreenAsync")
+            ? ScreenChange
+            : null;
     }
+
+    private static string? ReadLiteralTarget(ScriptReader reader, string script) =>
+        reader.Read(out var value)
+        && value.Kind == TokenKind.String
+        && reader.Read(out var end)
+        && (end.Is(script, ",") || end.Is(script, ")"))
+            ? DecodeString(script.AsSpan(value.Start + 1, value.Length - 2))
+            : null;
 
     private static string? ReadPopUpTarget(ScriptReader reader, string script)
     {
@@ -221,13 +247,7 @@ internal static class VciScreenDependencyResolver
             var character = script[token.Start];
             if (character == ',' && depth == 0)
             {
-                return
-                    reader.Read(out var value)
-                    && value.Kind == TokenKind.String
-                    && reader.Read(out var end)
-                    && (end.Is(script, ",") || end.Is(script, ")"))
-                    ? DecodeString(script.AsSpan(value.Start + 1, value.Length - 2))
-                    : null;
+                return ReadLiteralTarget(reader, script);
             }
             if (character is '(' or '[' or '{')
             {

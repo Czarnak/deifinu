@@ -12,7 +12,7 @@ export type BundleState =
   | { status: "idle" }
   | { status: "loading"; source?: "vciSession" }
   | { status: "error"; errors: string[] }
-  | { status: "ready"; bundle: OpenedBundle; source?: "vciSession"; openId?: number };
+  | { status: "ready"; bundle: OpenedBundle; source?: "vciSession"; desktopProduced?: true; openId?: number };
 
 export type DoctorState =
   | { status: "idle" }
@@ -26,8 +26,8 @@ export interface AppState {
   bundle: BundleState;
   doctor: DoctorState;
   /** Opens the bundle in the chosen files; a promise is accepted while a dropped folder is still being listed. */
-  openBundle: (entries: BundleEntries) => Promise<void>;
-  openVciBundle: (entries: Promise<BundleEntry[]>) => Promise<void>;
+  openBundle: (entries: BundleEntries, desktopProduced?: boolean | Promise<boolean>) => Promise<void>;
+  openVciBundle: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean) => Promise<void>;
   discardVciBundle: () => void;
   runSystemCheck: (transport: HostTransport) => Promise<void>;
 }
@@ -64,21 +64,23 @@ export const useAppStore = create<AppState>()((set, get) => {
   let latestBundle = 0;
   let latestDoctor = 0;
 
-  const open = async (entries: BundleEntries, source?: "vciSession") => {
+  const open = async (entries: BundleEntries, source?: "vciSession", desktopProduced: boolean | Promise<boolean> = false) => {
     const request = ++latestBundle;
     const origin = source === undefined ? {} : { source };
     set({ bundle: { status: "loading", ...origin } });
-    const bundle = await loadBundle(entries);
+    const [bundle, trustedOrigin] = await Promise.all([loadBundle(entries), Promise.resolve(desktopProduced).catch(() => false)]);
     if (request !== latestBundle) return;
-    set({ bundle: bundle.status === "ready" ? { ...bundle, ...origin, openId: request } : bundle });
+    set({ bundle: bundle.status === "ready" ? {
+      ...bundle, ...origin, ...(trustedOrigin && { desktopProduced: true }), openId: request,
+    } : bundle });
   };
 
   return {
     bundle: { status: "idle" },
     doctor: { status: "idle" },
 
-    openBundle: open,
-    openVciBundle: (entries) => open(entries, "vciSession"),
+    openBundle: (entries, desktopProduced) => open(entries, undefined, desktopProduced),
+    openVciBundle: (entries, desktopProduced) => open(entries, "vciSession", desktopProduced),
 
     discardVciBundle: () => {
       const { bundle } = get();

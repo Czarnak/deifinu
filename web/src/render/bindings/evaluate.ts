@@ -1,4 +1,5 @@
 import type { TagRef } from "./tagStore";
+import type { ScriptItemValue } from "../../scripts/scriptItemValues";
 import { evaluateExpressionBinding, type ExpressionBinding } from "./expressionBindings";
 import type { FlashPhases } from "./flashClock";
 import { applyFlash, type BindingFlash, type FlashPattern } from "./flashValues";
@@ -41,10 +42,16 @@ export type Binding =
   | { kind: "tag"; name: string; converter?: Converter }
   | { kind: "flashing"; first: unknown; flash?: FlashPattern }
   | { kind: "property-link"; name: string; converter?: Converter }
+  | { kind: "script" }
   | ExpressionBinding;
 
 type Strategy = "direct" | "range" | "single-bit" | "converter-default" | "first-flash-state" | "expression"
   | "property-link" | "resource-list";
+
+export interface ScriptResult {
+  readonly value?: ScriptItemValue;
+  readonly completedAt: number;
+}
 
 export interface InterfaceValue {
   value: unknown;
@@ -57,16 +64,27 @@ type BindingTrace = {
   reads?: readonly TagSample[];
   matched?: number | "default" | "first";
   flash?: BindingFlash;
+  completedAt?: number;
 };
 
 export type BindingEvaluation = BindingTrace & (
   | { status: "resolved"; value: unknown; strategy: Strategy; message: string }
+  | { status: "resolved"; value: ScriptItemValue; strategy: "script"; completedAt: number; message: string }
   | { status: "unresolved"; code: string; message: string }
+  | { status: "pending"; strategy: "script"; message: string }
 );
 
 export function evaluateBinding(binding: Binding, tags: TagLookup, live = false,
-  readInterface?: (name: string) => InterfaceValue | undefined, phases?: FlashPhases): BindingEvaluation {
+  readInterface?: (name: string) => InterfaceValue | undefined, phases?: FlashPhases,
+  scriptResult?: ScriptResult): BindingEvaluation {
   if (binding.kind === "unsupported") return notEvaluated(binding.reason);
+  if (binding.kind === "script") {
+    if (scriptResult?.value !== undefined) return { status: "resolved", strategy: "script", value: scriptResult.value,
+      completedAt: scriptResult.completedAt, message: "Script dynamization." };
+    return { status: "pending", strategy: "script",
+      ...(scriptResult && { completedAt: scriptResult.completedAt }),
+      message: scriptResult ? "The script left this property unchanged." : "Waiting for a script result." };
+  }
   if (binding.kind === "expression" || binding.kind === "expression-value") {
     const result = evaluateExpressionBinding(binding, tags);
     if (result.status === "unresolved") return { code: "binding-not-evaluated", ...result };

@@ -24,17 +24,18 @@
     },
     "scriptModules": {
       "type": "array",
-      "items": { "type": "object" }
+      "items": { "$ref": "#/$defs/scriptModule" }
     }
   },
   "additionalProperties": true,
   "$defs": {
     "element": {
+      "title": "CompiledFaceplateElement",
       "type": "object",
       "properties": {
         "type": { "type": "string" },
         "elementId": { "type": ["integer", "string"] },
-        "properties": { "type": "object" },
+        "properties": { "type": "object", "additionalProperties": true },
         "dynamics": {
           "type": "object",
           "additionalProperties": { "type": "object" }
@@ -42,8 +43,72 @@
         "parts": {
           "type": "array",
           "items": { "type": "object" }
+        },
+        "events": {
+          "anyOf": [
+            { "$ref": "#/$defs/event" },
+            { "type": "array", "items": { "$ref": "#/$defs/event" } }
+          ]
         }
-      }
+      },
+      "additionalProperties": true
+    },
+    "scriptModule": {
+      "title": "CompiledFaceplateModule",
+      "type": "object",
+      "properties": {
+        "objectID": { "type": "integer" },
+        "name": { "type": "string" },
+        "scriptType": { "type": "string" },
+        "globalSection": { "type": "string" },
+        "scripts": {
+          "anyOf": [
+            { "$ref": "#/$defs/script" },
+            { "type": "array", "items": { "$ref": "#/$defs/script" } }
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "script": {
+      "title": "CompiledFaceplateScript",
+      "type": "object",
+      "properties": {
+        "elementID": { "type": "integer" },
+        "functionName": { "type": "string" },
+        "scriptType": { "type": "string" },
+        "code": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "event": {
+      "title": "CompiledFaceplateEvent",
+      "type": "object",
+      "properties": {
+        "eventName": { "type": ["string", "null"] },
+        "eventId": { "type": ["string", "null"] },
+        "propertyId": { "type": ["string", "null"] },
+        "eventType": { "type": ["string", "null"] },
+        "script": { "type": ["string", "null"] },
+        "eventHandler": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/eventHandler" }
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "eventHandler": {
+      "title": "CompiledFaceplateEventHandler",
+      "type": "object",
+      "properties": {
+        "objectId": { "type": "integer" },
+        "elementId": { "type": "integer" },
+        "systemId": { "type": "integer" },
+        "flags": { "type": "integer" }
+      },
+      "additionalProperties": true
     },
     "namedEntry": {
       "type": "object",

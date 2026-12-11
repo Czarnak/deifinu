@@ -1,0 +1,608 @@
+{
+  "name": "Main",
+  "sourcePath": "Simulator/Screens/Main.screen.hmi.yml",
+  "width": 450,
+  "height": 568,
+  "diagnostics": [],
+  "root": {
+    "id": "main",
+    "name": "Main",
+    "objectType": "HmiScreen",
+    "kind": "screen",
+    "visible": true,
+    "faceplateType": null,
+    "geometry": null,
+    "properties": {
+      "BackColor": "#f1f5f8",
+      "EventHandlers": {
+        "Loaded": {
+          "ObjectType": "HmiScriptEventHandler",
+          "Script": "VirtualEventModule.Main_OnLoaded"
+        }
+      }
+    },
+    "children": [
+      {
+        "id": "hold",
+        "name": "Hold",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 42,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 42,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Press and hold",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Hold_OnDown"
+            },
+            "Up": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Hold_OnUp"
+            }
+          }
+        }
+      },
+      {
+        "id": "loop",
+        "name": "Loop",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 42,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 42,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Endless loop",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Loop_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "gap",
+        "name": "Gap",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 102,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 102,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Unsupported action",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Gap_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "trace",
+        "name": "Trace",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 102,
+          "width": 183,
+          "height": 48,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 102,
+          "Width": 183,
+          "Height": 48,
+          "Text": "Write trace message",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Trace_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "setpoint",
+        "name": "Setpoint",
+        "kind": "item",
+        "objectType": "HmiIOField",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 164,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 164,
+          "Width": 183,
+          "Height": 42,
+          "IOFieldType": "InputOutput",
+          "ProcessValue": "4",
+          "OutputFormat": "{I}",
+          "Dynamics": {
+            "ProcessValue": {
+              "ObjectType": "HmiTagDynamic",
+              "Tag": "Setpoint",
+              "Property": "ProcessValue",
+              "Indirect": "False",
+              "Direction": "biDirectional"
+            }
+          },
+          "EventHandlers": {
+            "InputFinished": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Setpoint_OnInputFinished"
+            }
+          }
+        }
+      },
+      {
+        "id": "readout",
+        "name": "Readout",
+        "kind": "item",
+        "objectType": "HmiTextBox",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 164,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 164,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Waiting for Run",
+          "Dynamics": {
+            "Text": {
+              "ObjectType": "HmiScriptDynamic",
+              "Property": "Text",
+              "Script": "VirtualTriggerModule.RecordSetpoint",
+              "Triggers": { "Changed": { "Tag": "Setpoint" } }
+            }
+          }
+        }
+      },
+      {
+        "id": "hint",
+        "name": "Hint",
+        "kind": "item",
+        "objectType": "HmiTextBox",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 212,
+          "width": 403,
+          "height": 36,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 212,
+          "Width": 403,
+          "Height": 36,
+          "Text": "Enter a setpoint and press Enter"
+        }
+      },
+      {
+        "id": "clock",
+        "name": "Clock",
+        "kind": "item",
+        "objectType": "HmiTextBox",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 258,
+          "width": 403,
+          "height": 36,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 258,
+          "Width": 403,
+          "Height": 36,
+          "Text": "Clock stopped",
+          "Dynamics": {
+            "Text": {
+              "ObjectType": "HmiScriptDynamic",
+              "Property": "Text",
+              "Script": "VirtualTriggerModule.ShowClock",
+              "Triggers": { "Tick": { "Cycle": "T1s" } }
+            }
+          }
+        }
+      },
+      {
+        "id": "open-popup",
+        "name": "Open popup",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 309,
+          "width": 123,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 309,
+          "Width": 123,
+          "Height": 42,
+          "Text": "Open details",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.OpenPopup_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "next-screen",
+        "name": "Next screen",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 164,
+          "y": 309,
+          "width": 123,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 164,
+          "Top": 309,
+          "Width": 123,
+          "Height": 42,
+          "Text": "Next screen",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.NextScreen_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "focus-input",
+        "name": "Focus input",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 304,
+          "y": 309,
+          "width": 123,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 304,
+          "Top": 309,
+          "Width": 123,
+          "Height": 42,
+          "Text": "Focus input",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.FocusInput_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "controls-window",
+        "name": "ControlsWindow",
+        "kind": "item",
+        "objectType": "HmiScreenWindow",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 366,
+          "width": 183,
+          "height": 82,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 366,
+          "Width": 183,
+          "Height": 82,
+          "Screen": "WindowControls",
+          "BackColor": "#dfeaf1"
+        }
+      },
+      {
+        "id": "display-window",
+        "name": "DisplayWindow",
+        "kind": "item",
+        "objectType": "HmiScreenWindow",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 366,
+          "width": 183,
+          "height": 82,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 366,
+          "Width": 183,
+          "Height": 82,
+          "Screen": "DisplayStart",
+          "BackColor": "#dfeaf1"
+        }
+      },
+      {
+        "id": "toggle-left",
+        "name": "Left toggle",
+        "kind": "item",
+        "objectType": "HmiFaceplateContainer",
+        "visible": true,
+        "faceplateType": "BitToggle_V_1_0",
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 4,
+          "width": 183,
+          "height": 32,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 4,
+          "Width": 183,
+          "Height": 32,
+          "ContainedType": "BitToggle_V_1_0",
+          ".CustomProperties": {
+            ".InputBits": {
+              "Tag": "LeftBits"
+            }
+          }
+        },
+        "faceplate": {
+          "status": "resolved",
+          "path": "faceplates/BitToggle/1.0/definition.json",
+          "contentHash": null
+        }
+      },
+      {
+        "id": "toggle-right",
+        "name": "Right toggle",
+        "kind": "item",
+        "objectType": "HmiFaceplateContainer",
+        "visible": true,
+        "faceplateType": "BitToggle_V_1_0",
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 4,
+          "width": 183,
+          "height": 32,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 4,
+          "Width": 183,
+          "Height": 32,
+          "ContainedType": "BitToggle_V_1_0",
+          ".CustomProperties": {
+            ".InputBits": {
+              "Tag": "RightBits"
+            }
+          }
+        },
+        "faceplate": {
+          "status": "resolved",
+          "path": "faceplates/BitToggle/1.0/definition.json",
+          "contentHash": null
+        }
+      },
+      {
+        "id": "guarded",
+        "name": "Guarded action",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 460,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 460,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Guarded action",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Guarded_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "not-simulated",
+        "name": "Read file",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 460,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 460,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Read file",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.NotSimulated_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "login",
+        "name": "Log in",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 24,
+          "y": 510,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 24,
+          "Top": 510,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Log in",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Login_OnDown"
+            }
+          }
+        }
+      },
+      {
+        "id": "logoff",
+        "name": "Log off",
+        "kind": "item",
+        "objectType": "HmiButton",
+        "visible": true,
+        "faceplateType": null,
+        "geometry": {
+          "kind": "box",
+          "x": 244,
+          "y": 510,
+          "width": 183,
+          "height": 42,
+          "points": null
+        },
+        "children": [],
+        "properties": {
+          "Left": 244,
+          "Top": 510,
+          "Width": 183,
+          "Height": 42,
+          "Text": "Log off",
+          "EventHandlers": {
+            "Down": {
+              "ObjectType": "HmiScriptEventHandler",
+              "Script": "VirtualEventModule.Logoff_OnDown"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

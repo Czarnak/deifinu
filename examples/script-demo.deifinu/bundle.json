@@ -1,0 +1,51 @@
+{
+  "$schema": "../../schema/bundle.schema.json",
+  "schemaVersion": "0.4",
+  "name": "Script runner demo",
+  "createdAt": "2026-12-10T00:00:00Z",
+  "source": {
+    "tiaVersion": "V21.1",
+    "project": null,
+    "hmiDevice": null,
+    "deviceType": null
+  },
+  "languages": [
+    "en-US"
+  ],
+  "registry": null,
+  "contents": {
+    "screens": [
+      "screens/Main.json",
+      "screens/Next.json",
+      "screens/Details.json",
+      "screens/WindowControls.json",
+      "screens/DisplayStart.json"
+    ],
+    "sources": [
+      "source/Simulator/Screens/Main.screen.hmi.yml",
+      "source/Simulator/Screens/Main.screen.VirtualEventModule.hmi.js",
+      "source/Simulator/Screens/Main.screen.VirtualTriggerModule.hmi.js",
+      "source/Simulator/Screens/Next.screen.hmi.yml",
+      "source/Simulator/Screens/Next.screen.VirtualEventModule.hmi.js",
+      "source/Simulator/Screens/Details.screen.hmi.yml",
+      "source/Simulator/Screens/Details.screen.VirtualEventModule.hmi.js",
+      "source/Simulator/Screens/WindowControls.screen.hmi.yml",
+      "source/Simulator/Screens/WindowControls.screen.VirtualEventModule.hmi.js",
+      "source/Simulator/Screens/DisplayStart.screen.hmi.yml"
+    ],
+    "resources": [
+      "source/Simulator/HMI tags/Demo.hmi.yml"
+    ],
+    "lists": "lists/index.json",
+    "faceplates": [
+      {
+        "type": "BitToggle",
+        "version": "1.0",
+        "containedType": "BitToggle_V_1_0",
+        "path": "faceplates/BitToggle/1.0/definition.json",
+        "files": []
+      }
+    ],
+    "scenarios": []
+  }
+}

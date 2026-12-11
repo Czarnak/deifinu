@@ -1,0 +1,49 @@
+.script-diagnostics__filter {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block-start: 0.5rem;
+}
+
+.script-diagnostics__section h3 {
+  margin: 0.75rem 0 0;
+  font-size: 1em;
+}
+
+.script-diagnostics__severity {
+  margin-inline-end: 0.5rem;
+  font-weight: 600;
+}
+
+.script-diagnostics__problem-detail {
+  display: block;
+}
+
+.script-diagnostics__section button,
+.script-diagnostics__section li,
+.script-diagnostics__trace td {
+  overflow-wrap: anywhere;
+}
+
+.script-diagnostics__trace-scroll {
+  max-height: 23rem;
+  overflow: auto;
+  margin-block-start: 0.5rem;
+}
+
+.script-diagnostics__trace table {
+  border-collapse: collapse;
+  color: var(--text);
+  text-align: start;
+}
+
+.script-diagnostics__trace th,
+.script-diagnostics__trace td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.3rem 0.65rem;
+  vertical-align: top;
+}
+
+.script-diagnostics__trace-message {
+  white-space: pre-wrap;
+}

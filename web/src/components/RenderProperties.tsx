@@ -1,5 +1,5 @@
+import { evaluateBinding, type ScriptResult } from "../render/bindings";
 import { tagRefKey, type TagRef } from "../render/bindings/tagStore";
-import { record, stringValue } from "../render/bindings/tagValues";
 import { measuredSource } from "../render/defaults";
 import type {
   Provenance,
@@ -8,6 +8,7 @@ import type {
   RenderItem,
   RenderScreen,
 } from "../render/normalize";
+import type { ScriptEvent } from "../scripts/scriptCatalog";
 import { strings } from "../strings";
 
 const text = strings.inspector.render;
@@ -79,6 +80,8 @@ function BindingValue({
           ? text.firstEntry
           : undefined;
   const flash = result.flash;
+  const timestamp = result.completedAt === undefined ? undefined : new Date(result.completedAt);
+  const lastRun = timestamp && Number.isFinite(timestamp.getTime()) ? timestamp : undefined;
   return (
     <>
       {result.message}
@@ -108,6 +111,9 @@ function BindingValue({
           <pre>{valueText(result.value)}</pre>
         </div>
       )}
+      {lastRun && (
+        <p>{text.lastScriptRun} <time dateTime={lastRun.toISOString()}>{lastRun.toLocaleString()}</time></p>
+      )}
       {flash && (
         <>
           <p>
@@ -130,48 +136,24 @@ function BindingValue({
   );
 }
 
-function scriptEvents(raw: RawProperties | undefined): string[] {
-  const vci = Object.entries(record(raw?.EventHandlers) ?? {}).flatMap(
-    ([name, value]) => {
-      const handler = record(value);
-      return handler?.ObjectType === "HmiScriptEventHandler" ||
-        typeof handler?.Script === "string"
-        ? [name.replace(/^\./, "")]
-        : [];
-    },
-  );
-  const compiled: readonly unknown[] = Array.isArray(raw?.events)
-    ? raw.events
-    : [raw?.events];
-  return [
-    ...vci,
-    ...compiled.flatMap((value, index) => {
-      const event = record(value);
-      if (event?.eventType !== "Script" && typeof event?.script !== "string")
-        return [];
-      return [
-        stringValue(event.eventName) ||
-          stringValue(event.eventId) ||
-          stringValue(event.propertyId) ||
-          text.unnamedEvent(index + 1),
-      ];
-    }),
-  ];
-}
-
 export function RenderProperties({
   item,
   screen,
-  eventSource,
+  events = [],
+  scriptRuns,
   onSelectTag,
 }: {
   item?: RenderItem | undefined;
   screen?: RenderScreen | undefined;
-  eventSource?: RawProperties | undefined;
+  events?: readonly Pick<ScriptEvent, "event" | "source">[] | undefined;
+  scriptRuns?: Readonly<Record<string, ScriptResult>> | undefined;
   onSelectTag?: ((ref: TagRef) => void) | undefined;
 }) {
   const bindings = Object.entries(item?.bindingResults ?? {});
-  const events = scriptEvents(item?.raw ?? eventSource);
+  for (const [property, run] of Object.entries(scriptRuns ?? {})) {
+    if (item?.bindingResults && Object.hasOwn(item.bindingResults, property)) continue;
+    bindings.push([property, evaluateBinding({ kind: "script" }, { get: () => undefined }, true, undefined, undefined, run)]);
+  }
   return (
     <>
       {item?.text && Object.keys(item.text).length > 0 && (
@@ -208,13 +190,13 @@ export function RenderProperties({
         <details open>
           <summary>{text.eventHandlers}</summary>
           <dl className="screen-inspector__facts">
-            {events.map((event, index) => (
+            {events.map(({ event, source }, index) => (
               <div
                 key={`${event}:${index}`}
                 className="screen-inspector__property"
               >
                 <dt>{event}</dt>
-                <dd>{text.scriptNotRun}</dd>
+                <dd>{source === undefined ? text.scriptSourceUnavailable : <pre>{source}</pre>}</dd>
               </div>
             ))}
           </dl>

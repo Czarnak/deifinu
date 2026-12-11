@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://deifinu.dev/schema/v0/scenario.schema.json",
   "title": "Scenario",
-  "description": "A named set of simulated tag values that can be applied to the screens of a bundle.",
+  "description": "A named set of simulated tag values and an optional simulated user for a bundle.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "name", "values"],
@@ -11,7 +11,7 @@
       "description": "Optional reference to this schema, for editor support.",
       "type": "string"
     },
-    "schemaVersion": { "enum": ["0.1", "0.2", "0.3", "0.4", "0.5"] },
+    "schemaVersion": { "enum": ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"] },
     "name": {
       "description": "Display name of the scenario.",
       "type": "string",
@@ -22,6 +22,18 @@
       "type": "string"
     },
     "values": { "$ref": "#/$defs/values" },
+    "user": {
+      "description": "Explicit simulated user. An empty name and no roles represent logout.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "roles"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^(?!\\s+$)" },
+        "roles": { "type": "array", "items": { "type": "string" } }
+      },
+      "if": { "properties": { "name": { "const": "" } }, "required": ["name"] },
+      "then": { "properties": { "roles": { "type": "array", "maxItems": 0 } } }
+    },
     "instances": {
       "description": "Faceplate-local values addressed by their placement in the original bundle.",
       "type": "array",
@@ -29,9 +41,13 @@
       "items": { "$ref": "#/$defs/instance" }
     }
   },
-  "if": { "properties": { "schemaVersion": { "const": "0.5" } }, "required": ["schemaVersion"] },
-  "then": { "properties": { "instances": true }, "required": ["instances"] },
-  "else": { "properties": { "instances": false } },
+  "if": { "properties": { "schemaVersion": { "const": "0.6" } }, "required": ["schemaVersion"] },
+  "else": {
+    "properties": { "user": false },
+    "if": { "properties": { "schemaVersion": { "const": "0.5" } }, "required": ["schemaVersion"] },
+    "then": { "properties": { "instances": true }, "required": ["instances"] },
+    "else": { "properties": { "instances": false } }
+  },
   "$defs": {
     "values": {
       "title": "ScenarioValues",

@@ -1,21 +1,36 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type { BundleEntry, BundleFaceplate, BundleScenario, BundleTagTable } from "../bundle";
 import type { Bundle, ScreenGeometry, ScreenNode, ScreenView } from "../generated/types";
-import type { LiveResolver } from "../render/bindings";
+import type { LiveResolver, ScriptResult } from "../render/bindings";
 import { firstFlashPhases, useFlashClock, type FlashPhases } from "../render/bindings/flashClock";
 import type { TagRef, WriteResult } from "../render/bindings/tagStore";
+import { languageId } from "../render/bindings/languageId";
 import type { RenderModel, RenderScreen, ResolveRenderProperties } from "../render/normalize";
+import { scriptItemWritableFields } from "../render/normalize";
 import { booleanValue } from "../render/normalize/values";
-import { buildViewScene, ScreenScene, updateViewScene } from "../render/view";
-import type { ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
+import { buildViewScene, retirePopupTagScopes, ScreenScene, scriptNodeOperable, updateViewScene } from "../render/view";
+import type { ScreenSceneFocusRequest, ScriptItemOverrides, ScriptResults, ScriptSceneEvent, ViewIssue, ViewLayer, ViewNode, ViewPreview, ViewPreviewMode, ViewScene, ViewVisibility } from "../render/view";
+import { resolveScreen } from "../render/view/faceplateInstances";
 import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import { findTagUses } from "../render/view/tagUsage";
+import type { ScriptApiTarget } from "../scripts/scriptApiInventory";
+import type { ScriptCatalog, ScriptDynamization, ScriptEvent } from "../scripts/scriptCatalog";
+import { normalizeScriptItemWrite } from "../scripts/scriptItemValues";
+import { ScriptSession, type ScriptFaceplateInstance, type ScriptProblemTarget, type ScriptScreenInstance, type ScriptTraceEntry,
+  type ScriptUiOrigin, type ScriptUiProblem } from "../scripts/scriptSession";
+import type { ScriptItemWrite, ScriptUiEffect } from "../scripts/scriptWorkerProtocol";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
-import { RenderProblems } from "./RenderProblems";
+import { RenderProblems, type ScriptProblemRow } from "./RenderProblems";
 import { RenderProperties } from "./RenderProperties";
 import { RenderViewport } from "./RenderViewport";
+import { ScriptInventoryPanel } from "./ScriptInventoryPanel";
+import { ScriptPopupLayer, type ScriptPopupSurface } from "./ScriptPopupLayer";
+import { ScriptRunControls } from "./ScriptRunControls";
+import { ScriptTracePanel } from "./ScriptTracePanel";
+import { resolveScriptSceneItem, rootScriptInstance, scriptObjectPath, scriptScenePlacements, snapshotScriptItems,
+  uniformScriptObjectPath, type ScriptScenePlacement } from "./scriptScene";
 import { SimulatorControls, SimulatorWriteLog } from "./SimulatorControls";
 import { TagsPanel } from "./TagsPanel";
 import { TagUses, type TagUse } from "./TagUses";
@@ -27,6 +42,12 @@ const noTagTables: readonly BundleTagTable[] = [];
 const noScenarios: readonly BundleScenario[] = [];
 const noSourceIssues: readonly { path: string; message: string }[] = [];
 const text = strings.inspector;
+const scriptUiText = text.scripts.uiProblems;
+const absentScriptState = () => undefined;
+const absentScriptSubscription = () => () => undefined;
+const noStoppedScriptProblems: ReadonlySet<string> = new Set();
+const noScriptRoles: readonly string[] = [];
+const scriptInitialPreview: ViewPreview = { mode: "editor", visibility: new Map() };
 
 interface IndexedNode {
   node: ScreenNode;
@@ -136,10 +157,11 @@ interface ObjectBranchProps {
   onToggle: (id: string) => void;
   onVisibility: (id: string, shown: boolean) => void;
   onRow: (id: string, element: HTMLButtonElement | null) => void;
+  renderBadge?: (node: ScreenNode) => ReactNode;
 }
 
 function ObjectBranch(props: ObjectBranchProps) {
-  const { node, selected, expanded, visibility, onSelect, onToggle, onVisibility, onRow } = props;
+  const { node, selected, expanded, visibility, onSelect, onToggle, onVisibility, onRow, renderBadge } = props;
   const open = expanded.has(node.id);
   const shown = visibility.get(node.id)?.own ?? node.visible;
   const visibilityLabel = shown ? text.hide(node.name) : text.show(node.name);
@@ -169,6 +191,7 @@ function ObjectBranch(props: ObjectBranchProps) {
           <span className="screen-inspector__object-name">{node.name}</span>
           {!node.visible && <span className="screen-inspector__hidden">{text.hidden}</span>}
         </button>
+        {renderBadge?.(node)}
         {node.kind !== "screen" && (
           <button type="button" className="screen-inspector__visibility"
             aria-label={visibilityLabel} title={visibilityLabel} onClick={() => onVisibility(node.id, !shown)}>
@@ -289,11 +312,13 @@ function Wireframe({ screen, nodes, visibility, selected, showHidden, onSelect, 
   );
 }
 
-function Properties({ node, faceplates, view, screen, onSelectTag }: {
+function Properties({ node, faceplates, view, screen, events, scriptRuns, onSelectTag }: {
   node: ScreenNode;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   view?: ViewNode | undefined;
   screen?: RenderScreen | undefined;
+  events?: readonly ScriptEvent[] | undefined;
+  scriptRuns?: Readonly<Record<string, ScriptResult>> | undefined;
   onSelectTag?: ((ref: TagRef) => void) | undefined;
 }) {
   const [propertyPane, setPropertyPane] = useState<"render" | "export">("render");
@@ -336,10 +361,11 @@ function Properties({ node, faceplates, view, screen, onSelectTag }: {
             </button>
           </div>
           {propertyPane === "render" ? <RenderProperties item={view?.item} screen={screen}
-            eventSource={node.properties} onSelectTag={onSelectTag} />
+            events={events} scriptRuns={scriptRuns} onSelectTag={onSelectTag} />
             : <pre>{JSON.stringify(node.properties, null, 2)}</pre>}
         </>
       )}
+      {!rendered && events?.length ? <RenderProperties events={events} /> : null}
       {!view && node.kind === "item" && node.geometry === null && (
         <p className="muted">{text.noWireframeGeometry}</p>
       )}
@@ -355,49 +381,213 @@ function Properties({ node, faceplates, view, screen, onSelectTag }: {
 }
 
 function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel | undefined,
-  entries: ReadonlyMap<string, BundleEntry>, preview: ViewPreview, resolveProperties?: ResolveRenderProperties,
-  live?: LiveResolver) {
-  let scene = renderScreen && model
-    ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && { resolver: live }) : undefined;
-  let snapshot: { scene: ViewScene | undefined; language: string | undefined; lastUpdateMs?: number } =
-    { scene, language: live?.store.language };
+  entries: ReadonlyMap<string, BundleEntry>, rootIds: ReadonlyMap<string, string>,
+  resolveProperties?: ResolveRenderProperties, live?: LiveResolver, surfaceKey = rootScriptInstance) {
+  let preview = scriptInitialPreview;
+  let scriptOverrides: ScriptItemOverrides = new Map();
+  let scriptResults: ScriptResults = new Map();
+  const build = () => renderScreen && model
+    ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && {
+      resolver: live, scriptOverrides, scriptResults,
+      ...(surfaceKey !== rootScriptInstance && { instanceNamespace: surfaceKey }),
+    })
+    : undefined;
+  let scene = build();
+  let scriptScenes = scriptScenePlacements(scene, rootIds, surfaceKey);
+  let snapshot: { scene: ViewScene | undefined; language: string | undefined;
+    scriptScenes: ReturnType<typeof scriptScenePlacements>; lastUpdateMs?: number } =
+    { scene, language: live?.store.language, scriptScenes };
   let phases = firstFlashPhases;
+  let detached = false;
   const listeners = new Set<() => void>();
+
+  function update(refs: readonly TagRef[], dirty: readonly string[] = []) {
+    return !detached && scene && model && live
+      ? updateViewScene(scene, model, entries, preview, live, refs, phases, dirty, scriptOverrides, scriptResults) : scene;
+  }
+
+  function currentEntries<T extends { sourcePath: string }>(entries: ReadonlyMap<string, T>): ReadonlyMap<string, T> {
+    if (!entries.size) return entries;
+    const current = new Map([...entries].filter(([id, entry]) => scene?.byId.get(id)?.item.sourcePath === entry.sourcePath));
+    return current.size < entries.size ? current : entries;
+  }
+
+  function publish(next: ViewScene | undefined, elapsed: number | undefined = snapshot.lastUpdateMs): void {
+    if (scene !== next) {
+      scene = next;
+      scriptScenes = scriptScenePlacements(scene, rootIds, surfaceKey);
+      scriptOverrides = currentEntries(next?.scriptOverrides ?? scriptOverrides);
+      scriptResults = currentEntries(scriptResults);
+    }
+    snapshot = { scene, language: live?.store.language, scriptScenes, ...(elapsed !== undefined && { lastUpdateMs: elapsed }) };
+    for (const notify of listeners) notify();
+  }
   return {
     subscribe: (onChange: () => void) => {
-      if (!live || !model) return () => {};
       listeners.add(onChange);
-      const unsubscribe = live.store.subscribe((refs) => {
+      const unsubscribe = live && model && live.store.subscribe((refs) => {
+        if (detached) return;
         const start = performance.now();
-        scene = scene && updateViewScene(scene, model, entries, preview, live, refs, phases);
-        snapshot = { scene, language: live.store.language, lastUpdateMs: performance.now() - start };
-        onChange();
+        const updated = update(refs);
+        publish(updated, performance.now() - start);
       });
-      return () => { unsubscribe(); listeners.delete(onChange); };
+      return () => { if (unsubscribe) unsubscribe(); listeners.delete(onChange); };
     },
     getSnapshot: () => snapshot,
+    detach() { detached = true; },
+    setPreview(next: ViewPreview) {
+      if (detached || next === preview) return;
+      preview = next;
+      publish(build());
+    },
     setPhases(next: FlashPhases) {
       phases = next;
+      const updated = update([]);
+      if (updated !== scene) publish(updated);
+    },
+    snapshotItems(key: string, sourcePath: string, itemId: string) {
+      const placement = scriptScenes.byKey.get(key);
+      if (placement?.screen.sourcePath !== sourcePath) return undefined;
+      return snapshotScriptItems(placement, itemId, live?.store.language ?? placement.screen.languages[0] ?? "");
+    },
+    applyItemWrites(key: string, writes: readonly ScriptItemWrite[]) {
       if (!scene || !model || !live) return;
-      const updated = updateViewScene(scene, model, entries, preview, live, [], phases);
-      if (updated === scene) return;
-      scene = updated;
-      snapshot = { ...snapshot, scene };
-      for (const notify of listeners) notify();
+      const placement = scriptScenes.byKey.get(key);
+      if (!placement || writes.some(({ nodeId }) => scriptScenes.byNode.get(nodeId) !== placement)) return;
+      const next = new Map(scriptOverrides);
+      const dirty = new Set<string>();
+      for (const { nodeId, property, value } of writes) {
+        next.set(nodeId, { sourcePath: placement.screen.sourcePath, values: { ...next.get(nodeId)?.values, [property]: value } });
+        dirty.add(nodeId);
+      }
+      if (!dirty.size) return;
+      scriptOverrides = next;
+      publish(update([], [...dirty]));
+    },
+    changeWindow(key: string, nodeId: string, target: RenderScreen) {
+      const owner = scriptScenes.byNode.get(nodeId);
+      if (!scene || !model || !live || owner?.key !== key) return;
+      const base = scene.byId.get(nodeId);
+      if (base?.item.kind !== "window" || base.embed?.screen.sourcePath === target.sourcePath) return;
+      const retired = new Set(base.embed?.nodes.map(({ id }) => id));
+      for (const id of retired) {
+        const node = scene.byId.get(id);
+        for (const child of node?.children ?? []) retired.add(child.id);
+        for (const child of node?.embed?.nodes ?? []) retired.add(child.id);
+      }
+      scriptOverrides = new Map([...scriptOverrides].filter(([id]) => !retired.has(id)));
+      scriptResults = new Map([...scriptResults].filter(([id]) => !retired.has(id)));
+      const screen = resolveScreen(model.screens, owner.screen, target.name)?.sourcePath === target.sourcePath
+        ? target.name : target.sourcePath;
+      this.applyItemWrites(key, [{ nodeId, property: "Screen", value: screen }]);
+    },
+    recordScriptResult(key: string, target: ScriptDynamization, result: unknown, completedAt: number) {
+      const placement = scriptScenes.byKey.get(key);
+      const node = placement?.items.find(({ item }) => item.id === target.itemId);
+      const property = target.propertyPath.join(".");
+      if (!node) {
+        if (result !== undefined) return scriptUiText.unsupportedDynamization(property);
+        return;
+      }
+      const { id, item: { sourcePath } } = node;
+      const applicable = target.propertyPath.length === 1 && scriptItemWritableFields(node.item).includes(property);
+      const value = applicable ? normalizeScriptItemWrite(property, result) : undefined;
+      const prior = scriptResults.get(id)?.values;
+      const effectiveValue = value ?? prior?.[property]?.value;
+      scriptResults = new Map(scriptResults).set(id, { sourcePath,
+        values: { ...prior, [property]: { completedAt, ...(effectiveValue !== undefined && { value: effectiveValue }) } } });
+      const manual = scriptOverrides.get(id);
+      if (value !== undefined && manual && Object.hasOwn(manual.values, property)) {
+        const next = new Map(scriptOverrides);
+        const fields = Object.entries(manual.values).filter(([field]) => field !== property);
+        if (fields.length) next.set(id, { sourcePath, values: Object.fromEntries(fields) });
+        else next.delete(id);
+        scriptOverrides = next;
+      }
+      publish(update([], [id]));
+      if (result !== undefined && value === undefined) {
+        return applicable ? scriptUiText.invalidDynamizationResult(property)
+          : scriptUiText.unsupportedDynamization(property);
+      }
+    },
+    clearScriptValues() {
+      if (!scriptOverrides.size && !scriptResults.size) return;
+      const dirty = [...new Set([...scriptOverrides.keys(), ...scriptResults.keys()])];
+      scriptOverrides = new Map();
+      scriptResults = new Map();
+      publish(update([], dirty));
     },
   };
 }
 
-function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, resolveProperties, live, tagTables,
+type SceneSession = ReturnType<typeof sceneSession>;
+type SceneSnapshot = ReturnType<SceneSession["getSnapshot"]>;
+interface OpenPopup {
+  key: string;
+  path: string;
+  screen: ScreenView;
+  caption: string;
+  left: number;
+  top: number;
+  hideCloseButton: boolean;
+  session: SceneSession;
+}
+interface ScriptSurface {
+  key: string;
+  session: SceneSession;
+  snapshot: SceneSnapshot;
+}
+type ScriptSurfaces = ReadonlyMap<string, { surface: ScriptSurface; placement: ScriptScenePlacement }>;
+
+function popupSnapshotStore(popups: readonly OpenPopup[]) {
+  let snapshots: readonly SceneSnapshot[] = popups.map(({ session }) => session.getSnapshot());
+  return {
+    subscribe: (notify: () => void) => {
+      const unsubscribers = popups.map(({ session }) => session.subscribe(notify));
+      return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
+    },
+    getSnapshot: () => {
+      const next = popups.map(({ session }) => session.getSnapshot());
+      if (next.some((value, index) => value !== snapshots[index])) snapshots = next;
+      return snapshots;
+    },
+  };
+}
+
+function usePopupSnapshots(popups: readonly OpenPopup[]) {
+  const store = useMemo(() => popupSnapshotStore(popups), [popups]);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+}
+
+function surfaceTreeId(surfaceKey: string, localId: string): string {
+  return surfaceKey === rootScriptInstance ? localId : JSON.stringify(["popup-tree", surfaceKey, localId]);
+}
+
+function ScreenDocument({ screen, session, faceplates, model, entries, sourceIssues, scriptCatalog, scriptSession, scriptRunning, scriptPausing,
+  scriptProblems, stoppedProblemIds, scriptTrace, navigateToScript, live, tagTables, popups, onClosePopup,
+  scriptFocus, loginRequest, onDismissLogin,
   previewMode, setPreviewMode, paused, setPaused, scenarios, scenarioReplay, schemaVersion, requestedItem, navigate }: {
   screen: ScreenView;
+  session: SceneSession;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
   entries: ReadonlyMap<string, BundleEntry>;
   sourceIssues: readonly { path: string; message: string }[];
-  resolveProperties: ResolveRenderProperties | undefined;
+  scriptCatalog: ScriptCatalog | undefined;
+  scriptSession: ScriptSession | undefined;
+  scriptRunning: boolean;
+  scriptPausing: boolean;
+  scriptProblems: readonly ScriptProblemRow[];
+  stoppedProblemIds: ReadonlySet<string>;
+  scriptTrace: readonly ScriptTraceEntry[] | undefined;
+  navigateToScript: (target: ScriptApiTarget) => void;
   live: LiveResolver | undefined;
   tagTables: readonly BundleTagTable[];
+  popups: readonly OpenPopup[];
+  onClosePopup: (key: string) => void;
+  scriptFocus: { surfaceKey: string; request: ScreenSceneFocusRequest } | undefined;
+  loginRequest: object | undefined;
+  onDismissLogin: (request: object) => void;
   previewMode: ViewPreviewMode;
   setPreviewMode: (mode: ViewPreviewMode) => void;
   paused: boolean;
@@ -405,28 +595,85 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   scenarios: readonly BundleScenario[];
   scenarioReplay?: ScenarioReplay | undefined;
   schemaVersion: Bundle["schemaVersion"];
-  requestedItem?: string | undefined;
+  requestedItem?: { id: string } | undefined;
   navigate: (use: TagUse) => void;
 }) {
   const [visibilityOverrides, setVisibilityOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const preview = useMemo((): ViewPreview => ({ mode: previewMode, visibility: visibilityOverrides }), [previewMode, visibilityOverrides]);
-  const session = useMemo(() => {
-    const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === screen.sourcePath);
-    return sceneSession(renderScreen, model, entries, preview, resolveProperties, live);
-  }, [screen.sourcePath, model, entries, resolveProperties, preview, live]);
-  const { scene, language: bundleLanguage, lastUpdateMs } =
-    useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const flashing = (scene?.dependencies?.byFlash.size ?? 0) > 0;
+  const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
+  const { scene, language: bundleLanguage, lastUpdateMs, scriptScenes } = snapshot;
+  const popupSnapshots = usePopupSnapshots(popups);
+  const surfaces = useMemo((): ScriptSurface[] => [{ key: rootScriptInstance, session, snapshot },
+    ...popups.map(({ key, session }, index) => ({ key, session, snapshot: popupSnapshots[index]! }))],
+  [session, snapshot, popups, popupSnapshots]);
+  const scriptSurfaces = useMemo(() => new Map(surfaces.flatMap((surface) =>
+    [...surface.snapshot.scriptScenes.byKey].map(([key, placement]) => [key, { surface, placement }] as const))), [surfaces]);
+  useLayoutEffect(() => session.setPreview(preview), [session, preview]);
+  useLayoutEffect(() => {
+    if (!scriptSession) return;
+    const instances = [...scriptSurfaces.values()].map(({ surface, placement }): ScriptScreenInstance | ScriptFaceplateInstance => {
+      const { key, screen, rootItemId } = placement;
+      const base = {
+        key, sourcePath: screen.sourcePath, rootItemId,
+        snapshotItems: (itemId: string) => surface.session.snapshotItems(key, screen.sourcePath, itemId),
+        applyItemWrites: (writes: readonly ScriptItemWrite[]) => surface.session.applyItemWrites(key, writes),
+      };
+      if (placement.kind === "faceplate") return {
+        ...base, kind: "faceplate", tagScope: placement.tagScope, snapshotProperties: placement.snapshotProperties,
+      };
+      return {
+        ...base,
+        recordScriptResult: (target, result, completedAt) => surface.session.recordScriptResult(key, target, result, completedAt),
+        ...(live && key === surface.key && key !== rootScriptInstance && { onRetired: () => retirePopupTagScopes(live.store, key) }),
+      };
+    });
+    if (!scriptSurfaces.has(rootScriptInstance)) instances.unshift({ key: rootScriptInstance, sourcePath: screen.sourcePath, rootItemId: screen.root.id });
+    scriptSession.setInstances(instances);
+  }, [scriptSession, scriptSurfaces, screen.root.id, screen.sourcePath, live]);
+  const flashing = surfaces.some(({ snapshot }) => (snapshot.scene?.dependencies?.byFlash.size ?? 0) > 0);
   const { phases, reducedMotion } = useFlashClock(flashing, paused);
-  useEffect(() => session.setPhases(phases), [session, phases]);
+  useEffect(() => {
+    session.setPhases(phases);
+    for (const popup of popups) popup.session.setPhases(phases);
+  }, [session, popups, phases]);
   const { root, visibility } = useMemo(() => documentTree(screen.root, scene, preview), [screen.root, scene, preview]);
-  const indexed = useMemo(() => indexNodes(root), [root]);
+  const indexedRoot = useMemo(() => indexNodes(root), [root]);
+  const popupPreviews = useMemo(() => popups.map(({ key, session }) => {
+    const visibility = new Map<string, boolean>();
+    const prefix = JSON.stringify(["popup-tree", key]).slice(0, -1) + ",";
+    for (const [id, shown] of visibilityOverrides) {
+      if (!id.startsWith(prefix) || !id.endsWith("]")) continue;
+      const local = id.slice(prefix.length, -1);
+      try {
+        const key: unknown = JSON.parse(local);
+        if (typeof key === "string") visibility.set(key, shown);
+      } catch { /* An ordinary root item ID can contain punctuation. */ }
+    }
+    return { session, preview: { mode: previewMode, visibility } };
+  }), [popups, previewMode, visibilityOverrides]);
+  useLayoutEffect(() => {
+    for (const { session, preview } of popupPreviews) session.setPreview(preview);
+  }, [popupPreviews]);
+  const popupTrees = useMemo(() => popups.map((popup, index) => {
+    const popupPreview = popupPreviews[index]?.preview ?? scriptInitialPreview;
+    const { root, visibility } = documentTree(popup.screen.root, popupSnapshots[index]?.scene, popupPreview);
+    const localIds = new Map<string, string>();
+    function namespace(node: ScreenNode): ScreenNode {
+      const id = surfaceTreeId(popup.key, node.id);
+      localIds.set(id, node.id);
+      return { ...node, id, children: node.children.map(namespace) };
+    }
+    const namedRoot = namespace({ ...root, name: popup.caption || root.name });
+    const namespacedVisibility = new Map([...visibility].map(([id, value]) => [surfaceTreeId(popup.key, id), value]));
+    return { popup, root: namedRoot, localIds, visibility: namespacedVisibility, snapshot: popupSnapshots[index]! };
+  }), [popups, popupSnapshots, popupPreviews]);
+  const indexed = useMemo(() => [...indexedRoot, ...popupTrees.flatMap(({ root }) => indexNodes(root))], [indexedRoot, popupTrees]);
   const sourceNodes = useMemo(() => indexNodes(screen.root), [screen.root]);
   const treeById = useMemo(() => new Map(indexed.map((entry) => [entry.node.id, entry])), [indexed]);
-  const [selectedId, setSelectedId] = useState(requestedItem ?? screen.root.id);
+  const [selectedId, setSelectedId] = useState(requestedItem?.id ?? screen.root.id);
   const [expanded, setExpanded] = useState(() => new Set([
     ...indexed.filter(({ node }) => node.kind === "screen" || node.kind === "layer").map(({ node }) => node.id),
-    ...treeById.get(requestedItem ?? screen.root.id)?.ancestors ?? [],
+    ...treeById.get(requestedItem?.id ?? screen.root.id)?.ancestors ?? [],
   ]));
   const [showHidden, setShowHidden] = useState(false);
   const [sidebar, setSidebar] = useState<"objects" | "tags">("objects");
@@ -438,11 +685,75 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   const [stretchEmbeds, setStretchEmbeds] = useState(false);
   const [language, setLanguage] = useState<string>();
   const [imageIssues, setImageIssues] = useState<readonly ViewIssue[]>([]);
-  const [reveal, setReveal] = useState<{ id: string } | null>(requestedItem ? { id: requestedItem } : null);
+  const [reveal, setReveal] = useState<{ id: string } | null>(requestedItem ?? null);
+  const [appliedRequest, setAppliedRequest] = useState(requestedItem);
+  const [problemRequest, setProblemRequest] = useState<{ id: string }>();
+  if (appliedRequest !== requestedItem) {
+    setAppliedRequest(requestedItem);
+    if (requestedItem) {
+      setSidebar("objects");
+      setSelectedId(requestedItem.id);
+      const ancestors = treeById.get(requestedItem.id)?.ancestors ?? [];
+      setExpanded((previous) => new Set([...previous, ...ancestors]));
+      setReveal(requestedItem);
+    }
+  }
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const tree = useRef<HTMLDivElement>(null);
   const selected = treeById.get(selectedId)?.node ?? root;
-  const selectedView = scene?.byId.get(selected.id);
+  const selectedPopup = popupTrees.find(({ localIds }) => localIds.has(selected.id));
+  const selectedScene = selectedPopup ? selectedPopup.snapshot.scene : scene;
+  const selectedLocalId = selectedPopup?.localIds.get(selected.id) ?? selected.id;
+  const selectedScreen = selectedPopup?.popup.screen ?? screen;
+  const selectedView = selectedScene?.byId.get(selectedLocalId);
+  const selectedSource = selectedView?.item.sourcePath ?? selectedScreen.sourcePath;
+  const sourceScripts = scriptCatalog?.screens.get(selectedSource) ?? scriptCatalog?.faceplates.get(selectedSource);
+  const sourceItemId = selectedView?.item.id ?? selectedLocalId;
+  const definitionPath = selectedView?.item.faceplate?.definitionPath ?? selected.faceplate?.path;
+  const faceplateScripts = definitionPath ? scriptCatalog?.faceplates.get(definitionPath) : undefined;
+  const selectedEvents = [
+    ...(sourceScripts?.events.filter((handler) => handler.itemId === sourceItemId) ?? []),
+    ...(faceplateScripts?.events.filter((handler) => handler.itemId === faceplateScripts.rootItemId) ?? []),
+  ];
+  const scriptBadges = useMemo(() => {
+    const badges = new Map<string, ScriptProblemRow>();
+    for (const problem of scriptProblems) {
+      const { target } = problem;
+      if (!target || (!problem.stopped && problem.code !== "script-will-stop")) continue;
+      if (problem.stopped && (!target.instanceKey || !stoppedProblemIds.has(problem.id))) continue;
+      const key = JSON.stringify([target.sourcePath, target.itemId, problem.stopped ? target.instanceKey : null]);
+      if (problem.stopped || !badges.has(key)) badges.set(key, problem);
+    }
+    return badges;
+  }, [scriptProblems, stoppedProblemIds]);
+  const badge = useCallback((path: string, itemId: string, name: string, options: {
+    canvas: boolean; instanceKey?: string | undefined; definitionPath?: string | undefined;
+    embedded?: ScriptScenePlacement | undefined;
+  }) => {
+    const { canvas, instanceKey, definitionPath, embedded } = options;
+    const problem = (instanceKey && scriptBadges.get(JSON.stringify([path, itemId, instanceKey])))
+      || (embedded?.kind === "faceplate" && scriptBadges.get(JSON.stringify([embedded.screen.sourcePath, embedded.rootItemId, embedded.key])))
+      || scriptBadges.get(JSON.stringify([path, itemId, null])) || (definitionPath
+        ? scriptBadges.get(JSON.stringify([definitionPath, definitionPath, null])) : undefined);
+    if (!problem) return null;
+    const label = problem.stopped ? text.scripts.stopped : text.scripts.willStop;
+    return <button type="button" data-script-badge={problem.stopped ? "stopped" : "warning"}
+      className={`screen-inspector__script-badge${canvas ? " screen-inspector__script-badge--canvas" : ""}`}
+      aria-label={text.scripts.openProblem(name, label)} title={label} onClick={(event) => {
+        event.stopPropagation();
+        setProblemRequest({ id: problem.id });
+      }}>
+      <span aria-hidden="true">!</span>
+    </button>;
+  }, [scriptBadges]);
+  const renderSurfaceBadge = useCallback((surface: SceneSession, { id, item }: ViewNode) => {
+    const { scriptScenes } = surface.getSnapshot();
+    return badge(item.sourcePath, item.id, item.name, {
+      canvas: true, definitionPath: item.faceplate?.definitionPath,
+      instanceKey: scriptScenes.byNode.get(id)?.key, embedded: scriptScenes.byContainer.get(id),
+    });
+  }, [badge]);
+  const renderCanvasBadge = useCallback((node: ViewNode) => renderSurfaceBadge(session, node), [renderSurfaceBadge, session]);
   const counts = useMemo(() => {
     const items = sourceNodes.filter(({ node }) => node.kind === "item");
     const groups = sourceNodes.filter(({ node }) => node.kind === "group");
@@ -463,11 +774,12 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     if (!reveal || !tree.current) return;
     const row = rows.current.get(reveal.id);
     if (!row) return;
+    if (reveal === requestedItem) row.focus();
     const frame = tree.current.getBoundingClientRect();
     const button = row.getBoundingClientRect();
     if (button.top < frame.top) tree.current.scrollTop += button.top - frame.top;
     if (button.bottom > frame.bottom) tree.current.scrollTop += button.bottom - frame.bottom;
-  }, [reveal]);
+  }, [reveal, requestedItem]);
 
   function toggle(id: string): void {
     setExpanded((previous) => {
@@ -493,8 +805,51 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
     setReveal({ id: entry.node.id });
   }, []);
 
-  const writeTag = useCallback((ref: TagRef, value: string): WriteResult =>
-    live?.store.write(ref, value, "io-field") ?? { ok: false, error: "No tag simulator is open." }, [live]);
+  const writeTag = useCallback((ref: TagRef, value: string): WriteResult & { changed?: boolean } => {
+    if (!live) return { ok: false, error: scriptUiText.noTagSimulator };
+    const previous = live.store.read(ref)?.value;
+    const result = live.store.write(ref, value, "io-field");
+    return result.ok ? { ...result, changed: !Object.is(previous, live.store.read(ref)?.value) } : result;
+  }, [live]);
+  const dispatchScriptEvent = useCallback((surface: SceneSession, id: string, event: ScriptSceneEvent): void => {
+    if (scriptPausing || !scriptSession) return;
+    const { scene, scriptScenes } = surface.getSnapshot();
+    const item = scene?.byId.get(id)?.item;
+    const placement = scriptScenes.byNode.get(id);
+    if (!item || !placement) return;
+    if (event.name === "InputFinished") {
+      const state = live?.store.read(event.ref);
+      if (state) scriptSession.invokeEvent(placement.key, item.id, event.name, [state.value]);
+    } else {
+      scriptSession.invokeEvent(placement.key, item.id, event.name, event.args);
+      const embedded = scriptScenes.byContainer.get(id);
+      if (embedded?.kind === "faceplate") scriptSession.invokeEvent(embedded.key, embedded.rootItemId, event.name, event.args);
+    }
+  }, [live, scriptPausing, scriptSession]);
+  const onScriptEvent = useCallback((id: string, event: ScriptSceneEvent) =>
+    dispatchScriptEvent(session, id, event), [dispatchScriptEvent, session]);
+  const isScriptFocusTarget = useCallback(({ item, embed }: ViewNode): boolean => {
+    const owner = (item.dialect === "faceplate" ? scriptCatalog?.faceplates : scriptCatalog?.screens)?.get(item.sourcePath);
+    const faceplate = embed?.faceplate && scriptCatalog?.faceplates.get(embed.screen.sourcePath);
+    function hasKeyHandler(events: readonly ScriptEvent[] | undefined, itemId: string): boolean {
+      return events?.some((event) =>
+        event.itemId === itemId && (event.event === "KeyDown" || event.event === "KeyUp")) === true;
+    }
+    return hasKeyHandler(owner?.events, item.id) || (faceplate !== undefined && hasKeyHandler(faceplate.events, faceplate.rootItemId));
+  }, [scriptCatalog]);
+  function navigateToProblem(target: ScriptProblemTarget): void {
+    const entry = target.instanceKey && scriptSurfaces.get(target.instanceKey);
+    if (entry && entry.placement.screen.sourcePath === target.sourcePath) {
+      const { placement, surface } = entry;
+      const id = target.itemId === placement.rootItemId ? placement.containerId ?? placement.rootItemId
+        : placement.items.find(({ item }) => item.id === target.itemId)?.id;
+      if (id !== undefined) {
+        selectRenderItem(surfaceTreeId(surface.key, id));
+        return;
+      }
+    }
+    navigateToScript(target);
+  }
   const scope = live?.store.screenScope(screen.sourcePath) ?? "";
 
   const reportImageIssues = useCallback((issues: readonly ViewIssue[]) => {
@@ -510,8 +865,31 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
   });
 
   const activeLanguage = bundleLanguage ?? language ?? scene?.screen.languages[0] ?? "";
+  const popupInteractions = useMemo(() => new Map(popups.map(({ key, session: surface }) => [key, {
+    selectItem: (id: string) => selectRenderItem(surfaceTreeId(key, id)),
+    onScriptEvent: (id: string, event: ScriptSceneEvent) => dispatchScriptEvent(surface, id, event),
+    renderScriptBadge: (node: ViewNode) => renderSurfaceBadge(surface, node),
+  }])), [dispatchScriptEvent, popups, renderSurfaceBadge, selectRenderItem]);
+  const popupCanvases: ScriptPopupSurface[] = popupTrees.flatMap(({ popup, snapshot }) => {
+    if (!snapshot.scene) return [];
+    const interaction = popupInteractions.get(popup.key)!;
+    return [{
+      key: popup.key, caption: popup.caption, left: popup.left, top: popup.top, hideCloseButton: popup.hideCloseButton,
+      canvas: {
+        scene: snapshot.scene, language: snapshot.language ?? activeLanguage,
+        selection: selectedPopup?.popup.key === popup.key ? selectedLocalId : null,
+        selectItem: interaction.selectItem,
+        highlightFallbacks, stretchEmbeds, showHidden: outlineHidden,
+        onWriteTag: live && writeTag,
+        focusRequest: scriptFocus?.surfaceKey === popup.key ? scriptFocus.request : undefined,
+        onScriptEvent: scriptRunning ? interaction.onScriptEvent : undefined,
+        isScriptFocusTarget: scriptRunning ? isScriptFocusTarget : undefined,
+        renderScriptBadge: scriptBadges.size > 0 ? interaction.renderScriptBadge : undefined,
+      },
+    }];
+  });
   const wireframeView = (overlay: boolean) => (
-    <Wireframe screen={screen} nodes={indexed} visibility={visibility} selected={selected} showHidden={outlineHidden}
+    <Wireframe screen={screen} nodes={indexedRoot} visibility={visibility} selected={selected} showHidden={outlineHidden}
       overlay={overlay} onSelect={({ node }) => selectRenderItem(node.id)} />
   );
 
@@ -525,7 +903,7 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
         </p>
         <label>
           {text.preview}
-          <select aria-label={text.preview} value={previewMode}
+          <select aria-label={text.preview} value={previewMode} disabled={scriptRunning}
             onChange={(event) => setPreviewMode(event.currentTarget.value === "at-rest" ? "at-rest" : "editor")}>
             <option value="editor">{text.editor}</option>
             <option value="at-rest">{text.atRest}</option>
@@ -577,7 +955,12 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
         )}
       </div>
       {live && <SimulatorControls key={scope} store={live.store} scope={scope} scenarios={scenarios}
-        scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} lastUpdateMs={lastUpdateMs} />}
+        scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} lastUpdateMs={lastUpdateMs}
+        roleChoices={scriptCatalog?.roleNames ?? noScriptRoles} loginRequest={loginRequest} onDismissLogin={onDismissLogin}
+        onResetScripts={scriptSession && (() => {
+          for (const { session } of surfaces) session.clearScriptValues();
+          scriptSession.resetFromStore();
+        })} />}
       <div className="screen-inspector__layout">
         <section className="screen-inspector__panel" aria-label={text.objectTree}>
           {live ? <div className="screen-inspector__property-choices" role="group" aria-label="Screen sidebar">
@@ -610,11 +993,41 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
                 onSelect={(node) => setSelectedId(node.id)}
                 onToggle={toggle}
                 onVisibility={setObjectVisibility}
+                {...(scriptBadges.size > 0 && { renderBadge: (node: ScreenNode) => {
+                  const item = scene?.byId.get(node.id)?.item;
+                  const path = item?.sourcePath ?? screen.sourcePath;
+                  const itemId = item?.id ?? node.id;
+                  return badge(path, itemId, node.name, {
+                    canvas: false, definitionPath: item?.faceplate?.definitionPath ?? node.faceplate?.path ?? undefined,
+                    instanceKey: scriptScenes.byNode.get(node.id)?.key ??
+                      (node.id === root.id ? rootScriptInstance : undefined),
+                    embedded: scriptScenes.byContainer.get(node.id),
+                  });
+                } })}
                 onRow={(id, row) => {
                   if (row) rows.current.set(id, row);
                   else rows.current.delete(id);
                 }}
               />
+              {popupTrees.map(({ popup, root, localIds, visibility, snapshot }) => (
+                <ObjectBranch key={popup.key} node={root} selected={selected.id} expanded={expanded} visibility={visibility}
+                  onSelect={(node) => setSelectedId(node.id)} onToggle={toggle} onVisibility={setObjectVisibility}
+                  {...(scriptBadges.size > 0 && { renderBadge: (node: ScreenNode) => {
+                    const id = localIds.get(node.id);
+                    const item = id === undefined ? undefined : snapshot.scene?.byId.get(id)?.item;
+                    const path = item?.sourcePath ?? popup.screen.sourcePath;
+                    return badge(path, item?.id ?? id ?? popup.screen.root.id, node.name, {
+                      canvas: false, definitionPath: item?.faceplate?.definitionPath,
+                      instanceKey: id === popup.screen.root.id ? popup.key
+                        : id === undefined ? undefined : snapshot.scriptScenes.byNode.get(id)?.key,
+                      embedded: id === undefined ? undefined : snapshot.scriptScenes.byContainer.get(id),
+                    });
+                  } })}
+                  onRow={(id, row) => {
+                    if (row) rows.current.set(id, row);
+                    else rows.current.delete(id);
+                  }} />
+              ))}
             </ul>
           </div>}
         </section>
@@ -622,18 +1035,25 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
           <h3>{scene ? text.render.heading : text.wireframe}</h3>
           {scene ? (
             <RenderViewport width={scene.screen.width} height={scene.screen.height}
-              overlay={wireframe ? wireframeView(true) : null}>
-              <ScreenScene scene={scene} language={activeLanguage} selection={selected.id}
+              overlay={wireframe ? wireframeView(true) : null}
+              foreground={<ScriptPopupLayer popups={popupCanvases} onClose={onClosePopup} />}>
+              <ScreenScene scene={scene} language={activeLanguage} selection={selectedPopup ? null : selected.id}
                 selectItem={selectRenderItem} highlightFallbacks={highlightFallbacks}
                 stretchEmbeds={stretchEmbeds} showHidden={outlineHidden} onImageIssues={reportImageIssues}
-                onWriteTag={live && writeTag} />
+                onWriteTag={live && writeTag}
+                renderScriptBadge={scriptBadges.size > 0 ? renderCanvasBadge : undefined}
+                focusRequest={scriptFocus?.surfaceKey === rootScriptInstance ? scriptFocus.request : undefined}
+                isScriptFocusTarget={scriptRunning ? isScriptFocusTarget : undefined}
+                onScriptEvent={scriptRunning ? onScriptEvent : undefined} />
             </RenderViewport>
           ) : <div className="screen-inspector__stage">{wireframeView(false)}</div>}
         </section>
         <section className="screen-inspector__panel" aria-label={text.objectProperties}>
           <h3>{text.properties}</h3>
           <Properties node={selected} faceplates={faceplates} view={selectedView}
-            screen={selected.id === root.id ? scene?.screen : undefined}
+            screen={selectedLocalId === selectedScreen.root.id ? selectedScene?.screen : undefined}
+            events={selectedEvents}
+            scriptRuns={selectedScene?.scriptResults?.get(selectedLocalId)?.values}
             onSelectTag={live ? (ref) => {
               setSelectedTag(live.store.resolve(ref));
               setUsage(undefined);
@@ -643,8 +1063,10 @@ function ScreenDocument({ screen, faceplates, model, entries, sourceIssues, reso
       </div>
       {scene && (
         <RenderProblems scene={scene} imageIssues={currentImageIssues} selectItem={selectRenderItem}
-          sourceIssues={sourceIssues} />
+          sourceIssues={sourceIssues} scriptProblems={scriptProblems} {...(problemRequest && { problemRequest })}
+          navigateScriptProblem={(problem) => { if (problem.target) navigateToProblem(problem.target); }} />
       )}
+      {scriptTrace && <ScriptTracePanel entries={scriptTrace} />}
       {live && <SimulatorWriteLog store={live.store} />}
       {screen.diagnostics.length > 0 && (
         <details className="screen-inspector__diagnostics">
@@ -670,13 +1092,16 @@ function saveModel(screen: RenderScreen) {
 }
 
 export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
-  sourceIssues = noSourceIssues, resolveProperties, live, tagTables = noTagTables, scenarios = noScenarios,
+  sourceIssues = noSourceIssues, scriptCatalog, desktopProduced = false, resolveProperties, live,
+  tagTables = noTagTables, scenarios = noScenarios,
   scenarioReplay, schemaVersion = "0.1" }: {
   screens: readonly ScreenView[];
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
   model?: RenderModel;
   entries?: ReadonlyMap<string, BundleEntry>;
   sourceIssues?: readonly { path: string; message: string }[];
+  scriptCatalog?: ScriptCatalog;
+  desktopProduced?: boolean;
   resolveProperties?: ResolveRenderProperties;
   live?: LiveResolver;
   tagTables?: readonly BundleTagTable[];
@@ -686,10 +1111,191 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
 }) {
   const headingId = useId();
   const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
-  const [requestedItem, setRequestedItem] = useState<string>();
+  const [requestedItem, setRequestedItem] = useState<{ id: string }>();
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
   const [paused, setPaused] = useState(false);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
+  const screenRootIds = useMemo(() => new Map([
+    ...screens.map(({ sourcePath, root }) => [sourcePath, root.id] as const),
+    ...[...scriptCatalog?.faceplates ?? []].map(([path, { rootItemId }]) => [path, rootItemId] as const),
+  ]), [screens, scriptCatalog]);
+  const [navigationScene, setNavigationScene] = useState<{ sourcePath: string; session: SceneSession }>();
+  const rootSession = useMemo(() => navigationScene?.sourcePath === active?.sourcePath && navigationScene
+    ? navigationScene.session
+    : sceneSession(model?.screens.find(({ sourcePath }) => sourcePath === active?.sourcePath),
+      model, entries, screenRootIds, resolveProperties, live),
+  [navigationScene, active?.sourcePath, model, entries, screenRootIds, resolveProperties, live]);
+  const [popups, setPopups] = useState<readonly OpenPopup[]>([]);
+  const currentPopups = useRef<readonly OpenPopup[]>([]);
+  const nextPopup = useRef(0);
+  const [scriptFocus, setScriptFocus] = useState<{ surfaceKey: string; request: ScreenSceneFocusRequest }>();
+  const [loginRequest, setLoginRequest] = useState<object>();
+  const onDismissLogin = useCallback((request: object) => {
+    setLoginRequest((pending) => pending === request ? undefined : pending);
+  }, []);
+  const onClosePopup = useCallback((key: string) => {
+    const closed = currentPopups.current.find((popup) => popup.key === key);
+    if (!closed) return;
+    closed.session.detach();
+    currentPopups.current = currentPopups.current.filter((popup) => popup.key !== key);
+    setPopups(currentPopups.current);
+  }, []);
+  const scriptSession = useMemo(() => live && scriptCatalog?.modules.size ? new ScriptSession({
+    catalog: scriptCatalog, store: live.store, tables: tagTables, desktopProduced,
+  }) : undefined, [live, scriptCatalog, tagTables, desktopProduced]);
+  useEffect(() => {
+    scriptSession?.connect();
+    return () => scriptSession?.disconnect();
+  }, [scriptSession]);
+  const scriptState = useSyncExternalStore<ReturnType<ScriptSession["getSnapshot"]> | undefined>(
+    scriptSession?.subscribe ?? absentScriptSubscription,
+    scriptSession?.getSnapshot ?? absentScriptState,
+    scriptSession?.getSnapshot ?? absentScriptState,
+  );
+  const scriptRunning = scriptState?.mode === "run";
+  const staticProblems = useMemo((): ScriptProblemRow[] => {
+    if (!scriptCatalog) return [];
+    const sourceProblems: ScriptProblemRow[] = scriptCatalog.diagnostics.map(({ code, path, message }, index) => ({
+      id: `script-source-${index}`, code, severity: code === "orphan-script-module" ? "info" : "error",
+      message: `${path} · ${message}`, count: 1, stopped: false,
+    }));
+    const gaps = scriptCatalog.apiInventory.scripts.flatMap((script, index) => {
+      if (!script.willStop) return [];
+      const members = script.uses.filter(({ classification }) => classification === "gap" || classification === "unknown");
+      return script.targets.map((target, targetIndex): ScriptProblemRow => ({
+        id: `script-static-${index}-${targetIndex}`, code: "script-will-stop", severity: "warning", count: 1, stopped: false,
+        message: text.scripts.unsupportedApis(members.map(({ api }) => api)), target,
+        ...(script.functionName !== null && { script: script.functionName }),
+      }));
+    });
+    return [...sourceProblems, ...gaps];
+  }, [scriptCatalog]);
+  const scriptProblems = useMemo(() => [...staticProblems, ...scriptState?.problems ?? []], [staticProblems, scriptState?.problems]);
+
+  function routeScriptUi(origin: ScriptUiOrigin, effects: readonly ScriptUiEffect[]): readonly ScriptUiProblem[] {
+    let activeSession = rootSession;
+    function currentMounts(): ScriptSurfaces {
+      const open = [{ key: rootScriptInstance, session: activeSession }, ...currentPopups.current];
+      return new Map(open.flatMap(({ key, session }) => {
+        const snapshot = session.getSnapshot();
+        const surface = { key, session, snapshot };
+        return [...snapshot.scriptScenes.byKey].map(([key, placement]) => [key, { surface, placement }] as const);
+      }));
+    }
+    const originalMounts = currentMounts();
+    const caller = originalMounts.get(origin.instanceKey);
+    if (!caller || caller.placement.screen.sourcePath !== origin.sourcePath) return [];
+    function mountPath(entry: ScriptScenePlacement, mounts = originalMounts): string {
+      if (entry.parentKey === undefined) return currentPopups.current.find(({ key }) => key === entry.key)?.path ?? "/";
+      const parent = mounts.get(entry.parentKey);
+      const container = entry.containerId && parent?.surface.snapshot.scene?.byId.get(entry.containerId);
+      return parent && container ? scriptObjectPath(container.item.name, mountPath(parent.placement, mounts)) : "/";
+    }
+    function findObject(path: string) {
+      const mounted = currentMounts();
+      const placements = new Map([...mounted].map(([key, { placement }]) => [key, placement]));
+      const uniform = uniformScriptObjectPath(path);
+      let found: ReturnType<typeof resolveScriptSceneItem> = undefined;
+      if (uniform.startsWith("/")) {
+        const absolute = scriptObjectPath(uniform);
+        const popup = currentPopups.current.filter(({ path }) => absolute.startsWith(`${path}/`))
+          .sort((left, right) => right.path.length - left.path.length)[0];
+        if (popup) {
+          found = resolveScriptSceneItem(placements, popup.key, absolute.slice(popup.path.length + 1));
+          if (!found) return undefined;
+        }
+      }
+      found ??= resolveScriptSceneItem(placements, origin.instanceKey, uniform);
+      const surface = found && mounted.get(found.placement.key)?.surface;
+      return surface && found ? { ...found, surface } : undefined;
+    }
+    const callerPath = mountPath(caller.placement);
+    const branchPath = currentPopups.current.find(({ key }) => key === caller.surface.key)?.path ?? "/";
+    const problems: ScriptUiProblem[] = [];
+    let rootPath = activePath;
+    const openedInBatch = new Set<string>();
+    function closePopup(popup: OpenPopup) {
+      onClosePopup(popup.key);
+      if (live && openedInBatch.has(popup.key)) retirePopupTagScopes(live.store, popup.key);
+    }
+    for (const effect of effects) {
+      if (effect.kind === "changeScreen" || effect.kind === "openPopup") {
+        let popupPath: string | undefined;
+        if (effect.kind === "openPopup") {
+          if (!effect.name || /^(?:\.|\.\.)$|[/\\]/.test(effect.name)) {
+            problems.push({ code: "invalid-popup-name", message: scriptUiText.invalidPopupName });
+            continue;
+          }
+          const parent = effect.parentScreenPath
+            ? scriptObjectPath(effect.parentScreenPath, callerPath, branchPath).replace(/\/Screen$/, "") || "/" : "/";
+          const mounts = currentMounts();
+          if (effect.parentScreenPath && ![...mounts.values()].some(({ placement }) => mountPath(placement, mounts) === parent)) {
+            problems.push({ code: "popup-parent-not-found", message: scriptUiText.popupParentNotFound(effect.parentScreenPath) });
+            continue;
+          }
+          popupPath = scriptObjectPath(effect.name, parent);
+          const prior = currentPopups.current.find((popup) => popup.path === popupPath);
+          if (prior) {
+            if (effect.toggleOpen) closePopup(prior);
+            continue;
+          }
+        }
+        const target = model && resolveScreen(model.screens, caller.placement.screen, effect.screen);
+        const screenView = target && screens.find(({ sourcePath }) => sourcePath === target.sourcePath);
+        if (!target || !screenView) {
+          problems.push({ code: "screen-not-in-bundle", message: scriptUiText.screenNotInBundle(effect.screen) });
+          continue;
+        }
+        if (effect.kind === "changeScreen") {
+          if (!effect.window) {
+            if (rootPath === target.sourcePath) continue;
+            rootPath = target.sourcePath;
+            activeSession = sceneSession(target, model, entries, screenRootIds, resolveProperties, live);
+            activeSession.setPreview({ mode: "at-rest", visibility: new Map() });
+            setNavigationScene({ sourcePath: target.sourcePath, session: activeSession });
+            setScriptFocus(undefined);
+            setRequestedItem(undefined);
+            setActivePath(target.sourcePath);
+          } else {
+            const resolved = findObject(effect.window);
+            if (resolved?.node.item.kind === "window") {
+              resolved.surface.session.changeWindow(resolved.placement.key, resolved.node.id, target);
+            } else problems.push({ code: "screen-window-not-found", message: scriptUiText.screenWindowNotFound(effect.window) });
+          }
+          continue;
+        }
+        if (popupPath === undefined) continue;
+        const key = `popup:${++nextPopup.current}`;
+        const { caption, left, top, hideCloseButton } = effect;
+        const session = sceneSession(target, model, entries, screenRootIds, resolveProperties, live, key);
+        session.setPreview({ mode: "at-rest", visibility: new Map() });
+        openedInBatch.add(key);
+        currentPopups.current = [...currentPopups.current, {
+          key, path: popupPath, screen: screenView, caption, left, top, hideCloseButton, session,
+        }];
+        setPopups(currentPopups.current);
+      } else if (effect.kind === "closePopup") {
+        const path = scriptObjectPath(effect.path, callerPath, branchPath);
+        const popup = currentPopups.current.find((entry) => entry.path === path);
+        if (popup) closePopup(popup);
+        else problems.push({ code: "popup-not-found", message: scriptUiText.popupNotFound(effect.path) });
+      } else if (effect.kind === "language") {
+        const language = effect.lcid > 0 && caller.placement.screen.languages.find((culture) => languageId(culture) === effect.lcid);
+        if (language) live?.store.setLanguage(language);
+        else problems.push({ code: "unknown-language", message: scriptUiText.unknownLanguage(effect.lcid) });
+      } else if (effect.kind === "login") {
+        setLoginRequest({});
+      } else if (effect.kind === "focus") {
+        const resolved = findObject(effect.path);
+        if (resolved && scriptNodeOperable(resolved.node)) {
+          setScriptFocus({ surfaceKey: resolved.surface.key, request: { nodeId: resolved.node.id } });
+        } else problems.push({ code: "script-focus-target", message: scriptUiText.cannotFocusItem(effect.path) });
+      }
+    }
+    return problems;
+  }
+  useLayoutEffect(() => { scriptSession?.setUiEffectHandler(routeScriptUi); });
+
   if (!active) return null;
   const renderScreen = model?.screens.find(({ sourcePath }) => sourcePath === active.sourcePath);
   const names = new Set<string>();
@@ -697,6 +1303,30 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   for (const { name } of screens) {
     if (names.has(name)) ambiguousNames.add(name);
     else names.add(name);
+  }
+  function navigateToItem(screenPath: string, id: string) {
+    setScriptFocus(undefined);
+    if (screenPath !== active?.sourcePath) setNavigationScene(undefined);
+    setActivePath(screenPath);
+    setRequestedItem({ id });
+  }
+  function navigateToScript(target: ScriptApiTarget) {
+    if (target.kind === "screen") {
+      navigateToItem(target.sourcePath, target.itemId);
+      return;
+    }
+    if (!model) return;
+    const renderScreens = renderScreen ? [renderScreen, ...model.screens.filter((entry) => entry !== renderScreen)] : model.screens;
+    for (const screen of renderScreens) {
+      const scene = buildViewScene(screen, model, entries, resolveProperties, { mode: previewMode, visibility: new Map() });
+      const match = [...scene.byId.values()].find((node) =>
+        (node.item.sourcePath === target.sourcePath && node.item.id === target.itemId) ||
+        (target.itemId === target.sourcePath && node.embed?.screen.sourcePath === target.sourcePath));
+      if (match) {
+        navigateToItem(screen.sourcePath, match.id);
+        return;
+      }
+    }
   }
 
   return (
@@ -707,6 +1337,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
           <label>
             {text.screen}
             <select aria-label={text.screen} value={active.sourcePath} onChange={(event) => {
+              setScriptFocus(undefined);
+              setNavigationScene(undefined);
               setActivePath(event.currentTarget.value);
               setRequestedItem(undefined);
             }}>
@@ -722,14 +1354,22 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
           <button type="button" onClick={() => saveModel(renderScreen)}>{text.render.saveModel}</button>
         )}
       </div>
-      <ScreenDocument screen={active} faceplates={faceplates} model={model}
-        entries={entries} sourceIssues={sourceIssues} resolveProperties={resolveProperties} live={live} tagTables={tagTables}
-        previewMode={previewMode}
-        scenarios={scenarios} scenarioReplay={scenarioReplay} schemaVersion={schemaVersion} requestedItem={requestedItem} navigate={(use) => {
-          setRequestedItem(use.id);
-          setActivePath(use.screenPath);
-        }}
+      {scriptSession && scriptState && <ScriptRunControls session={scriptSession} state={scriptState} />}
+      <ScreenDocument screen={active} session={rootSession} faceplates={faceplates} model={model}
+        entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
+        scriptSession={scriptSession} scriptRunning={scriptRunning} scriptPausing={scriptState?.pausing === true}
+        popups={popups} onClosePopup={onClosePopup} scriptFocus={scriptFocus}
+        loginRequest={loginRequest} onDismissLogin={onDismissLogin}
+        scriptProblems={scriptProblems} stoppedProblemIds={scriptState?.stoppedProblemIds ?? noStoppedScriptProblems}
+        scriptTrace={scriptState?.trace} navigateToScript={navigateToScript}
+        live={live} tagTables={tagTables}
+        previewMode={scriptRunning ? "at-rest" : previewMode}
+        scenarios={scenarios} scenarioReplay={scenarioReplay} schemaVersion={schemaVersion}
+        requestedItem={requestedItem} navigate={(use) => navigateToItem(use.screenPath, use.id)}
         setPreviewMode={setPreviewMode} paused={paused} setPaused={setPaused} key={active.sourcePath} />
+      {scriptCatalog?.apiInventory && scriptCatalog.modules.size > 0 && (
+        <ScriptInventoryPanel inventory={scriptCatalog.apiInventory} onSelect={navigateToScript} />
+      )}
     </section>
   );
 }

@@ -1,7 +1,8 @@
 import type { BundleListsIndex, BundleTagTable } from "../../bundle/types";
+import { scriptItemRenderValue } from "../../scripts/scriptItemValues";
 import type { RawProperties, RenderBindingInput, RenderDiagnostic, ResolvedRenderProperties } from "../normalize/types";
 import { evaluateBinding } from "./evaluate";
-import type { Binding, BindingEvaluation, Converter, InterfaceValue, RangeRow, SingleBitRow, TagLookup } from "./evaluate";
+import type { Binding, BindingEvaluation, Converter, InterfaceValue, RangeRow, ScriptResult, SingleBitRow, TagLookup } from "./evaluate";
 import { bindingField as field } from "./bindingField";
 import { readExpressionTable, readExpressionValue } from "./expressionBindings";
 import { createExpressionTagResolver, expressionPropertyName, type ExpressionTagResolver } from "./expressionTags";
@@ -13,7 +14,7 @@ import { createFaceplateTagValues, createScreenTagLookup, record, stringValue } 
 import type { TagRef, TagStore } from "./tagStore";
 
 export { evaluateBinding } from "./evaluate";
-export type { Binding, BindingEvaluation, TagLookup, TagSample, TagValue } from "./evaluate";
+export type { Binding, BindingEvaluation, ScriptResult, TagLookup, TagSample, TagValue } from "./evaluate";
 
 export interface FaceplateTagContext {
   sourcePath: string;
@@ -26,12 +27,14 @@ export type AtRestResolver = (input: RenderBindingInput, instance?: FaceplateTag
 export interface LiveResolver {
   readonly store: TagStore;
   resolve(input: RenderBindingInput, instance: FaceplateTagContext | undefined,
-    onRead: (ref: TagRef) => void, readInterface?: ReadInterface, phases?: FlashPhases): ResolvedRenderProperties;
+    onRead: (ref: TagRef) => void, readInterface?: ReadInterface, phases?: FlashPhases,
+    readScriptResult?: ReadScriptResult): ResolvedRenderProperties;
   readInterface(input: RenderBindingInput, upstreamScope: string, name: string, value: unknown,
     dataType: string | undefined, onRead: (ref: TagRef) => void): InterfaceValue | undefined;
 }
 
 export type ReadInterface = (name: string, onRead: (ref: TagRef) => void) => InterfaceValue | undefined;
+export type ReadScriptResult = (property: string) => ScriptResult | undefined;
 
 interface CompiledProperty {
   property: string;
@@ -44,6 +47,7 @@ interface ResourceListBinding {
   reference: ResourceListReference;
   name?: string;
   input?: unknown;
+  fallbackForScript?: true;
 }
 
 const expressionTags = new WeakMap<readonly unknown[], ExpressionTagResolver>();
@@ -76,8 +80,10 @@ function compileProperties({ raw, dialect, converters, localTags }: RenderBindin
   });
   if (live && raw.ObjectType === "HmiSymbolicIOField") {
     const reference = listReference(raw.ResourceList);
+    const scriptText = properties.some(({ property, binding }) => property === "Text" && binding.kind === "script");
     if (reference !== undefined) properties.push({
-      property: "Text", binding: { kind: "resource-list", reference, input: field(raw, "ProcessValue") ?? 0 },
+      property: "Text", binding: { kind: "resource-list", reference, input: field(raw, "ProcessValue") ?? 0,
+        ...(scriptText && { fallbackForScript: true }) },
     });
   }
   return properties;
@@ -96,7 +102,8 @@ function bindingCompiler(live = false) {
 
 function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLookup, live = false,
   readInterface?: (name: string) => InterfaceValue | undefined, phases?: FlashPhases,
-  lists?: { index?: BundleListsIndex | null | undefined; language: string }): ResolvedRenderProperties &
+  lists?: { index?: BundleListsIndex | null | undefined; language: string },
+  readScriptResult?: ReadScriptResult): ResolvedRenderProperties &
     { results?: Readonly<Record<string, BindingEvaluation>> } {
   if (!properties.length) return { overrides: {} };
   const overrides = new Map<string, unknown>();
@@ -104,12 +111,16 @@ function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLooku
   const diagnostics: RenderDiagnostic[] = [];
   for (const { property, binding, diagnostic } of properties) {
     if (diagnostic) diagnostics.push(diagnostic);
+    const fallbackForScript = binding.kind === "resource-list" && binding.fallbackForScript;
+    if (fallbackForScript && results.get(property)?.status === "resolved") continue;
     const result = binding.kind === "resource-list"
       ? evaluateList(binding, property, tags, results.get("ProcessValue"), lists)
-      : evaluateBinding(binding, tags, live, readInterface, phases);
-    results.set(property, result);
-    if (result.status === "resolved") overrides.set(property, result.value);
-    else {
+      : evaluateBinding(binding, tags, live, readInterface, phases,
+        binding.kind === "script" ? readScriptResult?.(property) : undefined);
+    if (!fallbackForScript) results.set(property, result);
+    if (result.status === "resolved") {
+      overrides.set(property, result.strategy === "script" ? scriptItemRenderValue(property, result.value) : result.value);
+    } else if (result.status === "unresolved") {
       overrides.delete(property);
       diagnostics.push({ code: result.code, message: result.message, property });
     }
@@ -150,7 +161,7 @@ export function createLiveResolver(store: TagStore, lists?: BundleListsIndex | n
   };
   const resolver: LiveResolver = {
     store,
-    resolve(input, instance, onRead, readInterface, phases) {
+    resolve(input, instance, onRead, readInterface, phases, readScriptResult) {
       const scope = instance?.scope ?? store.screenScope(input.sourcePath);
       const tagPath = input.localTags ? localTagResolver(input.localTags) : (reference: string) => reference;
       const interfaceValue = readInterface && ((name: string) => readInterface(name, onRead));
@@ -164,7 +175,7 @@ export function createLiveResolver(store: TagStore, lists?: BundleListsIndex | n
         }
         const path = tagPath(reference);
         return path === undefined ? undefined : tagSample(scope, path, onRead);
-      } }, true, interfaceValue, phases, { index: lists, language: store.language });
+      } }, true, interfaceValue, phases, { index: lists, language: store.language }, readScriptResult);
     },
     readInterface(input, upstreamScope, name, value, dataType, onRead) {
       const custom = record(record(input.raw[".CustomProperties"])?.[`.${name}`]);
@@ -278,7 +289,7 @@ function readBinding(raw: RawProperties, converters: RawProperties, compiled: bo
       return conversion.kind === "tag" ? { ...conversion, kind: "property-link" } : conversion;
     }
     case "ScriptDynamic":
-      return { kind: "unsupported", reason: "Script dynamization is not run (M4)." };
+      return { kind: "script" };
     default:
       return { kind: "unsupported", reason: `Unrecognized binding type ${type ?? "(unspecified)"}.` };
   }

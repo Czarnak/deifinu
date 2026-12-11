@@ -99,6 +99,34 @@ public sealed class FaceplateRegistryTests : IDisposable
         Assert.Single(invalid.Diagnostics);
     }
 
+    [Fact]
+    public void ImportsSingletonAndArrayScriptFieldsWithoutRewritingTheDefinition()
+    {
+        const string definition = """
+            {
+              "type": "DemoValve",
+              "version": "1.0",
+              "compiledName": "DemoValve_V_1_0",
+              "faceplate": {"events": {"eventName": null, "eventId": "Loaded", "script": "return 1;"}},
+              "screenItems": [{"events": [{"eventId": "Down", "eventHandler": {"elementId": 5}}]}],
+              "scriptModules": [
+                {},
+                {"objectID": 2, "scripts": {"elementID": 5, "functionName": "Press", "code": "return 1;"}},
+                {"name": "Events", "scripts": [{"elementID": 9, "code": "return 2;"}], "extension": true}
+              ]
+            }
+            """;
+        var path = Capture("typed", definition, null);
+        var capture = FaceplateCapture.Read(path);
+        Assert.Empty(capture.Diagnostics);
+        var entry = Assert.Single(capture.Entries);
+        var raw = Assert.Single(entry.Files, file => file.RelativePath == "definition.json");
+        Assert.Equal(
+            File.ReadAllBytes(Path.Combine(path, "DemoValve", "v1.0", "DemoValve.json")),
+            raw.Content.ToArray()
+        );
+    }
+
     [Theory]
     [InlineData("\"screenItems\": {}", "screenItems")]
     [InlineData("\"screenItems\": [{\"elementId\": 1.5}]", "screenItems[0].elementId")]
@@ -107,6 +135,14 @@ public sealed class FaceplateRegistryTests : IDisposable
     [InlineData("\"interface\": [{\"name\": 7}]", "interface[0].name")]
     [InlineData("\"localTags\": [{\"dataType\": false}]", "localTags[0].dataType")]
     [InlineData("\"scriptModules\": [null]", "scriptModules[0]")]
+    [InlineData("\"scriptModules\": [{\"objectID\": 1.5}]", "scriptModules[0].objectID")]
+    [InlineData("\"scriptModules\": [{\"scripts\": {\"code\": 4}}]", "scriptModules[0].scripts.code")]
+    [InlineData("\"scriptModules\": [{\"scripts\": [false]}]", "scriptModules[0].scripts[0]")]
+    [InlineData("\"faceplate\": {\"events\": false}", "faceplate.events")]
+    [InlineData(
+        "\"screenItems\": [{\"events\": [{\"eventName\": 9}]}]",
+        "screenItems[0].events[0].eventName"
+    )]
     public void MixedCaptureImportsOnlyDefinitionsTheViewerCanRead(string property, string field)
     {
         var capturePath = Capture("mixed", Definition, [1, 2, 3]);

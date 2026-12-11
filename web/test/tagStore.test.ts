@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BundleTag, BundleTagTable } from "../src/bundle/types";
-import { TagStore, tagRefKey } from "../src/render/bindings/tagStore";
+import { scenarioInstanceScope, TagStore, tagRefKey } from "../src/render/bindings/tagStore";
 import type { TagRef } from "../src/render/bindings/tagStore";
+import { ScriptTagMirror } from "../src/scripts/scriptTagMirror";
 
 const sourcePath = "Project/Panel/Screens/Home.screen.hmi.yml";
 const tagsPath = "source/Project/Panel/HMI tags/Demo.hmi.yml";
@@ -32,10 +33,86 @@ function fixture() {
   }];
   const store = new TagStore(tables);
   const scope = store.screenScope(sourcePath);
-  return { store, scope, ref: (path: string) => ({ scope, path }) };
+  return { store, tables, scope, ref: (path: string) => ({ scope, path }) };
 }
 
 describe("simulator tag store", () => {
+  it("mirrors canonical scalar leaves and authoritative write times", () => {
+    const main = fixture();
+    const worker = fixture();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(5_000);
+
+    expect(main.store.write(main.ref("Motor"), { Ready: true, Counter: 8 }).ok).toBe(true);
+    const values = main.store.snapshotScriptValues([main.ref("Motor"), main.ref("Motor.Ready")]);
+    expect(values).toEqual([
+      { ref: main.ref("Motor.Ready"), value: true, timestamp: 5_000 },
+      { ref: main.ref("Motor.Counter"), value: 8, timestamp: 5_000 },
+    ]);
+
+    clock.mockReturnValue(5_120);
+    worker.store.write(worker.ref("Motor.Ready"), true, "script");
+    expect(worker.store.applyScriptValues(values).ok).toBe(true);
+    expect(worker.store.read(worker.ref("Motor"))?.value).toEqual({ Ready: true, Counter: 8 });
+    expect(worker.store.tagTimestamp(worker.ref("Motor"))).toBe(5_000);
+    expect(worker.store.tagTimestamp(worker.ref("Motor.Ready"))).toBe(5_000);
+
+    clock.mockReturnValue(6_000);
+    main.store.reset(main.ref("Motor"));
+    expect(main.store.snapshotScriptValues()).toContainEqual({
+      ref: main.ref("Motor.Ready"), value: false, timestamp: 6_000,
+    });
+  });
+
+  it("retires closed popup registrations and mirrored locals without retiring their shared aliases or saved placements", () => {
+    const { store, tables, scope, ref } = fixture();
+    const address = { rootScreen: sourcePath, route: [{ itemId: "faceplate", targetPath: "faceplate.json" }] };
+    const persisted = scenarioInstanceScope(address);
+    const locals = [{ name: "Local", dataType: "Int", startValue: "3" }, { name: "DeviceAlias", dataType: "Bool" }];
+    store.registerInstance(persisted, locals, scope, { DeviceAlias: "Enabled" }, address);
+    store.registerInstance("popup-outer", locals, scope, { DeviceAlias: "Enabled" }, undefined, "popup");
+    store.registerInstance("popup-inner", [{ name: "OuterAlias", dataType: "Int" }], "popup-outer",
+      { OuterAlias: "Local" }, undefined, "popup");
+    const rootLocal = { scope: persisted, path: "Local" };
+    const popupLocal = { scope: "popup-outer", path: "Local" };
+    expect(store.write(rootLocal, 9)).toEqual({ ok: true });
+    expect(store.write({ scope: "popup-inner", path: "OuterAlias" }, 12)).toEqual({ ok: true });
+    expect(store.write({ scope: "popup-outer", path: "DeviceAlias" }, false)).toEqual({ ok: true });
+    const worker = new ScriptTagMirror({ tables, startTime: 0, registrations: store.snapshotScriptRegistrations(),
+      values: store.snapshotScriptValues() });
+    expect(worker.store.read(popupLocal)?.value).toBe(12);
+    const changed = vi.fn<(refs: readonly TagRef[]) => void>();
+    const unsubscribe = store.subscribe(changed);
+    store.retireInstanceNamespace("popup");
+    unsubscribe();
+    expect(changed).toHaveBeenCalledWith(expect.arrayContaining([popupLocal, { scope: "popup-inner", path: "" }]));
+    expect(store.snapshotScriptRegistrations().map(({ scope }) => scope)).toEqual([persisted]);
+
+    worker.synchronize({ removedScopes: ["popup-outer", "popup-inner", persisted] });
+    for (const tags of [store, worker.store]) {
+      expect(tags.read(popupLocal)).toBeUndefined();
+      expect(tags.tagTimestamp(popupLocal)).toBeUndefined();
+      expect(tags.read({ scope: "popup-inner", path: "OuterAlias" })).toBeUndefined();
+      expect(tags.read(ref("Enabled"))?.value).toBe(false);
+      expect(tags.scenarioInstanceValues(scope)).toEqual([{ ...address, values: { Local: 9 } }]);
+    }
+    expect(store.log).toContainEqual(expect.objectContaining({ ref: popupLocal, newValue: 12 }));
+    store.registerInstance("popup-outer", locals, scope, { DeviceAlias: "Enabled" }, undefined, "popup");
+    expect(store.read(popupLocal)?.value).toBe(3);
+    expect(store.tagTimestamp(popupLocal)).toBeUndefined();
+  });
+
+  it("rejects an invalid mirror batch without applying a preceding value", () => {
+    const { store, ref } = fixture();
+    const result = store.applyScriptValues([
+      { ref: ref("Speed"), value: 25, timestamp: 1_000 },
+      { ref: ref("Missing"), value: 25, timestamp: 1_000 },
+    ]);
+    expect(result.ok).toBe(false);
+    expect(store.read(ref("Speed"))?.value).toBe(5);
+    expect(store.tagTimestamp(ref("Speed"))).toBeUndefined();
+    expect(store.log).toEqual([]);
+  });
+
   it("uses each device's own starts and shares a device between its windows", () => {
     const { store, scope, ref } = fixture();
     expect(store.tableScope(tagsPath)).toBe(scope);
@@ -244,6 +321,74 @@ describe("simulator tag store", () => {
     expect(store.log.at(-1)?.source).toBe("scenario");
     store.reset();
     expect(store.scenarioValues(scope)).toEqual({});
+  });
+
+  it("applies a scenario user and tags atomically, bypassing conflicting legacy user-name keys", () => {
+    const { store, scope, ref } = fixture();
+    const changed = vi.fn(() => ({
+      user: store.simulatedUser, name: store.read(ref("@UserName"))?.value, enabled: store.read(ref("Enabled"))?.value,
+    }));
+    store.subscribe(changed);
+    const user = { name: "Operator", roles: ["Start"] };
+    expect(store.applyScenario(scope, { Enabled: false, Missing: 42 }, [], [], user).ok).toBe(false);
+    expect(store.simulatedUser).toBeUndefined();
+    expect(store.read(ref("Enabled"))?.value).toBe(true);
+    expect(changed).not.toHaveBeenCalled();
+
+    expect(store.applyScenario(scope, { Enabled: false, "@uSeRnAmE": 42, "@UserName": "Legacy" }, [], [], user))
+      .toEqual({ ok: true });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(changed.mock.results[0]?.value).toEqual({ user, name: "Operator", enabled: false });
+    expect(store.applyScenario(scope, { "@USERNAME": "Legacy only", Enabled: false })).toEqual({ ok: true });
+    expect(store.simulatedUser).toBeUndefined();
+    expect(store.read(ref("@UserName"))?.value).toBe("Legacy only");
+    expect(store.read(ref("Enabled"))?.value).toBe(false);
+  });
+
+  it("emits role-only updates without changing the user-name tag or its timestamp", () => {
+    const { store, ref } = fixture();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(5_000);
+    const roles = ["Read"];
+    store.setSimulatedUser({ name: "Operator", roles });
+    roles.push("External mutation");
+    expect(store.simulatedUser).toEqual({ name: "Operator", roles: ["Read"] });
+    const original = store.simulatedUser;
+    const changed = vi.fn<(refs: readonly TagRef[]) => void>();
+    store.subscribe(changed);
+    clock.mockReturnValue(6_000);
+    store.setSimulatedUser({ name: "Operator", roles: ["Read"] });
+    expect(store.simulatedUser).toBe(original);
+    expect(changed).not.toHaveBeenCalled();
+    store.setSimulatedUser({ name: "Operator", roles: ["Read", "Write"] });
+    expect(changed).toHaveBeenCalledExactlyOnceWith([]);
+    expect(store.tagTimestamp(ref("@UserName"))).toBe(5_000);
+  });
+
+  it("keeps the active profile and aliases in sync across manual writes, logout, and reset", () => {
+    const { store, scope, ref } = fixture();
+    const nameRef = ref("@uSeRnAmE");
+    const alias = { scope: "name-alias", path: "LocalUser" };
+    store.registerInstance(alias.scope, [{ name: alias.path, dataType: "String" }], scope, { LocalUser: "@USERNAME" });
+    store.setSimulatedUser({ name: "Operator", roles: ["Start"] });
+    expect(store.write(nameRef, "Spoofed").ok).toBe(false);
+    expect(store.write(alias, "Spoofed", "script").ok).toBe(false);
+    store.reset(nameRef);
+    store.reset(alias);
+    expect(store.read(nameRef)?.value).toBe("Operator");
+    expect(store.read(alias)?.value).toBe("Operator");
+
+    store.setSimulatedUser({ name: " \t", roles: ["Should not survive logout"] }, "script", "LogOff");
+    expect(store.simulatedUser).toEqual({ name: "", roles: [] });
+    expect(store.read(nameRef)?.value).toBe("");
+    expect(store.log.at(-1)).toMatchObject({ source: "script", scriptName: "LogOff" });
+    store.setSimulatedUser({ name: "Operator", roles: ["Start"] });
+    const reset = vi.fn(() => ({ user: store.simulatedUser, name: store.read(nameRef)?.value }));
+    store.subscribe(reset);
+    store.reset();
+    expect(reset).toHaveBeenCalledOnce();
+    expect(reset.mock.results[0]?.value).toEqual({ user: undefined, name: "" });
+    expect(store.write(alias, "Legacy").ok).toBe(true);
+    expect(store.read(nameRef)?.value).toBe("Legacy");
   });
 
   it("clears omitted instance values on a legacy scenario switch within the current device", () => {
