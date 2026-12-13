@@ -1,5 +1,6 @@
 import type {
   GraphicStretch,
+  LineEnd,
   Provenance,
   RawProperties,
   RenderDialect,
@@ -23,6 +24,12 @@ export function neutral<T>(value: T): DefaultValue<T> {
 const objectDocumentation =
   "https://docs.tia.siemens.cloud/r/en-us/v21/configuring-screens-rt-unified/overview-of-screen-objects-rt-unified/basic-objects-rt-unified/";
 
+export const defaultLineEnd: DefaultValue<LineEnd> = {
+  value: "line",
+  provenance: "documented",
+  source: "https://docs.tia.siemens.cloud/r/en-us/v20/wincc-unified-javascript-object-model-rt-unified/hmiruntime-rt-unified/ui-rt-unified/screen-items-rt-unified/line-rt-unified/line.endtype-rt-unified?contentId=_f5eOGuU6z~gMI_XtP0peg",
+};
+
 function quarterRevolution(itemPage: string): DefaultValue<number> {
   return {
     value: 90,
@@ -39,6 +46,8 @@ const commonStyle: RenderStyle = {
   stroke: "#9ca3af",
   strokeWidth: 1,
   dash: [],
+  lineStart: defaultLineEnd.value,
+  lineEnd: defaultLineEnd.value,
   opacity: 1,
   font: {
     family: "Siemens Sans",

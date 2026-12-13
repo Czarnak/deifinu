@@ -89,7 +89,7 @@ export function RenderProblems({
   const renderProblems = open ? [
     ...[...scene.issues, ...imageIssues].map((issue, index) => ({
       key: `issue-${index}`,
-      severity: issue.code === "graphic-read" ? "error" : "warning",
+      severity: issue.severity ?? (issue.code === "graphic-read" ? "error" : "warning"),
       selectId: issue.selectionId,
       label: <><strong>{nameOf(issue.selectionId)}</strong> · {issueLabel(issue)}</>,
     } as const)),

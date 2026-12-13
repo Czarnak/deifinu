@@ -7,6 +7,7 @@ import { createAtRestResolver } from "../bindings";
 import { precisionLossCode } from "../bindings/scalarValues";
 import { measuredDefaultsFor } from "../defaults";
 import {
+  approximateLineEndCode,
   localizedText,
   normalizeAppearance,
   type ScreenResources,
@@ -357,6 +358,7 @@ export function applyRenderProperties(
   const faceplateChanged =
     faceplate && (changed.has("ContainedType") || changed.has("Adaption"));
   const previousDiagnostics = item.diagnostics.filter(({ code, property }) => {
+    if (code === approximateLineEndCode) return false;
     if (
       geometryChanged &&
       overrideSource === "binding" &&

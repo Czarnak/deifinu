@@ -75,6 +75,25 @@ describe("script diagnostics", () => {
     return Array.from(host.querySelectorAll<HTMLElement>("[data-script-problem]"), (row) => row.dataset.scriptProblem);
   }
 
+  it("shows unmeasured line ends as info and omits fallback rows for the documented plain ends", () => {
+    const faceplate = normalizeFaceplate({
+      faceplate: { properties: { Width: 40, Height: 20 } },
+      screenItems: [
+        { elementId: 1, type: "HmiLine", properties: { X1: 0, Y1: 0, X2: 26, Y2: 0 } },
+        { elementId: 2, type: "HmiLine", properties: { X1: 0, Y1: 5, X2: 26, Y2: 5, EndType: 5 } },
+      ],
+    }, "Demo", "faceplates/Demo/definition.json", ["en-US"]);
+    const faceplateScene = buildViewScene(faceplate, { screens: [faceplate], faceplates: new Map() }, new Map());
+
+    act(() => root.render(<RenderProblems scene={faceplateScene} imageIssues={[]} sourceIssues={[]} selectItem={vi.fn()} />));
+    toggle(true);
+    expect(host.textContent).not.toContain("StartType · no default yet");
+    expect(host.textContent).not.toContain("EndType · no default yet");
+    const approximateRows = Array.from(host.querySelectorAll("li")).filter((row) => row.textContent?.includes("Approximate line end"));
+    expect(approximateRows).toHaveLength(1);
+    expect(approximateRows[0]?.dataset.severity).toBe("info");
+  });
+
   it("filters renderer and session script problems by severity and shows occurrence details", () => {
     act(() => root.render(<RenderProblems scene={scene}
       imageIssues={[{ code: "graphic-read", selectionId: screen.id }]}

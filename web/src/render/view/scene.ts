@@ -26,6 +26,7 @@ export interface ViewIssue {
   detail?: string;
   message?: string;
   property?: string;
+  severity?: RenderDiagnostic["severity"];
 }
 
 export interface ViewNode {

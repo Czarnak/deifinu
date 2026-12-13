@@ -1,9 +1,9 @@
-import { defaultGraphicStretch, styleDefaults } from "../defaults";
+import { defaultGraphicStretch, defaultLineEnd, styleDefaults } from "../defaults";
 import type { RenderProperties } from "./properties";
 import type { LocalizedText, RawProperties, RenderFont, RenderImage, RenderItem, RenderKind, RenderStyle } from "./types";
 import {
   booleanValue, enumParser, numberValue, parseColor, parseDash, parseFillPattern, parseFont,
-  parseHorizontalAlignment, parseOpacity, parseStretch, parseVerticalAlignment, record, stringValue,
+  parseHorizontalAlignment, parseLineEnd, parseOpacity, parseStretch, parseVerticalAlignment, record, stringValue,
 } from "./values";
 
 export interface ScreenResources {
@@ -24,6 +24,7 @@ const trimming = enumParser<RenderStyle["trim"]>([[0, "None", "none"], [1, "Char
 const textObjects = new Set<RenderKind>(["text", "button", "io", "symbolic-io"]);
 const plainBoxes = new Set<RenderKind>(["group", "faceplate", "window", "unsupported"]);
 const lineObjects = new Set<RenderKind>(["line", "polyline", "circular-arc", "elliptical-arc"]);
+export const approximateLineEndCode = "approximate-line-end";
 
 function part(raw: RawProperties, kind: string): RawProperties | undefined {
   if (!Array.isArray(raw.parts)) return undefined;
@@ -113,6 +114,14 @@ function nonnegative(value: unknown): number | undefined {
   return parsed !== undefined && parsed >= 0 ? parsed : undefined;
 }
 
+function readLineEnd(props: RenderProperties, property: "StartType" | "EndType") {
+  const end = props.read(property, parseLineEnd, defaultLineEnd);
+  if (end !== "line" && end !== "arrow") {
+    props.diagnostics.push({ code: approximateLineEndCode, property, message: "Approximate line end.", severity: "info" });
+  }
+  return end;
+}
+
 function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKind): void {
   const { raw } = props;
   const isLine = lineObjects.has(kind);
@@ -137,6 +146,10 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
       style.stroke = props.take(colorKey, parseColor, style.stroke);
       style.dash = props.take("DashType", parseDash, style.dash);
     }
+  }
+  if (isLine) {
+    style.lineStart = readLineEnd(props, "StartType");
+    style.lineEnd = readLineEnd(props, "EndType");
   }
   if (kind === "rectangle" || kind === "button") {
     style.radius = props.take("CornerRadius", nonnegative, style.radius,

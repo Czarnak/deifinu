@@ -50,6 +50,9 @@ export type FillPattern =
 export type GraphicStretch =
   "none" | "fill" | "uniform" | "uniform-to-fill" | "tiled";
 
+export type LineEnd =
+  "line" | "empty-arrow" | "arrow" | "reversed-arrow" | "empty-circle" | "circle";
+
 export interface RenderPoint {
   x: number;
   y: number;
@@ -83,6 +86,8 @@ export interface RenderStyle {
   stroke: string;
   strokeWidth: number;
   dash: readonly number[];
+  lineStart: LineEnd;
+  lineEnd: LineEnd;
   opacity: number;
   font: RenderFont;
   color: string;
@@ -99,6 +104,7 @@ export interface RenderDiagnostic {
   code: string;
   message: string;
   property?: string;
+  severity?: "info" | "warning" | "error";
 }
 
 interface AtRestTag {

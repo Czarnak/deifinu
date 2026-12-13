@@ -32,6 +32,8 @@ function item(id: string, kind: RenderItem["kind"], values: Partial<RenderItem> 
       stroke: "#000",
       strokeWidth: 1,
       dash: [],
+      lineStart: "line",
+      lineEnd: "line",
       opacity: 1,
       font: { family: "Arial", size: 12, bold: false, italic: false, strikethrough: false, underline: false },
       color: "#000",
@@ -294,6 +296,37 @@ describe("static screen view", () => {
     expect(rectangle?.querySelector("rect")).toBe(outline);
     expect(title?.dataset.renderSelected).toBe("true");
     expect(title?.classList.contains("render-item--fallback")).toBe(true);
+  });
+
+  it("draws a rotated arrow with a shortened dashed shaft and a solid head", () => {
+    const arrow = item("arrow", "line", {
+      box: { x: 8, y: 12, width: 26, height: 0 },
+      transform: { angle: -45, pivotX: 13, pivotY: 0 },
+    });
+    const render = (stroke: string, strokeWidth: number) => {
+      const style = { ...arrow.style, stroke, strokeWidth, dash: [6, 3], lineEnd: "arrow" as const };
+      const main = screen("Example", [{ ...arrow, style }]);
+      const model = { screens: [main], faceplates: new Map() };
+      const scene = buildViewScene(main, model, new Map());
+      act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={vi.fn()} />));
+    };
+    render("#13ab42", 3);
+
+    const shape = host.querySelector<HTMLElement>('[data-render-item="arrow"]');
+    const shaft = shape?.querySelector("line");
+    const head = shape?.querySelector("path");
+    expect(shape?.style.transform).toBe("rotate(-45deg)");
+    expect(shaft?.getAttribute("x2")).toBe("21.5");
+    expect(shaft?.getAttribute("stroke-dasharray")).toBe("6 3");
+    expect(shape?.querySelectorAll("path")).toHaveLength(1);
+    expect(head?.getAttribute("d")).toBe("M 30.5 0 L 21.5 4.5 L 21.5 -4.5 Z");
+    expect(head?.getAttribute("fill")).toBe("#13ab42");
+    expect(head?.hasAttribute("stroke-dasharray")).toBe(false);
+
+    render("#13ab42", 0);
+    expect(shape?.querySelector("path")).toBeNull();
+    render("#aa2147", 3);
+    expect(shape?.querySelector("path")?.getAttribute("fill")).toBe("#aa2147");
   });
 
   it.each([

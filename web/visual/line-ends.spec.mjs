@@ -1,0 +1,118 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+
+const width = 384;
+const height = 238;
+const straightLength = 126;
+const strokeWidths = [1, 2, 3, 5];
+const straightColor = "0xFF264D73";
+
+function shape(id, objectType, box, properties) {
+  const [x, y, width, height] = box;
+  return {
+    id, name: id, kind: "item", objectType, visible: true, faceplateType: null,
+    geometry: { kind: "box", x, y, width, height, points: null },
+    properties: {
+      ObjectType: objectType, Left: x, Top: y, Width: width, Height: height,
+      EndType: "Arrow", ...properties,
+    },
+    children: [],
+  };
+}
+
+function line(id, x, y, length, lineWidth, properties = {}) {
+  return shape(id, "HmiLine", [x, y, length, 0], {
+    X1: 0, Y1: 0, X2: length, Y2: 0, LineColor: straightColor, LineWidth: lineWidth, ...properties,
+  });
+}
+
+async function openLineEnds(page, testInfo) {
+  const items = [
+    ...strokeWidths.map((lineWidth, index) => line(`width-${lineWidth}`, 30, 32 + index * 36, straightLength, lineWidth)),
+    line("negative-rotation", 222, 64, 86, 3, { RotationAngle: -45, LineColor: "0xFF6A4D9C" }),
+    line("half-turn", 222, 123, 86, 5, { RotationAngle: 180, LineColor: "0xFF6A4D9C" }),
+    line("dashed", 30, 194, straightLength, 3, { StartType: "Arrow", DashType: "Dash", LineColor: "0xFFA84A37" }),
+    shape("polyline", "HmiPolyline", [197, 172, 66, 32], {
+      Points: [[0, 32], [27, 0], [66, 19]], StartType: "Arrow", LineWidth: 3, LineColor: "0xFF276F60",
+    }),
+    shape("arc", "HmiCircularArc", [298, 161, 52, 52], {
+      StartAngle: 0, AngleRange: -145, LineWidth: 3, LineColor: "0xFF276F60",
+    }),
+  ];
+  const name = "Line ends";
+  const sourcePath = "Demo/Screens/Line ends.screen.hmi.yml";
+  const sourceFile = `source/${sourcePath}`;
+  const manifest = {
+    schemaVersion: "0.4", name, createdAt: "2026-01-01T00:00:00Z",
+    source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: null },
+    languages: ["en-US"], registry: null,
+    contents: { screens: ["line-ends.json"], faceplates: [], scenarios: [], sources: [sourceFile], lists: "lists/index.json" },
+  };
+  const screen = {
+    name, sourcePath, width, height, diagnostics: [],
+    root: {
+      id: "screen", name, kind: "screen", visible: true, faceplateType: null, objectType: "HmiScreen", geometry: null,
+      properties: { ObjectType: "HmiScreen", Width: width, Height: height, BackColor: "0xFFF4F7FA" },
+      children: [{
+        id: "layer", name: "Layer_0", kind: "layer", visible: true, faceplateType: null,
+        objectType: "HmiLayerPart", properties: { ObjectType: "HmiLayerPart", Layer: 0 }, geometry: null, children: items,
+      }],
+    },
+  };
+  const folder = testInfo.outputPath("line-ends.deifinu");
+  await mkdir(join(folder, "lists"), { recursive: true });
+  await mkdir(join(folder, "source", "Demo", "Screens"), { recursive: true });
+  await writeFile(join(folder, "bundle.json"), JSON.stringify(manifest));
+  await writeFile(join(folder, "line-ends.json"), JSON.stringify(screen));
+  await writeFile(join(folder, manifest.contents.lists), JSON.stringify({
+    schemaVersion: manifest.schemaVersion, textLists: {}, graphicLists: {},
+  }));
+  await writeFile(join(folder, sourceFile), JSON.stringify({ Screens: { [name]: screen.root.properties } }));
+  await page.goto("/");
+  await page.context().setOffline(true);
+  await page.locator("input[webkitdirectory]").setInputFiles(folder);
+  const scene = page.locator("[data-render-screen]").first();
+  await expect(scene).toBeVisible();
+  await page.getByRole("button", { name: /^100\s*%$/ }).click();
+  await expect(scene).toHaveCSS("width", `${width}px`);
+  await expect(scene).toHaveCSS("height", `${height}px`);
+  return scene;
+}
+
+test("renders shortened shafts and solid arrowheads at the configured widths", async ({ page }, testInfo) => {
+  const scene = await openLineEnds(page, testInfo);
+  const item = (id) => scene.locator(`[data-render-item="${id}"]`);
+  const shaft = (id) => item(id).locator('svg [fill="none"]');
+  const head = (id) => item(id).locator('svg path[fill]:not([fill="none"])');
+
+  for (const lineWidth of strokeWidths) {
+    const id = `width-${lineWidth}`;
+    const halfHead = 1.5 * lineWidth;
+    await expect(shaft(id)).toHaveAttribute("stroke-width", String(lineWidth));
+    await expect(head(id)).toHaveAttribute("fill", "#264d73");
+    const lineEnd = await shaft(id).evaluate((element) => element.getPointAtLength(element.getTotalLength()).x);
+    expect(lineEnd).toBe(straightLength - halfHead);
+    const bounds = await head(id).evaluate((element) => {
+      const { x, y, width, height } = element.getBBox();
+      return { x, y, width, height };
+    });
+    expect(bounds).toEqual({ x: lineEnd, y: -halfHead, width: 2 * halfHead, height: 2 * halfHead });
+  }
+
+  await expect(item("negative-rotation")).toHaveAttribute("style", /transform: rotate\(-45deg\)/);
+  await expect(item("half-turn")).toHaveAttribute("style", /transform: rotate\(180deg\)/);
+  await expect(head("negative-rotation")).toHaveAttribute("fill", "#6a4d9c");
+  await expect(head("half-turn")).toHaveAttribute("fill", "#6a4d9c");
+  await expect(shaft("dashed")).toHaveAttribute("stroke-dasharray", "4 3");
+  await expect(head("dashed")).toHaveCount(2);
+  await expect(item("dashed").locator('svg path[stroke-dasharray]')).toHaveCount(0);
+  await expect(head("polyline")).toHaveCount(2);
+  await expect(shaft("arc")).toHaveAttribute("d", /\bA\b/);
+  await expect(head("arc")).toHaveAttribute("fill", "#276f60");
+});
+
+test("matches the line-end snapshot", async ({ page }, testInfo) => {
+  const scene = await openLineEnds(page, testInfo);
+  await expect(scene).toHaveScreenshot("line-ends.png", { animations: "disabled" });
+});

@@ -334,6 +334,59 @@ describe("render models", () => {
     });
   });
 
+  it.each([2, "Arrow", "HmiLineEndType.Arrow"])("normalizes arrow line ends exported as %s", (arrow) => {
+    const model = normalizeScreen(screen([
+      node("line", "HmiLine", { StartType: arrow, EndType: arrow }),
+      node("polyline", "HmiPolyline", { Points: ["0,0", "26,0"], EndType: arrow }),
+      node("arc", "HmiCircularArc", { Radius: 10, EndType: arrow }),
+      node("ellipse", "HmiEllipticalArc", { RadiusX: 10, RadiusY: 5, EndType: arrow }),
+      node("polygon", "HmiPolygon", { Points: ["0,0", "26,0", "26,5"], EndType: arrow }),
+    ]), languages);
+
+    expect(model.items.map(({ style }) => style.lineEnd)).toEqual(["arrow", "arrow", "arrow", "arrow", "line"]);
+    expect(model.items[0]?.style.lineStart).toBe("arrow");
+    expect(model.items[1]?.provenance.StartType).toBe("measured");
+    expect(model.items[4]?.provenance.EndType).toBeUndefined();
+  });
+
+  it("preserves numeric compiled line ends and gives omitted ends documented provenance", () => {
+    const definition = normalizeFaceplate({
+      faceplate: { properties: { Width: 40, Height: 20 } },
+      screenItems: [{ elementId: 1, type: "HmiLine", properties: { X1: 0, Y1: 0, X2: 26, Y2: 0, EndType: 2 } }],
+    }, "Demo", "faceplates/Demo/definition.json", languages);
+
+    expect(definition.items[0]).toMatchObject({
+      style: { lineStart: "line", lineEnd: "arrow" },
+      provenance: { StartType: "documented", EndType: "explicit" },
+    });
+  });
+
+  it.each([[1, "empty-arrow"], [3, "reversed-arrow"], [5, "empty-circle"], [6, "circle"]])(
+    "flags line end %s as approximate and updates the diagnostic when a binding changes",
+    (code, expected) => {
+      const line = normalizeScreen(screen([
+        node("line", "HmiLine", { EndType: code, LineWidth: 3 }),
+      ]), languages).items[0]!;
+      const info = { code: "approximate-line-end", property: "EndType", severity: "info" };
+
+      expect(line.style.lineEnd).toBe(expected);
+      expect(line.diagnostics).toMatchObject([info]);
+      const hiddenStroke = applyRenderProperties(line, { LineWidth: 0 });
+      expect(hiddenStroke.style).toMatchObject({ lineEnd: expected, strokeWidth: 0 });
+      expect(hiddenStroke.diagnostics).toMatchObject([info]);
+      const linked = applyRenderProperties(hiddenStroke, { LineWidth: 3, EndType: 2, LineColor: "Blue" });
+      expect(linked.style).toMatchObject({ lineEnd: "arrow", strokeWidth: 3, stroke: "#0000ff" });
+      expect(linked.provenance.EndType).toBe("binding");
+      expect(linked.diagnostics).toEqual([]);
+    },
+  );
+
+  it("reports an unsupported end type and draws the measured plain line", () => {
+    const [line] = normalizeScreen(screen([node("line", "HmiLine", { EndType: 4 })]), languages).items;
+    expect(line?.style.lineEnd).toBe("line");
+    expect(line?.diagnostics).toMatchObject([{ code: "invalid-property", property: "EndType" }]);
+  });
+
   it("uses visible point bounds without displacing nonzero or negative local points", () => {
     const model = normalizeScreen(
       screen([
