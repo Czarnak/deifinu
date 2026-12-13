@@ -2,7 +2,7 @@ import InlineScriptWorker from "./scriptWorkerBootstrap?worker&inline";
 import type { CompiledScriptModule } from "./compileScriptFactory";
 import { normalizeScriptItemWrite } from "./scriptItemValues";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "./scriptTagMirror";
-import { isScriptTraceTime, isScriptUiEffect } from "./scriptWorkerProtocol";
+import { isScriptTraceTime, isScriptUiEffect, scriptWorkerFatalErrorId } from "./scriptWorkerProtocol";
 import type {
   ScriptCommand, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerRequest,
 } from "./scriptWorkerProtocol";
@@ -226,6 +226,11 @@ export class ScriptWorker {
     if (!message || typeof message !== "object" || !("kind" in message) || this.#closed) return;
     if (message.kind === "slice-begin" && "origin" in message && validSliceOrigin(message.origin)) {
       this.#begin(message.origin);
+      return;
+    }
+    if (message.kind === "error" && "id" in message && message.id === scriptWorkerFatalErrorId &&
+        "message" in message && typeof message.message === "string") {
+      this.#stop(new Error(message.message));
       return;
     }
     if (message.kind === "slice-done" && this.#activeSlice && "id" in message && message.id === this.#activeSlice.id &&

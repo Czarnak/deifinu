@@ -4,6 +4,24 @@ import { ScriptTagMirror } from "../src/scripts/scriptTagMirror";
 
 const userRef = new TagStore([]).resolve({ scope: "", path: "@UserName" });
 
+describe("committing planned tag writes", () => {
+  it("requires a fresh snapshot after a failed commit, including after a partial application", () => {
+    const snapshot = { tables: [{
+      name: "Synthetic", path: "Synthetic.hmi.yml",
+      tags: [{ name: "Counter", dataType: "DInt", startValue: "4", members: [] }],
+    }], startTime: 50 };
+    const mirror = new ScriptTagMirror(snapshot);
+    const ref = { scope: "", path: "Counter" };
+
+    expect(() => mirror.commitWrites([{ ref, value: 7 }, { ref: { ...ref, path: "Missing" }, value: 8 }]))
+      .toThrow("Tag Missing is unavailable.");
+    expect(mirror.store.read(ref)?.value).toBe(7);
+    expect(() => mirror.timestampOf(ref)).toThrow("Script tags need a full resynchronization.");
+    expect(() => mirror.synchronize({})).toThrow("Script tags need a full resynchronization.");
+    expect(new ScriptTagMirror(snapshot).store.read(ref)?.value).toBe(4);
+  });
+});
+
 describe("mirroring simulated users", () => {
   it("preserves a legacy username when no simulated user is supplied", () => {
     const mirror = new ScriptTagMirror({

@@ -41,6 +41,10 @@ export interface TagMirrorValue {
   readonly timestamp: number;
 }
 
+export type PlannedScalarWrite = Pick<TagMirrorValue, "ref" | "value">;
+type ScalarWriteError = Extract<WriteResult, { ok: false }>;
+type ScalarWritePlan = ({ ok: true } & PlannedScalarWrite) | ScalarWriteError;
+
 interface Entry {
   ref: TagRef;
   sample: TagSample;
@@ -95,6 +99,10 @@ export function tagRefKey({ scope, path }: TagRef): string {
   return JSON.stringify([scope, path]);
 }
 
+export function isArrayTag(value: TagValue, dataType: string): boolean {
+  return Array.isArray(value) || /(?:^array\b|array$)/i.test(dataType.trim());
+}
+
 export function scenarioInstanceScope({ rootScreen, route }: ScenarioInstanceAddress): string {
   return "\0faceplate:" + JSON.stringify([rootScreen, ...route.map(({ itemId, targetPath }) => [itemId, targetPath])]);
 }
@@ -130,6 +138,14 @@ function refreshValue(entry: Entry): void {
     ? entry.start : objectValue(entry, "current");
 }
 
+function planLeafWrite(entry: Entry, rawValue: unknown): { ok: true; value: ScalarTagValue } | ScalarWriteError {
+  const { dataType } = entry.sample;
+  const value = coerceTagInput(dataType, rawValue);
+  return value === undefined
+    ? { ok: false, error: `${entry.ref.path} requires a valid ${dataType.replace(/^ChromDataType_/i, "")} value.` }
+    : { ok: true, value };
+}
+
 function planWrite(entry: Entry, rawValue: unknown, writes: Map<Entry, ScalarTagValue>): WriteResult {
   if (entry.inferenceConflict) {
     return { ok: false, error: `Tag ${entry.ref.path} has conflicting faceplate tag types.` };
@@ -145,11 +161,9 @@ function planWrite(entry: Entry, rawValue: unknown, writes: Map<Entry, ScalarTag
     }
     return ok;
   }
-  const value = coerceTagInput(entry.sample.dataType, rawValue);
-  if (value === undefined) {
-    return { ok: false, error: `${entry.ref.path} requires a valid ${entry.sample.dataType.replace(/^ChromDataType_/i, "")} value.` };
-  }
-  writes.set(entry, value);
+  const plan = planLeafWrite(entry, rawValue);
+  if (!plan.ok) return plan;
+  writes.set(entry, plan.value);
   return ok;
 }
 
@@ -404,6 +418,29 @@ export class TagStore {
     return result;
   }
 
+  /** Validate and coerce a script write without changing the value, history or timestamp. */
+  planScalarWrite(ref: TagRef, value: unknown): ScalarWritePlan {
+    const resolved = this.resolve(ref);
+    const error = this.systemWriteError(resolved, "script");
+    if (error) return { ok: false, error };
+    const entry = this.entry(resolved);
+    if (!entry || entry.inferenceConflict) return { ok: false, error: `Tag ${ref.path} is unavailable.` };
+    if (entry.children.size > 0 || typeof entry.current === "object" || isArrayTag(entry.current, entry.sample.dataType)) {
+      return { ok: false, error: `Write a scalar member of ${JSON.stringify(ref.path)}.` };
+    }
+    const plan = planLeafWrite(entry, value);
+    return plan.ok ? { ...plan, ref: entry.ref } : plan;
+  }
+
+  applyPlannedScalarWrites(writes: readonly PlannedScalarWrite[]): void {
+    for (let index = 0; index < writes.length; index++) {
+      const { ref, value } = writes[index]!;
+      const result = this.write(ref, value, "script");
+      if (!result.ok) throw new Error(result.error);
+      if (this.read(ref)?.value !== value) throw new Error("The script tag mirror did not apply a planned write.");
+    }
+  }
+
   applyScenario(scope: string, values: Readonly<Record<string, ScalarTagValue>>,
     instances: readonly ScenarioInstanceValues[] = [], registrations: readonly ScenarioInstanceRegistration[] = [],
     user?: SimulatedUser): WriteResult {
@@ -524,18 +561,23 @@ export class TagStore {
       || scope === BUNDLE_SCOPE && this.global.get(entry.ref.path) === entry;
   }
 
+  private systemWriteError(ref: TagRef, mode?: "scenario" | "script"): string | undefined {
+    if (ref.scope !== SYSTEM_SCOPE) return undefined;
+    if (ref.path === CURRENT_LANGUAGE) return "Change @CurrentLanguage using the language selector.";
+    if (ref.path !== USER_NAME) return undefined;
+    if (mode === "script") return "@UserName can only change through UserManagement.";
+    if (mode !== "scenario" && this.user !== undefined) return "Change @UserName through the simulated user controls.";
+    return undefined;
+  }
+
   private prepareWrite(ref: TagRef, value: unknown, writes: Map<Entry, ScalarTagValue>,
     scenario?: "device" | "instance"): WriteResult {
     const resolved = this.resolve(ref);
     if (scenario === "instance" && resolved.scope !== ref.scope) {
       return { ok: false, error: `Tag ${ref.path} is an alias and must be applied through its device or system value.` };
     }
-    if (resolved.scope === SYSTEM_SCOPE && resolved.path === CURRENT_LANGUAGE) {
-      return { ok: false, error: "Change @CurrentLanguage using the language selector." };
-    }
-    if (!scenario && this.user !== undefined && resolved.scope === SYSTEM_SCOPE && resolved.path === USER_NAME) {
-      return { ok: false, error: "Change @UserName through the simulated user controls." };
-    }
+    const error = this.systemWriteError(resolved, scenario ? "scenario" : undefined);
+    if (error) return { ok: false, error };
     const entry = this.entry(resolved);
     if (scenario && entry && writes.has(entry)) return { ok: false, error: `The scenario repeats tag ${ref.path}.` };
     return entry ? planWrite(entry, value, writes) : { ok: false, error: `Tag ${ref.path} is unavailable.` };

@@ -145,6 +145,9 @@ export type ScriptCommand =
 
 export type ScriptWorkerRequest = ScriptCommand & { id: number };
 
+/** An ordered fatal error has no request ID. Requests use positive IDs. */
+export const scriptWorkerFatalErrorId = 0;
+
 export type ScriptWorkerReply =
   | { kind: "result"; id: number; value: unknown }
   | { kind: "error"; id: number; message: string }

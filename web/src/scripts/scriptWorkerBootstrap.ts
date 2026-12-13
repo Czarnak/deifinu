@@ -2,9 +2,10 @@
 
 import {
   createScriptItemView, createScriptRuntime, type ScriptItemView, type ScriptRuntimeContext, type ScriptRuntimeResult,
-  type ScriptRuntimeSlice, type ScriptTimerRequest,
+  type ScriptRuntimeLease, type ScriptRuntimeSlice, type ScriptTimerRequest,
 } from "./scriptRuntime";
 import { ScriptTagMirror, type ScriptTagSnapshot } from "./scriptTagMirror";
+import { scriptWorkerFatalErrorId } from "./scriptWorkerProtocol";
 import type {
   ScriptEffects, ScriptFaceplateProperties, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerReply,
   ScriptWorkerRequest,
@@ -145,6 +146,7 @@ function connect(port: MessagePort): void {
   const probeContexts = registry<string, ModuleExports>();
   let simulation: ReturnType<typeof createSimulation> | undefined;
   let checkpointPending = false;
+  let workerFailed = false;
   let nextSliceId = 0;
 
   function failureMessage(error: unknown): string {
@@ -156,6 +158,14 @@ function connect(port: MessagePort): void {
       // Inspecting a thrown proxy can itself throw.
     }
     return "Script failed.";
+  }
+
+  function stopWorker(error: unknown): void {
+    if (workerFailed) return;
+    workerFailed = true;
+    // Keep the failure ordered after slice-begin so the host can attribute it
+    // and restart from its own snapshot without applying the failed slice.
+    send({ kind: "error", id: scriptWorkerFatalErrorId, message: failureMessage(error) });
   }
 
   async function loadFactory(request: Extract<ScriptWorkerRequest, { kind: "load" }>): Promise<void> {
@@ -239,6 +249,7 @@ function connect(port: MessagePort): void {
   }
 
   function publish(origin: ScriptSliceOrigin, result: ScriptRuntimeResult<unknown>, state: InvocationState): void {
+    if (workerFailed) return;
     try {
       send({ kind: "slice-done", id: origin.id, report: report(result, state) });
     } catch {
@@ -299,22 +310,30 @@ function connect(port: MessagePort): void {
       return placement;
     }
 
-    function withFrame<T>(frame: InvocationFrame, callback: () => T): ScriptRuntimeResult<T> {
-      return frame.context.api.run(runtimeSlice(frame), () => {
-        activeFrame = frame;
-        try {
-          return callback();
-        } finally {
-          activeFrame = undefined;
-        }
-      });
+    function withFrame<T>(frame: InvocationFrame, callback: () => T): ScriptRuntimeResult<T> | undefined {
+      try {
+        return frame.context.api.run(runtimeSlice(frame), () => {
+          activeFrame = frame;
+          try {
+            return callback();
+          } finally {
+            activeFrame = undefined;
+          }
+        });
+      } catch (error) {
+        // Handler errors are already captured in the result. A failure from
+        // opening or closing a trusted lease requires a fresh worker.
+        stopWorker(error);
+        return undefined;
+      }
     }
 
-    function runFrame(frame: InvocationFrame, callback: () => unknown): ScriptRuntimeResult<unknown> {
+    function runFrame(frame: InvocationFrame, callback: () => unknown): ScriptRuntimeResult<unknown> | undefined {
       return withFrame(frame, () => invocationValue(callback(), frame.state));
     }
 
     function whenIdle(run: () => void): void {
+      if (workerFailed) return;
       if (checkpointPending) startTimeout(() => whenIdle(run), 0);
       else run();
     }
@@ -349,7 +368,7 @@ function connect(port: MessagePort): void {
           const state: InvocationState = { rejection: null, reported: false };
           send({ kind: "slice-begin", origin });
           const result = runFrame({ ...timer.frame, origin, state }, timer.callback);
-          finishTurn(() => publish(origin, result, state));
+          if (result) finishTurn(() => publish(origin, result, state));
         });
       }, wait);
     }
@@ -374,9 +393,11 @@ function connect(port: MessagePort): void {
         if (!liveFrame(previous)) return;
         const origin = backgroundOrigin(previous.origin, "continuation");
         const frame: InvocationFrame = { ...previous, origin };
-        const lease = context.api.begin(runtimeSlice(frame));
-        activeFrame = frame;
         send({ kind: "slice-begin", origin });
+        let lease: ScriptRuntimeLease;
+        try { lease = context.api.begin(runtimeSlice(frame)); }
+        catch (error) { stopWorker(error); return; }
+        activeFrame = frame;
         let result: ScriptRuntimeResult<unknown>;
         try {
           resume();
@@ -385,10 +406,11 @@ function connect(port: MessagePort): void {
           result = { ok: false, error, effects: lease.effects };
         }
         // The native await reaction was queued by resume(). Keep the lease open
-        // for that reaction, then close it before any unrelated microtasks.
+        // for that reaction, then commit its tag writes before unrelated microtasks.
         enqueueMicrotask(() => {
-          lease.close();
-          activeFrame = undefined;
+          try { lease.close(); }
+          catch (error) { stopWorker(error); }
+          finally { activeFrame = undefined; }
         });
         finishTurn(() => publish(origin, result, state));
       }), 0);
@@ -431,6 +453,7 @@ function connect(port: MessagePort): void {
           send({ kind: "slice-begin", origin });
           const result = withFrame({ ...previous, origin },
             () => apply(candidate, undefined, [value]) as unknown);
+          if (!result) return;
           if (result.ok) resolve(result.value);
           // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- Preserve what the callback threw.
           else reject(result.error);
@@ -443,6 +466,7 @@ function connect(port: MessagePort): void {
 
     const runtime = createScriptRuntime({
       store: mirror.store,
+      commitWrites: mirror.commitWrites,
       timestampOf: mirror.timestampOf,
       schedule(timer: ScriptTimerRequest): number {
         const frame = activeFrame;
@@ -559,7 +583,7 @@ function connect(port: MessagePort): void {
           }
           return invoke(context.getExports(moduleId), exportName, receiver, args);
         });
-        finishTurn(() => publish(origin, result, state));
+        if (result) finishTurn(() => publish(origin, result, state));
       },
       dropInstance(contextId: string, placementId: string): void {
         const placement = placements.get(placementId);
@@ -613,6 +637,7 @@ function connect(port: MessagePort): void {
   }
 
   async function respond(request: ScriptWorkerRequest): Promise<void> {
+    if (workerFailed) return;
     if (checkpointPending) {
       startTimeout(() => { void respond(request); }, 0);
       return;

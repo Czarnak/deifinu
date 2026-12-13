@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ScriptWorker, ScriptWorkerTimeoutError, type ScriptInvocationReport, type ScriptSliceOrigin,
 } from "../src/scripts/scriptWorker";
-import type { ScriptWorkerRequest } from "../src/scripts/scriptWorkerProtocol";
+import { scriptWorkerFatalErrorId, type ScriptWorkerRequest } from "../src/scripts/scriptWorkerProtocol";
 
 vi.mock("../src/scripts/scriptWorkerBootstrap?worker&inline", () => ({
   default: class extends EventTarget {
@@ -94,6 +94,24 @@ describe("ScriptWorker", () => {
     expect(onStopped).not.toHaveBeenCalled();
     vi.advanceTimersByTime(100);
     expect(onStopped).toHaveBeenCalledExactlyOnceWith(expect.any(ScriptWorkerTimeoutError), timerOrigin);
+  });
+
+  it("attributes a fatal reply to the active slice even when its ID matches a pending request", async () => {
+    const { worker: runner, port, onBackgroundReport, onStopped } = fixture();
+    const initialized = runner.synchronize({});
+    port.reply({ kind: "result", id: port.requestId(), value: undefined });
+    await initialized;
+
+    const request = runner.synchronize({});
+    const origin = { ...timerOrigin, id: port.requestId() };
+    const rejected = expect(request).rejects.toThrow("Commit failed");
+    port.reply({ kind: "slice-begin", origin });
+    port.reply({ kind: "error", id: scriptWorkerFatalErrorId, message: "Commit failed" });
+    port.reply({ kind: "slice-done", id: origin.id, report: completed });
+
+    await rejected;
+    expect(onStopped).toHaveBeenCalledExactlyOnceWith(expect.any(Error), origin);
+    expect(onBackgroundReport).not.toHaveBeenCalled();
   });
 
   it("refuses mismatched and stale slice-begin and slice-done messages", async () => {

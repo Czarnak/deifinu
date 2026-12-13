@@ -1,4 +1,6 @@
+import { TagStore } from "../src/render/bindings/tagStore.ts";
 import { compileScriptModule } from "../src/scripts/compileScriptFactory.ts";
+import { ScriptSession } from "../src/scripts/scriptSession.ts";
 import { ScriptWorker } from "../src/scripts/scriptWorker.ts";
 
 const browser = globalThis;
@@ -243,6 +245,146 @@ async function runContinuationProbe() {
   }
 }
 
+async function runWriteTimingProbe() {
+  const continuation = Promise.withResolvers();
+  const timer = Promise.withResolvers();
+  const runner = new ScriptWorker({ onBackgroundReport(origin, report) {
+    if (origin.kind === "continuation") continuation.resolve(report);
+    if (origin.kind === "timer") timer.resolve(report);
+  } });
+  const moduleId = "write-timing";
+  const invoke = (exportName) => runner.invokeScript({
+    contextId: "write-timing-screen", moduleId, kind: "screen", scope: "", exportName,
+  });
+  try {
+    await runner.initialize({
+      startTime: 1_000,
+      tables: [{ path: "Demo.hmi.yml", name: "Demo", tags: [{ name: "Counter", dataType: "Int", members: [] }] }],
+    });
+    await runner.load(moduleId, compileScriptModule(`
+      const counter = Tags('Counter');
+      counter.Write(1);
+      const duringModule = counter.Read();
+
+      export function firstCall() {
+        const before = counter.Read();
+        counter.Write(2);
+        return { duringModule, before, immediate: counter.Read() };
+      }
+
+      export async function awaitBoundary() {
+        counter.Write(3);
+        HMIRuntime.Trace('Before await: ' + counter.Read());
+        await Promise.resolve();
+        HMIRuntime.Trace('After await: ' + counter.Read());
+        counter.Write(4);
+        HMIRuntime.Trace('After continuation write: ' + counter.Read());
+      }
+
+      export function armTimer() {
+        counter.Write(5);
+        HMIRuntime.Timers.SetTimeout(() => {
+          const before = counter.Read();
+          counter.Write(6);
+          return { before, immediate: counter.Read() };
+        }, 0);
+        return counter.Read();
+      }
+
+      export function readSettled() {
+        return counter.Read();
+      }
+    `, undefined, { instrumentAwait: true }));
+    const firstCall = await invoke("firstCall");
+    const beforeAwait = await invoke("awaitBoundary");
+    const afterAwait = await continuation.promise;
+    const scheduled = await invoke("armTimer");
+    const fired = await timer.promise;
+    const settled = await invoke("readSettled");
+    return { firstCall, beforeAwait, afterAwait, scheduled, fired, settled };
+  } finally {
+    runner.terminate();
+  }
+}
+
+function waitForSession(session, predicate) {
+  return new Promise((resolve) => {
+    const unsubscribe = session.subscribe(check);
+    check();
+    function check() {
+      const snapshot = session.getSnapshot();
+      if (!predicate(snapshot)) return;
+      unsubscribe();
+      resolve(snapshot);
+    }
+  });
+}
+
+async function runCommitFailureProbe() {
+  const source = `
+    export async function failCommit() {
+      Tags('CommitFailureCounter').Write(3);
+      await Promise.resolve();
+      Tags('CommitFailureCounter').Write(42);
+      HMIRuntime.Trace('Uncommitted continuation');
+    }
+    export function checkRecoveredValue() {
+      HMIRuntime.Trace('Recovered value: ' + Tags('CommitFailureCounter').Read());
+    }
+  `;
+  const screenPath = "Demo/Screens/Main.screen.hmi.yml";
+  const moduleId = "Demo/Screens/Main.screen.VirtualEventModule.hmi.js";
+  const functions = ["failCommit", "checkRecoveredValue"];
+  const events = functions.map((name) => ({
+    itemId: name, itemPath: [name], event: "Up", functionName: name, moduleId, source,
+  }));
+  const catalog = {
+    modules: new Map([[moduleId, {
+      id: moduleId, path: moduleId, kind: "event", source, imports: [], api: [],
+      functions: new Map(functions.map((name) => [name, source])),
+    }]]),
+    screens: new Map([[screenPath, { events, dynamizations: [] }]]),
+    faceplates: new Map(), globals: new Map(), diagnostics: [], roleNames: [],
+    apiInventory: { scripts: [], totals: [], willStopBySource: new Map() },
+  };
+  const tables = [{
+    path: "Demo.hmi.yml", name: "Demo", tags: [{ name: "CommitFailureCounter", dataType: "Int", members: [] }],
+  }];
+  const store = new TagStore(tables);
+  const stopped = Promise.withResolvers();
+  let workerCount = 0;
+  const session = new ScriptSession({
+    catalog, store, tables, desktopProduced: true,
+    trustStore: { read: () => "allow", write() {} },
+    createWorker(observers) {
+      workerCount++;
+      return new ScriptWorker({
+        ...observers,
+        onStopped(error, origin) {
+          observers.onStopped(error, origin);
+          stopped.resolve({ origin });
+        },
+      });
+    },
+  });
+  session.connect();
+  try {
+    session.setInstances([{ key: "root", sourcePath: screenPath, rootItemId: "root" }]);
+    await session.requestRun();
+    await waitForSession(session, ({ mode, starting }) => mode === "run" && !starting);
+    session.invokeEvent("root", "failCommit", "Up");
+    const failure = await stopped.promise;
+    await waitForSession(session, ({ mode, starting }) => mode === "run" && !starting);
+    const valueAfterFailure = store.read({ scope: "", path: "CommitFailureCounter" }).value;
+    session.invokeEvent("root", "checkRecoveredValue", "Up");
+    const { trace } = await waitForSession(session, ({ trace }) => trace.some(({ message }) =>
+      message.startsWith("Recovered value:")));
+    return { stopped: failure, workerCount, valueAfterFailure, trace: trace.map(({ message }) => message) };
+  } finally {
+    session.disconnect();
+  }
+}
+
 async function runFaceplatePlacementProbe() {
   const timer = Promise.withResolvers();
   const runner = new ScriptWorker({ onBackgroundReport(origin, report) {
@@ -298,4 +440,7 @@ async function runFaceplatePlacementProbe() {
   }
 }
 
-browser.deifinuScriptProbe = { checkPolicy, runWorkerProbe, runSimulationProbe, runContinuationProbe, runFaceplatePlacementProbe };
+browser.deifinuScriptProbe = {
+  checkPolicy, runWorkerProbe, runSimulationProbe, runContinuationProbe, runWriteTimingProbe, runCommitFailureProbe,
+  runFaceplatePlacementProbe,
+};

@@ -8,12 +8,29 @@ const demoFolder = fileURLToPath(new URL("../../examples/script-demo.deifinu/", 
 const probeUrl = "/__deifinu_script_worker_probe__.js";
 let probe;
 
+function injectCommitFailure() {
+  return {
+    name: "script-worker-commit-failure-test",
+    enforce: "pre",
+    transform(source, id) {
+      if (!id.replaceAll("\\", "/").endsWith("/render/bindings/tagStore.ts")) return;
+      const method = "applyPlannedScalarWrites(writes: readonly PlannedScalarWrite[]): void {";
+      if (!source.includes(method)) throw new Error("Cannot inject the script worker commit failure.");
+      return source.replace(method, `${method}
+        if (writes.some(({ ref, value }) => ref.path === "CommitFailureCounter" && value === 42)) {
+          throw new Error("Synthetic continuation commit failure.");
+        }
+      `);
+    },
+  };
+}
+
 test.beforeAll(async () => {
   const result = await build({
     root,
     configFile: false,
     logLevel: "error",
-    worker: { format: "es" },
+    worker: { format: "es", plugins: () => [injectCommitFailure()] },
     build: { write: false, lib: { entry, formats: ["es"] } },
   });
   const [built] = Array.isArray(result) ? result : [result];
@@ -189,6 +206,48 @@ test("worker continuations and resumed timers retain their originating script an
     origin: { kind: "timer", source: "timer", exportName: "schedule" },
     report: { ok: true, effects: { writes: [{ path: "Counter", previousValue: 2, value: 5 }] } },
   });
+});
+
+test("tag writes settle after the first handler, await continuations, and timer callbacks", async ({ page }) => {
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runWriteTimingProbe());
+  expect(result.firstCall).toMatchObject({
+    ok: true, value: { duringModule: 0, before: 0, immediate: 0 },
+    effects: { writes: [
+      { path: "Counter", previousValue: 0, value: 1 },
+      { path: "Counter", previousValue: 1, value: 2 },
+    ] },
+  });
+  expect(result.beforeAwait).toMatchObject({
+    ok: true,
+    effects: {
+      writes: [{ path: "Counter", previousValue: 2, value: 3 }],
+      traces: [{ message: "Before await: 2" }],
+    },
+  });
+  expect(result.afterAwait).toMatchObject({
+    ok: true,
+    effects: {
+      writes: [{ path: "Counter", previousValue: 3, value: 4 }],
+      traces: [{ message: "After await: 3" }, { message: "After continuation write: 3" }],
+    },
+  });
+  expect(result.scheduled).toMatchObject({
+    ok: true, value: 4,
+    effects: { writes: [{ path: "Counter", previousValue: 4, value: 5 }] },
+  });
+  expect(result.fired).toMatchObject({
+    ok: true, value: { before: 5, immediate: 5 },
+    effects: { writes: [{ path: "Counter", previousValue: 5, value: 6 }] },
+  });
+  expect(result.settled).toMatchObject({ ok: true, value: 6 });
+});
+
+test("a failed continuation commit restarts the worker from the host tag values", async ({ page }) => {
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runCommitFailureProbe());
+  expect(result.stopped).toMatchObject({ origin: { kind: "continuation", exportName: "failCommit" } });
+  expect(result.workerCount).toBe(2);
+  expect(result.valueAfterFailure).toBe(3);
+  expect(result.trace).toEqual(["Recovered value: 3"]);
 });
 
 test("dropping a faceplate placement cancels its timer and preserves the shared type context", async ({ page }) => {

@@ -1,6 +1,6 @@
 import type { BundleTagTable } from "../bundle/types";
 import {
-  TagStore, type ScenarioInstanceAddress, type SimulatedUser, type TagMirrorValue, type TagRef,
+  TagStore, type PlannedScalarWrite, type ScenarioInstanceAddress, type SimulatedUser, type TagMirrorValue, type TagRef,
 } from "../render/bindings/tagStore";
 
 export interface ScriptTagRegistration {
@@ -48,6 +48,13 @@ export class ScriptTagMirror {
   readonly timestampOf = (ref: TagRef): number => {
     const time = this.startTime;
     return Math.max(time, this.store.tagTimestamp(ref) ?? time);
+  };
+
+  readonly commitWrites = (writes: readonly PlannedScalarWrite[]): void => {
+    this.#checkSynchronized();
+    this.#synchronized = false;
+    this.store.applyPlannedScalarWrites(writes);
+    this.#synchronized = true;
   };
 
   synchronize(delta: ScriptTagDelta): void {

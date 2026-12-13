@@ -5,8 +5,9 @@ import type { FaceplateScripts, ScriptCatalog, ScriptDynamization, ScriptModule,
 import {
   ScriptSession, scriptHandlerKey, type ScriptFaceplateInstance, type ScriptUiOrigin, type ScriptUiProblem,
 } from "../src/scripts/scriptSession";
+import { createScriptRuntime } from "../src/scripts/scriptRuntime";
 import { hashScriptModules, type ScriptTrustDecision, type ScriptTrustStore } from "../src/scripts/scriptTrust";
-import type { ScriptTagDelta, ScriptTagSnapshot } from "../src/scripts/scriptTagMirror";
+import { ScriptTagMirror, type ScriptTagDelta, type ScriptTagSnapshot } from "../src/scripts/scriptTagMirror";
 import { ScriptWorkerTimeoutError, type ScriptWorkerObserver } from "../src/scripts/scriptWorker";
 import type {
   ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemWrite, ScriptSliceOrigin, ScriptUiEffect,
@@ -798,20 +799,32 @@ describe("script session lifetime", () => {
       session.disconnect();
     }
   });
-  it("keeps a simulator edit that raced a script write and re-sends it without stopping the handler", async () => {
+  it("keeps a simulator edit racing a chain of queued script writes", async () => {
     const { session, workers, store } = fixture({ desktopProduced: true, tagTables: triggerTables });
     try {
       await enter(session);
       const worker = workers[0]!;
+      const mirror = new ScriptTagMirror(worker.initialize.mock.calls[0]![0]);
+      const context = createScriptRuntime({ store: mirror.store, timestampOf: mirror.timestampOf }).createContext("screen");
       worker.delay = "Down";
       session.invokeEvent("root", "button", "Down");
       await vi.waitFor(() => expect(worker.pending).toBeDefined());
-      store.write(tag, true);
-      worker.finish(result([
+
+      const { Tags } = context.globals;
+      const report = context.run({ scope: "", startTime: mirror.startTime }, () => {
+        expect(Tags(tag.path).Write(true)).toBe(0);
+        expect(Tags(tag.path).Read()).toBe(false);
+        expect(store.write(tag, true).ok).toBe(true);
+        expect(Tags(otherTag.path).Write(true)).toBe(0);
+        expect(Tags(tag.path).Write(false)).toBe(0);
+      });
+      if (!report.ok) throw report.error;
+      expect(report.effects.writes).toEqual([
         { path: tag.path, ref: tag, previousValue: false, value: true },
         { path: otherTag.path, ref: otherTag, previousValue: false, value: true },
         { path: tag.path, ref: tag, previousValue: true, value: false },
-      ]));
+      ]);
+      worker.finish(report);
 
       await vi.waitFor(() => expect(worker.synchronize).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         values: [expect.objectContaining({ ref: tag, value: true })],

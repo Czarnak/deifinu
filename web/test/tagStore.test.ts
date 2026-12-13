@@ -63,6 +63,29 @@ describe("simulator tag store", () => {
     });
   });
 
+  it("plans a coerced scalar write through an alias without changing the store", () => {
+    const { store, scope, ref } = fixture();
+    const alias = { scope: "instance", path: "Local" };
+    const speed = ref("Speed");
+    store.registerInstance(alias.scope, [], scope, { Local: speed.path });
+    using clock = vi.spyOn(Date, "now").mockReturnValue(5_000);
+    expect(store.write(speed, 9)).toEqual({ ok: true });
+    const revision = store.revision;
+    const listener = vi.fn<(changed: readonly TagRef[]) => void>();
+    store.subscribe(listener);
+    clock.mockReturnValue(6_000);
+
+    expect(store.planScalarWrite(alias, "2#101")).toEqual({ ok: true, ref: speed, value: 5 });
+    expect(store.planScalarWrite(alias, "70000")).toEqual({ ok: false, error: "Speed requires a valid Int value." });
+    expect(store.planScalarWrite(ref("Motor"), { Ready: true })).toMatchObject({ ok: false });
+    expect(store.read(alias)?.value).toBe(9);
+    expect(store.revision).toBe(revision);
+    expect(store.log).toEqual([{ ref: speed, oldValue: 5, newValue: 9, time: 5_000, source: "you" }]);
+    expect(store.snapshotScriptValues()).toEqual([{ ref: speed, value: 9, timestamp: 5_000 }]);
+    expect(store.scenarioValues(scope)).toEqual({ Speed: 9 });
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it("retires closed popup registrations and mirrored locals without retiring their shared aliases or saved placements", () => {
     const { store, tables, scope, ref } = fixture();
     const address = { rootScreen: sourcePath, route: [{ itemId: "faceplate", targetPath: "faceplate.json" }] };

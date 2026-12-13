@@ -95,7 +95,7 @@ describe("Tier 1 script runtime", () => {
     expect(result).toMatchObject({
       ok: true, value: 4, effects: {
         reads: [{ scope: "", path: "Counter" }],
-        writes: [{ path: "Counter", ref: { scope: "", path: "Counter" }, value: 12 }],
+        writes: [{ path: "Counter", ref: { scope: "", path: "Counter" }, previousValue: 4, value: 12 }],
       },
     });
   });
@@ -108,14 +108,12 @@ describe("Tier 1 script runtime", () => {
       expect(sys.IncreaseTag("Counter", 7)).toBe(0);
       expect(sys.DecreaseTag("Counter", 5)).toBe(0);
       expect(sys.SetBitInTag("Long", 63)).toBe(0);
-      expect(store.read({ scope: "", path: "Long" })?.value).toBe("-9223372036854775808");
       expect(sys.ResetBitInTag("Long", 63)).toBe(0);
       expect(sys.InvertBitInTag(context.globals.Tags("Long"), 63)).toBe(0);
       expect(sys.InvertBitInTag("Long", 64)).not.toBe(0);
       expect(sys.SetBitInTag("Unsigned", 0)).not.toBe(0);
       expect(sys.SetBitInTag("Flags", 15)).toBe(0);
       expect(sys.ShiftAndMask("Source", "Target", 3, 2478)).toBe(0);
-      expect(store.read({ scope: "", path: "Target" })?.value).toBe(8);
       expect(sys.ShiftAndMask("Source", "Target", -1, 0xffff)).toBe(0);
       expect(sys.ShiftAndMask("Source", "Counter", 0, 0xffff)).not.toBe(0);
       expect(sys.UpdateTag(7)).not.toBe(0);
@@ -125,8 +123,135 @@ describe("Tier 1 script runtime", () => {
     expect(store.read({ scope: "", path: "Counter" })?.value).toBe(8);
     expect(store.read({ scope: "", path: "Unsigned" })?.value).toBe(0);
     expect(store.read({ scope: "", path: "Flags" })?.value).toBe(32768);
+    expect(store.read({ scope: "", path: "Long" })?.value).toBe("-9223372036854775808");
     expect(store.read({ scope: "", path: "Target" })?.value).toBe(144);
     expect(result.effects.problems.filter(({ code }) => code === "not-simulated")).toHaveLength(2);
+  });
+
+  it("replays three write-and-read clicks using the committed value inside each handler", () => {
+    const { store, context } = fixture();
+    const ref = { scope: "", path: "Counter" };
+    expect(store.write(ref, 0).ok).toBe(true);
+
+    const clicks = [1, 2, 1].map((value) => {
+      const read = context.run(slice, () => {
+        const tag = context.globals.Tags(ref.path);
+        expect(tag.Write(value)).toBe(0);
+        return tag.Read();
+      });
+      return { read, settled: store.read(ref)?.value };
+    });
+
+    expect(clicks.map(({ read, settled }) => [read.ok && read.value, settled])).toEqual([[0, 1], [1, 2], [2, 1]]);
+  });
+
+  it("shares one ordered write chain across an alias and a canonical name", () => {
+    const { store, context } = fixture();
+    const ref = { scope: "", path: "Counter" };
+    store.registerInstance("instance", [], "", { Alias: ref.path, Counter: ref.path });
+    const { Tags } = context.globals;
+    const result = context.run({ ...slice, scope: "instance" }, () => {
+      expect(Tags("Alias").Write("12")).toBe(0);
+      expect(Tags(ref.path).Write(0)).toBe(0);
+      return Tags("Alias").Read();
+    });
+
+    expect(result).toMatchObject({ ok: true, value: 4, effects: { writes: [
+      { path: "Alias", ref, previousValue: 4, value: 12 },
+      { path: ref.path, ref, previousValue: 12, value: 0 },
+    ] } });
+    expect(store.read(ref)?.value).toBe(0);
+  });
+
+  it("returns an invalid write immediately and queues nothing for it", () => {
+    const { store, context } = fixture();
+    const result = context.run(slice, () => {
+      const tag = context.globals.Tags("Counter");
+      return [tag.Write("invalid"), tag.LastError, tag.ErrorDescription];
+    });
+
+    expect(result).toMatchObject({
+      ok: true, value: [2, 2, expect.stringContaining("DInt")],
+      effects: { writes: [], problems: [expect.objectContaining({ code: "invalid-tag-value" })] },
+    });
+    expect(store.log).toEqual([]);
+  });
+
+  it("commits writes even when a handler throws", () => {
+    const { store, context } = fixture();
+    const failure = new Error("Handler failed");
+    const result = context.run(slice, () => {
+      context.globals.Tags("Counter").Write(7);
+      throw failure;
+    });
+
+    expect(result).toMatchObject({ ok: false, error: failure, effects: { writes: [{ value: 7 }] } });
+    expect(store.read({ scope: "", path: "Counter" })?.value).toBe(7);
+  });
+
+  it("commits on close once and ignores a stale lease while a newer lease is active", () => {
+    const { store, context } = fixture();
+    const ref = { scope: "", path: "Counter" };
+    const first = context.begin(slice);
+    const tag = context.globals.Tags(ref.path);
+    tag.Write(5);
+    expect(store.read(ref)?.value).toBe(4);
+    first.close();
+    first.close();
+
+    const second = context.begin(slice);
+    tag.Write(6);
+    first.close();
+    expect(tag.Read()).toBe(5);
+    expect(store.read(ref)?.value).toBe(5);
+    second.close();
+    expect(store.read(ref)?.value).toBe(6);
+    expect(store.log.map(({ newValue }) => newValue)).toEqual([5, 6]);
+  });
+
+  it("flushes the queue on hmiWriteWait and reports unknown write types as no-wait", () => {
+    const { store, context } = fixture();
+    const { Tags, HMIRuntime } = context.globals;
+    const { hmiWriteWait, hmiWriteNoWait } = HMIRuntime.Tags.Enums.hmiWriteType;
+    const result = context.run(slice, () => {
+      const tag = Tags("Counter");
+      expect(Tags("Bit").Write(true, hmiWriteNoWait)).toBe(0);
+      expect(tag.Write(7, hmiWriteWait)).toBe(0);
+      expect(Tags("Bit").Read()).toBe(true);
+      expect(tag.Read()).toBe(7);
+      expect(tag.Write(8, 99)).toBe(0);
+      return tag.Read();
+    });
+
+    expect(result).toMatchObject({ ok: true, value: 7, effects: {
+      writes: [{ previousValue: false, value: true }, { previousValue: 4, value: 7 }, { previousValue: 7, value: 8 }],
+      problems: [{
+        code: "invalid-tag-value",
+        message: "Tags().Write received an unsupported write type; using hmiWriteNoWait.",
+      }],
+    } });
+    expect(store.read({ scope: "", path: "Counter" })?.value).toBe(8);
+  });
+
+  it("lets tag system functions use earlier writes while tag reads remain committed", () => {
+    const { store, context } = fixture();
+    const { Tags } = context.globals;
+    const result = context.run(slice, () => {
+      const sys = Tags.SysFct;
+      expect(sys.SetTagValue("Counter", 10)).toBe(0);
+      expect(sys.IncreaseTag("Counter", 1)).toBe(0);
+      expect(sys.IncreaseTag("Counter", 1)).toBe(0);
+      expect(sys.SetBitInTag("Flags", 0)).toBe(0);
+      expect(sys.SetBitInTag("Flags", 2)).toBe(0);
+      return [Tags("Counter").Read(), Tags("Flags").Read()];
+    });
+
+    expect(result).toMatchObject({ ok: true, value: [4, 0] });
+    expect(result.effects.writes.map(({ previousValue, value }) => [previousValue, value])).toEqual([
+      [4, 10], [10, 11], [11, 12], [0, 1], [1, 5],
+    ]);
+    expect(store.read({ scope: "", path: "Counter" })?.value).toBe(12);
+    expect(store.read({ scope: "", path: "Flags" })?.value).toBe(5);
   });
 
   it("reports missing tags without throwing, supports scalar paths, and refuses whole arrays", () => {
@@ -368,13 +493,15 @@ describe("Tier 1 script runtime", () => {
       expect(UI.UserManagement.SysFct.ShowLoginDialog()).toBe(0);
       expect(Tags("@UserName").Read()).toBe("Synthetic viewer");
       expect(HMIRuntime.UI.SysFct.LogOff()).toBe(0);
-      return { before, after: [roles.HasUserRole("Viewer"), Tags("@UserName").Read()] };
+      expect(Tags("Counter").Write(6)).toBe(0);
+      return { before, after: [roles.HasUserRole("Viewer"), Tags("@UserName").Read(), Tags("Counter").Read()] };
     });
 
     expect(result).toMatchObject({ ok: true, value: {
-      before: [true, false, "Synthetic viewer"], after: [false, ""],
-    }, effects: { ui: [{ kind: "login" }, { kind: "logout" }], writes: [] } });
+      before: [true, false, "Synthetic viewer"], after: [false, "", 4],
+    }, effects: { ui: [{ kind: "login" }, { kind: "logout" }], writes: [{ previousValue: 4, value: 6 }] } });
     expect(store.simulatedUser).toEqual({ name: "", roles: [] });
+    expect(store.read({ scope: "", path: "Counter" })?.value).toBe(6);
     expect(context.run(slice, () => roles.HasUserRole("Viewer"))).toMatchObject({ ok: true, value: false });
     expect(isScriptUiEffect({ kind: "login", name: "Synthetic viewer" })).toBe(false);
     expect(isScriptUiEffect({ kind: "logout" })).toBe(true);

@@ -1,7 +1,7 @@
 import type { TagValue } from "../render/bindings/evaluate";
 import { integerValue, integerWidth, isRealType, numberValue, scalarType } from "../render/bindings/scalarValues";
 import type { ScalarTagValue } from "../render/bindings/tagInput";
-import type { StoreTagSample, TagRef, TagStore } from "../render/bindings/tagStore";
+import { isArrayTag, type PlannedScalarWrite, type StoreTagSample, type TagRef, type TagStore } from "../render/bindings/tagStore";
 import { canonicalScriptApiPath, classifyScriptApi, type ScriptApiContext, type ScriptApiOperation } from "./scriptApi";
 import { normalizeScriptItemWrite, scriptItemFields, type ScriptItemValue } from "./scriptItemValues";
 import {
@@ -25,6 +25,9 @@ const isFrozen = Object.isFrozen;
 const values = Object.values;
 const RuntimeDate = Date;
 const RuntimePromise = Promise;
+const PendingValues = WeakMap;
+const pendingGet = Reflect.get(PendingValues.prototype, "get") as (ref: TagRef) => ScalarTagValue | undefined;
+const pendingSet = Reflect.get(PendingValues.prototype, "set") as (ref: TagRef, value: ScalarTagValue) => void;
 const traceTime = Date.now.bind(Date);
 
 function append<T extends object>(list: T[], value: T): void {
@@ -101,6 +104,13 @@ export interface ScriptRuntimeEffects {
 
 type ActiveScriptEffects = ScriptRuntimeEffects & { readonly ui: ScriptUiEffect[] };
 
+interface ActiveScriptLease {
+  readonly slice: ScriptRuntimeSlice;
+  readonly effects: ActiveScriptEffects;
+  readonly pendingWrites: PlannedScalarWrite[];
+  pendingValues: WeakMap<TagRef, ScalarTagValue>;
+}
+
 export type ScriptRuntimeResult<T> =
   | { ok: true; value: T; effects: ScriptRuntimeEffects }
   | { ok: false; error: unknown; effects: ScriptRuntimeEffects };
@@ -114,7 +124,7 @@ export interface ScriptTag {
   readonly ErrorDescription: string;
   Value: unknown;
   Read(): TagValue | undefined;
-  Write(value?: unknown): number;
+  Write(value?: unknown, writeType?: number): number;
 }
 
 interface ScriptTagSet {
@@ -130,6 +140,9 @@ interface ScriptTagSet {
 type ScriptTags = ((name: string) => ScriptTag) & {
   Item(name: string): ScriptTag;
   CreateTagSet(tags?: unknown): ScriptTagSet;
+  readonly Enums: {
+    readonly hmiWriteType: { readonly hmiWriteNoWait: 0; readonly hmiWriteWait: 1 };
+  };
   readonly SysFct: Readonly<Record<
     "SetTagValue" | "SetBitInTag" | "ResetBitInTag" | "InvertBitInTag" | "IncreaseTag" |
     "DecreaseTag" | "ShiftAndMask" | "UpdateTag", (...args: unknown[]) => number
@@ -212,6 +225,7 @@ export interface ScriptTimerRequest {
 
 interface RuntimeOptions {
   readonly store: TagStore;
+  readonly commitWrites?: (writes: readonly PlannedScalarWrite[]) => void;
   readonly timestampOf?: (ref: TagRef) => number | undefined;
   readonly schedule?: (timer: ScriptTimerRequest) => number;
   readonly clearTimer?: (id: number, context: ScriptRuntimeContext) => void;
@@ -233,10 +247,6 @@ export class ScriptApiGap extends Error {
 function numericValue(value: unknown): bigint | undefined {
   return typeof value === "bigint" ? value :
     typeof value === "number" && !Number.isSafeInteger(value) ? undefined : integerValue(value);
-}
-
-function isArrayTag(sample: StoreTagSample): boolean {
-  return Array.isArray(sample.value) || /(?:^array\b|array$)/i.test(sample.dataType.trim());
 }
 
 function checkedNumber(value: unknown, maximum: number): number {
@@ -263,9 +273,10 @@ function normalizedTagSet(input: unknown): { name: string; initial?: unknown }[]
 }
 
 export function createScriptRuntime(options: RuntimeOptions) {
+  const commitWrites = options.commitWrites ?? ((writes) => options.store.applyPlannedScalarWrites(writes));
   return {
     createContext(kind: ScriptApiContext): ScriptRuntimeContext {
-      let active: { slice: ScriptRuntimeSlice; effects: ActiveScriptEffects } | undefined;
+      let active: ActiveScriptLease | undefined;
       const handles = new WeakMap<object, string>();
       const namespaces = new Map<string, object>();
 
@@ -290,22 +301,25 @@ export function createScriptRuntime(options: RuntimeOptions) {
           trackProblem("unresolved-tag", `Tag ${JSON.stringify(name)} is unavailable.`);
           return undefined;
         }
-        if (isArrayTag(sample)) {
+        if (isArrayTag(sample.value, sample.dataType)) {
           trackProblem("invalid-tag-value", `Read an array element of ${JSON.stringify(name)}.`);
           return undefined;
         }
         return sample;
       }
 
-      function readTag(name: string): StoreTagSample | undefined {
+      function readTag(name: string, includePending = false): StoreTagSample | undefined {
         const sample = tagSample(name);
         if (!sample) return undefined;
-        append(current().effects.reads, sample.ref);
+        const { effects, pendingValues } = current();
+        append(effects.reads, sample.ref);
+        const pending = includePending ? apply(pendingGet, pendingValues, [sample.ref]) : undefined;
+        if (pending !== undefined) return { ...sample, value: pending };
         return typeof sample.value === "object" ? { ...sample, value: clone(sample.value) } : sample;
       }
 
       function writeTag(name: string, value: unknown): { code: number; description: string } {
-        const { slice, effects } = current();
+        const { slice, effects, pendingWrites, pendingValues } = current();
         const ref = { scope: slice.scope, path: name };
         const before = options.store.read(ref);
         if (!before) {
@@ -313,26 +327,27 @@ export function createScriptRuntime(options: RuntimeOptions) {
           trackProblem("unresolved-tag", description);
           return { code: errorCode.missing, description };
         }
-        if (before.ref.path === "@UserName") {
-          const description = "@UserName can only change through UserManagement.";
-          trackProblem("invalid-tag-value", description);
-          return { code: errorCode.invalid, description };
+        const plan = options.store.planScalarWrite(ref, typeof value === "bigint" ? value.toString() : value);
+        if (!plan.ok) {
+          trackProblem("invalid-tag-value", plan.error);
+          return { code: errorCode.invalid, description: plan.error };
         }
-        if (typeof before.value === "object" || isArrayTag(before)) {
-          const description = `Write a scalar member of ${JSON.stringify(name)}.`;
-          trackProblem("invalid-tag-value", description);
-          return { code: errorCode.invalid, description };
-        }
-        const written = options.store.write(ref, typeof value === "bigint" ? value.toString() : value, "script");
-        if (!written.ok) {
-          trackProblem("invalid-tag-value", written.error);
-          return { code: errorCode.invalid, description: written.error };
-        }
-        const after = options.store.read(ref);
-        if (after && typeof after.value !== "object") {
-          append(effects.writes, { path: name, ref: after.ref, previousValue: before.value, value: after.value });
-        }
+        if (typeof before.value === "object") throw new Error("Script scalar write planned for a structured tag.");
+        // The store returns the same canonical leaf ref for aliases and device paths.
+        const previousValue = apply(pendingGet, pendingValues, [plan.ref]) ?? before.value;
+        const effect = { path: name, ref: plan.ref, previousValue, value: plan.value };
+        append(effects.writes, effect);
+        append(pendingWrites, effect);
+        apply(pendingSet, pendingValues, [plan.ref, plan.value]);
         return { code: errorCode.ok, description: "" };
+      }
+
+      function flushWrites(lease: ActiveScriptLease): void {
+        const { pendingWrites } = lease;
+        if (pendingWrites.length === 0) return;
+        commitWrites(pendingWrites);
+        pendingWrites.length = 0;
+        lease.pendingValues = new PendingValues();
       }
 
       function unsupported(path: string, outcome: "error-code" | "never-settles") {
@@ -514,9 +529,13 @@ export function createScriptRuntime(options: RuntimeOptions) {
               description = sample ? "" : `Tag ${JSON.stringify(name)} could not be read.`;
               return value;
             },
-            "Tags().Write": (newValue) => {
+            "Tags().Write": (newValue, writeType = 0) => {
               if (newValue !== undefined) value = newValue;
+              if (writeType !== 0 && writeType !== 1) {
+                trackProblem("invalid-tag-value", "Tags().Write received an unsupported write type; using hmiWriteNoWait.");
+              }
               ({ code: status, description } = writeTag(name, value));
+              if (writeType === 1) flushWrites(current());
               return status;
             },
           },
@@ -566,7 +585,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
 
       function changeBit(input: unknown, bit: unknown, operation: "set" | "reset" | "invert"): number {
         const name = tagName(input);
-        const sample = readTag(name);
+        const sample = readTag(name, true);
         if (!sample) return errorCode.missing;
         const type = scalarType(sample.dataType);
         const width = type === "bool" ? 1 : integerWidth(type);
@@ -584,7 +603,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
 
       function changeNumber(input: unknown, amount: unknown, direction: 1 | -1): number {
         const name = tagName(input);
-        const sample = readTag(name);
+        const sample = readTag(name, true);
         if (!sample) return errorCode.missing;
         const type = scalarType(sample.dataType);
         if (isRealType(type)) {
@@ -601,7 +620,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
       }
 
       function shiftAndMask(source: unknown, target: unknown, shift: unknown, mask: unknown): number {
-        const from = readTag(tagName(source));
+        const from = readTag(tagName(source), true);
         const name = tagName(target);
         // The destination is type-checked but its value is not part of the calculation.
         const to = tagSample(name);
@@ -704,9 +723,13 @@ export function createScriptRuntime(options: RuntimeOptions) {
         if (active) throw new Error("A script invocation is already active.");
         const effects: ActiveScriptEffects = { reads: [], writes: [], traces: [], problems: [], ui: [],
           ...(slice.items ? { itemWrites: [] } : {}) };
-        const lease = { slice, effects };
+        const lease: ActiveScriptLease = { slice, effects, pendingWrites: [], pendingValues: new PendingValues() };
         active = lease;
-        return { effects, close: () => { if (active === lease) active = undefined; } };
+        return { effects, close: () => {
+          if (active !== lease) return;
+          try { flushWrites(lease); }
+          finally { active = undefined; }
+        } };
       }
 
       const context: ScriptRuntimeContext = {
