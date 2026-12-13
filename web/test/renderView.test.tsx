@@ -621,6 +621,31 @@ describe("static screen view", () => {
     expect(embed?.style.top).toBe(top);
   });
 
+  it.each([0, 180])("top-aligns a fitted faceplate at %s degrees", (angle) => {
+    const definitionPath = "faceplates/Switch/definition.json";
+    const definition = normalizeFaceplate({
+      faceplate: { properties: { Width: 37, Height: 32 } },
+      screenItems: [],
+    }, "Switch", definitionPath, ["en-US"]);
+    const placement = item("switch", "faceplate", {
+      box: { x: 8, y: 12, width: 37, height: 41 },
+      faceplate: { type: "Switch", definitionPath, interface: {} },
+      ...(angle ? { transform: { angle, pivotX: 18.5, pivotY: 20.5 } } : {}),
+    });
+    const main = screen("Outside", [placement]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map([[definitionPath, definition]]) }, new Map());
+
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={vi.fn()} />));
+
+    const container = host.querySelector<HTMLElement>('[data-render-item="switch"]');
+    const embed = container?.querySelector<HTMLElement>("[data-render-embed]");
+    expect(embed?.style.left).toBe("0px");
+    expect(embed?.style.top).toBe("0px");
+    expect(embed?.style.transform).toBe("scale(1)");
+    expect(container?.style.transform).toBe(angle ? "rotate(180deg)" : "");
+    expect(container?.style.transformOrigin).toBe(angle ? "18.5px 20.5px" : "");
+  });
+
   it("selects hidden diagnostics without painting the hidden item", () => {
     const missing = item("graphic", "graphic", {
       visible: false,

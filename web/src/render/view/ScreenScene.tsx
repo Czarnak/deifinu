@@ -252,7 +252,8 @@ function EmbeddedScreen({ embed, item, hidden = false }: {
 }) {
   const { stretchEmbeds } = useContext(SceneInteraction);
   const { screen, nodes } = embed;
-  const verticalAlignment = item.window?.adaption === "ScreenToWindow" ? screen.verticalAlignment ?? "top" : "center";
+  const windowAlignment = item.window?.adaption === "ScreenToWindow" ? screen.verticalAlignment ?? "top" : "center";
+  const verticalAlignment = item.kind === "faceplate" ? "top" : windowAlignment;
   const { x, y, scaleX, scaleY } = embedTransform(item.box, screen, stretchEmbeds, verticalAlignment);
   return (
     <div className="render-embed">
