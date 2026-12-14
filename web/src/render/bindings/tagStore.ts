@@ -43,7 +43,8 @@ export interface TagMirrorValue {
 
 export type PlannedScalarWrite = Pick<TagMirrorValue, "ref" | "value">;
 type ScalarWriteError = Extract<WriteResult, { ok: false }>;
-type ScalarWritePlan = ({ ok: true } & PlannedScalarWrite) | ScalarWriteError;
+type ScalarWritePlan = ({ ok: true } & PlannedScalarWrite)
+  | (ScalarWriteError & { reason: "conversion" | "invalid" | "missing" });
 
 interface Entry {
   ref: TagRef;
@@ -422,14 +423,16 @@ export class TagStore {
   planScalarWrite(ref: TagRef, value: unknown): ScalarWritePlan {
     const resolved = this.resolve(ref);
     const error = this.systemWriteError(resolved, "script");
-    if (error) return { ok: false, error };
+    if (error) return { ok: false, reason: "invalid", error };
     const entry = this.entry(resolved);
-    if (!entry || entry.inferenceConflict) return { ok: false, error: `Tag ${ref.path} is unavailable.` };
+    if (!entry || entry.inferenceConflict) {
+      return { ok: false, reason: "missing", error: `Tag ${JSON.stringify(ref.path)} is unavailable.` };
+    }
     if (entry.children.size > 0 || typeof entry.current === "object" || isArrayTag(entry.current, entry.sample.dataType)) {
-      return { ok: false, error: `Write a scalar member of ${JSON.stringify(ref.path)}.` };
+      return { ok: false, reason: "invalid", error: `Write a scalar member of ${JSON.stringify(ref.path)}.` };
     }
     const plan = planLeafWrite(entry, value);
-    return plan.ok ? { ...plan, ref: entry.ref } : plan;
+    return plan.ok ? { ...plan, ref: entry.ref } : { ...plan, reason: "conversion" };
   }
 
   applyPlannedScalarWrites(writes: readonly PlannedScalarWrite[]): void {

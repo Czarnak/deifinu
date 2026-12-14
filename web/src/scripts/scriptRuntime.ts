@@ -9,8 +9,9 @@ import {
   type ScriptUiEffect,
 } from "./scriptWorkerProtocol";
 
-const errorCode = { ok: 0, missing: 1, invalid: 2, offline: 3 } as const;
+const errorCode = { ok: 0, missing: 1, invalid: 2, offline: 3, conversion: 0x8010_340f } as const;
 const errorDescriptions = ["No error.", "Tag is unavailable.", "Value or operation is invalid.", "Not simulated."];
+const conversionDescription = "Conversion not allowed.";
 const goodQuality = 0xc0;
 const apply = Reflect.apply;
 const nativePush = Reflect.get(Array.prototype, "push") as (value: object) => number;
@@ -123,7 +124,7 @@ export interface ScriptTag {
   readonly LastError: number;
   readonly ErrorDescription: string;
   Value: unknown;
-  Read(): TagValue | undefined;
+  Read(readType?: number): TagValue | undefined;
   Write(value?: unknown, writeType?: number): number;
 }
 
@@ -131,7 +132,7 @@ interface ScriptTagSet {
   (key: string | number): ScriptTag | undefined;
   readonly Count: number;
   Item(key: string | number): ScriptTag | undefined;
-  Read(): void;
+  Read(readType?: number): void;
   Write(): void;
   Add(tags: unknown): ScriptTag[];
   Remove(tags: unknown): void;
@@ -141,6 +142,7 @@ type ScriptTags = ((name: string) => ScriptTag) & {
   Item(name: string): ScriptTag;
   CreateTagSet(tags?: unknown): ScriptTagSet;
   readonly Enums: {
+    readonly hmiReadType: { readonly hmiReadCache: 0; readonly hmiReadDirect: 1 };
     readonly hmiWriteType: { readonly hmiWriteNoWait: 0; readonly hmiWriteWait: 1 };
   };
   readonly SysFct: Readonly<Record<
@@ -318,21 +320,27 @@ export function createScriptRuntime(options: RuntimeOptions) {
         return typeof sample.value === "object" ? { ...sample, value: clone(sample.value) } : sample;
       }
 
-      function writeTag(name: string, value: unknown): { code: number; description: string } {
+      function writeTag(name: string, value: unknown, writeType?: 0 | 1): { code: number; description: string } {
         const { slice, effects, pendingWrites, pendingValues } = current();
         const ref = { scope: slice.scope, path: name };
-        const before = options.store.read(ref);
-        if (!before) {
-          const description = `Tag ${JSON.stringify(name)} is unavailable.`;
-          trackProblem("unresolved-tag", description);
-          return { code: errorCode.missing, description };
-        }
         const plan = options.store.planScalarWrite(ref, typeof value === "bigint" ? value.toString() : value);
         if (!plan.ok) {
+          if (plan.reason === "missing") {
+            trackProblem("unresolved-tag", plan.error);
+            return { code: errorCode.missing, description: plan.error };
+          }
+          if (plan.reason === "conversion" && writeType === 0) {
+            trackProblem("tag-write-conversion-ignored", plan.error);
+            return { code: errorCode.ok, description: "" };
+          }
           trackProblem("invalid-tag-value", plan.error);
+          if (plan.reason === "conversion" && writeType === 1) {
+            return { code: errorCode.conversion, description: conversionDescription };
+          }
           return { code: errorCode.invalid, description: plan.error };
         }
-        if (typeof before.value === "object") throw new Error("Script scalar write planned for a structured tag.");
+        const before = options.store.read(plan.ref);
+        if (!before || typeof before.value === "object") throw new Error("Planned script write requires a scalar tag.");
         // The store returns the same canonical leaf ref for aliases and device paths.
         const previousValue = apply(pendingGet, pendingValues, [plan.ref]) ?? before.value;
         const effect = { path: name, ref: plan.ref, previousValue, value: plan.value };
@@ -348,6 +356,17 @@ export function createScriptRuntime(options: RuntimeOptions) {
         commitWrites(pendingWrites);
         pendingWrites.length = 0;
         lease.pendingValues = new PendingValues();
+      }
+
+      function commitSystemWrite(code: number): number {
+        if (code === errorCode.ok) flushWrites(current());
+        return code;
+      }
+
+      function readTypeOrCache(readType: unknown, method: string): 0 | 1 {
+        if (readType === 0 || readType === 1) return readType;
+        trackProblem("invalid-tag-value", `${method} received an unsupported read type; using hmiReadCache.`);
+        return 0;
       }
 
       function unsupported(path: string, outcome: "error-code" | "never-settles") {
@@ -520,7 +539,8 @@ export function createScriptRuntime(options: RuntimeOptions) {
           },
           write: { "Tags().Value": (newValue) => { value = newValue; } },
           call: {
-            "Tags().Read": () => {
+            "Tags().Read": (readType = 0) => {
+              if (readTypeOrCache(readType, "Tags().Read") === 1) flushWrites(current());
               const sample = readTag(name);
               value = sample?.value;
               quality = sample ? goodQuality : 0;
@@ -534,7 +554,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
               if (writeType !== 0 && writeType !== 1) {
                 trackProblem("invalid-tag-value", "Tags().Write received an unsupported write type; using hmiWriteNoWait.");
               }
-              ({ code: status, description } = writeTag(name, value));
+              ({ code: status, description } = writeTag(name, value, writeType === 1 ? 1 : 0));
               if (writeType === 1) flushWrites(current());
               return status;
             },
@@ -568,8 +588,9 @@ export function createScriptRuntime(options: RuntimeOptions) {
             "Tags.CreateTagSet().Remove": (input) => {
               for (const { name } of normalizedTagSet(input)) tags.delete(name);
             },
-            "Tags.CreateTagSet().Read": () => {
-              for (const tag of tags.values()) tag.Read();
+            "Tags.CreateTagSet().Read": (readType = 0) => {
+              const mode = readTypeOrCache(readType, "TagSet.Read");
+              for (const tag of tags.values()) tag.Read(mode);
             },
             "Tags.CreateTagSet().Write": () => {
               for (const tag of tags.values()) tag.Write();
@@ -665,19 +686,23 @@ export function createScriptRuntime(options: RuntimeOptions) {
         Tags: (name) => makeTag(tagName(name)),
         "Tags.Item": (name) => makeTag(tagName(name)),
         "Tags.CreateTagSet": makeTagSet,
-        "Tags.SysFct.SetTagValue": (name, value) => writeTag(tagName(name), value).code,
-        "Tags.SysFct.SetBitInTag": (name, bit) => changeBit(name, bit, "set"),
-        "Tags.SysFct.ResetBitInTag": (name, bit) => changeBit(name, bit, "reset"),
-        "Tags.SysFct.InvertBitInTag": (name, bit) => changeBit(name, bit, "invert"),
-        "Tags.SysFct.IncreaseTag": (name, amount) => changeNumber(name, amount, 1),
-        "Tags.SysFct.DecreaseTag": (name, amount) => changeNumber(name, amount, -1),
-        "Tags.SysFct.ShiftAndMask": shiftAndMask,
+        "Tags.SysFct.SetTagValue": (name, value) => commitSystemWrite(writeTag(tagName(name), value).code),
+        "Tags.SysFct.SetBitInTag": (name, bit) => commitSystemWrite(changeBit(name, bit, "set")),
+        "Tags.SysFct.ResetBitInTag": (name, bit) => commitSystemWrite(changeBit(name, bit, "reset")),
+        "Tags.SysFct.InvertBitInTag": (name, bit) => commitSystemWrite(changeBit(name, bit, "invert")),
+        "Tags.SysFct.IncreaseTag": (name, amount) => commitSystemWrite(changeNumber(name, amount, 1)),
+        "Tags.SysFct.DecreaseTag": (name, amount) => commitSystemWrite(changeNumber(name, amount, -1)),
+        "Tags.SysFct.ShiftAndMask": (source, target, shift, mask) =>
+          commitSystemWrite(shiftAndMask(source, target, shift, mask)),
         "HMIRuntime.Trace": (message, severity = 0) => {
           const time = traceTime();
           append(current().effects.traces, { message: String(message), severity: checkedNumber(severity, 4), time });
         },
-        "HMIRuntime.GetDetailedErrorDescription": (code) =>
-          typeof code === "number" ? errorDescriptions[code] ?? `Unknown error code ${code}.` : "Unknown error code.",
+        "HMIRuntime.GetDetailedErrorDescription": (code) => {
+          if (typeof code !== "number") return "Unknown error code.";
+          if (code === errorCode.conversion) return conversionDescription;
+          return errorDescriptions[code] ?? `Unknown error code ${code}.`;
+        },
         "HMIRuntime.Math.RGB": (red, green, blue, alpha = 0xff) =>
           packedColor((checkedNumber(red, 0xff) << 16) | (checkedNumber(green, 0xff) << 8) | checkedNumber(blue, 0xff), alpha),
         "HMIRuntime.Math.RGBWeb": (rgb, alpha = 0xff) => packedColor(rgb, alpha),

@@ -163,17 +163,28 @@ describe("Tier 1 script runtime", () => {
     expect(store.read(ref)?.value).toBe(0);
   });
 
-  it("returns an invalid write immediately and queues nothing for it", () => {
+  it("reports conversion errors in wait mode and silently drops invalid no-wait values with a diagnostic", () => {
     const { store, context } = fixture();
+    const { Tags, HMIRuntime } = context.globals;
+    const { hmiWriteWait } = Tags.Enums.hmiWriteType;
     const result = context.run(slice, () => {
-      const tag = context.globals.Tags("Counter");
-      return [tag.Write("invalid"), tag.LastError, tag.ErrorDescription];
+      const tag = Tags("Counter");
+      expect(tag.Write("invalid")).toBe(0);
+      expect(tag.LastError).toBe(0);
+      expect(tag.ErrorDescription).toBe("");
+      expect(tag.Write("invalid", hmiWriteWait)).toBe(0x8010_340f);
+      expect(tag.LastError).toBe(0x8010_340f);
+      expect(tag.ErrorDescription).toBe("Conversion not allowed.");
+      expect(HMIRuntime.GetDetailedErrorDescription(tag.LastError)).toBe(tag.ErrorDescription);
+      expect(Tags.SysFct.SetTagValue("Counter", "invalid")).toBe(2);
+      expect(Tags("@CurrentLanguage").Write("invalid")).toBe(2);
+      return tag.Read();
     });
 
-    expect(result).toMatchObject({
-      ok: true, value: [2, 2, expect.stringContaining("DInt")],
-      effects: { writes: [], problems: [expect.objectContaining({ code: "invalid-tag-value" })] },
-    });
+    expect(result).toMatchObject({ ok: true, value: 4, effects: { writes: [] } });
+    expect(result.effects.problems.map(({ code }) => code)).toEqual([
+      "tag-write-conversion-ignored", "invalid-tag-value", "invalid-tag-value", "invalid-tag-value",
+    ]);
     expect(store.log).toEqual([]);
   });
 
@@ -233,22 +244,64 @@ describe("Tier 1 script runtime", () => {
     expect(store.read({ scope: "", path: "Counter" })?.value).toBe(8);
   });
 
-  it("lets tag system functions use earlier writes while tag reads remain committed", () => {
+  it("flushes direct reads and forwards the read type through a TagSet", () => {
+    const { store, context } = fixture();
+    const { Tags } = context.globals;
+    const { hmiReadCache, hmiReadDirect } = Tags.Enums.hmiReadType;
+    const result = context.run(slice, () => {
+      const tag = Tags("Counter");
+      const set = Tags.CreateTagSet(["Counter", "Bit"]);
+      expect(tag.Write(7)).toBe(0);
+      expect(tag.Read(hmiReadCache)).toBe(4);
+      expect(tag.Read(99)).toBe(4);
+      expect(tag.Read(hmiReadDirect)).toBe(7);
+      expect(Tags("Bit").Write(true)).toBe(0);
+      expect(tag.Write(9)).toBe(0);
+      set.Read(hmiReadDirect);
+      return [set.Item(0)?.Value, set.Item(1)?.Value, tag.Read()];
+    });
+
+    expect(result).toMatchObject({ ok: true, value: [9, true, 9], effects: {
+      problems: [{
+        code: "invalid-tag-value",
+        message: "Tags().Read received an unsupported read type; using hmiReadCache.",
+      }],
+    } });
+    expect(store.log.map(({ newValue }) => newValue)).toEqual([7, true, 9]);
+  });
+
+  it("commits the FIFO queue after successful system functions and leaves failed operations deferred", () => {
     const { store, context } = fixture();
     const { Tags } = context.globals;
     const result = context.run(slice, () => {
       const sys = Tags.SysFct;
+      expect(Tags("Bit").Write(true)).toBe(0);
+      expect(sys.SetTagValue("Counter", "invalid")).toBe(2);
+      expect(Tags("Bit").Read()).toBe(false);
       expect(sys.SetTagValue("Counter", 10)).toBe(0);
+      expect(Tags("Bit").Read()).toBe(true);
+      expect(Tags("Counter").Read()).toBe(10);
       expect(sys.IncreaseTag("Counter", 1)).toBe(0);
-      expect(sys.IncreaseTag("Counter", 1)).toBe(0);
+      expect(Tags("Counter").Read()).toBe(11);
+      expect(Tags("Counter").Write(13)).toBe(0);
+      expect(sys.DecreaseTag("Counter", 1)).toBe(0);
+      expect(Tags("Counter").Read()).toBe(12);
       expect(sys.SetBitInTag("Flags", 0)).toBe(0);
+      expect(Tags("Flags").Read()).toBe(1);
       expect(sys.SetBitInTag("Flags", 2)).toBe(0);
-      return [Tags("Counter").Read(), Tags("Flags").Read()];
+      expect(Tags("Flags").Read()).toBe(5);
+      expect(sys.ResetBitInTag("Flags", 2)).toBe(0);
+      expect(Tags("Flags").Read()).toBe(1);
+      expect(sys.InvertBitInTag("Flags", 2)).toBe(0);
+      expect(Tags("Flags").Read()).toBe(5);
+      expect(sys.ShiftAndMask("Source", "Target", 3, 0xffff)).toBe(0);
+      return Tags("Target").Read();
     });
 
-    expect(result).toMatchObject({ ok: true, value: [4, 0] });
+    expect(result).toMatchObject({ ok: true, value: 9 });
     expect(result.effects.writes.map(({ previousValue, value }) => [previousValue, value])).toEqual([
-      [4, 10], [10, 11], [11, 12], [0, 1], [1, 5],
+      [false, true], [4, 10], [10, 11], [11, 13], [13, 12],
+      [0, 1], [1, 5], [5, 1], [1, 5], [0, 9],
     ]);
     expect(store.read({ scope: "", path: "Counter" })?.value).toBe(12);
     expect(store.read({ scope: "", path: "Flags" })?.value).toBe(5);

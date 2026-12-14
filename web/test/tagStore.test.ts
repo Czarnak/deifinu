@@ -76,8 +76,10 @@ describe("simulator tag store", () => {
     clock.mockReturnValue(6_000);
 
     expect(store.planScalarWrite(alias, "2#101")).toEqual({ ok: true, ref: speed, value: 5 });
-    expect(store.planScalarWrite(alias, "70000")).toEqual({ ok: false, error: "Speed requires a valid Int value." });
-    expect(store.planScalarWrite(ref("Motor"), { Ready: true })).toMatchObject({ ok: false });
+    expect(store.planScalarWrite(alias, "70000")).toEqual({
+      ok: false, reason: "conversion", error: "Speed requires a valid Int value.",
+    });
+    expect(store.planScalarWrite(ref("Motor"), { Ready: true })).toMatchObject({ ok: false, reason: "invalid" });
     expect(store.read(alias)?.value).toBe(9);
     expect(store.revision).toBe(revision);
     expect(store.log).toEqual([{ ref: speed, oldValue: 5, newValue: 9, time: 5_000, source: "you" }]);
