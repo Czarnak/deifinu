@@ -5,8 +5,8 @@ export type FlashPhases = Readonly<Record<FlashRate, boolean>>;
 
 export const firstFlashPhases: FlashPhases = { slow: false, medium: false, fast: false };
 
-// 250 ms is the shortest half-cycle. All three transitions share its boundaries.
-const tickMs = 250;
+// The measured fast half-cycle is about 500 ms. Medium and slow share its boundaries.
+const tickMs = 500;
 const ticksPerCycle = 8;
 const phases: readonly FlashPhases[] = [
   firstFlashPhases,

@@ -44,21 +44,21 @@ describe("shared flashing clock", () => {
 
     expect(vi.getTimerCount()).toBe(1);
     expect(phases()).toEqual(["000", "000"]);
-    advanceClock(249);
+    advanceClock(499);
     expect(phases()).toEqual(["000", "000"]);
     advanceClock(1);
     expect(phases()).toEqual(["001", "001"]);
-    advanceClock(250);
-    expect(phases()).toEqual(["010", "010"]);
     advanceClock(500);
-    expect(phases()).toEqual(["100", "100"]);
+    expect(phases()).toEqual(["010", "010"]);
     advanceClock(1_000);
+    expect(phases()).toEqual(["100", "100"]);
+    advanceClock(2_000);
     expect(phases()).toEqual(["000", "000"]);
   });
 
   it("holds the first phase and releases the timer while paused or inactive", () => {
     act(() => root.render(<Probe />));
-    advanceClock(250);
+    advanceClock(500);
     expect(host.textContent).toBe("001");
     act(() => root.render(<Probe paused />));
     expect(host.textContent).toBe("000");
@@ -74,7 +74,7 @@ describe("shared flashing clock", () => {
 
   it("reacts to reduced-motion preference changes and resumes from the first phase", () => {
     act(() => root.render(<Probe />));
-    advanceClock(500);
+    advanceClock(1_000);
     expect(host.textContent).toBe("010");
     act(() => {
       media.matches = true;
@@ -90,7 +90,7 @@ describe("shared flashing clock", () => {
     });
     expect(host.querySelector("output")?.dataset.reducedMotion).toBe("false");
     expect(host.textContent).toBe("000");
-    advanceClock(500);
+    advanceClock(1_000);
     expect(host.textContent).toBe("010");
   });
 });
