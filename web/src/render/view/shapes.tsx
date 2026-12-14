@@ -1,5 +1,6 @@
 import { memo, useId, type SVGProps } from "react";
 import type { RenderItem } from "../normalize";
+import { lineStrokeCap } from "../normalize/values";
 import { arcPoint, lineEnds } from "./lineEnds";
 
 type ShapePaint = Pick<SVGProps<SVGElement>, "fill" | "stroke" | "strokeWidth" | "strokeDasharray" | "strokeLinecap">;
@@ -105,17 +106,20 @@ function ShapeBody({ item, paint }: { item: RenderItem; paint: ShapePaint }) {
 /** Shape content is independent of the selected language. */
 export const ScreenShape = memo(function ScreenShape({ item }: { item: RenderItem }) {
   const id = useId();
-  const { fill, fillPattern, stroke, strokeWidth, dash, lineCap, lineStart, lineEnd } = item.style;
+  const { fill, fillPattern, stroke, strokeWidth, dash, alternateStroke } = item.style;
   const open = item.kind === "line" || item.kind === "polyline" || item.kind.endsWith("-arc");
   const painted = !open && fillPattern !== "solid" && fillPattern !== "transparent";
-  const hasMarker = lineStart !== "line" || lineEnd !== "line";
   const paint: ShapePaint = {
     fill: open || fillPattern === "transparent" ? "none" : painted ? `url(#${id})` : fill,
     stroke: strokeWidth > 0 ? stroke : "none",
     strokeWidth,
     strokeDasharray: dash.length ? dash.join(" ") : undefined,
-    strokeLinecap: open ? (hasMarker ? "butt" : lineCap) : undefined,
+    strokeLinecap: open ? lineStrokeCap(item.style) : undefined,
   };
+  const [firstMark, firstGap, ...remaining] = dash;
+  const alternatePaint = open && alternateStroke !== undefined && firstMark !== undefined && firstGap !== undefined
+    ? { ...paint, stroke: alternateStroke, strokeDasharray: [0, firstGap, ...remaining, firstMark, 0].join(" ") }
+    : undefined;
   const ends = lineEnds(item);
   return (
     <svg
@@ -125,6 +129,7 @@ export const ScreenShape = memo(function ScreenShape({ item }: { item: RenderIte
       aria-hidden="true"
     >
       {painted && <defs><Paint id={id} style={item.style} /></defs>}
+      {alternatePaint && <ShapeBody item={item} paint={alternatePaint} />}
       <ShapeBody item={item} paint={paint} />
       {ends?.start && <path d={ends.start} fill={stroke} fillRule="evenodd" />}
       {ends?.end && <path d={ends.end} fill={stroke} fillRule="evenodd" />}

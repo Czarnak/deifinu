@@ -343,6 +343,7 @@ describe("render models", () => {
           X2: 25,
           Y2: 2,
           DashType: "Dot",
+          EndType: "Arrow",
         }),
         node("arc", "HmiEllipticalArc", {
           CenterX: 15,
@@ -359,7 +360,7 @@ describe("render models", () => {
         { x: 0, y: 0 },
         { x: 25, y: 2 },
       ],
-      style: { dash: [1, 2] },
+      style: { dash: [1, 1] },
     });
     expect(line?.provenance.X1).toBe("measured");
     expect(line?.provenance.X2).toBe("explicit");
@@ -370,6 +371,35 @@ describe("render models", () => {
       AngleRange: "measured",
       LineColor: "measured",
     });
+  });
+
+  it.each([
+    { type: "Dash", width: 1, end: "Arrow", dash: [3, 1] },
+    { type: 1, width: 5, end: "Arrow", dash: [15, 5] },
+    { type: "Dash", width: 10, end: "Arrow", dash: [30, 10] },
+    { type: "Dash", width: 3, end: "Line", dash: [6, 6] },
+    { type: "Dot", width: 3, end: "Arrow", dash: [3, 3] },
+    { type: "DashDot", width: 3, end: "Arrow", dash: [9, 3, 3, 3] },
+    { type: "DashDotDot", width: 3, end: "Arrow", dash: [9, 3, 3, 3, 3, 3] },
+  ])("uses the measured line dash $type at width $width with end $end", ({ type, width, end, dash }) => {
+    const [line] = normalizeScreen(screen([
+      node("line", "HmiLine", { DashType: type, LineWidth: width, EndType: end }),
+    ]), languages).items;
+    expect(line).toMatchObject({ style: { dash, alternateStroke: "#ffffff" }, diagnostics: [] });
+  });
+
+  it("recalculates line dash geometry when a binding changes the cap or width and keeps border patterns", () => {
+    const [line, border] = normalizeScreen(screen([
+      node("line", "HmiLine", { DashType: "Dot", LineWidth: 3 }),
+      node("border", "HmiRectangle", { DashType: "Dash", BorderWidth: 3 }),
+    ]), languages).items;
+    expect(line).toMatchObject({ style: { dash: [0, 6] },
+      diagnostics: [{ code: "approximate-line-dash", property: "DashType", severity: "info" }] });
+    expect(applyRenderProperties(line!, { EndType: "Arrow", LineWidth: 5 })).toMatchObject({
+      style: { dash: [5, 5] }, diagnostics: [],
+    });
+    expect(border?.style.dash).toEqual([4, 3]);
+    expect(border?.style.alternateStroke).toBeUndefined();
   });
 
   it.each([

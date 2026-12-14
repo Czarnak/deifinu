@@ -86,6 +86,7 @@ export interface RenderStyle {
   stroke: string;
   strokeWidth: number;
   dash: readonly number[];
+  alternateStroke?: string;
   lineCap: "round" | "square" | "butt";
   lineStart: LineEnd;
   lineEnd: LineEnd;

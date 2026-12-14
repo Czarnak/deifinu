@@ -83,7 +83,8 @@ async function openLineEnds(page, testInfo) {
 test("renders full shafts and solid arrowheads at the configured widths", async ({ page }, testInfo) => {
   const scene = await openLineEnds(page, testInfo);
   const item = (id) => scene.locator(`[data-render-item="${id}"]`);
-  const shaft = (id) => item(id).locator('svg [fill="none"]');
+  const shafts = (id) => item(id).locator('svg [fill="none"]');
+  const shaft = (id) => shafts(id).last();
   const head = (id) => item(id).locator('svg path[fill]:not([fill="none"])');
 
   for (const lineWidth of strokeWidths) {
@@ -104,7 +105,10 @@ test("renders full shafts and solid arrowheads at the configured widths", async 
   await expect(item("half-turn")).toHaveAttribute("style", /transform: rotate\(180deg\)/);
   await expect(head("negative-rotation")).toHaveAttribute("fill", "#6a4d9c");
   await expect(head("half-turn")).toHaveAttribute("fill", "#6a4d9c");
-  await expect(shaft("dashed")).toHaveAttribute("stroke-dasharray", "4 3");
+  await expect(shafts("dashed")).toHaveCount(2);
+  await expect(shafts("dashed").first()).toHaveAttribute("stroke-dasharray", "0 3 9 0");
+  await expect(shafts("dashed").first()).toHaveAttribute("stroke", "#ffffff");
+  await expect(shaft("dashed")).toHaveAttribute("stroke-dasharray", "9 3");
   await expect(head("dashed")).toHaveCount(2);
   await expect(item("dashed").locator('svg path[stroke-dasharray]')).toHaveCount(0);
   await expect(head("polyline")).toHaveCount(2);

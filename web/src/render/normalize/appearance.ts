@@ -2,8 +2,9 @@ import { defaultGraphicStretch, defaultLineCap, defaultLineEnd, neutral, styleDe
 import type { RenderProperties } from "./properties";
 import type { LocalizedText, RawProperties, RenderFont, RenderImage, RenderItem, RenderKind, RenderStyle } from "./types";
 import {
-  booleanValue, enumParser, numberValue, parseColor, parseDash, parseFillPattern, parseFont,
-  parseHorizontalAlignment, parseLineCap, parseLineEnd, parseOpacity, parseStretch, parseVerticalAlignment, record, stringValue,
+  booleanValue, enumParser, lineStrokeCap, numberValue, parseColor, parseDash, parseFillPattern, parseFont,
+  parseHorizontalAlignment, parseLineCap, parseLineDash, parseLineEnd, parseOpacity, parseStretch,
+  parseVerticalAlignment, record, stringValue,
 } from "./values";
 
 export interface ScreenResources {
@@ -24,6 +25,7 @@ const trimming = enumParser<RenderStyle["trim"]>([[0, "None", "none"], [1, "Char
 const textObjects = new Set<RenderKind>(["text", "button", "io", "symbolic-io"]);
 const plainBoxes = new Set<RenderKind>(["group", "faceplate", "window", "unsupported"]);
 const lineObjects = new Set<RenderKind>(["line", "polyline", "circular-arc", "elliptical-arc"]);
+export const approximateLineDashCode = "approximate-line-dash";
 export const inferredIoFieldModeCode = "inferred-io-field-mode";
 // WinCC compiled a faceplate field configured as Input/output without exporting its mode.
 const inferredIoFieldMode: DefaultValue<string> = { value: "InputOutput", provenance: "inferred" };
@@ -116,6 +118,27 @@ function nonnegative(value: unknown): number | undefined {
   return parsed !== undefined && parsed >= 0 ? parsed : undefined;
 }
 
+const lineDashUnits = {
+  solid: [], dash: [3, 1], dot: [1, 1], "dash-dot": [3, 1, 1, 1], "dash-dot-dot": [3, 1, 1, 1, 1, 1],
+} satisfies Record<NonNullable<ReturnType<typeof parseLineDash>>, readonly number[]>;
+
+const defaultAlternateLineColor: DefaultValue<string> = { value: "#ffffff", provenance: "inferred" };
+
+function lineDashStyle(props: RenderProperties, style: RenderStyle) {
+  const mode = props.take("DashType", parseLineDash, "solid");
+  if (mode === "solid") return;
+  const cap = lineStrokeCap(style);
+  const capExtension = cap === "butt" ? 0 : 1;
+  // Round and square SVG caps extend each painted dash by one stroke-width in total.
+  style.dash = lineDashUnits[mode].map((units, index) =>
+    (units + (index % 2 === 0 ? -capExtension : capExtension)) * style.strokeWidth);
+  style.alternateStroke = props.read("AlternateLineColor", parseColor, defaultAlternateLineColor);
+  if (cap === "square" || cap === "round" && mode !== "dash") {
+    props.diagnostics.push({ code: approximateLineDashCode, property: "DashType", severity: "info",
+      message: `Approximated the dash pattern for the ${cap} line cap.` });
+  }
+}
+
 function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKind): void {
   const { raw } = props;
   const isLine = lineObjects.has(kind);
@@ -139,7 +162,7 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
     if (isLine || style.strokeWidth > 0) {
       style.stroke = props.take(colorKey, parseColor, style.stroke);
     }
-    if (style.strokeWidth > 0) {
+    if (!isLine && style.strokeWidth > 0) {
       style.dash = props.take("DashType", parseDash, style.dash);
     }
   }
@@ -147,6 +170,7 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
     style.lineCap = props.read("CapType", parseLineCap, defaultLineCap);
     style.lineStart = props.readEnum("StartType", parseLineEnd, defaultLineEnd);
     style.lineEnd = props.readEnum("EndType", parseLineEnd, defaultLineEnd);
+    if (style.strokeWidth > 0) lineDashStyle(props, style);
   }
   if (kind === "rectangle" || kind === "button") {
     style.radius = props.take("CornerRadius", nonnegative, style.radius,

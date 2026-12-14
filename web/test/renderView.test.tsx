@@ -369,6 +369,27 @@ describe("static screen view", () => {
     expect(shape?.querySelector("path")?.getAttribute("fill")).toBe("#aa2147");
   });
 
+  it("paints the alternate dash before the main shaft and keeps the arrowhead solid", () => {
+    const definition = normalizeFaceplate({ screenItems: [{
+      elementId: 1, type: "HmiLine", properties: {
+        X1: 0, Y1: 0, X2: 26, Y2: 0, EndType: 2, DashType: 4, LineWidth: 3, LineColor: "Blue",
+        AlternateLineColor: 0x80ff0000,
+      },
+    }] }, "Example", "definition.json", ["en-US"]);
+    const main = screen("Example", definition.items);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={vi.fn()} />));
+
+    const lines = [...host.querySelectorAll("svg line")];
+    expect(lines.map((line) => [line.getAttribute("stroke"), line.getAttribute("stroke-dasharray"),
+      line.getAttribute("stroke-linecap")])).toEqual([
+      ["#ff000080", "0 3 3 3 3 3 9 0", "butt"], ["#0000ff", "9 3 3 3 3 3", "butt"],
+    ]);
+    const marker = host.querySelector("svg path");
+    expect(marker?.getAttribute("fill")).toBe("#0000ff");
+    expect(marker?.hasAttribute("stroke-dasharray")).toBe(false);
+  });
+
   it("preserves the full path of a decorated polyline and a signed elliptical arc", () => {
     const points = [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 10 }, { x: 20, y: 10 }, { x: 20, y: 10 }];
     const polyline = item("polyline", "polyline", { points });

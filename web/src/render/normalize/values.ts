@@ -121,9 +121,18 @@ export const parseDash = enumParser<readonly number[]>([
   [3, "DashDot", [4, 2, 1, 2]], [4, "DashDotDot", [4, 2, 1, 2, 1, 2]],
 ]);
 
+export const parseLineDash = enumParser([
+  [0, "Solid", "solid"], [1, "Dash", "dash"], [2, "Dot", "dot"],
+  [3, "DashDot", "dash-dot"], [4, "DashDotDot", "dash-dot-dot"],
+] as const);
+
 export const parseLineCap = enumParser<RenderStyle["lineCap"]>([
   [0, "Round", "round"], [256, "Square", "square"], [512, "Flat", "butt"],
 ]);
+
+export function lineStrokeCap({ lineCap, lineStart, lineEnd }: Pick<RenderStyle, "lineCap" | "lineStart" | "lineEnd">) {
+  return lineStart === "line" && lineEnd === "line" ? lineCap : "butt";
+}
 
 const lineEndValues: readonly EnumValue<LineEnd>[] = [
   [0, "Line", "line"],
