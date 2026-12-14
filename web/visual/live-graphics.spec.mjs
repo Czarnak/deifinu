@@ -138,12 +138,12 @@ test("keeps bitmap URLs across live visibility flashes and renders button altern
   const readCount = () => page.evaluate(() => globalThis.graphicsProbe.reads["First/graphics/flash-symbol.svg"]);
   await expect.poll(readCount).toBe(1);
   // The fixture delays the read by 325 ms. Give it a complete flash cycle before capturing the URL.
-  await page.clock.runFor(500);
+  await page.clock.runFor(1_000);
   await expect(flashing).toBeVisible();
   const flashUrl = await flashing.getAttribute("src");
-  await page.clock.runFor(250);
+  await page.clock.runFor(500);
   await expect(flashing).toBeHidden();
-  await page.clock.runFor(250);
+  await page.clock.runFor(500);
   await expect(flashing).toBeVisible();
   await expect(flashing).toHaveAttribute("src", flashUrl);
   expect(await readCount()).toBe(1);
