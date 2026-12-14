@@ -503,9 +503,9 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
         ? Object.hasOwn(node.item.effective, property)
         : target.propertyPath.length === 1 && scriptItemWritableFields(node.item).includes(property);
       const text = property === "Text" || property === "AlternateText";
-      const value = applicable ? normalizeScriptItemWrite(property, text && result === undefined ? "" : result) : undefined;
+      const value = applicable ? normalizeScriptItemWrite(property, result) : undefined;
       const prior = scriptResults.get(id)?.values;
-      const effectiveValue = value ?? prior?.[property]?.value;
+      const effectiveValue = applicable && text && result === undefined ? "" : value ?? prior?.[property]?.value;
       scriptResults = new Map(scriptResults).set(id, { sourcePath,
         values: { ...prior, [property]: { completedAt, ...(effectiveValue !== undefined && { value: effectiveValue }) } } });
       const manual = scriptOverrides.get(id);
