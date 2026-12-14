@@ -113,7 +113,9 @@ describe("line ends", () => {
       arc: { startAngle: 45, angleRange: 2 },
       style: { strokeWidth: 5, lineStart: "arrow", lineEnd: "arrow" },
     });
-    expect(lineEnds(arc)).toEqual({ start: expect.any(String), end: expect.any(String) });
+    const markers = lineEnds(arc);
+    expect(markers?.start).toMatch(/^M/);
+    expect(markers?.end).toMatch(/^M/);
     expect(lineEnds({ ...arc, arc: { startAngle: 45, angleRange: 0 } })).toBeUndefined();
     expect(lineEnds({ ...arc, kind: "circular-segment" })).toBeUndefined();
     expect(lineEnds(line({ kind: "polygon" }))).toBeUndefined();

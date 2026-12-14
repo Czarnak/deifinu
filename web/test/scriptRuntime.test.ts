@@ -722,7 +722,7 @@ describe("Tier 1 script runtime", () => {
       return line.EndType;
     });
     expect(report).toMatchObject({ ok: true, value: 2, effects: { itemWrites: [], problems: [
-      { code: "invalid-line-end-write", message: expect.stringContaining("EndType") },
+      { code: "invalid-line-end-write", message: "Kept the previous value of Screen.Items().EndType." },
     ] } });
   });
 
