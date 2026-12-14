@@ -25,7 +25,8 @@ const index: BundleListsIndex = {
     Step: {
       mode: "bit-number",
       entries: [
-        { value: 2, text: { "en-US": "Fill" } },
+        { value: 0, text: { "en-US": "Bit 0" } },
+        { value: 1, text: { "en-US": "Bit 1" } },
         { value: 31, text: { "en-US": "Empty" } },
       ],
       default: { text: { "en-US": "Idle" } },
@@ -44,6 +45,11 @@ const index: BundleListsIndex = {
       mode: "value",
       entries: [{ from: 0, to: 5, graphic: "Turning" }],
       default: { graphic: "Stopped" },
+    },
+    Indicator: {
+      mode: "bit-number",
+      entries: [{ value: 0, graphic: "Light" }],
+      default: { graphic: "Dark" },
     },
   },
 };
@@ -86,21 +92,30 @@ describe("resolveResourceList", () => {
   it("handles Boolean and numeric bit selectors without treating other numbers as true", () => {
     expect(resolveResourceList(index, "text", "Power", false))
       .toEqual({ ok: true, matched: 0, value: "Off" });
-    expect(resolveResourceList(index, "text", "Power", 1))
-      .toEqual({ ok: true, matched: 1, value: "On" });
+    for (const value of [true, 1]) {
+      expect(resolveResourceList(index, "text", "Power", value))
+        .toEqual({ ok: true, matched: 1, value: "On" });
+    }
     expect(resolveResourceList(index, "text", "Power", 2))
       .toMatchObject({ ok: false, code: "unresolved-list-entry" });
   });
 
-  it("takes the least significant set bit and defaults when that bit is undefined", () => {
-    expect(resolveResourceList(index, "text", "Step", 0x8000_0004))
-      .toEqual({ ok: true, matched: 0, value: "Fill" });
+  it("matches text bit numbers only when the word has exactly one set bit", () => {
+    expect(resolveResourceList(index, "text", "Step", 1))
+      .toEqual({ ok: true, matched: 0, value: "Bit 0" });
+    expect(resolveResourceList(index, "text", "Step", 2))
+      .toEqual({ ok: true, matched: 1, value: "Bit 1" });
     expect(resolveResourceList(index, "text", "Step", -0x8000_0000))
-      .toEqual({ ok: true, matched: 1, value: "Empty" });
-    for (const value of [0, 5, "4294967296"]) {
+      .toEqual({ ok: true, matched: 2, value: "Empty" });
+    for (const value of [0, 3, 4, 0x8000_0001, "4294967296"]) {
       expect(resolveResourceList(index, "text", "Step", value))
         .toEqual({ ok: true, matched: "default", value: "Idle" });
     }
+  });
+
+  it("preserves least-significant-bit selection for an existing graphic list", () => {
+    expect(resolveResourceList(index, "graphic", "Indicator", 3))
+      .toEqual({ ok: true, matched: 0, value: "Light" });
   });
 
   it("uses a configured graphic default before considering the first entry fallback", () => {

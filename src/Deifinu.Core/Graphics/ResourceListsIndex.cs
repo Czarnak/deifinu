@@ -37,11 +37,9 @@ internal sealed record CompiledListDefinition(
     int Id,
     IReadOnlyList<CompiledListEntry> Entries,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        CompiledListEntry? Default
-)
-{
-    public string Mode => "value";
-}
+        CompiledListEntry? Default,
+    string Mode
+);
 
 internal sealed record CompiledListEntry(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Value,

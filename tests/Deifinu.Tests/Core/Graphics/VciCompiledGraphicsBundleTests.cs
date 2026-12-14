@@ -406,6 +406,73 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
         Assert.Equal(1, coverage.GetProperty("count").GetInt32());
     }
 
+    [Theory]
+    [InlineData(1, "bit-number")]
+    [InlineData(2, "bit")]
+    public void CompiledBitModesAreReadForTextListsOnly(int rangeType, string expectedMode)
+    {
+        var saved = PrepareCompiledProject();
+        Put(
+            "project/IM/HMI/I/2/Saved/general/textListLibrary.rdf",
+            ListLibrary(
+                17,
+                """
+                <entry><flags>0</flags><value>0</value><refElementID>41</refElementID></entry>
+                <entry><flags>0</flags><value>1</value><refElementID>42</refElementID></entry>
+                <entry><flags>128</flags><refElementID>41</refElementID></entry>
+                """,
+                rangeType: rangeType
+            )
+        );
+        Put("project/IM/HMI/I/2/Saved/general/textLibrary_2_1033.rdf", TextLibrary("Off", "On"));
+        Put(
+            "project/IM/HMI/I/2/Saved/graphics/graphicListLibrary.rdf",
+            ListLibrary(
+                18,
+                "<entry><flags>0</flags><value>0</value><refElementID>2</refElementID></entry>",
+                dataType: "GraphicList",
+                collection: 270,
+                resourceCollection: 257,
+                rangeType: rangeType
+            )
+        );
+        var archivePath = Path.Combine(_tool.Root, "bit-lists.deifinu");
+        VciBundleArchive.WriteWithReport(
+            VciSessionDocument.Read(Workspace),
+            archivePath,
+            ["Overview"],
+            [],
+            registry: null,
+            new VciCompiledGraphicsOptions(saved, _tool.CreateDecoder())
+        );
+
+        using var archive = ZipFile.OpenRead(archivePath);
+        using var indexStream = Assert
+            .Single(archive.Entries, entry => entry.FullName == ResourceListsIndex.RelativePath)
+            .Open();
+        using var index = JsonDocument.Parse(indexStream);
+        var list = index.RootElement.GetProperty("textLists").GetProperty("list-17");
+        Assert.Equal(expectedMode, list.GetProperty("mode").GetString());
+        var entries = list.GetProperty("entries");
+        Assert.Equal(0, entries[0].GetProperty("value").GetInt32());
+        Assert.Equal(1, entries[1].GetProperty("value").GetInt32());
+        Assert.Equal("On", entries[1].GetProperty("text").GetProperty("en-US").GetString());
+        Assert.Equal(
+            "Off",
+            list.GetProperty("default").GetProperty("text").GetProperty("en-US").GetString()
+        );
+        Assert.Empty(index.RootElement.GetProperty("graphicLists").EnumerateObject());
+
+        using var inventory = JsonDocument.Parse(
+            archive.GetEntry("reports/inventory.json")!.Open()
+        );
+        var unsupported = Assert.Single(
+            inventory.RootElement.GetProperty("diagnostics").EnumerateArray(),
+            issue => issue.GetProperty("code").GetString() == "list-mode-unsupported"
+        );
+        Assert.Contains("270:18", unsupported.GetProperty("message").GetString());
+    }
+
     [Fact]
     public void DesktopUsesTheNativeCompiledFolderAndServesIndexAndBinaryGraphics()
     {
@@ -738,7 +805,8 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
         string entries,
         string dataType = "TextList",
         int collection = 473,
-        int resourceCollection = 2
+        int resourceCollection = 2,
+        int rangeType = 0
     ) =>
         FormattableString.Invariant(
             $"""
@@ -746,7 +814,7 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
               <subcatalog instanceID="{collection}">
                 <element><data xsi:type="{dataType}">
                   <elementId>{id}</elementId><refObjectId>{resourceCollection}</refObjectId>
-                  <name/><userId>0</userId><rangeType>0</rangeType>{entries}
+                  <name/><userId>0</userId><rangeType>{rangeType}</rangeType>{entries}
                 </data></element>
               </subcatalog>
             </RDF>

@@ -59,15 +59,16 @@ function findList<T>(lists: Readonly<Record<string, List<T> | undefined>>, refer
   return key == null ? undefined : lists[key];
 }
 
-function selector(mode: List<unknown>["mode"], value: unknown): bigint | number | undefined {
+function selector(mode: List<unknown>["mode"], value: unknown, kind: ListKind): bigint | number | undefined {
   const bits = integerValue(value);
   if (mode === "value") return bits ?? numberValue(value);
   if (bits === undefined) return undefined;
   if (mode === "bit") return bits === 0n || bits === 1n ? Number(bits) : undefined;
   const word = BigInt.asUintN(32, bits);
   if (word === 0n) return undefined;
-  const lowestBit = Number(word & -word);
-  return 31 - Math.clz32(lowestBit);
+  const lowestBit = word & -word;
+  if (kind === "text" && lowestBit !== word) return undefined;
+  return 31 - Math.clz32(Number(lowestBit));
 }
 
 function matches(needle: number | bigint, { value, from, to }: Selection, range: boolean) {
@@ -77,15 +78,15 @@ function matches(needle: number | bigint, { value, from, to }: Selection, range:
   return range && from !== undefined && to !== undefined && from <= needle && needle <= to;
 }
 
-function selectEntry<T>(list: List<T>, value: unknown, useFirst: boolean): { entry: T; matched: Match } | undefined {
-  const needle = selector(list.mode, value);
+function selectEntry<T>(list: List<T>, value: unknown, kind: ListKind): { entry: T; matched: Match } | undefined {
+  const needle = selector(list.mode, value, kind);
   if (needle !== undefined) {
     const matched = list.entries.findIndex((entry) => matches(needle, entry, list.mode === "value"));
     const entry = list.entries[matched];
     if (entry !== undefined) return { entry, matched };
   }
   if (list.default !== undefined) return { entry: list.default, matched: "default" };
-  const first = useFirst ? list.entries[0] : undefined;
+  const first = kind === "graphic" ? list.entries[0] : undefined;
   return first === undefined ? undefined : { entry: first, matched: "first" };
 }
 
@@ -114,13 +115,13 @@ export function resolveResourceList(
   if (kind === "text") {
     const list = findList(index.textLists, reference);
     if (!list) return missing;
-    const selected = selectEntry(list, value, false);
+    const selected = selectEntry(list, value, kind);
     const text = selected && localizedText(selected.entry.text, language);
     if (selected && text !== undefined) return { ok: true, value: text, matched: selected.matched };
   } else {
     const list = findList(index.graphicLists, reference);
     if (!list) return missing;
-    const selected = selectEntry(list, value, true);
+    const selected = selectEntry(list, value, kind);
     if (selected) return { ok: true, value: selected.entry.graphic, matched: selected.matched };
   }
   return {

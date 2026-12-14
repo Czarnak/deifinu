@@ -128,7 +128,14 @@ internal sealed class CompiledListLibraryReader(Rdf2XmlDecoder decoder)
                 );
                 continue;
             }
-            if (ParseId(Child(data, "rangeType")) != 0)
+            var mode = ParseId(Child(data, "rangeType")) switch
+            {
+                0 => "value",
+                1 when dataType == "TextList" => "bit-number",
+                2 when dataType == "TextList" => "bit",
+                _ => null,
+            };
+            if (mode is null)
             {
                 Warn(
                     "list-mode-unsupported",
@@ -172,7 +179,7 @@ internal sealed class CompiledListLibraryReader(Rdf2XmlDecoder decoder)
                 }
             }
             lists.Add(
-                new(collection, id, resourceCollection, Child(data, "name"), slots, fallback)
+                new(collection, id, resourceCollection, Child(data, "name"), mode, slots, fallback)
             );
         }
         return lists;
@@ -338,7 +345,7 @@ internal sealed class CompiledListLibraryReader(Rdf2XmlDecoder decoder)
                     list,
                     names.Length == 1 ? names[0] : null,
                     fallback,
-                    new(list.Collection, list.Id, entries, defaultEntry)
+                    new(list.Collection, list.Id, entries, defaultEntry, list.Mode)
                 )
             );
         }
@@ -465,6 +472,7 @@ internal sealed class CompiledListLibraryReader(Rdf2XmlDecoder decoder)
         int Id,
         int ResourceCollection,
         string? Name,
+        string Mode,
         IReadOnlyList<Slot> Entries,
         Slot? Default
     );
