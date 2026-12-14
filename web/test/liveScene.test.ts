@@ -387,7 +387,7 @@ describe("script item overrides", () => {
       Dynamics: { EndType: { ObjectType: "HmiTagDynamic", Tag: "Marker" } },
     } })]);
     const store = new TagStore([{ path: "source/Station/Panel/TagTables/Globals.tagtable.hmi.yml", name: "Globals",
-      tags: [{ name: "Marker", dataType: "Int", startValue: 0, members: [] }] }], "en-US");
+      tags: [{ name: "Marker", dataType: "Int", startValue: "0", members: [] }] }], "en-US");
     const resolver = createLiveResolver(store);
     const model = { screens: [renderScreen], faceplates: new Map() };
     let scene = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });
@@ -422,7 +422,7 @@ describe("script item overrides", () => {
       Dynamics: { LineWidth: { ObjectType: "HmiTagDynamic", Tag: "Weight" } },
     } }), node("border", { properties: { BorderColor: "Blue" } })]);
     const store = new TagStore([{ path: "source/Station/Panel/TagTables/Globals.tagtable.hmi.yml", name: "Globals",
-      tags: [{ name: "Weight", dataType: "Int", startValue: 0, members: [] }] }], "en-US");
+      tags: [{ name: "Weight", dataType: "Int", startValue: "0", members: [] }] }], "en-US");
     const resolver = createLiveResolver(store);
     const model = { screens: [renderScreen], faceplates: new Map() };
     const initial = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });

@@ -73,7 +73,7 @@ const tagTables: BundleTagTable[] = [{
   name: "Tags", path: "Tags.hmi.yml",
   tags: [
     { name: enabledTag.path, dataType: "Bool", startValue: "false", members: [] },
-    { name: markerTag.path, dataType: "Int", startValue: 0, members: [] },
+    { name: markerTag.path, dataType: "Int", startValue: "0", members: [] },
   ],
 }];
 
