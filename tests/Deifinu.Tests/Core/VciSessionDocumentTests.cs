@@ -169,6 +169,62 @@ public sealed class VciSessionDocumentTests : IDisposable
         );
     }
 
+    [Theory]
+    [InlineData(
+        true,
+        "Available versions: 0.8, 0.9.",
+        "The registry has no versions of this faceplate type."
+    )]
+    [InlineData(
+        false,
+        "No faceplate registry is configured.",
+        "No faceplate registry is configured."
+    )]
+    public void InventoryReportsMissingFaceplateTokensWithAvailableVersions(
+        bool useRegistry,
+        string versionSkewDetail,
+        string unknownTypeDetail
+    )
+    {
+        FaceplateScreen("DemoValve", "RepeatedValve", "UnknownValve");
+        var source = Path.Combine(Workspace, OverviewPath);
+        File.WriteAllText(
+            source,
+            File.ReadAllText(source).Replace("RepeatedValve_V_1_0", "DemoValve_V_1_0")
+        );
+        var registryPath = Path.Combine(_temp.FullName, "registry");
+        SeedLegacyFaceplate(registryPath, "DemoValve", version: "0.9");
+        SeedLegacyFaceplate(registryPath, "DemoValve", version: "0.8");
+        SeedLegacyFaceplate(registryPath, "DemoValve_Single", version: "1.1");
+        var registry = useRegistry ? FaceplateRegistry.Open(registryPath) : null;
+        var output = Path.Combine(_temp.FullName, "missing-faceplate-session");
+
+        VciSessionDocument.Read(Workspace).Write(output, [OverviewPath], [], registry);
+
+        using var report = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(output, "reports", "inventory.json"))
+        );
+        var inventory = report.RootElement;
+        var diagnostics = inventory
+            .GetProperty("diagnostics")
+            .EnumerateArray()
+            .Where(item => item.GetProperty("code").GetString() == "faceplate-missing")
+            .ToArray();
+        Assert.Equal(2, diagnostics.Length);
+        Assert.All(diagnostics, item =>
+            Assert.Equal(OverviewPath, item.GetProperty("path").GetString())
+        );
+        Assert.Contains(diagnostics, item =>
+            item.GetProperty("message").GetString()
+            == $"Could not resolve faceplate 'DemoValve_V_1_0'. {versionSkewDetail}"
+        );
+        Assert.Contains(diagnostics, item =>
+            item.GetProperty("message").GetString()
+            == $"Could not resolve faceplate 'UnknownValve_V_1_0'. {unknownTypeDetail}"
+        );
+        Assert.Equal(3, inventory.GetProperty("faceplates").GetProperty("missing").GetInt32());
+    }
+
     private string Workspace => Path.Combine(_temp.FullName, "workspace");
 
     [Fact]
@@ -397,11 +453,16 @@ public sealed class VciSessionDocumentTests : IDisposable
         );
     }
 
-    private static string SeedLegacyFaceplate(string registry, string type, string properties = "")
+    private static string SeedLegacyFaceplate(
+        string registry,
+        string type,
+        string properties = "",
+        string version = "1.0"
+    )
     {
         // A v1 registry hashes canonical property order and ignores insignificant whitespace.
         var definition = Encoding.UTF8.GetBytes(
-            $$"""{"compiledName":"{{type}}_V_1_0",{{properties}}"type":"{{type}}","version":"1.0"}"""
+            $$"""{"compiledName":"{{type}}_V_{{version.Replace('.', '_')}}",{{properties}}"type":"{{type}}","version":"{{version}}"}"""
         );
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData("deifinu-faceplate-content-v1\0"u8);

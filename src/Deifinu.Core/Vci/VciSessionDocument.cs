@@ -333,7 +333,7 @@ public sealed class VciSessionDocument
         diagnostics.AddRange(
             Diagnostics.Where(diagnostic => diagnosticPaths.Contains(diagnostic.Path))
         );
-        var faceplates = new FaceplateBundle(stage, registry, budget);
+        var faceplates = new FaceplateBundle(stage, registry, budget, diagnostics);
         foreach (var picked in selection.Screens)
         {
             var package = _packages[picked.Path];
@@ -369,7 +369,7 @@ public sealed class VciSessionDocument
                 viewPath,
                 view with
                 {
-                    Root = faceplates.Link(view.Root),
+                    Root = faceplates.Link(view.Root, picked.Path),
                     Diagnostics = view
                         .Diagnostics.Concat(_catalog[picked.Path].Diagnostics)
                         .Concat(fileDiagnostics.Select(diagnostic => diagnostic.Message))
@@ -776,7 +776,8 @@ public sealed class VciSessionDocument
     private sealed class FaceplateBundle(
         string stage,
         FaceplateRegistry? registry,
-        ViewerBudget budget
+        ViewerBudget budget,
+        List<VciDiagnostic> diagnostics
     )
     {
         private readonly Dictionary<string, VciFaceplateLink> _links = new(StringComparer.Ordinal);
@@ -794,9 +795,9 @@ public sealed class VciSessionDocument
         public FaceplateReport Report =>
             new(_resolved, _missing, _conflicts, _references.Count, _missingGraphics);
 
-        public VciScreenNode Link(VciScreenNode node)
+        public VciScreenNode Link(VciScreenNode node, string sourcePath)
         {
-            var link = node.FaceplateType is { } token ? Resolve(token) : null;
+            var link = node.FaceplateType is { } token ? Resolve(token, sourcePath) : null;
             switch (link?.Status)
             {
                 case "resolved":
@@ -813,11 +814,13 @@ public sealed class VciSessionDocument
             {
                 Faceplate = link,
                 Children =
-                    node.Children.Count == 0 ? node.Children : node.Children.Select(Link).ToArray(),
+                    node.Children.Count == 0
+                        ? node.Children
+                        : node.Children.Select(child => Link(child, sourcePath)).ToArray(),
             };
         }
 
-        private VciFaceplateLink Resolve(string token)
+        private VciFaceplateLink Resolve(string token, string sourcePath)
         {
             if (_links.TryGetValue(token, out var existing))
             {
@@ -835,7 +838,34 @@ public sealed class VciSessionDocument
                     null
                 );
             _links.Add(token, link);
+            if (link.Status == "missing")
+            {
+                diagnostics.Add(
+                    new("faceplate-missing", sourcePath, MissingFaceplateMessage(token))
+                );
+            }
             return link;
+        }
+
+        private string MissingFaceplateMessage(string token)
+        {
+            var message = $"Could not resolve faceplate '{token}'.";
+            if (registry is null)
+            {
+                return message + " No faceplate registry is configured.";
+            }
+
+            var versionSeparator = token.LastIndexOf("_V_", StringComparison.Ordinal);
+            var type = versionSeparator > 0 ? token[..versionSeparator] : token;
+            var versions = registry
+                .Entries.Where(entry => entry.Type == type)
+                .Select(entry => entry.Version)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            return versions.Length > 0
+                ? $"{message} Available versions: {string.Join(", ", versions)}."
+                : message + " The registry has no versions of this faceplate type.";
         }
 
         private VciFaceplateLink Embed(FaceplateEntry entry)
