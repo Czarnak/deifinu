@@ -1,4 +1,4 @@
-import type { FillPattern, GraphicStretch, LineEnd, RawProperties, RenderFont, RenderPoint } from "./types";
+import type { FillPattern, GraphicStretch, LineEnd, RawProperties, RenderFont, RenderPoint, RenderStyle } from "./types";
 
 export function record(value: unknown): RawProperties | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -119,6 +119,10 @@ export const parseStretch = enumParser<GraphicStretch>([
 export const parseDash = enumParser<readonly number[]>([
   [0, "Solid", []], [1, "Dash", [4, 3]], [2, "Dot", [1, 2]],
   [3, "DashDot", [4, 2, 1, 2]], [4, "DashDotDot", [4, 2, 1, 2, 1, 2]],
+]);
+
+export const parseLineCap = enumParser<RenderStyle["lineCap"]>([
+  [0, "Round", "round"], [256, "Square", "square"], [512, "Flat", "butt"],
 ]);
 
 export const parseLineEnd = enumParser<LineEnd>([

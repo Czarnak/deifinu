@@ -32,6 +32,7 @@ function item(id: string, kind: RenderItem["kind"], values: Partial<RenderItem> 
       stroke: "#000",
       strokeWidth: 1,
       dash: [],
+      lineCap: "round",
       lineStart: "line",
       lineEnd: "line",
       opacity: 1,
@@ -319,6 +320,22 @@ describe("static screen view", () => {
     expect(rectangle?.querySelector("rect")).toBe(outline);
     expect(title?.dataset.renderSelected).toBe("true");
     expect(title?.classList.contains("render-item--fallback")).toBe(true);
+  });
+
+  it("draws the configured cap on plain lines and uses butt when either end has a marker", () => {
+    const definition = normalizeFaceplate({ screenItems: [
+      {}, { CapType: 256 }, { CapType: 512 }, { CapType: 256, StartType: 2 }, { EndType: 2 },
+    ].map((properties, index) => ({
+      elementId: index + 1, type: "HmiLine",
+      properties: { X1: 0, Y1: index * 6, X2: 30, Y2: index * 6, ...properties },
+    })) }, "Example", "definition.json", ["en-US"]);
+    const main = screen("Example", [...definition.items, item("border", "rectangle")]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={vi.fn()} />));
+
+    const caps = Array.from(host.querySelectorAll("svg line"), (line) => line.getAttribute("stroke-linecap"));
+    expect(caps).toEqual(["round", "square", "butt", "butt", "butt"]);
+    expect(host.querySelector("svg rect")?.getAttribute("stroke-linecap")).toBeNull();
   });
 
   it("draws a rotated arrow with a shortened dashed shaft and a solid head", () => {

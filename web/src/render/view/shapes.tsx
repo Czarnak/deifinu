@@ -2,7 +2,7 @@ import { memo, useId, type SVGProps } from "react";
 import type { RenderItem } from "../normalize";
 import { arcPoint, lineEnds } from "./lineEnds";
 
-type ShapePaint = Pick<SVGProps<SVGElement>, "fill" | "stroke" | "strokeWidth" | "strokeDasharray">;
+type ShapePaint = Pick<SVGProps<SVGElement>, "fill" | "stroke" | "strokeWidth" | "strokeDasharray" | "strokeLinecap">;
 
 export function ellipticalPath(
   width: number, height: number, startAngle: number, angleRange: number, closed: boolean,
@@ -107,14 +107,16 @@ function ShapeBody({ item, paint, ends }: {
 /** Shape content is independent of the selected language. */
 export const ScreenShape = memo(function ScreenShape({ item }: { item: RenderItem }) {
   const id = useId();
-  const { fill, fillPattern, stroke, strokeWidth, dash } = item.style;
+  const { fill, fillPattern, stroke, strokeWidth, dash, lineCap, lineStart, lineEnd } = item.style;
   const open = item.kind === "line" || item.kind === "polyline" || item.kind.endsWith("-arc");
   const painted = !open && fillPattern !== "solid" && fillPattern !== "transparent";
+  const hasMarker = lineStart !== "line" || lineEnd !== "line";
   const paint: ShapePaint = {
     fill: open || fillPattern === "transparent" ? "none" : painted ? `url(#${id})` : fill,
     stroke: strokeWidth > 0 ? stroke : "none",
     strokeWidth,
     strokeDasharray: dash.length ? dash.join(" ") : undefined,
+    strokeLinecap: open ? (hasMarker ? "butt" : lineCap) : undefined,
   };
   const ends = lineEnds(item);
   return (

@@ -30,6 +30,9 @@ export const defaultLineEnd: DefaultValue<LineEnd> = {
   source: "https://docs.tia.siemens.cloud/r/en-us/v20/wincc-unified-javascript-object-model-rt-unified/hmiruntime-rt-unified/ui-rt-unified/screen-items-rt-unified/line-rt-unified/line.endtype-rt-unified?contentId=_f5eOGuU6z~gMI_XtP0peg",
 };
 
+// The measured Round default also appears on an undecorated compiled faceplate line.
+export const defaultLineCap: DefaultValue<RenderStyle["lineCap"]> = { value: "round", provenance: "inferred" };
+
 function quarterRevolution(itemPage: string): DefaultValue<number> {
   return {
     value: 90,
@@ -46,6 +49,7 @@ const commonStyle: RenderStyle = {
   stroke: "#9ca3af",
   strokeWidth: 1,
   dash: [],
+  lineCap: defaultLineCap.value,
   lineStart: defaultLineEnd.value,
   lineEnd: defaultLineEnd.value,
   opacity: 1,

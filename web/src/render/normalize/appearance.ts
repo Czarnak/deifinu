@@ -1,9 +1,9 @@
-import { defaultGraphicStretch, defaultLineEnd, neutral, styleDefaults, type DefaultValue } from "../defaults";
+import { defaultGraphicStretch, defaultLineCap, defaultLineEnd, neutral, styleDefaults, type DefaultValue } from "../defaults";
 import type { RenderProperties } from "./properties";
 import type { LocalizedText, RawProperties, RenderFont, RenderImage, RenderItem, RenderKind, RenderStyle } from "./types";
 import {
   booleanValue, enumParser, numberValue, parseColor, parseDash, parseFillPattern, parseFont,
-  parseHorizontalAlignment, parseLineEnd, parseOpacity, parseStretch, parseVerticalAlignment, record, stringValue,
+  parseHorizontalAlignment, parseLineCap, parseLineEnd, parseOpacity, parseStretch, parseVerticalAlignment, record, stringValue,
 } from "./values";
 
 export interface ScreenResources {
@@ -151,6 +151,7 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
     }
   }
   if (isLine) {
+    style.lineCap = props.read("CapType", parseLineCap, defaultLineCap);
     style.lineStart = readLineEnd(props, "StartType");
     style.lineEnd = readLineEnd(props, "EndType");
   }

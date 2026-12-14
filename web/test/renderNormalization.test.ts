@@ -372,6 +372,21 @@ describe("render models", () => {
     });
   });
 
+  it.each([
+    [undefined, "round", "measured"],
+    ["Round", "round", "explicit"],
+    ["Square", "square", "explicit"],
+    [256, "square", "explicit"],
+    ["Flat", "butt", "explicit"],
+    [512, "butt", "explicit"],
+  ])("normalizes CapType %s on a line", (value, lineCap, provenance) => {
+    const [line] = normalizeScreen(screen([
+      node("line", "HmiLine", value === undefined ? {} : { CapType: value }),
+    ]), languages).items;
+
+    expect(line).toMatchObject({ style: { lineCap }, provenance: { CapType: provenance } });
+  });
+
   it.each([2, "Arrow", "HmiLineEndType.Arrow"])("normalizes arrow line ends exported as %s", (arrow) => {
     const model = normalizeScreen(screen([
       node("line", "HmiLine", { StartType: arrow, EndType: arrow }),
@@ -394,8 +409,8 @@ describe("render models", () => {
     }, "Demo", "faceplates/Demo/definition.json", languages);
 
     expect(definition.items[0]).toMatchObject({
-      style: { lineStart: "line", lineEnd: "arrow" },
-      provenance: { StartType: "documented", EndType: "explicit" },
+      style: { lineCap: "round", lineStart: "line", lineEnd: "arrow" },
+      provenance: { CapType: "inferred", StartType: "documented", EndType: "explicit" },
     });
   });
 
