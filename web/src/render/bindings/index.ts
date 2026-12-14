@@ -28,7 +28,7 @@ export interface LiveResolver {
   readonly store: TagStore;
   resolve(input: RenderBindingInput, instance: FaceplateTagContext | undefined,
     onRead: (ref: TagRef) => void, readInterface?: ReadInterface, phases?: FlashPhases,
-    readScriptResult?: ReadScriptResult): ResolvedRenderProperties;
+    readScriptResult?: ReadScriptResult, scriptsRunning?: boolean): ResolvedRenderProperties;
   readInterface(input: RenderBindingInput, upstreamScope: string, name: string, value: unknown,
     dataType: string | undefined, onRead: (ref: TagRef) => void): InterfaceValue | undefined;
 }
@@ -40,6 +40,12 @@ interface CompiledProperty {
   property: string;
   binding: Binding | ResourceListBinding;
   diagnostic?: RenderDiagnostic;
+}
+
+export function fontItalicDynamization(raw: RenderBindingInput["raw"], dialect: RenderBindingInput["dialect"]) {
+  if (dialect !== "screen") return undefined;
+  const italic = record(record(record(raw.Font)?.Dynamics)?.Italic);
+  return italic?.ObjectType === "HmiScriptDynamic" ? italic : undefined;
 }
 
 interface ResourceListBinding {
@@ -78,6 +84,9 @@ function compileProperties({ raw, dialect, converters, localTags }: RenderBindin
       : undefined;
     return [{ property, binding, ...(diagnostic && { diagnostic }) }];
   });
+  if (fontItalicDynamization(raw, dialect) && !properties.some(({ property }) => property === "Font.Italic")) {
+    properties.push({ property: "Font.Italic", binding: { kind: "script" } });
+  }
   if (live && raw.ObjectType === "HmiSymbolicIOField") {
     const reference = listReference(raw.ResourceList);
     const scriptText = properties.some(({ property, binding }) => property === "Text" && binding.kind === "script");
@@ -103,7 +112,7 @@ function bindingCompiler(live = false) {
 function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLookup, live = false,
   readInterface?: (name: string) => InterfaceValue | undefined, phases?: FlashPhases,
   lists?: { index?: BundleListsIndex | null | undefined; language: string },
-  readScriptResult?: ReadScriptResult): ResolvedRenderProperties &
+  readScriptResult?: ReadScriptResult, scriptsRunning = false): ResolvedRenderProperties &
     { results?: Readonly<Record<string, BindingEvaluation>> } {
   if (!properties.length) return { overrides: {} };
   const overrides = new Map<string, unknown>();
@@ -112,7 +121,7 @@ function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLooku
   for (const { property, binding, diagnostic } of properties) {
     if (diagnostic) diagnostics.push(diagnostic);
     const fallbackForScript = binding.kind === "resource-list" && binding.fallbackForScript;
-    if (fallbackForScript && results.get(property)?.status === "resolved") continue;
+    if (fallbackForScript && overrides.has(property)) continue;
     const result = binding.kind === "resource-list"
       ? evaluateList(binding, property, tags, results.get("ProcessValue"), lists)
       : evaluateBinding(binding, tags, live, readInterface, phases,
@@ -120,6 +129,8 @@ function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLooku
     if (!fallbackForScript) results.set(property, result);
     if (result.status === "resolved") {
       overrides.set(property, result.strategy === "script" ? scriptItemRenderValue(property, result.value) : result.value);
+    } else if (result.status === "pending" && scriptsRunning && (property === "Text" || property === "AlternateText")) {
+      overrides.set(property, scriptItemRenderValue(property, ""));
     } else if (result.status === "unresolved") {
       overrides.delete(property);
       diagnostics.push({ code: result.code, message: result.message, property });
@@ -161,7 +172,7 @@ export function createLiveResolver(store: TagStore, lists?: BundleListsIndex | n
   };
   const resolver: LiveResolver = {
     store,
-    resolve(input, instance, onRead, readInterface, phases, readScriptResult) {
+    resolve(input, instance, onRead, readInterface, phases, readScriptResult, scriptsRunning) {
       const scope = instance?.scope ?? store.screenScope(input.sourcePath);
       const tagPath = input.localTags ? localTagResolver(input.localTags) : (reference: string) => reference;
       const interfaceValue = readInterface && ((name: string) => readInterface(name, onRead));
@@ -175,7 +186,7 @@ export function createLiveResolver(store: TagStore, lists?: BundleListsIndex | n
         }
         const path = tagPath(reference);
         return path === undefined ? undefined : tagSample(scope, path, onRead);
-      } }, true, interfaceValue, phases, { index: lists, language: store.language }, readScriptResult);
+      } }, true, interfaceValue, phases, { index: lists, language: store.language }, readScriptResult, scriptsRunning);
     },
     readInterface(input, upstreamScope, name, value, dataType, onRead) {
       const custom = record(record(input.raw[".CustomProperties"])?.[`.${name}`]);

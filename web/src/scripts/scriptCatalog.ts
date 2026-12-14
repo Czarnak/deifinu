@@ -4,7 +4,9 @@ import type { BundleEntry, BundleFaceplate, BundleSourceDiagnostic } from "../bu
 import type { Bundle, ScreenView } from "../generated/types";
 import { record, stringValue } from "../render/normalize/values";
 import { normalizeFaceplateScripts } from "./faceplateScripts";
-import { analyzeScriptApi, buildScriptApiInventory, type ScriptApiInventory, type ScriptApiReport } from "./scriptApiInventory";
+import {
+  analyzeScriptApi, buildScriptApiInventory, scriptTagDependencyLookup, type ScriptApiInventory, type ScriptApiReport,
+} from "./scriptApiInventory";
 
 const screenSuffix = ".screen.hmi.yml";
 const javascriptSuffix = ".hmi.js";
@@ -36,7 +38,7 @@ export interface ScriptEvent extends ScriptTarget {
 }
 
 export type ScriptTrigger =
-  | { kind: "automatic" }
+  | { kind: "automatic"; staticTags?: readonly string[] }
   | { kind: "cyclic"; cycle: string }
   | { kind: "tag"; tags: readonly string[] }
   | { kind: "unknown" };
@@ -58,6 +60,7 @@ export interface FaceplateScripts {
   module?: ScriptModule;
   rootItemId: string;
   events: readonly ScriptEvent[];
+  dynamizations?: readonly ScriptDynamization[];
 }
 
 export interface ScriptDiagnostic extends BundleSourceDiagnostic {
@@ -125,13 +128,14 @@ function cleanProperty(name: string) {
 }
 
 function triggerOf(binding: Readonly<Record<string, unknown>>): ScriptTrigger {
-  if (binding.TagTriggerMode === "Automatic") return { kind: "automatic" };
+  if ((binding.TagTriggerMode ?? binding.tagTriggerMode) === "Automatic") return { kind: "automatic" };
   const tags = new Set<string>();
-  for (const value of Object.values(record(binding.Triggers) ?? {})) {
+  const raw = binding.Triggers ?? binding.triggers;
+  for (const value of Array.isArray(raw) ? raw : Object.values(record(raw) ?? {})) {
     const trigger = record(value);
-    const cycle = stringValue(trigger?.Cycle);
+    const cycle = stringValue(trigger?.Cycle ?? trigger?.cycle);
     if (cycle) return { kind: "cyclic", cycle };
-    const tag = stringValue(trigger?.Tag ?? trigger?.TagName);
+    const tag = stringValue(trigger?.Tag ?? trigger?.TagName ?? trigger?.tag ?? trigger?.tagName);
     if (tag) tags.add(tag);
   }
   return tags.size > 0 ? { kind: "tag", tags: [...tags] } : { kind: "unknown" };
@@ -213,8 +217,8 @@ function compiledEventName(event: { eventName?: string | null; eventId?: string 
   return named || suffix || event.eventId || event.propertyId || fallback;
 }
 
-function identityKey(objectId?: number, elementId?: number): string | undefined {
-  return objectId !== undefined && elementId !== undefined ? `${objectId}:${elementId}` : undefined;
+function identityKey(objectId: unknown, elementId: unknown): string | undefined {
+  return typeof objectId === "number" && typeof elementId === "number" ? `${objectId}:${elementId}` : undefined;
 }
 
 function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics: ScriptDiagnostic[]): FaceplateScripts {
@@ -237,23 +241,36 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
   }
 
   const inline = new Set<string>();
-  for (const { events } of elements) {
-    for (const event of events) {
-      const code = event.script?.trim();
-      const key = identityKey(event.eventHandler?.objectId, event.eventHandler?.elementId);
-      if (code && !(key && byIdentity.has(key)) && !declared.has(code)) inline.add(code);
-    }
-  }
-  const source = [...sections, ...declared, ...inline].join("\n");
-  const module = source ? parseModule(path, path, "faceplate", source, diagnostics) : undefined;
-  for (const [name, code] of module?.functions ?? []) bySource.set(code.trim(), name);
-
-  const events = elements.flatMap(({ element, index, events }) => {
+  const dynamizationSources: { itemId: string; itemPath: readonly string[]; property: string;
+    binding: Readonly<Record<string, unknown>>; handlerKey: string | undefined; source: string | undefined }[] = [];
+  const eventSources = elements.map(({ element, index, events }) => {
     const id = element.elementId;
     const itemId = index === null ? path :
       (typeof id === "string" && id !== "" || typeof id === "number" && Number.isSafeInteger(id) ? String(id) : `item-${index}`);
     const name = stringValue(record(element.properties)?.Name) ?? itemId;
     const itemPath = index === null ? [faceplate.reference.type] : [faceplate.reference.type, name];
+    for (const event of events) {
+      const code = event.script?.trim();
+      const key = identityKey(event.eventHandler?.objectId, event.eventHandler?.elementId);
+      if (code && !(key && byIdentity.has(key)) && !declared.has(code)) inline.add(code);
+    }
+    for (const [property, raw] of Object.entries(element.dynamics ?? {})) {
+      const definition = record(raw);
+      if (definition?.dynamicType !== "ScriptDynamic" && definition?.dynamicType !== "HmiScriptDynamic") continue;
+      const binding = record(definition.scriptDynamic) ?? definition;
+      const reference = record(binding.scriptHandler ?? binding.script);
+      const handlerKey = identityKey(reference?.objectId, reference?.elementId);
+      const code = stringValue(binding.script)?.trim();
+      if (code && !(handlerKey && byIdentity.has(handlerKey)) && !declared.has(code)) inline.add(code);
+      dynamizationSources.push({ itemId, itemPath, property, binding, handlerKey, source: code });
+    }
+    return { itemId, itemPath, events };
+  });
+  const source = [...sections, ...declared, ...inline].join("\n");
+  const module = source ? parseModule(path, path, "faceplate", source, diagnostics) : undefined;
+  for (const [name, code] of module?.functions ?? []) bySource.set(code.trim(), name);
+
+  const events = eventSources.flatMap(({ itemId, itemPath, events }) => {
     return events.flatMap((event, eventIndex): ScriptEvent[] => {
       if (event.eventType !== "Script" && !event.script) return [];
       const key = identityKey(event.eventHandler?.objectId, event.eventHandler?.elementId);
@@ -263,7 +280,12 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
         ...target(path, itemId, itemPath, functionName, module, diagnostics, event.script ?? undefined) }];
     });
   });
-  return { rootItemId: path, events, ...(module ? { module } : {}) };
+  const dynamizations = dynamizationSources.map(({ itemId, itemPath, property, binding, handlerKey, source }) => {
+    const functionName = (handlerKey ? byIdentity.get(handlerKey) : undefined) ?? bySource.get(source ?? "") ?? "";
+    return { property, propertyPath: [property], trigger: triggerOf(binding),
+      ...target(path, itemId, itemPath, functionName, module, diagnostics, source) };
+  });
+  return { rootItemId: path, events, dynamizations, ...(module ? { module } : {}) };
 }
 
 function declaredModuleName(source: string): string | undefined {
@@ -377,7 +399,9 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
     byFaceplate.set(path, scripts);
     if (scripts.module) {
       modules.set(scripts.module.id, scripts.module);
-      if (scripts.events.some(({ source }) => source !== undefined)) referenced.add(scripts.module.id);
+      if ([...scripts.events, ...scripts.dynamizations ?? []].some(({ source }) => source !== undefined)) {
+        referenced.add(scripts.module.id);
+      }
     }
   }
   for (const module of modules.values()) {
@@ -389,6 +413,15 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
   for (const module of modules.values()) {
     if (module.functions.size > 0 && !referenced.has(module.id)) {
       diagnostics.push({ code: "orphan-script-module", path: module.path, message: "No script references this module." });
+    }
+  }
+  const literalTags = scriptTagDependencyLookup(modules, globals);
+  for (const scripts of [...byScreen.values(), ...byFaceplate.values()]) {
+    for (const definition of scripts.dynamizations ?? []) {
+      if (definition.trigger.kind === "automatic" && definition.moduleId) {
+        const staticTags = literalTags(definition.moduleId, definition.functionName);
+        if (staticTags.length) definition.trigger = { kind: "automatic", staticTags };
+      }
     }
   }
   const catalog = { screens: byScreen, faceplates: byFaceplate, globals, modules, diagnostics };

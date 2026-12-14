@@ -105,6 +105,28 @@ test("worker contexts share mirrored tags and a pending Promise does not stop an
   expect(result.recovered).toMatchObject({ ok: true, value: { calls: 2, before: 15, code: 0 } });
 });
 
+test("trigger Promises settle separately from their foreground and continuation effects", async ({ page }) => {
+  const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runTriggerResultProbe());
+  expect(result.pending).toEqual(Array(3).fill(expect.objectContaining({ ok: true, resultState: "pending" })));
+  expect(result.event).toMatchObject({ ok: true, value: 1 });
+  expect(result.event).not.toHaveProperty("resultState");
+  expect(result.newer).toMatchObject({
+    origin: { kind: "continuation", runId: result.starts[1] },
+    report: { ok: true, value: undefined, resultState: "settled" },
+  });
+  expect(result.older).toMatchObject({
+    origin: { kind: "continuation", runId: result.starts[0] },
+    report: { ok: true, value: "older result", resultState: "settled" },
+  });
+  expect(result.continuations).toHaveLength(1);
+  expect(result.continuations[0].origin.runId).toBe(result.starts[0]);
+  expect(result.continuations[0].report).not.toHaveProperty("resultState");
+  expect(result.rejected).toMatchObject({
+    origin: { kind: "continuation", runId: result.starts[2] },
+    report: { ok: false, message: "Late failure" },
+  });
+});
+
 async function openScriptDemo(page) {
   await page.locator("input[webkitdirectory]").setInputFiles(demoFolder);
   await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();

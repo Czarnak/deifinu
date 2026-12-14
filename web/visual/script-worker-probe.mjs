@@ -203,6 +203,59 @@ async function runSimulationProbe() {
   }
 }
 
+async function runTriggerResultProbe() {
+  const starts = [];
+  const continuations = [];
+  const completions = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const runner = new ScriptWorker({
+    onBegin(origin) {
+      if (origin.kind === "trigger") starts.push(origin.id);
+    },
+    onBackgroundReport(origin, report) {
+      if (!report.ok || report.resultState === "settled") {
+        completions[starts.indexOf(origin.runId)]?.resolve({ origin, report });
+      } else {
+        continuations.push({ origin, report });
+      }
+    },
+  });
+  const moduleId = "trigger-results";
+  const invoke = (exportName, args, kindOfEntry) => runner.invokeScript({
+    contextId: "trigger-results-screen", moduleId, kind: "screen", scope: "", exportName, args, kindOfEntry,
+  });
+  try {
+    await runner.initialize({ startTime: 1_000, tables: [] });
+    await runner.load(moduleId, compileScriptModule(`
+      const callbacks = new Map();
+      export function pending(id) {
+        return new Promise((resolve, reject) => callbacks.set(id, { resolve, reject }));
+      }
+      export async function pendingWithAwait(id) {
+        return await pending(id);
+      }
+      export function finish(id, value, fail) {
+        const { resolve, reject } = callbacks.get(id);
+        callbacks.delete(id);
+        if (fail) reject(new Error(value));
+        else resolve(value);
+        return id;
+      }
+    `, undefined, { instrumentAwait: true }));
+    const pending = [await invoke("pendingWithAwait", [0], "trigger"),
+      await invoke("pending", [1], "trigger"), await invoke("pending", [2], "trigger")];
+    if (pending.some((report) => report.resultState !== "pending")) return { pending };
+    const event = await invoke("finish", [1, undefined]);
+    const newer = await completions[1].promise;
+    await invoke("finish", [0, "older result"]);
+    const older = await completions[0].promise;
+    await invoke("finish", [2, "Late failure", true]);
+    const rejected = await completions[2].promise;
+    return { starts, pending, event, continuations, newer, older, rejected };
+  } finally {
+    runner.terminate();
+  }
+}
+
 async function runContinuationProbe() {
   const continuation = Promise.withResolvers();
   const timer = Promise.withResolvers();
@@ -441,6 +494,6 @@ async function runFaceplatePlacementProbe() {
 }
 
 browser.deifinuScriptProbe = {
-  checkPolicy, runWorkerProbe, runSimulationProbe, runContinuationProbe, runWriteTimingProbe, runCommitFailureProbe,
+  checkPolicy, runWorkerProbe, runSimulationProbe, runTriggerResultProbe, runContinuationProbe, runWriteTimingProbe, runCommitFailureProbe,
   runFaceplatePlacementProbe,
 };

@@ -68,7 +68,7 @@ describe("Tier 1 script runtime", () => {
 
     expect(result.ok).toBe(true);
     expect(result.effects.reads).toEqual([
-      { scope: "", path: "Bit" }, { scope: "", path: "Source" }, { scope: "", path: "Counter" },
+      { scope: "", path: "Bit" }, { scope: "", path: "Source", accessPath: "Member" }, { scope: "", path: "Counter" },
       { scope: "", path: "Source" },
     ]);
     expect(result.effects.writes.map(({ path }) => path)).toEqual(["Counter", "Target", "Flags"]);
@@ -353,7 +353,9 @@ describe("Tier 1 script runtime", () => {
     });
     if (!first.ok) throw new Error("The first invocation failed.");
     const second = context.run({ ...slice, scope: "second" }, () => first.value.Read());
-    expect(second).toMatchObject({ ok: true, value: 0, effects: { reads: [{ scope: "", path: "Target" }] } });
+    expect(second).toMatchObject({ ok: true, value: 0, effects: {
+      reads: [{ scope: "", path: "Target", accessPath: "Member" }],
+    } });
   });
 
   it("uses the current faceplate instance for shared handles, aliases, local tags and named items", () => {

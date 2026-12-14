@@ -153,6 +153,14 @@ describe("ScriptWorker", () => {
     expect(onBackgroundReport).toHaveBeenCalledExactlyOnceWith(background, completed);
   });
 
+  it.each(["pending", "settled"])("does not accept a %s trigger result from a timer", (resultState) => {
+    const { port, onBackgroundReport, onStopped } = fixture();
+    port.reply({ kind: "slice-begin", origin: timerOrigin });
+    port.reply({ kind: "slice-done", id: timerOrigin.id, report: { ...completed, value: undefined, resultState } });
+    expect(onBackgroundReport).not.toHaveBeenCalled();
+    expect(onStopped).toHaveBeenCalledExactlyOnceWith(new Error("Script worker sent an invalid invocation result."), timerOrigin);
+  });
+
   it.each([
     ["a zero slice id", { id: 0 }],
     ["an unsafe slice id", { id: Number.MAX_SAFE_INTEGER + 1 }],

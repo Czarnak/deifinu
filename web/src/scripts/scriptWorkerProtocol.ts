@@ -114,7 +114,8 @@ export interface ScriptInvocation {
 export type ScriptEffects = ScriptRuntimeResult<unknown>["effects"];
 
 export type ScriptInvocationReport =
-  | { ok: true; value: unknown; effects: ScriptEffects }
+  // Only trigger foregrounds and the continuation that delivers their Promise result carry a result state.
+  | { ok: true; value: unknown; effects: ScriptEffects; resultState?: "pending" | "settled" }
   | { ok: false; message: string; effects: ScriptEffects };
 
 export interface ScriptSliceOrigin {

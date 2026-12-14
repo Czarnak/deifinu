@@ -475,6 +475,38 @@ describe("script item overrides", () => {
     expect(scene.issues).not.toContainEqual(expect.objectContaining({ code: "binding-not-evaluated" }));
   });
 
+  it("blanks pending text only during a script run and resolves non-text dynamizations", () => {
+    const renderScreen = makeScreen("ScriptStyles", [
+      node("button", { objectType: "HmiButton", properties: {
+        Text: "Static", AlternateText: "Alternate", ForeColor: 0xff225588,
+        Font: { ObjectType: "HmiFontPart", Dynamics: { Italic: { ObjectType: "HmiScriptDynamic", Property: "Italic" } } },
+        Dynamics: {
+          Text: { ObjectType: "HmiScriptDynamic" },
+          AlternateText: { ObjectType: "HmiScriptDynamic" },
+          ForeColor: { ObjectType: "HmiScriptDynamic" },
+        },
+      } }),
+      node("shape", { properties: { Dynamics: { FillDirection: { ObjectType: "HmiScriptDynamic" } } } }),
+    ]);
+    const resolver = createLiveResolver(new TagStore([], "en-US"));
+    const model = { screens: [renderScreen], faceplates: new Map() };
+    const paused = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });
+    const running = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver, scriptsRunning: true });
+    expect(paused.byId.get("button")?.item).toMatchObject({ text: { "en-US": "Static" }, alternateText: { "en-US": "Alternate" } });
+    expect(running.byId.get("button")?.item).toMatchObject({
+      text: { "en-US": "" }, alternateText: { "en-US": "" }, style: { color: "#225588" },
+      bindingResults: { Text: { status: "pending" }, AlternateText: { status: "pending" } },
+    });
+    const results: ScriptResults = new Map<string, { sourcePath: string; values: Readonly<Record<string, ScriptResult>> }>([
+      ["button", { sourcePath: renderScreen.sourcePath, values: { "Font.Italic": { value: true, completedAt: 1 } } }],
+      ["shape", { sourcePath: renderScreen.sourcePath, values: { FillDirection: { value: "TopToBottom", completedAt: 2 } } }],
+    ]);
+    const updated = updateViewScene(running, model, entries, undefined, resolver, [], undefined,
+      ["button", "shape"], undefined, results);
+    expect(updated.byId.get("button")?.item).toMatchObject({ text: { "en-US": "" }, style: { font: { italic: true } } });
+    expect(updated.byId.get("shape")?.item.effective.FillDirection).toBe("TopToBottom");
+  });
+
   it("releases manual script writes only when a regular binding produces a new value", () => {
     const renderScreen = makeScreen("Bound", [node("item", { properties: {
       Top: 10,

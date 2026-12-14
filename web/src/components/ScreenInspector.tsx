@@ -387,9 +387,11 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   let preview = scriptInitialPreview;
   let scriptOverrides: ScriptItemOverrides = new Map();
   let scriptResults: ScriptResults = new Map();
+  let scriptsRunning = false;
+  let phases = firstFlashPhases;
   const build = () => renderScreen && model
     ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && {
-      resolver: live, scriptOverrides, scriptResults,
+      resolver: live, scriptOverrides, scriptResults, scriptsRunning, phases,
       ...(surfaceKey !== rootScriptInstance && { instanceNamespace: tagNamespace }),
     })
     : undefined;
@@ -398,7 +400,6 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   let snapshot: { scene: ViewScene | undefined; language: string | undefined;
     scriptScenes: ReturnType<typeof scriptScenePlacements>; lastUpdateMs?: number } =
     { scene, language: live?.store.language, scriptScenes };
-  let phases = firstFlashPhases;
   let detached = false;
   const listeners = new Set<() => void>();
 
@@ -440,6 +441,11 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
     setPreview(next: ViewPreview) {
       if (detached || next === preview) return;
       preview = next;
+      publish(build());
+    },
+    setScriptsRunning(next: boolean) {
+      if (detached || next === scriptsRunning) return;
+      scriptsRunning = next;
       publish(build());
     },
     setPhases(next: FlashPhases) {
@@ -492,8 +498,11 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
         return;
       }
       const { id, item: { sourcePath } } = node;
-      const applicable = target.propertyPath.length === 1 && scriptItemWritableFields(node.item).includes(property);
-      const value = applicable ? normalizeScriptItemWrite(property, result) : undefined;
+      const applicable = property === "Font.Italic" || property === "FillDirection"
+        ? Object.hasOwn(node.item.effective, property)
+        : target.propertyPath.length === 1 && scriptItemWritableFields(node.item).includes(property);
+      const text = property === "Text" || property === "AlternateText";
+      const value = applicable ? normalizeScriptItemWrite(property, text && result === undefined ? "" : result) : undefined;
       const prior = scriptResults.get(id)?.values;
       const effectiveValue = value ?? prior?.[property]?.value;
       scriptResults = new Map(scriptResults).set(id, { sourcePath,
@@ -612,6 +621,10 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
     [...surface.snapshot.scriptScenes.byKey].map(([key, placement]) => [key, { surface, placement }] as const))), [surfaces]);
   useLayoutEffect(() => session.setPreview(preview), [session, preview]);
   useLayoutEffect(() => {
+    session.setScriptsRunning(scriptRunning);
+    for (const popup of popups) popup.session.setScriptsRunning(scriptRunning);
+  }, [session, popups, scriptRunning]);
+  useLayoutEffect(() => {
     if (!scriptSession) return;
     const instances = [...scriptSurfaces.values()].map(({ surface, placement }): ScriptScreenInstance | ScriptFaceplateInstance => {
       const { key, screen, rootItemId } = placement;
@@ -620,13 +633,14 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
         ...(surface.key !== rootScriptInstance && { mountIdentity: surface.session.tagNamespace }),
         snapshotItems: (itemId: string) => surface.session.snapshotItems(key, screen.sourcePath, itemId),
         applyItemWrites: (writes: readonly ScriptItemWrite[]) => surface.session.applyItemWrites(key, writes),
+        recordScriptResult: (target: ScriptDynamization, result: unknown, completedAt: number) =>
+          surface.session.recordScriptResult(key, target, result, completedAt),
       };
       if (placement.kind === "faceplate") return {
         ...base, kind: "faceplate", tagScope: placement.tagScope, snapshotProperties: placement.snapshotProperties,
       };
       return {
         ...base,
-        recordScriptResult: (target, result, completedAt) => surface.session.recordScriptResult(key, target, result, completedAt),
         ...(live && key === surface.key && key !== rootScriptInstance && {
           onRetired: () => retirePopupTagScopes(live.store, surface.session.tagNamespace),
         }),

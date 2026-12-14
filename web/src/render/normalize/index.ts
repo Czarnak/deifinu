@@ -1,9 +1,9 @@
 import type { OpenedBundle } from "../../bundle";
 import type { ScreenNode, ScreenView } from "../../generated/types";
 import {
-  normalizeScriptItemWrite, scriptItemFields, scriptItemRenderValue, type ScriptItemValue,
+  normalizeScriptItemWrite, scriptFillDirection, scriptItemFields, scriptItemRenderValue, type ScriptItemValue,
 } from "../../scripts/scriptItemValues";
-import { createAtRestResolver } from "../bindings";
+import { createAtRestResolver, fontItalicDynamization } from "../bindings";
 import { precisionLossCode } from "../bindings/scalarValues";
 import { measuredDefaultsFor } from "../defaults";
 import {
@@ -189,10 +189,15 @@ function bindingsOf(
   dialect: RenderDialect,
 ): readonly unknown[] {
   const source = record(dialect === "faceplate" ? raw.dynamics : raw.Dynamics);
-  return Object.entries(source ?? {}).map(([property, definition]) => ({
+  const bindings = Object.entries(source ?? {}).map(([property, definition]) => ({
     property,
     definition,
   }));
+  const italic = fontItalicDynamization(raw, dialect);
+  if (italic && !bindings.some(({ property }) => property === "Font.Italic")) {
+    bindings.push({ property: "Font.Italic", definition: italic });
+  }
+  return bindings;
 }
 
 function containerProperties(
@@ -271,6 +276,7 @@ function normalizeItem(
     resources: context.resources,
     graphicPath: (graphic) => graphicPath(graphic, context),
   });
+  readDynamizableAppearance(props, kind, appearance);
   diagnoseGraphics(appearance, props, context);
   const ownVisible = props.take("Visible", booleanValue, true);
   props.take("Enabled", booleanValue, true);
@@ -330,6 +336,22 @@ function normalizeItem(
   if (kind === "window") item.window = normalizeWindow(props);
   itemContexts.set(item, context);
   return item;
+}
+
+function readDynamizableAppearance(props: RenderProperties, kind: RenderKind, appearance: ReturnType<typeof normalizeAppearance>): void {
+  if (kind === "text" || kind === "button" || kind === "io" || kind === "symbolic-io") {
+    const raw = props.raw["Font.Italic"] ?? record(props.raw.Font)?.Italic;
+    const italic = props.take("Font.Italic", booleanValue, appearance.style.font.italic, raw);
+    if (props.provenance["Font.Italic"] !== "fallback") {
+      appearance.style.font = { ...appearance.style.font, italic };
+      if (appearance.fonts) appearance.fonts = Object.fromEntries(
+        Object.entries(appearance.fonts).map(([language, font]) => [language, { ...font, italic }]),
+      );
+    }
+  }
+  if (Object.hasOwn(props.measured, "FillDirection") || Object.hasOwn(props.raw, "FillDirection")) {
+    props.take<string | number>("FillDirection", scriptFillDirection, "BottomToTop");
+  }
 }
 
 /** Reinterpret linked values with the same parsers while retaining the other at-rest values. */
@@ -409,6 +431,7 @@ export function applyRenderProperties(
     },
     item,
   );
+  readDynamizableAppearance(props, item.kind, appearance);
   if (context) diagnoseGraphics(appearance, props, context, changed);
   const ownVisible = props.take("Visible", booleanValue, true);
   props.take("Enabled", booleanValue, true);

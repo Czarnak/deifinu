@@ -1,5 +1,6 @@
 import { tagRefKey, type TagRef, type TagStore } from "../render/bindings/tagStore";
 import type { ScriptDynamization } from "./scriptCatalog";
+import type { ScriptTagRead } from "./scriptRuntime";
 import type { ScriptTriggerTag } from "./scriptWorkerProtocol";
 
 const cycleMilliseconds: Readonly<Record<string, number>> = {
@@ -21,6 +22,7 @@ export interface ScriptTriggerTarget {
 interface Schedule {
   pending: boolean;
   readonly changed: Set<string>;
+  readonly staticDependencies: ReadonlySet<string>;
   dependencies: Set<string>;
   inFlightChanges: Set<string> | undefined;
   lastRunId: number | undefined;
@@ -41,10 +43,11 @@ export class ScriptTriggerScheduler {
     for (const target of targets) {
       const { trigger } = target.definition;
       const period = trigger.kind === "cyclic" ? scriptCycleMilliseconds(trigger.cycle) : undefined;
-      const dependencies = trigger.kind === "tag" ? new Set(trigger.tags.map((path) =>
-        tagRefKey(this.store.resolve({ scope: target.scope, path })))) : new Set<string>();
+      const tags = trigger.kind === "tag" ? trigger.tags : trigger.kind === "automatic" ? trigger.staticTags ?? [] : [];
+      const staticDependencies = new Set(tags.map((path) => tagRefKey(this.store.resolve({ scope: target.scope, path }))));
       this.#schedules.set(target, {
-        pending: trigger.kind === "automatic", changed: new Set(), dependencies,
+        pending: this.#startsPending(target), changed: new Set(), staticDependencies,
+        dependencies: new Set(staticDependencies),
         inFlightChanges: undefined, lastRunId: undefined, period, remaining: period,
         deadline: this.#running && period !== undefined ? now + period : undefined,
       });
@@ -52,9 +55,9 @@ export class ScriptTriggerScheduler {
     this.#arm();
   }
 
-  removeContext(contextId: string): void {
+  removeInstance(instanceKey: string): void {
     for (const target of this.#schedules.keys()) {
-      if (target.contextId === contextId) this.#schedules.delete(target);
+      if (target.instanceKey === instanceKey) this.#schedules.delete(target);
     }
     this.#arm();
   }
@@ -62,9 +65,8 @@ export class ScriptTriggerScheduler {
   reset(): void {
     const now = performance.now();
     for (const [target, schedule] of this.#schedules) {
-      const automatic = target.definition.trigger.kind === "automatic";
-      if (automatic) schedule.dependencies.clear();
-      schedule.pending = automatic;
+      if (target.definition.trigger.kind === "automatic") schedule.dependencies = new Set(schedule.staticDependencies);
+      schedule.pending = this.#startsPending(target);
       schedule.changed.clear();
       schedule.lastRunId = undefined;
       schedule.inFlightChanges = undefined;
@@ -129,24 +131,27 @@ export class ScriptTriggerScheduler {
     if (schedule) schedule.lastRunId = runId;
   }
 
-  reads(target: ScriptTriggerTarget, refs: readonly TagRef[], runId: number | undefined, background: boolean): void {
+  isCurrentRun(target: ScriptTriggerTarget, runId: number | undefined): boolean {
+    return runId !== undefined && this.#schedules.get(target)?.lastRunId === runId;
+  }
+
+  reads(target: ScriptTriggerTarget, refs: readonly ScriptTagRead[], runId: number | undefined, background: boolean): void {
     const schedule = this.#schedules.get(target);
-    if (!schedule || target.definition.trigger.kind !== "automatic" ||
-        runId === undefined || schedule.lastRunId !== runId) return;
+    if (!schedule || target.definition.trigger.kind !== "automatic" || !this.isCurrentRun(target, runId)) return;
     if (!background) {
-      schedule.dependencies = new Set();
+      schedule.dependencies = new Set(schedule.staticDependencies);
       schedule.pending = false;
       schedule.changed.clear();
     }
     for (const ref of refs) {
-      const sample = this.store.read({ scope: target.scope, path: ref.path });
+      const sample = this.store.read({ scope: target.scope, path: ref.accessPath ?? ref.path });
       if (!sample || sample.ref.scope !== ref.scope || sample.ref.path !== ref.path) continue;
-      const key = tagRefKey(sample.ref);
-      schedule.dependencies.add(key);
-      if (schedule.inFlightChanges?.has(key)) {
-        schedule.changed.add(key);
-        schedule.pending = true;
-      }
+      schedule.dependencies.add(tagRefKey(sample.ref));
+    }
+    for (const key of schedule.inFlightChanges ?? []) {
+      if (!schedule.dependencies.has(key)) continue;
+      schedule.changed.add(key);
+      schedule.pending = true;
     }
   }
 
@@ -177,6 +182,16 @@ export class ScriptTriggerScheduler {
       }
     }
     return suppressed;
+  }
+
+  #startsPending({ definition: { trigger }, scope }: ScriptTriggerTarget): boolean {
+    if (trigger.kind === "automatic") return true;
+    return trigger.kind === "tag" && trigger.tags.some((path) => {
+      const ref = { scope, path };
+      // Unified Runtime evaluates a configured start of 0 on entry. A write of
+      // the type default likewise supplies a value, even without a value change.
+      return this.store.read(ref)?.source === "start" || this.store.tagTimestamp(ref) !== undefined;
+    });
   }
 
   #arm(): void {

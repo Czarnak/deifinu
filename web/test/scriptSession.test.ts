@@ -1,6 +1,8 @@
+import { parse } from "acorn";
 import { describe, expect, it, vi } from "vitest";
 import type { BundleTagTable } from "../src/bundle/types";
 import { TagStore } from "../src/render/bindings/tagStore";
+import { analyzeScriptApi } from "../src/scripts/scriptApiInventory";
 import type { FaceplateScripts, ScriptCatalog, ScriptDynamization, ScriptModule, ScriptTrigger } from "../src/scripts/scriptCatalog";
 import {
   ScriptSession, scriptHandlerKey, type ScriptFaceplateInstance, type ScriptUiOrigin, type ScriptUiProblem,
@@ -30,11 +32,11 @@ const catalog: ScriptCatalog = {
 const tag = { scope: "", path: "Bit" };
 const otherTag = { scope: "", path: "OtherBit" };
 const tables: BundleTagTable[] = [{ name: "Demo", path: "Demo.hmi.yml", tags: [
-  { name: "Bit", dataType: "Bool", startValue: "false", members: [] },
+  { name: "Bit", dataType: "Bool", members: [] },
 ] }];
 const triggerTables: BundleTagTable[] = [{ name: "Demo", path: "Demo.hmi.yml", tags: [
-  ...tables[0]!.tags, { name: "OtherBit", dataType: "Bool", startValue: "false", members: [] },
-  { name: "Untouched", dataType: "Bool", startValue: "false", members: [] },
+  ...tables[0]!.tags, { name: "OtherBit", dataType: "Bool", members: [] },
+  { name: "Untouched", dataType: "Bool", members: [] },
 ] }];
 
 function triggerCatalog(definitions: readonly [name: string, trigger: ScriptTrigger][]): ScriptCatalog {
@@ -91,6 +93,7 @@ function faceplate(key: string, sourcePath = faceplateType): ScriptFaceplateInst
 
 class WorkerFixture {
   #id = 0;
+  readonly invocationOrigins: ScriptSliceOrigin[] = [];
   pending: { origin: ScriptSliceOrigin; resolve: (report: ScriptInvocationReport) => void } | undefined;
   finishLoad: (() => void) | undefined;
   delay: string | undefined;
@@ -103,6 +106,7 @@ class WorkerFixture {
   readonly terminate = vi.fn();
   readonly invokeScript = vi.fn((invocation: ScriptInvocation): Promise<ScriptInvocationReport> => {
     const origin = this.origin(invocation, invocation.kindOfEntry ?? "invoke");
+    this.invocationOrigins.push(origin);
     this.observers.onBegin?.(origin);
     if (invocation.exportName !== this.delay) return Promise.resolve(this.createReport(invocation));
     return new Promise((resolve) => { this.pending = { origin, resolve }; });
@@ -115,7 +119,7 @@ class WorkerFixture {
     }));
   }
 
-  origin(invocation: ScriptInvocation, kind: ScriptSliceOrigin["kind"]): ScriptSliceOrigin {
+  origin(invocation: ScriptInvocation | ScriptSliceOrigin, kind: ScriptSliceOrigin["kind"]): ScriptSliceOrigin {
     return { ...invocation, kind, id: ++this.#id, source: kind === "timer" ? "timer" : "script" };
   }
 
@@ -270,7 +274,8 @@ describe("bundle script trust", () => {
 });
 
 describe("script dynamization scheduling", () => {
-  function completed(value: unknown = undefined, reads: ScriptInvocationReport["effects"]["reads"] = []): ScriptInvocationReport {
+  function completed(value: unknown = undefined, reads: ScriptInvocationReport["effects"]["reads"] = []):
+    Extract<ScriptInvocationReport, { ok: true }> {
     return { ok: true, value, effects: { ...result().effects, reads } };
   }
 
@@ -313,7 +318,7 @@ describe("script dynamization scheduling", () => {
     }
   });
 
-  it("coalesces Inspect changes into one tag dataset and ignores scenario resets as changes", async () => {
+  it("coalesces Inspect changes and reports scenario values as load data", async () => {
     const { session, store, workers } = fixture({
       desktopProduced: true, tagTables: triggerTables, now: () => 100,
       scriptCatalog: triggerCatalog([["OnBits", { kind: "tag", tags: ["Bit", "OtherBit", "Untouched"] }]]),
@@ -339,8 +344,41 @@ describe("script dynamization scheduling", () => {
       ]);
       expect(store.applyScenario("", { Bit: true }).ok).toBe(true);
       session.resetFromStore();
-      await vi.waitFor(() => expect(workers[1]?.invocations()).toEqual(["Loaded"]));
-      expect(workers.flatMap((entry) => entry.invocations())).toEqual(["Loaded", "OnBits", "Loaded"]);
+      await vi.waitFor(() => expect(workers[1]?.invocations()).toEqual(["Loaded", "OnBits"]));
+      const dataset = workers[1]?.invokeScript.mock.calls[1]?.[0].triggerData;
+      expect(dataset?.map(({ name, value, changed }) => [name, value, changed])).toEqual([
+        ["Bit", true, false], ["OtherBit", false, false], ["Untouched", false, false],
+      ]);
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("loads configured and written type-default values, and waits for an unwritten default", async () => {
+    const tagTables: BundleTagTable[] = [{ name: "Demo", path: "Demo.hmi.yml", tags: [
+      { name: "Configured", dataType: "DInt", startValue: "0", members: [] },
+      ...triggerTables[0]!.tags,
+    ] }];
+    const onTag = (name: string): ScriptTrigger => ({ kind: "tag", tags: [name] });
+    const { session, store, workers } = fixture({
+      desktopProduced: true, tagTables,
+      scriptCatalog: triggerCatalog([["Start", onTag("Configured")], ["Written", onTag(tag.path)],
+        ["Untouched", onTag("Untouched")]]),
+    });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Start"]));
+      expect(worker.invokeScript.mock.calls[1]?.[0].triggerData).toMatchObject([
+        { name: "Configured", value: 0, changed: false },
+      ]);
+      expect(store.write(tag, false).ok).toBe(true);
+      session.setInstances([]);
+      session.setInstances([instance]);
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Start", "Unloaded", "Loaded", "Start", "Written"]));
+      expect(worker.invokeScript.mock.calls.at(-1)?.[0].triggerData).toMatchObject([
+        { name: tag.path, value: false, changed: false, timeStamp: store.tagTimestamp(tag) },
+      ]);
     } finally {
       session.disconnect();
     }
@@ -377,6 +415,173 @@ describe("script dynamization scheduling", () => {
     } finally {
       session.disconnect();
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps static automatic dependencies while updating the last run's computed reads", async () => {
+    const literal = { scope: "", path: "Untouched" };
+    const automatic = { kind: "automatic", staticTags: [literal.path] } as const;
+    let runs = 0;
+    const { session, store, workers } = fixture({
+      desktopProduced: true, tagTables: triggerTables, scriptCatalog: triggerCatalog([["Auto", automatic]]),
+      report: ({ exportName }) => exportName === "Auto" ? completed(++runs, [runs === 1 ? tag : otherTag]) : result(),
+    });
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Auto"]));
+      worker.delay = "Auto";
+      store.write(tag, true);
+      await vi.waitFor(() => expect(worker.pending?.origin.exportName).toBe("Auto"));
+      store.write(literal, true);
+      worker.delay = undefined;
+      worker.finish(completed(null, [otherTag]));
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Auto", "Auto", "Auto"]));
+      store.write(literal, false);
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "Auto", "Auto", "Auto", "Auto"]));
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("does not rerun for a static tag referenced only by a write in an inactive branch", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const source = 'export function Auto() { if (Tags("Bit").Read()) Tags("OtherBit").Write(false); }';
+    const [report] = analyzeScriptApi(parse(source, { ecmaVersion: "latest", sourceType: "module" }), "screen");
+    const record = vi.fn<(target: ScriptDynamization, result: unknown, time: number) => void>();
+    const { session, store, workers } = fixture({
+      desktopProduced: true, tagTables: triggerTables,
+      scriptCatalog: triggerCatalog([["Auto", { kind: "automatic", staticTags: report?.tagNames ?? [] }]]),
+      report(invocation) {
+        if (invocation.kindOfEntry !== "trigger") return result();
+        const run = context.run({ scope: invocation.scope, startTime: 0 }, () => {
+          if (context.globals.Tags(tag.path).Read()) context.globals.Tags(otherTag.path).Write(false);
+          return "inactive";
+        });
+        if (!run.ok) throw new Error("Synthetic automatic trigger failed.", { cause: run.error });
+        expect(run.effects.reads).toEqual([tag]);
+        expect(run.effects.writes).toEqual([]);
+        return run;
+      },
+    });
+    const context = createScriptRuntime({ store }).createContext("screen");
+    session.setInstances([{ ...instance, recordScriptResult: record }]);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(store.write(otherTag, true).ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(workers[0]?.invocations()).toEqual(["Loaded", "Auto"]);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("records the latest Promise result, including undefined, and ignores stale settlements and timer values", async () => {
+    const record = vi.fn<(target: ScriptDynamization, result: unknown, time: number) => void>();
+    const { session, store, workers } = fixture({
+      desktopProduced: true, tagTables: triggerTables,
+      scriptCatalog: triggerCatalog([["Tagged", { kind: "tag", tags: [tag.path] }]]),
+      report: ({ exportName }) => exportName === "Tagged" ? { ...completed("pending"), resultState: "pending" } : result(),
+    });
+    session.setInstances([{ ...instance, recordScriptResult: record }]);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      const origins = () => worker.invocationOrigins.filter(({ exportName }) => exportName === "Tagged");
+      store.write(tag, true);
+      await vi.waitFor(() => expect(origins()).toHaveLength(1));
+      store.write(tag, false);
+      await vi.waitFor(() => expect(origins()).toHaveLength(2));
+      const [old, latest] = origins() as [ScriptSliceOrigin, ScriptSliceOrigin];
+      expect(record).not.toHaveBeenCalled();
+      const settled = (run: ScriptSliceOrigin, value: unknown) => {
+        const origin = { ...worker.origin(run, "continuation"), runId: run.id };
+        worker.observers.onBegin?.(origin);
+        worker.observers.onBackgroundReport?.(origin, { ...completed(value), resultState: "settled" });
+      };
+      const noise = { ...worker.origin(latest, "timer"), runId: latest.id };
+      worker.observers.onBegin?.(noise);
+      worker.observers.onBackgroundReport?.(noise, completed("ordinary timer"));
+      settled(latest, undefined);
+      settled(old, "stale");
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ functionName: "Tagged" }),
+        undefined, expect.any(Number));
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("records a faceplate result in its owning placement and retains its sibling's trigger on removal", async () => {
+    const scriptCatalog = faceplateCatalog();
+    const scripts = scriptCatalog.faceplates.get(faceplateType)!;
+    scripts.dynamizations = [{ itemId: "control", itemPath: ["Synthetic faceplate", "Control"],
+      property: "Text", propertyPath: ["Text"], trigger: { kind: "automatic", staticTags: ["Local"] },
+      moduleId: faceplateType, functionName: "Down", source: "export function Down() {}" }];
+    const { session, store, workers } = fixture({ desktopProduced: true, scriptCatalog,
+      report: (invocation) => invocation.kindOfEntry === "trigger" ? completed(invocation.scope) : result() });
+    const a = { ...faceplate("a"), recordScriptResult: vi.fn() };
+    const b = { ...faceplate("b"), recordScriptResult: vi.fn() };
+    for (const mount of [a, b]) store.registerInstance(mount.tagScope, [{ name: "Local", dataType: "Int" }], "");
+    session.setInstances([a, b]);
+    try {
+      await enter(session);
+      const worker = workers[0]!;
+      for (const mount of [a, b]) await vi.waitFor(() => expect(mount.recordScriptResult).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ functionName: "Down" }), mount.tagScope, expect.any(Number),
+      ));
+      const invocations = worker.invokeScript.mock.calls.map(([call]) => call);
+      const triggerA = invocations.find(({ kindOfEntry, scope }) => kindOfEntry === "trigger" && scope === a.tagScope);
+      expect(triggerA).toMatchObject({ kind: "faceplate", faceplateProperties: { Caption: "a" },
+        items: { itemId: "node:a:control" } });
+      expect(triggerA?.placementId).toBeDefined();
+      session.setInstances([b]);
+      store.write({ scope: b.tagScope, path: "Local" }, 2);
+      await vi.waitFor(() => expect(b.recordScriptResult).toHaveBeenCalledTimes(2));
+      expect(a.recordScriptResult).toHaveBeenCalledTimes(1);
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("reruns a faceplate trigger for a computed alias on its device tag only", async () => {
+    const scriptCatalog = faceplateCatalog();
+    scriptCatalog.faceplates.get(faceplateType)!.dynamizations = [{ itemId: "control", itemPath: ["Control"],
+      property: "Text", propertyPath: ["Text"], trigger: { kind: "automatic" }, moduleId: faceplateType,
+      functionName: "Down", source: "export function Down() {}" }];
+    const { session, store } = fixture({
+      desktopProduced: true, tagTables: triggerTables, scriptCatalog,
+      report(invocation) {
+        if (invocation.kindOfEntry !== "trigger") return result();
+        const run = context.run({ scope: invocation.scope, startTime: 0 }, () => {
+          const name = ["In", "put"].join("");
+          return context.globals.Tags(name).Read();
+        });
+        if (!run.ok) throw new Error("Synthetic faceplate trigger failed.", { cause: run.error });
+        return run;
+      },
+    });
+    const context = createScriptRuntime({ store }).createContext("faceplate");
+    type RecordResult = NonNullable<ScriptFaceplateInstance["recordScriptResult"]>;
+    const a = { ...faceplate("a"), recordScriptResult: vi.fn<RecordResult>() };
+    const b = { ...faceplate("b"), recordScriptResult: vi.fn<RecordResult>() };
+    store.registerInstance(a.tagScope, [], "", { Input: tag.path });
+    store.registerInstance(b.tagScope, [], "", { Input: otherTag.path });
+    session.setInstances([a, b]);
+    try {
+      await enter(session);
+      for (const mount of [a, b]) await vi.waitFor(() => expect(mount.recordScriptResult).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ functionName: "Down" }), false, expect.any(Number),
+      ));
+      expect(store.write(tag, true).ok).toBe(true);
+      await vi.waitFor(() => expect(a.recordScriptResult).toHaveBeenCalledTimes(2));
+      expect(a.recordScriptResult.mock.calls.map(([, value]) => value)).toEqual([false, true]);
+      expect(b.recordScriptResult).toHaveBeenCalledTimes(1);
+    } finally {
+      session.disconnect();
     }
   });
 
@@ -432,12 +637,15 @@ describe("script dynamization scheduling", () => {
       await vi.waitFor(() => expect(worker.dropContext).toHaveBeenCalledWith(retired));
       expect(store.read(otherTag)?.value).toBe(true);
       expect(before).not.toHaveBeenCalled();
-      expect(after).not.toHaveBeenCalled();
-      store.write(tag, false);
       await vi.waitFor(() => expect(after).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ functionName: "Tagged" }), undefined, expect.any(Number),
       ));
       expect(worker.invokeScript.mock.calls.at(-1)?.[0].contextId).not.toBe(retired);
+      expect(worker.invokeScript.mock.calls.at(-1)?.[0].triggerData).toMatchObject([{ value: true, changed: false }]);
+      store.write(tag, false);
+      await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(2));
+      expect(after.mock.calls.map(([, value]) => value)).toEqual([undefined, undefined]);
+      expect(worker.invokeScript.mock.calls.at(-1)?.[0].triggerData).toMatchObject([{ value: false, changed: true }]);
     } finally {
       session.disconnect();
     }
@@ -1412,7 +1620,7 @@ describe("simulated users in a script session", () => {
     try {
       await enter(session);
       const worker = workers[0]!;
-      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded"]));
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "UserChanged"]));
       expect(worker.initialize.mock.calls[0]?.[0].user).toEqual({ name: operator.name, roles: ["Inspect"] });
 
       let releaseSync: (() => void) | undefined;
@@ -1426,12 +1634,12 @@ describe("simulated users in a script session", () => {
         user: restored, values: [],
       })));
       expect(worker.synchronize.mock.calls.map(([delta]) => delta.user)).toEqual([operator, restored]);
-      expect(worker.invocations()).toEqual(["Loaded"]);
+      expect(worker.invocations()).toEqual(["Loaded", "UserChanged"]);
       expect(store.log).toHaveLength(1);
 
       store.setSimulatedUser(undefined);
       await vi.waitFor(() => expect(worker.synchronize).toHaveBeenLastCalledWith(expect.objectContaining({ user: null })));
-      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "UserChanged"]));
+      await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded", "UserChanged", "UserChanged"]));
     } finally {
       session.disconnect();
     }

@@ -124,6 +124,63 @@ describe("readScriptCatalog", () => {
     ]);
   });
 
+  it("includes dormant literal reads and called helpers, but skips direct write-only references", async () => {
+    const input = screen({ Dynamics: { Text: {
+      ObjectType: "HmiScriptDynamic", Script: "VirtualTriggerModule.ChangeText", TagTriggerMode: "Automatic",
+    } } });
+    const files = withFiles({
+      [triggerPath]: `
+        import { read } from "SharedHelpers";
+        function helper() { return HMIRuntime.Tags("LocalHelper").Read(); }
+        function unrelated() { return Tags("Unrelated").Read(); }
+        export function ChangeText() {
+          const named = "Guard";
+          if (Tags(named).Read()) {
+            Tags("DormantWrite").Write(1);
+            Tags.Item("IndexedWrite")["Write"](2);
+            Tags("OptionalWrite")?.Write(3);
+            Tags("DirectValueWrite").Value = 4;
+            Tags("CompoundValue").Value += 5;
+            Tags("DormantRead").Read();
+          }
+          function nested() { return Tags(\`LocalNested\`).Read(); }
+          return helper() + read() + nested();
+        }
+      `,
+      [globalJavaScript]: 'export function read() { return Tags("ImportedHelper").Read(); }',
+      [globalMetadata]: "ScriptModules:\n  SharedHelpers:\n    ObjectType: HmiScriptModule\n",
+    });
+    const catalog = await readScriptCatalog(manifest([triggerPath], [globalJavaScript, globalMetadata]),
+      [input], new Map(), files);
+    expect(catalog.screens.get(screenPath)?.dynamizations[0]?.trigger).toEqual({
+      kind: "automatic", staticTags: ["Guard", "CompoundValue", "DormantRead", "LocalHelper", "LocalNested", "ImportedHelper"],
+    });
+  });
+
+  it("links a compiled faceplate dynamization to its companion module by handler identity", async () => {
+    const path = "faceplates/Demo/1.0.json";
+    const source = 'export function CurrentText() { return Tags("Local").Read(); }';
+    const definition: BundleFaceplate = {
+      reference: { path, type: "Demo", version: "1.0" },
+      definition: { type: "Demo", version: "1.0", compiledName: "Demo_1_0",
+        scriptModules: [{ objectID: 2, scripts: { elementID: 3, functionName: "CurrentText", code: source } }],
+        screenItems: [{ elementId: 7, properties: { Name: "Label" }, dynamics: { Text: {
+          dynamicType: "ScriptDynamic", scriptDynamic: {
+            scriptHandler: { objectId: 2, elementId: 3 }, tagTriggerMode: "Automatic",
+          },
+        } } }],
+      },
+    };
+    const catalog = await readScriptCatalog(manifest(), [], new Map([[path, definition]]), new Map());
+    expect(catalog.diagnostics).toEqual([]);
+    expect(catalog.faceplates.get(path)?.dynamizations).toEqual([{
+      itemId: "7", itemPath: ["Demo", "Label"], property: "Text", propertyPath: ["Text"],
+      trigger: { kind: "automatic", staticTags: ["Local"] }, functionName: "CurrentText", moduleId: path, source,
+    }]);
+    expect(catalog.apiInventory.scripts.find(({ functionName }) => functionName === "CurrentText")?.targets)
+      .toEqual([{ sourcePath: path, itemId: "7", itemPath: ["Demo", "Label"], property: "Text", kind: "faceplate" }]);
+  });
+
   it("reports missing functions and nonempty orphan modules without reading undeclared files", async () => {
     const input = screen({ EventHandlers: { Down: {
       ObjectType: "HmiScriptEventHandler", Script: "VirtualEventModule.Missing",

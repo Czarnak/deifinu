@@ -7,6 +7,14 @@ export const scriptItemFields = [
   "Left", "Top", "Width", "Height", "RotationAngle", "Opacity", "Graphic", "AlternateGraphic", "Screen",
 ] as const;
 
+const fillDirections = new Set(["BottomToTop", "TopToBottom", "LeftToRight", "RightToLeft"]);
+
+export function scriptFillDirection(value: unknown): string | number | undefined {
+  if (typeof value === "string" && fillDirections.has(value)) return value;
+  const code = numberValue(value);
+  return code !== undefined && Number.isSafeInteger(code) && code >= 0 ? code : undefined;
+}
+
 function packedColor(value: unknown): number | undefined {
   const color = parseColor(value);
   if (color === undefined) return undefined;
@@ -19,7 +27,10 @@ export function normalizeScriptItemWrite(property: string, value: unknown): Scri
   switch (property) {
     case "Visible":
     case "Enabled":
+    case "Font.Italic":
       return booleanValue(value);
+    case "FillDirection":
+      return scriptFillDirection(value);
     case "Text":
     case "AlternateText":
     case "Graphic":

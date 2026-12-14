@@ -40,9 +40,10 @@ interface ImportedCall {
 export type ScriptApiReport = Omit<ScriptApiFunction, "moduleId" | "targets"> & {
   exports: readonly string[];
   roleNames?: readonly string[];
-  awaitInfo?: {
+  tagNames?: readonly string[];
+  awaits?: true;
+  callInfo?: {
     readonly index: number;
-    readonly direct: boolean;
     readonly localCalls: readonly number[];
     readonly importedCalls: readonly ImportedCall[];
   };
@@ -76,6 +77,7 @@ interface Usage {
   exports: string[];
   uses: UseCounts;
   roleNames: Set<string>;
+  tagNames: Set<string>;
   calls: Set<Usage>;
   awaits: boolean;
   importedCalls: ImportedCall[];
@@ -106,7 +108,7 @@ function lookup(scope: Scope | undefined, name: string): Binding | undefined {
   return undefined;
 }
 
-function staticRoleName(argument: AnyNode | undefined, scope: Scope | undefined): string | undefined {
+function staticStringArgument(argument: AnyNode | undefined, scope: Scope | undefined): string | undefined {
   const visited = new Set<Binding>();
   while (argument?.type === "Identifier") {
     const binding = lookup(scope, argument.name);
@@ -264,14 +266,14 @@ function scopesFor(ast: Program, functions: ReadonlyMap<FunctionNode, Usage>, co
   return (ancestors: readonly AnyNode[]) => scopeAt(ancestors, ancestors.length - 1);
 }
 
-function discoverFunctions(ast: Program, includeLocal: boolean): Map<FunctionNode, Usage> {
+function discoverFunctions(ast: Program): Map<FunctionNode, Usage> {
   const nodes = new Map<string, FunctionNode>();
   const functions = new Map<FunctionNode, Usage>();
   function remember(name: string, node: FunctionNode, exported: boolean) {
     nodes.set(name, node);
     functions.set(node, {
       functionName: name, exports: exported ? [name] : [], uses: new Map(), roleNames: new Set(), calls: new Set(),
-      awaits: false, importedCalls: [],
+      tagNames: new Set(), awaits: false, importedCalls: [],
     });
   }
   for (const statement of ast.body) {
@@ -298,16 +300,14 @@ function discoverFunctions(ast: Program, includeLocal: boolean): Map<FunctionNod
       if (node && typeof name === "string") functions.get(node)?.exports.push(name);
     }
   }
-  if (includeLocal) {
-    fullAncestor(ast, (node) => {
-      if (node.type === "FunctionDeclaration" && node.id && !functions.has(node)) {
-        remember(node.id.name, node, false);
-      } else if (node.type === "VariableDeclarator" && node.id.type === "Identifier" &&
-        callable(node.init) && !functions.has(node.init)) {
-        remember(node.id.name, node.init, false);
-      }
-    });
-  }
+  fullAncestor(ast, (node) => {
+    if (node.type === "FunctionDeclaration" && node.id && !functions.has(node)) {
+      remember(node.id.name, node, false);
+    } else if (node.type === "VariableDeclarator" && node.id.type === "Identifier" &&
+      callable(node.init) && !functions.has(node.init)) {
+      remember(node.id.name, node.init, false);
+    }
+  });
   return functions;
 }
 
@@ -366,15 +366,29 @@ function resolvedPath(node: AnyNode, scope: Scope | undefined, functions: Readon
   }
 }
 
-function terminalParent(node: AnyNode, ancestors: readonly AnyNode[]): { child: AnyNode; parent?: AnyNode } {
+function terminalParent(node: AnyNode, ancestors: readonly AnyNode[], index = ancestors.length - 1):
+  { child: AnyNode; parent?: AnyNode } {
   let child = node;
-  for (let i = ancestors.length - 2; i >= 0; i--) {
+  for (let i = index - 1; i >= 0; i--) {
     const parent = ancestors[i];
     if (!parent) break;
     if (parent.type !== "ChainExpression") return { child, parent };
     child = parent;
   }
   return { child };
+}
+
+function directTagWrite(node: AnyNode, ancestors: readonly AnyNode[]): boolean {
+  const { child: handle, parent: member } = terminalParent(node, ancestors);
+  if (member?.type !== "MemberExpression" || member.object !== handle) return false;
+  const { computed, property } = member;
+  const name = !computed && property.type === "Identifier" ? property.name
+    : property.type === "Literal" ? property.value : undefined;
+  if (name !== "Write" && name !== "Value") return false;
+  const { child, parent } = terminalParent(member, ancestors, ancestors.lastIndexOf(member));
+  return name === "Write"
+    ? parent?.type === "CallExpression" && parent.callee === child
+    : parent?.type === "AssignmentExpression" && parent.operator === "=" && parent.left === child;
 }
 
 function memberOperation(node: AnyNode, ancestors: readonly AnyNode[]): ScriptApiOperation | undefined {
@@ -434,10 +448,11 @@ function callersOf<T>(scripts: readonly T[], callees: (script: T) => Iterable<T>
 
 export function analyzeScriptApi(ast: Program, context: ScriptApiContext): readonly ScriptApiReport[] {
   const trackAwait = context !== "screen";
-  const functions = discoverFunctions(ast, trackAwait);
+  const functions = discoverFunctions(ast);
   const scopeAt = scopesFor(ast, functions, context);
   const initialization: Usage = {
-    functionName: null, exports: [], uses: new Map(), roleNames: new Set(), calls: new Set(), awaits: false, importedCalls: [],
+    functionName: null, exports: [], uses: new Map(), roleNames: new Set(), tagNames: new Set(), calls: new Set(),
+    awaits: false, importedCalls: [],
   };
   function usageAt(ancestors: readonly AnyNode[]): Usage {
     for (let i = ancestors.length - 2; i >= 0; i--) {
@@ -474,18 +489,22 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
         const callee = target && functions.get(target);
         if (callee) usage.calls.add(callee);
       }
-      if (trackAwait) {
-        const imported = importedAlias(subject, scope);
-        if (imported?.exportName !== undefined) {
-          usage.importedCalls.push({ specifier: imported.specifier, exportName: imported.exportName });
-        }
+      const imported = importedAlias(subject, scope);
+      if (imported?.exportName !== undefined) {
+        usage.importedCalls.push({ specifier: imported.specifier, exportName: imported.exportName });
       }
     }
     if (!path) return;
     const rule = classifyScriptApi(path, operation, context);
-    if (node.type === "CallExpression" && rule.path === "HMIRuntime.UserManagement.HasUserRole") {
-      const role = staticRoleName(node.arguments[0], scope);
-      if (role) usage.roleNames.add(role);
+    if (node.type === "CallExpression") {
+      if (rule.path === "HMIRuntime.UserManagement.HasUserRole") {
+        const role = staticStringArgument(node.arguments[0], scope);
+        if (role) usage.roleNames.add(role);
+      }
+      if ((rule.path === "Tags" || rule.path === "Tags.Item") && !directTagWrite(node, ancestors)) {
+        const tag = staticStringArgument(node.arguments[0], scope);
+        if (tag) usage.tagNames.add(tag);
+      }
     }
     if (operation === "read" && rule.classification === "gap") {
       const call = classifyScriptApi(path, "call", context);
@@ -508,22 +527,65 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
     return [{ functionName: report.functionName, exports: report.exports, uses: sorted(report.uses),
       willStop: initStops || stopping.has(report),
       ...(report.roleNames.size && { roleNames: [...report.roleNames] }),
-      ...(trackAwait && { awaitInfo: {
-        index, direct: report.awaits,
+      ...(report.tagNames.size && { tagNames: [...report.tagNames] }),
+      ...(report.awaits && { awaits: true }),
+      callInfo: {
+        index,
         localCalls: [...report.calls].map((callee) => indices.get(callee)!),
         importedCalls: report.importedCalls,
-      } }),
+      },
     }];
   });
 }
 
 type InventorySources = Pick<ScriptCatalog, "screens" | "faceplates" | "modules" | "globals">;
 
-function awaitingScripts({ modules, globals }: InventorySources): ReadonlySet<ScriptApiReport> {
-  const lookups = new Map([...modules.values()].map(({ id, api }) => [id, {
-    indexed: new Map(api.flatMap((report) => report.awaitInfo ? [[report.awaitInfo.index, report] as const] : [])),
+function callLookups(modules: InventorySources["modules"]) {
+  return new Map([...modules.values()].map(({ id, api }) => [id, {
+    indexed: new Map(api.flatMap((report) => report.callInfo ? [[report.callInfo.index, report] as const] : [])),
     exported: new Map(api.flatMap((report) => report.exports.map((name) => [name, report] as const))),
   }]));
+}
+
+function calledScripts(module: ScriptModule, report: ScriptApiReport, lookups: ReturnType<typeof callLookups>,
+  globals: InventorySources["globals"]): { module: ScriptModule; report: ScriptApiReport }[] {
+  if (!report.callInfo) return [];
+  const result: { module: ScriptModule; report: ScriptApiReport }[] = [];
+  const local = lookups.get(module.id)?.indexed;
+  for (const index of report.callInfo.localCalls) {
+    const called = local?.get(index);
+    if (called) result.push({ module, report: called });
+  }
+  for (const { specifier, exportName } of report.callInfo.importedCalls) {
+    const imported = globals.get(specifier);
+    const called = imported && lookups.get(imported.id)?.exported.get(exportName);
+    if (imported && called) result.push({ module: imported, report: called });
+  }
+  return result;
+}
+
+export function scriptTagDependencyLookup(modules: InventorySources["modules"], globals: InventorySources["globals"]) {
+  const lookups = callLookups(modules);
+  return (moduleId: string, functionName: string): readonly string[] => {
+    const module = modules.get(moduleId);
+    const report = lookups.get(moduleId)?.exported.get(functionName);
+    if (!module || !report) return [];
+    const tags = new Set<string>();
+    const visited = new Set<ScriptApiReport>();
+    const pending = [{ module, report }];
+    for (let cursor = 0; cursor < pending.length; cursor++) {
+      const entry = pending[cursor]!;
+      if (visited.has(entry.report)) continue;
+      visited.add(entry.report);
+      for (const tag of entry.report.tagNames ?? []) tags.add(tag);
+      for (const called of calledScripts(entry.module, entry.report, lookups, globals)) pending.push(called);
+    }
+    return [...tags];
+  };
+}
+
+function awaitingScripts({ modules, globals }: InventorySources): ReadonlySet<ScriptApiReport> {
+  const lookups = callLookups(modules);
   type Node = ScriptModule | ScriptApiReport;
   const edges = new Map<Node, Node[]>();
   for (const module of modules.values()) {
@@ -537,23 +599,12 @@ function awaitingScripts({ modules, globals }: InventorySources): ReadonlySet<Sc
     }
     edges.set(module, initialization);
     for (const report of module.api) {
-      const { awaitInfo } = report;
-      if (!awaitInfo) continue;
-      const calls: Node[] = [module];
-      for (const index of awaitInfo.localCalls) {
-        const target = local?.get(index);
-        if (target) calls.push(target);
-      }
-      for (const { specifier, exportName } of awaitInfo.importedCalls) {
-        const imported = globals.get(specifier);
-        const target = imported && lookups.get(imported.id)?.exported.get(exportName);
-        if (target) calls.push(target);
-      }
-      edges.set(report, calls);
+      const calls = calledScripts(module, report, lookups, globals);
+      edges.set(report, [module, ...calls.map(({ report }) => report)]);
     }
   }
   const awaits = callersOf([...edges.keys()], (node) => edges.get(node) ?? [],
-    (node) => "uses" in node && node.awaitInfo?.direct === true);
+    (node) => "uses" in node && node.awaits === true);
   return new Set([...awaits].filter((node): node is ScriptApiReport => "uses" in node));
 }
 
@@ -578,6 +629,9 @@ export function buildScriptApiInventory(catalog: InventorySources): ScriptApiInv
   for (const [sourcePath, scripts] of catalog.faceplates) {
     for (const { moduleId, functionName, itemId, itemPath, event } of scripts.events) {
       add(moduleId, functionName, { sourcePath, itemId, itemPath, event, kind: "faceplate" });
+    }
+    for (const { moduleId, functionName, itemId, itemPath, property } of scripts.dynamizations ?? []) {
+      add(moduleId, functionName, { sourcePath, itemId, itemPath, property, kind: "faceplate" });
     }
   }
   const totals: UseCounts = new Map();

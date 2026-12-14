@@ -47,6 +47,7 @@ interface ScheduledTimer {
 interface InvocationState {
   rejection: { reason: unknown } | null;
   reported: boolean;
+  resultPending?: true;
 }
 
 interface InvocationFrame {
@@ -208,11 +209,7 @@ function connect(port: MessagePort): void {
     return apply(handler, receiver, args) as unknown;
   }
 
-  function invocationValue(value: unknown, state: InvocationState): unknown {
-    if (isPromise(value)) {
-      void apply(then, value, [undefined, (reason: unknown) => { state.rejection = { reason }; }]);
-      return undefined;
-    }
+  function copyInvocationValue(value: unknown): unknown {
     try {
       return copy(value);
     } catch {
@@ -220,13 +217,14 @@ function connect(port: MessagePort): void {
     }
   }
 
-  function report(result: ScriptRuntimeResult<unknown>, state: InvocationState): ScriptInvocationReport {
+  function report(result: ScriptRuntimeResult<unknown>, state: InvocationState,
+    resultState?: "pending" | "settled"): ScriptInvocationReport {
     if (!result.ok) return { ok: false, message: failureMessage(result.error), effects: result.effects };
     if (state.rejection && !state.reported) {
       state.reported = true;
       return { ok: false, message: failureMessage(state.rejection.reason), effects: result.effects };
     }
-    return { ok: true, value: result.value, effects: result.effects };
+    return { ok: true, value: result.value, effects: result.effects, ...(resultState && { resultState }) };
   }
 
   function finishTurn(finish: () => void): void {
@@ -248,10 +246,11 @@ function connect(port: MessagePort): void {
     }
   }
 
-  function publish(origin: ScriptSliceOrigin, result: ScriptRuntimeResult<unknown>, state: InvocationState): void {
+  function publish(origin: ScriptSliceOrigin, result: ScriptRuntimeResult<unknown>, state: InvocationState,
+    resultState?: "pending" | "settled"): void {
     if (workerFailed) return;
     try {
-      send({ kind: "slice-done", id: origin.id, report: report(result, state) });
+      send({ kind: "slice-done", id: origin.id, report: report(result, state, resultState) });
     } catch {
       const effects: ScriptEffects = { reads: [], writes: [], traces: [], problems: [] };
       send({ kind: "slice-done", id: origin.id,
@@ -329,13 +328,40 @@ function connect(port: MessagePort): void {
     }
 
     function runFrame(frame: InvocationFrame, callback: () => unknown): ScriptRuntimeResult<unknown> | undefined {
-      return withFrame(frame, () => invocationValue(callback(), frame.state));
+      return withFrame(frame, () => {
+        const value = callback();
+        if (!isPromise(value)) return copyInvocationValue(value);
+        const { state } = frame;
+        const deliverResult = frame.origin.kind === "trigger";
+        if (deliverResult) state.resultPending = true;
+        void apply(then, value, [
+          deliverResult ? (value: unknown) => settleTrigger(frame, value) : undefined,
+          (reason: unknown) => {
+            state.rejection = { reason };
+            if (deliverResult) settleTrigger(frame, undefined);
+          },
+        ]);
+        return undefined;
+      });
     }
 
     function whenIdle(run: () => void): void {
       if (workerFailed) return;
       if (checkpointPending) startTimeout(() => whenIdle(run), 0);
       else run();
+    }
+
+    function settleTrigger(previous: InvocationFrame, value: unknown): void {
+      // The foreground and any active continuation publish their effects before
+      // this result. Copying the value in its own slice keeps the watchdog armed.
+      startTimeout(() => whenIdle(() => {
+        const { state } = previous;
+        if (!liveFrame(previous) || state.reported) return;
+        const origin = backgroundOrigin(previous.origin, "continuation");
+        send({ kind: "slice-begin", origin });
+        const result = withFrame({ ...previous, origin }, () => state.rejection ? undefined : copyInvocationValue(value));
+        if (result) finishTurn(() => publish(origin, result, state, "settled"));
+      }), 0);
     }
 
     function disarm(timer: ScheduledTimer): void {
@@ -583,7 +609,7 @@ function connect(port: MessagePort): void {
           }
           return invoke(context.getExports(moduleId), exportName, receiver, args);
         });
-        if (result) finishTurn(() => publish(origin, result, state));
+        if (result) finishTurn(() => publish(origin, result, state, state.resultPending && "pending"));
       },
       dropInstance(contextId: string, placementId: string): void {
         const placement = placements.get(placementId);

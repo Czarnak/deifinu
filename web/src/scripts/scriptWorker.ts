@@ -81,6 +81,10 @@ function validTagRef(value: unknown): boolean {
   return record(value) && typeof value.scope === "string" && typeof value.path === "string";
 }
 
+function validTagRead(value: unknown): boolean {
+  return record(value) && validTagRef(value) && (!("accessPath" in value) || typeof value.accessPath === "string");
+}
+
 function validScalar(value: unknown): boolean {
   return typeof value === "boolean" || typeof value === "string" ||
     (typeof value === "number" && Number.isFinite(value));
@@ -106,17 +110,20 @@ function validItemWrite(value: unknown): boolean {
   return canonical !== undefined && Object.is(canonical, value.value);
 }
 
-function validInvocationReport(value: unknown): value is ScriptInvocationReport {
+function validInvocationReport(value: unknown, origin: Pick<ScriptSliceOrigin, "kind" | "source">): value is ScriptInvocationReport {
   if (!record(value) || !record(value.effects)) return false;
   const effects = value.effects;
-  if (!Array.isArray(effects.reads) || !effects.reads.every(validTagRef) ||
+  if (!Array.isArray(effects.reads) || !effects.reads.every(validTagRead) ||
       !Array.isArray(effects.writes) || !effects.writes.every(validWrite) ||
       !Array.isArray(effects.traces) || !effects.traces.every(validTrace) ||
       !Array.isArray(effects.problems) || !effects.problems.every(validProblem) ||
       ("itemWrites" in effects && (!Array.isArray(effects.itemWrites) || !effects.itemWrites.every(validItemWrite))) ||
       ("ui" in effects && (!Array.isArray(effects.ui) || !effects.ui.every(isScriptUiEffect)))) return false;
-  return value.ok === true ? "value" in value :
-    value.ok === false && "message" in value && typeof value.message === "string";
+  if (value.ok === false) return !("resultState" in value) && typeof value.message === "string";
+  if (value.ok !== true || !("value" in value)) return false;
+  if (!("resultState" in value)) return true;
+  if (value.resultState === "pending") return origin.kind === "trigger" && value.value === undefined;
+  return value.resultState === "settled" && origin.kind === "continuation" && origin.source === "script";
 }
 
 export class ScriptWorker {
@@ -184,7 +191,9 @@ export class ScriptWorker {
 
   async invokeScript(invocation: ScriptInvocation): Promise<ScriptInvocationReport> {
     const report = await this.#request({ kind: "invoke-script", invocation });
-    if (!validInvocationReport(report)) throw new Error("Script worker sent an invalid invocation result.");
+    if (!validInvocationReport(report, { kind: invocation.kindOfEntry ?? "invoke", source: "script" })) {
+      throw new Error("Script worker sent an invalid invocation result.");
+    }
     return report;
   }
 
@@ -235,7 +244,7 @@ export class ScriptWorker {
     }
     if (message.kind === "slice-done" && this.#activeSlice && "id" in message && message.id === this.#activeSlice.id &&
         "report" in message) {
-      if (validInvocationReport(message.report)) this.#done(message.report);
+      if (validInvocationReport(message.report, this.#activeSlice)) this.#done(message.report);
       else this.#stop(new Error("Script worker sent an invalid invocation result."));
       return;
     }

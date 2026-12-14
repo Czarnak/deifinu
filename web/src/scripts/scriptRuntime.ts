@@ -94,8 +94,13 @@ export interface ScriptRuntimeSlice {
   readonly faceplateProperties?: ScriptFaceplateProperties;
 }
 
+export interface ScriptTagRead extends TagRef {
+  /** The spelling used by the script when it differs from the canonical tag path. */
+  readonly accessPath?: string;
+}
+
 export interface ScriptRuntimeEffects {
-  readonly reads: TagRef[];
+  readonly reads: ScriptTagRead[];
   readonly writes: { path: string; ref: TagRef; previousValue: ScalarTagValue; value: ScalarTagValue }[];
   readonly traces: { message: string; severity: number; time: number }[];
   readonly problems: { code: string; message: string }[];
@@ -314,7 +319,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
         const sample = tagSample(name);
         if (!sample) return undefined;
         const { effects, pendingValues } = current();
-        append(effects.reads, sample.ref);
+        append(effects.reads, name === sample.ref.path ? sample.ref : { ...sample.ref, accessPath: name });
         const pending = includePending ? apply(pendingGet, pendingValues, [sample.ref]) : undefined;
         if (pending !== undefined) return { ...sample, value: pending };
         return typeof sample.value === "object" ? { ...sample, value: clone(sample.value) } : sample;

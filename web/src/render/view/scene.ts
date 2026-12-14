@@ -96,6 +96,7 @@ export interface ViewScene {
   flashPhases?: FlashPhases;
   scriptOverrides?: ScriptItemOverrides;
   scriptResults?: ScriptResults;
+  scriptsRunning?: boolean;
   instanceNamespace?: string;
 }
 
@@ -118,6 +119,7 @@ interface LiveViewOptions {
   phases?: FlashPhases;
   scriptOverrides?: ScriptItemOverrides;
   scriptResults?: ScriptResults;
+  scriptsRunning?: boolean;
   instanceNamespace?: string;
 }
 
@@ -385,7 +387,8 @@ export function buildViewScene(
             const scriptValues = script?.sourcePath === original.sourcePath ? script.values : undefined;
             const resolved = live.resolver.resolve(bindingInput(original, scope?.tags?.localTags),
               scope?.tags?.context, (ref) => reads.push(ref), scope?.read, phases,
-              scriptValues && ((property) => Object.hasOwn(scriptValues, property) ? scriptValues[property] : undefined));
+              scriptValues && ((property) => Object.hasOwn(scriptValues, property) ? scriptValues[property] : undefined),
+              live.scriptsRunning);
             rememberReads(id, reads);
             item = scope ? applyInterface(original, scope, undefined, resolved)
               : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);
@@ -523,7 +526,7 @@ export function buildViewScene(
   const scriptOverrides = prunedOverrides ?? live?.scriptOverrides;
   return { screen, nodes, byId, layers, visibility, issues, images: unchangedImages ? previousImages : images,
     visibleImages: unchangedVisibleImages ? previousVisibleImages : visibleImages,
-    ...(live && { dependencies, flashPhases: phases }),
+    ...(live && { dependencies, flashPhases: phases, scriptsRunning: live.scriptsRunning ?? false }),
     ...(scriptOverrides && { scriptOverrides }),
     ...(live?.scriptResults && { scriptResults: live.scriptResults }),
     ...(live?.instanceNamespace !== undefined && { instanceNamespace: live.instanceNamespace }) };
@@ -542,7 +545,8 @@ export function updateViewScene(previous: ViewScene, model: RenderModel, entries
   }
   return dirty.size
     ? buildViewScene(previous.screen, model, entries, undefined, preview, {
-      resolver, previous, dirty, phases, ...(scriptOverrides && { scriptOverrides }),
+      resolver, previous, dirty, phases, scriptsRunning: previous.scriptsRunning ?? false,
+      ...(scriptOverrides && { scriptOverrides }),
       ...(scriptResults && { scriptResults }),
       ...(previous.instanceNamespace !== undefined && { instanceNamespace: previous.instanceNamespace }),
     })

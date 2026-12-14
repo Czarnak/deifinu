@@ -25,7 +25,7 @@ export function normalizeFaceplateScripts(definition: FaceplateDefinition) {
 
   function collect(element: CompiledFaceplateElement, index: number | null) {
     const events = list(element.events);
-    if (events.length > 0) elements.push({ element, index, events });
+    if (events.length > 0 || element.dynamics !== undefined) elements.push({ element, index, events });
   }
 
   if (definition.faceplate) collect(definition.faceplate, null);
