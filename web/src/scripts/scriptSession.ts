@@ -977,7 +977,8 @@ export class ScriptSession {
         this.#problem("script-ui-effect-rejected", text.faceplateUserChange, owner);
         return undefined;
       }
-      return batch?.filter((effect) => isScriptUiEffect(effect) && effect.kind === "focus") ?? [];
+      return batch?.filter((effect): effect is Extract<ScriptUiEffect, { kind: "focus" }> =>
+        isScriptUiEffect(effect) && effect.kind === "focus") ?? [];
     }
     // Logout changes the shared simulated user in the worker even if its screen
     // has since closed. Navigation and dialog requests still need a live viewer.
