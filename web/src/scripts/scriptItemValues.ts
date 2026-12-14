@@ -1,10 +1,11 @@
-import { booleanValue, numberValue, parseColor, parseOpacity, stringValue } from "../render/normalize/values";
+import { booleanValue, lineEndCode, numberValue, parseColor, parseOpacity, stringValue } from "../render/normalize/values";
 
 export type ScriptItemValue = boolean | number | string | bigint;
 
 export const scriptItemFields = [
   "Visible", "Enabled", "Text", "ProcessValue", "ForeColor", "BackColor", "AlternateBackColor", "AlternateText",
   "Left", "Top", "Width", "Height", "RotationAngle", "Opacity", "Graphic", "AlternateGraphic", "Screen",
+  "LineColor", "StartType", "EndType",
 ] as const;
 
 const fillDirections = new Set(["BottomToTop", "TopToBottom", "LeftToRight", "RightToLeft"]);
@@ -43,7 +44,11 @@ export function normalizeScriptItemWrite(property: string, value: unknown): Scri
     case "ForeColor":
     case "BackColor":
     case "AlternateBackColor":
+    case "LineColor":
       return packedColor(value);
+    case "StartType":
+    case "EndType":
+      return lineEndCode(value);
     case "Left":
     case "Top":
     case "RotationAngle":

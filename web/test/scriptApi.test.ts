@@ -26,6 +26,12 @@ describe("the shared script API table", () => {
     expect(classifyScriptApi(path, "write").classification).toBe("gap");
   });
 
+  it.each(["LineColor", "StartType", "EndType"])("exposes line property %s to item scripts", (member) => {
+    expect(classifyScriptApi(`Screen.Items().${member}`, "read").classification).toBe("tier1");
+    expect(classifyScriptApi(`Screen.Items().${member}`, "write").classification).toBe("tier1");
+    expect(classifyScriptApi(`Faceplate.Items().${member}`, "write", "faceplate").classification).toBe("tier1");
+  });
+
   it("checks the requested operation and classifies unsupported members without providing a return policy", () => {
     expect(classifyScriptApi("Screen.Items().ProcessValue", "write").classification).toBe("tier1");
     expect(classifyScriptApi("Tags().Value", "read").classification).toBe("tier1");

@@ -136,8 +136,10 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
     const colorKey = isLine ? "LineColor" : "BorderColor";
     const widthKey = isLine ? "LineWidth" : "BorderWidth";
     style.strokeWidth = props.take(widthKey, nonnegative, style.strokeWidth);
-    if (style.strokeWidth > 0) {
+    if (isLine || style.strokeWidth > 0) {
       style.stroke = props.take(colorKey, parseColor, style.stroke);
+    }
+    if (style.strokeWidth > 0) {
       style.dash = props.take("DashType", parseDash, style.dash);
     }
   }

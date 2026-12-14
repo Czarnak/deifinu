@@ -687,6 +687,29 @@ describe("Tier 1 script runtime", () => {
     expect(context.run(newSlice, () => item.Visible)).toMatchObject({ ok: true, value: true });
   });
 
+  it("uses packed color and numeric enum readback for scripted line writes", () => {
+    const itemSlice = { ...slice, items: createScriptItemView({ items: [{
+      nodeId: "line", name: "Line", values: { LineColor: 0xff000000, StartType: 0, EndType: 0 },
+      writable: ["LineColor", "StartType", "EndType"],
+    }] }) };
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("screen");
+    const screen = context.globals.Screen as {
+      Items(name: string): { LineColor: number, StartType: number | string, EndType: number | string },
+    };
+    const report = context.run(itemSlice, () => {
+      const line = screen.Items("Line");
+      line.LineColor = context.globals.HMIRuntime.Math.RGB(0, 0, 255, 128);
+      line.StartType = "EmptyArrow";
+      line.EndType = "HmiLineEndType.Arrow";
+      return [line.LineColor, line.StartType, line.EndType];
+    });
+    expect(report).toMatchObject({ ok: true, value: [0x800000ff, 1, 2], effects: { itemWrites: [
+      { nodeId: "line", property: "LineColor", value: 0x800000ff },
+      { nodeId: "line", property: "StartType", value: 1 },
+      { nodeId: "line", property: "EndType", value: 2 },
+    ] } });
+  });
+
   it("refuses an item write outside that item's writable properties", () => {
     const itemSlice = { ...slice, items: createScriptItemView({
       itemId: "root/control",

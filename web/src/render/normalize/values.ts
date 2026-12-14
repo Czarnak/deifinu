@@ -125,14 +125,21 @@ export const parseLineCap = enumParser<RenderStyle["lineCap"]>([
   [0, "Round", "round"], [256, "Square", "square"], [512, "Flat", "butt"],
 ]);
 
-export const parseLineEnd = enumParser<LineEnd>([
+const lineEndValues: readonly EnumValue<LineEnd>[] = [
   [0, "Line", "line"],
   [1, "EmptyArrow", "empty-arrow"],
   [2, "Arrow", "arrow"],
   [3, "ReversedArrow", "reversed-arrow"],
   [5, "EmptyCircle", "empty-circle"],
   [6, "Circle", "circle"],
-]);
+];
+
+export const parseLineEnd = enumParser(lineEndValues);
+
+export function lineEndCode(input: unknown): number | undefined {
+  const end = parseLineEnd(input) ?? input;
+  return lineEndValues.find(([, , normalized]) => normalized === end)?.[0];
+}
 
 export const parseHorizontalAlignment = enumParser<"left" | "center" | "right">([
   [0, "Left", "left"], [1, "Center", "center"], [2, "Right", "right"], [3, "Stretch", "center"],

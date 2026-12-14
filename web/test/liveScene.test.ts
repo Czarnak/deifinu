@@ -382,6 +382,36 @@ describe("script item overrides", () => {
     expect(scene.byId.get("group")?.item.provenance.Visible).not.toBe("script");
   });
 
+  it("retains script-written line ends and packed colors while a bound shaft is hidden", () => {
+    const renderScreen = makeScreen("Test", [node("line", { objectType: "HmiLine", properties: {
+      Dynamics: { LineWidth: { ObjectType: "HmiTagDynamic", Tag: "Weight" } },
+    } }), node("border", { properties: { BorderColor: "Blue" } })]);
+    const store = new TagStore([{ path: "source/Station/Panel/TagTables/Globals.tagtable.hmi.yml", name: "Globals",
+      tags: [{ name: "Weight", dataType: "Int", startValue: 0, members: [] }] }], "en-US");
+    const resolver = createLiveResolver(store);
+    const model = { screens: [renderScreen], faceplates: new Map() };
+    const initial = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });
+    const line = initial.byId.get("line")!.item;
+    const border = initial.byId.get("border")!.item;
+    expect(scriptItemWritableFields(line)).toEqual(expect.arrayContaining(["LineColor", "StartType", "EndType"]));
+    for (const property of ["LineColor", "StartType", "EndType"]) {
+      expect(scriptItemWritableFields(border)).not.toContain(property);
+      expect(readScriptItemValue(border, property, "en-US")).toBeUndefined();
+    }
+
+    let scene = updateViewScene(initial, model, entries, undefined, resolver, [], undefined, ["line"], new Map([
+      ["line", { sourcePath: renderScreen.sourcePath, values: { LineColor: 0x800000ff, StartType: 1, EndType: 6 } }],
+    ]));
+    const hidden = scene.byId.get("line")!.item;
+    expect(hidden.style).toMatchObject({ strokeWidth: 0, stroke: "#0000ff80", lineStart: "empty-arrow", lineEnd: "circle" });
+    expect(readScriptItemValue(hidden, "LineColor", "en-US")).toBe(0x800000ff);
+    expect(readScriptItemValue(hidden, "StartType", "en-US")).toBe(1);
+    expect(readScriptItemValue(hidden, "EndType", "en-US")).toBe(6);
+    store.subscribe((refs) => { scene = updateViewScene(scene, model, entries, undefined, resolver, refs); });
+    expect(store.write({ scope: store.screenScope(renderScreen.sourcePath), path: "Weight" }, 5)).toEqual({ ok: true });
+    expect(scene.byId.get("line")!.item.style).toMatchObject({ strokeWidth: 5, stroke: "#0000ff80", lineEnd: "circle" });
+  });
+
   it("converts faceplate text, packed ARGB, and geometry for only the addressed instance", () => {
     const definitionPath = "faceplates/Indicator/1.0/definition.json";
     const definition = normalizeFaceplate({ screenItems: [
