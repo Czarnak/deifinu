@@ -1497,6 +1497,31 @@ describe("item effects in a script session", () => {
 });
 
 describe("faceplate placements in a script session", () => {
+  it("routes faceplate focus for its owning placement and discards navigation", async () => {
+    const focus: ScriptUiEffect = { kind: "focus", path: "Control" };
+    const navigation: ScriptUiEffect = { kind: "changeScreen", screen: "Other", window: "" };
+    const viewer = vi.fn<(origin: ScriptUiOrigin, effects: readonly ScriptUiEffect[]) => void>();
+    const { session, store } = fixture({
+      desktopProduced: true, scriptCatalog: faceplateCatalog(), applyUiEffects: viewer,
+      report: ({ exportName }) => exportName === "Down"
+        ? { ok: true, value: 0, effects: { ...result().effects, ui: [focus, navigation] } } : result(),
+    });
+    const a = faceplate("a");
+    const b = faceplate("b");
+    store.registerInstance(a.tagScope, [], "");
+    store.registerInstance(b.tagScope, [], "");
+    session.setInstances([a, b]);
+    try {
+      await enter(session);
+      session.invokeEvent(b.key, "control", "Down");
+      await vi.waitFor(() => expect(viewer).toHaveBeenCalledExactlyOnceWith(
+        { sourcePath: b.sourcePath, instanceKey: b.key }, [focus],
+      ));
+    } finally {
+      session.disconnect();
+    }
+  });
+
   it("shares only the exact definition context and binds every effect to the invoking placement", async () => {
     const { session, store, workers } = fixture({ desktopProduced: true, scriptCatalog: faceplateCatalog() });
     const applyA = vi.fn<(writes: readonly ScriptItemWrite[]) => void>();

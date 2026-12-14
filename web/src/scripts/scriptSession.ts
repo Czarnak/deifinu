@@ -973,9 +973,11 @@ export class ScriptSession {
     if (effects === undefined) return [];
     const batch = Array.isArray(effects) ? Array.from<unknown>(effects) : undefined;
     if (target.kind !== "screen") {
-      if (!batch?.some(isLogout)) return [];
-      this.#problem("script-ui-effect-rejected", text.faceplateUserChange, owner);
-      return undefined;
+      if (batch?.some(isLogout)) {
+        this.#problem("script-ui-effect-rejected", text.faceplateUserChange, owner);
+        return undefined;
+      }
+      return batch?.filter((effect) => isScriptUiEffect(effect) && effect.kind === "focus") ?? [];
     }
     // Logout changes the shared simulated user in the worker even if its screen
     // has since closed. Navigation and dialog requests still need a live viewer.
