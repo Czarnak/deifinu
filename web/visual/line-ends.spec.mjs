@@ -27,8 +27,8 @@ function line(id, x, y, length, lineWidth, properties = {}) {
   });
 }
 
-async function openLineEnds(page, testInfo) {
-  const items = [
+async function openLineEnds(page, testInfo, alphaProbe = false) {
+  const items = alphaProbe ? [line("alpha", 30, 90, straightLength, 10, { LineColor: "0x800000FF" })] : [
     ...strokeWidths.map((lineWidth, index) => line(`width-${lineWidth}`, 30, 32 + index * 36, straightLength, lineWidth)),
     line("negative-rotation", 222, 64, 86, 3, { RotationAngle: -45, LineColor: "0xFF6A4D9C" }),
     line("half-turn", 222, 123, 86, 5, { RotationAngle: 180, LineColor: "0xFF6A4D9C" }),
@@ -53,7 +53,9 @@ async function openLineEnds(page, testInfo) {
     name, sourcePath, width, height, diagnostics: [],
     root: {
       id: "screen", name, kind: "screen", visible: true, faceplateType: null, objectType: "HmiScreen", geometry: null,
-      properties: { ObjectType: "HmiScreen", Width: width, Height: height, BackColor: "0xFFF4F7FA" },
+      properties: {
+        ObjectType: "HmiScreen", Width: width, Height: height, BackColor: alphaProbe ? "0xFFFFFFFF" : "0xFFF4F7FA",
+      },
       children: [{
         id: "layer", name: "Layer_0", kind: "layer", visible: true, faceplateType: null,
         objectType: "HmiLayerPart", properties: { ObjectType: "HmiLayerPart", Layer: 0 }, geometry: null, children: items,
@@ -119,4 +121,20 @@ test("renders full shafts and solid arrowheads at the configured widths", async 
 test("matches the line-end snapshot", async ({ page }, testInfo) => {
   const scene = await openLineEnds(page, testInfo);
   await expect(scene).toHaveScreenshot("line-ends.png", { animations: "disabled" });
+});
+
+test("composites 128/255 alpha independently on the shaft and marker", async ({ page }, testInfo) => {
+  const scene = await openLineEnds(page, testInfo, true);
+  const screenshot = await scene.screenshot({ animations: "disabled" });
+  const samples = await page.evaluate(async (png) => {
+    const image = await globalThis.createImageBitmap(new Blob([new Uint8Array(png)], { type: "image/png" }));
+    const canvas = new globalThis.OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0);
+    image.close();
+    // Sample the shaft, the overlap before the endpoint at x = 156, then the marker alone.
+    return [[100, 90], [150, 90], [164, 90]].map(([x, y]) => Array.from(context.getImageData(x, y, 1, 1).data));
+  }, Array.from(screenshot));
+
+  expect(samples).toEqual([[127, 127, 255, 255], [63, 63, 255, 255], [127, 127, 255, 255]]);
 });
