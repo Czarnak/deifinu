@@ -60,20 +60,18 @@ function Paint({ id, style }: { id: string; style: RenderItem["style"] }) {
   );
 }
 
-function ShapeBody({ item, paint, ends }: {
-  item: RenderItem; paint: ShapePaint; ends: ReturnType<typeof lineEnds>;
-}) {
+function ShapeBody({ item, paint }: { item: RenderItem; paint: ShapePaint }) {
   const { width, height } = item.box;
   switch (item.kind) {
     case "line": {
-      const [start, end] = ends?.points ?? item.points ?? [];
+      const [start, end] = item.points ?? [];
       return (
         <line {...paint} x1={start?.x ?? 0} y1={start?.y ?? 0} x2={end?.x ?? width} y2={end?.y ?? height} />
       );
     }
     case "polyline":
     case "polygon": {
-      const points = (ends?.points ?? item.points)?.map(({ x, y }) => `${x},${y}`).join(" ");
+      const points = item.points?.map(({ x, y }) => `${x},${y}`).join(" ");
       return item.kind === "polyline" ? <polyline {...paint} points={points} /> : <polygon {...paint} points={points} />;
     }
     case "circle":
@@ -84,7 +82,7 @@ function ShapeBody({ item, paint, ends }: {
     case "circular-segment":
     case "elliptical-segment": {
       const closed = item.kind.endsWith("-segment");
-      const { startAngle, angleRange } = ends?.arc ?? item.arc ?? { startAngle: 0, angleRange: 90 };
+      const { startAngle, angleRange } = item.arc ?? { startAngle: 0, angleRange: 90 };
       return <path {...paint} d={ellipticalPath(width, height, startAngle, angleRange, closed)} />;
     }
     default: {
@@ -127,7 +125,7 @@ export const ScreenShape = memo(function ScreenShape({ item }: { item: RenderIte
       aria-hidden="true"
     >
       {painted && <defs><Paint id={id} style={item.style} /></defs>}
-      <ShapeBody item={item} paint={paint} ends={ends} />
+      <ShapeBody item={item} paint={paint} />
       {ends?.start && <path d={ends.start} fill={stroke} fillRule="evenodd" />}
       {ends?.end && <path d={ends.end} fill={stroke} fillRule="evenodd" />}
     </svg>

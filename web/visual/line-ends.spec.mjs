@@ -80,7 +80,7 @@ async function openLineEnds(page, testInfo) {
   return scene;
 }
 
-test("renders shortened shafts and solid arrowheads at the configured widths", async ({ page }, testInfo) => {
+test("renders full shafts and solid arrowheads at the configured widths", async ({ page }, testInfo) => {
   const scene = await openLineEnds(page, testInfo);
   const item = (id) => scene.locator(`[data-render-item="${id}"]`);
   const shaft = (id) => item(id).locator('svg [fill="none"]');
@@ -92,12 +92,12 @@ test("renders shortened shafts and solid arrowheads at the configured widths", a
     await expect(shaft(id)).toHaveAttribute("stroke-width", String(lineWidth));
     await expect(head(id)).toHaveAttribute("fill", "#264d73");
     const lineEnd = await shaft(id).evaluate((element) => element.getPointAtLength(element.getTotalLength()).x);
-    expect(lineEnd).toBe(straightLength - halfHead);
+    expect(lineEnd).toBe(straightLength);
     const bounds = await head(id).evaluate((element) => {
       const { x, y, width, height } = element.getBBox();
       return { x, y, width, height };
     });
-    expect(bounds).toEqual({ x: lineEnd, y: -halfHead, width: 2 * halfHead, height: 2 * halfHead });
+    expect(bounds).toEqual({ x: lineEnd - halfHead, y: -halfHead, width: 2 * halfHead, height: 2 * halfHead });
   }
 
   await expect(item("negative-rotation")).toHaveAttribute("style", /transform: rotate\(-45deg\)/);

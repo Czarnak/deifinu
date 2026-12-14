@@ -338,7 +338,7 @@ describe("static screen view", () => {
     expect(host.querySelector("svg rect")?.getAttribute("stroke-linecap")).toBeNull();
   });
 
-  it("draws a rotated arrow with a shortened dashed shaft and a solid head", () => {
+  it("draws a rotated arrow with the full dashed shaft under a solid head", () => {
     const arrow = item("arrow", "line", {
       box: { x: 8, y: 12, width: 26, height: 0 },
       transform: { angle: -45, pivotX: 13, pivotY: 0 },
@@ -356,7 +356,7 @@ describe("static screen view", () => {
     const shaft = shape?.querySelector("line");
     const head = shape?.querySelector("path");
     expect(shape?.style.transform).toBe("rotate(-45deg)");
-    expect(shaft?.getAttribute("x2")).toBe("21.5");
+    expect(shaft?.getAttribute("x2")).toBe("26");
     expect(shaft?.getAttribute("stroke-dasharray")).toBe("6 3");
     expect(shape?.querySelectorAll("path")).toHaveLength(1);
     expect(head?.getAttribute("d")).toBe("M 30.5 0 L 21.5 4.5 L 21.5 -4.5 Z");
@@ -367,6 +367,23 @@ describe("static screen view", () => {
     expect(shape?.querySelector("path")).toBeNull();
     render("#aa2147", 3);
     expect(shape?.querySelector("path")?.getAttribute("fill")).toBe("#aa2147");
+  });
+
+  it("preserves the full path of a decorated polyline and a signed elliptical arc", () => {
+    const points = [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 10 }, { x: 20, y: 10 }, { x: 20, y: 10 }];
+    const polyline = item("polyline", "polyline", { points });
+    const arc = item("arc", "elliptical-arc", {
+      box: { x: 0, y: 0, width: 80, height: 40 }, arc: { startAngle: 0, angleRange: -90 },
+    });
+    const main = screen("Example", [polyline, arc].map((line) => ({
+      ...line, style: { ...line.style, strokeWidth: 3, lineStart: "arrow", lineEnd: "arrow" },
+    })));
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={vi.fn()} />));
+
+    expect(host.querySelector("svg polyline")?.getAttribute("points")).toBe("0,0 0,0 0,10 20,10 20,10");
+    expect(host.querySelector('[data-render-item="arc"] svg path[fill="none"]')?.getAttribute("d"))
+      .toBe(ellipticalPath(80, 40, 0, -90, false));
   });
 
   it.each([

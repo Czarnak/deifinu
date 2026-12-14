@@ -7,15 +7,11 @@ type LineItem = Pick<RenderItem, "kind" | "box" | "points" | "arc"> & {
 interface LineDecoration {
   start: string | undefined;
   end: string | undefined;
-  points?: readonly RenderPoint[];
-  arc?: NonNullable<RenderItem["arc"]>;
 }
 
 // Relative to the stroke width, with the original endpoint at the centre.
 const arrowLengthFactor = 3;
 const arrowWidthFactor = 3;
-const radiansPerDegree = Math.PI / 180;
-const fullTurn = 2 * Math.PI;
 
 function radians(degrees: number): number {
   return (degrees % 360) * Math.PI / 180;
@@ -30,9 +26,9 @@ function offset(point: RenderPoint, direction: RenderPoint, distance: number): R
   return { x: point.x + direction.x * distance, y: point.y + direction.y * distance };
 }
 
-function vector(x: number, y: number) {
+function vector(x: number, y: number): RenderPoint {
   const length = Math.hypot(x, y);
-  return { x: x / length, y: y / length, length };
+  return { x: x / length, y: y / length };
 }
 
 function pointText({ x, y }: RenderPoint): string {
@@ -73,85 +69,18 @@ function capPath(cap: LineEnd, point: RenderPoint, outward: RenderPoint, width: 
     offset(innerBase, normal, -halfWidth / 2))}`;
 }
 
-function shaftInset(cap: LineEnd, width: number): number {
-  if (cap === "line") return 0;
-  const factor = cap === "circle" || cap === "empty-circle" ? arrowWidthFactor : arrowLengthFactor;
-  return width * factor / 2;
-}
-
-function clampInsets(length: number, start: number, end: number): [number, number] {
-  const total = start + end;
-  return total > length ? [length * (start / total), length * (end / total)] : [start, end];
-}
-
-function dot(first: RenderPoint, second: RenderPoint): number {
-  return first.x * second.x + first.y * second.y;
-}
-
-function firstCrossing(radial: RenderPoint, tangent: RenderPoint, axis: RenderPoint, distance: number): number {
-  // The ellipse displacement along this axis is sin(d) * travel + (cos(d) - 1) * radius.
-  const travel = dot(tangent, axis);
-  const radius = dot(radial, axis);
-  const amplitude = Math.hypot(travel, radius);
-  const ratio = (distance + radius) / amplitude;
-  if (amplitude === 0 || ratio > 1) return Infinity;
-  const peak = Math.atan2(travel, radius);
-  return Math.max(0, (peak < 0 ? peak + fullTurn : peak) - Math.acos(Math.max(-1, ratio)));
-}
-
-function arcInset(
-  cap: LineEnd, width: number, rx: number, ry: number, theta: number,
-  outward: ReturnType<typeof vector>, sweepDegrees: number,
-): number {
-  if (cap === "line") return 0;
-  const radial = { x: rx * Math.cos(theta), y: ry * Math.sin(theta) };
-  const inward = { x: -outward.x, y: -outward.y };
-  const normal = { x: -inward.y, y: inward.x };
-  const tangent = { x: inward.x * outward.length, y: inward.y * outward.length };
-  const inset = shaftInset(cap, width);
-  if (cap === "circle" || cap === "empty-circle") {
-    // The inscribed square keeps the shaft connected to the approximate circle
-    // even when a flat curve leaves mainly sideways.
-    const axes = [inward, normal, outward, { x: -normal.x, y: -normal.y }];
-    const crossings = axes.map((axis) => firstCrossing(radial, tangent, axis, inset / Math.SQRT2));
-    return Math.min(sweepDegrees, Math.min(...crossings) / radiansPerDegree);
-  }
-
-  // A strongly curved shaft can leave the triangle through a side before it reaches the base.
-  const slope = (cap === "reversed-arrow" ? 1 : -1) * arrowWidthFactor / (2 * arrowLengthFactor);
-  const left = offset(normal, inward, slope);
-  const right = offset({ x: -normal.x, y: -normal.y }, inward, slope);
-  const sideDistance = width * (arrowWidthFactor / 4);
-  const base = firstCrossing(radial, tangent, inward, inset);
-  return Math.min(sweepDegrees, Math.min(base, firstCrossing(radial, tangent, left, sideDistance),
-    firstCrossing(radial, tangent, right, sideDistance)) / radiansPerDegree);
-}
-
 function pointDecoration(
   points: readonly RenderPoint[], lineStart: LineEnd, lineEnd: LineEnd, width: number,
 ): LineDecoration | undefined {
   const start = points[0]!;
   const end = points.at(-1)!;
-  const first = points.findIndex(({ x, y }) => x !== start.x || y !== start.y);
-  if (first < 0) return undefined;
-  const last = points.findLastIndex(({ x, y }) => x !== end.x || y !== end.y);
-  const next = points[first]!;
-  const previous = points[last]!;
+  const next = points.find(({ x, y }) => x !== start.x || y !== start.y);
+  if (!next) return undefined;
+  const previous = points.findLast(({ x, y }) => x !== end.x || y !== end.y)!;
   const startDirection = vector(start.x - next.x, start.y - next.y);
   const endDirection = vector(end.x - previous.x, end.y - previous.y);
-  const startInset = shaftInset(lineStart, width);
-  const endInset = shaftInset(lineEnd, width);
-  // Both caps trim the same segment if there are no intermediate vertices.
-  const [trimStart, trimEnd] = first > last
-    ? clampInsets(startDirection.length, startInset, endInset)
-    : [Math.min(startInset, startDirection.length), Math.min(endInset, endDirection.length)];
 
   return {
-    points: [
-      offset(start, startDirection, -trimStart),
-      ...points.slice(first, last + 1),
-      offset(end, endDirection, -trimEnd),
-    ],
     start: capPath(lineStart, start, startDirection, width),
     end: capPath(lineEnd, end, endDirection, width),
   };
@@ -173,17 +102,13 @@ function arcDecoration({ box, arc }: LineItem, lineStart: LineEnd, lineEnd: Line
   // the end points along it, including when the sweep is negative.
   const startTangent = vector(sweep * rx * Math.sin(startTheta), -sweep * ry * Math.cos(startTheta));
   const endTangent = vector(-sweep * rx * Math.sin(endTheta), sweep * ry * Math.cos(endTheta));
-  const [trimStart, trimEnd] = clampInsets(length,
-    arcInset(lineStart, width, rx, ry, startTheta, startTangent, length),
-    arcInset(lineEnd, width, rx, ry, endTheta, endTangent, length));
   return {
-    arc: { startAngle: start + sweep * trimStart, angleRange: sweep * Math.max(0, length - trimStart - trimEnd) },
     start: capPath(lineStart, arcPoint(rx, ry, start), startTangent, width),
     end: capPath(lineEnd, arcPoint(rx, ry, end), endTangent, width),
   };
 }
 
-/** Cap paths and the shortened shaft, all in the item coordinate system. */
+/** Cap paths in the item coordinate system. They paint over the full shaft. */
 export function lineEnds(item: LineItem): LineDecoration | undefined {
   const { lineStart = "line", lineEnd = "line", strokeWidth } = item.style;
   if (strokeWidth <= 0 || !Number.isFinite(strokeWidth * Math.max(arrowLengthFactor, arrowWidthFactor)) ||
@@ -192,9 +117,12 @@ export function lineEnds(item: LineItem): LineDecoration | undefined {
   if (item.kind === "circular-arc" || item.kind === "elliptical-arc") {
     return arcDecoration(item, lineStart, lineEnd, strokeWidth);
   }
-  if (item.kind !== "line" && item.kind !== "polyline") return undefined;
+  if (item.kind === "polyline") {
+    return item.points && item.points.length >= 2 ? pointDecoration(item.points, lineStart, lineEnd, strokeWidth) : undefined;
+  }
+  if (item.kind !== "line") return undefined;
   const [start, end] = item.points ?? [];
-  const points = item.kind === "polyline" && item.points && item.points.length >= 2 ? item.points : [
+  const points = [
     start ?? { x: 0, y: 0 }, end ?? { x: item.box.width, y: item.box.height },
   ];
   return pointDecoration(points, lineStart, lineEnd, strokeWidth);
