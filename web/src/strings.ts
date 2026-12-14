@@ -211,6 +211,7 @@ export const strings = {
         explicit: "Export",
         documented: "Siemens documentation",
         measured: "TIA Portal default",
+        inferred: "Inferred default",
         fallback: "No default yet",
         binding: "Binding",
         script: "Set by script",

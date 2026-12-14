@@ -202,6 +202,29 @@ describe("static screen view", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each(["HmiIOField", "HmiSymbolicIOField"])("renders an input when the mode of %s is omitted", (type) => {
+    const ref = { scope: "device", path: "Level" };
+    const model = normalizeFaceplate(
+      { screenItems: [{ type }] },
+      "Example", "definition.json", ["en-US"], undefined,
+      () => ({
+        overrides: { ProcessValue: 80 },
+        diagnostics: [],
+        results: {
+          ProcessValue: {
+            status: "resolved", strategy: "direct", value: 80, message: "Tag",
+            tag: { name: "Level", dataType: "Byte", source: "start", value: 80, ref },
+          },
+        },
+      }),
+    );
+    expect(model.items[0]?.raw).toEqual({});
+    const scene = buildViewScene(model, { screens: [model], faceplates: new Map() }, new Map());
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={() => {}} onWriteTag={() => ({ ok: true })} />));
+    expect(host.querySelector<HTMLInputElement>("input")?.value).toBe("80");
+  });
+
   it.each([
     { kind: "io", display: "0101 0000", run: false },
     { kind: "symbolic-io", display: "Ready", run: true },

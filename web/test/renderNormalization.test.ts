@@ -77,6 +77,44 @@ describe("render values", () => {
 });
 
 describe("render models", () => {
+  it.each(["HmiIOField", "HmiSymbolicIOField"])("tracks the default mode of %s in each dialect", (type) => {
+    const alias = "IOFieldType AS HmiIOFieldType";
+    const fields = [{}, { IOFieldType: "Output" }, { [alias]: "Output" }];
+    const screenModel = normalizeScreen(
+      screen(fields.map((properties, index) => node(`field-${index}`, type, properties))),
+      languages,
+    );
+    const faceplate = normalizeFaceplate(
+      { screenItems: fields.map((properties) => ({ type, properties })) },
+      "Demo",
+      "definition.json",
+      languages,
+    );
+    const modes = ({ items }: typeof screenModel) =>
+      items.map(({ effective, provenance }) => [effective.IOFieldType, provenance.IOFieldType]);
+
+    expect(modes(screenModel)).toEqual([
+      ["InputOutput", "measured"], ["Output", "explicit"], ["Output", "explicit"],
+    ]);
+    expect(modes(faceplate)).toEqual([
+      ["InputOutput", "inferred"], ["Output", "explicit"], ["Output", "explicit"],
+    ]);
+
+    const field = faceplate.items[0]!;
+    const inference = { property: "IOFieldType", code: "inferred-io-field-mode", severity: "info" };
+    expect(field.diagnostics).toContainEqual(expect.objectContaining(inference));
+    const bound = applyRenderProperties(field, { IOFieldType: 0 });
+    expect(bound.effective.IOFieldType).toBe(0);
+    expect(bound.provenance.IOFieldType).toBe("binding");
+    expect(bound.diagnostics).not.toContainEqual(expect.objectContaining(inference));
+    const missing = applyRenderProperties(bound, {}, [], {
+      IOFieldType: { status: "unresolved", message: "Tag unavailable" },
+    });
+    expect(missing.effective.IOFieldType).toBe("InputOutput");
+    expect(missing.provenance.IOFieldType).toBe("inferred");
+    expect(missing.diagnostics).toContainEqual(expect.objectContaining(inference));
+  });
+
   it("takes omitted VCI text alignment from the measured TIA Portal defaults and keeps explicit alignment", () => {
     const model = normalizeScreen(
       screen([

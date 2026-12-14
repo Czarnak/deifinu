@@ -13,7 +13,7 @@ export { measuredSource } from "./measured";
 
 export interface DefaultValue<T> {
   value: T;
-  provenance: Extract<Provenance, "documented" | "fallback">;
+  provenance: Extract<Provenance, "documented" | "inferred" | "fallback">;
   source?: string;
 }
 

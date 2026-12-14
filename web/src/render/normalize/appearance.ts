@@ -1,4 +1,4 @@
-import { defaultGraphicStretch, defaultLineEnd, styleDefaults } from "../defaults";
+import { defaultGraphicStretch, defaultLineEnd, neutral, styleDefaults, type DefaultValue } from "../defaults";
 import type { RenderProperties } from "./properties";
 import type { LocalizedText, RawProperties, RenderFont, RenderImage, RenderItem, RenderKind, RenderStyle } from "./types";
 import {
@@ -25,6 +25,9 @@ const textObjects = new Set<RenderKind>(["text", "button", "io", "symbolic-io"])
 const plainBoxes = new Set<RenderKind>(["group", "faceplate", "window", "unsupported"]);
 const lineObjects = new Set<RenderKind>(["line", "polyline", "circular-arc", "elliptical-arc"]);
 export const approximateLineEndCode = "approximate-line-end";
+export const inferredIoFieldModeCode = "inferred-io-field-mode";
+// WinCC compiled a faceplate field configured as Input/output without exporting its mode.
+const inferredIoFieldMode: DefaultValue<string> = { value: "InputOutput", provenance: "inferred" };
 
 function part(raw: RawProperties, kind: string): RawProperties | undefined {
   if (!Array.isArray(raw.parts)) return undefined;
@@ -210,6 +213,18 @@ export function normalizeAppearance(
   }
 
   if (kind === "io" || kind === "symbolic-io") {
+    const modeKey = Object.keys(props.raw).find((key) => key.startsWith("IOFieldType AS "));
+    props.read(
+      "IOFieldType", (source) => source ?? undefined,
+      context.dialect === "faceplate" ? inferredIoFieldMode : neutral("Output"),
+      props.raw.IOFieldType ?? (modeKey ? props.raw[modeKey] : undefined), modeKey ? [modeKey] : [],
+    );
+    if (props.provenance.IOFieldType === "inferred") {
+      props.diagnostics.push({
+        code: inferredIoFieldModeCode, property: "IOFieldType", severity: "info",
+        message: "Input/output mode inferred from the omitted faceplate field mode.",
+      });
+    }
     const processKey = Object.keys(props.raw).find((key) => key.startsWith("ProcessValue AS "));
     const value = props.take("ProcessValue", (source) => source === null ? undefined : source, 0,
       props.raw.ProcessValue ?? (processKey ? props.raw[processKey] : undefined), processKey ? [processKey] : []);

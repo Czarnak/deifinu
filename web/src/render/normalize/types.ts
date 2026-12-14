@@ -3,9 +3,9 @@ import type { BindingFlash } from "../bindings/flashValues";
 
 export type RawProperties = Readonly<Record<string, unknown>>;
 export type LocalizedText = Readonly<Record<string, string>>;
-/** Where a value came from: the export, a binding, a script, a measured default, documentation, or a guess. */
+/** The source of a rendered property value. */
 export type Provenance =
-  "explicit" | "documented" | "measured" | "fallback" | "binding" | "script";
+  "explicit" | "documented" | "measured" | "inferred" | "fallback" | "binding" | "script";
 export type RenderDialect = "screen" | "faceplate";
 
 export type RenderKind =

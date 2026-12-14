@@ -25,7 +25,9 @@ async function openDemo(page, folder = demoFolder) {
 
 test("inspects and compares a locally opened screen offline @smoke", async ({ page }) => {
   const scene = await openDemo(page);
-  await expect(scene.getByText(/36\.5\s*rpm/)).toBeVisible();
+  const speed = scene.getByRole("textbox", { name: "Speed", exact: true });
+  await expect(speed).toHaveValue("36.5");
+  await expect(scene.getByText("rpm", { exact: true })).toBeVisible();
   const titleItem = scene.locator('[data-render-kind="text"]').filter({ hasText: "Mixer cell" });
   const treeTitle = page.getByRole("button", { name: "Heading", exact: true });
   await titleItem.click();
