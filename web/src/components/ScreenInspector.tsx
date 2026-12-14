@@ -382,14 +382,15 @@ function Properties({ node, faceplates, view, screen, events, scriptRuns, onSele
 
 function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel | undefined,
   entries: ReadonlyMap<string, BundleEntry>, rootIds: ReadonlyMap<string, string>,
-  resolveProperties?: ResolveRenderProperties, live?: LiveResolver, surfaceKey = rootScriptInstance) {
+  resolveProperties?: ResolveRenderProperties, live?: LiveResolver, surfaceKey = rootScriptInstance,
+  tagNamespace = surfaceKey) {
   let preview = scriptInitialPreview;
   let scriptOverrides: ScriptItemOverrides = new Map();
   let scriptResults: ScriptResults = new Map();
   const build = () => renderScreen && model
     ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && {
       resolver: live, scriptOverrides, scriptResults,
-      ...(surfaceKey !== rootScriptInstance && { instanceNamespace: surfaceKey }),
+      ...(surfaceKey !== rootScriptInstance && { instanceNamespace: tagNamespace }),
     })
     : undefined;
   let scene = build();
@@ -423,6 +424,7 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
     for (const notify of listeners) notify();
   }
   return {
+    tagNamespace,
     subscribe: (onChange: () => void) => {
       listeners.add(onChange);
       const unsubscribe = live && model && live.store.subscribe((refs) => {
@@ -615,6 +617,7 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
       const { key, screen, rootItemId } = placement;
       const base = {
         key, sourcePath: screen.sourcePath, rootItemId,
+        ...(surface.key !== rootScriptInstance && { mountIdentity: surface.session.tagNamespace }),
         snapshotItems: (itemId: string) => surface.session.snapshotItems(key, screen.sourcePath, itemId),
         applyItemWrites: (writes: readonly ScriptItemWrite[]) => surface.session.applyItemWrites(key, writes),
       };
@@ -624,7 +627,9 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
       return {
         ...base,
         recordScriptResult: (target, result, completedAt) => surface.session.recordScriptResult(key, target, result, completedAt),
-        ...(live && key === surface.key && key !== rootScriptInstance && { onRetired: () => retirePopupTagScopes(live.store, key) }),
+        ...(live && key === surface.key && key !== rootScriptInstance && {
+          onRetired: () => retirePopupTagScopes(live.store, surface.session.tagNamespace),
+        }),
       };
     });
     if (!scriptSurfaces.has(rootScriptInstance)) instances.unshift({ key: rootScriptInstance, sourcePath: screen.sourcePath, rootItemId: screen.root.id });
@@ -874,7 +879,8 @@ function ScreenDocument({ screen, session, faceplates, model, entries, sourceIss
     if (!snapshot.scene) return [];
     const interaction = popupInteractions.get(popup.key)!;
     return [{
-      key: popup.key, caption: popup.caption, left: popup.left, top: popup.top, hideCloseButton: popup.hideCloseButton,
+      key: popup.key, sceneKey: popup.session.tagNamespace, caption: popup.caption,
+      left: popup.left, top: popup.top, hideCloseButton: popup.hideCloseButton,
       canvas: {
         scene: snapshot.scene, language: snapshot.language ?? activeLanguage,
         selection: selectedPopup?.popup.key === popup.key ? selectedLocalId : null,
@@ -1214,9 +1220,12 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
     const problems: ScriptUiProblem[] = [];
     let rootPath = activePath;
     const openedInBatch = new Set<string>();
+    function retireUnpublishedPopup(popup: OpenPopup) {
+      if (live && openedInBatch.delete(popup.session.tagNamespace)) retirePopupTagScopes(live.store, popup.session.tagNamespace);
+    }
     function closePopup(popup: OpenPopup) {
       onClosePopup(popup.key);
-      if (live && openedInBatch.has(popup.key)) retirePopupTagScopes(live.store, popup.key);
+      retireUnpublishedPopup(popup);
     }
     for (const effect of effects) {
       if (effect.kind === "changeScreen" || effect.kind === "openPopup") {
@@ -1247,7 +1256,23 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
           continue;
         }
         if (effect.kind === "changeScreen") {
-          if (!effect.window) {
+          const window = uniformScriptObjectPath(effect.window);
+          const callerWindow = window === "." ? caller.placement.parentKey : undefined;
+          const topLevel = window === "~" || window === "~/" || (window === "." && callerWindow === undefined);
+          if (topLevel && caller.surface.key !== rootScriptInstance) {
+            const popup = currentPopups.current.find(({ key }) => key === caller.surface.key);
+            if (!popup || target.sourcePath === popup.screen.sourcePath) continue;
+            popup.session.detach();
+            retireUnpublishedPopup(popup);
+            // The shell outlives the previous screen's tag scopes and pending unload handlers.
+            const tagNamespace = `popup:${++nextPopup.current}`;
+            const session = sceneSession(target, model, entries, screenRootIds, resolveProperties, live, popup.key, tagNamespace);
+            session.setPreview({ mode: "at-rest", visibility: new Map() });
+            openedInBatch.add(tagNamespace);
+            currentPopups.current = currentPopups.current.map((entry) => entry === popup ? { ...popup, screen: screenView, session } : entry);
+            setPopups(currentPopups.current);
+            setScriptFocus((focus) => focus?.surfaceKey === popup.key ? undefined : focus);
+          } else if (!window || window === "//" || topLevel) {
             if (rootPath === target.sourcePath) continue;
             rootPath = target.sourcePath;
             activeSession = sceneSession(target, model, entries, screenRootIds, resolveProperties, live);
@@ -1257,7 +1282,10 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
             setRequestedItem(undefined);
             setActivePath(target.sourcePath);
           } else {
-            const resolved = findObject(effect.window);
+            const parent = callerWindow === undefined ? undefined : currentMounts().get(callerWindow);
+            const container = caller.placement.containerId;
+            const node = parent && container ? parent.surface.snapshot.scene?.byId.get(container) : undefined;
+            const resolved = callerWindow === undefined ? findObject(window) : (node && parent && { ...parent, node });
             if (resolved?.node.item.kind === "window") {
               resolved.surface.session.changeWindow(resolved.placement.key, resolved.node.id, target);
             } else problems.push({ code: "screen-window-not-found", message: scriptUiText.screenWindowNotFound(effect.window) });

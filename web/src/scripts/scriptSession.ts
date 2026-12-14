@@ -24,6 +24,7 @@ interface ScriptInstanceBase {
   readonly key: string;
   readonly sourcePath: string;
   readonly rootItemId: string;
+  readonly mountIdentity?: string;
   readonly snapshotItems?: (sourceItemId: string) => ScriptItemsSnapshot | undefined;
   readonly applyItemWrites?: (writes: readonly ScriptItemWrite[]) => void;
   readonly onRetired?: () => void;
@@ -361,6 +362,7 @@ export class ScriptSession {
       const current = this.#mounts.get(instance.key);
       const kind = instance.kind ?? "screen";
       if (current?.sourcePath === instance.sourcePath && current.rootItemId === instance.rootItemId &&
+          current.scene.mountIdentity === instance.mountIdentity &&
           (current.scene.kind ?? "screen") === kind && (instance.kind !== "faceplate" ||
             (current.scene.kind === "faceplate" && current.scene.tagScope === instance.tagScope))) {
         current.scene = instance;

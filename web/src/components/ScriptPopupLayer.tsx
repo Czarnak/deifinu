@@ -4,6 +4,7 @@ import "./scriptPopupLayer.css";
 
 export interface ScriptPopupSurface {
   readonly key: string;
+  readonly sceneKey: string;
   readonly caption: string;
   readonly left: number;
   readonly top: number;
@@ -18,7 +19,7 @@ export function ScriptPopupLayer({ popups, onClose }: {
   if (!popups.length) return null;
   return (
     <div className="script-popup-layer">
-      {popups.map(({ key, caption, left, top, hideCloseButton, canvas }) => {
+      {popups.map(({ key, sceneKey, caption, left, top, hideCloseButton, canvas }) => {
         const name = caption || canvas.scene.screen.name;
         return (
           <section key={key} aria-label={name} className="script-popup" data-script-popup={key}
@@ -34,7 +35,7 @@ export function ScriptPopupLayer({ popups, onClose }: {
                 )}
               </div>
             )}
-            <ScreenScene {...canvas} />
+            <ScreenScene key={sceneKey} {...canvas} />
           </section>
         );
       })}

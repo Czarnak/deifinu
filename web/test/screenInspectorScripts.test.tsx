@@ -186,6 +186,72 @@ describe("ScreenInspector script routing", () => {
     expect(inspector.mount.querySelector("[data-render-screen]")?.getAttribute("data-render-screen")).toBe(other.sourcePath);
   });
 
+  it.each(["~", "~/", "//", "."])("changes the root via %s and keeps a popup open", (window) => {
+    expect(inspector.route([openPopup({ screen: "Initial" })])).toEqual([]);
+    const [popup] = inspector.popups();
+    expect(inspector.route([{ kind: "changeScreen", screen: "Other", window }])).toEqual([]);
+    expect(inspector.instances()).toContainEqual(expect.objectContaining({
+      key: rootScriptInstance, sourcePath: other.sourcePath,
+    }));
+    expect(inspector.popups()).toEqual([popup]);
+    expect(inspector.route([{ kind: "changeScreen", screen: "Demo", window }], {
+      instanceKey: rootScriptInstance, sourcePath: other.sourcePath,
+    })).toEqual([]);
+    expect(windowScreen()).toBe("Initial");
+    expect(inspector.popups()).toEqual([popup]);
+  });
+
+  it("routes tilde from an embedded screen to its top-level window", () => {
+    const caller = inspector.instances().find(({ sourcePath }) => sourcePath === "Screens/Initial.screen.hmi.yml");
+    if (!caller) throw new Error("ScreenInspector did not mount the embedded screen.");
+    expect(inspector.route([{ kind: "changeScreen", screen: "Other", window: "~" }], {
+      instanceKey: caller.key, sourcePath: caller.sourcePath,
+    })).toEqual([]);
+    expect(inspector.instances()).toContainEqual(expect.objectContaining({
+      key: rootScriptInstance, sourcePath: other.sourcePath,
+    }));
+  });
+
+  it.each(["~", "~/", "."])("changes the popup content via %s and preserves its shell", (window) => {
+    expect(inspector.route([openPopup()])).toEqual([]);
+    const [popup] = inspector.popups();
+    const popupKey = popup?.dataset.scriptPopup;
+    if (!popupKey) throw new Error("ScreenInspector did not open the caller's popup.");
+    expect(inspector.route([{ kind: "changeScreen", screen: "Initial", window }], {
+      instanceKey: popupKey, sourcePath: other.sourcePath,
+    })).toEqual([]);
+    expect(inspector.instances()).toContainEqual(expect.objectContaining({
+      key: popupKey, sourcePath: "Screens/Initial.screen.hmi.yml",
+    }));
+    expect(inspector.instances()).toContainEqual(expect.objectContaining({
+      key: rootScriptInstance, sourcePath: demo.sourcePath,
+    }));
+    expect(inspector.popups()).toEqual([popup]);
+  });
+
+  it("retires both previous popup scopes when a batch changes away and back", () => {
+    expect(inspector.route([openPopup()])).toEqual([]);
+    const [popup] = inspector.popups();
+    const popupKey = popup?.dataset.scriptPopup;
+    if (!popupKey) throw new Error("ScreenInspector did not open the caller's popup.");
+    const originalScene = popup.querySelector("[data-render-screen]");
+    expect(originalScene).not.toBeNull();
+    const retire = vi.spyOn(inspector.store, "retireInstanceNamespace");
+    expect(inspector.route([
+      { kind: "changeScreen", screen: "Initial", window: "~" },
+      { kind: "changeScreen", screen: "Other", window: "~" },
+    ], { instanceKey: popupKey, sourcePath: other.sourcePath })).toEqual([]);
+    const replacement = inspector.instances().find(({ key }) => key === popupKey);
+    expect(replacement?.sourcePath).toBe(other.sourcePath);
+    expect(replacement?.mountIdentity).toBeDefined();
+    expect(replacement?.mountIdentity).not.toBe(popupKey);
+    expect(retire).toHaveBeenCalledTimes(2);
+    expect(retire).toHaveBeenCalledWith(popupKey);
+    expect(retire).not.toHaveBeenCalledWith(replacement?.mountIdentity);
+    expect(inspector.popups()).toEqual([popup]);
+    expect(popup.querySelector("[data-render-screen]")).not.toBe(originalScene);
+  });
+
   const invalidRoutes = [
     { effect: { kind: "changeScreen", screen: "Missing", window: "" }, code: "screen-not-in-bundle" },
     { effect: { kind: "changeScreen", screen: "Other", window: "Missing" }, code: "screen-window-not-found" },
