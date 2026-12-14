@@ -12,6 +12,7 @@ interface LineDecoration {
 // Relative to the stroke width, with the original endpoint at the centre.
 const arrowLengthFactor = 3;
 const arrowWidthFactor = 3;
+const emptyCircleInnerFactor = 0.6;
 
 function radians(degrees: number): number {
   return (degrees % 360) * Math.PI / 180;
@@ -49,7 +50,7 @@ function capPath(cap: LineEnd, point: RenderPoint, outward: RenderPoint, width: 
   const halfWidth = width * arrowWidthFactor / 2;
   if (cap === "circle" || cap === "empty-circle") {
     const circle = circlePath(point, halfWidth);
-    return cap === "circle" ? circle : `${circle} ${circlePath(point, halfWidth / 2)}`;
+    return cap === "circle" ? circle : `${circle} ${circlePath(point, width * emptyCircleInnerFactor)}`;
   }
 
   const halfLength = width * arrowLengthFactor / 2;
@@ -59,14 +60,8 @@ function capPath(cap: LineEnd, point: RenderPoint, outward: RenderPoint, width: 
   const tip = offset(point, outward, direction);
   const left = offset(base, normal, halfWidth);
   const right = offset(base, normal, -halfWidth);
-  const triangle = trianglePath(tip, left, right);
-  if (cap !== "empty-arrow") return triangle;
-
-  // Cut an inner triangle from the approximate outline using even-odd fill.
-  const innerBase = offset(point, outward, -halfLength * 2 / 3);
-  const innerTip = offset(point, outward, halfLength / 3);
-  return `${triangle} ${trianglePath(innerTip, offset(innerBase, normal, halfWidth / 2),
-    offset(innerBase, normal, -halfWidth / 2))}`;
+  if (cap !== "empty-arrow") return trianglePath(tip, left, right);
+  return `M ${pointText(left)} L ${pointText(tip)} L ${pointText(right)} L ${pointText(point)} Z`;
 }
 
 function pointDecoration(

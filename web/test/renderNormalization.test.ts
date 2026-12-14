@@ -415,18 +415,16 @@ describe("render models", () => {
   });
 
   it.each([[1, "empty-arrow"], [3, "reversed-arrow"], [5, "empty-circle"], [6, "circle"]])(
-    "flags line end %s as approximate and updates the diagnostic when a binding changes",
+    "normalizes measured line end %s without approximation diagnostics",
     (code, expected) => {
       const line = normalizeScreen(screen([
         node("line", "HmiLine", { EndType: code, LineWidth: 3 }),
       ]), languages).items[0]!;
-      const info = { code: "approximate-line-end", property: "EndType", severity: "info" };
-
       expect(line.style.lineEnd).toBe(expected);
-      expect(line.diagnostics).toMatchObject([info]);
+      expect(line.diagnostics).toEqual([]);
       const hiddenStroke = applyRenderProperties(line, { LineWidth: 0 });
       expect(hiddenStroke.style).toMatchObject({ lineEnd: expected, strokeWidth: 0 });
-      expect(hiddenStroke.diagnostics).toMatchObject([info]);
+      expect(hiddenStroke.diagnostics).toEqual([]);
       const linked = applyRenderProperties(hiddenStroke, { LineWidth: 3, EndType: 2, LineColor: "Blue" });
       expect(linked.style).toMatchObject({ lineEnd: "arrow", strokeWidth: 3, stroke: "#0000ff" });
       expect(linked.provenance.EndType).toBe("binding");

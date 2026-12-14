@@ -35,6 +35,24 @@ describe("line ends", () => {
     expect(tipY).toBeCloseTo(-offset);
   });
 
+  it("draws filled chevrons with their notches on the start and end points", () => {
+    const result = lineEnds(line({ style: { strokeWidth: 3, lineStart: "empty-arrow", lineEnd: "empty-arrow" } }));
+    expect(result).toEqual({
+      start: "M 4.5 -4.5 L -4.5 0 L 4.5 4.5 L 0 0 Z",
+      end: "M 21.5 4.5 L 30.5 0 L 21.5 -4.5 L 26 0 Z",
+    });
+  });
+
+  it("draws concentric rings with outer radius 1.5w and inner radius 0.6w", () => {
+    const result = lineEnds(line({ style: { strokeWidth: 3, lineStart: "empty-circle", lineEnd: "empty-circle" } }));
+    for (const [path, center] of [[result?.start, 0], [result?.end, 26]] as const) {
+      const edges = Array.from(path?.matchAll(/M ([\d.-]+) 0/g) ?? [], ([, edge]) => Number(edge));
+      expect(edges).toHaveLength(2);
+      expect(edges[0]).toBeCloseTo(center - 4.5);
+      expect(edges[1]).toBeCloseTo(center - 1.8);
+    }
+  });
+
   it("uses the nearest distinct polyline segments to orient both caps", () => {
     const result = lineEnds(line({
       kind: "polyline",

@@ -75,7 +75,7 @@ describe("script diagnostics", () => {
     return Array.from(host.querySelectorAll<HTMLElement>("[data-script-problem]"), (row) => row.dataset.scriptProblem);
   }
 
-  it("shows unmeasured line ends as info and omits fallback rows for the documented plain ends", () => {
+  it("omits fallback and approximation rows for supported line ends", () => {
     const faceplate = normalizeFaceplate({
       faceplate: { properties: { Width: 40, Height: 20 } },
       screenItems: [
@@ -89,9 +89,7 @@ describe("script diagnostics", () => {
     toggle(true);
     expect(host.textContent).not.toContain("StartType · no default yet");
     expect(host.textContent).not.toContain("EndType · no default yet");
-    const approximateRows = Array.from(host.querySelectorAll("li")).filter((row) => row.textContent?.includes("Approximate line end"));
-    expect(approximateRows).toHaveLength(1);
-    expect(approximateRows[0]?.dataset.severity).toBe("info");
+    expect(host.textContent).not.toContain("Approximate line end");
   });
 
   it("filters renderer and session script problems by severity and shows occurrence details", () => {

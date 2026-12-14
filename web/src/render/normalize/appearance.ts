@@ -24,7 +24,6 @@ const trimming = enumParser<RenderStyle["trim"]>([[0, "None", "none"], [1, "Char
 const textObjects = new Set<RenderKind>(["text", "button", "io", "symbolic-io"]);
 const plainBoxes = new Set<RenderKind>(["group", "faceplate", "window", "unsupported"]);
 const lineObjects = new Set<RenderKind>(["line", "polyline", "circular-arc", "elliptical-arc"]);
-export const approximateLineEndCode = "approximate-line-end";
 export const inferredIoFieldModeCode = "inferred-io-field-mode";
 // WinCC compiled a faceplate field configured as Input/output without exporting its mode.
 const inferredIoFieldMode: DefaultValue<string> = { value: "InputOutput", provenance: "inferred" };
@@ -117,14 +116,6 @@ function nonnegative(value: unknown): number | undefined {
   return parsed !== undefined && parsed >= 0 ? parsed : undefined;
 }
 
-function readLineEnd(props: RenderProperties, property: "StartType" | "EndType") {
-  const end = props.read(property, parseLineEnd, defaultLineEnd);
-  if (end !== "line" && end !== "arrow") {
-    props.diagnostics.push({ code: approximateLineEndCode, property, message: "Approximate line end.", severity: "info" });
-  }
-  return end;
-}
-
 function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKind): void {
   const { raw } = props;
   const isLine = lineObjects.has(kind);
@@ -152,8 +143,8 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
   }
   if (isLine) {
     style.lineCap = props.read("CapType", parseLineCap, defaultLineCap);
-    style.lineStart = readLineEnd(props, "StartType");
-    style.lineEnd = readLineEnd(props, "EndType");
+    style.lineStart = props.read("StartType", parseLineEnd, defaultLineEnd);
+    style.lineEnd = props.read("EndType", parseLineEnd, defaultLineEnd);
   }
   if (kind === "rectangle" || kind === "button") {
     style.radius = props.take("CornerRadius", nonnegative, style.radius,
