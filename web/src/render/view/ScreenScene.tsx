@@ -126,7 +126,7 @@ function IoFieldInput({ id, name, formatted, display, format, language, unit, di
           }
         }}
       />
-      {unit && <span>{unit}</span>}
+      {unit && <span className="render-io-input__unit">{unit}</span>}
       {error && <span className="render-io-input__error" role="alert" id={errorId}>{error}</span>}
     </div>
   );

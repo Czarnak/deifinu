@@ -27,7 +27,13 @@ test("inspects and compares a locally opened screen offline @smoke", async ({ pa
   const scene = await openDemo(page);
   const speed = scene.getByRole("textbox", { name: "Speed", exact: true });
   await expect(speed).toHaveValue("36.5");
-  await expect(scene.getByText("rpm", { exact: true })).toBeVisible();
+  const speedUnit = scene.getByText("rpm", { exact: true });
+  await expect(speedUnit).toBeVisible();
+  expect(await speedUnit.evaluate((unit) => {
+    const text = unit.ownerDocument.createRange();
+    text.selectNodeContents(unit);
+    return text.getClientRects().length;
+  })).toBe(1);
   const titleItem = scene.locator('[data-render-kind="text"]').filter({ hasText: "Mixer cell" });
   const treeTitle = page.getByRole("button", { name: "Heading", exact: true });
   await titleItem.click();

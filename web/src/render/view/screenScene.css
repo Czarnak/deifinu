@@ -71,14 +71,19 @@
 
 .render-io-input input {
   box-sizing: border-box;
+  flex: 1 1 0;
   min-width: 0;
-  width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: inherit;
+}
+
+.render-io-input__unit {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .render-io-input input:focus-visible {
