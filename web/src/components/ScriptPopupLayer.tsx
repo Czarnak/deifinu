@@ -4,7 +4,7 @@ import "./scriptPopupLayer.css";
 
 export interface ScriptPopupSurface {
   readonly key: string;
-  readonly sceneKey: string;
+  readonly sceneKey?: string;
   readonly caption: string;
   readonly left: number;
   readonly top: number;
@@ -35,7 +35,7 @@ export function ScriptPopupLayer({ popups, onClose }: {
                 )}
               </div>
             )}
-            <ScreenScene key={sceneKey} {...canvas} />
+            <ScreenScene key={sceneKey ?? key} {...canvas} />
           </section>
         );
       })}
