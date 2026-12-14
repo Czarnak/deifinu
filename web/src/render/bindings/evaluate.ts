@@ -140,6 +140,7 @@ function evaluateConverter(converter: Converter, input: unknown, dataType: strin
         matched, ...trace };
     }
   } else {
+    if (converter.rows.length === 0) return notEvaluated("Range has no mapping rows.", sample);
     const kind = typeof input === "string" && isTextType(dataType) ? "text" : isRealType(dataType) ? "real" : "integer";
     if (kind === "integer") {
       if (isUnsafeInteger(input)) return precisionLoss("The tag value", sample);

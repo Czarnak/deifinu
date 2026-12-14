@@ -37,6 +37,43 @@ describe("WinCC Unified expressions", () => {
     expect(evaluate(source)).toEqual({ ok: true, value });
   });
 
+  it.each([
+    ["'A' == 'B'", "", "", true],
+    ["'A' == 'B'", "A", "A", true],
+    ["'A' == 'B'", "A", "B", false],
+    [`'A' == "A"`, "A", "", true],
+    [`'A' == "A"`, "", "", false],
+  ])("evaluates %s with string samples %j and %j", (source, A, B, value) => {
+    expect(evaluate(source, { A, B })).toEqual({ ok: true, value });
+  });
+
+  it.each([
+    ['"a" != "A"', true],
+    ['"A " == "A"', false],
+    ['"" != 0', true],
+    ['"9007199254740993" != 9007199254740992', true],
+    ['9007199254740993 == 9007199254740993', true],
+    ['9007199254740993 != 9007199254740992', true],
+  ])("preserves text or numeric equality for %s", (source, value) => {
+    expect(evaluate(source)).toEqual({ ok: true, value });
+  });
+
+  it.each([
+    [`'DF_TextA' == "1"`, "1", true],
+    [`'DF_TextA' == "1"`, "01", false],
+    ["'DF_TextA' == 1", "1", true],
+    ["'DF_TextA' == 1", "01", false],
+  ])("evaluates %s for a WString containing %j", (source, DF_TextA, value) => {
+    expect(evaluate(source, { DF_TextA })).toEqual({ ok: true, value });
+  });
+
+  it("decodes doubled double quotes in a literal without collecting a tag dependency", () => {
+    const compiled = compileExpression('"A""B"');
+    if (!compiled.ok) throw new Error(compiled.message);
+    expect(compiled.expression.tags).toEqual([]);
+    expect(evaluateExpression(compiled.expression, () => undefined)).toEqual({ ok: true, value: 'A"B' });
+  });
+
   it("finds each dependency once in order and re-reads both export reference forms", () => {
     const ref = "@Enabled<local::12>@";
     const compiled = compileExpression(`'True' AND (${ref} OR 'Buffer[3].Count' > 2) AND 'True'`);
@@ -107,7 +144,7 @@ describe("WinCC Unified expressions", () => {
     ["'A", "unterminated tag"],
     ["''", "empty tag"],
     ["@A<address>", "invalid faceplate reference"],
-    ['"Status"', "unsupported string literal"],
+    ['"Status', "unterminated string literal"],
     ["UNKNOWN('A')", "unknown operator"],
     ["AND8(1)", "expected ','"],
     ["NOT16(1,2)", "expected ')'"],

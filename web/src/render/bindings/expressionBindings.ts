@@ -2,7 +2,7 @@ import { bindingField } from "./bindingField";
 import { compileExpression, evaluateExpression, expressionTruth, type CompiledExpression } from "./expression";
 import type { TagLookup, TagSample } from "./evaluate";
 import { rowFlash, type FlashPattern } from "./flashValues";
-import { integerPrecisionLoss, isUnsafeIntegerValue } from "./scalarValues";
+import { integerPrecisionLoss, integerValue, integerWidth, isUnsafeIntegerValue } from "./scalarValues";
 import { record, stringValue } from "./tagValues";
 
 export interface ExpressionRow {
@@ -59,7 +59,14 @@ export function evaluateExpressionBinding(binding: ResolvableExpression, tags: T
   const unsafe = reads.find(({ dataType, value }) => isUnsafeIntegerValue(dataType, value));
   if (unsafe) return { ...integerPrecisionLoss("The tag value"), tag: unsafe, reads };
 
-  const evaluate = (expression: CompiledExpression) => evaluateExpression(expression, (name) => samples.get(name)?.value);
+  const evaluate = (expression: CompiledExpression) => evaluateExpression(expression, (name) => {
+    const sample = samples.get(name);
+    // A bare tag expression still returns the stored value, including exact decimal text for display.
+    if (expression.root.kind === "tag" || typeof sample?.value !== "string" || integerWidth(sample.dataType) === undefined) {
+      return sample?.value;
+    }
+    return integerValue(sample.value) ?? sample.value;
+  });
   if (binding.kind === "expression-value") {
     const result = evaluate(binding.expression);
     return result.ok ? { status: "resolved" as const, value: result.value, reads }

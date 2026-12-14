@@ -12,7 +12,7 @@ const precedence = {
 type Binary = keyof typeof precedence;
 type Unary = "NOT" | "-" | "+";
 type Node =
-  | { kind: "literal"; value: boolean | Numeric }
+  | { kind: "literal"; value: ExpressionValue }
   | { kind: "tag"; reference: string }
   | { kind: "unary"; operator: Unary; operand: Node }
   | { kind: "binary"; operator: Binary; left: Node; right: Node }
@@ -24,7 +24,7 @@ export interface CompiledExpression {
 }
 
 type Token = {
-  kind: "number" | "word" | "tag" | "symbol" | "end";
+  kind: "number" | "string" | "word" | "tag" | "symbol" | "end";
   text: string;
   column: number;
 };
@@ -34,7 +34,7 @@ class ExpressionError extends Error {}
 class Parser {
   readonly tags = new Set<string>();
   private readonly lexer =
-    /\s+|(?<number>0x[\da-f]+|0b[01]+|0o[0-7]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)|(?<tag>'(?:[^']|'')*'|@[^<>@]+<[^<>]+>@)|(?<word>[a-z][a-z0-9_]*)|[<>!=]=|[<>+*/^%(),-]/iy;
+    /\s+|(?<number>0x[\da-f]+|0b[01]+|0o[0-7]+|(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)|(?<tag>'(?:[^']|'')*'|@[^<>@]+<[^<>]+>@)|(?<string>"(?:[^"]|"")*")|(?<word>[a-z][a-z0-9_]*)|[<>!=]=|[<>+*/^%(),-]/iy;
   private token: Token;
 
   constructor(private readonly source: string) {
@@ -72,6 +72,7 @@ class Parser {
       if (value === undefined) this.fail("number is out of range", token);
       return { kind: "literal", value };
     }
+    if (kind === "string") return { kind: "literal", value: text.slice(1, -1).replaceAll('""', '"') };
     if (text === "TRUE" || text === "FALSE") return { kind: "literal", value: text === "TRUE" };
     if (text === "+" || text === "-") return { kind: "unary", operator: text, operand: this.parseOperand() };
     if (text === "(") return this.parseGroup();
@@ -123,13 +124,14 @@ class Parser {
         const char = this.source[offset];
         const description = char === "'" ? "unterminated tag reference"
           : char === "@" ? "invalid faceplate reference"
-          : char === '"' ? "unsupported string literal"
+          : char === '"' ? "unterminated string literal"
           : `unexpected character "${char}"`;
         throw new ExpressionError(`At column ${column}, ${description}.`);
       }
       const text = match[0];
       if (match.groups?.number) return { kind: "number", text, column };
       if (match.groups?.tag) return { kind: "tag", text, column };
+      if (match.groups?.string) return { kind: "string", text, column };
       if (match.groups?.word) return { kind: "word", text: text.toUpperCase(), column };
       if (!/^\s/.test(text)) return { kind: "symbol", text, column };
     }
@@ -237,6 +239,19 @@ function evaluateBinary(operator: Binary, left: ExpressionValue, right: Expressi
     case "AND": return truth(left) && truth(right);
     case "OR": return truth(left) || truth(right);
     case "XOR": return truth(left) !== truth(right);
+    case "==":
+    case "!=": {
+      let equal: boolean;
+      if (typeof left === "string" || typeof right === "string") {
+        // WinCC distinguishes the spelling "01" from both "1" and numeric 1.
+        equal = String(left) === String(right);
+      } else {
+        const a = requireNumeric(left);
+        const b = requireNumeric(right);
+        equal = a <= b && a >= b;
+      }
+      return operator === "==" ? equal : !equal;
+    }
   }
   const a = requireNumeric(left);
   const b = requireNumeric(right);
@@ -245,8 +260,6 @@ function evaluateBinary(operator: Binary, left: ExpressionValue, right: Expressi
     case ">=": return a >= b;
     case "<": return a < b;
     case "<=": return a <= b;
-    case "==": return a <= b && a >= b;
-    case "!=": return a < b || a > b;
   }
   const x = Number(a);
   const y = Number(b);

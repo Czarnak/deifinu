@@ -97,6 +97,18 @@ describe('bindings at rest', () => {
     expect(result.results?.BorderColor).toMatchObject({ status: 'resolved', strategy: 'converter-default' });
   });
 
+  it('keeps the static value when a Range converter has no rows even if it supplies a default', () => {
+    const result = resolver({
+      dialect: 'screen', sourcePath, bindings: [], raw: { Dynamics: {
+        BackColor: { ObjectType: 'HmiTagDynamic', Tag: 'Measurement', ValueConverter: 'Range' },
+      } }, converters: { Range: {
+        ConditionType: 'Range', 'Default AS Color': '0xFF0000FF', Entries: {},
+      } },
+    });
+    expect(result.overrides).toEqual({});
+    expect(result.results?.BackColor).toMatchObject({ status: 'unresolved', code: 'binding-not-evaluated' });
+  });
+
   it('distinguishes adjacent wide integer values in ordered inclusive and one-sided ranges', () => {
     const binding = { kind: 'tag', name: 'Counter', converter: { kind: 'range', rows: [
       { to: '-9223372036854775808', value: 'signed min' },
@@ -167,6 +179,25 @@ describe('bindings at rest', () => {
     expect(result.results?.Visible).toMatchObject({ status: 'unresolved', code: 'binding-precision-loss',
       reads: [{ name: 'Counter', dataType: 'LInt' }], tag: { name: 'Counter', dataType: 'LInt' } });
     expect(result.overrides).not.toHaveProperty('Visible');
+  });
+
+  it('compares exact wide integer tags numerically while preserving WString spelling', () => {
+    const wide = '9223372036854775808';
+    const store = new TagStore([{ path: 'source/Device/HMI tags/Demo.hmi.yml', name: 'Demo', tags: [
+      { name: 'Flags', dataType: 'LWord', startValue: wide, members: [] },
+      { name: 'Caption', dataType: 'WString', startValue: '01', members: [] },
+    ] }], 'en-US');
+    const result = createLiveResolver(store).resolve({
+      dialect: 'screen', sourcePath, bindings: [], converters: {}, raw: { Dynamics: {
+        Exact: { ObjectType: 'HmiExpressionDynamic', Expression: "'Flags' == 2 ^ 63" },
+        Adjacent: { ObjectType: 'HmiExpressionDynamic', Expression: "'Flags' == 9223372036854775809" },
+        Caption: { ObjectType: 'HmiExpressionDynamic', Expression: "'Caption' == 1" },
+        Text: { ObjectType: 'HmiExpressionDynamic', Expression: "'Flags'" },
+      } },
+    }, undefined, () => {});
+
+    expect(result.overrides).toEqual({ Exact: true, Adjacent: false, Caption: false, Text: wide });
+    expect(result.results?.Exact).toMatchObject({ reads: [{ name: 'Flags', dataType: 'LWord', value: wide }] });
   });
 
   it('diagnoses a legacy unsafe integer used by an explicitly tagged resource list', () => {
@@ -277,7 +308,9 @@ describe('bindings at rest', () => {
         elementId: 1, type: 'HmiRectangle', properties: { Width: 20, Height: 20, BackColor: 4294967295 },
         dynamics: { BackColor: {
           dynamicType: 'TagDynamic', tagDynamic: { tag: { name: 'Local' } },
-          valueConverter: { mappingTable: { conditionType: 'Range', defaultValue: 4278190080 } },
+          valueConverter: { mappingTable: { conditionType: 'Range', defaultValue: 4278190080,
+            mappingEntry: [{ from: 1, to: 1, value: 4278255360 }],
+          } },
         } },
       }],
     };
