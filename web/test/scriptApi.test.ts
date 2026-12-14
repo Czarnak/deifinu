@@ -81,6 +81,16 @@ describe("the shared script API table", () => {
     expect(classifyScriptApi("Tags.SysFct.UpdateTag", "call", "faceplate").classification).toBe("not-simulated");
   });
 
+  it("allows only the UI namespace reads and focus call needed by a faceplate", () => {
+    expect(classifyScriptApi("HMIRuntime.UI", "read", "faceplate")).toMatchObject({ namespace: true });
+    expect(classifyScriptApi("UI.SysFct", "read", "faceplate")).toMatchObject({ namespace: true });
+    expect(classifyScriptApi("UI.SysFct.SetFocusOnElement", "call", "faceplate").classification).toBe("tier1");
+    expect(classifyScriptApi("UI.SysFct.SetFocusOnElement", "write", "faceplate").classification).toBe("gap");
+    expect(classifyScriptApi("UI.SysFct", "call", "faceplate").classification).toBe("gap");
+    expect(classifyScriptApi("UI.SysFct.OpenScreenInPopup", "call", "faceplate").classification).toBe("gap");
+    expect(classifyScriptApi("UI.SysFct.LogOff", "call", "faceplate").classification).toBe("gap");
+  });
+
   it("keeps faceplate interface names out of the classified path and permits reads only", () => {
     expect(classifyScriptApi("Faceplate.Properties.Example", "read")).toMatchObject({
       path: "Faceplate.Properties.*", classification: "tier1",

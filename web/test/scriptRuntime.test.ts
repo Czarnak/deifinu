@@ -471,6 +471,23 @@ describe("Tier 1 script runtime", () => {
     expect(result.effects.problems).toEqual([]);
   });
 
+  it("returns success and records placement-relative focus from a faceplate script", () => {
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("faceplate");
+    const { HMIRuntime } = context.globals;
+    const result = context.run(slice, () => {
+      HMIRuntime.Trace("before");
+      const code = HMIRuntime.UI.SysFct.SetFocusOnElement("InnerField");
+      HMIRuntime.Trace(`code=${code}`);
+      return code;
+    });
+
+    expect(result).toMatchObject({ ok: true, value: 0, effects: {
+      ui: [{ kind: "focus", path: "InnerField" }],
+      traces: [{ message: "before" }, { message: "code=0" }],
+      problems: [],
+    } });
+  });
+
   it("reports screen transitions, pop-ups, language and focus as ordered worker intents", () => {
     const { context } = fixture();
     const { UI, HMIRuntime } = context.globals;
@@ -523,7 +540,7 @@ describe("Tier 1 script runtime", () => {
     const { store, context } = fixture();
     const faceplate = createScriptRuntime({ store }).createContext("faceplate");
     const denied = faceplate.run(slice, () => faceplate.globals.UI.SysFct.ChangeScreen("Overview", ""));
-    expect(denied).toMatchObject({ ok: false, error: { path: "HMIRuntime.UI.SysFct" }, effects: { ui: [] } });
+    expect(denied).toMatchObject({ ok: false, error: { path: "HMIRuntime.UI.SysFct.ChangeScreen" }, effects: { ui: [] } });
 
     const obsolete = context.run(slice, () => {
       const sys = context.globals.UI.SysFct as unknown as Readonly<Record<string, unknown>>;

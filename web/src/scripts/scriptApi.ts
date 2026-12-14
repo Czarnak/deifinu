@@ -169,7 +169,9 @@ export function classifyScriptApi(
   const path = canonicalScriptApiPath(input).replace(/^Faceplate\.Properties\.[^.]+$/, "Faceplate.Properties.*");
   if (context === "faceplate" && (path === "Tags.SysFct.ChangeDBName" ||
       /^HMIRuntime\.UI\.(?:SysFct|UserManagement\.SysFct)(?:\.|$)/.test(path))) {
-    return { path, operation, classification: "gap" };
+    const focusNamespace = operation === "read" && path === "HMIRuntime.UI.SysFct";
+    const focusCall = operation === "call" && path === "HMIRuntime.UI.SysFct.SetFocusOnElement";
+    if (!focusNamespace && !focusCall) return { path, operation, classification: "gap" };
   }
   const rule = table.get(`${operation} ${path}`) ?? (operation === "read" ? namespaces.get(path) : undefined);
   if (rule) return rule;
