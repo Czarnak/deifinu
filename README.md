@@ -114,7 +114,9 @@ Faceplate libraries are large and keep growing, so faceplates are **translated a
 
 An **API usage inventory** parses every script in the library and lists which runtime API calls are used. It decides what the mock runtime implements first, and reports when a new faceplate uses an API the mock does not support yet. Unsupported calls **throw loudly**; they never silently "work".
 
-A default script tag write becomes visible to `Tags().Read()` when the current handler slice ends. Use `hmiWriteWait` when the same slice needs to read back the write. A synchronous loop that polls for a pending value can run until the script watchdog stops it.
+A default script tag write becomes visible to cached reads when the current handler slice ends. Supported tag system functions flush pending writes immediately. Use `hmiWriteWait` or `hmiReadDirect` when the same slice needs the committed value. A synchronous loop that polls for a pending value can run until the script watchdog stops it.
+
+Deifinu coalesces pending runs of each tag trigger. WinCC can schedule a trigger for each write, so trace counts and ordering can differ. Automatic scripts also track reads they make through helpers and computed tag names, which WinCC may omit from its trigger subscriptions. Bad-quality hatching and `TagSet.WriteAsync` are deferred.
 
 ---
 
