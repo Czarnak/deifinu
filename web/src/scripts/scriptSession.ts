@@ -177,7 +177,7 @@ const problemLimit = 2_000;
 const traceLimit = 2_000;
 
 const warnings = new Set(["unresolved-tag", "invalid-tag-value", "own-trigger-write", "script-invocations-dropped"]);
-const info = new Set(["not-simulated", "ui-call-ignored", "tag-write-conversion-ignored"]);
+const info = new Set(["not-simulated", "ui-call-ignored", "tag-write-conversion-ignored", "invalid-line-end-write"]);
 const stoppedCodes = new Set([
   "script-compilation-error", "script-error", "script-worker-timeout", "script-worker-error", "script-mirror-diverged",
   "script-item-write-rejected", "script-ui-effect-rejected",

@@ -480,7 +480,13 @@ export function createScriptRuntime(options: RuntimeOptions) {
             const itemWrites = current().effects.itemWrites;
             if (!item || !itemWrites || !apply(nativeIncludes, item.writable, [property])) return unavailable(member);
             const canonical = normalizeScriptItemWrite(property, value);
-            if (canonical === undefined) throw new TypeError(`Invalid value for ${member}.`);
+            if (canonical === undefined) {
+              if (property === "StartType" || property === "EndType") {
+                trackProblem("invalid-line-end-write", `Kept the previous value of ${member}.`);
+                return;
+              }
+              throw new TypeError(`Invalid value for ${member}.`);
+            }
             item.values[property] = canonical;
             append(itemWrites, { nodeId: item.nodeId, property, value: canonical });
           };

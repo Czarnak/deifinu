@@ -382,6 +382,41 @@ describe("script item overrides", () => {
     expect(scene.byId.get("group")?.item.provenance.Visible).not.toBe("script");
   });
 
+  it("holds the last rendered line end through invalid tag values and clears the note on recovery", () => {
+    const renderScreen = makeScreen("Test", [node("line", { objectType: "HmiLine", properties: {
+      Dynamics: { EndType: { ObjectType: "HmiTagDynamic", Tag: "Marker" } },
+    } })]);
+    const store = new TagStore([{ path: "source/Station/Panel/TagTables/Globals.tagtable.hmi.yml", name: "Globals",
+      tags: [{ name: "Marker", dataType: "Int", startValue: 0, members: [] }] }], "en-US");
+    const resolver = createLiveResolver(store);
+    const model = { screens: [renderScreen], faceplates: new Map() };
+    let scene = buildViewScene(renderScreen, model, entries, undefined, undefined, { resolver });
+    const ref = { scope: store.screenScope(renderScreen.sourcePath), path: "Marker" };
+    store.subscribe((refs) => { scene = updateViewScene(scene, model, entries, undefined, resolver, refs); });
+    const change = (value: number) => {
+      expect(store.write(ref, value)).toEqual({ ok: true });
+      return scene.byId.get("line")!.item;
+    };
+    const note = { code: "invalid-enum-value", property: "EndType", severity: "info" };
+    expect(change(3).style.lineEnd).toBe("reversed-arrow");
+    const firstInvalid = change(4);
+    expect(firstInvalid.style.lineEnd).toBe("reversed-arrow");
+    expect(firstInvalid.provenance.EndType).toBe("binding");
+    expect(firstInvalid.diagnostics).toContainEqual(expect.objectContaining(note));
+    expect(change(6).style.lineEnd).toBe("circle");
+    expect(change(7).style.lineEnd).toBe("circle");
+    expect(change(0)).toMatchObject({ style: { lineEnd: "line" }, diagnostics: [] });
+
+    scene = updateViewScene(scene, model, entries, undefined, resolver, [], undefined, ["line"], new Map([
+      ["line", { sourcePath: renderScreen.sourcePath, values: { EndType: 2 } }],
+    ]));
+    const afterScript = change(4);
+    expect(afterScript.style.lineEnd).toBe("arrow");
+    expect(afterScript.provenance.EndType).toBe("script");
+    expect(afterScript.diagnostics).toContainEqual(expect.objectContaining(note));
+    expect(change(6)).toMatchObject({ style: { lineEnd: "circle" }, diagnostics: [] });
+  });
+
   it("retains script-written line ends and packed colors while a bound shaft is hidden", () => {
     const renderScreen = makeScreen("Test", [node("line", { objectType: "HmiLine", properties: {
       Dynamics: { LineWidth: { ObjectType: "HmiTagDynamic", Tag: "Weight" } },

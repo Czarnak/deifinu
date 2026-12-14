@@ -145,8 +145,8 @@ function shapeStyle(props: RenderProperties, style: RenderStyle, kind: RenderKin
   }
   if (isLine) {
     style.lineCap = props.read("CapType", parseLineCap, defaultLineCap);
-    style.lineStart = props.read("StartType", parseLineEnd, defaultLineEnd);
-    style.lineEnd = props.read("EndType", parseLineEnd, defaultLineEnd);
+    style.lineStart = props.readEnum("StartType", parseLineEnd, defaultLineEnd);
+    style.lineEnd = props.readEnum("EndType", parseLineEnd, defaultLineEnd);
   }
   if (kind === "rectangle" || kind === "button") {
     style.radius = props.take("CornerRadius", nonnegative, style.radius,

@@ -56,6 +56,11 @@ const demo = screen("Demo", "Screens", [{
   id: "Window", name: "Window", objectType: "HmiScreenWindow", kind: "item", visible: true,
   properties: { Screen: "Initial" }, faceplateType: null,
   geometry: { kind: "box", x: 0, y: 0, width: 100, height: 60, points: null }, children: [],
+}, {
+  id: "BoundLine", name: "BoundLine", objectType: "HmiLine", kind: "item", visible: true,
+  properties: { X1: 0, Y1: 0, X2: 30, Y2: 0,
+    Dynamics: { EndType: { ObjectType: "HmiTagDynamic", Tag: "Marker" } } },
+  faceplateType: null, geometry: null, children: [],
 }, ...scriptItems()]);
 const other = screen("Other", "Screens", scriptItems());
 const remoteDuplicate = screen("Duplicate", "Screens/Remote");
@@ -63,9 +68,13 @@ const screens = [demo, screen("Initial"), other, screen("Duplicate"), remoteDupl
 const languages = ["en-US", "de-DE"];
 const demoOrigin = { instanceKey: rootScriptInstance, sourcePath: demo.sourcePath };
 const enabledTag = { scope: "", path: "Enabled" };
+const markerTag = { scope: "", path: "Marker" };
 const tagTables: BundleTagTable[] = [{
   name: "Tags", path: "Tags.hmi.yml",
-  tags: [{ name: enabledTag.path, dataType: "Bool", startValue: "false", members: [] }],
+  tags: [
+    { name: enabledTag.path, dataType: "Bool", startValue: "false", members: [] },
+    { name: markerTag.path, dataType: "Int", startValue: 0, members: [] },
+  ],
 }];
 
 function scriptItems(): ScreenNode[] {
@@ -156,6 +165,24 @@ describe("ScreenInspector script routing", () => {
     const root = inspector.instances().find(({ key }) => key === rootScriptInstance);
     return root?.snapshotItems?.("Window")?.items.find(({ name }) => name === "Window")?.values.Screen;
   }
+
+  it("retains an invalid bound marker's previous value across a preview rebuild", () => {
+    const lineStyle = () => recordedScenes.get(demo.sourcePath)?.scene.byId.get("BoundLine")?.item.style.lineEnd;
+    flushSync(() => { expect(inspector.store.write(markerTag, 3).ok).toBe(true); });
+    flushSync(() => { expect(inspector.store.write(markerTag, 4).ok).toBe(true); });
+    expect(lineStyle()).toBe("reversed-arrow");
+
+    const preview = inspector.mount.querySelector<HTMLSelectElement>('select[aria-label="Preview"]');
+    if (!preview) throw new Error("ScreenInspector did not render the Preview control.");
+    flushSync(() => {
+      preview.value = "at-rest";
+      preview.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(preview.value).toBe("at-rest");
+    expect(lineStyle()).toBe("reversed-arrow");
+    flushSync(() => { expect(inspector.store.write(markerTag, 6).ok).toBe(true); });
+    expect(lineStyle()).toBe("circle");
+  });
 
   it("reports the screen name to scripts after a script changes a screen window", () => {
     expect(windowScreen()).toBe("Initial");

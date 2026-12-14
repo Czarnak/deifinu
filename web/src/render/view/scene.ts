@@ -7,6 +7,7 @@ import { styleDefaults } from "../defaults";
 import {
   applyRenderProperties,
   applyScriptItemProperties,
+  invalidEnumValueCode,
   bindingInput,
   type RawProperties,
   type RenderDiagnostic,
@@ -115,6 +116,7 @@ interface ViewDependencies {
 interface LiveViewOptions {
   resolver: LiveResolver;
   previous?: ViewScene;
+  lastRendered?: ViewScene;
   dirty?: ReadonlySet<string>;
   phases?: FlashPhases;
   scriptOverrides?: ScriptItemOverrides;
@@ -197,7 +199,8 @@ function retainScriptWrites(writes: RawProperties, former: RenderItem, item: Ren
   const retained = entries.filter(([property]) => {
     const binding = item.bindingResults?.[property];
     if (binding?.status !== "resolved" || binding.strategy === "script") return true;
-    if (item.diagnostics.some((issue) => issue.property === property && issue.code === "invalid-property")) return true;
+    if (item.diagnostics.some((issue) => issue.property === property &&
+      (issue.code === "invalid-property" || issue.code === invalidEnumValueCode))) return true;
     const previous = former.bindingResults?.[property];
     return previous?.status === "resolved" && Object.is(previous.value, binding.value);
   });
@@ -252,7 +255,7 @@ export function prepareBundleTagAliases(model: RenderModel, resolver: LiveResolv
 }
 
 function applyInterface(item: RenderItem, scope: FaceplateScope, resolveAtRest?: AtRestResolver,
-  liveResult?: ResolvedRenderProperties): RenderItem {
+  liveResult?: ResolvedRenderProperties, lastRendered?: RenderItem): RenderItem {
   const { interfaceValues, tags } = scope;
   const rest = liveResult ?? (tags && resolveAtRest?.(bindingInput(item, tags.localTags), tags.context));
   const overrides = new Map(Object.entries(rest?.overrides ?? {}));
@@ -272,7 +275,8 @@ function applyInterface(item: RenderItem, scope: FaceplateScope, resolveAtRest?:
     }
   }
   if (!overrides.size && !diagnostics.length && !rest?.results) return item;
-  return applyRenderProperties(item, Object.fromEntries(overrides), diagnostics, rest?.results);
+  return applyRenderProperties(item, Object.fromEntries(overrides), diagnostics, rest?.results,
+    lastRendered ? { lastRendered } : undefined);
 }
 
 const imageTypes: Readonly<Record<string, string>> = {
@@ -372,9 +376,10 @@ export function buildViewScene(
       }
       if (path.length) embeddedItems++;
       const id = path.length ? JSON.stringify([...path, original.id]) : original.id;
-      const former = live?.previous?.byId.get(id);
-      const reusable = former && former.item.sourcePath === original.sourcePath && former.item.raw === original.raw
+      const former = (live?.previous ?? live?.lastRendered)?.byId.get(id);
+      const sameItem = former && former.item.sourcePath === original.sourcePath && former.item.raw === original.raw
         && former.tagScope === tagScope ? former : undefined;
+      const reusable = live?.previous ? sameItem : undefined;
       let item = original;
       if (live) {
         if (reusable && !live.dirty?.has(id)) {
@@ -390,8 +395,9 @@ export function buildViewScene(
               scriptValues && ((property) => Object.hasOwn(scriptValues, property) ? scriptValues[property] : undefined),
               live.scriptsRunning);
             rememberReads(id, reads);
-            item = scope ? applyInterface(original, scope, undefined, resolved)
-              : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results);
+            item = scope ? applyInterface(original, scope, undefined, resolved, sameItem?.item)
+              : applyRenderProperties(original, resolved.overrides, resolved.diagnostics, resolved.results,
+                sameItem ? { lastRendered: sameItem.item } : undefined);
           }
           const script = live.scriptOverrides?.get(id);
           if (script?.sourcePath === original.sourcePath) {

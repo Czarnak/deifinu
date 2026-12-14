@@ -389,9 +389,10 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
   let scriptResults: ScriptResults = new Map();
   let scriptsRunning = false;
   let phases = firstFlashPhases;
-  const build = () => renderScreen && model
+  const build = (lastRendered?: ViewScene) => renderScreen && model
     ? buildViewScene(renderScreen, model, entries, resolveProperties, preview, live && {
       resolver: live, scriptOverrides, scriptResults, scriptsRunning, phases,
+      ...(lastRendered && { lastRendered }),
       ...(surfaceKey !== rootScriptInstance && { instanceNamespace: tagNamespace }),
     })
     : undefined;
@@ -441,12 +442,12 @@ function sceneSession(renderScreen: RenderScreen | undefined, model: RenderModel
     setPreview(next: ViewPreview) {
       if (detached || next === preview) return;
       preview = next;
-      publish(build());
+      publish(build(scene));
     },
     setScriptsRunning(next: boolean) {
       if (detached || next === scriptsRunning) return;
       scriptsRunning = next;
-      publish(build());
+      publish(build(scene));
     },
     setPhases(next: FlashPhases) {
       phases = next;

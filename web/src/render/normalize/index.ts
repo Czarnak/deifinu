@@ -39,6 +39,7 @@ import {
 } from "./values";
 
 export type * from "./types";
+export { invalidEnumValueCode } from "./properties";
 export { parseColor, parseFont } from "./values";
 
 const kinds: Readonly<Record<string, RenderKind>> = {
@@ -359,8 +360,9 @@ export function applyRenderProperties(
   overrides: RawProperties,
   diagnostics: readonly RenderDiagnostic[] = [],
   results?: RenderItem["bindingResults"],
-  overrideSource: "binding" | "script" = "binding",
+  options: { source?: "binding" | "script"; lastRendered?: RenderItem } = {},
 ): RenderItem {
+  const { source: overrideSource = "binding", lastRendered } = options;
   if (
     Object.keys(overrides).length === 0 &&
     diagnostics.length === 0 &&
@@ -414,6 +416,7 @@ export function applyRenderProperties(
     reset,
     measuredDefaultsFor(item.dialect, item.objectType),
     overrideSource,
+    lastRendered,
   );
   const context = itemContexts.get(item);
   const appearance = normalizeAppearance(
@@ -534,7 +537,7 @@ export function applyScriptItemProperties(item: RenderItem, writes: RawPropertie
     }
     overrides.set(property, scriptItemRenderValue(property, value));
   }
-  return applyRenderProperties(item, Object.fromEntries(overrides), diagnostics, undefined, "script");
+  return applyRenderProperties(item, Object.fromEntries(overrides), diagnostics, undefined, { source: "script" });
 }
 
 function screenBackground(

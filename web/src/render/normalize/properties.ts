@@ -2,6 +2,12 @@ import { neutral, type DefaultValue } from "../defaults";
 import type { Provenance, RawProperties, RenderDiagnostic } from "./types";
 
 type Parser<T> = (value: unknown) => T | undefined;
+type EffectiveProperties = {
+  effective: RawProperties;
+  provenance: Readonly<Record<string, Provenance>>;
+};
+
+export const invalidEnumValueCode = "invalid-enum-value";
 
 export class RenderProperties {
   readonly effective: Record<string, unknown>;
@@ -12,14 +18,12 @@ export class RenderProperties {
     readonly raw: RawProperties,
     readonly overrides: RawProperties,
     diagnostics: readonly RenderDiagnostic[],
-    previous?: {
-      effective: RawProperties;
-      provenance: Readonly<Record<string, Provenance>>;
-    },
+    previous?: EffectiveProperties,
     readonly resetProperties?: ReadonlySet<string>,
     /** The measured TIA Portal defaults of the object's type, tried before the fallback. */
     readonly measured: RawProperties = {},
     readonly overrideSource: Extract<Provenance, "binding" | "script"> = "binding",
+    readonly lastRendered?: EffectiveProperties,
   ) {
     this.effective = { ...previous?.effective };
     this.provenance = { ...previous?.provenance };
@@ -32,6 +36,7 @@ export class RenderProperties {
     fallback: DefaultValue<T>,
     source: unknown = this.raw[key],
     aliases: readonly string[] = [],
+    holdLastValue = false,
   ): T {
     const keys = [key, ...aliases];
     const overrideKey = keys.find((candidate) =>
@@ -48,19 +53,22 @@ export class RenderProperties {
       overrideKey === undefined ? source : this.overrides[overrideKey];
     const value = parse(candidate);
     if (value !== undefined) {
-      for (let index = this.diagnostics.length - 1; index >= 0; index--) {
-        if (
-          this.diagnostics[index]?.property === key &&
-          this.diagnostics[index]?.code === "invalid-property"
-        ) {
-          this.diagnostics.splice(index, 1);
-        }
-      }
+      this.#clearInvalid(key);
       return this.store(
         key,
         value,
         overrideKey === undefined ? "explicit" : this.overrideSource,
       );
+    }
+    if (holdLastValue && overrideKey !== undefined) {
+      const prior = this.lastRendered ?? this;
+      const provenance = prior.provenance[key];
+      if (provenance !== undefined && Object.hasOwn(prior.effective, key)) {
+        this.#clearInvalid(key);
+        this.diagnostics.push({ code: invalidEnumValueCode, property: key, severity: "info",
+          message: `Kept the previous value of ${key}.` });
+        return this.store(key, prior.effective[key] as T, provenance);
+      }
     }
     if (candidate !== undefined && candidate !== null) {
       this.diagnostics.push({
@@ -76,6 +84,20 @@ export class RenderProperties {
       : undefined;
     if (measured !== undefined) return this.store(key, measured, "measured");
     return this.store(key, fallback.value, fallback.provenance);
+  }
+
+  readEnum<T>(key: string, parse: Parser<T>, fallback: DefaultValue<T>): T {
+    return this.read(key, parse, fallback, undefined, [], true);
+  }
+
+  #clearInvalid(key: string) {
+    for (let index = this.diagnostics.length - 1; index >= 0; index--) {
+      const issue = this.diagnostics[index];
+      if (issue?.property === key && (issue.code === "invalid-property" ||
+        issue.code === invalidEnumValueCode && this.overrideSource !== "script")) {
+        this.diagnostics.splice(index, 1);
+      }
+    }
   }
 
   take<T>(

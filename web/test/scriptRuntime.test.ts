@@ -710,6 +710,22 @@ describe("Tier 1 script runtime", () => {
     ] } });
   });
 
+  it.each([4, 7, "abc"])("keeps the previous line end when a script assigns %s", (invalid) => {
+    const itemSlice = { ...slice, items: createScriptItemView({ items: [{
+      nodeId: "line", name: "Line", values: { EndType: 2 }, writable: ["EndType"],
+    }] }) };
+    const context = createScriptRuntime({ store: new TagStore(tables) }).createContext("screen");
+    const screen = context.globals.Screen as { Items(name: string): { EndType: number | string } };
+    const report = context.run(itemSlice, () => {
+      const line = screen.Items("Line");
+      line.EndType = invalid;
+      return line.EndType;
+    });
+    expect(report).toMatchObject({ ok: true, value: 2, effects: { itemWrites: [], problems: [
+      { code: "invalid-line-end-write", message: expect.stringContaining("EndType") },
+    ] } });
+  });
+
   it("refuses an item write outside that item's writable properties", () => {
     const itemSlice = { ...slice, items: createScriptItemView({
       itemId: "root/control",
