@@ -40,6 +40,24 @@ jobs:
       - name: Verify reference stubs
         run: pwsh -NoProfile -File scripts/verify-reference-stubs.ps1 -Configuration Release
 
+      - name: Setup Node 24 for the embedded UI and producer contract
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build the embedded web UI
+        working-directory: web
+        run: npm run build
+
+      - name: Generate the embedded web notices
+        run: node scripts/generate-distribution-notices.mjs web
+
       - name: Build
         run: dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
 
@@ -54,6 +72,25 @@ jobs:
               ./scripts/verify-worker-lock.ps1 -Baseline $env:WORKER_BASELINE
           }
 
+      - name: Verify binary copyright and generate desktop notices
+        shell: pwsh
+        run: |
+          $props = [xml](Get-Content -LiteralPath 'Directory.Build.props' -Raw)
+          $copyright = $props.SelectSingleNode('/Project/PropertyGroup/Copyright').InnerText
+          $binaries = @(
+              'src/Deifinu.App/bin/Release/net10.0-windows/Deifinu.exe'
+              'src/Deifinu.Cli/bin/Release/net10.0-windows/deifinu-cli.exe'
+              'src/Deifinu.App/bin/Release/net10.0-windows/worker/Deifinu.Worker.exe'
+              'src/Deifinu.App/bin/Release/net10.0-windows/worker/Deifinu.Contracts.dll'
+          )
+          foreach ($binary in $binaries) {
+              if ((Get-Item -LiteralPath $binary).VersionInfo.LegalCopyright -cne $copyright) {
+                  throw "Copyright differs in $binary"
+              }
+          }
+          node scripts/generate-distribution-notices.mjs desktop
+          exit $LASTEXITCODE
+
       # dotnet reads these two variables as MSBuild properties, so a TRX file is written
       # for the upload step while the command stays the same as in CONTRIBUTING.md.
       - name: Test
@@ -61,17 +98,6 @@ jobs:
           VSTestLogger: trx
           VSTestResultsDirectory: ${{ github.workspace }}/TestResults
         run: dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
-
-      - name: Setup Node 24 for the producer contract
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Install web dependencies
-        working-directory: web
-        run: npm ci
 
       - name: Validate producer output against the web schemas
         working-directory: web
@@ -130,6 +156,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Generate web notices
+        run: node ../scripts/generate-distribution-notices.mjs web
 
   guard:
     name: Private-data guard

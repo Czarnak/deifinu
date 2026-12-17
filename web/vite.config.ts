@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { auditWebDistribution } from "./scripts/distributionAudit.ts";
 import { scriptPolicy } from "./src/scripts/scriptPolicy.ts";
 
 const packageMetadata = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as {
@@ -23,11 +24,13 @@ function sourceCommit(): string | null {
 export default defineConfig({
   // Relative base so the build works from https://app.deifinu.local/ and from GitHub Pages subpaths.
   base: "./",
+  // Browser assets must pass through the audited bundle graph.
+  publicDir: false,
   define: {
     "import.meta.env.DEIFINU_VERSION": JSON.stringify(packageMetadata.version),
     "import.meta.env.DEIFINU_COMMIT": JSON.stringify(sourceCommit()),
   },
-  plugins: [react(), {
+  plugins: [react(), auditWebDistribution(), {
     name: "deifinu-content-security-policy",
     apply: "build",
     transformIndexHtml: {
@@ -39,7 +42,7 @@ export default defineConfig({
       }],
     },
   }],
-  worker: { format: "es" },
+  worker: { format: "es", plugins: () => [auditWebDistribution()] },
   build: {
     outDir: "dist",
     emptyOutDir: true,

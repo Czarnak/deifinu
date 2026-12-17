@@ -1,0 +1,1208 @@
+{
+  "schemaVersion": 1,
+  "components": [
+    {
+      "id": "build/playwright",
+      "name": "Playwright visual tests",
+      "version": "1.64.1",
+      "origin": "https://github.com/microsoft/playwright",
+      "spdx": "Apache-2.0",
+      "ships": [],
+      "contributions": [
+        "build-only-test"
+      ],
+      "texts": [
+        {
+          "kind": "license",
+          "path": "web/visual/node_modules/@playwright/test/LICENSE"
+        },
+        {
+          "kind": "notice",
+          "path": "web/visual/node_modules/@playwright/test/NOTICE"
+        }
+      ]
+    },
+    {
+      "id": "build/siemens-openness-reference-stubs",
+      "name": "Deifinu source-owned Openness compile references",
+      "version": "21.1.0.0",
+      "origin": "https://github.com/Czarnak/deifinu/tree/main/reference-stubs",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "compile-only-reference-assemblies"
+      ],
+      "texts": [
+        {
+          "kind": "license",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@eslint/js",
+      "name": "@eslint/js",
+      "version": "10.0.1",
+      "origin": "https://github.com/eslint/eslint",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-lint"
+      ],
+      "npmPackage": "@eslint/js",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@eslint/js",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@types/node",
+      "name": "@types/node",
+      "version": "26.6.6",
+      "origin": "https://github.com/DefinitelyTyped/DefinitelyTyped",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-types"
+      ],
+      "npmPackage": "@types/node",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@types/node",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@types/react",
+      "name": "@types/react",
+      "version": "19.3.0",
+      "origin": "https://github.com/DefinitelyTyped/DefinitelyTyped",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-types"
+      ],
+      "npmPackage": "@types/react",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@types/react",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@types/react-dom",
+      "name": "@types/react-dom",
+      "version": "19.3.0",
+      "origin": "https://github.com/DefinitelyTyped/DefinitelyTyped",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-types"
+      ],
+      "npmPackage": "@types/react-dom",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@types/react-dom",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@vitejs/plugin-react",
+      "name": "@vitejs/plugin-react",
+      "version": "6.3.0",
+      "origin": "https://github.com/vitejs/vite-plugin-react",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-transform"
+      ],
+      "npmPackage": "@vitejs/plugin-react",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@vitejs/plugin-react",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/acorn",
+      "name": "acorn",
+      "version": "8.19.0",
+      "origin": "https://github.com/acornjs/acorn",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "acorn",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "acorn",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/acorn-walk",
+      "name": "acorn-walk",
+      "version": "8.3.5",
+      "origin": "https://github.com/acornjs/acorn/tree/master/acorn-walk",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "acorn-walk",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "acorn-walk",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/ajv",
+      "name": "ajv",
+      "version": "8.20.0",
+      "origin": "https://github.com/ajv-validator/ajv",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "ajv-standalone-validator",
+        "build-only-generator"
+      ],
+      "npmPackage": "ajv",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "ajv",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/ajv-formats",
+      "name": "ajv-formats",
+      "version": "3.0.1",
+      "origin": "https://github.com/ajv-validator/ajv-formats",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module",
+        "validator-runtime-helper"
+      ],
+      "npmPackage": "ajv-formats",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "ajv-formats",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/csstype",
+      "name": "csstype",
+      "version": "3.2.3",
+      "origin": "https://github.com/frenic/csstype",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-types"
+      ],
+      "npmPackage": "csstype",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "csstype",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/eslint",
+      "name": "eslint",
+      "version": "10.16.0",
+      "origin": "https://github.com/eslint/eslint",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-lint"
+      ],
+      "npmPackage": "eslint",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "eslint",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/eslint-plugin-react-hooks",
+      "name": "eslint-plugin-react-hooks",
+      "version": "7.1.1",
+      "origin": "https://github.com/facebook/react/tree/main/packages/eslint-plugin-react-hooks",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-lint"
+      ],
+      "npmPackage": "eslint-plugin-react-hooks",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "eslint-plugin-react-hooks",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/fast-deep-equal",
+      "name": "fast-deep-equal",
+      "version": "3.1.3",
+      "origin": "https://github.com/epoberezkin/fast-deep-equal",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module",
+        "validator-runtime-helper"
+      ],
+      "npmPackage": "fast-deep-equal",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "fast-deep-equal",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/fast-uri",
+      "name": "fast-uri",
+      "version": "3.1.9",
+      "origin": "https://github.com/fastify/fast-uri",
+      "spdx": "BSD-3-Clause",
+      "ships": [],
+      "contributions": [
+        "build-only-validator-dependency"
+      ],
+      "npmPackage": "fast-uri",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "fast-uri",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/globals",
+      "name": "globals",
+      "version": "17.15.0",
+      "origin": "https://github.com/sindresorhus/globals",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-lint"
+      ],
+      "npmPackage": "globals",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "globals",
+          "path": "license"
+        }
+      ]
+    },
+    {
+      "id": "npm/jsdom",
+      "name": "jsdom",
+      "version": "31.0.1",
+      "origin": "https://github.com/jsdom/jsdom",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-test"
+      ],
+      "npmPackage": "jsdom",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "jsdom",
+          "path": "LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "npm/json-schema-to-typescript",
+      "name": "json-schema-to-typescript",
+      "version": "16.0.0",
+      "origin": "https://github.com/bcherny/json-schema-to-typescript",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-schema-types-generator"
+      ],
+      "npmPackage": "json-schema-to-typescript",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "json-schema-to-typescript",
+          "path": "LICENCE.md"
+        }
+      ]
+    },
+    {
+      "id": "npm/json-schema-traverse",
+      "name": "json-schema-traverse",
+      "version": "1.0.0",
+      "origin": "https://github.com/epoberezkin/json-schema-traverse",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-validator-dependency"
+      ],
+      "npmPackage": "json-schema-traverse",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "json-schema-traverse",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/react",
+      "name": "react",
+      "version": "19.3.1",
+      "origin": "https://github.com/facebook/react",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "react",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "react",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/react-dom",
+      "name": "react-dom",
+      "version": "19.3.1",
+      "origin": "https://github.com/facebook/react/tree/main/packages/react-dom",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "react-dom",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "react-dom",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/require-from-string",
+      "name": "require-from-string",
+      "version": "2.0.2",
+      "origin": "https://github.com/floatdrop/require-from-string",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-validator-dependency"
+      ],
+      "npmPackage": "require-from-string",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "require-from-string",
+          "path": "license"
+        }
+      ]
+    },
+    {
+      "id": "npm/rolldown",
+      "name": "rolldown",
+      "version": "1.3.4",
+      "origin": "https://github.com/rolldown/rolldown/tree/v1.3.4",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "rolldown-runtime-helper",
+        "build-only-bundler"
+      ],
+      "npmPackage": "rolldown",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "rolldown",
+          "path": "LICENSE"
+        },
+        {
+          "kind": "notice",
+          "npm": "rolldown",
+          "path": "THIRD-PARTY-LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/scheduler",
+      "name": "scheduler",
+      "version": "0.28.0",
+      "origin": "https://github.com/facebook/react/tree/main/packages/scheduler",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module",
+        "transitive-react-dom-runtime"
+      ],
+      "npmPackage": "scheduler",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "scheduler",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/typescript",
+      "name": "typescript",
+      "version": "6.0.3",
+      "origin": "https://github.com/microsoft/TypeScript",
+      "spdx": "Apache-2.0",
+      "ships": [],
+      "contributions": [
+        "build-only-types"
+      ],
+      "npmPackage": "typescript",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "typescript",
+          "path": "LICENSE.txt"
+        },
+        {
+          "kind": "notice",
+          "npm": "typescript",
+          "path": "ThirdPartyNoticeText.txt"
+        }
+      ]
+    },
+    {
+      "id": "npm/typescript-eslint",
+      "name": "typescript-eslint",
+      "version": "8.75.0",
+      "origin": "https://github.com/typescript-eslint/typescript-eslint",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-lint"
+      ],
+      "npmPackage": "typescript-eslint",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "typescript-eslint",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/vite",
+      "name": "vite",
+      "version": "8.4.0",
+      "origin": "https://github.com/vitejs/vite",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "vite-modulepreload-helper",
+        "vite-inline-worker-wrapper",
+        "build-only-bundler"
+      ],
+      "npmPackage": "vite",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "vite",
+          "path": "LICENSE.md"
+        }
+      ]
+    },
+    {
+      "id": "npm/vitest",
+      "name": "vitest",
+      "version": "5.1.0",
+      "origin": "https://github.com/vitest-dev/vitest",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-test"
+      ],
+      "npmPackage": "vitest",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "vitest",
+          "path": "LICENSE.md"
+        }
+      ]
+    },
+    {
+      "id": "npm/yaml",
+      "name": "yaml",
+      "version": "2.9.1",
+      "origin": "https://github.com/eemeli/yaml",
+      "spdx": "ISC",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "yaml",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "yaml",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/zustand",
+      "name": "zustand",
+      "version": "5.1.0",
+      "origin": "https://github.com/pmndrs/zustand",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "zustand",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "zustand",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "nuget/microsoft.bcl.asyncinterfaces",
+      "name": "Microsoft.Bcl.AsyncInterfaces",
+      "version": "11.0.1",
+      "origin": "https://github.com/dotnet/dotnet/tree/d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "managed-runtime-assets"
+      ],
+      "nugetPackage": "Microsoft.Bcl.AsyncInterfaces",
+      "artifacts": {
+        "worker": [
+          "Microsoft.Bcl.AsyncInterfaces.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-11.0.1-LICENSE.txt"
+        },
+        {
+          "kind": "notice",
+          "nuget": "microsoft.bcl.asyncinterfaces/11.0.1",
+          "path": "THIRD-PARTY-NOTICES.TXT"
+        }
+      ]
+    },
+    {
+      "id": "nuget/microsoft.netcore.platforms",
+      "name": "Microsoft.NETCore.Platforms",
+      "version": "1.1.0",
+      "origin": "https://www.nuget.org/packages/Microsoft.NETCore.Platforms/1.1.0",
+      "spdx": "LicenseRef-Microsoft-NetLibrary",
+      "ships": [],
+      "contributions": [
+        "compile-only-contracts-dependency"
+      ],
+      "nugetPackage": "Microsoft.NETCore.Platforms",
+      "texts": [
+        {
+          "kind": "license",
+          "nuget": "microsoft.netcore.platforms/1.1.0",
+          "path": "dotnet_library_license.txt"
+        },
+        {
+          "kind": "notice",
+          "nuget": "microsoft.netcore.platforms/1.1.0",
+          "path": "ThirdPartyNotices.txt"
+        }
+      ]
+    },
+    {
+      "id": "nuget/microsoft.netframework.referenceassemblies",
+      "name": "Microsoft.NETFramework.ReferenceAssemblies",
+      "version": "1.0.3",
+      "origin": "https://www.nuget.org/packages/Microsoft.NETFramework.ReferenceAssemblies/1.0.3",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "optional-compile-only-net48-reference-package"
+      ],
+      "nugetPackage": "Microsoft.NETFramework.ReferenceAssemblies",
+      "texts": []
+    },
+    {
+      "id": "nuget/microsoft.netframework.referenceassemblies.net48",
+      "name": "Microsoft.NETFramework.ReferenceAssemblies.net48",
+      "version": "1.0.3",
+      "origin": "https://www.nuget.org/packages/Microsoft.NETFramework.ReferenceAssemblies.net48/1.0.3",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "optional-compile-only-net48-reference-package"
+      ],
+      "nugetPackage": "Microsoft.NETFramework.ReferenceAssemblies.net48",
+      "texts": []
+    },
+    {
+      "id": "nuget/microsoft.web.webview2",
+      "name": "Microsoft.Web.WebView2",
+      "version": "1.0.4314.35",
+      "origin": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4314.35",
+      "spdx": "LicenseRef-Microsoft-WebView2-SDK",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "managed-sdk-runtime-assets",
+        "native-webview2-loader"
+      ],
+      "nugetPackage": "Microsoft.Web.WebView2",
+      "artifacts": {
+        "app": [
+          "Microsoft.Web.WebView2.Core.dll",
+          "Microsoft.Web.WebView2.WinForms.dll",
+          "Microsoft.Web.WebView2.Wpf.dll",
+          "WebView2Loader.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "nuget": "microsoft.web.webview2/1.0.4314.35",
+          "path": "LICENSE.txt"
+        },
+        {
+          "kind": "notice",
+          "nuget": "microsoft.web.webview2/1.0.4314.35",
+          "path": "NOTICE.txt"
+        }
+      ]
+    },
+    {
+      "id": "nuget/netstandard.library",
+      "name": "NETStandard.Library",
+      "version": "2.0.3",
+      "origin": "https://www.nuget.org/packages/NETStandard.Library/2.0.3",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "compile-only-contracts-dependency"
+      ],
+      "nugetPackage": "NETStandard.Library",
+      "texts": [
+        {
+          "kind": "license",
+          "nuget": "netstandard.library/2.0.3",
+          "path": "LICENSE.TXT"
+        },
+        {
+          "kind": "notice",
+          "nuget": "netstandard.library/2.0.3",
+          "path": "THIRD-PARTY-NOTICES.TXT"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.buffers",
+      "name": "System.Buffers",
+      "version": "4.6.1",
+      "origin": "https://github.com/dotnet/maintenance-packages/tree/6b84308c9ad012f53240d72c1d716d7e42546483",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "transitive-worker-runtime-asset"
+      ],
+      "nugetPackage": "System.Buffers",
+      "artifacts": {
+        "worker": [
+          "System.Buffers.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-maintenance-packages-LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.io.pipelines",
+      "name": "System.IO.Pipelines",
+      "version": "11.0.1",
+      "origin": "https://github.com/dotnet/dotnet/tree/d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "managed-runtime-assets"
+      ],
+      "nugetPackage": "System.IO.Pipelines",
+      "artifacts": {
+        "app": [
+          "System.IO.Pipelines.dll"
+        ],
+        "cli": [
+          "System.IO.Pipelines.dll"
+        ],
+        "worker": [
+          "System.IO.Pipelines.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-11.0.1-LICENSE.txt"
+        },
+        {
+          "kind": "notice",
+          "nuget": "system.io.pipelines/11.0.1",
+          "path": "THIRD-PARTY-NOTICES.TXT"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.memory",
+      "name": "System.Memory",
+      "version": "4.6.3",
+      "origin": "https://github.com/dotnet/maintenance-packages/tree/f62ca0009b038cab4725a720f386623a969d73ad",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "transitive-worker-runtime-asset"
+      ],
+      "nugetPackage": "System.Memory",
+      "artifacts": {
+        "worker": [
+          "System.Memory.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-maintenance-packages-LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.numerics.vectors",
+      "name": "System.Numerics.Vectors",
+      "version": "4.6.1",
+      "origin": "https://github.com/dotnet/maintenance-packages/tree/6b84308c9ad012f53240d72c1d716d7e42546483",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "transitive-worker-runtime-asset"
+      ],
+      "nugetPackage": "System.Numerics.Vectors",
+      "artifacts": {
+        "worker": [
+          "System.Numerics.Vectors.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-maintenance-packages-LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.runtime.compilerservices.unsafe",
+      "name": "System.Runtime.CompilerServices.Unsafe",
+      "version": "6.1.2",
+      "origin": "https://github.com/dotnet/maintenance-packages/tree/f62ca0009b038cab4725a720f386623a969d73ad",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "transitive-worker-runtime-asset"
+      ],
+      "nugetPackage": "System.Runtime.CompilerServices.Unsafe",
+      "artifacts": {
+        "worker": [
+          "System.Runtime.CompilerServices.Unsafe.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-maintenance-packages-LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.text.encodings.web",
+      "name": "System.Text.Encodings.Web",
+      "version": "11.0.1",
+      "origin": "https://github.com/dotnet/dotnet/tree/d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "managed-runtime-assets"
+      ],
+      "nugetPackage": "System.Text.Encodings.Web",
+      "artifacts": {
+        "app": [
+          "System.Text.Encodings.Web.dll"
+        ],
+        "cli": [
+          "System.Text.Encodings.Web.dll"
+        ],
+        "worker": [
+          "System.Text.Encodings.Web.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-11.0.1-LICENSE.txt"
+        },
+        {
+          "kind": "notice",
+          "nuget": "system.text.encodings.web/11.0.1",
+          "path": "THIRD-PARTY-NOTICES.TXT"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.text.json",
+      "name": "System.Text.Json",
+      "version": "11.0.1",
+      "origin": "https://github.com/dotnet/dotnet/tree/d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "managed-runtime-assets"
+      ],
+      "nugetPackage": "System.Text.Json",
+      "artifacts": {
+        "app": [
+          "System.Text.Json.dll"
+        ],
+        "cli": [
+          "System.Text.Json.dll"
+        ],
+        "worker": [
+          "System.Text.Json.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-11.0.1-LICENSE.txt"
+        },
+        {
+          "kind": "notice",
+          "nuget": "system.text.json/11.0.1",
+          "path": "THIRD-PARTY-NOTICES.TXT"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.threading.tasks.extensions",
+      "name": "System.Threading.Tasks.Extensions",
+      "version": "4.6.3",
+      "origin": "https://github.com/dotnet/maintenance-packages/tree/f62ca0009b038cab4725a720f386623a969d73ad",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "transitive-worker-runtime-asset"
+      ],
+      "nugetPackage": "System.Threading.Tasks.Extensions",
+      "artifacts": {
+        "worker": [
+          "System.Threading.Tasks.Extensions.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-maintenance-packages-LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "nuget/system.valuetuple",
+      "name": "System.ValueTuple",
+      "version": "4.6.2",
+      "origin": "https://github.com/dotnet/maintenance-packages/tree/84b081710c66cc560b77d4de38cee493c3a38e9d",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "manually-copied-worker-runtime-asset"
+      ],
+      "nugetPackage": "System.ValueTuple",
+      "artifacts": {
+        "worker": [
+          "System.ValueTuple.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/dotnet-maintenance-packages-LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "nuget/yamldotnet",
+      "name": "YamlDotNet",
+      "version": "18.1.0",
+      "origin": "https://github.com/YamlDotNet/YamlDotNet/tree/748334a8fa7c227740018b284b71ad95cc6b7fc7",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "managed-runtime-assets"
+      ],
+      "nugetPackage": "YamlDotNet",
+      "artifacts": {
+        "app": [
+          "YamlDotNet.dll"
+        ],
+        "cli": [
+          "YamlDotNet.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/YamlDotNet-18.1.0-LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "platform/dotnet-framework",
+      "name": ".NET Framework",
+      "version": "4.8",
+      "origin": "https://dotnet.microsoft.com/download/dotnet-framework/net48",
+      "spdx": "LicenseRef-Microsoft-NetFramework",
+      "ships": [],
+      "contributions": [
+        "installed-worker-prerequisite"
+      ],
+      "texts": []
+    },
+    {
+      "id": "platform/dotnet-runtime",
+      "name": ".NET Runtime",
+      "version": "10.0",
+      "origin": "https://dotnet.microsoft.com/download/dotnet/10.0",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "installed-framework-dependent-prerequisite"
+      ],
+      "texts": []
+    },
+    {
+      "id": "platform/dotnet-sdk",
+      "name": ".NET SDK",
+      "version": "10.0.405",
+      "origin": "https://github.com/dotnet/sdk",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-toolchain"
+      ],
+      "texts": []
+    },
+    {
+      "id": "platform/tia-portal",
+      "name": "Siemens TIA Portal and Openness",
+      "version": "21.1",
+      "origin": "https://www.siemens.com/tia-portal",
+      "spdx": "LicenseRef-Siemens-TiaPortal",
+      "ships": [],
+      "contributions": [
+        "optional-installed-tia-prerequisite"
+      ],
+      "texts": []
+    },
+    {
+      "id": "platform/webview2-runtime",
+      "name": "Microsoft Edge WebView2 Runtime",
+      "version": "Evergreen",
+      "origin": "https://developer.microsoft.com/microsoft-edge/webview2/",
+      "spdx": "LicenseRef-Microsoft-WebView2-Runtime",
+      "ships": [],
+      "contributions": [
+        "installed-desktop-prerequisite"
+      ],
+      "texts": []
+    },
+    {
+      "id": "platform/windows-desktop-runtime",
+      "name": ".NET Desktop Runtime",
+      "version": "10.0",
+      "origin": "https://dotnet.microsoft.com/download/dotnet/10.0",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "installed-framework-dependent-prerequisite"
+      ],
+      "texts": []
+    }
+  ],
+  "attributions": [
+    {
+      "name": "tia-portal-mcp",
+      "origin": "https://github.com/Czarnak/tia-portal-mcp",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "texts": [
+        {
+          "kind": "license",
+          "path": "LICENSE"
+        }
+      ],
+      "sourceLink": "https://github.com/Czarnak/tia-portal-mcp",
+      "expectedHeaders": 18,
+      "sourcePaths": [
+        "Directory.Build.props",
+        "reference-stubs/Directory.Build.props",
+        "reference-stubs/README.md",
+        "reference-stubs/Siemens.Engineering.Base/Core.cs",
+        "reference-stubs/Siemens.Engineering.Base/Siemens.Engineering.Base.csproj",
+        "reference-stubs/Siemens.Engineering.WinCCUnified/AssemblyInfo.cs",
+        "reference-stubs/Siemens.Engineering.WinCCUnified/Siemens.Engineering.WinCCUnified.csproj",
+        "scripts/verify-reference-stubs.ps1",
+        "src/Deifinu.Core/Doctor/DoctorRunner.cs",
+        "src/Deifinu.Core/Doctor/MachineChecks.cs",
+        "src/Deifinu.Core/Doctor/TiaChecks.cs",
+        "src/Deifinu.Core/Doctor/WindowsIdentityService.cs",
+        "src/Deifinu.Core/Worker/ProcessWorkerConnectionFactory.cs",
+        "src/Deifinu.Core/Worker/WorkerClient.cs",
+        "src/Deifinu.Worker/Deifinu.Worker.csproj",
+        "src/Deifinu.Worker/Openness/AssemblyResolver.cs",
+        "src/Deifinu.Worker/Openness/OpennessLiveSession.cs",
+        "src/Deifinu.Worker/Program.cs"
+      ]
+    }
+  ],
+  "firstParty": {
+    "license": "LICENSE",
+    "contributions": [
+      {
+        "name": "Browser UI and inline script execution worker",
+        "ships": [
+          "web",
+          "desktop"
+        ]
+      },
+      {
+        "name": "Desktop application, CLI and Openness worker",
+        "ships": [
+          "desktop"
+        ]
+      },
+      {
+        "name": "Authored example artwork outside the current Vite payload",
+        "ships": []
+      }
+    ],
+    "notes": [
+      "The current browser output uses system fonts and contains no separate font or image assets.",
+      "Self-contained desktop runtime packs will be reviewed against actual publish output before redistribution."
+    ]
+  }
+}
