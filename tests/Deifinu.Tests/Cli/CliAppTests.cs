@@ -254,6 +254,40 @@ public sealed class CliAppTests : IDisposable
         Assert.Empty(_output.ToString());
     }
 
+    [Theory]
+    [InlineData("add")]
+    [InlineData("select")]
+    public async Task FaceplateRegistryInLeasedWorkspaceCanBeListedButNotModified(string command)
+    {
+        var root = Directory.CreateTempSubdirectory("deifinu-cli-registry-");
+        try
+        {
+            var workspaces = new TemporaryWorkspaceStore(Path.Combine(root.FullName, "workspaces"));
+            using var lease = workspaces.Open();
+            var registry = Path.Combine(lease.Payload.FullName, "registry");
+            var app = new CliApp(() => _doctor, _workers, _output, _error, workspaces: workspaces);
+
+            Assert.Equal(0, await app.RunAsync(["faceplates", "list", registry]));
+            Assert.Contains("Registry registry: 0 entries.", _output.ToString());
+            Assert.Empty(_error.ToString());
+
+            string[] arguments =
+                command == "add"
+                    ? ["faceplates", "add", registry, Path.Combine(root.FullName, "capture")]
+                    : ["faceplates", "select", registry, "Demo_V_1_0", "hash"];
+            Assert.Equal(1, await app.RunAsync(arguments));
+            Assert.Contains(
+                "Choose an output path outside Deifinu's temporary workspace folder.",
+                _error.ToString()
+            );
+            Assert.False(Directory.Exists(registry));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     public void Dispose() => _workers.Dispose();
 
     private Task<int> Run(params string[] args) =>

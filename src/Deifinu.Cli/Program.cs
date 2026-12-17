@@ -6,10 +6,12 @@ using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 
 var paths = ApplicationPaths.Resolve(ApplicationMode.Development);
+var workspaces = TemporaryWorkspaceStore.ForApplication(paths);
 var log = new LocalDiagnosticLog(paths.DataRoot, LocalLogHost.Cli);
 AppDomain.CurrentDomain.UnhandledException += CaptureDomainFailure;
 TaskScheduler.UnobservedTaskException += CaptureUnobservedTask;
 DevelopmentSettingsMigration.Run(paths);
+workspaces.SweepAbandoned();
 log.Write(LocalLogEvent.CliStarted);
 
 // Redirected output is read by other programs: write UTF-8 whatever code page the console uses.
@@ -19,7 +21,8 @@ var app = new CliApp(
     ProcessWorkerConnectionFactory.ForApplication(paths, log: log),
     Console.IsOutputRedirected ? Utf8Writer(Console.OpenStandardOutput()) : Console.Out,
     Console.IsErrorRedirected ? Utf8Writer(Console.OpenStandardError()) : Console.Error,
-    Console.In
+    Console.In,
+    workspaces
 );
 
 var exitCode = await app.RunAsync(args);

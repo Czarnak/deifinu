@@ -1,5 +1,6 @@
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Worker;
 
 namespace Deifinu.Core.Vci;
@@ -57,11 +58,11 @@ public static class LiveTia
         int processId,
         string projectPath,
         string device,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        TemporaryWorkspaceStore? workspaces = null
     )
     {
-        var folder = Directory.CreateTempSubdirectory("deifinu-live-list-");
-        try
+        using (var lease = (workspaces ?? TemporaryWorkspaceStore.Default).Open())
         {
             var result = await client
                 .CallAsync<HmiExportResult>(
@@ -71,17 +72,13 @@ public static class LiveTia
                         ProcessId = processId,
                         ProjectPath = projectPath,
                         Device = device,
-                        WorkFolder = folder.FullName,
+                        WorkFolder = lease.Payload.FullName,
                     },
                     AttachTimeout,
                     cancellationToken: cancellationToken
                 )
                 .ConfigureAwait(false);
             return result.AvailableScreens;
-        }
-        finally
-        {
-            folder.Delete(recursive: true);
         }
     }
 

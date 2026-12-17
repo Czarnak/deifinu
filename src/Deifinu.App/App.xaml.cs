@@ -13,6 +13,7 @@ public partial class App : Application
     internal App(ApplicationPaths paths)
     {
         Paths = paths;
+        Workspaces = TemporaryWorkspaceStore.ForApplication(paths);
         Log = new LocalDiagnosticLog(paths.DataRoot, LocalLogHost.Desktop);
         DispatcherUnhandledException += CaptureDispatcherFailure;
         AppDomain.CurrentDomain.UnhandledException += CaptureDomainFailure;
@@ -20,11 +21,13 @@ public partial class App : Application
     }
 
     internal ApplicationPaths Paths { get; }
+    internal TemporaryWorkspaceStore Workspaces { get; }
     internal LocalDiagnosticLog Log { get; }
 
     protected override void OnStartup(StartupEventArgs e)
     {
         DevelopmentSettingsMigration.Run(Paths);
+        Workspaces.SweepAbandoned();
         Log.Write(LocalLogEvent.DesktopStarted);
         base.OnStartup(e);
     }

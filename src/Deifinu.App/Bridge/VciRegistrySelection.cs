@@ -6,7 +6,10 @@ using Deifinu.Core.Faceplates;
 namespace Deifinu.App.Bridge;
 
 /// <summary>Tracks the active local registry and an explicitly remembered default.</summary>
-internal sealed class VciRegistrySelection(string? settingsFile)
+internal sealed class VciRegistrySelection(
+    string? settingsFile,
+    Func<string, bool>? isInternalWorkspace = null
+)
 {
     private bool _defaultLoaded;
     private string? _defaultDirectory;
@@ -169,6 +172,12 @@ internal sealed class VciRegistrySelection(string? settingsFile)
     private void SetActive(string directory)
     {
         var resolved = Path.GetFullPath(directory);
+        if (isInternalWorkspace?.Invoke(resolved) == true)
+        {
+            throw new InvalidDataException(
+                "Choose a faceplate registry outside the temporary workspace."
+            );
+        }
         _active = FaceplateRegistry.Open(resolved);
         _activeDirectory = resolved;
         _activeId = Guid.NewGuid();

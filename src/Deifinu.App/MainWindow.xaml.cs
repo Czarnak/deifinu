@@ -53,7 +53,8 @@ public partial class MainWindow : Window
                 ConfirmIssueDraft,
                 OpenIssueDraft,
                 AppContext.TryGetSwitch(PublicIssueReportingSwitch, out var enabled) && enabled
-            )
+            ),
+            workspaces: _app.Workspaces
         );
         Loaded += OnLoaded;
         Closed += (_, _) =>

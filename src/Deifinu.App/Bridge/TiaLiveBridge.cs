@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Worker;
 
@@ -16,16 +17,18 @@ internal sealed class TiaLiveBridge(
     IWorkerConnectionFactory workers,
     VciSessionBridge vci,
     Action<string>? post,
-    Func<DirectoryInfo>? createLiveWorkspace = null
+    Func<DirectoryInfo>? createLiveWorkspace = null,
+    TemporaryWorkspaceStore? workspaces = null
 ) : IDisposable
 {
     private readonly WorkerClient _client = new(workers);
+    private readonly TemporaryWorkspaceStore _workspaces = workspaces
+        ?? TemporaryWorkspaceStore.Default;
     private readonly object _gate = new();
     private SessionAttachResult? _attached;
     private Guid _attachment;
     private ReadOperation? _reading;
     private bool _compiling;
-    private DirectoryInfo? _liveRoot;
     private bool _disposed;
 
     public RpcResponse ListPortals(RpcRequest request) =>
@@ -52,7 +55,13 @@ internal sealed class TiaLiveBridge(
             var device = RequireString(RequireParams(request.Params), "device");
             var (attached, _) = Attached();
             var screens = Wait(
-                LiveTia.ListScreensAsync(_client, attached.ProcessId, attached.ProjectPath, device)
+                LiveTia.ListScreensAsync(
+                    _client,
+                    attached.ProcessId,
+                    attached.ProjectPath,
+                    device,
+                    workspaces: _workspaces
+                )
             );
             return new { Screens = screens };
         });
@@ -73,11 +82,10 @@ internal sealed class TiaLiveBridge(
                 candidate.DeviceName == device || candidate.SoftwareName == device
             );
             using var reading = StartReading(request.Id);
-            DirectoryInfo? root = null;
+            LiveExportWorkspace? owned = null;
             try
             {
-                root = createLiveWorkspace?.Invoke()
-                    ?? Directory.CreateTempSubdirectory("deifinu-tia-");
+                owned = OpenExportWorkspace();
                 reading.Token.ThrowIfCancellationRequested();
                 var export = Wait(
                     LiveVciExport.ExportAsync(
@@ -93,9 +101,10 @@ internal sealed class TiaLiveBridge(
                         {
                             ExpectedDevice = known,
                         },
-                        Path.Combine(root.FullName, "workspace"),
+                        Path.Combine(owned.Payload.FullName, "workspace"),
                         new PostedProgress(request.Id, post),
-                        reading.Token
+                        reading.Token,
+                        workspaces: _workspaces
                     )
                 );
                 if (export.RejectionMessage is { } rejection)
@@ -111,10 +120,10 @@ internal sealed class TiaLiveBridge(
                 var workspace = PublishWorkspace(
                     document,
                     new(attachment, attached.ProjectPath, export.DeviceName, export.SoftwareName),
-                    root,
+                    owned,
                     reading.Token
                 );
-                root = null;
+                owned = null;
                 var chosen = export.ConfirmedRoots.ToHashSet(StringComparer.Ordinal);
                 return new
                 {
@@ -134,10 +143,7 @@ internal sealed class TiaLiveBridge(
             }
             finally
             {
-                if (root is not null)
-                {
-                    TryDelete(root);
-                }
+                owned?.Dispose();
                 StopReading(reading);
             }
         });
@@ -197,7 +203,6 @@ internal sealed class TiaLiveBridge(
 
     public void Dispose()
     {
-        DirectoryInfo? root;
         lock (_gate)
         {
             if (_disposed)
@@ -206,14 +211,8 @@ internal sealed class TiaLiveBridge(
             }
             _disposed = true;
             _reading?.Cancellation.Cancel();
-            root = _liveRoot;
-            _liveRoot = null;
         }
         _client.Dispose();
-        if (root is not null)
-        {
-            TryDelete(root);
-        }
     }
 
     private (SessionAttachResult Project, Guid Attachment) Attached()
@@ -263,11 +262,10 @@ internal sealed class TiaLiveBridge(
     private object PublishWorkspace(
         VciSessionDocument document,
         LiveWorkspaceTarget target,
-        DirectoryInfo root,
+        LiveExportWorkspace owned,
         CancellationToken cancellationToken
     )
     {
-        DirectoryInfo? previous;
         object workspace;
         lock (_gate)
         {
@@ -280,19 +278,40 @@ internal sealed class TiaLiveBridge(
                     "The attached TIA project changed during the read."
                 );
             }
-            workspace = vci.OpenHostWorkspace(document, target);
-            previous = _liveRoot;
-            _liveRoot = root;
+            workspace = vci.OpenHostWorkspace(document, target, owned);
             _reading = null;
-        }
-        if (previous is not null)
-        {
-            TryDelete(previous);
         }
         return workspace;
     }
 
     private sealed record ReadOperation(string RequestId, CancellationTokenSource Cancellation);
+
+    private LiveExportWorkspace OpenExportWorkspace()
+    {
+        if (createLiveWorkspace is not null)
+        {
+            return new(createLiveWorkspace(), null);
+        }
+
+        var lease = _workspaces.Open();
+        return new(lease.Payload, lease);
+    }
+
+    private sealed record LiveExportWorkspace(DirectoryInfo Payload, TemporaryWorkspaceLease? Lease)
+        : IDisposable
+    {
+        public void Dispose()
+        {
+            if (Lease is not null)
+            {
+                Lease.Dispose();
+            }
+            else
+            {
+                TryDelete(Payload);
+            }
+        }
+    }
 
     private static void TryDelete(DirectoryInfo directory)
     {

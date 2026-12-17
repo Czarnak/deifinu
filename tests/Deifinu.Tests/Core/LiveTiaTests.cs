@@ -1,5 +1,6 @@
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Worker;
 using Xunit;
@@ -17,12 +18,15 @@ public sealed class LiveTiaTests : IDisposable
     [Fact]
     public async Task ScreensAreListedWithoutExportingAnything()
     {
+        var managedRoot = Path.Combine(_root.FullName, "workspaces");
+        var store = new TemporaryWorkspaceStore(managedRoot);
         string? workFolder = null;
         _workers.Handlers[WorkerMethods.HmiExport] = (request, _) =>
         {
             var parameters = ProtocolJson.ReadParams<HmiExportParams>(request);
             _calls.Add(parameters);
             workFolder = parameters.WorkFolder;
+            Assert.StartsWith(managedRoot + Path.DirectorySeparatorChar, workFolder);
             Assert.Empty(Directory.EnumerateFileSystemEntries(parameters.WorkFolder));
             var result = new HmiExportResult { DeviceName = "TH-1", SoftwareName = "HMI_RT_1" };
             result.AvailableScreens.Add(new LiveScreen { Name = "Main", Group = "" });
@@ -32,7 +36,13 @@ public sealed class LiveTiaTests : IDisposable
         };
         using var client = new WorkerClient(_workers);
 
-        var screens = await LiveTia.ListScreensAsync(client, 42, Project, "HMI_RT_1");
+        var screens = await LiveTia.ListScreensAsync(
+            client,
+            42,
+            Project,
+            "HMI_RT_1",
+            workspaces: store
+        );
 
         Assert.Equal(["Main", "Popup"], screens.Select(screen => screen.Name));
         Assert.Equal("PopUp/Small", screens[1].Group);
@@ -41,6 +51,7 @@ public sealed class LiveTiaTests : IDisposable
         Assert.False(call.AllScreens || call.Tags || call.Scripts);
         Assert.Empty(call.Screens);
         Assert.False(Directory.Exists(workFolder), "The empty work folder is removed again.");
+        Assert.Empty(Directory.EnumerateDirectories(managedRoot));
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Worker;
 
 namespace Deifinu.Core.Vci;
@@ -84,7 +85,8 @@ public static class LiveVciExport
         LiveVciExportOptions options,
         string workspacePath,
         IProgress<WorkerProgress>? progress = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        TemporaryWorkspaceStore? workspaces = null
     )
     {
         var workspace = ResolveWorkspaceOutsideProject(workspacePath, options.ProjectPath);
@@ -111,7 +113,8 @@ public static class LiveVciExport
                     workspace,
                     stage.FullName,
                     progress,
-                    cancellationToken
+                    cancellationToken,
+                    workspaces ?? TemporaryWorkspaceStore.Default
                 )
                 .ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
@@ -165,12 +168,13 @@ public static class LiveVciExport
         string workspace,
         string stage,
         IProgress<WorkerProgress>? progress,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TemporaryWorkspaceStore workspaces
     )
     {
-        var parts = Directory.CreateTempSubdirectory("deifinu-live-parts-");
-        try
+        using (var lease = workspaces.Open())
         {
+            var parts = lease.Payload;
             var all = options.Screens.Count == 0;
             var first = await CallAsync(
                     client,
@@ -284,10 +288,6 @@ public static class LiveVciExport
                 ConfirmedRoots = confirmedRoots,
                 MissingDependencies = missingDependencies,
             };
-        }
-        finally
-        {
-            parts.Delete(recursive: true);
         }
     }
 

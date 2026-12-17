@@ -4,6 +4,7 @@ using Deifinu.App.Bridge;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
 using Deifinu.Tests.Core;
 using Xunit;
@@ -75,7 +76,11 @@ public sealed class WorkspaceOperationTests : IDisposable
             Path.Combine(screens.FullName, "Main.screen.hmi.yml"),
             "#Version: 2.0\nScreens:\n  Main:\n    ObjectType: HmiScreen\n"
         );
-        using var bridge = Bridge(() => Path.Combine(_root.FullName, "offline"));
+        var managed = _root.CreateSubdirectory("managed");
+        using var bridge = Bridge(
+            () => Path.Combine(_root.FullName, "offline"),
+            workspaces: new(managed.FullName)
+        );
         var workspace = Result(Send(bridge, "pick", HostMethods.PickVciWorkspace))
             .GetProperty("workspace");
         var selection = new
@@ -111,6 +116,7 @@ public sealed class WorkspaceOperationTests : IDisposable
         }
         Assert.Equal(ErrorCodes.Cancelled, (await read.WaitAsync(Deadline)).Error?.Code);
         Assert.True(ReadManifest(bridge, session).Ok);
+        Assert.Single(Directory.GetDirectories(managed.FullName));
     }
 
     [Fact]
@@ -233,6 +239,77 @@ public sealed class WorkspaceOperationTests : IDisposable
     }
 
     [Fact]
+    public void ReplacingTheViewerReleasesItsLeaseAndRejectsAnArchiveWithinTheStore()
+    {
+        var fixture = CreateArchiveWorkspace();
+        var managed = _root.CreateSubdirectory("managed");
+        string? archive = null;
+        using (
+            var bridge = new HostBridge(
+                "0.0.1",
+                () => new DoctorResult(),
+                () => fixture,
+                new VciDesktopOptions(() => null, () => null, () => archive),
+                workspaces: new(managed.FullName)
+            )
+        )
+        {
+            var workspace = Result(Send(bridge, "pick", HostMethods.PickVciWorkspace))
+                .GetProperty("workspace");
+            var selection = new
+            {
+                workspaceId = workspace.GetProperty("workspaceId").GetGuid(),
+                selected = new[] { "Panel/Screens/Main.screen.hmi.yml" },
+                excluded = Array.Empty<string>(),
+            };
+            Result(Send(bridge, "build", HostMethods.BuildVciSession, selection));
+            var original = Assert.Single(Directory.GetDirectories(managed.FullName));
+            archive = Path.Combine(original, "keep.deifinu");
+            var export = Send(bridge, "export", HostMethods.ExportVciSession, selection);
+            Assert.Equal(ErrorCodes.InvalidRequest, export.Error?.Code);
+            Assert.False(File.Exists(archive));
+
+            var replacement = Result(
+                    Send(bridge, "replace", HostMethods.BuildVciSession, selection)
+                )
+                .GetProperty("sessionId")
+                .GetGuid();
+            Assert.False(Directory.Exists(original));
+            Assert.Single(Directory.GetDirectories(managed.FullName));
+            Assert.True(ReadManifest(bridge, replacement).Ok);
+        }
+
+        Assert.Empty(Directory.GetDirectories(managed.FullName));
+        Assert.True(Directory.Exists(fixture));
+    }
+
+    [Fact]
+    public void PickingALocalWorkspaceReleasesThePreviousLiveExportLease()
+    {
+        var managed = new TemporaryWorkspaceStore(_root.CreateSubdirectory("managed").FullName);
+        using var live = managed.Open();
+        var project = Path.Combine(_root.FullName, "project", "Sample.ap21_1");
+        var liveDocument = VciSessionDocument.ReadLive(
+            CreateArchiveWorkspace(live.Payload),
+            project,
+            ["Main"]
+        );
+        var picked = CreateArchiveWorkspace();
+        using var bridge = new VciSessionBridge(() => picked, null, managed);
+        var attachment = Guid.NewGuid();
+        bridge.ChangeLiveAttachment(attachment);
+        bridge.OpenHostWorkspace(liveDocument, new(attachment, project, "Panel", "HMI_RT"), live);
+
+        Assert.True(live.Payload.Exists);
+        var response = bridge.PickWorkspace(
+            RpcRequest.Create("pick", HostMethods.PickVciWorkspace)
+        );
+        Assert.True(response.Ok, response.Error?.Message);
+        Assert.False(Directory.Exists(live.Payload.FullName));
+        Assert.True(Directory.Exists(picked));
+    }
+
+    [Fact]
     public async Task ClosingTheHostDuringTheExportPickerLeavesNoArchive()
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -328,9 +405,9 @@ public sealed class WorkspaceOperationTests : IDisposable
         return entered;
     }
 
-    private string CreateArchiveWorkspace()
+    private string CreateArchiveWorkspace(DirectoryInfo? workspace = null)
     {
-        var workspace = _root.CreateSubdirectory("archive-workspace");
+        workspace ??= _root.CreateSubdirectory("archive-workspace");
         var screens = workspace.CreateSubdirectory("Panel/Screens");
         File.WriteAllText(
             Path.Combine(screens.FullName, "Main.screen.hmi.yml"),
@@ -341,14 +418,16 @@ public sealed class WorkspaceOperationTests : IDisposable
 
     private HostBridge Bridge(
         Func<string?> pick,
-        Func<DirectoryInfo>? createLiveWorkspace = null
+        Func<DirectoryInfo>? createLiveWorkspace = null,
+        TemporaryWorkspaceStore? workspaces = null
     ) =>
         new(
             "0.0.1",
             () => new DoctorResult(),
             pick,
             workers: _workers,
-            createLiveWorkspace: createLiveWorkspace
+            createLiveWorkspace: createLiveWorkspace,
+            workspaces: workspaces
         );
 
     private static Task<RpcResponse> Read(HostBridge bridge, string id) =>

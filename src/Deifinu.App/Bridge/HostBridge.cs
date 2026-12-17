@@ -1,6 +1,7 @@
 using System.IO;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 
@@ -16,12 +17,13 @@ public sealed class HostBridge(
     Action<string>? post = null,
     Func<DirectoryInfo>? createLiveWorkspace = null,
     LocalDiagnosticLog? log = null,
-    DiagnosticsBridge? diagnostics = null
+    DiagnosticsBridge? diagnostics = null,
+    TemporaryWorkspaceStore? workspaces = null
 ) : IDisposable
 {
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
         ? null
-        : new VciSessionBridge(pickVciWorkspace, vciOptions);
+        : new VciSessionBridge(pickVciWorkspace, vciOptions, workspaces);
 
     private readonly object _workspaceGate = new();
     private TiaLiveBridge? _tia;
@@ -42,7 +44,13 @@ public sealed class HostBridge(
                 {
                     return null;
                 }
-                return _tia ??= new TiaLiveBridge(workers, _vci, post, createLiveWorkspace);
+                return _tia ??= new TiaLiveBridge(
+                    workers,
+                    _vci,
+                    post,
+                    createLiveWorkspace,
+                    workspaces
+                );
             }
         }
     }
