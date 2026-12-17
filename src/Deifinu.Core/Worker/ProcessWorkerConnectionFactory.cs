@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.Logging;
 
 namespace Deifinu.Core.Worker;
 
@@ -15,9 +16,21 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
     private const string WorkerExecutableName = "Deifinu.Worker.exe";
     private readonly string _workerPath = workerPath ?? DefaultWorkerPath;
     private readonly VerifiedWorkerCache? _workerCache;
+    private readonly LocalDiagnosticLog? _log;
 
-    private ProcessWorkerConnectionFactory(string workerPath, VerifiedWorkerCache workerCache)
-        : this(workerPath) => _workerCache = workerCache;
+    public ProcessWorkerConnectionFactory(string? workerPath, LocalDiagnosticLog log)
+        : this(workerPath) => _log = log;
+
+    private ProcessWorkerConnectionFactory(
+        string workerPath,
+        VerifiedWorkerCache workerCache,
+        LocalDiagnosticLog? log
+    )
+        : this(workerPath)
+    {
+        _workerCache = workerCache;
+        _log = log;
+    }
 
     /// <summary>The build places the worker in worker\ next to the application.</summary>
     public static string DefaultWorkerPath =>
@@ -25,24 +38,44 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
 
     public static ProcessWorkerConnectionFactory ForApplication(
         ApplicationPaths paths,
-        string? applicationDirectory = null
+        string? applicationDirectory = null,
+        LocalDiagnosticLog? log = null
     )
     {
         var applicationRoot = applicationDirectory ?? AppContext.BaseDirectory;
         var workerDirectory = Path.Combine(applicationRoot, "worker");
-        var lockFile = paths.Mode == ApplicationMode.Development
-            ? null
-            : Path.Combine(applicationRoot, "worker.lock");
+        var lockFile =
+            paths.Mode == ApplicationMode.Development
+                ? null
+                : Path.Combine(applicationRoot, "worker.lock");
         return new(
             Path.Combine(workerDirectory, WorkerExecutableName),
-            new VerifiedWorkerCache(workerDirectory, paths.WorkerRoot, lockFile)
+            new VerifiedWorkerCache(workerDirectory, paths.WorkerRoot, lockFile),
+            log
         );
     }
 
-    public IWorkerConnection Start() =>
-        _workerCache is null ? StartWorker(_workerPath) : _workerCache.Start(StartWorker);
+    public IWorkerConnection Start()
+    {
+        var session = _log is null ? Guid.Empty : Guid.NewGuid();
+        try
+        {
+            return _workerCache is null
+                ? StartWorker(_workerPath, _log, session)
+                : _workerCache.Start(path => StartWorker(path, _log, session));
+        }
+        catch (WorkerCrashedException)
+        {
+            _log?.Write(LocalLogEvent.WorkerStartFailed, session);
+            throw;
+        }
+    }
 
-    private static IWorkerConnection StartWorker(string workerPath)
+    private static IWorkerConnection StartWorker(
+        string workerPath,
+        LocalDiagnosticLog? log,
+        Guid session
+    )
     {
         if (!File.Exists(workerPath))
         {
@@ -53,7 +86,7 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
 
         try
         {
-            return new ProcessWorkerConnection(workerPath);
+            return new ProcessWorkerConnection(workerPath, log, session);
         }
         catch (Win32Exception exception)
         {
@@ -75,10 +108,16 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
         private readonly ConcurrentQueue<string> _errorLines = new();
         private readonly Process _process;
         private readonly Task _errorPump;
+        private readonly LocalDiagnosticLog? _log;
+        private readonly Guid _session;
+        private readonly object _exitLogGate = new();
+        private bool _exitWritten;
         private bool _disposed;
 
-        public ProcessWorkerConnection(string path)
+        public ProcessWorkerConnection(string path, LocalDiagnosticLog? log, Guid session)
         {
+            _log = log;
+            _session = session;
             var startInfo = new ProcessStartInfo(path)
             {
                 WorkingDirectory = Path.GetDirectoryName(path),
@@ -93,7 +132,12 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
             };
             _process = Process.Start(startInfo)!;
             ProcessId = _process.Id;
+            _log?.Write(LocalLogEvent.WorkerStarted, _session);
             _errorPump = Task.Run(PumpErrorsAsync);
+            if (_log is not null)
+            {
+                _ = ObserveExitAsync();
+            }
         }
 
         public TextWriter Input => _process.StandardInput;
@@ -123,9 +167,13 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
                 // The process is already gone or going.
             }
 
-            _process.WaitForExit(ExitWait);
+            var exited = _process.WaitForExit(ExitWait);
             // Let the last error lines arrive.
             _errorPump.Wait(ExitWait);
+            if (exited)
+            {
+                RecordExit();
+            }
         }
 
         public void Dispose()
@@ -158,11 +206,59 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
                     {
                         _errorLines.TryDequeue(out _);
                     }
+
+                    _log?.Write(LocalLogEvent.WorkerStandardError, _session);
                 }
             }
             catch (Exception exception) when (exception is IOException or ObjectDisposedException)
             {
                 // The stream closed while the process was being ended.
+            }
+        }
+
+        private async Task ObserveExitAsync()
+        {
+            try
+            {
+                await _process.WaitForExitAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+                when (exception is InvalidOperationException or Win32Exception)
+            {
+                // Kill records an observed exit before closing the process handle.
+                return;
+            }
+
+            RecordExit();
+        }
+
+        private void RecordExit()
+        {
+            if (_log is null)
+            {
+                return;
+            }
+
+            lock (_exitLogGate)
+            {
+                if (_exitWritten)
+                {
+                    return;
+                }
+
+                int? exitCode = null;
+                try
+                {
+                    exitCode = _process.ExitCode;
+                }
+                catch (Exception exception)
+                    when (exception is InvalidOperationException or Win32Exception)
+                {
+                    // Closing the handle can race the exit observer.
+                }
+
+                _log.Write(LocalLogEvent.WorkerExited, _session, exitCode);
+                _exitWritten = true;
             }
         }
     }

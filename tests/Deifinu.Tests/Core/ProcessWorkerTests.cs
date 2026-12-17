@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Text.Json;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 using Xunit;
 
@@ -49,7 +51,9 @@ public sealed class ProcessWorkerTests
                 temporary.FullName,
                 temporary.FullName
             );
-            var factory = new RecordingFactory(ProcessWorkerConnectionFactory.ForApplication(paths));
+            var factory = new RecordingFactory(
+                ProcessWorkerConnectionFactory.ForApplication(paths)
+            );
             using var client = new WorkerClient(factory);
             await client.PingAsync();
 
@@ -104,6 +108,68 @@ public sealed class ProcessWorkerTests
 
         Assert.True(connection.HasExited);
         Assert.Contains("worker exploded", connection.RecentDiagnostics);
+    }
+
+    [Fact]
+    public async Task WorkerLogsGroupSafeEventsBySessionAndKeepProcessStreamsIntact()
+    {
+        const string privateValue = "private-fixture-value-91312";
+        const string stdoutValue = "worker stdout fixture";
+        var temporary = Directory.CreateTempSubdirectory("dwlog-");
+        try
+        {
+            using var log = new LocalDiagnosticLog(
+                temporary.FullName,
+                LocalLogHost.Cli,
+                verbose: true
+            );
+            var shell = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            using (var connection = new ProcessWorkerConnectionFactory(shell, log).Start())
+            {
+                using var process = Process.GetProcessById(connection.ProcessId!.Value);
+                await connection.Input.WriteLineAsync($"echo {privateValue} 1>&2");
+                await connection.Input.WriteLineAsync($"echo {stdoutValue}");
+                await connection.Input.WriteLineAsync("exit 17");
+                var stdout = await connection.Output.ReadToEndAsync();
+                await process.WaitForExitAsync();
+                connection.Kill();
+
+                Assert.Contains(stdoutValue, stdout);
+                Assert.Contains(privateValue, connection.RecentDiagnostics);
+            }
+
+            Assert.True(SpinWait.SpinUntil(log.FlushBestEffort, TimeSpan.FromSeconds(5)));
+            var files = Directory.GetFiles(
+                Path.Combine(temporary.FullName, "logs"),
+                "deifinu-*.jsonl"
+            );
+            var entries = new List<(string Event, Guid Session, int? ExitCode)>();
+            foreach (var line in files.SelectMany(File.ReadLines))
+            {
+                Assert.DoesNotContain(privateValue, line, StringComparison.Ordinal);
+                Assert.DoesNotContain(stdoutValue, line, StringComparison.Ordinal);
+                using var record = JsonDocument.Parse(line);
+                var entry = record.RootElement;
+                entries.Add(
+                    (
+                        entry.GetProperty("event").GetString()!,
+                        entry.GetProperty("workerSession").GetGuid(),
+                        entry.TryGetProperty("exitCode", out var code) ? code.GetInt32() : null
+                    )
+                );
+            }
+
+            var started = Assert.Single(entries, entry => entry.Event == "workerStarted");
+            var exited = Assert.Single(entries, entry => entry.Event == "workerExited");
+            Assert.NotEqual(Guid.Empty, started.Session);
+            Assert.Contains(entries, entry => entry.Event == "workerStandardError");
+            Assert.All(entries, entry => Assert.Equal(started.Session, entry.Session));
+            Assert.Equal(17, exited.ExitCode);
+        }
+        finally
+        {
+            temporary.Delete(recursive: true);
+        }
     }
 
     [Fact]

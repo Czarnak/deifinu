@@ -1,6 +1,7 @@
 using System.IO;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 
 namespace Deifinu.App.Bridge;
@@ -13,7 +14,8 @@ public sealed class HostBridge(
     VciDesktopOptions? vciOptions = null,
     IWorkerConnectionFactory? workers = null,
     Action<string>? post = null,
-    Func<DirectoryInfo>? createLiveWorkspace = null
+    Func<DirectoryInfo>? createLiveWorkspace = null,
+    LocalDiagnosticLog? log = null
 ) : IDisposable
 {
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
@@ -48,8 +50,20 @@ public sealed class HostBridge(
     /// Returns the response JSON, or null when the message does not come from the app origin and is
     /// ignored.
     /// </summary>
-    public string? Handle(string source, string messageJson) =>
-        AppOrigin.IsAppUri(source) ? ProtocolJson.SerializeLine(Respond(messageJson)) : null;
+    public string? Handle(string source, string messageJson)
+    {
+        if (!AppOrigin.IsAppUri(source))
+        {
+            return null;
+        }
+
+        var response = Respond(messageJson);
+        if (!response.Ok)
+        {
+            log?.Write(LocalLogEvent.BridgeRequestFailed);
+        }
+        return ProtocolJson.SerializeLine(response);
+    }
 
     private RpcResponse Respond(string messageJson)
     {
@@ -134,7 +148,6 @@ public sealed class HostBridge(
         catch (Exception exception)
         {
             // Boundary to the UI: an unanswered request would only show up as a timeout there.
-            System.Diagnostics.Trace.TraceError(exception.ToString());
             return RpcResponse.Failure(request.Id, ErrorCodes.InternalError, exception.Message);
         }
         finally

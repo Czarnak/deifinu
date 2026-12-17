@@ -6,7 +6,7 @@ using System.Windows;
 using System.Windows.Navigation;
 using Deifinu.App.Bridge;
 using Deifinu.Core.Doctor;
-using Deifinu.Core.Hosting;
+using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
@@ -17,14 +17,15 @@ public partial class MainWindow : Window
 {
     private const string UiNotBuilt = "UI not built: run npm run build in web/";
 
-    private readonly ApplicationPaths _paths;
+    private readonly App _app;
     private readonly HostBridge _bridge;
     private bool _closed;
 
     public MainWindow()
     {
-        _paths = ApplicationPaths.Resolve(ApplicationMode.Development);
-        DevelopmentSettingsMigration.Run(_paths);
+        _app =
+            Application.Current as App
+            ?? throw new InvalidOperationException("The desktop application has not started.");
         InitializeComponent();
         _bridge = new(
             AppVersion(),
@@ -34,12 +35,13 @@ public partial class MainWindow : Window
                 () => Dispatcher.Invoke(() => PickFolder("Choose local faceplate registry")),
                 () => Dispatcher.Invoke(() => PickFolder("Import faceplate capture")),
                 () => Dispatcher.Invoke(PickVciArchivePath),
-                _paths.RegistryPreferencePath,
+                _app.Paths.RegistryPreferencePath,
                 PickCompiledGraphicsFolder: () =>
                     Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
             ),
-            ProcessWorkerConnectionFactory.ForApplication(_paths),
-            PostToUi
+            ProcessWorkerConnectionFactory.ForApplication(_app.Paths, log: _app.Log),
+            PostToUi,
+            log: _app.Log
         );
         Loaded += OnLoaded;
         Closed += (_, _) =>
@@ -116,6 +118,7 @@ public partial class MainWindow : Window
         var webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
         if (!File.Exists(Path.Combine(webRoot, "index.html")))
         {
+            _app.Log.Write(LocalLogEvent.WebViewStartupFailed);
             ShowMessage(UiNotBuilt);
             return;
         }
@@ -127,6 +130,7 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             // Last chance handler of an async event: show the problem instead of ending the app.
+            _app.Log.Write(LocalLogEvent.WebViewStartupFailed);
             ShowMessage(
                 "The user interface could not start. Check that the Microsoft Edge WebView2 Runtime "
                     + $"is installed.\n\n{exception.Message}"
@@ -137,7 +141,7 @@ public partial class MainWindow : Window
     private async Task StartBrowserAsync(string webRoot)
     {
         var environment = await CoreWebView2Environment.CreateAsync(
-            userDataFolder: _paths.WebView2Root
+            userDataFolder: _app.Paths.WebView2Root
         );
         await Browser.EnsureCoreWebView2Async(environment);
 
