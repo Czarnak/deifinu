@@ -59,3 +59,48 @@ jobs:
           ./scripts/validate-release-candidate.ps1
           -EventName $env:GITHUB_EVENT_NAME -Ref $env:GITHUB_REF -ExpectedSha $env:GITHUB_SHA
           -Repository $env:GITHUB_REPOSITORY -OutputPath $env:GITHUB_OUTPUT
+
+  prepare:
+    name: Verify the previous beta package
+    needs: validate
+    if: inputs.generate_delta
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      artifact_id: ${{ steps.predecessor_artifact.outputs.artifact-id }}
+      package_name: ${{ steps.predecessor.outputs.package_name }}
+      sha256: ${{ steps.predecessor.outputs.sha256 }}
+    steps:
+      - name: Checkout the validated commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          persist-credentials: false
+      - name: Select and verify a strictly older full package
+        id: predecessor
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'deifinu-predecessor'
+          $prior = ./scripts/select-release-predecessor.ps1 -Repo $env:GITHUB_REPOSITORY `
+            -Version $env:RELEASE_VERSION -Channel $env:RELEASE_CHANNEL -OutputDirectory $directory
+          if ($prior.Package) {
+            "package_name=$([IO.Path]::GetFileName($prior.Package))" >> $env:GITHUB_OUTPUT
+            "sha256=$($prior.Sha256)" >> $env:GITHUB_OUTPUT
+          } else {
+            Write-Host 'No previous beta full package is eligible.'
+          }
+      - name: Retain the verified predecessor for the build job
+        id: predecessor_artifact
+        if: steps.predecessor.outputs.package_name != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: predecessor-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/deifinu-predecessor/*.nupkg
+          if-no-files-found: error
+          compression-level: 0
