@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -95,6 +96,13 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: web/package-lock.json
+
+      - name: Verify product versions
+        shell: pwsh
+        run: |
+          $versionCheck = @{ Check = $true }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $versionCheck.ReleaseTag = $env:GITHUB_REF_NAME }
+          & ../scripts/sync-version.ps1 @versionCheck
 
       - name: Install
         run: npm ci

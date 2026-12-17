@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer/Diagnostics/DoctorRunner.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using Deifinu.Contracts.Host;
 
 namespace Deifinu.Core.Doctor;

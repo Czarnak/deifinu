@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/Openness/Infrastructure/AssemblyResolver.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using System;
 using System.IO;
 using System.Linq;

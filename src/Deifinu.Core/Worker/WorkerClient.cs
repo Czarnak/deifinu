@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer/Worker/PersistentWorkerTransport.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using System.Globalization;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;

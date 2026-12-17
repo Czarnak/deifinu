@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer/Diagnostics/WindowsIdentityService.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using System.Security.Principal;
 
 namespace Deifinu.Core.Doctor;

@@ -10,6 +10,7 @@ import { strings } from "./strings";
 import type { HostTransport } from "./transport";
 
 const text = strings.app;
+const commit = import.meta.env.DEIFINU_COMMIT;
 
 /** A folder dropped beside the drop zone would otherwise make the browser leave the app to open it. */
 function useIgnoreStrayDrops(): void {
@@ -63,6 +64,10 @@ export function App({ transport }: { transport: HostTransport }) {
         } : undefined} />
         <BundleView state={bundle} desktopProduced={isDesktop && bundle.status === "ready" && bundle.desktopProduced === true} />
       </main>
+      <footer className="build-footer">
+        <span>{text.version} {import.meta.env.DEIFINU_VERSION}</span>
+        <span>{text.commit} <code title={commit ?? undefined}>{commit?.slice(0, 12) ?? text.unknownCommit}</code></span>
+      </footer>
     </>
   );
 }

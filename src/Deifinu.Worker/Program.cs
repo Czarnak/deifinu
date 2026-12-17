@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/Program.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using System;
 using System.Collections.Generic;
 using System.IO;

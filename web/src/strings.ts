@@ -4,6 +4,9 @@ export const strings = {
     title: "Deifinu",
     modeLabel: "Mode",
     mode: { desktop: "Desktop", web: "Web" },
+    version: "Version",
+    commit: "Commit",
+    unknownCommit: "unavailable",
   },
   open: {
     heading: "Open a bundle",

@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer/Diagnostics/Checks/OpennessAssembliesCheck.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using Deifinu.Core.Graphics;
 using Deifinu.Openness;
 using Microsoft.Win32;

@@ -1,4 +1,5 @@
 <!-- Adapted from tia-portal-mcp (MIT, same author): reference-stubs/Directory.Build.props -->
+<!-- Upstream: https://github.com/Czarnak/tia-portal-mcp -->
 <Project>
   <Import Project="..\Directory.Build.props" />
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'Siemens.Engineering.Base' or '$(MSBuildProjectName)' == 'Siemens.Engineering.WinCCUnified'">

@@ -1,6 +1,7 @@
 # Source-owned Openness compile references
 
 <!-- Adapted from tia-portal-mcp (MIT, same author): reference-stubs/README.md -->
+<!-- Upstream: https://github.com/Czarnak/tia-portal-mcp -->
 
 These net48 projects declare only the TIA Portal V21 Openness surface that the Deifinu worker compiles against.
 They let CI and contributors without TIA Portal build the worker. The generated reference assemblies are

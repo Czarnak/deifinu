@@ -1,5 +1,6 @@
 // Simplified from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/Openness/Project/TiaPortalSession.cs
 // and Openness/Hmi/HmiSoftwareLocator.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using System;
 using System.Collections.Generic;
 using System.IO;

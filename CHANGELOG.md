@@ -1,0 +1,14 @@
+# Changelog
+
+All notable changes to Deifinu are documented here. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+## [0.1.0-rc.1]
+
+### Added
+
+- Open portable WinCC Unified screen bundles in the desktop app or a browser, including embedded faceplates and screen windows.
+- Read selected screens from TIA Portal V21.1 or from existing VCI exports and create portable bundles with the CLI.
+- Inspect tag-driven properties, replay tag scenarios and run supported WinCC Unified scripts in the simulated runtime.
+- Show the product version and source commit in the viewer footer.

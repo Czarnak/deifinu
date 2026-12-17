@@ -1,7 +1,7 @@
 {
   "name": "deifinu-web",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-rc.1",
   "description": "Deifinu user interface: renders and debugs WinCC Unified bundles in the desktop app or a browser.",
   "license": "MIT",
   "type": "module",

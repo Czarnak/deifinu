@@ -1,4 +1,5 @@
 <!-- Adapted from tia-portal-mcp (MIT, same author): Directory.Build.props -->
+<!-- Upstream: https://github.com/Czarnak/tia-portal-mcp -->
 <Project>
   <PropertyGroup>
     <TiaOpennessAssemblyVersion>21.1.0.0</TiaOpennessAssemblyVersion>
@@ -13,9 +14,8 @@
     <LangVersion>latest</LangVersion>
     <Deterministic>true</Deterministic>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.0.1</Version>
     <Authors>Deifinu contributors</Authors>
     <Product>Deifinu</Product>
-    <Copyright>Copyright (c) Deifinu contributors. MIT License.</Copyright>
+    <Copyright>Copyright (c) 2026 Łukasz Czarnacki</Copyright>
   </PropertyGroup>
 </Project>

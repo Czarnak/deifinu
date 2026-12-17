@@ -1,5 +1,6 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer/Diagnostics/Checks (operating system,
 // .NET Framework and Openness group checks)
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
