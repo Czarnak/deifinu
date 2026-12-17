@@ -104,3 +104,106 @@ jobs:
           path: ${{ runner.temp }}/deifinu-predecessor/*.nupkg
           if-no-files-found: error
           compression-level: 0
+
+  build:
+    name: Build and verify Windows release candidate
+    needs: [validate, prepare]
+    if: >-
+      ${{ !cancelled() && needs.validate.result == 'success' &&
+          ((inputs.generate_delta && needs.prepare.result == 'success') ||
+          (!inputs.generate_delta && needs.prepare.result == 'skipped')) }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    outputs:
+      artifact_id: ${{ steps.release_candidate.outputs.artifact-id }}
+    steps:
+      - name: Check the predecessor handoff
+        id: predecessor_handoff
+        shell: pwsh
+        env:
+          PREDECESSOR_ID: ${{ needs.prepare.outputs.artifact_id }}
+          PREDECESSOR_NAME: ${{ needs.prepare.outputs.package_name }}
+          PREDECESSOR_SHA256: ${{ needs.prepare.outputs.sha256 }}
+        run: |
+          $parts = @($env:PREDECESSOR_ID, $env:PREDECESSOR_NAME, $env:PREDECESSOR_SHA256)
+          $present = @($parts | Where-Object { -not [string]::IsNullOrEmpty($_) }).Count
+          if ($present -eq 0) { return }
+          if ($present -ne 3 -or $env:PREDECESSOR_ID -cnotmatch '\A[1-9][0-9]*\z' -or
+              $env:PREDECESSOR_NAME -cnotmatch '\ADeifinuDesktop-(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-rc\.(?:0|[1-9][0-9]*)-beta-full\.nupkg\z' -or
+              $env:PREDECESSOR_SHA256 -cnotmatch '\A[0-9a-f]{64}\z') {
+            throw 'Invalid or incomplete predecessor artifact handoff.'
+          }
+          $downloadDirectory = Join-Path $env:RUNNER_TEMP 'deifinu-build-predecessor'
+          if (Test-Path -LiteralPath $downloadDirectory) { throw 'Predecessor download must use a fresh directory.' }
+          'present=true' >> $env:GITHUB_OUTPUT
+      - name: Checkout the validated commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup .NET from global.json
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Setup Node 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Download the verified predecessor from this run
+        if: steps.predecessor_handoff.outputs.present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: ${{ runner.temp }}/deifinu-build-predecessor
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Pack and verify the current release assets
+        shell: pwsh
+        env:
+          RELEASE_SHA: ${{ needs.validate.outputs.sha }}
+          RELEASE_BASELINE: ${{ needs.validate.outputs.baseline }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          RELEASE_CHANNEL: ${{ needs.validate.outputs.channel }}
+          PREDECESSOR_ID: ${{ needs.prepare.outputs.artifact_id }}
+          PREDECESSOR_NAME: ${{ needs.prepare.outputs.package_name }}
+          PREDECESSOR_SHA256: ${{ needs.prepare.outputs.sha256 }}
+        run: |
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:RELEASE_SHA) { throw 'Build did not check out the validated commit.' }
+          $pack = @{ Baseline = $env:RELEASE_BASELINE }
+          if ($env:PREDECESSOR_ID) {
+            $downloadDirectory = Join-Path $env:RUNNER_TEMP 'deifinu-build-predecessor'
+            $directory = Get-Item -LiteralPath $downloadDirectory -Force
+            if ($directory -isnot [IO.DirectoryInfo] -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'The downloaded predecessor must be in an ordinary directory.'
+            }
+            $files = @(Get-ChildItem -LiteralPath $directory.FullName -Force)
+            if ($files.Count -ne 1 -or $files[0] -isnot [IO.FileInfo] -or $files[0].Name -cne $env:PREDECESSOR_NAME -or
+                $files[0].Length -le 0 -or ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'The downloaded predecessor artifact must contain exactly the expected ordinary file.'
+            }
+            $digest = (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($digest -cne $env:PREDECESSOR_SHA256) { throw 'The downloaded predecessor SHA-256 does not match Prepare.' }
+            $pack.Predecessor = $files[0].FullName
+            $pack.PredecessorSha256 = $digest
+          }
+          $result = ./scripts/pack.ps1 @pack
+          if ($result.Version -cne $env:RELEASE_VERSION -or $result.Channel -cne $env:RELEASE_CHANNEL) {
+            throw 'The packaged release version or channel does not match the validated candidate.'
+          }
+          $output = Join-Path $env:RUNNER_TEMP 'deifinu-release-candidate'
+          $null = ./scripts/new-release-assets.ps1 -Context $result -CommitSha $env:RELEASE_SHA -OutputDirectory $output
+      - name: Retain the release assets and verification evidence
+        id: release_candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/deifinu-release-candidate
+          if-no-files-found: error
+          compression-level: 0
