@@ -35,6 +35,10 @@
         Include="$(DeifinuWorkerOutput)**\*"
         Exclude="$(DeifinuWorkerOutput)**\Siemens.*"
       />
+      <DeifinuWorkerFile
+        Remove="$(DeifinuWorkerOutput)**\*.pdb"
+        Condition="'$(Configuration)' == 'Release'"
+      />
       <None
         Include="@(DeifinuWorkerFile)"
         Link="worker\%(RecursiveDir)%(Filename)%(Extension)"

@@ -1,0 +1,57 @@
+{
+  "workerVersion": "0.1.0",
+  "files": [
+    {
+      "path": "Deifinu.Contracts.dll",
+      "sha256": "684876b9c807b369aac378d99e5c20ea8d15cacc1b5914b4887c17720f37973c"
+    },
+    {
+      "path": "Deifinu.Worker.exe",
+      "sha256": "a49f40045fe17dadc75bf8d6b461cc584a76618a232b916ff4c125669d897ad9"
+    },
+    {
+      "path": "Deifinu.Worker.exe.config",
+      "sha256": "9c1d25b5589fff0df667f160374c56ca80776bb7e7c6976fcddee2e038d16bfc"
+    },
+    {
+      "path": "Microsoft.Bcl.AsyncInterfaces.dll",
+      "sha256": "43137785829bcfd65fac031f1f7db4d7a6cdb872ae0202ed207913f6774a8bca"
+    },
+    {
+      "path": "System.Buffers.dll",
+      "sha256": "2d78d770c9cb997199154ae8c018b9f1d1efbc86729f7264dde6dbad2a12cac3"
+    },
+    {
+      "path": "System.IO.Pipelines.dll",
+      "sha256": "6ee3866c537cf73d68967a9b648465816950522220703b1c8117a966453a374a"
+    },
+    {
+      "path": "System.Memory.dll",
+      "sha256": "d5e8e4866f9cfa66f7765660f84b210198893e55335487afe5ebda342c0e913d"
+    },
+    {
+      "path": "System.Numerics.Vectors.dll",
+      "sha256": "20c2fa81b8c70d651099d762954f285fd4f942e63b2d7217c145dab8d4b2f4c9"
+    },
+    {
+      "path": "System.Runtime.CompilerServices.Unsafe.dll",
+      "sha256": "08cbd7278b66f1e68425a82d4b97181a4130d93e3dd91831407aba7212ccdacf"
+    },
+    {
+      "path": "System.Text.Encodings.Web.dll",
+      "sha256": "60c7ccb7c0c39b391d1cfd15053cb0a83f7f5ac15d35df188cfadae5d46cc166"
+    },
+    {
+      "path": "System.Text.Json.dll",
+      "sha256": "35161a3f03e5112304809de4603ac41182dcbd003a028518ce67d9ce6727c037"
+    },
+    {
+      "path": "System.Threading.Tasks.Extensions.dll",
+      "sha256": "af4e13ef418fd89b432de20cd1dfb7fa10a7179c8dd049c9856316e50c5949ca"
+    },
+    {
+      "path": "System.ValueTuple.dll",
+      "sha256": "7cd7ac314a72774b5e2255fd798f876926c63e19f9b8304cae25df012beabbcb"
+    }
+  ]
+}

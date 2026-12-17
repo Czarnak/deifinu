@@ -25,6 +25,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup .NET from global.json
@@ -41,6 +42,17 @@ jobs:
 
       - name: Build
         run: dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
+
+      - name: Verify the shipped worker lock
+        shell: pwsh
+        env:
+          WORKER_BASELINE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+              ./scripts/verify-worker-lock.ps1
+          } else {
+              ./scripts/verify-worker-lock.ps1 -Baseline $env:WORKER_BASELINE
+          }
 
       # dotnet reads these two variables as MSBuild properties, so a TRX file is written
       # for the upload step while the command stays the same as in CONTRIBUTING.md.

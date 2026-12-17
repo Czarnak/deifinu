@@ -1,6 +1,8 @@
 <!-- Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/TiaMcpServer.OpennessWorker.csproj -->
 <!-- Upstream: https://github.com/Czarnak/tia-portal-mcp -->
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="Version">
+  <Import Project="..\WorkerRelease.props" />
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net48</TargetFramework>
