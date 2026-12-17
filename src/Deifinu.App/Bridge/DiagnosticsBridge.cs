@@ -39,7 +39,7 @@ public sealed class DiagnosticsBridge(
             return RpcResponse.Failure(
                 request.Id,
                 ErrorCodes.InvalidRequest,
-                "Diagnostics actions do not accept parameters."
+                DesktopText.Get("DiagnosticsUnexpectedParameters")
             );
         }
 
@@ -51,7 +51,7 @@ public sealed class DiagnosticsBridge(
             _ => RpcResponse.Failure(
                 request.Id,
                 ErrorCodes.UnknownMethod,
-                "Unknown diagnostics action."
+                DesktopText.Get("DiagnosticsUnknownAction")
             ),
         };
     }

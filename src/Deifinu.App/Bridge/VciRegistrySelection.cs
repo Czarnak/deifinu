@@ -32,7 +32,7 @@ internal sealed class VciRegistrySelection(
             ? active
             : throw new ProtocolException(
                 ErrorCodes.InvalidRequest,
-                "The selected faceplate registry is no longer available."
+                DesktopText.Get("SelectedRegistryUnavailable")
             );
 
     public void Open(string directory)
@@ -58,7 +58,7 @@ internal sealed class VciRegistrySelection(
         {
             throw new ProtocolException(
                 ErrorCodes.InvalidRequest,
-                "Default faceplate registry settings are unavailable."
+                DesktopText.Get("DefaultRegistrySettingsUnavailable")
             );
         }
 
@@ -150,7 +150,7 @@ internal sealed class VciRegistrySelection(
                 || !Directory.Exists(directory)
             )
             {
-                _notice = "The default faceplate registry is unavailable.";
+                _notice = DesktopText.Get("DefaultRegistryUnavailable");
                 return;
             }
             SetActive(directory);
@@ -165,7 +165,7 @@ internal sealed class VciRegistrySelection(
                         or InvalidDataException
             )
         {
-            _notice = "The default faceplate registry could not be opened.";
+            _notice = DesktopText.Get("DefaultRegistryOpenFailed");
         }
     }
 
@@ -174,9 +174,7 @@ internal sealed class VciRegistrySelection(
         var resolved = Path.GetFullPath(directory);
         if (isInternalWorkspace?.Invoke(resolved) == true)
         {
-            throw new InvalidDataException(
-                "Choose a faceplate registry outside the temporary workspace."
-            );
+            throw new InvalidDataException(DesktopText.Get("RegistryOutsideWorkspace"));
         }
         _active = FaceplateRegistry.Open(resolved);
         _activeDirectory = resolved;

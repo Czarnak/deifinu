@@ -23,22 +23,25 @@ internal sealed class MachineChecks(
 
     public CheckOutcome OperatingSystem()
     {
-        const string fix =
-            "Use a 64-bit (x64) Windows 10 or Windows 11 computer, as TIA Portal V21 requires.";
+        var fix = DoctorText.Get("OperatingSystemFix");
         if (!environment.IsWindows)
         {
-            return CheckOutcome.Fail("This computer is not running on Windows.", fix);
+            return CheckOutcome.Fail(DoctorText.Get("OperatingSystemNotWindows"), fix);
         }
 
         var version = environment.OsVersion;
         var architecture = environment.OsArchitecture;
         if (version.Major != 10 || version.Build < FirstWindows10Build)
         {
-            return CheckOutcome.Fail($"Windows {version} is too old or not supported.", fix);
+            return CheckOutcome.Fail(DoctorText.Format("OperatingSystemUnsupported", version), fix);
         }
 
-        var name = version.Build >= FirstWindows11Build ? "Windows 11" : "Windows 10";
-        var detail = $"{name} (build {version.Build}), {architecture}.";
+        var name = DoctorText.Get(
+            version.Build >= FirstWindows11Build
+                ? "OperatingSystemWindows11"
+                : "OperatingSystemWindows10"
+        );
+        var detail = DoctorText.Format("OperatingSystemDetail", name, version.Build, architecture);
         return architecture == Architecture.X64
             ? CheckOutcome.Pass(detail)
             : CheckOutcome.Fail(detail, fix);
@@ -46,43 +49,39 @@ internal sealed class MachineChecks(
 
     public CheckOutcome NetFramework48()
     {
-        const string fix =
-            "Install Microsoft .NET Framework 4.8 through Windows Update or from the Microsoft website.";
+        var fix = DoctorText.Get("NetFrameworkFix");
         var release = ReadNetFrameworkRelease(RegistryView.Registry64)
             ?? ReadNetFrameworkRelease(RegistryView.Registry32);
 
         return release switch
         {
-            null => CheckOutcome.Fail(".NET Framework 4.8 was not found.", fix),
+            null => CheckOutcome.Fail(DoctorText.Get("NetFrameworkMissing"), fix),
             < NetFramework48Release => CheckOutcome.Fail(
-                $"An older .NET Framework is installed (release {release}).",
+                DoctorText.Format("NetFrameworkOutdated", release),
                 fix
             ),
-            _ => CheckOutcome.Pass(
-                $".NET Framework 4.8 or newer is installed (release {release})."
-            ),
+            _ => CheckOutcome.Pass(DoctorText.Format("NetFrameworkAvailable", release)),
         };
     }
 
     public CheckOutcome OpennessGroup()
     {
-        const string group = $"\"{OpennessGroupName}\"";
         return identity.GetGroupMembership(OpennessGroupName) switch
         {
             GroupMembership.Member => CheckOutcome.Pass(
-                $"Your Windows user is in the group {group}."
+                DoctorText.Format("OpennessGroupMember", OpennessGroupName)
             ),
             GroupMembership.NotMember => CheckOutcome.Fail(
-                $"Your Windows user is not in the group {group}.",
-                $"Ask your administrator to add your user to the Windows group {group}, then sign out and sign in again."
+                DoctorText.Format("OpennessGroupNonMember", OpennessGroupName),
+                DoctorText.Format("OpennessGroupNonMemberFix", OpennessGroupName)
             ),
             GroupMembership.GroupMissing => CheckOutcome.Fail(
-                $"The Windows group {group} does not exist.",
-                "Install TIA Portal V21.1 with the Openness option, which creates this group, then add your user to it and sign in again."
+                DoctorText.Format("OpennessGroupMissing", OpennessGroupName),
+                DoctorText.Get("OpennessGroupMissingFix")
             ),
             _ => CheckOutcome.Warn(
-                $"Windows could not tell whether your user is in the group {group}.",
-                $"Check in Windows Computer Management that your user is a member of the group {group}."
+                DoctorText.Format("OpennessGroupUnknown", OpennessGroupName),
+                DoctorText.Format("OpennessGroupUnknownFix", OpennessGroupName)
             ),
         };
     }
@@ -99,10 +98,10 @@ internal sealed class MachineChecks(
 
         return version is null
             ? CheckOutcome.Fail(
-                "The Microsoft Edge WebView2 Runtime, which shows the user interface, was not found.",
-                "Install the free Microsoft Edge WebView2 Runtime from the Microsoft website, then start Deifinu again."
+                DoctorText.Get("WebViewRuntimeMissing"),
+                DoctorText.Get("WebViewRuntimeMissingFix")
             )
-            : CheckOutcome.Pass($"WebView2 Runtime {version} is installed.");
+            : CheckOutcome.Pass(DoctorText.Format("WebViewRuntimeAvailable", version));
     }
 
     private int? ReadNetFrameworkRelease(RegistryView view) =>

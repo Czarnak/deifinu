@@ -26,16 +26,14 @@ internal sealed class TiaChecks(
 
         return found is null
             ? CheckOutcome.Fail(
-                "No TIA Portal V21.1 installation was found.",
-                "Install TIA Portal V21.1 on this computer to read screens from your projects."
+                DoctorText.Get("TiaInstallationMissing"),
+                DoctorText.Get("TiaInstallationMissingFix")
             )
-            : CheckOutcome.Pass($"Found at {found.Root}.");
+            : CheckOutcome.Pass(DoctorText.Format("FoundAt", found.Root));
     }
 
     public CheckOutcome OpennessAssemblies()
     {
-        const string fix =
-            "Install TIA Portal V21.1 with Openness and WinCC Unified, or set TiaPortalV21_1Dir to its net48 API folder.";
         var directories = Candidates()
             .Select(candidate => candidate.ApiDirectory)
             .Distinct(StringComparer.OrdinalIgnoreCase);
@@ -46,7 +44,7 @@ internal sealed class TiaChecks(
             var problems = Problems(directory);
             if (problems.Count == 0)
             {
-                return CheckOutcome.Pass($"Found V21.1 in {directory}.");
+                return CheckOutcome.Pass(DoctorText.Format("OpennessFilesAvailable", directory));
             }
             if (closestProblems is null || problems.Count < closestProblems.Count)
             {
@@ -56,8 +54,13 @@ internal sealed class TiaChecks(
         }
 
         return CheckOutcome.Fail(
-            $"Expected assembly version {OpennessDirectory.ApiVersion} in {closestDirectory}. {string.Join(", ", closestProblems!)}.",
-            fix
+            DoctorText.Format(
+                "OpennessFilesUnexpected",
+                OpennessDirectory.ApiVersion,
+                closestDirectory,
+                string.Join(", ", closestProblems!)
+            ),
+            DoctorText.Get("OpennessFilesFix")
         );
     }
 
@@ -69,14 +72,16 @@ internal sealed class TiaChecks(
         if (!files.FileExists(toolPath))
         {
             return CheckOutcome.Warn(
-                $"Not found: {toolPath}.",
-                $"Install the WinCC Unified tools or set {Rdf2XmlDecoder.ToolPathVariable} to their RDF2XML.exe path."
+                DoctorText.Format("NotFoundAt", toolPath),
+                DoctorText.Format("RdfToolMissingFix", Rdf2XmlDecoder.ToolPathVariable)
             );
         }
 
         var version = Rdf2XmlDecoder.ReadVersion(toolPath);
         return CheckOutcome.Pass(
-            version is null ? $"Found at {toolPath}." : $"Version {version} at {toolPath}."
+            version is null
+                ? DoctorText.Format("FoundAt", toolPath)
+                : DoctorText.Format("RdfToolVersionFound", version, toolPath)
         );
     }
 

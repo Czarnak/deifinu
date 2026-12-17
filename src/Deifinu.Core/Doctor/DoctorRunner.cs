@@ -29,13 +29,21 @@ public sealed class DoctorRunner(
         {
             Checks =
             {
-                Guard("os", "Windows version", machine.OperatingSystem),
-                Guard("netfx48", ".NET Framework 4.8", machine.NetFramework48),
-                Guard("tia-v21", "TIA Portal V21.1", tia.Installation),
-                Guard("openness-assemblies", "TIA Openness files", tia.OpennessAssemblies),
-                Guard("openness-group", "TIA Openness user group", machine.OpennessGroup),
-                Guard("rdf2xml", "WinCC Unified RDF2XML tool", tia.FaceplateTool),
-                Guard("webview2", "WebView2 Runtime", machine.WebView2),
+                Guard("os", DoctorText.Get("WindowsVersionTitle"), machine.OperatingSystem),
+                Guard("netfx48", DoctorText.Get("NetFrameworkTitle"), machine.NetFramework48),
+                Guard("tia-v21", DoctorText.Get("TiaInstallationTitle"), tia.Installation),
+                Guard(
+                    "openness-assemblies",
+                    DoctorText.Get("OpennessFilesTitle"),
+                    tia.OpennessAssemblies
+                ),
+                Guard(
+                    "openness-group",
+                    DoctorText.Get("OpennessGroupTitle"),
+                    machine.OpennessGroup
+                ),
+                Guard("rdf2xml", DoctorText.Get("RdfToolTitle"), tia.FaceplateTool),
+                Guard("webview2", DoctorText.Get("WebViewRuntimeTitle"), machine.WebView2),
             },
         };
     }
@@ -51,8 +59,8 @@ public sealed class DoctorRunner(
         {
             // One broken check must not hide the results of the others.
             outcome = CheckOutcome.Fail(
-                "The check could not run: " + exception.Message,
-                "Run the system check again, and report this message if it comes back."
+                DoctorText.Format("CheckCouldNotRun", exception.Message),
+                DoctorText.Get("CheckCouldNotRunFix")
             );
         }
 

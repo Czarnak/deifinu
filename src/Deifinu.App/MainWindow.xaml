@@ -2,6 +2,7 @@
   x:Class="Deifinu.App.MainWindow"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  xmlns:app="clr-namespace:Deifinu.App"
   xmlns:web="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
   Title="Deifinu"
   Width="1280"
@@ -27,17 +28,17 @@
       Visibility="Collapsed"
     />
     <TextBlock Grid.Row="1" Margin="12,4" TextWrapping="Wrap">
-      <Run Text="The app uses Microsoft Defender SmartScreen. It collects information about site and download activity and sends it to Microsoft for reputation checks." />
+      <Run Text="{x:Static app:DesktopText.SmartScreenDisclosure}" />
       <LineBreak />
       <Hyperlink NavigateUri="https://aka.ms/privacy" RequestNavigate="OpenPrivacyLink">
-        Microsoft Privacy Statement
+        <Run Text="{x:Static app:DesktopText.MicrosoftPrivacyStatement}" />
       </Hyperlink>
       <Run Text=" · " />
       <Hyperlink
         NavigateUri="https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen"
         RequestNavigate="OpenPrivacyLink"
       >
-        SmartScreen privacy details
+        <Run Text="{x:Static app:DesktopText.SmartScreenPrivacyDetails}" />
       </Hyperlink>
     </TextBlock>
   </Grid>

@@ -45,6 +45,11 @@
       Link="WorkerOpenness\OpennessDirectory.cs"
     />
     <Compile Include="..\..\src\Deifinu.App\Bridge\*.cs" Link="AppBridge\%(Filename)%(Extension)" />
+    <EmbeddedResource
+      Include="..\..\src\Deifinu.App\DesktopMessages.resx"
+      Link="AppBridge\DesktopMessages.resx"
+      LogicalName="Deifinu.App.DesktopMessages.resources"
+    />
   </ItemGroup>
 
   <!-- Copies the real worker to bin\...\worker\ so an end-to-end ping test can start it. -->

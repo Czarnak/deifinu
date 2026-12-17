@@ -13,6 +13,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
     <ProjectReference Include="..\Deifinu.Core\Deifinu.Core.csproj" />
+    <EmbeddedResource Update="DesktopMessages.resx" LogicalName="Deifinu.App.DesktopMessages.resources" />
   </ItemGroup>
 
   <!-- The web UI, when it has been built (npm run build in web/). Without it the window says so. -->

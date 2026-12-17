@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Deifinu.Contracts.Host;
+using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Doctor;
 using Deifinu.Core.Graphics;
 using Microsoft.Win32;
@@ -54,6 +56,41 @@ public sealed class DoctorTests
             Assert.NotEmpty(check.Title);
             Assert.NotEmpty(check.Detail);
         });
+    }
+
+    [Fact]
+    public void DoctorJsonUsesTheNeutralMessagesUnderAnotherUiCulture()
+    {
+        var fixtures = new[]
+        {
+            _system,
+            new FakeSystem { Membership = GroupMembership.GroupMissing, IsWindows = false },
+        };
+        var originalCulture = CultureInfo.CurrentCulture;
+        var originalUiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+            CultureInfo.CurrentUICulture = CultureInfo.CurrentCulture;
+            var english = fixtures
+                .Select(fixture => ProtocolJson.Serialize(fixture.Run()))
+                .ToArray();
+
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("pl-PL");
+            CultureInfo.CurrentUICulture = CultureInfo.CurrentCulture;
+            var polish = fixtures
+                .Select(fixture => ProtocolJson.Serialize(fixture.Run()))
+                .ToArray();
+
+            Assert.Equal(english, polish);
+            Assert.Contains("Windows version", polish[0]);
+            Assert.Contains(".NET Framework 4.8 was not found.", polish[1]);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+            CultureInfo.CurrentUICulture = originalUiCulture;
+        }
     }
 
     [Fact]

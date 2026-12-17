@@ -18,7 +18,6 @@ namespace Deifinu.App;
 
 public partial class MainWindow : Window
 {
-    private const string UiNotBuilt = "UI not built: run npm run build in web/";
     private const string PublicIssueReportingSwitch = "Deifinu.PublicIssueReporting";
 
     private readonly App _app;
@@ -30,19 +29,20 @@ public partial class MainWindow : Window
     {
         _app =
             Application.Current as App
-            ?? throw new InvalidOperationException("The desktop application has not started.");
+            ?? throw new InvalidOperationException(DesktopText.Get("DesktopApplicationNotStarted"));
         InitializeComponent();
         _bridge = new(
             AppVersion(),
             RunDoctor,
-            () => Dispatcher.Invoke(() => PickFolder("Open WinCC Unified VCI workspace")),
+            () => Dispatcher.Invoke(() => PickFolder(DesktopText.Get("OpenVciWorkspace"))),
             new VciDesktopOptions(
-                () => Dispatcher.Invoke(() => PickFolder("Choose local faceplate registry")),
-                () => Dispatcher.Invoke(() => PickFolder("Import faceplate capture")),
+                () => Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseLocalRegistry"))),
+                () =>
+                    Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ImportFaceplateCapture"))),
                 () => Dispatcher.Invoke(PickVciArchivePath),
                 _app.Paths.RegistryPreferencePath,
                 PickCompiledGraphicsFolder: () =>
-                    Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
+                    Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseCompiledProject")))
             ),
             ProcessWorkerConnectionFactory.ForApplication(_app.Paths, log: _app.Log),
             PostToUi,
@@ -87,8 +87,8 @@ public partial class MainWindow : Window
         {
             MessageBox.Show(
                 this,
-                $"The browser could not open this link.\n\n{url}",
-                "Privacy information"
+                DesktopText.Format("BrowserCannotOpenLink", url),
+                DesktopText.Get("PrivacyInformation")
             );
         }
     }
@@ -111,8 +111,8 @@ public partial class MainWindow : Window
         }
         var dialog = new SaveFileDialog
         {
-            Title = "Save Deifinu bundle",
-            Filter = "Deifinu bundle (*.deifinu)|*.deifinu",
+            Title = DesktopText.Get("SaveDeifinuBundle"),
+            Filter = DesktopText.Format("BundleFileDescription", "*.deifinu") + "|*.deifinu",
             DefaultExt = ".deifinu",
             AddExtension = true,
             OverwritePrompt = false,
@@ -191,7 +191,7 @@ public partial class MainWindow : Window
         if (!File.Exists(Path.Combine(webRoot, "index.html")))
         {
             _app.Log.Write(LocalLogEvent.WebViewStartupFailed);
-            ShowMessage(UiNotBuilt);
+            ShowMessage(DesktopText.Get("UiNotBuilt"));
             return;
         }
 
@@ -203,10 +203,7 @@ public partial class MainWindow : Window
         {
             // Last chance handler of an async event: show the problem instead of ending the app.
             _app.Log.Write(LocalLogEvent.WebViewStartupFailed);
-            ShowMessage(
-                "The user interface could not start. Check that the Microsoft Edge WebView2 Runtime "
-                    + $"is installed.\n\n{exception.Message}"
-            );
+            ShowMessage(DesktopText.Format("WebViewStartupFailed", exception.Message));
         }
     }
 

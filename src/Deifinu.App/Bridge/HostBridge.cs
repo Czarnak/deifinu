@@ -106,7 +106,7 @@ public sealed class HostBridge(
                 return RpcResponse.Failure(
                     request.Id,
                     ErrorCodes.Cancelled,
-                    "The desktop host is closed."
+                    DesktopText.Get("DesktopHostClosed")
                 );
             }
             if (changesWorkspace && _workspaceBusy)
@@ -114,7 +114,7 @@ public sealed class HostBridge(
                 return RpcResponse.Failure(
                     request.Id,
                     ErrorCodes.WorkspaceBusy,
-                    "Wait for the current workspace operation to finish."
+                    DesktopText.Get("DesktopWorkspaceOperationBusy")
                 );
             }
             if (changesWorkspace)
@@ -164,7 +164,7 @@ public sealed class HostBridge(
                 _ => RpcResponse.Failure(
                     request.Id,
                     ErrorCodes.UnknownMethod,
-                    $"Unknown method '{request.Method}'."
+                    DesktopText.Format("UnknownMethod", request.Method)
                 ),
             };
         }

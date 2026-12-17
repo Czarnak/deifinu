@@ -74,7 +74,7 @@ internal sealed class TiaLiveBridge(
             var screens = all ? [] : RequireNames(parameters, "screens");
             if (!all && screens.Length == 0)
             {
-                throw Invalid("Choose at least one screen, or the whole device.");
+                throw Invalid(DesktopText.Get("TiaChooseScreens"));
             }
 
             var (attached, attachment) = Attached();
@@ -219,7 +219,7 @@ internal sealed class TiaLiveBridge(
     {
         lock (_gate)
         {
-            return (_attached ?? throw Invalid("Attach to a TIA Portal first."), _attachment);
+            return (_attached ?? throw Invalid(DesktopText.Get("TiaAttachFirst")), _attachment);
         }
     }
 
@@ -240,11 +240,11 @@ internal sealed class TiaLiveBridge(
     {
         if (_reading is not null)
         {
-            throw Invalid("A read from TIA Portal is already running.");
+            throw Invalid(DesktopText.Get("TiaReadBusy"));
         }
         if (_compiling)
         {
-            throw Invalid("A compile is running in TIA Portal; wait until it ends.");
+            throw Invalid(DesktopText.Get("TiaCompileBusy"));
         }
     }
 
@@ -275,7 +275,7 @@ internal sealed class TiaLiveBridge(
             {
                 throw new WorkerRemoteException(
                     ErrorCodes.SessionLost,
-                    "The attached TIA project changed during the read."
+                    DesktopText.Get("TiaProjectChangedDuringRead")
                 );
             }
             workspace = vci.OpenHostWorkspace(document, target, owned);
@@ -350,7 +350,7 @@ internal sealed class TiaLiveBridge(
             return RpcResponse.Failure(
                 request.Id,
                 ErrorCodes.Cancelled,
-                "Reading from TIA Portal was cancelled."
+                DesktopText.Get("TiaReadCancelled")
             );
         }
         catch (InvalidDataException exception)
@@ -362,13 +362,13 @@ internal sealed class TiaLiveBridge(
             return RpcResponse.Failure(
                 request.Id,
                 ErrorCodes.InternalError,
-                "The export from TIA Portal could not be written: " + exception.Message
+                DesktopText.Format("TiaExportWriteFailed", exception.Message)
             );
         }
     }
 
     private static JsonElement RequireParams(JsonElement? value) =>
-        value ?? throw Invalid("The TIA Portal request needs parameters.");
+        value ?? throw Invalid(DesktopText.Get("TiaParametersRequired"));
 
     private static int RequireProcessId(JsonElement parameters) =>
         parameters.TryGetProperty("processId", out var element)
@@ -376,14 +376,14 @@ internal sealed class TiaLiveBridge(
         && element.TryGetInt32(out var processId)
         && processId > 0
             ? processId
-            : throw Invalid("The request needs a TIA Portal processId.");
+            : throw Invalid(DesktopText.Get("TiaProcessIdRequired"));
 
     private static string RequireString(JsonElement parameters, string key) =>
         parameters.TryGetProperty(key, out var element)
         && element.ValueKind == JsonValueKind.String
         && element.GetString() is { Length: > 0 } value
             ? value
-            : throw Invalid($"The request needs a string {key}.");
+            : throw Invalid(DesktopText.Format("RequestNeedsString", key));
 
     private static bool RequireBoolean(JsonElement parameters, string key) =>
         parameters.TryGetProperty(key, out var element)
@@ -391,9 +391,9 @@ internal sealed class TiaLiveBridge(
             {
                 JsonValueKind.True => true,
                 JsonValueKind.False => false,
-                _ => throw Invalid($"The {key} option needs a Boolean value."),
+                _ => throw Invalid(DesktopText.Format("TiaOptionNeedsBoolean", key)),
             }
-            : throw Invalid($"The request needs {key}.");
+            : throw Invalid(DesktopText.Format("TiaRequestNeedsParameter", key));
 
     private static string[] RequireNames(JsonElement parameters, string key)
     {
@@ -402,14 +402,14 @@ internal sealed class TiaLiveBridge(
             || values.ValueKind != JsonValueKind.Array
         )
         {
-            throw Invalid($"The request needs a list of {key}.");
+            throw Invalid(DesktopText.Format("TiaRequestNeedsList", key));
         }
         return values
             .EnumerateArray()
             .Select(value =>
                 value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } name
                     ? name
-                    : throw Invalid($"The {key} must be non-empty names.")
+                    : throw Invalid(DesktopText.Format("TiaNamesMustBeNonEmpty", key))
             )
             .ToArray();
     }
