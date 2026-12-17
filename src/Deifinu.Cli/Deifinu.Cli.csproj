@@ -7,6 +7,15 @@
     <RootNamespace>Deifinu.Cli</RootNamespace>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(DeifinuPackaging)' == 'true'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(DeifinuPackaging)' == 'true'">
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Deifinu.Core\Deifinu.Core.csproj" />
   </ItemGroup>

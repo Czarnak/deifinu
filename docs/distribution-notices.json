@@ -1177,6 +1177,97 @@
       ]
     },
     {
+      "id": "runtime/dotnet-apphost-win-x64",
+      "name": ".NET Windows x64 apphost",
+      "version": "10.0.16",
+      "origin": "https://www.nuget.org/packages/Microsoft.NETCore.App.Host.win-x64/10.0.16",
+      "spdx": "MIT",
+      "ships": ["desktop"],
+      "publishedOnly": true,
+      "contributions": [
+        "The pinned SDK configures this host template for Deifinu.exe and deifinu-cli.exe",
+        "The apphost pack licence and notice match the .NET runtime pack texts byte for byte"
+      ],
+      "texts": [
+        { "kind": "license", "nuget": "microsoft.netcore.app.runtime.win-x64/10.0.16", "path": "LICENSE.TXT",
+          "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b" },
+        { "kind": "notice", "nuget": "microsoft.netcore.app.runtime.win-x64/10.0.16", "path": "THIRD-PARTY-NOTICES.TXT",
+          "sha256": "30223b42688d7bd349b4dcf0008ee14b4f2364a6a7fc504ee2e4276f873c7e20" }
+      ]
+    },
+    {
+      "id": "runtime/dotnet-win-x64",
+      "name": ".NET Windows x64 runtime pack",
+      "version": "10.0.16",
+      "origin": "https://www.nuget.org/packages/Microsoft.NETCore.App.Runtime.win-x64/10.0.16",
+      "spdx": "MIT",
+      "ships": ["desktop"],
+      "publishedOnly": true,
+      "runtimePack": "Microsoft.NETCore.App.Runtime.win-x64",
+      "runtimeListSha256": "7b1c2ab23c630171f535a5bba22865659359070861b0e8071292e355fd91ab50",
+      "contributions": [
+        "Self-contained Windows x64 .NET runtime and libraries shared by the App and CLI",
+        "The Microsoft .NET Library entry below covers the separately licensed native binaries"
+      ],
+      "texts": [
+        { "kind": "license", "nuget": "microsoft.netcore.app.runtime.win-x64/10.0.16", "path": "LICENSE.TXT",
+          "sha256": "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b" },
+        { "kind": "notice", "nuget": "microsoft.netcore.app.runtime.win-x64/10.0.16", "path": "THIRD-PARTY-NOTICES.TXT",
+          "sha256": "30223b42688d7bd349b4dcf0008ee14b4f2364a6a7fc504ee2e4276f873c7e20" }
+      ]
+    },
+    {
+      "id": "runtime/windows-desktop-win-x64",
+      "name": ".NET Windows Desktop x64 runtime pack",
+      "version": "10.0.16",
+      "origin": "https://www.nuget.org/packages/Microsoft.WindowsDesktop.App.Runtime.win-x64/10.0.16",
+      "spdx": "MIT",
+      "ships": ["desktop"],
+      "publishedOnly": true,
+      "runtimePack": "Microsoft.WindowsDesktop.App.Runtime.win-x64",
+      "runtimeListSha256": "03030095b25401756a89f3177cd01a59ba9d7561938d1bc7d052eb05286fd41a",
+      "contributions": [
+        "Self-contained Windows Desktop runtime assets selected by the WPF framework profile",
+        "The WPF notice comes from dotnet/dotnet commit 70751fcf866e05a69b085a8d9e233b5da81aef80 recorded in the exact pack",
+        "The Microsoft .NET Library and Windows SDK entries below cover the separately licensed native binaries"
+      ],
+      "texts": [
+        { "kind": "license", "nuget": "microsoft.windowsdesktop.app.runtime.win-x64/10.0.16", "path": "LICENSE",
+          "sha256": "a89886665765362eb77e0f8e26602c924520041d1711b2eedc136434fe4d01ab" },
+        { "kind": "notice", "path": "docs/licenses/dotnet-wpf-10.0.16-NOTICES.txt" }
+      ]
+    },
+    {
+      "id": "runtime/windows-dotnet-library-native",
+      "name": "Microsoft .NET Library native components",
+      "version": "10.0.16",
+      "origin": "https://github.com/dotnet/core/blob/main/license-information-windows.md",
+      "spdx": "LicenseRef-Microsoft-NET-Library",
+      "ships": ["desktop"],
+      "publishedOnly": true,
+      "runtimeLicenceFiles": [
+        "coreclr.dll", "Microsoft.DiaSymReader.Native.amd64.dll", "PresentationNative_cor3.dll",
+        "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"
+      ],
+      "contributions": [
+        "The Windows host runtime includes coreclr.dll, Microsoft.DiaSymReader.Native.amd64.dll, PresentationNative_cor3.dll, vcruntime140_cor3.dll and wpfgfx_cor3.dll",
+        "Microsoft .NET Library terms published at https://dotnet.microsoft.com/en-us/dotnet_library_license.htm"
+      ],
+      "texts": [{ "kind": "license", "path": "docs/licenses/Microsoft-NET-Library-LICENSE.txt" }]
+    },
+    {
+      "id": "runtime/windows-sdk-d3dcompiler",
+      "name": "Microsoft Windows SDK Direct3D compiler",
+      "version": "10.0.16",
+      "origin": "https://learn.microsoft.com/en-us/legal/windows-sdk/license",
+      "spdx": "LicenseRef-Microsoft-Windows-SDK",
+      "ships": ["desktop"],
+      "publishedOnly": true,
+      "runtimeLicenceFiles": ["D3DCompiler_47_cor3.dll"],
+      "contributions": ["D3DCompiler_47_cor3.dll in the WPF profile of the Windows Desktop runtime pack"],
+      "texts": [{ "kind": "license", "path": "docs/licenses/Microsoft-Windows-SDK-LICENSE.md" }]
+    },
+    {
       "id": "platform/dotnet-framework",
       "name": ".NET Framework",
       "version": "4.8",
@@ -1310,7 +1401,7 @@
     ],
     "notes": [
       "The current browser output uses system fonts and contains no separate font or image assets.",
-      "Self-contained desktop runtime packs will be reviewed against actual publish output before redistribution."
+      "The self-contained Windows x64 desktop edition reviews emitted files against the exact runtime packs and includes the separate Microsoft terms for the designated native binaries."
     ]
   }
 }

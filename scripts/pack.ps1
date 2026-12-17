@@ -61,6 +61,16 @@ function Get-PlainDirectory([string]$Path) {
     return $item.FullName
 }
 
+function Publish-DesktopHost([string]$Project, [string]$Destination, [string]$RuntimeVersion) {
+    $publishArguments = @(
+        'publish', "src/Deifinu.$Project/Deifinu.$Project.csproj",
+        '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true',
+        '-p:UseTiaPortalReferenceStubs=true', '-p:DeifinuPackaging=true', "-p:RuntimeFrameworkVersion=$RuntimeVersion",
+        '--output', $Destination
+    )
+    Invoke-PackTool dotnet $publishArguments | Write-Host
+}
+
 $repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).ProviderPath
 Push-Location -LiteralPath $repoRoot
 try {
@@ -118,10 +128,12 @@ try {
         ReleaseOutput = Get-PlainDirectory (Join-Path $stage 'release')
         Predecessors = Get-PlainDirectory (Join-Path $stage 'predecessors')
         GuideOutput = Join-Path $stage 'guide'
+        NoticesOutput = Join-Path $stage 'desktop-notices'
         ViewerInventory = Join-Path $stage 'viewer-inventory.json'
         Version = $version
         Channel = $channel
         ReleaseNotes = Join-Path $stage 'release-notes.md'
+        RuntimeVersion = '10.0.16'
         SdkVersion = $sdk
         VpkVersion = $vpkVersion
     }
@@ -142,6 +154,31 @@ try {
     Invoke-PackTool node @('scripts/generate-distribution-notices.mjs', 'web') | Write-Host
     Invoke-PackTool node @('web/scripts/verify-viewer.mjs', '--inventory', $context.ViewerInventory) | Write-Host
     Invoke-PackTool node @('web/scripts/build-guide.mjs', $context.GuideOutput) | Write-Host
+
+    Publish-DesktopHost 'App' $context.AppPublish $context.RuntimeVersion
+    Publish-DesktopHost 'Cli' $context.CliPublish $context.RuntimeVersion
+    & (Join-Path $PSScriptRoot 'merge-published-hosts.ps1') -AppPublish $context.AppPublish `
+        -CliPublish $context.CliPublish -Destination $context.MergedPayload
+
+    $lockedManifestHash = (Get-FileHash -LiteralPath 'worker.lock' -Algorithm SHA256).Hash
+    $workers = foreach ($payload in $context.AppPublish, $context.CliPublish, $context.MergedPayload) {
+        $manifest = Join-Path $payload 'worker.lock'
+        if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -cne $lockedManifestHash) {
+            throw "Published worker manifest does not match worker.lock: '$manifest'."
+        }
+        Join-Path $payload 'worker'
+    }
+    & (Join-Path $PSScriptRoot 'verify-worker-lock.ps1') -WorkerDirectory $workers
+
+    Invoke-PackTool node @('scripts/generate-distribution-notices.mjs', 'desktop', '--published',
+        $context.AppPublish, $context.CliPublish, $context.NoticesOutput) | Write-Host
+    $distributionFiles = @($context.GuideOutput, (Join-Path $context.NoticesOutput 'LICENSE'),
+        (Join-Path $context.NoticesOutput 'THIRD-PARTY-NOTICES.txt'))
+    foreach ($source in $distributionFiles) {
+        $destination = Join-Path $context.MergedPayload (Split-Path -Leaf $source)
+        if (Test-Path -LiteralPath $destination) { throw "Publish output conflicts with '$destination'." }
+        Copy-Item -LiteralPath $source -Destination $destination -Recurse
+    }
 
     $context
 } finally {

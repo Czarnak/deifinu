@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,6 +21,16 @@ const hosts = [
 ];
 const worker = { scope: "worker", project: "Worker", framework: "net48",
   own: ["Deifinu.Worker.exe", "Deifinu.Contracts.dll"] };
+const publishRid = "win-x64";
+const publishFrameworks = new Map([
+  ["Microsoft.NETCore.App.Runtime." + publishRid, { name: "Microsoft.NETCore.App", profile: null }],
+  ["Microsoft.WindowsDesktop.App.Runtime." + publishRid, { name: "Microsoft.WindowsDesktop.App", profile: "WPF" }],
+]);
+const runtimeLicenceExceptions = new Map([
+  ["runtime/windows-dotnet-library-native", ["coreclr.dll", "Microsoft.DiaSymReader.Native.amd64.dll",
+    "PresentationNative_cor3.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"]],
+  ["runtime/windows-sdk-d3dcompiler", ["D3DCompiler_47_cor3.dll"]],
+]);
 
 function hasText(value) {
   return typeof value === "string" && value.trim() !== "" && !/[\r\n]/.test(value);
@@ -54,6 +64,7 @@ function readInventory() {
   for (const component of inventory.components) {
     if (!hasText(component.id) || !hasText(component.name) || !hasText(component.version) ||
         !hasText(component.origin) || !hasText(component.spdx) || componentIds.has(component.id) ||
+        (component.publishedOnly !== undefined && typeof component.publishedOnly !== "boolean") ||
         !Array.isArray(component.ships) || component.ships.some(target => target !== "web" && target !== "desktop") ||
         !Array.isArray(component.contributions) || component.contributions.some(contribution => !hasText(contribution))) {
       throw new Error("Invalid or duplicate component in the distribution notice inventory.");
@@ -119,10 +130,12 @@ function packageKey(name, version) {
   return (name + "/" + version).toLowerCase();
 }
 
-function lookupPackages(components, target) {
+function readAssets(target) {
+  return readJson(resolve("src/Deifinu." + target.project + "/obj/project.assets.json"));
+}
+function lookupPackages(components, target, resolvedAssets = readAssets(target), rid) {
   const packageEntries = new Map(components.filter(c => c.nugetPackage).map(c => [packageKey(c.nugetPackage,c.version), c]));
-  const resolvedAssets = readJson(resolve("src/Deifinu." + target.project + "/obj/project.assets.json"));
-  const frameworkAssets = resolvedAssets.targets[target.framework];
+  const frameworkAssets = resolvedAssets.targets[rid ? target.framework + "/" + rid : target.framework];
   if (!frameworkAssets) throw new Error("No restored NuGet assets for the " + target.scope + " build target.");
   const found = new Map();
   for (const [key, assets] of Object.entries(frameworkAssets)) {
@@ -149,13 +162,13 @@ function lookupPackages(components, target) {
   return found;
 }
 
-function distributionFiles(root, relative = "", skipWorker = false) {
+function distributionFiles(root, relative = "", skip = []) {
   const files = [];
   for (const entry of readdirSync(path.join(root, relative), { withFileTypes: true })) {
     const name = relative ? relative + "/" + entry.name : entry.name;
     if (entry.isSymbolicLink()) throw new Error("A build output is a link: " + name);
     if (entry.isDirectory()) {
-      if (!(skipWorker && name === "worker")) files.push(...distributionFiles(root, name));
+      if (!skip.includes(name)) files.push(...distributionFiles(root, name, skip));
     } else if (entry.isFile()) {
       files.push(name);
     } else {
@@ -173,8 +186,11 @@ function digest(file) {
   return hashes.get(file);
 }
 
-function checkTargetOutput(directory, target, components, restored) {
-  const binaries = distributionFiles(directory, "", target.scope !== "worker")
+function checkTargetOutput(directory, target, components, restored, runtime = new Map()) {
+  const skip = target.scope === "worker" ? [] : ["worker"];
+  // The ordinary bin output can have a nested RID-specific build after a publish.
+  if (target.scope !== "worker" && !runtime.size) skip.push(publishRid);
+  const binaries = distributionFiles(directory, "", skip)
     .filter(name => /\.(exe|dll|so|node|dylib|wasm)$/i.test(name));
   const expected = new Map(target.own.map(file => [file.toLowerCase(), null]));
   for (const component of components) {
@@ -187,8 +203,19 @@ function checkTargetOutput(directory, target, components, restored) {
     }
   }
   const seen = new Set();
+  const seenRuntime = new Set();
   for (const file of binaries) {
     const name = path.posix.basename(file).toLowerCase();
+    const key = file.toLowerCase();
+    const runtimeAsset = runtime.get(key);
+    if (runtimeAsset) {
+      if (seenRuntime.has(key) || file !== runtimeAsset.destination || expected.has(name) ||
+          digest(runtimeAsset.source) !== digest(childPath(directory, file))) {
+        throw new Error("Runtime pack file differs from its reviewed source: " + target.scope + "/" + file);
+      }
+      seenRuntime.add(key);
+      continue;
+    }
     if (!expected.has(name)) throw new Error("Unreviewed " + target.scope + " binary: " + file);
     const source = expected.get(name);
     if (!source && file.toLowerCase() !== name) throw new Error("Unexpected location of " + target.scope + " binary: " + file);
@@ -202,6 +229,9 @@ function checkTargetOutput(directory, target, components, restored) {
   }
   for (const name of expected.keys()) {
     if (!seen.has(name)) throw new Error("Reviewed " + target.scope + " binary is missing: " + name);
+  }
+  for (const [key, asset] of runtime) {
+    if (!seenRuntime.has(key)) throw new Error("Published runtime file is missing: " + target.scope + "/" + asset.destination);
   }
 }
 
@@ -241,12 +271,144 @@ function checkEmbeddedWeb(directory, webLicense, webNotices) {
   if (actual.size) throw new Error("Unexpected App embedded web file: " + [...actual.values()][0]);
 }
 
-function checkDesktop(components, webLicense, webNotices) {
+function reviewedRuntimePacks(components) {
+  const packs = new Map();
+  for (const component of components.filter(component => component.runtimePack)) {
+    const framework = publishFrameworks.get(component.runtimePack);
+    if (!framework || !component.publishedOnly || !component.ships.includes("desktop") ||
+        !/^[0-9a-f]{64}$/.test(component.runtimeListSha256 ?? "") || packs.has(component.runtimePack)) {
+      throw new Error("Unreviewed or duplicate Windows runtime pack: " + component.runtimePack);
+    }
+    packs.set(component.runtimePack, { ...framework, component });
+  }
+  const apphost = components.find(component => component.id === "runtime/dotnet-apphost-win-x64");
+  if (packs.size !== publishFrameworks.size || !apphost?.publishedOnly || !apphost.ships.includes("desktop") ||
+      [...packs.values()].some(({ component }) => component.version !== apphost.version)) {
+    throw new Error("Missing or inconsistent published runtime pack licences.");
+  }
+  for (const [id, files] of runtimeLicenceExceptions) {
+    const exception = components.find(component => component.id === id);
+    if (!exception?.publishedOnly || !exception.ships.includes("desktop") || exception.version !== apphost.version ||
+        !Array.isArray(exception.runtimeLicenceFiles) || exception.runtimeLicenceFiles.length !== files.length ||
+        files.some(file => !exception.runtimeLicenceFiles.includes(file))) {
+      throw new Error("Missing or inconsistent Windows runtime licence exception: " + id);
+    }
+  }
+  return packs;
+}
+function runtimePackAssets(pack, directory) {
+  const list = childPath(directory, "data/RuntimeList.xml");
+  if (!existsSync(list) || digest(list) !== pack.component.runtimeListSha256) {
+    throw new Error("RuntimeList.xml does not match the reviewed " + pack.component.runtimePack + ".");
+  }
+  // The byte-verified SDK list uses one self-closing File element per asset.
+  const files = new Map();
+  for (const [, attributes] of readText(list).matchAll(/<File\s+([^<>]+?)\s*\/>/g)) {
+    const item = Object.fromEntries([...attributes.matchAll(/([A-Za-z]+)="([^"]*)"/g)]
+      .map(([, key, value]) => [key, value]));
+    if (pack.profile && !item.Profile?.split(";").includes(pack.profile)) continue;
+    const category = { Managed: "runtime", Native: "native", Resources: "resources" }[item.Type];
+    if (!category || !item.Path?.startsWith("runtimes/" + publishRid + "/") ||
+        (category === "resources" && !/^[A-Za-z0-9-]+$/.test(item.Culture ?? ""))) {
+      throw new Error("Unreviewed source entry in " + pack.component.runtimePack + " RuntimeList.xml.");
+    }
+    const name = path.posix.basename(item.Path);
+    const destination = category === "resources" ? item.Culture + "/" + name : name;
+    const key = destination.toLowerCase();
+    if (files.has(key)) throw new Error("Duplicate runtime asset: " + destination);
+    files.set(key, { destination, category, pack: pack.component.runtimePack, source: childPath(directory, item.Path) });
+  }
+  if (!files.size) throw new Error("The reviewed runtime pack supplies no published assets: " + pack.component.runtimePack);
+  return files;
+}
+function checkPublishedRuntime(directory, target, manifest, restored, packages, packs, lookup) {
+  const runtimeconfig = readJson(childPath(directory, target.entry + ".runtimeconfig.json")).runtimeOptions;
+  const included = runtimeconfig?.includedFrameworks;
+  const targetName = manifest.runtimeTarget?.name;
+  if (runtimeconfig?.tfm !== "net10.0" || runtimeconfig.framework || runtimeconfig.frameworks ||
+      !Array.isArray(included) || included.length !== packs.size ||
+      targetName !== ".NETCoreApp,Version=v10.0/" + publishRid || !manifest.targets?.[targetName]) {
+    throw new Error("Expected self-contained Windows x64 runtime configuration for " + target.scope + ".");
+  }
+  const targetDeps = manifest.targets[targetName];
+  const packKeys = new Set(Object.entries(manifest.libraries).filter(([, library]) => library.type === "runtimepack")
+    .map(([key]) => key));
+  const declarations = new Map();
+  const assets = new Map();
+  for (const pack of packs.values()) {
+    const { runtimePack, version } = pack.component;
+    if (!included.some(framework => framework.name === pack.name && framework.version === version)) {
+      throw new Error("Runtime configuration does not match the reviewed " + pack.name + " version for " + target.scope + ".");
+    }
+    const library = "runtimepack." + runtimePack + "/" + version;
+    if (!packKeys.delete(library) || !targetDeps[library]) {
+      throw new Error("Publish dependencies do not include the reviewed runtime pack " + library + ".");
+    }
+    const key = packageKey(runtimePack, version);
+    const download = restored.project.frameworks[target.framework]?.downloadDependencies;
+    if (!download?.some(item => item.name === runtimePack && item.version === `[${version}, ${version}]`)) {
+      throw new Error("Restore did not resolve the reviewed runtime pack " + runtimePack + " for " + target.scope + ".");
+    }
+    const packDirectory = Object.keys(restored.packageFolders).map(root => childPath(root, key))
+      .find(candidate => existsSync(childPath(candidate, "data/RuntimeList.xml")));
+    if (!packDirectory) throw new Error("Missing restored runtime pack for " + target.scope + ": " + key);
+    lookup.set(key, packDirectory);
+    const packFiles = runtimePackAssets(pack, packDirectory);
+    assets.set(library, packFiles);
+    for (const [category, accounted] of Object.entries(targetDeps[library])) {
+      if (!["runtime", "native"].includes(category) || !accounted || typeof accounted !== "object") {
+        throw new Error("Unexpected publish dependency entries in " + library + ".");
+      }
+      for (const file of Object.keys(accounted)) {
+        const key = file.toLowerCase();
+        const actual = packFiles.get(key);
+        if (!actual || actual.destination !== file || actual.category !== category || declarations.has(key)) {
+          throw new Error("Unreviewed or duplicate published runtime asset: " + library + "/" + file);
+        }
+        declarations.set(key, actual);
+      }
+    }
+  }
+  if (packKeys.size) throw new Error("Unreviewed published runtime pack: " + [...packKeys][0]);
+  if (declarations.get("windowsbase.dll")?.pack !== "Microsoft.WindowsDesktop.App.Runtime." + publishRid) {
+    throw new Error("The published WPF host must use Windows Desktop WindowsBase.dll.");
+  }
+
+  const packageWins = new Set();
+  for (const { component } of packages.values()) {
+    const library = component.nugetPackage + "/" + component.version;
+    const files = new Set(Object.keys(targetDeps[library]?.runtime ?? {})
+      .map(file => path.posix.basename(file).toLowerCase()));
+    for (const file of component.artifacts[target.scope] ?? []) {
+      if (files.has(file.toLowerCase())) packageWins.add(file.toLowerCase());
+    }
+  }
+  for (const [library, packFiles] of assets) {
+    for (const [key, asset] of packFiles) {
+      // The SDK resolves pack collisions before writing .deps.json, and leaves satellite resources out of it.
+      if (asset.category === "resources") {
+        if (declarations.has(key)) throw new Error("Conflicting published runtime resource: " + asset.destination);
+        declarations.set(key, asset);
+      } else if (!declarations.has(key) && !packageWins.has(key)) {
+        throw new Error("A reviewed runtime asset is missing from " + target.scope + " dependencies: " + library + "/" + asset.destination);
+      }
+    }
+  }
+  for (const files of runtimeLicenceExceptions.values()) {
+    for (const file of files) {
+      if (!declarations.has(file.toLowerCase())) throw new Error("Expected runtime licence contribution is missing: " + file);
+    }
+  }
+  return declarations;
+}
+function checkDesktop(components, webLicense, webNotices, published) {
   const lookup = new Map();
   const workerPackages = lookupPackages(components, worker);
+  const packs = published ? reviewedRuntimePacks(components) : null;
   for (const target of hosts) {
-    const packages = lookupPackages(components, target);
-    const directory = outputDirectory(target);
+    const restored = readAssets(target);
+    const packages = lookupPackages(components, target, restored, published ? publishRid : undefined);
+    const directory = published ? published[target.scope] : outputDirectory(target);
     const manifest = readJson(path.join(directory, target.entry + ".deps.json"));
     const expected = new Set([...packages.values()].map(({component}) => packageKey(component.nugetPackage, component.version)));
     for (const [key, library] of Object.entries(manifest.libraries)) {
@@ -255,7 +417,8 @@ function checkDesktop(components, webLicense, webNotices) {
       }
     }
     if (expected.size > 0) throw new Error("Missing built NuGet dependency in " + target.scope + ": " + [...expected][0]);
-    checkTargetOutput(directory, target, components, packages);
+    const runtime = published ? checkPublishedRuntime(directory, target, manifest, restored, packages, packs, lookup) : undefined;
+    checkTargetOutput(directory, target, components, packages, runtime);
     checkTargetOutput(path.join(directory, "worker"), worker, components, workerPackages);
     for (const resolved of [...packages.values(), ...workerPackages.values()]) {
       lookup.set(resolved.packagePath.toLowerCase(), resolved.directory);
@@ -274,6 +437,7 @@ function noticeTextSources(entry) {
   for (const source of entry.texts) {
     if ((source?.kind !== "license" && source?.kind !== "notice") ||
         (source.npm !== undefined && !hasText(source.npm)) || (source.nuget !== undefined && !hasText(source.nuget)) ||
+        (source.sha256 !== undefined && !/^[0-9a-f]{64}$/.test(source.sha256)) ||
         (source.npm && source.nuget)) {
       throw new Error("Invalid licence source for " + label);
     }
@@ -282,8 +446,8 @@ function noticeTextSources(entry) {
 }
 function checkInventoryTexts(components, attributions) {
   const npmRoots = new Set(components.filter(entry => entry.npmPackage).map(entry => entry.npmPackage));
-  const nugetRoots = new Set(components.filter(entry => entry.nugetPackage)
-    .map(entry => packageKey(entry.nugetPackage, entry.version)));
+  const nugetRoots = new Set(components.filter(entry => entry.nugetPackage || entry.runtimePack)
+    .map(entry => packageKey(entry.nugetPackage ?? entry.runtimePack, entry.version)));
   for (const entry of [...components, ...attributions]) {
     if (!entry.ships?.length && !entry.texts?.length) continue;
     for (const source of noticeTextSources(entry)) {
@@ -314,6 +478,9 @@ function renderNotices(title, entries, nugetDirectories) {
         source.nuget ? nugetDirectories.get(source.nuget.toLowerCase()) : repo;
       if (!root) throw new Error("Missing restored licence source for " + label);
       const text = readDeclaredText(root, source.path, source.kind + " for " + label);
+      if (source.sha256 && digest(childPath(root, source.path)) !== source.sha256) {
+        throw new Error("Reviewed licence text differs from " + label + " " + source.path + ".");
+      }
       if (!texts.has(text)) texts.set(text, texts.size + 1);
       lines.push("  " + (source.kind === "license" ? "Licence" : "Notice") + " text " + texts.get(text));
     }
@@ -324,18 +491,48 @@ function renderNotices(title, entries, nugetDirectories) {
   return lines.join("\n");
 }
 
+function publishedPaths(app, cli, output) {
+  const [appPublish, cliPublish] = [app, cli].map(directory => {
+    const full = path.resolve(directory);
+    if (!existsSync(full) || !lstatSync(full).isDirectory()) {
+      throw new Error("A published input must be an ordinary directory.");
+    }
+    return realpathSync(full);
+  });
+  const destination = path.resolve(output);
+  let existing = destination;
+  while (!existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) throw new Error("The requested notice output root is unavailable.");
+    existing = parent;
+  }
+  const resolvedOutput = path.join(realpathSync(existing), path.relative(existing, destination));
+  const contains = (parent, child) => {
+    const relative = path.relative(parent, child);
+    return !relative || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep));
+  };
+  const overlaps = (left, right) => contains(left, right) || contains(right, left);
+  if (overlaps(appPublish, cliPublish) || overlaps(appPublish, resolvedOutput) || overlaps(cliPublish, resolvedOutput)) {
+    throw new Error("Published App, CLI and notice output directories must be separate.");
+  }
+  return { app: appPublish, cli: cliPublish, output: resolvedOutput };
+}
 function main() {
   const [target, option, argument, ...extra] = process.argv.slice(2);
   const inventoryOnly = target === "desktop" && option === "--inventory-only" && argument === undefined;
-  if (!["web", "desktop"].includes(target) || extra.length ||
-      (!inventoryOnly && option !== undefined && (option !== "--output" || !argument))) {
+  const publishedMode = target === "desktop" && option === "--published" && argument && extra.length === 2 && extra.every(Boolean);
+  const standardMode = !extra.length && (option === undefined || (option === "--output" && argument));
+  if (!["web", "desktop"].includes(target) || (!inventoryOnly && !publishedMode && !standardMode)) {
     throw new Error("Usage: node scripts/generate-distribution-notices.mjs <web|desktop> [--output DIRECTORY]; " +
-      "node scripts/generate-distribution-notices.mjs desktop --inventory-only");
+      "node scripts/generate-distribution-notices.mjs desktop --inventory-only; " +
+      "node scripts/generate-distribution-notices.mjs desktop --published APP CLI DIRECTORY");
   }
+  const published = publishedMode ? publishedPaths(argument, ...extra) : null;
   const {components, attributions} = readInventory();
   const license = checkAttributions(attributions);
   if (inventoryOnly) {
     checkVelopack(components);
+    reviewedRuntimePacks(components);
     checkNpm(components, false);
     for (const [id, distribution] of [["npm/scheduler", "web"], ["nuget/system.valuetuple", "desktop"]]) {
       if (!components.some(component => component.id === id && component.ships.includes(distribution))) {
@@ -347,18 +544,21 @@ function main() {
     return;
   }
   const web = components.filter(component => component.ships.includes("web")).sort((left,right) => compare(left.id,right.id));
-  const desktop = components.filter(component => component.ships.includes("desktop") || component.ships.includes("web"))
+  const desktop = components.filter(component => (component.ships.includes("desktop") || component.ships.includes("web")) &&
+    (published || !component.publishedOnly))
     .sort((left,right) => compare(left.id,right.id));
   if (target === "desktop") checkVelopack(components);
   checkNpm(web);
   const webNotices = renderNotices("Web", [...web, ...attributions.filter(entry => entry.ships.includes("web"))], new Map());
-  const output = argument ? path.resolve(argument) : resolve(target === "web" ? "web/dist" : "artifacts/notices/desktop");
+  const output = published?.output ?? (argument ? path.resolve(argument) :
+    resolve(target === "web" ? "web/dist" : "artifacts/notices/desktop"));
   if (target === "web" && !existsSync(resolve("web/dist/index.html"))) {
     throw new Error("Build web/dist before generating web notices.");
   }
   const notices = target === "web" ? webNotices :
-    renderNotices("Desktop", [...desktop, ...attributions.filter(entry => entry.ships.includes("desktop"))],
-      checkDesktop(desktop, license, webNotices));
+    renderNotices(published ? "Desktop (self-contained Windows x64)" : "Desktop",
+      [...desktop, ...attributions.filter(entry => entry.ships.includes("desktop"))],
+      checkDesktop(desktop, license, webNotices, published));
   mkdirSync(output, { recursive: true });
   writeFileSync(path.join(output, "LICENSE"), license + "\n", "utf8");
   writeFileSync(path.join(output, "THIRD-PARTY-NOTICES.txt"), notices + "\n", "utf8");
