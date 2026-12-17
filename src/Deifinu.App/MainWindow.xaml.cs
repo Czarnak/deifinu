@@ -1,6 +1,9 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Navigation;
 using Deifinu.App.Bridge;
 using Deifinu.Core.Doctor;
 using Deifinu.Core.Hosting;
@@ -14,13 +17,15 @@ public partial class MainWindow : Window
 {
     private const string UiNotBuilt = "UI not built: run npm run build in web/";
 
+    private readonly ApplicationPaths _paths;
     private readonly HostBridge _bridge;
     private bool _closed;
 
     public MainWindow()
     {
+        _paths = ApplicationPaths.Resolve(ApplicationMode.Development);
+        DevelopmentSettingsMigration.Run(_paths);
         InitializeComponent();
-        var paths = ApplicationPaths.Resolve(ApplicationMode.Development);
         _bridge = new(
             AppVersion(),
             () => DoctorRunner.CreateDefault().Run(),
@@ -29,15 +34,11 @@ public partial class MainWindow : Window
                 () => Dispatcher.Invoke(() => PickFolder("Choose local faceplate registry")),
                 () => Dispatcher.Invoke(() => PickFolder("Import faceplate capture")),
                 () => Dispatcher.Invoke(PickVciArchivePath),
-                Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Deifinu",
-                    "default-faceplate-registry.json"
-                ),
+                _paths.RegistryPreferencePath,
                 PickCompiledGraphicsFolder: () =>
                     Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
             ),
-            ProcessWorkerConnectionFactory.ForApplication(paths),
+            ProcessWorkerConnectionFactory.ForApplication(_paths),
             PostToUi
         );
         Loaded += OnLoaded;
@@ -46,6 +47,35 @@ public partial class MainWindow : Window
             _closed = true;
             _bridge.Dispose();
         };
+    }
+
+    private void OpenPrivacyLink(object sender, RequestNavigateEventArgs args)
+    {
+        args.Handled = true;
+        var url = args.Uri.OriginalString;
+        if (
+            url
+            is not (
+                "https://aka.ms/privacy"
+                or "https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen"
+            )
+        )
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Win32Exception)
+        {
+            MessageBox.Show(
+                this,
+                $"The browser could not open this link.\n\n{url}",
+                "Privacy information"
+            );
+        }
     }
 
     private string? PickFolder(string title)
@@ -106,13 +136,9 @@ public partial class MainWindow : Window
 
     private async Task StartBrowserAsync(string webRoot)
     {
-        // The default user data folder is next to the exe, which may be read only.
-        var userData = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Deifinu",
-            "WebView2"
+        var environment = await CoreWebView2Environment.CreateAsync(
+            userDataFolder: _paths.WebView2Root
         );
-        var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData);
         await Browser.EnsureCoreWebView2Async(environment);
 
         var web = Browser.CoreWebView2;

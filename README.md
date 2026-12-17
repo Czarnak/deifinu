@@ -160,6 +160,8 @@ No Python in the shipped product.
 
 `deifinu-cli doctor` (and the System check panel in the desktop app) checks these requirements and tells you how to fix what is missing.
 
+The desktop app uses Microsoft Defender SmartScreen in WebView2. SmartScreen collects information about site and download activity and sends it to Microsoft for reputation checks. [Microsoft Privacy Statement](https://aka.ms/privacy) · [SmartScreen privacy details](https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen)
+
 ### Inventory an existing VCI export
 
 Run `deifinu-cli vci inventory "<workspace-folder>"` on an exported WinCC Unified SIMATIC SD workspace. Add `--json` for machine-readable counts and diagnostics. The command reads the export in place and runs without a TIA Portal connection.

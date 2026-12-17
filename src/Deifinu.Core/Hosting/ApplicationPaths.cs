@@ -10,17 +10,28 @@ public enum ApplicationMode
 /// <summary>Resolves each mode's data and settings locations without creating directories.</summary>
 public sealed class ApplicationPaths
 {
-    private ApplicationPaths(ApplicationMode mode, string dataRoot, string settingsRoot)
+    internal const string RegistryPreferenceFileName = "default-faceplate-registry.json";
+
+    private ApplicationPaths(
+        ApplicationMode mode,
+        string dataRoot,
+        string settingsRoot,
+        string? legacyDevelopmentRoot = null
+    )
     {
         Mode = mode;
         DataRoot = dataRoot;
         SettingsRoot = settingsRoot;
+        LegacyDevelopmentRoot = legacyDevelopmentRoot;
     }
 
     public ApplicationMode Mode { get; }
     public string DataRoot { get; }
     public string SettingsRoot { get; }
     public string WorkerRoot => Path.Combine(DataRoot, "worker");
+    public string RegistryPreferencePath => Path.Combine(SettingsRoot, RegistryPreferenceFileName);
+    public string WebView2Root => Path.Combine(DataRoot, "WebView2");
+    internal string? LegacyDevelopmentRoot { get; }
 
     public static ApplicationPaths Resolve(ApplicationMode mode, string? portableRoot = null) =>
         Resolve(
@@ -46,7 +57,8 @@ public sealed class ApplicationPaths
         {
             ApplicationMode.Development => SharedRoot(
                 mode,
-                Under(localAppData, "Deifinu.Dev", nameof(localAppData))
+                Under(localAppData, "Deifinu.Dev", nameof(localAppData)),
+                Under(localAppData, "Deifinu", nameof(localAppData))
             ),
             ApplicationMode.Installed => new(
                 mode,
@@ -60,15 +72,21 @@ public sealed class ApplicationPaths
             _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null),
         };
 
-    private static ApplicationPaths SharedRoot(ApplicationMode mode, string root) =>
-        new(mode, root, root);
+    private static ApplicationPaths SharedRoot(
+        ApplicationMode mode,
+        string root,
+        string? legacyDevelopmentRoot = null
+    ) => new(mode, root, root, legacyDevelopmentRoot);
 
     private static string Under(string? root, string folder, string parameter)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root, parameter);
         if (!Path.IsPathFullyQualified(root))
         {
-            throw new ArgumentException("The application root must be an absolute path.", parameter);
+            throw new ArgumentException(
+                "The application root must be an absolute path.",
+                parameter
+            );
         }
 
         return Path.Combine(Path.GetFullPath(root), folder);

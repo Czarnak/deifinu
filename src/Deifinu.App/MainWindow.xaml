@@ -11,6 +11,10 @@
   WindowStartupLocation="CenterScreen"
 >
   <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
     <web:WebView2 x:Name="Browser" />
     <TextBlock
       x:Name="Message"
@@ -22,5 +26,19 @@
       TextWrapping="Wrap"
       Visibility="Collapsed"
     />
+    <TextBlock Grid.Row="1" Margin="12,4" TextWrapping="Wrap">
+      <Run Text="The app uses Microsoft Defender SmartScreen. It collects information about site and download activity and sends it to Microsoft for reputation checks." />
+      <LineBreak />
+      <Hyperlink NavigateUri="https://aka.ms/privacy" RequestNavigate="OpenPrivacyLink">
+        Microsoft Privacy Statement
+      </Hyperlink>
+      <Run Text=" · " />
+      <Hyperlink
+        NavigateUri="https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen"
+        RequestNavigate="OpenPrivacyLink"
+      >
+        SmartScreen privacy details
+      </Hyperlink>
+    </TextBlock>
   </Grid>
 </Window>

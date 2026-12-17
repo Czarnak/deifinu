@@ -5,6 +5,7 @@ using Deifinu.Core.Hosting;
 using Deifinu.Core.Worker;
 
 var paths = ApplicationPaths.Resolve(ApplicationMode.Development);
+DevelopmentSettingsMigration.Run(paths);
 
 // Redirected output is read by other programs: write UTF-8 whatever code page the console uses.
 // An interactive console keeps its own writer, so its code page is left alone.
