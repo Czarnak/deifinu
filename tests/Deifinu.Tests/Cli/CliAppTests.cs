@@ -3,6 +3,8 @@ using System.Text.Json;
 using Deifinu.Cli;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
+using Deifinu.Core.Worker;
 using Deifinu.Tests.Core;
 using Deifinu.Worker.Dispatch;
 using Xunit;
@@ -90,7 +92,19 @@ public sealed class CliAppTests : IDisposable
                 source
             );
 
-            Assert.Equal(0, await Run("vci", "inventory", workspace.FullName, "--json"));
+            var paths = ApplicationPaths.Resolve(
+                ApplicationMode.Development,
+                Path.Combine(workspace.FullName, "local"),
+                Path.Combine(workspace.FullName, "roaming")
+            );
+            var worker = ProcessWorkerConnectionFactory.ForApplication(
+                paths,
+                Path.Combine(workspace.FullName, "app")
+            );
+            var app = new CliApp(() => _doctor, worker, _output, _error);
+
+            Assert.False(Directory.Exists(paths.WorkerRoot));
+            Assert.Equal(0, await app.RunAsync(["vci", "inventory", workspace.FullName, "--json"]));
 
             using var json = JsonDocument.Parse(_output.ToString());
             var inventory = json.RootElement.GetProperty("inventory");
@@ -101,7 +115,7 @@ public sealed class CliAppTests : IDisposable
             Assert.DoesNotContain("SyntheticScreen", _output.ToString());
             Assert.DoesNotContain("SyntheticContent", _output.ToString());
             Assert.Empty(_error.ToString());
-            Assert.Equal(0, _workers.Starts);
+            Assert.False(Directory.Exists(paths.WorkerRoot));
         }
         finally
         {

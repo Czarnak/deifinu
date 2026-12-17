@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
+using Deifinu.Core.Hosting;
 
 namespace Deifinu.Core.Worker;
 
@@ -11,29 +12,53 @@ namespace Deifinu.Core.Worker;
 public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
     : IWorkerConnectionFactory
 {
+    private const string WorkerExecutableName = "Deifinu.Worker.exe";
+    private readonly string _workerPath = workerPath ?? DefaultWorkerPath;
+    private readonly VerifiedWorkerCache? _workerCache;
+
+    private ProcessWorkerConnectionFactory(string workerPath, VerifiedWorkerCache workerCache)
+        : this(workerPath) => _workerCache = workerCache;
+
     /// <summary>The build places the worker in worker\ next to the application.</summary>
     public static string DefaultWorkerPath =>
-        Path.Combine(AppContext.BaseDirectory, "worker", "Deifinu.Worker.exe");
+        Path.Combine(AppContext.BaseDirectory, "worker", WorkerExecutableName);
 
-    private readonly string _workerPath = workerPath ?? DefaultWorkerPath;
-
-    public IWorkerConnection Start()
+    public static ProcessWorkerConnectionFactory ForApplication(
+        ApplicationPaths paths,
+        string? applicationDirectory = null
+    )
     {
-        if (!File.Exists(_workerPath))
+        var applicationRoot = applicationDirectory ?? AppContext.BaseDirectory;
+        var workerDirectory = Path.Combine(applicationRoot, "worker");
+        var lockFile = paths.Mode == ApplicationMode.Development
+            ? null
+            : Path.Combine(applicationRoot, "worker.lock");
+        return new(
+            Path.Combine(workerDirectory, WorkerExecutableName),
+            new VerifiedWorkerCache(workerDirectory, paths.WorkerRoot, lockFile)
+        );
+    }
+
+    public IWorkerConnection Start() =>
+        _workerCache is null ? StartWorker(_workerPath) : _workerCache.Start(StartWorker);
+
+    private static IWorkerConnection StartWorker(string workerPath)
+    {
+        if (!File.Exists(workerPath))
         {
             throw new WorkerCrashedException(
-                $"The worker was not found at '{_workerPath}'. Rebuild or reinstall Deifinu."
+                $"The worker was not found at '{workerPath}'. Rebuild or reinstall Deifinu."
             );
         }
 
         try
         {
-            return new ProcessWorkerConnection(_workerPath);
+            return new ProcessWorkerConnection(workerPath);
         }
         catch (Win32Exception exception)
         {
             throw new WorkerCrashedException(
-                $"The worker at '{_workerPath}' could not be started: {exception.Message}",
+                $"The worker at '{workerPath}' could not be started: {exception.Message}",
                 exception
             );
         }

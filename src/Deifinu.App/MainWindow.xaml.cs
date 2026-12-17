@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Windows;
 using Deifinu.App.Bridge;
 using Deifinu.Core.Doctor;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Worker;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
@@ -19,6 +20,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        var paths = ApplicationPaths.Resolve(ApplicationMode.Development);
         _bridge = new(
             AppVersion(),
             () => DoctorRunner.CreateDefault().Run(),
@@ -35,7 +37,7 @@ public partial class MainWindow : Window
                 PickCompiledGraphicsFolder: () =>
                     Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
             ),
-            new ProcessWorkerConnectionFactory(),
+            ProcessWorkerConnectionFactory.ForApplication(paths),
             PostToUi
         );
         Loaded += OnLoaded;

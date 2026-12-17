@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Worker;
 using Xunit;
 
@@ -35,22 +36,44 @@ public sealed class ProcessWorkerTests
     }
 
     [Fact]
-    public async Task AKilledWorkerProcessIsReplacedOnTheNextRequest()
+    public async Task AKilledWorkerProcessIsReplacedAndTheCacheReverifiedOnTheNextRequest()
     {
-        var factory = new RecordingFactory();
-        using var client = new WorkerClient(factory);
-        await client.PingAsync();
-
-        using (var process = Process.GetProcessById(factory.Connections[0].ProcessId!.Value))
+        // Keep the launch fixture beside the test worker, within the writable build output.
+        var temporary = Directory.CreateDirectory(
+            Path.Combine(AppContext.BaseDirectory, $"dw-{Guid.NewGuid():N}")
+        );
+        try
         {
-            process.Kill();
-            await process.WaitForExitAsync();
+            var paths = ApplicationPaths.Resolve(
+                ApplicationMode.Development,
+                temporary.FullName,
+                temporary.FullName
+            );
+            var factory = new RecordingFactory(ProcessWorkerConnectionFactory.ForApplication(paths));
+            using var client = new WorkerClient(factory);
+            await client.PingAsync();
+
+            using (var process = Process.GetProcessById(factory.Connections[0].ProcessId!.Value))
+            {
+                process.Kill();
+                await process.WaitForExitAsync();
+            }
+
+            var folder = Assert.Single(Directory.GetDirectories(paths.WorkerRoot));
+            var worker = Path.Combine(folder, "Deifinu.Worker.exe");
+            var pinned = File.GetLastWriteTimeUtc(worker);
+            File.SetLastWriteTimeUtc(worker, pinned.AddDays(1));
+
+            await client.PingAsync();
+
+            Assert.Equal(2, factory.Connections.Count);
+            Assert.NotEqual(factory.Connections[0].ProcessId, factory.Connections[1].ProcessId);
+            Assert.Equal(pinned, File.GetLastWriteTimeUtc(worker));
         }
-
-        await client.PingAsync();
-
-        Assert.Equal(2, factory.Connections.Count);
-        Assert.NotEqual(factory.Connections[0].ProcessId, factory.Connections[1].ProcessId);
+        finally
+        {
+            temporary.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -114,9 +137,10 @@ public sealed class ProcessWorkerTests
         }
     }
 
-    private sealed class RecordingFactory : IWorkerConnectionFactory
+    private sealed class RecordingFactory(ProcessWorkerConnectionFactory? factory = null)
+        : IWorkerConnectionFactory
     {
-        private readonly ProcessWorkerConnectionFactory _inner = new();
+        private readonly ProcessWorkerConnectionFactory _inner = factory ?? new();
 
         public List<IWorkerConnection> Connections { get; } = [];
 
