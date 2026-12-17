@@ -130,6 +130,7 @@ try {
         GuideOutput = Join-Path $stage 'guide'
         NoticesOutput = Join-Path $stage 'desktop-notices'
         ViewerInventory = Join-Path $stage 'viewer-inventory.json'
+        DistributionInventory = Join-Path $stage 'distribution-inventory.json'
         Version = $version
         Channel = $channel
         ReleaseNotes = Join-Path $stage 'release-notes.md'
@@ -179,6 +180,17 @@ try {
         if (Test-Path -LiteralPath $destination) { throw "Publish output conflicts with '$destination'." }
         Copy-Item -LiteralPath $source -Destination $destination -Recurse
     }
+
+    $distributionCheck = @{
+        AppPublish = $context.AppPublish
+        CliPublish = $context.CliPublish
+        ViewerInventory = $context.ViewerInventory
+        GuideSource = $context.GuideOutput
+        NoticesSource = $context.NoticesOutput
+        Payload = $context.MergedPayload
+        WriteInventory = $context.DistributionInventory
+    }
+    & (Join-Path $PSScriptRoot 'verify-distribution.ps1') @distributionCheck
 
     $context
 } finally {
