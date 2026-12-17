@@ -1,4 +1,5 @@
 using System.IO;
+using Deifinu.App.Installation;
 using Deifinu.Core.Hosting;
 using Velopack;
 using Velopack.Locators;
@@ -31,10 +32,10 @@ internal static class DesktopUpdateStartup
             .Build()
             .SetArgs(args)
             .SetLocator(CreateLocator(paths))
-            .OnAfterInstallFastCallback(AcknowledgeHook)
+            .OnAfterInstallFastCallback(CliPathHooks.AfterInstall)
             .OnAfterUpdateFastCallback(AcknowledgeHook)
             .OnBeforeUpdateFastCallback(AcknowledgeHook)
-            .OnBeforeUninstallFastCallback(AcknowledgeHook);
+            .OnBeforeUninstallFastCallback(CliPathHooks.BeforeUninstall);
 
     private static void AcknowledgeHook(SemanticVersion _) { }
 

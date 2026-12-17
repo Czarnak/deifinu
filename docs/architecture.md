@@ -467,6 +467,8 @@ The desktop verifies the pairing before showing a full-package offer. It trusts 
 
 Desktop and CLI sessions hold activity leases for their installation or portable folder. The desktop reserves its host and checks the other processes before a restart. A headless desktop process then waits for the originating desktop to exit before it invokes Velopack with the exact verified package. The persisted handoff identifies the participants by process ID and start time so ordinary launches remain blocked through the directory swap. This waiting step keeps Velopack's native wait timeout away from the original desktop session.
 
+For verified per-user installations, Setup's desktop hooks add the directory containing `deifinu-cli.exe` to the user PATH and remove the entry when they can still identify it as their own. The ownership journal lives in the roaming settings folder because Velopack repair can replace the whole installation root. The hooks preserve existing entries and the registry value type. Portable and development paths leave the user PATH alone.
+
 ## Risks
 
 | Risk                                                                                                                        | Mitigation                                                                                                                           |
