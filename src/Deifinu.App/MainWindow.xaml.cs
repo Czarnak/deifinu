@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Navigation;
 using Deifinu.App.Bridge;
+using Deifinu.App.Updates;
 using Deifinu.Contracts.Host;
 using Deifinu.Core.Diagnostics;
 using Deifinu.Core.Doctor;
@@ -13,6 +14,7 @@ using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
+using Velopack.Locators;
 
 namespace Deifinu.App;
 
@@ -31,6 +33,14 @@ public partial class MainWindow : Window
             Application.Current as App
             ?? throw new InvalidOperationException(DesktopText.Get("DesktopApplicationNotStarted"));
         InitializeComponent();
+        UpdatePreferences = new UpdatePreferenceStore(_app.Paths);
+        var updateLocator = VelopackLocator.IsCurrentSet ? VelopackLocator.Current : null;
+        Updates = new DesktopUpdateService(
+            updateLocator?.CurrentlyInstalledVersion,
+            updateLocator?.PackagesDir,
+            UpdatePreferences.Read,
+            DesktopUpdateService.CreateSource
+        );
         _bridge = new(
             AppVersion(),
             RunDoctor,
@@ -63,6 +73,12 @@ public partial class MainWindow : Window
             _bridge.Dispose();
         };
     }
+
+    internal UpdatePreferenceStore UpdatePreferences { get; }
+    internal DesktopUpdateService Updates { get; }
+
+    internal string? PickUpdateFeedFolder() =>
+        Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseUpdateFeedFolder")));
 
     private void OpenPrivacyLink(object sender, RequestNavigateEventArgs args)
     {

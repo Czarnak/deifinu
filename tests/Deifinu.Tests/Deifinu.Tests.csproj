@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="Velopack" Version="[1.2.161]" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
       <PrivateAssets>all</PrivateAssets>
@@ -45,6 +46,7 @@
       Link="WorkerOpenness\OpennessDirectory.cs"
     />
     <Compile Include="..\..\src\Deifinu.App\Bridge\*.cs" Link="AppBridge\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Deifinu.App\Updates\*.cs" Link="AppUpdates\%(Filename)%(Extension)" />
     <EmbeddedResource
       Include="..\..\src\Deifinu.App\DesktopMessages.resx"
       Link="AppBridge\DesktopMessages.resx"

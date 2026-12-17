@@ -449,6 +449,22 @@ sources, generated DLLs in `ref/`) that expose only the API surface Deifinu uses
 the committed stub DLLs match their sources. Siemens binaries are never redistributed. Local builds without the stub
 flag automatically use the installed TIA Portal V21.1 assemblies when the matching references are available.
 
+## Desktop update feeds
+
+Each `releases.<channel>.json` Velopack index is paired with a `deifinu-updates.<channel>.json` packaging manifest. Version 1 of the manifest has five fields.
+
+| Field | Value |
+| --- | --- |
+| `schemaVersion` | Integer `1` |
+| `packageId` | `DeifinuDesktop` |
+| `channel` | `stable` for final releases or `beta` for prereleases |
+| `runtimeIdentifier` | `win-x64` |
+| `indexSha256` | SHA-256 of the exact Velopack index bytes as 64 hexadecimal digits |
+
+The packaging step verifies the package identity, version, channel, runtime, size and digest of each index entry before writing the manifest. A local folder pairs the manifest with its cumulative index. A GitHub release pairs it with the index for that release alone. Publish the manifest after the packages and index are in place, and include it in the release checksums. If the index changes, regenerate the manifest from the final index bytes.
+
+The desktop verifies the pairing before showing a full-package offer. It trusts the folder the user selected or the fixed GitHub repository. Downloads go into a separate cache and are checked against the selected index entry and the package's own manifest. Before an update can be applied, the desktop rechecks the cached file and the current source, prerelease preference and installed version.
+
 ## Risks
 
 | Risk                                                                                                                        | Mitigation                                                                                                                           |
