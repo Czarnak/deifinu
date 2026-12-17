@@ -4,7 +4,7 @@ _Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 
 **A viewer, debugger and (later) designer for WinCC Unified screens.** Read screens and faceplates out of TIA Portal once, then render and debug them in the Deifinu desktop app or in a normal browser, without TIA Portal. Writing back into your TIA project comes later.
 
-> **Offline viewer and tag simulator.** Deifinu renders screens, embedded faceplates, and screen windows from portable bundles. Runtime parity checks remain open. See [Roadmap](#roadmap).
+> **Offline viewer and tag simulator.** Deifinu renders screens, embedded faceplates, and screen windows from portable bundles. See [Known limitations](docs/known-limitations.md) for differences observed in WinCC Unified Runtime comparisons.
 
 ---
 
@@ -116,8 +116,6 @@ An **API usage inventory** parses every script in the library and lists which ru
 
 A default script tag write becomes visible to cached reads when the current handler slice ends. Supported tag system functions flush pending writes immediately. Use `hmiWriteWait` or `hmiReadDirect` when the same slice needs the committed value. A synchronous loop that polls for a pending value can run until the script watchdog stops it.
 
-Deifinu coalesces pending runs of each tag trigger. WinCC can schedule a trigger for each write, so trace counts and ordering can differ. Automatic scripts also track reads they make through helpers and computed tag names, which WinCC may omit from its trigger subscriptions. Bad-quality hatching and `TagSet.WriteAsync` are deferred.
-
 ---
 
 ## Simulate tags and scenarios
@@ -193,12 +191,12 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 - **M0 – Foundations** _(complete)_. Repository skeleton, .NET worker, desktop app, CLI, web UI shell, bundle schema v0, and CI.
 - **M1 – Reader, registry and bundle** _(offline delivery complete)_. Read existing VCI exports, resolve exact faceplate versions from local captures, and create portable bundles.
 - **M2 – Static renderer** _(offline delivery complete)_. Draw screens and faceplates at rest and compare them with local screenshots.
-- **M3 – Dynamizations and tag simulator:** tag-driven properties, scenarios, and live binding inspection. Runtime comparison is pending.
-- **M4 – Script runner:** run Unified scripts against the mock runtime API.
+- **M3 – Dynamizations and tag simulator** _(complete for the tested scope)_. Tag-driven properties, scenarios, and live binding inspection.
+- **M4 – Script runner** _(complete for the tested scope)_. Run Unified scripts against the mock runtime API.
 - **M5 – Release 0.1.** The project stays private until the maintainer decides to publish it.
 - **Later:** writer back to TIA, drag-and-drop editor, data-driven generators, two-way sync, live data via OPC UA.
 
-Live V21.1 checks have covered attachment, selected-screen export, and the desktop read flow on qualified fixtures. For compiled graphics and lists from a live read, select the device's `Saved` folder in the app or pass `--compiled <Saved>` to `vci bundle --live`. Measured Basic and Comfort panel defaults are shown in the inspector alongside neutral fallbacks. PC Runtime defaults and WinCC Unified Runtime comparisons remain open.
+Live V21.1 checks have covered attachment, selected-screen export, and the desktop read flow on qualified fixtures. For compiled graphics and lists from a live read, select the device's `Saved` folder in the app or pass `--compiled <Saved>` to `vci bundle --live`. Measured Basic and Comfort panel defaults are shown in the inspector alongside neutral fallbacks.
 
 ---
 
