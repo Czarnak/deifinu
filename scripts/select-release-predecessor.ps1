@@ -65,9 +65,31 @@ function Invoke-GitHubReleaseGet {
     } finally { $deadline.Dispose() }
 }
 
+function Confirm-UniqueJsonProperties([Text.Json.JsonElement]$Element) {
+    if ($Element.ValueKind -eq [Text.Json.JsonValueKind]::Object) {
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($property in $Element.EnumerateObject()) {
+            if (-not $names.Add($property.Name)) { throw 'Release data contains duplicate JSON properties.' }
+            Confirm-UniqueJsonProperties $property.Value
+        }
+    } elseif ($Element.ValueKind -eq [Text.Json.JsonValueKind]::Array) {
+        foreach ($item in $Element.EnumerateArray()) { Confirm-UniqueJsonProperties $item }
+    }
+}
+
 function Get-ReleaseJson([byte[]]$Bytes) {
-    try { return ,([Text.UTF8Encoding]::new($false, $true).GetString($Bytes) | ConvertFrom-Json -AsHashtable -NoEnumerate) }
-    catch { throw 'Release data contains invalid UTF-8 or JSON.' }
+    try {
+        $text = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes)
+        $document = [Text.Json.JsonDocument]::Parse($text)
+    } catch { throw 'Release data contains invalid UTF-8 or JSON.' }
+    try { Confirm-UniqueJsonProperties $document.RootElement }
+    finally { $document.Dispose() }
+    return ,($text | ConvertFrom-Json -AsHashtable -NoEnumerate)
+}
+
+function Test-ReleaseStrings([Collections.IDictionary]$Object, [string[]]$Names) {
+    foreach ($name in $Names) { if ($Object[$name] -isnot [string]) { return $false } }
+    return $true
 }
 
 function Get-ReleasePages([scriptblock]$Get, [string]$Path) {
@@ -86,9 +108,9 @@ function Get-ReleasePages([scriptblock]$Get, [string]$Path) {
 
 function Get-ExpectedReleaseAsset($Assets, [string]$Name) {
     $asset = $Assets[$Name]
-    if (-not $asset -or $asset['name'] -cne $Name -or $asset['state'] -cne 'uploaded' -or
+    if (-not $asset -or $asset['name'] -cne $Name -or $asset['state'] -isnot [string] -or $asset['state'] -cne 'uploaded' -or
         $asset['size'] -isnot [long] -or $asset['size'] -le 0 -or
-        ($null -ne $asset['digest'] -and $asset['digest'] -cnotmatch '\Asha256:[0-9a-fA-F]{64}\z')) {
+        ($null -ne $asset['digest'] -and ($asset['digest'] -isnot [string] -or $asset['digest'] -cnotmatch '\Asha256:[0-9a-fA-F]{64}\z'))) {
         throw "The predecessor release is missing a complete asset named '$Name'."
     }
     return $asset
@@ -138,6 +160,7 @@ function Read-PredecessorRelease([scriptblock]$Get, [string]$RepoPath, $Release,
     $manifestBytes = Read-ReleaseAsset $Get $RepoPath $manifestAsset 1MB
     $manifest = Get-ReleaseJson $manifestBytes
     if ($manifest -isnot [Collections.IDictionary] -or $manifest['schemaVersion'] -isnot [long] -or
+        -not (Test-ReleaseStrings $manifest @('packageId', 'channel', 'runtimeIdentifier', 'indexSha256')) -or
         $manifest['schemaVersion'] -ne 1 -or $manifest['packageId'] -cne 'DeifinuDesktop' -or
         $manifest['channel'] -cne $Channel -or $manifest['indexSha256'] -cnotmatch '\A[a-fA-F0-9]{64}\z' -or
         $manifest['runtimeIdentifier'] -cnotmatch '\A[a-z0-9]+(?:[.-][a-z0-9]+)*\z') {
@@ -164,7 +187,12 @@ function Read-PredecessorRelease([scriptblock]$Get, [string]$RepoPath, $Release,
     $types = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $full = $null
     foreach ($entry in $index['Assets']) {
-        if ($entry -isnot [Collections.IDictionary] -or $entry['PackageId'] -cne 'DeifinuDesktop' -or
+        if ($entry -isnot [Collections.IDictionary] -or
+            -not (Test-ReleaseStrings $entry @('PackageId', 'Version', 'Type', 'FileName', 'SHA256')) -or
+            ($null -ne $entry['SHA1'] -and ($entry['SHA1'] -isnot [string] -or $entry['SHA1'] -cnotmatch '\A[0-9A-Fa-f]{40}\z')) -or
+            ($null -ne $entry['NotesMarkdown'] -and $entry['NotesMarkdown'] -isnot [string]) -or
+            ($null -ne $entry['NotesHTML'] -and $entry['NotesHTML'] -isnot [string]) -or
+            $entry['PackageId'] -cne 'DeifinuDesktop' -or
             $entry['Version'] -cne $priorVersion -or $entry['Type'] -cnotin @('Full', 'Delta') -or
             -not $types.Add($entry['Type']) -or $entry['SHA256'] -cnotmatch '\A[0-9A-Fa-f]{64}\z') {
             throw "Release $releaseId has an invalid package entry in its update index."
