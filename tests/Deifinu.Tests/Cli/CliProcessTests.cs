@@ -43,6 +43,52 @@ public sealed class CliProcessTests : IDisposable
     public async Task RedirectedStandardErrorIsUtf8()
     {
         // A copy of the CLI without its worker\ folder names its own folder in the error.
+        CopyCliFiles(_folder);
+
+        var (exitCode, _, error) = await RunAsync(_folder, "worker ping");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains(FolderName, StrictUtf8.GetString(error));
+    }
+
+    [Fact]
+    public async Task PortableCliKeepsItsLogWithThePortableCopy()
+    {
+        var current = CreatePortableCli();
+
+        var (exitCode, _, _) = await RunAsync(current, "worker ping");
+
+        Assert.Equal(1, exitCode);
+        var log = Assert.Single(
+            Directory.EnumerateFiles(Path.Combine(_folder, "data", "logs"), "*.jsonl")
+        );
+        Assert.Contains("cliStarted", File.ReadAllText(log));
+    }
+
+    [Fact]
+    public async Task PortableCliReportsWhenItsDataDirectoryCannotBeUsed()
+    {
+        var current = CreatePortableCli();
+        File.WriteAllText(Path.Combine(_folder, "data"), "preserve");
+
+        var (exitCode, output, error) = await RunAsync(current, "worker ping");
+
+        Assert.Equal(1, exitCode);
+        Assert.Empty(output);
+        Assert.Contains("writable folder", StrictUtf8.GetString(error));
+        Assert.Equal("preserve", File.ReadAllText(Path.Combine(_folder, "data")));
+    }
+
+    private string CreatePortableCli()
+    {
+        var current = Directory.CreateDirectory(Path.Combine(_folder, "current")).FullName;
+        File.WriteAllText(Path.Combine(_folder, ".portable"), "");
+        CopyCliFiles(current);
+        return current;
+    }
+
+    private static void CopyCliFiles(string destination)
+    {
         // Every DLL goes along: a package newer than the runtime's copy is loaded from this folder.
         foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory))
         {
@@ -52,14 +98,9 @@ public sealed class CliProcessTests : IDisposable
                 || name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
             )
             {
-                File.Copy(file, Path.Combine(_folder, name));
+                File.Copy(file, Path.Combine(destination, name));
             }
         }
-
-        var (exitCode, _, error) = await RunAsync(_folder, "worker ping");
-
-        Assert.Equal(1, exitCode);
-        Assert.Contains(FolderName, StrictUtf8.GetString(error));
     }
 
     public void Dispose() => Directory.Delete(_temp, recursive: true);

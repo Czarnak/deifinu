@@ -40,6 +40,23 @@
       ]
     },
     {
+      "id": "build/vpk",
+      "name": "Velopack packaging tool (vpk)",
+      "version": "1.2.161",
+      "origin": "https://www.nuget.org/packages/vpk/1.2.161",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-packaging-command"
+      ],
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/Velopack-1.2.161-LICENSE.txt"
+        }
+      ]
+    },
+    {
       "id": "npm/@eslint/js",
       "name": "@eslint/js",
       "version": "10.0.1",
@@ -1041,6 +1058,31 @@
       ]
     },
     {
+      "id": "nuget/velopack",
+      "name": "Velopack .NET SDK",
+      "version": "1.2.161",
+      "origin": "https://github.com/velopack/velopack/tree/92d6a1c91716729d449034df5c50307dcce39493",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "managed-runtime-assets"
+      ],
+      "nugetPackage": "Velopack",
+      "artifacts": {
+        "app": [
+          "Velopack.dll"
+        ]
+      },
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/Velopack-1.2.161-LICENSE.txt"
+        }
+      ]
+    },
+    {
       "id": "nuget/yamldotnet",
       "name": "YamlDotNet",
       "version": "18.1.0",
@@ -1065,6 +1107,53 @@
         {
           "kind": "license",
           "path": "docs/licenses/YamlDotNet-18.1.0-LICENSE.txt"
+        }
+      ]
+    },
+    {
+      "id": "packaging/microsoft.web.webview2-static-loader",
+      "name": "Microsoft Edge WebView2 static loader",
+      "version": "1.0.3800.47",
+      "origin": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3800.47",
+      "spdx": "LicenseRef-Microsoft-WebView2-SDK",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "Packaged desktop only: WebView2LoaderStatic.lib linked by Velopack from webview2-com-sys 0.39.1"
+      ],
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/Microsoft.Web.WebView2-1.0.3800.47-LICENSE.txt"
+        },
+        {
+          "kind": "notice",
+          "path": "docs/licenses/Microsoft.Web.WebView2-1.0.3800.47-NOTICE.txt"
+        }
+      ]
+    },
+    {
+      "id": "packaging/velopack-windows-native",
+      "name": "Velopack Windows x64 installer, updater and launcher",
+      "version": "1.2.161",
+      "origin": "https://www.nuget.org/packages/vpk/1.2.161",
+      "spdx": "MIT",
+      "ships": [
+        "desktop"
+      ],
+      "contributions": [
+        "Packaged desktop only: setup_x64.exe, update_x64.exe and stub_x64.exe from the pinned vpk tool",
+        "Rust dependencies have their own licensing and copyright notices"
+      ],
+      "texts": [
+        {
+          "kind": "license",
+          "path": "docs/licenses/Velopack-1.2.161-LICENSE.txt"
+        },
+        {
+          "kind": "notice",
+          "path": "docs/licenses/Velopack-1.2.161-WINDOWS-DEPENDENCIES.txt"
         }
       ]
     },

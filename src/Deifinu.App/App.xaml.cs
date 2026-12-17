@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Threading;
+using Deifinu.App.Bridge;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.Logging;
 
@@ -7,8 +8,45 @@ namespace Deifinu.App;
 
 public partial class App : Application
 {
-    public App()
-        : this(ApplicationPaths.Resolve(ApplicationMode.Development)) { }
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        var isFastHook = DesktopUpdateStartup.IsFastHook(args);
+        if (isFastHook && !DesktopUpdateStartup.HasHookVersion(args))
+        {
+            return 1;
+        }
+
+        ApplicationPaths? paths = null;
+        try
+        {
+            if (!isFastHook)
+            {
+                paths = ApplicationPaths.ResolveForExecutable();
+                paths.EnsurePortableRootWritable();
+            }
+        }
+        catch (PortableRootUnavailableException)
+        {
+            MessageBox.Show(
+                DesktopText.Get("PortableRootUnavailable"),
+                "Deifinu",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error
+            );
+            return 1;
+        }
+
+        DesktopUpdateStartup.Create(args, paths).SetAutoApplyOnStartup(false).Run();
+        if (paths is null)
+        {
+            return 0;
+        }
+
+        var app = new App(paths);
+        app.InitializeComponent();
+        return app.Run();
+    }
 
     internal App(ApplicationPaths paths)
     {

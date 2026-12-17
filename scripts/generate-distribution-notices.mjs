@@ -100,6 +100,21 @@ function checkNpm(components) {
   }
 }
 
+function checkVelopack(components) {
+  const toolVersion = readJson(resolve(".config/dotnet-tools.json")).tools?.vpk?.version;
+  const tool = components.find(component => component.id === "build/vpk");
+  const sdk = components.find(component => component.id === "nuget/velopack");
+  const native = components.find(component => component.id === "packaging/velopack-windows-native");
+  const loader = components.find(component => component.id === "packaging/microsoft.web.webview2-static-loader");
+  if (!hasText(toolVersion) || tool?.version !== toolVersion || sdk?.version !== toolVersion || native?.version !== toolVersion) {
+    throw new Error("The vpk pin must match the reviewed Velopack SDK and native packaging components.");
+  }
+  if (tool.ships.length !== 0 || [native, loader].some(component =>
+    !component?.ships.includes("desktop") || !component.texts?.some(source => source.kind === "notice"))) {
+    throw new Error("Missing reviewed redistribution notices for the Velopack native packaging components.");
+  }
+}
+
 function packageKey(name, version) {
   return (name + "/" + version).toLowerCase();
 }
@@ -290,6 +305,7 @@ function main() {
   const web = components.filter(component => component.ships.includes("web")).sort((left,right) => compare(left.id,right.id));
   const desktop = components.filter(component => component.ships.includes("desktop") || component.ships.includes("web"))
     .sort((left,right) => compare(left.id,right.id));
+  if (target === "desktop") checkVelopack(components);
   checkNpm(web);
   const webNotices = renderNotices("Web", [...web, ...attributions.filter(entry => entry.ships.includes("web"))], new Map());
   const output = argument ? path.resolve(argument) : resolve(target === "web" ? "web/dist" : "artifacts/notices/desktop");

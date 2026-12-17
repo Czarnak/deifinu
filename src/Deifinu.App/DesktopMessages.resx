@@ -241,4 +241,7 @@
   <data name="WorkspaceOperationCancelled" xml:space="preserve">
     <value>The workspace operation was cancelled.</value>
   </data>
+  <data name="PortableRootUnavailable" xml:space="preserve">
+    <value>Deifinu could not write to the portable folder. Extract or move the entire portable build to a folder you can write to, then start Deifinu again.</value>
+  </data>
 </root>

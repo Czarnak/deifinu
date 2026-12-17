@@ -5,7 +5,18 @@ using Deifinu.Core.Hosting;
 using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 
-var paths = ApplicationPaths.Resolve(ApplicationMode.Development);
+ApplicationPaths paths;
+try
+{
+    paths = ApplicationPaths.ResolveForExecutable();
+    paths.EnsurePortableRootWritable();
+}
+catch (PortableRootUnavailableException ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    return 1;
+}
+
 var workspaces = TemporaryWorkspaceStore.ForApplication(paths);
 var log = new LocalDiagnosticLog(paths.DataRoot, LocalLogHost.Cli);
 AppDomain.CurrentDomain.UnhandledException += CaptureDomainFailure;
