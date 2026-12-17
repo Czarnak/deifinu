@@ -1,0 +1,61 @@
+name: Release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and verify without creating a draft
+        type: boolean
+        default: true
+      generate_delta:
+        description: Use a verified earlier beta when available
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: deifinu-release
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release candidate
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.candidate.outputs.sha }}
+      baseline: ${{ steps.candidate.outputs.baseline }}
+      version: ${{ steps.candidate.outputs.version }}
+      tag: ${{ steps.candidate.outputs.tag }}
+      channel: ${{ steps.candidate.outputs.channel }}
+      package_id: ${{ steps.candidate.outputs.package_id }}
+    steps:
+      - name: Require manual dispatch from main
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/main') {
+            throw 'Release candidates must be dispatched from main.'
+          }
+      - name: Checkout the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup .NET from global.json
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Verify the commit and required main workflow runs
+        id: candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          ./scripts/validate-release-candidate.ps1
+          -EventName $env:GITHUB_EVENT_NAME -Ref $env:GITHUB_REF -ExpectedSha $env:GITHUB_SHA
+          -Repository $env:GITHUB_REPOSITORY -OutputPath $env:GITHUB_OUTPUT
