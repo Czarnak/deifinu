@@ -1,11 +1,19 @@
 [CmdletBinding()]
 param(
     [switch]$PrepareOnly,
-    [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Baseline
+    [switch]$StageOnly,
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Baseline,
+    [string]$Predecessor,
+    [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$PredecessorSha256
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+if (($PrepareOnly -and $StageOnly) -or (($PrepareOnly -or $StageOnly) -and ($Predecessor -or $PredecessorSha256))) {
+    throw 'Choose one packaging phase. Predecessors are only used when building Velopack artifacts.'
+}
+if ([bool]$Predecessor -ne [bool]$PredecessorSha256) { throw 'Supply a predecessor full package and its verified SHA-256 together.' }
 
 function Invoke-PackTool {
     param([string]$Tool, [string[]]$Arguments)
@@ -191,6 +199,23 @@ try {
         WriteInventory = $context.DistributionInventory
     }
     & (Join-Path $PSScriptRoot 'verify-distribution.ps1') @distributionCheck
+
+    if (-not $StageOnly) {
+        $packArguments = @{
+            Context = $context
+            Icon = Join-Path $repoRoot 'src/Deifinu.App/Assets/Deifinu.ico'
+        }
+        if ($Predecessor) {
+            $packArguments.Predecessor = $Predecessor
+            $packArguments.PredecessorSha256 = $PredecessorSha256
+        }
+        $result = & (Join-Path $PSScriptRoot 'build-velopack-release.ps1') @packArguments
+        $context | Add-Member -NotePropertyMembers @{
+            Artifacts = $result.Artifacts
+            BuildManifest = $result.BuildManifest
+            UpdateManifest = $result.UpdateManifest
+        }
+    }
 
     $context
 } finally {

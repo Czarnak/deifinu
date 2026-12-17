@@ -1,0 +1,19 @@
+<Project DefaultTargets="CreateLauncher">
+  <PropertyGroup>
+    <_AppHostRelativePath>$(DeifinuLauncherRuntimeVersion)/runtimes/win-x64/native/apphost.exe</_AppHostRelativePath>
+    <_AppHostSource>$(MSBuildToolsPath)/../../packs/Microsoft.NETCore.App.Host.win-x64/$(_AppHostRelativePath)</_AppHostSource>
+    <_AppHostSource Condition="!Exists('$(_AppHostSource)')">$(DeifinuLauncherPackages)/microsoft.netcore.app.host.win-x64/$(_AppHostRelativePath)</_AppHostSource>
+  </PropertyGroup>
+
+  <UsingTask TaskName="CreateAppHost" AssemblyFile="$(MSBuildSDKsPath)/Microsoft.NET.Sdk/tools/net10.0/Microsoft.NET.Build.Tasks.dll" />
+
+  <Target Name="CreateLauncher">
+    <Error Condition="!Exists('$(_AppHostSource)')" Text="The pinned Windows x64 .NET apphost pack is missing." />
+    <CreateAppHost AppHostSourcePath="$(_AppHostSource)"
+                   AppHostDestinationPath="$(DeifinuLauncherDestination)"
+                   AppBinaryName="current/Deifinu.dll"
+                   IntermediateAssembly="$(DeifinuLauncherAppAssembly)"
+                   WindowsGraphicalUserInterface="true"
+                   DotNetSearchLocations="AppLocal" />
+  </Target>
+</Project>

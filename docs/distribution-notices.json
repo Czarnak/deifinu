@@ -14,11 +14,11 @@
       "texts": [
         {
           "kind": "license",
-          "path": "web/visual/node_modules/@playwright/test/LICENSE"
+          "path": "docs/licenses/Playwright-1.64.1-LICENSE.txt"
         },
         {
           "kind": "notice",
-          "path": "web/visual/node_modules/@playwright/test/NOTICE"
+          "path": "docs/licenses/Playwright-1.64.1-NOTICE.txt"
         }
       ]
     },
@@ -1162,7 +1162,7 @@
         "desktop"
       ],
       "contributions": [
-        "Packaged desktop only: setup_x64.exe, update_x64.exe and stub_x64.exe from the pinned vpk tool",
+        "Packaged desktop only: setup_x64.exe and update_x64.exe from the pinned vpk tool",
         "Rust dependencies have their own licensing and copyright notices"
       ],
       "texts": [

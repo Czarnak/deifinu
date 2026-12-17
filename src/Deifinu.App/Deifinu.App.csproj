@@ -9,6 +9,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Deifinu</AssemblyName>
     <RootNamespace>Deifinu.App</RootNamespace>
+    <ApplicationIcon>Assets\Deifinu.ico</ApplicationIcon>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(DeifinuPackaging)' == 'true'">
