@@ -13,6 +13,7 @@ public static class DesktopText
     public static string SmartScreenDisclosure => Get(nameof(SmartScreenDisclosure));
     public static string MicrosoftPrivacyStatement => Get(nameof(MicrosoftPrivacyStatement));
     public static string SmartScreenPrivacyDetails => Get(nameof(SmartScreenPrivacyDetails));
+    public static string UpdateAboutButton => Get(nameof(UpdateAboutButton));
     public static string ReportAProblem => Get(nameof(ReportAProblem));
     public static string DraftExplanation => Get(nameof(DraftExplanation));
     public static string DiagnosticsReport => Get(nameof(DiagnosticsReport));

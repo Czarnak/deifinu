@@ -24,6 +24,11 @@ public partial class MainWindow : Window
 
     private readonly App _app;
     private readonly HostBridge _bridge;
+    private readonly UpdatePreferenceStore _updatePreferences;
+    private readonly string _installedVersion;
+    private Task<UpdateSettingsController>? _updateSettingsInitialization;
+    private UpdateSettingsController? _updateSettings;
+    private UpdateSettingsWindow? _updateSettingsWindow;
     private bool _closed;
     private bool _restartRequestRunning;
     private IDisposable? _restartReservation;
@@ -35,12 +40,13 @@ public partial class MainWindow : Window
             Application.Current as App
             ?? throw new InvalidOperationException(DesktopText.Get("DesktopApplicationNotStarted"));
         InitializeComponent();
-        UpdatePreferences = new UpdatePreferenceStore(_app.Paths);
+        _updatePreferences = new UpdatePreferenceStore(_app.Paths);
         var updateLocator = VelopackLocator.IsCurrentSet ? VelopackLocator.Current : null;
+        _installedVersion = updateLocator?.CurrentlyInstalledVersion?.ToString() ?? AppVersion();
         Updates = new DesktopUpdateService(
             updateLocator?.CurrentlyInstalledVersion,
             updateLocator?.PackagesDir,
-            UpdatePreferences.Read,
+            _updatePreferences.Read,
             DesktopUpdateService.CreateSource
         );
         _bridge = new(
@@ -69,6 +75,7 @@ public partial class MainWindow : Window
             workspaces: _app.Workspaces
         );
         Loaded += OnLoaded;
+        Loaded += CheckUpdatesAtStartup;
         Closing += (_, args) =>
         {
             if (_restartRequestRunning)
@@ -79,16 +86,74 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            if (_updateSettings is { } updates)
+            {
+                updates.Changed -= RefreshUpdateNotice;
+                updates.Dispose();
+            }
             _bridge.Dispose();
             _restartReservation?.Dispose();
         };
     }
 
-    internal UpdatePreferenceStore UpdatePreferences { get; }
-    internal DesktopUpdateService Updates { get; }
+    private DesktopUpdateService Updates { get; }
 
-    internal string? PickUpdateFeedFolder() =>
-        Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseUpdateFeedFolder")));
+    private async void CheckUpdatesAtStartup(object sender, RoutedEventArgs args)
+    {
+        Loaded -= CheckUpdatesAtStartup;
+        if (await GetUpdateSettingsAsync() is { } updates)
+        {
+            await updates.StartAsync();
+        }
+    }
+
+    private async void OpenUpdateSettings(object sender, RoutedEventArgs args)
+    {
+        if (await GetUpdateSettingsAsync() is not { } updates)
+        {
+            return;
+        }
+
+        if (_updateSettingsWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var settings = new UpdateSettingsWindow(updates, _installedVersion) { Owner = this };
+        settings.Closed += (_, _) => _updateSettingsWindow = null;
+        _updateSettingsWindow = settings;
+        settings.Show();
+    }
+
+    private async Task<UpdateSettingsController?> GetUpdateSettingsAsync()
+    {
+        _updateSettingsInitialization ??= Task.Run(
+            () => new UpdateSettingsController(_updatePreferences, Updates, RestartToUpdateAsync)
+        );
+        var settings = await _updateSettingsInitialization;
+        if (_closed)
+        {
+            settings.Dispose();
+            return null;
+        }
+
+        if (_updateSettings is null)
+        {
+            _updateSettings = settings;
+            settings.Changed += RefreshUpdateNotice;
+        }
+
+        return settings;
+    }
+
+    private void RefreshUpdateNotice()
+    {
+        var state = _updateSettings!.State;
+        var version = state.OfferVersion;
+        var message = state.IsPrerelease ? "UpdateQuietPrereleaseOffer" : "UpdateQuietOffer";
+        UpdateSettingsWindow.SetLiveText(UpdateNotice, version is null ? "" : DesktopText.Format(message, version));
+    }
 
     internal async Task<string?> RestartToUpdateAsync(
         DownloadedDesktopUpdate download,

@@ -247,6 +247,15 @@
   <data name="ChooseUpdateFeedFolder" xml:space="preserve">
     <value>Choose a trusted update folder or network share</value>
   </data>
+  <data name="UpdateAboutButton" xml:space="preserve">
+    <value>About and updates</value>
+  </data>
+  <data name="UpdateQuietOffer" xml:space="preserve">
+    <value>Version {0} available</value>
+  </data>
+  <data name="UpdateQuietPrereleaseOffer" xml:space="preserve">
+    <value>Prerelease {0} available</value>
+  </data>
   <data name="TiaOperationBusy" xml:space="preserve">
     <value>A TIA Portal operation is in progress. Wait for it to finish.</value>
   </data>
@@ -297,5 +306,98 @@
   </data>
   <data name="UpdateRestartHelperFailed" xml:space="preserve">
     <value>Deifinu could not start the update after closing. You can reopen Deifinu and try again.</value>
+  </data>
+  <data name="UpdateSettingsTitle" xml:space="preserve">
+    <value>About and updates</value>
+  </data>
+  <data name="UpdateSettingsInstalledVersion" xml:space="preserve">
+    <value>Installed version {0}</value>
+  </data>
+  <data name="UpdateSettingsSource" xml:space="preserve">
+    <value>Update _source</value>
+  </data>
+  <data name="UpdateSettingsNone" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="UpdateSettingsLocal" xml:space="preserve">
+    <value>Trusted folder or network share</value>
+  </data>
+  <data name="UpdateSettingsGitHub" xml:space="preserve">
+    <value>GitHub</value>
+  </data>
+  <data name="UpdateSettingsChooseFolder" xml:space="preserve">
+    <value>Choose _folder…</value>
+  </data>
+  <data name="UpdateSettingsAtStartup" xml:space="preserve">
+    <value>Check for updates at s_tartup</value>
+  </data>
+  <data name="UpdateSettingsPrereleases" xml:space="preserve">
+    <value>Include _prereleases</value>
+  </data>
+  <data name="UpdateSettingsPrereleaseWarning" xml:space="preserve">
+    <value>Prereleases may be less reliable than stable releases.</value>
+  </data>
+  <data name="UpdateSettingsCheck" xml:space="preserve">
+    <value>_Check now</value>
+  </data>
+  <data name="UpdateSettingsDownload" xml:space="preserve">
+    <value>_Download</value>
+  </data>
+  <data name="UpdateSettingsRestart" xml:space="preserve">
+    <value>_Restart to update</value>
+  </data>
+  <data name="UpdateSettingsClose" xml:space="preserve">
+    <value>Cl_ose</value>
+  </data>
+  <data name="UpdateSettingsChecking" xml:space="preserve">
+    <value>Checking for updates…</value>
+  </data>
+  <data name="UpdateSettingsDownloading" xml:space="preserve">
+    <value>Downloading and verifying the update…</value>
+  </data>
+  <data name="UpdateSettingsRestarting" xml:space="preserve">
+    <value>Preparing to restart…</value>
+  </data>
+  <data name="UpdateSettingsChooseSource" xml:space="preserve">
+    <value>Choose an update source to check for updates.</value>
+  </data>
+  <data name="UpdateSettingsDisabled" xml:space="preserve">
+    <value>Update checks are unavailable in this build.</value>
+  </data>
+  <data name="UpdateSettingsUnavailable" xml:space="preserve">
+    <value>The update source is unavailable. Try again when you can access it.</value>
+  </data>
+  <data name="UpdateSettingsInvalid" xml:space="preserve">
+    <value>The update feed could not be verified.</value>
+  </data>
+  <data name="UpdateSettingsEmpty" xml:space="preserve">
+    <value>No releases were found at this source.</value>
+  </data>
+  <data name="UpdateSettingsUpToDate" xml:space="preserve">
+    <value>Deifinu is up to date.</value>
+  </data>
+  <data name="UpdateSettingsUpToDateIncomplete" xml:space="preserve">
+    <value>No newer version was found in the feeds that were checked.</value>
+  </data>
+  <data name="UpdateSettingsStableOffer" xml:space="preserve">
+    <value>Version {0} is available.</value>
+  </data>
+  <data name="UpdateSettingsBetaOffer" xml:space="preserve">
+    <value>Prerelease {0} is available.</value>
+  </data>
+  <data name="UpdateSettingsDownloaded" xml:space="preserve">
+    <value>The update is ready. Restart Deifinu to apply it.</value>
+  </data>
+  <data name="UpdateSettingsIncomplete" xml:space="preserve">
+    <value>Some update feeds could not be checked.</value>
+  </data>
+  <data name="UpdateSettingsSaveFailed" xml:space="preserve">
+    <value>Deifinu could not save the update settings.</value>
+  </data>
+  <data name="UpdateSettingsCheckFailed" xml:space="preserve">
+    <value>Deifinu could not check for updates. Try again.</value>
+  </data>
+  <data name="UpdateSettingsDownloadFailed" xml:space="preserve">
+    <value>The update could not be downloaded or verified. Check for updates and try again.</value>
   </data>
 </root>
