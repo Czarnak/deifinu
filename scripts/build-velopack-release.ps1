@@ -86,7 +86,8 @@ function Write-PackJson([string]$Path, $Value) {
 }
 
 function Invoke-PinnedVelopack([string[]]$Arguments) {
-    $start = [Diagnostics.ProcessStartInfo]::new((Get-Command dotnet -CommandType Application).Source)
+    $dotnet = Get-Command dotnet -CommandType Application | Select-Object -First 1 -ExpandProperty Source
+    $start = [Diagnostics.ProcessStartInfo]::new($dotnet)
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
