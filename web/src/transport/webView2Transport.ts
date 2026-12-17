@@ -93,6 +93,7 @@ export function parseHostResponse(data: unknown): HostResponse | null {
 export class WebView2Transport implements HostTransport {
   readonly mode = "desktop" as const;
   private readonly pending = new Map<string, Pending>();
+  private readonly subscribers = new Map<string, Set<(params: unknown) => void>>();
   private readonly timeoutMs: number;
   private readonly createId: () => string;
   private disposed = false;
@@ -150,11 +151,25 @@ export class WebView2Transport implements HostTransport {
     });
   }
 
+  subscribe(method: string, listener: (params: unknown) => void): () => void {
+    if (this.disposed) return () => undefined;
+    const listeners = this.subscribers.get(method) ?? new Set<(params: unknown) => void>();
+    listeners.add(listener);
+    this.subscribers.set(method, listeners);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0 && this.subscribers.get(method) === listeners) {
+        this.subscribers.delete(method);
+      }
+    };
+  }
+
   /** Stops listening and rejects every request still waiting for an answer. */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.webview.removeEventListener("message", this.onMessage);
+    this.subscribers.clear();
     for (const id of [...this.pending.keys()]) {
       this.settle(id)?.reject(
         new HostError("disposed", strings.host.closedWhileWaiting),
@@ -177,7 +192,15 @@ export class WebView2Transport implements HostTransport {
       return;
     }
     const response = parseHostResponse(event.data);
-    if (!response) return;
+    if (!response) {
+      const notice = parseJson(event.data);
+      if (isRecord(notice) && !("id" in notice) && typeof notice.method === "string") {
+        for (const listener of this.subscribers.get(notice.method) ?? []) {
+          listener(notice.params);
+        }
+      }
+      return;
+    }
     const entry = this.settle(response.id);
     if (!entry) return;
     if (response.ok) entry.resolve(response.result);

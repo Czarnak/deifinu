@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Deifinu.Core.Hosting;
 using Xunit;
 
 namespace Deifinu.Tests.Cli;
@@ -77,6 +78,29 @@ public sealed class CliProcessTests : IDisposable
         Assert.Empty(output);
         Assert.Contains("writable folder", StrictUtf8.GetString(error));
         Assert.Equal("preserve", File.ReadAllText(Path.Combine(_folder, "data")));
+    }
+
+    [Fact]
+    public async Task PortableCliCannotStartDuringDesktopHandoffAndRecoversAfterCancellation()
+    {
+        var current = CreatePortableCli();
+        var gate = new InstallationActivityGate(Path.Combine(_folder, "data", "installation-activity"));
+        Assert.Equal(InstallationBlockReason.None, gate.TryEnter(InstallationHostRole.Desktop, out var desktop));
+        using var lease = Assert.IsType<InstallationHostLease>(desktop);
+        Assert.Equal(InstallationBlockReason.None, gate.TryBeginHandoff(lease, out var handoff));
+
+        var (blockedExit, blockedOutput, blockedError) = await RunAsync(current, "--help");
+
+        Assert.Equal(1, blockedExit);
+        Assert.Empty(blockedOutput);
+        Assert.Contains("update is in progress", StrictUtf8.GetString(blockedError));
+        Assert.False(Directory.Exists(Path.Combine(_folder, "data", "logs")));
+
+        Assert.IsType<InstallationUpdateHandoff>(handoff).CancelFailedLaunch();
+        var (successfulExit, output, _) = await RunAsync(current, "--help");
+
+        Assert.Equal(0, successfulExit);
+        Assert.NotEmpty(output);
     }
 
     private string CreatePortableCli()

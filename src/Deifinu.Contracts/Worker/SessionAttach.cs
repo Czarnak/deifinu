@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Deifinu.Contracts.Worker;
@@ -14,6 +15,7 @@ public sealed class SessionAttachParams
 
 public sealed class SessionAttachResult
 {
+    public Guid WorkerAttachmentId { get; set; }
     public int ProcessId { get; set; }
 
     public string ProjectPath { get; set; } = string.Empty;
@@ -25,6 +27,20 @@ public sealed class SessionAttachResult
 
     /// <summary>Things the user should know that did not stop the request.</summary>
     public List<string> Warnings { get; set; } = new();
+}
+
+public sealed class SessionDetachParams
+{
+    /// <summary>The ID from the attach response. An empty ID asks for idle confirmation only.</summary>
+    public Guid WorkerAttachmentId { get; set; }
+}
+
+public sealed class SessionDetachResult
+{
+    public bool Confirmed { get; set; }
+
+    /// <summary>The ID of the released attachment, or empty for a confirmed idle worker.</summary>
+    public Guid WorkerAttachmentId { get; set; }
 }
 
 /// <summary>A WinCC Unified HMI found in the attached project.</summary>

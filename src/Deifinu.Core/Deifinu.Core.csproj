@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Deifinu.Tests" />
     <PackageReference Include="YamlDotNet" Version="18.1.0" />
     <ProjectReference Include="..\Deifinu.Contracts\Deifinu.Contracts.csproj" />
     <Compile

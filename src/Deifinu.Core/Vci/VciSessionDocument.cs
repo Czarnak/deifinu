@@ -76,6 +76,9 @@ public sealed class VciSessionDocument
     public IReadOnlyList<VciDiagnostic> Diagnostics => _workspace.Diagnostics;
     public bool IsLive => _liveProjectFolder is not null;
 
+    /// <summary>Keeps the exported content while dropping access to its live project.</summary>
+    public VciSessionDocument AsOffline() => IsLive ? new(_workspacePath, _workspace) : this;
+
     public static VciDiagnostic LiveCompiledDeviceUnconfirmed { get; } =
         new(
             "live-compiled-device-unconfirmed",

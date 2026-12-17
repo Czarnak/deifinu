@@ -73,6 +73,24 @@ internal sealed class VciSessionBridge(
         }
     }
 
+    public Guid? ReleaseLiveAttachment()
+    {
+        lock (_gate)
+        {
+            RequirePublication();
+            _liveAttachment = Guid.Empty;
+            _liveTarget = null;
+            if (_workspace is not { IsLive: true } workspace)
+            {
+                return null;
+            }
+
+            _compiledFolder = null;
+            _workspace = workspace.AsOffline();
+            return _workspaceId;
+        }
+    }
+
     /// <summary>Makes an export from the active native attachment the current workspace.</summary>
     public object OpenHostWorkspace(
         VciSessionDocument workspace,

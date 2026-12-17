@@ -465,6 +465,8 @@ The packaging step verifies the package identity, version, channel, runtime, siz
 
 The desktop verifies the pairing before showing a full-package offer. It trusts the folder the user selected or the fixed GitHub repository. Downloads go into a separate cache and are checked against the selected index entry and the package's own manifest. Before an update can be applied, the desktop rechecks the cached file and the current source, prerelease preference and installed version.
 
+Desktop and CLI sessions hold activity leases for their installation or portable folder. The desktop reserves its host and checks the other processes before a restart. A headless desktop process then waits for the originating desktop to exit before it invokes Velopack with the exact verified package. The persisted handoff identifies the participants by process ID and start time so ordinary launches remain blocked through the directory swap. This waiting step keeps Velopack's native wait timeout away from the original desktop session.
+
 ## Risks
 
 | Risk                                                                                                                        | Mitigation                                                                                                                           |

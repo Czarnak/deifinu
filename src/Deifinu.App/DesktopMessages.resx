@@ -247,4 +247,55 @@
   <data name="ChooseUpdateFeedFolder" xml:space="preserve">
     <value>Choose a trusted update folder or network share</value>
   </data>
+  <data name="TiaOperationBusy" xml:space="preserve">
+    <value>A TIA Portal operation is in progress. Wait for it to finish.</value>
+  </data>
+  <data name="TiaDisconnectFailed" xml:space="preserve">
+    <value>The worker could not confirm a clean disconnect from TIA Portal.</value>
+  </data>
+  <data name="TiaAttachmentLost" xml:space="preserve">
+    <value>The connection to TIA Portal was lost. Attach again to read or compile the project.</value>
+  </data>
+  <data name="TiaUnexpectedParameters" xml:space="preserve">
+    <value>This TIA Portal request does not accept parameters.</value>
+  </data>
+  <data name="DesktopRestartReserved" xml:space="preserve">
+    <value>Deifinu is preparing to restart for an update.</value>
+  </data>
+  <data name="UpdateInProgress" xml:space="preserve">
+    <value>A Deifinu update is in progress. Try again after it completes.</value>
+  </data>
+  <data name="UpdateCoordinationUnavailable" xml:space="preserve">
+    <value>Deifinu could not coordinate access to this installation.</value>
+  </data>
+  <data name="UpdateLaunchStatusUnknown" xml:space="preserve">
+    <value>Deifinu could not confirm the status of the last update. A new session cannot start while the updater may still be active.</value>
+  </data>
+  <data name="UpdateRestartUnavailable" xml:space="preserve">
+    <value>Restart to update is unavailable for this desktop session.</value>
+  </data>
+  <data name="UpdateRestartDisconnectTia" xml:space="preserve">
+    <value>Disconnect from TIA before restarting to update.</value>
+  </data>
+  <data name="UpdateRestartOperationActive" xml:space="preserve">
+    <value>Wait for the current desktop operation to finish, then try restarting again.</value>
+  </data>
+  <data name="UpdateRestartOtherProcess" xml:space="preserve">
+    <value>Deifinu could not confirm that this installation is idle. Close any other Deifinu sessions or wait for their commands to finish before restarting.</value>
+  </data>
+  <data name="UpdateRestartCliActive" xml:space="preserve">
+    <value>Wait for the running Deifinu CLI command to finish before restarting.</value>
+  </data>
+  <data name="UpdateRestartDesktopActive" xml:space="preserve">
+    <value>Close the other Deifinu window before restarting to update.</value>
+  </data>
+  <data name="UpdateRestartPackageInvalid" xml:space="preserve">
+    <value>The downloaded update could not be verified. Check for updates and download it again.</value>
+  </data>
+  <data name="UpdateRestartStartFailed" xml:space="preserve">
+    <value>Deifinu could not start the update. Check your update settings and try again.</value>
+  </data>
+  <data name="UpdateRestartHelperFailed" xml:space="preserve">
+    <value>Deifinu could not start the update after closing. You can reopen Deifinu and try again.</value>
+  </data>
 </root>

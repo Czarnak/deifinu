@@ -442,7 +442,14 @@ public sealed class CliApp(
         var attached = await LiveTia.AttachAsync(client, live.ProcessId, projectPath);
         if (json)
         {
-            output.WriteLine(ProtocolJson.Serialize(attached));
+            output.WriteLine(ProtocolJson.Serialize(new
+            {
+                attached.ProcessId,
+                attached.ProjectPath,
+                attached.IsModified,
+                attached.Devices,
+                attached.Warnings,
+            }));
             return;
         }
 

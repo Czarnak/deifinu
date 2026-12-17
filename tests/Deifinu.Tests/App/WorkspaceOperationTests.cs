@@ -30,6 +30,7 @@ public sealed class WorkspaceOperationTests : IDisposable
             {
                 ProcessId = 42,
                 ProjectPath = project,
+                WorkerAttachmentId = Guid.NewGuid(),
                 Devices =
                 [
                     new LiveHmiDevice

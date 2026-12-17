@@ -35,11 +35,13 @@ public sealed class ApplicationPaths
         DataRoot = dataRoot;
         SettingsRoot = settingsRoot;
         LegacyDevelopmentRoot = legacyDevelopmentRoot;
+        UpdateCoordinationRoot = mode == ApplicationMode.Development ? null : dataRoot;
     }
 
     public ApplicationMode Mode { get; }
     public string DataRoot { get; }
     public string SettingsRoot { get; }
+    public string? UpdateCoordinationRoot { get; private set; }
     public string? PortableRoot =>
         Mode == ApplicationMode.Portable ? Path.GetDirectoryName(DataRoot) : null;
     public string WorkerRoot => Path.Combine(DataRoot, "worker");
@@ -104,11 +106,18 @@ public sealed class ApplicationPaths
         var installed =
             string.Equals(currentParent, installedRoot, StringComparison.OrdinalIgnoreCase)
             && IsVerifiedInstallation(installedRoot, executableDirectory);
-        return Resolve(
+        var paths = Resolve(
             installed ? ApplicationMode.Installed : ApplicationMode.Development,
             localAppData,
             roamingAppData
         );
+        // The current manifest can be absent while the updater is swapping directories.
+        if (executableDirectory.StartsWith(installedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        {
+            paths.UpdateCoordinationRoot = installedRoot;
+        }
+
+        return paths;
     }
 
     /// <summary>Refuses a portable launch if its local storage cannot be used.</summary>

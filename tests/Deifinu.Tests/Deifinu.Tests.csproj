@@ -41,12 +41,9 @@
       Include="..\..\src\Deifinu.Worker\Export\*.cs"
       Link="WorkerExport\%(Filename)%(Extension)"
     />
-    <Compile
-      Include="..\..\src\Deifinu.Worker\Openness\OpennessDirectory.cs"
-      Link="WorkerOpenness\OpennessDirectory.cs"
-    />
     <Compile Include="..\..\src\Deifinu.App\Bridge\*.cs" Link="AppBridge\%(Filename)%(Extension)" />
     <Compile Include="..\..\src\Deifinu.App\Updates\*.cs" Link="AppUpdates\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Deifinu.App\DesktopUpdateStartup.cs" Link="AppUpdates\DesktopUpdateStartup.cs" />
     <EmbeddedResource
       Include="..\..\src\Deifinu.App\DesktopMessages.resx"
       Link="AppBridge\DesktopMessages.resx"

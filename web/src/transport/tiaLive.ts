@@ -22,6 +22,41 @@ export interface TiaAttachment {
   warnings: string[];
 }
 
+export interface TiaConnectionStatus {
+  attachment: "attached" | "disconnected" | "lost";
+  revision: number;
+  offlineWorkspaceId: string | null;
+}
+
+function parseTiaConnectionStatus(value: unknown): TiaConnectionStatus | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { attachment, revision, offlineWorkspaceId } = value as Partial<TiaConnectionStatus>;
+  if (
+    (attachment !== "attached" && attachment !== "disconnected" && attachment !== "lost") ||
+    typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
+    (offlineWorkspaceId != null && typeof offlineWorkspaceId !== "string")
+  ) return null;
+  return { attachment, revision, offlineWorkspaceId: offlineWorkspaceId ?? null };
+}
+
+export async function getTiaConnectionStatus(transport: HostTransport): Promise<TiaConnectionStatus | null> {
+  return parseTiaConnectionStatus(await transport.request<unknown>("host.tia.status"));
+}
+
+export async function disconnectTia(transport: HostTransport): Promise<TiaConnectionStatus | null> {
+  return parseTiaConnectionStatus(await transport.request<unknown>("host.tia.disconnect", undefined, { timeoutMs: null }));
+}
+
+export function subscribeToTiaConnection(
+  transport: HostTransport,
+  onChange: (status: TiaConnectionStatus) => void,
+): (() => void) | undefined {
+  return transport.subscribe?.("host.tia.attachmentChanged", (params) => {
+    const status = parseTiaConnectionStatus(params);
+    if (status) onChange(status);
+  });
+}
+
 export interface TiaScreen {
   name: string;
   /** Screen group path with "/" between groups; empty at the device's top level. */

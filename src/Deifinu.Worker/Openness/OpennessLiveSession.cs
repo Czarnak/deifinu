@@ -34,6 +34,21 @@ internal sealed class OpennessLiveSession : IDisposable
         return Guard(() => AttachAndList(parameters.ProcessId, projectPath, context));
     }
 
+    public SessionDetachResult Detach(SessionDetachParams parameters)
+    {
+        if (parameters.WorkerAttachmentId == Guid.Empty && _attachment is null)
+        {
+            return new SessionDetachResult { Confirmed = true };
+        }
+
+        if (parameters.WorkerAttachmentId == Guid.Empty || _attachment is not { } attachment)
+        {
+            throw LiveSessionRules.Lost("the requested TIA Portal attachment is no longer current");
+        }
+
+        return Guard(() => DetachCurrent(attachment, parameters.WorkerAttachmentId));
+    }
+
     /// <summary>
     /// Exports screens, and on request tag tables and scripts, of one Unified device into the work folder, laid
     /// out like the TIA Portal UI's VCI export. Uses only the read-only Export methods.
@@ -122,25 +137,48 @@ internal sealed class OpennessLiveSession : IDisposable
     )
     {
         var attachment = Ensure(processId, projectPath);
-        var result = new SessionAttachResult
+        try
         {
-            ProcessId = attachment.ProcessId,
-            ProjectPath = attachment.ProjectPath,
-            IsModified = attachment.Project.IsModified,
-        };
-        if (result.IsModified)
-        {
-            result.Warnings.Add(LiveSessionRules.UnsavedChangesWarning);
+            var result = new SessionAttachResult
+            {
+                WorkerAttachmentId = attachment.Id,
+                ProcessId = attachment.ProcessId,
+                ProjectPath = attachment.ProjectPath,
+                IsModified = attachment.Project.IsModified,
+            };
+            if (result.IsModified)
+            {
+                result.Warnings.Add(LiveSessionRules.UnsavedChangesWarning);
+            }
+
+            result.Devices.AddRange(ListUnifiedDevices(attachment.Project, result.Warnings, context));
+
+            if (!result.IsModified && attachment.Project.IsModified)
+            {
+                result.Warnings.Add(LiveSessionRules.BecameModifiedWarning);
+            }
+
+            return result;
         }
-
-        result.Devices.AddRange(ListUnifiedDevices(attachment.Project, result.Warnings, context));
-
-        if (!result.IsModified && attachment.Project.IsModified)
+        catch
         {
-            result.Warnings.Add(LiveSessionRules.BecameModifiedWarning);
-        }
+            try
+            {
+                attachment.Portal.Dispose();
+                _attachment = null;
+            }
+            catch (Exception exception)
+            {
+                // Retain the unconfirmed attachment so a later idle check cannot approve an update.
+                throw new WorkerRequestException(
+                    ErrorCodes.SessionLost,
+                    "Device discovery failed and the TIA Portal attachment could not be released.",
+                    exception
+                );
+            }
 
-        return result;
+            throw;
+        }
     }
 
     /// <summary>The attachment to this process and project: the current one if it still holds, else a new one.</summary>
@@ -449,6 +487,20 @@ internal sealed class OpennessLiveSession : IDisposable
         attachment?.Portal.Dispose();
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private SessionDetachResult DetachCurrent(Attachment attachment, Guid expectedId)
+    {
+        if (attachment.Id != expectedId)
+        {
+            throw LiveSessionRules.Lost("the requested TIA Portal attachment is no longer current");
+        }
+
+        CheckIdentity(attachment);
+        attachment.Portal.Dispose();
+        _attachment = null;
+        return new SessionDetachResult { Confirmed = true, WorkerAttachmentId = attachment.Id };
+    }
+
     private static IEnumerable<LiveHmiDevice> ListUnifiedDevices(
         ProjectBase project,
         List<string> warnings,
@@ -557,6 +609,8 @@ internal sealed class OpennessLiveSession : IDisposable
         Project project
     )
     {
+        public Guid Id { get; } = Guid.NewGuid();
+
         public int ProcessId { get; } = processId;
 
         public string ProjectPath { get; } = projectPath;

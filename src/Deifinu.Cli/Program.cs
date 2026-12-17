@@ -17,6 +17,27 @@ catch (PortableRootUnavailableException ex)
     return 1;
 }
 
+InstallationHostLease? hostLease = null;
+if (paths.UpdateCoordinationRoot is { } coordinationRoot)
+{
+    var gate = new InstallationActivityGate(
+        Path.Combine(coordinationRoot, "installation-activity"),
+        installationRoot: paths.PortableRoot ?? coordinationRoot
+    );
+    var blocker = gate.TryEnter(InstallationHostRole.Cli, out hostLease);
+    if (blocker != InstallationBlockReason.None)
+    {
+        Console.Error.WriteLine(blocker switch
+        {
+            InstallationBlockReason.LaunchStatusUnknown => "The last Deifinu update's launch status is unknown.",
+            InstallationBlockReason.CoordinationUnavailable => "Deifinu could not coordinate access to this installation.",
+            _ => "A Deifinu update is in progress. Try again after it completes.",
+        });
+        return 1;
+    }
+}
+
+using var installationLease = hostLease;
 var workspaces = TemporaryWorkspaceStore.ForApplication(paths);
 var log = new LocalDiagnosticLog(paths.DataRoot, LocalLogHost.Cli);
 AppDomain.CurrentDomain.UnhandledException += CaptureDomainFailure;

@@ -59,13 +59,15 @@ public static class LiveTia
         string projectPath,
         string device,
         CancellationToken cancellationToken = default,
-        TemporaryWorkspaceStore? workspaces = null
+        TemporaryWorkspaceStore? workspaces = null,
+        Guid? workerAttachmentId = null
     )
     {
         using (var lease = (workspaces ?? TemporaryWorkspaceStore.Default).Open())
         {
-            var result = await client
-                .CallAsync<HmiExportResult>(
+            var result = await CallLiveProjectAsync<HmiExportResult>(
+                    client,
+                    workerAttachmentId,
                     WorkerMethods.HmiExport,
                     new HmiExportParams
                     {
@@ -97,9 +99,12 @@ public static class LiveTia
         string projectPath,
         string device,
         bool save,
-        IProgress<WorkerProgress>? progress = null
+        IProgress<WorkerProgress>? progress = null,
+        Guid? workerAttachmentId = null
     ) =>
-        client.CallAsync<HmiCompileResult>(
+        CallLiveProjectAsync<HmiCompileResult>(
+            client,
+            workerAttachmentId,
             WorkerMethods.HmiCompile,
             new HmiCompileParams
             {
@@ -112,4 +117,17 @@ public static class LiveTia
             CompileTimeout,
             progress
         );
+
+    internal static Task<T> CallLiveProjectAsync<T>(
+        WorkerClient client,
+        Guid? workerAttachmentId,
+        string method,
+        object parameters,
+        TimeSpan timeout,
+        IProgress<WorkerProgress>? progress = null,
+        CancellationToken cancellationToken = default
+    )
+        where T : class => workerAttachmentId is { } attachment
+            ? client.CallAttachedAsync<T>(attachment, method, parameters, timeout, progress, cancellationToken)
+            : client.CallAsync<T>(method, parameters, timeout, progress, cancellationToken);
 }

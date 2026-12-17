@@ -32,6 +32,8 @@ internal static class Program
         {
             [WorkerMethods.SessionAttach] = (request, context) =>
                 session.Attach(ProtocolJson.ReadParams<SessionAttachParams>(request), context),
+            [WorkerMethods.SessionDetach] = (request, _) =>
+                session.Detach(ProtocolJson.ReadParams<SessionDetachParams>(request)),
             [WorkerMethods.HmiExport] = (request, context) =>
                 session.Export(ProtocolJson.ReadParams<HmiExportParams>(request), context),
             [WorkerMethods.HmiCompile] = (request, context) =>

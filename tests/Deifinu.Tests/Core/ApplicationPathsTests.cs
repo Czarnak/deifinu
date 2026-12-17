@@ -67,6 +67,7 @@ public sealed class ApplicationPathsTests : IDisposable
 
         Assert.Equal(ApplicationMode.Development, paths.Mode);
         Assert.Equal(Path.Combine(_root.FullName, "local", "Deifinu.Dev"), paths.DataRoot);
+        Assert.Equal(Path.GetDirectoryName(current), paths.UpdateCoordinationRoot);
         Assert.False(Directory.Exists(paths.DataRoot));
     }
 
@@ -79,6 +80,7 @@ public sealed class ApplicationPathsTests : IDisposable
         paths.EnsurePortableRootWritable();
 
         Assert.Equal(ApplicationMode.Development, paths.Mode);
+        Assert.Null(paths.UpdateCoordinationRoot);
         Assert.False(Directory.Exists(paths.DataRoot));
     }
 

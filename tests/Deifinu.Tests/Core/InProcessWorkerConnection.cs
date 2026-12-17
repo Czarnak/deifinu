@@ -42,6 +42,7 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
     private readonly AnonymousPipeServerStream _workerToHost;
     private readonly AnonymousPipeClientStream _hostReads;
     private readonly Task _worker;
+    private readonly TextWriter _input;
     private int _killed;
 
     public InProcessWorkerConnection(
@@ -61,7 +62,7 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
             _workerToHost.ClientSafePipeHandle
         );
 
-        Input = new StreamWriter(_hostToWorker, Utf8NoBom) { AutoFlush = false, NewLine = "\n" };
+        _input = new StreamWriter(_hostToWorker, Utf8NoBom) { AutoFlush = false, NewLine = "\n" };
         Output = new StreamReader(_hostReads, Utf8NoBom);
 
         if (behavior == FakeWorkerBehavior.DeadOnArrival)
@@ -75,7 +76,9 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
         _worker = Task.Run(() => RunWorker(behavior, lister, handlers));
     }
 
-    public TextWriter Input { get; }
+    public TextWriter Input => InputOverride ?? _input;
+
+    internal TextWriter? InputOverride { get; set; }
 
     public TextReader Output { get; }
 
@@ -84,6 +87,10 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
     public int? ProcessId => null;
 
     public string RecentDiagnostics => "fake worker stderr";
+
+    internal bool WasKilled => Volatile.Read(ref _killed) != 0;
+
+    internal Task Exited => _worker;
 
     public void Kill()
     {
@@ -106,7 +113,10 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
 
     public void Dispose()
     {
-        Kill();
+        if (!HasExited)
+        {
+            Kill();
+        }
         Output.Dispose();
     }
 
@@ -185,6 +195,10 @@ internal sealed class ScriptedWorkerFactory : IWorkerConnectionFactory, IDisposa
     public Dictionary<string, WorkerHandler> Handlers { get; } = new();
 
     public int Starts => _started.Count;
+
+    public int ForcedStops => _started.Count(connection => connection.WasKilled);
+
+    public InProcessWorkerConnection Current => _started[^1];
 
     public IWorkerConnection Start()
     {

@@ -1,6 +1,9 @@
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using Deifinu.App.Bridge;
+using Deifinu.App.Updates;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.Logging;
 
@@ -11,6 +14,22 @@ public partial class App : Application
     [STAThread]
     public static int Main(string[] args)
     {
+        if (DesktopUpdateRestart.IsHelper(args))
+        {
+            var status = DesktopUpdateRestart.RunHelper(args);
+            if (status == DesktopUpdateHelperStatus.Failed)
+            {
+                MessageBox.Show(
+                    DesktopText.Get("UpdateRestartHelperFailed"),
+                    "Deifinu",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning
+                );
+            }
+
+            return status == DesktopUpdateHelperStatus.Started ? 0 : 1;
+        }
+
         var isFastHook = DesktopUpdateStartup.IsFastHook(args);
         if (isFastHook && !DesktopUpdateStartup.HasHookVersion(args))
         {
@@ -37,20 +56,70 @@ public partial class App : Application
             return 1;
         }
 
+        InstallationActivityGate? activityGate = null;
+        InstallationHostLease? hostLease = null;
+        if (paths?.UpdateCoordinationRoot is { } coordinationRoot)
+        {
+            activityGate = new InstallationActivityGate(
+                Path.Combine(coordinationRoot, "installation-activity"),
+                installationRoot: paths.PortableRoot ?? coordinationRoot
+            );
+            var resume = DesktopUpdateRestart.ReadResumeNonce(args);
+            var blocker = EnterInstallation(activityGate, resume, out hostLease);
+            if (blocker != InstallationBlockReason.None)
+            {
+                MessageBox.Show(
+                    DesktopText.Get(blocker switch
+                    {
+                        InstallationBlockReason.LaunchStatusUnknown => "UpdateLaunchStatusUnknown",
+                        InstallationBlockReason.CoordinationUnavailable => "UpdateCoordinationUnavailable",
+                        _ => "UpdateInProgress",
+                    }),
+                    "Deifinu",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning
+                );
+                return 1;
+            }
+        }
+
+        using var installationLease = hostLease;
         DesktopUpdateStartup.Create(args, paths).SetAutoApplyOnStartup(false).Run();
         if (paths is null)
         {
             return 0;
         }
 
-        var app = new App(paths);
+        var app = new App(paths, activityGate, hostLease);
         app.InitializeComponent();
         return app.Run();
     }
 
-    internal App(ApplicationPaths paths)
+    private static InstallationBlockReason EnterInstallation(
+        InstallationActivityGate gate, Guid? resume, out InstallationHostLease? lease
+    )
+    {
+        var deadline = Stopwatch.StartNew();
+        var status = gate.TryEnter(InstallationHostRole.Desktop, out lease, resume);
+        while (resume.HasValue && status == InstallationBlockReason.ResumePending
+            && deadline.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            Thread.Sleep(75);
+            status = gate.TryEnter(InstallationHostRole.Desktop, out lease, resume);
+        }
+
+        return status;
+    }
+
+    internal App(
+        ApplicationPaths paths,
+        InstallationActivityGate? activityGate = null,
+        InstallationHostLease? hostLease = null
+    )
     {
         Paths = paths;
+        ActivityGate = activityGate;
+        HostLease = hostLease;
         Workspaces = TemporaryWorkspaceStore.ForApplication(paths);
         Log = new LocalDiagnosticLog(paths.DataRoot, LocalLogHost.Desktop);
         DispatcherUnhandledException += CaptureDispatcherFailure;
@@ -59,6 +128,8 @@ public partial class App : Application
     }
 
     internal ApplicationPaths Paths { get; }
+    internal InstallationActivityGate? ActivityGate { get; }
+    internal InstallationHostLease? HostLease { get; }
     internal TemporaryWorkspaceStore Workspaces { get; }
     internal LocalDiagnosticLog Log { get; }
 

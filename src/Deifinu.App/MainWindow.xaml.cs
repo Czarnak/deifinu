@@ -25,6 +25,8 @@ public partial class MainWindow : Window
     private readonly App _app;
     private readonly HostBridge _bridge;
     private bool _closed;
+    private bool _restartRequestRunning;
+    private IDisposable? _restartReservation;
     private volatile string? _webViewVersion;
 
     public MainWindow()
@@ -67,10 +69,18 @@ public partial class MainWindow : Window
             workspaces: _app.Workspaces
         );
         Loaded += OnLoaded;
+        Closing += (_, args) =>
+        {
+            if (_restartRequestRunning)
+            {
+                args.Cancel = true;
+            }
+        };
         Closed += (_, _) =>
         {
             _closed = true;
             _bridge.Dispose();
+            _restartReservation?.Dispose();
         };
     }
 
@@ -79,6 +89,48 @@ public partial class MainWindow : Window
 
     internal string? PickUpdateFeedFolder() =>
         Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseUpdateFeedFolder")));
+
+    internal async Task<string?> RestartToUpdateAsync(
+        DownloadedDesktopUpdate download,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_closed || _restartRequestRunning)
+        {
+            return DesktopText.Get("UpdateInProgress");
+        }
+
+        DesktopRestartResult result;
+        _restartRequestRunning = true;
+        try
+        {
+            result = await Task.Run(
+                () => DesktopUpdateRestart.TryStartHandoffAsync(
+                    Updates,
+                    download,
+                    _app.ActivityGate,
+                    _app.HostLease,
+                    VelopackLocator.IsCurrentSet ? VelopackLocator.Current : null,
+                    _bridge.TryReserveRestartAsync,
+                    cancellationToken
+                ),
+                cancellationToken
+            );
+        }
+        finally
+        {
+            _restartRequestRunning = false;
+        }
+
+        if (result.Reservation is not { } reservation)
+        {
+            return DesktopText.Get(result.MessageResource ?? "UpdateRestartStartFailed");
+        }
+
+        _restartReservation = reservation;
+        Close();
+        return null;
+    }
 
     private void OpenPrivacyLink(object sender, RequestNavigateEventArgs args)
     {

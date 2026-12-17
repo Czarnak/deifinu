@@ -22,6 +22,9 @@ public sealed record LiveVciExportOptions(
 {
     /// <summary>The exact device/software pair from the attachment, when available.</summary>
     public LiveHmiDevice? ExpectedDevice { get; init; }
+
+    /// <summary>The desktop worker attachment that must remain current for every export batch.</summary>
+    public Guid? WorkerAttachmentId { get; init; }
 }
 
 /// <param name="WorkspacePath">A VCI workspace folder holding the export, readable by the folder route.</param>
@@ -320,8 +323,9 @@ public static class LiveVciExport
     )
     {
         var folder = parts.CreateSubdirectory(Guid.NewGuid().ToString("N"));
-        var result = await client
-            .CallAsync<HmiExportResult>(
+        var result = await LiveTia.CallLiveProjectAsync<HmiExportResult>(
+                client,
+                options.WorkerAttachmentId,
                 WorkerMethods.HmiExport,
                 new HmiExportParams
                 {

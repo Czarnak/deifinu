@@ -24,4 +24,7 @@ public static class HostMethods
     public const string TiaRead = "host.tia.read";
     public const string TiaCancelRead = "host.tia.cancelRead";
     public const string TiaCompile = "host.tia.compile";
+    public const string TiaStatus = "host.tia.status";
+    public const string TiaDisconnect = "host.tia.disconnect";
+    public const string TiaAttachmentChanged = "host.tia.attachmentChanged";
 }

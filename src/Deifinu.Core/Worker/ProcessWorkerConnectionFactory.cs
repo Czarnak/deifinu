@@ -183,7 +183,15 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
                 return;
             }
 
-            Kill();
+            if (!HasExited)
+            {
+                Kill();
+            }
+            else
+            {
+                _errorPump.Wait(ExitWait);
+                RecordExit();
+            }
             _disposed = true;
             _process.Dispose();
         }

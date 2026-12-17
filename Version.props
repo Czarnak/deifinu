@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
     <Version>0.1.0-rc.1</Version>
-    <WorkerVersion>0.1.0</WorkerVersion>
+    <WorkerVersion>0.1.1</WorkerVersion>
   </PropertyGroup>
 </Project>

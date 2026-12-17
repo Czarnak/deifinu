@@ -30,13 +30,16 @@ internal static class DesktopUpdateStartup
         VelopackApp
             .Build()
             .SetArgs(args)
-            .SetLocator(new DesktopUpdateLocator(paths))
+            .SetLocator(CreateLocator(paths))
             .OnAfterInstallFastCallback(AcknowledgeHook)
             .OnAfterUpdateFastCallback(AcknowledgeHook)
             .OnBeforeUpdateFastCallback(AcknowledgeHook)
             .OnBeforeUninstallFastCallback(AcknowledgeHook);
 
     private static void AcknowledgeHook(SemanticVersion _) { }
+
+    internal static IVelopackLocator CreateLocator(ApplicationPaths? paths) =>
+        new DesktopUpdateLocator(paths);
 
     private sealed class DesktopUpdateLocator : VelopackLocator
     {

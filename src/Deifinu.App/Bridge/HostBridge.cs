@@ -7,6 +7,17 @@ using Deifinu.Core.Worker;
 
 namespace Deifinu.App.Bridge;
 
+internal enum HostRestartBlocker
+{
+    None,
+    HostClosed,
+    RestartInProgress,
+    HostOperation,
+    TiaOperation,
+    TiaAttached,
+    WorkerActive,
+}
+
 /// <summary>Answers the web messages of the UI. Same envelope as the worker protocol.</summary>
 public sealed class HostBridge(
     string appVersion,
@@ -28,6 +39,9 @@ public sealed class HostBridge(
     private readonly object _workspaceGate = new();
     private TiaLiveBridge? _tia;
     private bool _workspaceBusy;
+    private int _activeHostRequests;
+    private int _activeTiaRequests;
+    private bool _restartReserved;
     private bool _disposed;
 
     /// <summary>
@@ -99,6 +113,7 @@ public sealed class HostBridge(
     private RpcResponse Dispatch(RpcRequest request)
     {
         var changesWorkspace = ChangesWorkspace(request.Method);
+        var tiaRequest = request.Method.StartsWith("host.tia.", StringComparison.Ordinal);
         lock (_workspaceGate)
         {
             if (_disposed)
@@ -107,6 +122,14 @@ public sealed class HostBridge(
                     request.Id,
                     ErrorCodes.Cancelled,
                     DesktopText.Get("DesktopHostClosed")
+                );
+            }
+            if (_restartReserved)
+            {
+                return RpcResponse.Failure(
+                    request.Id,
+                    ErrorCodes.WorkspaceBusy,
+                    DesktopText.Get("DesktopRestartReserved")
                 );
             }
             if (changesWorkspace && _workspaceBusy)
@@ -121,10 +144,22 @@ public sealed class HostBridge(
             {
                 _workspaceBusy = true;
             }
+            if (tiaRequest)
+            {
+                _activeTiaRequests++;
+            }
+            else
+            {
+                _activeHostRequests++;
+            }
         }
 
         try
         {
+            if (changesWorkspace && !tiaRequest)
+            {
+                _tia?.RefreshStatus();
+            }
             return request.Method switch
             {
                 HostMethods.Info => RpcResponse.Success(request.Id, Info()),
@@ -161,6 +196,8 @@ public sealed class HostBridge(
                 HostMethods.TiaRead when Tia is { } tia => tia.Read(request),
                 HostMethods.TiaCancelRead when Tia is { } tia => tia.CancelRead(request),
                 HostMethods.TiaCompile when Tia is { } tia => tia.Compile(request),
+                HostMethods.TiaStatus when Tia is { } tia => tia.Status(request),
+                HostMethods.TiaDisconnect when Tia is { } tia => tia.Disconnect(request),
                 _ => RpcResponse.Failure(
                     request.Id,
                     ErrorCodes.UnknownMethod,
@@ -175,11 +212,93 @@ public sealed class HostBridge(
         }
         finally
         {
-            if (changesWorkspace)
+            lock (_workspaceGate)
             {
-                lock (_workspaceGate)
+                if (changesWorkspace)
                 {
                     _workspaceBusy = false;
+                }
+                if (tiaRequest)
+                {
+                    _activeTiaRequests--;
+                }
+                else
+                {
+                    _activeHostRequests--;
+                }
+            }
+        }
+    }
+
+    internal async Task<(IDisposable? Reservation, HostRestartBlocker Blocker)> TryReserveRestartAsync(
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        TiaLiveBridge? tia;
+        lock (_workspaceGate)
+        {
+            if (_disposed)
+            {
+                return (null, HostRestartBlocker.HostClosed);
+            }
+            if (_restartReserved)
+            {
+                return (null, HostRestartBlocker.RestartInProgress);
+            }
+            if (_activeTiaRequests > 0)
+            {
+                return (null, HostRestartBlocker.TiaOperation);
+            }
+            if (_activeHostRequests > 0)
+            {
+                return (null, HostRestartBlocker.HostOperation);
+            }
+            _restartReserved = true;
+            tia = _tia;
+        }
+
+        var reservation = new RestartReservation(this);
+        var keepReservation = false;
+        try
+        {
+            var blocker = tia is null
+                ? HostRestartBlocker.None
+                : await tia.PrepareRestartAsync(cancellationToken).ConfigureAwait(false);
+            if (blocker != HostRestartBlocker.None)
+            {
+                return (null, blocker);
+            }
+            lock (_workspaceGate)
+            {
+                if (_disposed)
+                {
+                    return (null, HostRestartBlocker.HostClosed);
+                }
+                keepReservation = true;
+                return (reservation, HostRestartBlocker.None);
+            }
+        }
+        finally
+        {
+            if (!keepReservation)
+            {
+                reservation.Dispose();
+            }
+        }
+    }
+
+    private sealed class RestartReservation(HostBridge owner) : IDisposable
+    {
+        private HostBridge? _owner = owner;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _owner, null) is { } host)
+            {
+                lock (host._workspaceGate)
+                {
+                    host._restartReserved = false;
                 }
             }
         }
@@ -216,7 +335,8 @@ public sealed class HostBridge(
                 or HostMethods.ClearFaceplateRegistry
                 or HostMethods.ChooseFaceplateContent
                 or HostMethods.TiaAttach
-                or HostMethods.TiaRead;
+                or HostMethods.TiaRead
+                or HostMethods.TiaDisconnect;
 
     private HostInfoResult Info() =>
         new()

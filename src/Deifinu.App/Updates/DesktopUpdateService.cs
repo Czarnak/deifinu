@@ -156,7 +156,7 @@ internal sealed class DesktopUpdateService(
                 .ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             EnsureEligible(offer);
-            VerifyLocalCache(target);
+            VerifyLocalCache(packagesDirectory!, target);
             File.Move(temporary, target, overwrite: true);
             return new(offer, target);
         }
@@ -176,12 +176,12 @@ internal sealed class DesktopUpdateService(
     )
     {
         EnsureEligible(download.Offer);
-        if (!string.Equals(download.Path, DownloadPath(download.Offer.Asset), StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(download.Path, DownloadPath(packagesDirectory!, download.Offer.Asset), StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("The update is outside its expected download cache.");
         }
 
-        VerifyLocalCache(download.Path);
+        VerifyLocalCache(packagesDirectory!, download.Path);
         await DownloadedUpdatePackage.VerifyAsync(
             download.Path,
             download.Offer.Asset,
@@ -288,23 +288,23 @@ internal sealed class DesktopUpdateService(
         }
     }
 
-    private string DownloadPath(VelopackAsset asset) =>
-        Path.Combine(packagesDirectory!, "DeifinuDownloads", asset.SHA256.ToUpperInvariant(), asset.FileName);
+    internal static string DownloadPath(string packagesRoot, VelopackAsset asset) =>
+        Path.Combine(packagesRoot, "DeifinuDownloads", asset.SHA256.ToUpperInvariant(), asset.FileName);
 
     private string PrepareDownloadPath(VelopackAsset asset)
     {
-        var target = DownloadPath(asset);
-        VerifyLocalCache(target);
+        var target = DownloadPath(packagesDirectory!, asset);
+        VerifyLocalCache(packagesDirectory!, target);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        VerifyLocalCache(target);
+        VerifyLocalCache(packagesDirectory!, target);
         return target;
     }
 
-    private void VerifyLocalCache(string path)
+    internal static void VerifyLocalCache(string packagesRoot, string path)
     {
         var directory = Path.GetDirectoryName(path)!;
         var root = Path.GetDirectoryName(directory)!;
-        CheckLocalPath(packagesDirectory!, FileAttributes.Directory);
+        CheckLocalPath(packagesRoot, FileAttributes.Directory);
         CheckLocalPath(root, FileAttributes.Directory);
         CheckLocalPath(directory, FileAttributes.Directory);
         CheckLocalPath(path, 0);
