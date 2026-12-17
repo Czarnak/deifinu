@@ -1,0 +1,133 @@
+[CmdletBinding()]
+param(
+    [switch]$PrepareOnly,
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Baseline
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Invoke-PackTool {
+    param([string]$Tool, [string[]]$Arguments)
+
+    $result = & $Tool @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        $result | ForEach-Object { Write-Host $_ }
+        throw "$Tool $($Arguments -join ' ') failed (exit $LASTEXITCODE)."
+    }
+    return ($result -join "`n")
+}
+
+function Assert-CommittedFile([string]$RelativePath) {
+    $null = & git cat-file -e "HEAD:$RelativePath" 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "The packaging checkout must contain committed $RelativePath." }
+    $null = & git diff --no-ext-diff --quiet HEAD -- $RelativePath
+    if ($LASTEXITCODE -ne 0) { throw "$RelativePath must match the committed file before packaging." }
+}
+
+function Get-ReleaseNotes([string]$Path, [string]$Version) {
+    $changelog = [IO.File]::ReadAllText($Path).Replace("`r`n", "`n").Replace("`r", "`n")
+    # Mask comments and fenced examples for heading discovery, keeping their original offsets.
+    $ignored = '(?ms)<!--.*?(?:-->|\z)|^ {0,3}(?<fence>(?<mark>[`~])\k<mark>{2,})[^\n]*\n.*?(?:^ {0,3}\k<fence>\k<mark>*[ \t]*$|\z)'
+    $headingText = [regex]::Replace($changelog, $ignored, [Text.RegularExpressions.MatchEvaluator]{
+        param($match)
+        return [regex]::Replace($match.Value, '[^\n]', ' ')
+    })
+    $sections = [regex]::Matches($headingText, '(?m)^##[ \t]+[^\n]+$')
+    $title = '^##[ \t]+\[' + [regex]::Escape($Version) + '\](?:[ \t].*)?$'
+    $matchingSections = @($sections | Where-Object { $_.Value -cmatch $title })
+    if ($matchingSections.Count -ne 1) { throw "CHANGELOG.md must have exactly one section for [$Version]." }
+
+    $heading = $matchingSections[0]
+    $bodyStart = $heading.Index + $heading.Length
+    $next = $sections | Where-Object Index -gt $heading.Index | Select-Object -First 1
+    $bodyEnd = if ($null -eq $next) { $changelog.Length } else { $next.Index }
+    $notes = $changelog.Substring($bodyStart, $bodyEnd - $bodyStart).Trim()
+    $withoutComments = $notes -replace '(?s)<!--.*?-->', ''
+    if ($withoutComments -notmatch '(?m)^(?![ \t]*#)[ \t]*\S') {
+        throw "The CHANGELOG.md section for [$Version] must contain release notes."
+    }
+    return $notes
+}
+
+function Get-PlainDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) {
+        $item = [IO.Directory]::CreateDirectory($Path)
+    }
+    if ($item -isnot [IO.DirectoryInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Packaging directories must be ordinary directories without links.'
+    }
+    return $item.FullName
+}
+
+$repoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).ProviderPath
+Push-Location -LiteralPath $repoRoot
+try {
+    $sdk = (Get-Content -LiteralPath 'global.json' -Raw | ConvertFrom-Json).sdk.version
+    if ([string]::IsNullOrWhiteSpace($sdk)) { throw 'global.json must pin an SDK version.' }
+    $actualSdk = (Invoke-PackTool dotnet @('--version')).Trim()
+    if ($actualSdk -cne $sdk) { throw "The packaging SDK must be $sdk (found $actualSdk)." }
+
+    $toolManifestPath = '.config/dotnet-tools.json'
+    $vpkVersion = (Get-Content -LiteralPath $toolManifestPath -Raw | ConvertFrom-Json).tools.vpk.version
+    if ([string]::IsNullOrWhiteSpace($vpkVersion)) { throw 'The local tool manifest must pin vpk.' }
+    Invoke-PackTool dotnet @('tool', 'restore', '--tool-manifest', $toolManifestPath) | Write-Host
+    $vpkHelp = Invoke-PackTool dotnet @('tool', 'run', 'vpk', '--', '--skip-updates', '-H')
+    if ($vpkHelp -cnotmatch ('(?m)^\s*Velopack CLI ' + [regex]::Escape($vpkVersion) + '(?=,|\s|$)')) {
+        throw "The restored vpk must report version $vpkVersion."
+    }
+    Write-Host "Verified packaging SDK $sdk and vpk $vpkVersion."
+
+    Invoke-PackTool pwsh @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'sync-version.ps1'), '-Check') | Write-Host
+    $versionProps = [xml](Get-Content -LiteralPath 'Version.props' -Raw)
+    $version = $versionProps.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
+    $versionPattern = '\A(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-(?<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\z'
+    $versionMatch = [regex]::Match($version, $versionPattern)
+    if (-not $versionMatch.Success -or ($versionMatch.Groups['prerelease'].Value.Split('.') -match '\A0[0-9]+\z')) {
+        throw 'Version.props must declare a canonical package version without build metadata.'
+    }
+    try { $null = [System.Management.Automation.SemanticVersion]::new($version) }
+    catch { throw 'Version.props declares a package version outside the supported numeric range.' }
+    $channel = if ($versionMatch.Groups['prerelease'].Success) { 'beta' } else { 'stable' }
+    $notes = Get-ReleaseNotes (Join-Path $repoRoot 'CHANGELOG.md') $version
+
+    Assert-CommittedFile 'worker.lock'
+    $workerArguments = @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'verify-worker-lock.ps1'), '-MetadataOnly')
+    if ($PSBoundParameters.ContainsKey('Baseline')) { $workerArguments += @('-Baseline', $Baseline) }
+    Invoke-PackTool pwsh $workerArguments | Write-Host
+    Invoke-PackTool node @('scripts/generate-distribution-notices.mjs', 'desktop', '--inventory-only') | Write-Host
+
+    Assert-CommittedFile 'ref/Siemens.Engineering.Base.dll'
+    Assert-CommittedFile 'ref/Siemens.Engineering.WinCCUnified.dll'
+    Invoke-PackTool pwsh @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'verify-reference-stubs.ps1'), '-Configuration', 'Release') | Write-Host
+
+    $artifacts = Get-PlainDirectory (Join-Path $repoRoot 'artifacts')
+    $pack = Get-PlainDirectory (Join-Path $artifacts 'pack')
+    $runName = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) +
+        '-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    $stage = Join-Path $pack $runName
+    if (Test-Path -LiteralPath $stage) { throw 'A fresh packaging directory could not be allocated.' }
+    $null = [IO.Directory]::CreateDirectory($stage)
+    $context = [pscustomobject][ordered]@{
+        RepositoryRoot = $repoRoot
+        StageRoot = $stage
+        AppPublish = Get-PlainDirectory (Join-Path $stage 'app')
+        CliPublish = Get-PlainDirectory (Join-Path $stage 'cli')
+        MergedPayload = Get-PlainDirectory (Join-Path $stage 'merged')
+        ReleaseOutput = Get-PlainDirectory (Join-Path $stage 'release')
+        Predecessors = Get-PlainDirectory (Join-Path $stage 'predecessors')
+        Version = $version
+        Channel = $channel
+        ReleaseNotes = Join-Path $stage 'release-notes.md'
+        SdkVersion = $sdk
+        VpkVersion = $vpkVersion
+    }
+    [IO.File]::WriteAllText($context.ReleaseNotes, "$notes`n", [Text.UTF8Encoding]::new($false))
+
+    # Later packaging stages consume the same context. Preparation itself builds no package.
+    if ($PrepareOnly) { return $context }
+    $context
+} finally {
+    Pop-Location
+}

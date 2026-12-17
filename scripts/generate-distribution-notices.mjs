@@ -87,13 +87,13 @@ function checkAttributions(attributions) {
   return license;
 }
 
-function checkNpm(components) {
+function checkNpm(components, installed = true) {
   const lock = readJson(resolve("web/package-lock.json")).packages;
   for (const { npmPackage, version } of components) {
     if (!npmPackage) continue;
     const pkg = childPath(installedNpm, npmPackage);
-    const metadata = readJson(path.join(pkg, "package.json"));
-    if (metadata.name !== npmPackage || metadata.version !== version ||
+    const metadata = installed ? readJson(path.join(pkg, "package.json")) : null;
+    if ((installed && (metadata.name !== npmPackage || metadata.version !== version)) ||
         lock["node_modules/" + npmPackage]?.version !== version) {
       throw new Error("Unreviewed installed or locked npm version: " + npmPackage + " (expected " + version + ").");
     }
@@ -265,22 +265,51 @@ function checkDesktop(components, webLicense, webNotices) {
   return lookup;
 }
 
+function noticeTextSources(entry) {
+  const label = entry.name + (entry.version ? " " + entry.version : "");
+  if (!hasText(entry.name) || !hasText(entry.origin) || !hasText(entry.spdx) ||
+      !Array.isArray(entry.texts) || !entry.texts.some(source => source?.kind === "license")) {
+    throw new Error("Missing reviewed licence for " + label);
+  }
+  for (const source of entry.texts) {
+    if ((source?.kind !== "license" && source?.kind !== "notice") ||
+        (source.npm !== undefined && !hasText(source.npm)) || (source.nuget !== undefined && !hasText(source.nuget)) ||
+        (source.npm && source.nuget)) {
+      throw new Error("Invalid licence source for " + label);
+    }
+  }
+  return entry.texts;
+}
+function checkInventoryTexts(components, attributions) {
+  const npmRoots = new Set(components.filter(entry => entry.npmPackage).map(entry => entry.npmPackage));
+  const nugetRoots = new Set(components.filter(entry => entry.nugetPackage)
+    .map(entry => packageKey(entry.nugetPackage, entry.version)));
+  for (const entry of [...components, ...attributions]) {
+    if (!entry.ships?.length && !entry.texts?.length) continue;
+    for (const source of noticeTextSources(entry)) {
+      const { npm, nuget } = source;
+      if (npm || nuget) {
+        if (npm ? !npmRoots.has(npm) : !nugetRoots.has(nuget.toLowerCase())) {
+          throw new Error("Unreviewed licence package source for " + entry.name);
+        }
+        // Package texts are opened during generation after the dependencies are restored.
+        childPath(repo, source.path);
+      } else {
+        readDeclaredText(repo, source.path, source.kind + " for " + entry.name);
+      }
+    }
+  }
+}
 function renderNotices(title, entries, nugetDirectories) {
   const texts = new Map();
   const lines = ["Deifinu " + title + " third-party notices", "",
     "The component entries below reference the complete licence and notice texts that follow."];
   for (const entry of entries) {
     const label = entry.name + (entry.version ? " " + entry.version : "");
-    if (!hasText(entry.name) || !hasText(entry.origin) || !hasText(entry.spdx) ||
-        !Array.isArray(entry.texts) || !entry.texts.some(source => source.kind === "license")) {
-      throw new Error("Missing reviewed licence for " + label);
-    }
+    const sources = noticeTextSources(entry);
     lines.push("", label + " (" + entry.spdx + ")", "Origin: " + entry.origin);
     for (const part of entry.contributions ?? []) lines.push("  " + part);
-    for (const source of entry.texts) {
-      if ((source.kind !== "license" && source.kind !== "notice") || (source.npm && source.nuget)) {
-        throw new Error("Invalid licence source for " + label);
-      }
+    for (const source of sources) {
       const root = source.npm ? childPath(installedNpm, source.npm) :
         source.nuget ? nugetDirectories.get(source.nuget.toLowerCase()) : repo;
       if (!root) throw new Error("Missing restored licence source for " + label);
@@ -297,11 +326,26 @@ function renderNotices(title, entries, nugetDirectories) {
 
 function main() {
   const [target, option, argument, ...extra] = process.argv.slice(2);
-  if (!["web", "desktop"].includes(target) || extra.length || (option !== undefined && (option !== "--output" || !argument))) {
-    throw new Error("Usage: node scripts/generate-distribution-notices.mjs <web|desktop> [--output DIRECTORY]");
+  const inventoryOnly = target === "desktop" && option === "--inventory-only" && argument === undefined;
+  if (!["web", "desktop"].includes(target) || extra.length ||
+      (!inventoryOnly && option !== undefined && (option !== "--output" || !argument))) {
+    throw new Error("Usage: node scripts/generate-distribution-notices.mjs <web|desktop> [--output DIRECTORY]; " +
+      "node scripts/generate-distribution-notices.mjs desktop --inventory-only");
   }
   const {components, attributions} = readInventory();
   const license = checkAttributions(attributions);
+  if (inventoryOnly) {
+    checkVelopack(components);
+    checkNpm(components, false);
+    for (const [id, distribution] of [["npm/scheduler", "web"], ["nuget/system.valuetuple", "desktop"]]) {
+      if (!components.some(component => component.id === id && component.ships.includes(distribution))) {
+        throw new Error(`Missing the reviewed ${id} notice for the ${distribution} distribution.`);
+      }
+    }
+    checkInventoryTexts(components, attributions);
+    console.log("Verified the reviewed distribution notice inventory and repository licence texts.");
+    return;
+  }
   const web = components.filter(component => component.ships.includes("web")).sort((left,right) => compare(left.id,right.id));
   const desktop = components.filter(component => component.ships.includes("desktop") || component.ships.includes("web"))
     .sort((left,right) => compare(left.id,right.id));

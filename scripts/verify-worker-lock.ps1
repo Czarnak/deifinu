@@ -1,9 +1,11 @@
 # Compares the released worker files independently of the product version.
 # -Update intentionally recomputes worker.lock from verified worker folders.
+# -MetadataOnly validates the lock and optional baseline without running the worker.
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()][string[]]$WorkerDirectory,
     [string]$Baseline,
+    [switch]$MetadataOnly,
     [switch]$Update
 )
 
@@ -16,6 +18,10 @@ $workerExe = 'Deifinu.Worker.exe'
 # The worker ping omits the informational version's +metadata suffix.
 $versionPattern = '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\z'
 $homePathPattern = '(?i)(?:[a-z]:|\\\\[^\\/\x00\r\n]{1,253}(?:[\\/][^\\/\x00\r\n]{1,128})?)[\\/](?:Users|Documents and Settings)[\\/]'
+
+if ($MetadataOnly -and ($Update -or $PSBoundParameters.ContainsKey('WorkerDirectory'))) {
+    throw '-MetadataOnly cannot be combined with -Update or -WorkerDirectory.'
+}
 
 if (-not $WorkerDirectory) {
     $WorkerDirectory = @(
@@ -212,6 +218,11 @@ if ($Update) {
     }
 }
 if ($PSBoundParameters.ContainsKey('Baseline')) { Assert-WorkerBaseline $Baseline $current }
+
+if ($MetadataOnly) {
+    Write-Host "Verified worker.lock metadata for $($current.files.Count) files at version $workerVersion."
+    return
+}
 
 for ($index = 0; $index -lt $WorkerDirectory.Count; $index++) {
     if (-not $Update -or $index -ne 0) {
