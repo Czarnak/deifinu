@@ -49,7 +49,7 @@ export function App({ transport }: { transport: HostTransport }) {
         </span>
       </header>
       <main>
-        {isDesktop && <SystemCheck state={doctor} />}
+        {isDesktop && <SystemCheck state={doctor} transport={transport} />}
         {isDesktop && (
           <OpenVciWorkspace
             transport={transport}

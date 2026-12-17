@@ -32,3 +32,33 @@ export function getDoctorReport(
 ): Promise<DoctorReport> {
   return transport.request<DoctorReport>("host.doctor");
 }
+
+export async function isDiagnosticReportingEnabled(
+  transport: HostTransport,
+): Promise<boolean> {
+  const options = await transport.request<{ reportingEnabled?: unknown }>(
+    "diagnostics.options",
+  );
+  return options?.reportingEnabled === true;
+}
+
+export async function copyDiagnostics(transport: HostTransport): Promise<boolean> {
+  const result = await transport.request<{ status?: unknown }>("diagnostics.copy");
+  return result?.status === "copied";
+}
+
+type ReportProblemStatus = "opened" | "cancelled" | "copySuggested" | "unavailable";
+
+export async function reportProblem(
+  transport: HostTransport,
+): Promise<ReportProblemStatus> {
+  const result = await transport.request<{ status?: unknown }>(
+    "diagnostics.report",
+    undefined,
+    { timeoutMs: null },
+  );
+  const status = result?.status;
+  return status === "opened" || status === "cancelled" || status === "copySuggested"
+    ? status
+    : "unavailable";
+}

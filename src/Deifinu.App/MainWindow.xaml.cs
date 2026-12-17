@@ -2,9 +2,12 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Navigation;
 using Deifinu.App.Bridge;
+using Deifinu.Contracts.Host;
+using Deifinu.Core.Diagnostics;
 using Deifinu.Core.Doctor;
 using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
@@ -16,10 +19,12 @@ namespace Deifinu.App;
 public partial class MainWindow : Window
 {
     private const string UiNotBuilt = "UI not built: run npm run build in web/";
+    private const string PublicIssueReportingSwitch = "Deifinu.PublicIssueReporting";
 
     private readonly App _app;
     private readonly HostBridge _bridge;
     private bool _closed;
+    private volatile string? _webViewVersion;
 
     public MainWindow()
     {
@@ -29,7 +34,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         _bridge = new(
             AppVersion(),
-            () => DoctorRunner.CreateDefault().Run(),
+            RunDoctor,
             () => Dispatcher.Invoke(() => PickFolder("Open WinCC Unified VCI workspace")),
             new VciDesktopOptions(
                 () => Dispatcher.Invoke(() => PickFolder("Choose local faceplate registry")),
@@ -41,7 +46,14 @@ public partial class MainWindow : Window
             ),
             ProcessWorkerConnectionFactory.ForApplication(_app.Paths, log: _app.Log),
             PostToUi,
-            log: _app.Log
+            log: _app.Log,
+            diagnostics: new DiagnosticsBridge(
+                CreateDiagnosticsReport,
+                CopyDiagnostics,
+                ConfirmIssueDraft,
+                OpenIssueDraft,
+                AppContext.TryGetSwitch(PublicIssueReportingSwitch, out var enabled) && enabled
+            )
         );
         Loaded += OnLoaded;
         Closed += (_, _) =>
@@ -113,6 +125,65 @@ public partial class MainWindow : Window
             ?.InformationalVersion.Split('+')[0]
         ?? "unknown";
 
+    private static DoctorResult RunDoctor() => DoctorRunner.CreateDefault().Run();
+
+    private DiagnosticReport CreateDiagnosticsReport(string? errorCode) =>
+        DiagnosticReport.Create(
+            _app.Paths.Mode,
+            new DiagnosticVersions(AppVersion(), ReadWorkerVersion(), _webViewVersion),
+            Environment.OSVersion.Version,
+            RuntimeInformation.OSArchitecture,
+            RunDoctor(),
+            errorCode
+        );
+
+    private static string? ReadWorkerVersion()
+    {
+        var path = ProcessWorkerConnectionFactory.DefaultWorkerPath;
+        try
+        {
+            return File.Exists(path)
+                ? FileVersionInfo.GetVersionInfo(path).ProductVersion?.Split('+')[0]
+                : null;
+        }
+        catch (Exception exception)
+            when (exception is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private bool CopyDiagnostics(string text) =>
+        Dispatcher.Invoke(() =>
+        {
+            if (_closed)
+            {
+                return false;
+            }
+
+            Clipboard.SetText(text);
+            return true;
+        });
+
+    private bool ConfirmIssueDraft(string text) =>
+        Dispatcher.Invoke(() =>
+            !_closed && new DiagnosticsPreviewWindow(text) { Owner = this }.ShowDialog() is true
+        );
+
+    private bool OpenIssueDraft(Uri uri) =>
+        Dispatcher.Invoke(() =>
+        {
+            if (_closed)
+            {
+                return false;
+            }
+
+            Process
+                .Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })
+                ?.Dispose();
+            return true;
+        });
+
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         var webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
@@ -143,6 +214,7 @@ public partial class MainWindow : Window
         var environment = await CoreWebView2Environment.CreateAsync(
             userDataFolder: _app.Paths.WebView2Root
         );
+        _webViewVersion = environment.BrowserVersionString.Split(' ', 2)[0];
         await Browser.EnsureCoreWebView2Async(environment);
 
         var web = Browser.CoreWebView2;

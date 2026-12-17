@@ -245,6 +245,18 @@ export const strings = {
     invalidReport: "The desktop app sent a report this version cannot read.",
     status: { pass: "OK", warn: "Warning", fail: "Problem" },
     fix: (fix: string) => `How to fix: ${fix}`,
+    copyDiagnostics: "Copy diagnostics",
+    copyingDiagnostics: "Copying diagnostics…",
+    diagnosticsCopied: "Diagnostics copied.",
+    diagnosticsCopyFailed: "Could not copy diagnostics. Try again.",
+    reportProblem: "Report a problem",
+    preparingReport: "Preparing diagnostics for review…",
+    reportOutcome: {
+      opened: "GitHub issue draft opened in your browser.",
+      cancelled: "Problem report cancelled.",
+      copySuggested: "Could not open a GitHub draft. Use Copy diagnostics to copy the report.",
+      unavailable: "Reporting is unavailable. Use Copy diagnostics to copy the report.",
+    },
   },
   bundleErrors: {
     noManifest:

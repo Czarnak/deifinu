@@ -15,7 +15,8 @@ public sealed class HostBridge(
     IWorkerConnectionFactory? workers = null,
     Action<string>? post = null,
     Func<DirectoryInfo>? createLiveWorkspace = null,
-    LocalDiagnosticLog? log = null
+    LocalDiagnosticLog? log = null,
+    DiagnosticsBridge? diagnostics = null
 ) : IDisposable
 {
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
@@ -78,6 +79,17 @@ public sealed class HostBridge(
             return RpcResponse.Failure(id, exception.Code, exception.Message);
         }
 
+        var response = Dispatch(request);
+        if (!response.Ok && !DiagnosticsBridge.IsDiagnosticsMethod(request.Method))
+        {
+            diagnostics?.RememberFailure(response.Error?.Code);
+        }
+
+        return response;
+    }
+
+    private RpcResponse Dispatch(RpcRequest request)
+    {
         var changesWorkspace = ChangesWorkspace(request.Method);
         lock (_workspaceGate)
         {
@@ -109,6 +121,9 @@ public sealed class HostBridge(
             {
                 HostMethods.Info => RpcResponse.Success(request.Id, Info()),
                 HostMethods.Doctor => RpcResponse.Success(request.Id, runDoctor()),
+                _ when diagnostics is not null
+                        && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
+                    diagnostics.Handle(request),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
                 HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
                     _vci.PickCompiledGraphicsFolder(request),
