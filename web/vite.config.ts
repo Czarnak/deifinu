@@ -31,15 +31,22 @@ export default defineConfig({
     "import.meta.env.DEIFINU_COMMIT": JSON.stringify(sourceCommit()),
   },
   plugins: [react(), auditWebDistribution(), {
-    name: "deifinu-content-security-policy",
+    name: "deifinu-production-html-metadata",
     apply: "build",
     transformIndexHtml: {
       order: "pre",
-      handler: () => [{
-        tag: "meta",
-        attrs: { "http-equiv": "Content-Security-Policy", content: scriptPolicy },
-        injectTo: "head-prepend",
-      }],
+      handler: () => [
+        {
+          tag: "meta",
+          attrs: { "http-equiv": "Content-Security-Policy", content: scriptPolicy },
+          injectTo: "head-prepend",
+        },
+        {
+          tag: "meta",
+          attrs: { name: "deifinu-version", content: packageMetadata.version },
+          injectTo: "head-prepend",
+        },
+      ],
     },
   }],
   worker: { format: "es", plugins: () => [auditWebDistribution()] },

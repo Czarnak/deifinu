@@ -417,6 +417,25 @@
       ]
     },
     {
+      "id": "npm/markdown-it",
+      "name": "markdown-it",
+      "version": "15.1.0",
+      "origin": "https://github.com/markdown-it/markdown-it/tree/15.1.0",
+      "spdx": "MIT",
+      "ships": [],
+      "contributions": [
+        "build-only-guide-renderer"
+      ],
+      "npmPackage": "markdown-it",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "markdown-it",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
       "id": "npm/react",
       "name": "react",
       "version": "19.3.1",

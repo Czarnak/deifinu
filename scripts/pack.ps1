@@ -117,6 +117,8 @@ try {
         MergedPayload = Get-PlainDirectory (Join-Path $stage 'merged')
         ReleaseOutput = Get-PlainDirectory (Join-Path $stage 'release')
         Predecessors = Get-PlainDirectory (Join-Path $stage 'predecessors')
+        GuideOutput = Join-Path $stage 'guide'
+        ViewerInventory = Join-Path $stage 'viewer-inventory.json'
         Version = $version
         Channel = $channel
         ReleaseNotes = Join-Path $stage 'release-notes.md'
@@ -125,8 +127,22 @@ try {
     }
     [IO.File]::WriteAllText($context.ReleaseNotes, "$notes`n", [Text.UTF8Encoding]::new($false))
 
-    # Later packaging stages consume the same context. Preparation itself builds no package.
     if ($PrepareOnly) { return $context }
+
+    $web = Get-PlainDirectory (Join-Path $repoRoot 'web')
+    $null = Get-PlainDirectory (Join-Path $web 'node_modules')
+    $null = Get-PlainDirectory (Join-Path $web 'dist')
+    Push-Location -LiteralPath $web
+    try {
+        Invoke-PackTool npm.cmd @('ci', '--include=dev') | Write-Host
+        Invoke-PackTool npm.cmd @('run', 'build') | Write-Host
+    } finally {
+        Pop-Location
+    }
+    Invoke-PackTool node @('scripts/generate-distribution-notices.mjs', 'web') | Write-Host
+    Invoke-PackTool node @('web/scripts/verify-viewer.mjs', '--inventory', $context.ViewerInventory) | Write-Host
+    Invoke-PackTool node @('web/scripts/build-guide.mjs', $context.GuideOutput) | Write-Host
+
     $context
 } finally {
     Pop-Location
