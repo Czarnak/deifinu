@@ -35,6 +35,13 @@ export function App({ transport }: { transport: HostTransport }) {
   const isDesktop = transport.mode === "desktop";
 
   useEffect(() => {
+    if (!isDesktop) return;
+    // The native window waits for a successful viewer mount after WebView2 navigation.
+    document.documentElement.dataset.viewerReady = "true";
+    return () => { delete document.documentElement.dataset.viewerReady; };
+  }, [isDesktop]);
+
+  useEffect(() => {
     if (isDesktop) void runSystemCheck(transport);
   }, [isDesktop, transport, runSystemCheck]);
   useIgnoreStrayDrops();

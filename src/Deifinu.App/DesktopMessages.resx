@@ -197,9 +197,6 @@
   <data name="TiaRequestNeedsParameter" xml:space="preserve">
     <value>The request needs {0}.</value>
   </data>
-  <data name="UiNotBuilt" xml:space="preserve">
-    <value>UI not built: run npm run build in web/</value>
-  </data>
   <data name="UnknownMethod" xml:space="preserve">
     <value>Unknown method '{0}'.</value>
   </data>
@@ -238,11 +235,6 @@
   </data>
   <data name="VciWorkspaceOpenFailed" xml:space="preserve">
     <value>The VCI workspace or session could not be opened.</value>
-  </data>
-  <data name="WebViewStartupFailed" xml:space="preserve">
-    <value>The user interface could not start. Check that the Microsoft Edge WebView2 Runtime is installed.
-
-{0}</value>
   </data>
   <data name="WorkspaceOperationCancelled" xml:space="preserve">
     <value>The workspace operation was cancelled.</value>
@@ -405,5 +397,53 @@
   </data>
   <data name="UpdateSettingsDownloadFailed" xml:space="preserve">
     <value>The update could not be downloaded or verified. Check for updates and try again.</value>
+  </data>
+  <data name="ViewerRecoveryTitle" xml:space="preserve">
+    <value>Deifinu could not open the viewer</value>
+  </data>
+  <data name="ViewerRetry" xml:space="preserve">
+    <value>Retry</value>
+  </data>
+  <data name="ViewerCopyDiagnostics" xml:space="preserve">
+    <value>Copy diagnostics</value>
+  </data>
+  <data name="ViewerOfflineHelp" xml:space="preserve">
+    <value>Offline help</value>
+  </data>
+  <data name="ViewerExit" xml:space="preserve">
+    <value>Exit</value>
+  </data>
+  <data name="ViewerRuntimeMissing" xml:space="preserve">
+    <value>The selected WebView2 Runtime could not be found. Check the runtime configuration or repair the WebView2 Evergreen Runtime, then retry.</value>
+  </data>
+  <data name="ViewerRuntimeIncompatible" xml:space="preserve">
+    <value>The selected WebView2 Runtime cannot start the viewer. Update the WebView2 Evergreen Runtime, then retry.</value>
+  </data>
+  <data name="ViewerProfileInaccessible" xml:space="preserve">
+    <value>Deifinu could not use its WebView2 profile. Check that the profile folder is accessible and writable, then retry.</value>
+  </data>
+  <data name="ViewerAssetsMissing" xml:space="preserve">
+    <value>Viewer files are missing or unreadable. Repair the installation or extract a fresh copy of the portable package.</value>
+  </data>
+  <data name="ViewerInitializationTimedOut" xml:space="preserve">
+    <value>The viewer took too long to start. Try again or open offline help.</value>
+  </data>
+  <data name="ViewerInitializationFailed" xml:space="preserve">
+    <value>WebView2 could not load the viewer. Try again or open offline help.</value>
+  </data>
+  <data name="ViewerVersion" xml:space="preserve">
+    <value>WebView2 Runtime {0}</value>
+  </data>
+  <data name="ViewerVersionUnavailable" xml:space="preserve">
+    <value>WebView2 Runtime version unavailable.</value>
+  </data>
+  <data name="ViewerDiagnosticsCopied" xml:space="preserve">
+    <value>Diagnostics copied.</value>
+  </data>
+  <data name="ViewerDiagnosticsCopyFailed" xml:space="preserve">
+    <value>Deifinu could not copy the diagnostics. Try again.</value>
+  </data>
+  <data name="ViewerHelpUnavailable" xml:space="preserve">
+    <value>Deifinu could not open the packaged offline guide.</value>
   </data>
 </root>

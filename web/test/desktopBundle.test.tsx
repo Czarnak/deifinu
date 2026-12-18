@@ -22,6 +22,26 @@ const rdf2xmlCheck = {
   id: "rdf2xml", title: "RDF2XML", status: "pass", detail: "Synthetic tool", fix: null,
 };
 
+it("marks only a mounted desktop viewer ready for its native window", () => {
+  useAppStore.setState(useAppStore.getInitialState(), true);
+  const request: HostTransport["request"] = <T,>() => Promise.resolve({ checks: [] } as T);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    flushSync(() => root.render(<App transport={{ mode: "desktop", request }} />));
+    expect(document.documentElement.dataset.viewerReady).toBe("true");
+    flushSync(() => root.render(<App transport={{ mode: "web", request }} />));
+    expect(document.documentElement.dataset.viewerReady).toBeUndefined();
+    flushSync(() => root.render(<App transport={{ mode: "desktop", request }} />));
+    expect(document.documentElement.dataset.viewerReady).toBe("true");
+  } finally {
+    root.unmount();
+    container.remove();
+    useAppStore.setState(useAppStore.getInitialState(), true);
+  }
+  expect(document.documentElement.dataset.viewerReady).toBeUndefined();
+});
+
 it.each([
   ["selected", "idle"],
   ["canceled", "ready"],

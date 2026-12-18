@@ -10,7 +10,6 @@ using Deifinu.App.Updates;
 using Deifinu.Contracts.Host;
 using Deifinu.Core.Diagnostics;
 using Deifinu.Core.Doctor;
-using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
@@ -40,6 +39,7 @@ public partial class MainWindow : Window
             Application.Current as App
             ?? throw new InvalidOperationException(DesktopText.Get("DesktopApplicationNotStarted"));
         InitializeComponent();
+        InitializeViewerStartupText();
         _updatePreferences = new UpdatePreferenceStore(_app.Paths);
         var updateLocator = VelopackLocator.IsCurrentSet ? VelopackLocator.Current : null;
         _installedVersion = updateLocator?.CurrentlyInstalledVersion?.ToString() ?? AppVersion();
@@ -87,6 +87,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            CloseViewer();
             if (_updateSettings is { } updates)
             {
                 updates.Changed -= RefreshUpdateNotice;
@@ -319,51 +320,6 @@ public partial class MainWindow : Window
             return true;
         });
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        var webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
-        if (!File.Exists(Path.Combine(webRoot, "index.html")))
-        {
-            _app.Log.Write(LocalLogEvent.WebViewStartupFailed);
-            ShowMessage(DesktopText.Get("UiNotBuilt"));
-            return;
-        }
-
-        try
-        {
-            await StartBrowserAsync(webRoot);
-        }
-        catch (Exception exception)
-        {
-            // Last chance handler of an async event: show the problem instead of ending the app.
-            _app.Log.Write(LocalLogEvent.WebViewStartupFailed);
-            ShowMessage(DesktopText.Format("WebViewStartupFailed", exception.Message));
-        }
-    }
-
-    private async Task StartBrowserAsync(string webRoot)
-    {
-        var environment = await CoreWebView2Environment.CreateAsync(
-            userDataFolder: _app.Paths.WebView2Root
-        );
-        _webViewVersion = environment.BrowserVersionString.Split(' ', 2)[0];
-        await Browser.EnsureCoreWebView2Async(environment);
-
-        var web = Browser.CoreWebView2;
-        web.SetVirtualHostNameToFolderMapping(
-            AppOrigin.HostName,
-            webRoot,
-            CoreWebView2HostResourceAccessKind.DenyCors
-        );
-
-        // The window shows the app and nothing else.
-        web.NavigationStarting += BlockForeignNavigation;
-        web.FrameNavigationStarting += BlockForeignNavigation;
-        web.NewWindowRequested += (_, args) => args.Handled = true;
-        web.WebMessageReceived += OnWebMessageReceived;
-        web.Navigate(AppOrigin.StartPage);
-    }
-
     private static void BlockForeignNavigation(
         object? sender,
         CoreWebView2NavigationStartingEventArgs e
@@ -374,14 +330,18 @@ public partial class MainWindow : Window
         CoreWebView2WebMessageReceivedEventArgs e
     )
     {
+        if (_closed || sender is not CoreWebView2 web || !ReferenceEquals(_browser?.CoreWebView2, web))
+        {
+            return;
+        }
         var source = e.Source;
         var message = e.WebMessageAsJson;
 
         // Keep the system check and offline session file access off the UI thread.
         var response = await Task.Run(() => _bridge.Handle(source, message));
-        if (response is not null && !_closed)
+        if (response is not null && !_closed && ReferenceEquals(_browser?.CoreWebView2, web))
         {
-            Browser.CoreWebView2.PostWebMessageAsJson(response);
+            web.PostWebMessageAsJson(response);
         }
     }
 
@@ -394,14 +354,7 @@ public partial class MainWindow : Window
         {
             if (!_closed)
             {
-                Browser.CoreWebView2?.PostWebMessageAsJson(json);
+                _browser?.CoreWebView2?.PostWebMessageAsJson(json);
             }
         });
-
-    private void ShowMessage(string text)
-    {
-        Browser.Visibility = Visibility.Collapsed;
-        Message.Text = text;
-        Message.Visibility = Visibility.Visible;
-    }
 }
