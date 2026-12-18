@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { expect, it } from "vitest";
-import { entriesFromFileList, readBundle } from "../src/bundle";
+import { entriesFromFileList, readBundle, type BundleEntry, type OpenedBundle } from "../src/bundle";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
 import type { HostTransport } from "../src/transport";
 import { buildVciSession } from "../src/transport/vciSession";
@@ -24,8 +24,48 @@ async function write(path: string, value: string | Buffer): Promise<void> {
   await writeFile(path, value);
 }
 
+async function productVersion(): Promise<string> {
+  const props = await readFile(new URL("../../Version.props", import.meta.url), "utf8");
+  const version = props.match(/<Version>([^<]+)<\/Version>/)?.[1]?.trim();
+  if (!version) throw new Error("Version.props must declare a product version.");
+  return version;
+}
+
+async function openProducedBundle(entries: BundleEntry[], version: string): Promise<OpenedBundle> {
+  const opened = await readBundle(entries);
+  if (!opened.ok) throw new Error(opened.errors.join("\n"));
+  const { bundle } = opened;
+  expect(bundle.manifest.schemaVersion).toBe("0.5");
+  expect(bundle.manifest.source.tiaVersion).toBe("V21.1");
+  expect(bundle.manifest.contents.sources).toContain(`source/${screenPath}`);
+  expect(bundle.manifest.producer).toStrictEqual({ name: "Deifinu", version });
+  return bundle;
+}
+
+async function archiveEntries(path: string): Promise<BundleEntry[]> {
+  return entriesFromArchive(new Blob([new Uint8Array(await readFile(path))]));
+}
+
+async function bundleFiles(folder: string): Promise<Map<string, Uint8Array<ArrayBuffer>>> {
+  const files = new Map<string, Uint8Array<ArrayBuffer>>();
+  for (const entry of await readdir(folder, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    files.set(relative(folder, path).split(sep).join("/"), Uint8Array.from(await readFile(path)));
+  }
+  return files;
+}
+
+function fileSelection(folder: string, files: ReadonlyMap<string, Uint8Array<ArrayBuffer>>): File[] {
+  return [...files].map(([path, bytes]) => Object.defineProperty(
+    new File([bytes], path.split("/").at(-1) ?? path),
+    "webkitRelativePath", { value: `${basename(folder)}/${path}` },
+  ));
+}
+
 it.skipIf(!cli)("opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts", async () => {
   if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
+  const expectedVersion = await productVersion();
   const root = await mkdtemp(join(tmpdir(), "deifinu-producer-contract-"));
   const workspace = join(root, "workspace");
   const capture = join(root, "capture");
@@ -119,11 +159,9 @@ TagTables:
     run("vci", "bundle", workspace, archive, "--screen", screenPath, "--registry", registry, "--zip");
     run("vci", "bundle", workspace, folder, "--screen", screenPath, "--registry", registry);
 
-    const entries = await entriesFromArchive(new Blob([new Uint8Array(await readFile(archive))]));
-    const opened = await readBundle(entries);
-    if (!opened.ok) throw new Error(opened.errors.join("\n"));
-    const { bundle } = opened;
-    expect(bundle.manifest.schemaVersion).toBe("0.2");
+    const bundle = await openProducedBundle(await archiveEntries(archive), expectedVersion);
+    expect(bundle.manifest.contents.graphics).toBeUndefined();
+    expect(bundle.manifest.contents.lists).toBeUndefined();
     expect(bundle.manifest.languages).toEqual(["en-US", "pl-PL"]);
     expect(bundle.screens).toHaveLength(1);
     expect(bundle.screens[0]).toMatchObject({ name: "Overview", width: 400, height: 300 });
@@ -161,16 +199,8 @@ TagTables:
       ],
     }]);
 
-    const files = new Map<string, Uint8Array<ArrayBuffer>>();
-    for (const entry of await readdir(folder, { recursive: true, withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      const path = join(entry.parentPath, entry.name);
-      files.set(relative(folder, path).split(sep).join("/"), Uint8Array.from(await readFile(path)));
-    }
-    const selectedFiles = [...files].map(([path, bytes]) => Object.defineProperty(
-      new File([bytes], path.split("/").at(-1) ?? path),
-      "webkitRelativePath", { value: `render-folder/${path}` },
-    ));
+    const files = await bundleFiles(folder);
+    const selectedFiles = fileSelection(folder, files);
     const transport: HostTransport = {
       mode: "desktop",
       request<T>(method: string, params: unknown): Promise<T> {
@@ -187,37 +217,64 @@ TagTables:
     };
     const desktopEntries = await buildVciSession(transport, "fixture", { selected: [screenPath], excluded: [] });
     for (const source of [entriesFromFileList(selectedFiles), desktopEntries]) {
-      const reopened = await readBundle(source);
-      if (!reopened.ok) throw new Error(reopened.errors.join("\n"));
-      expect(reopened.bundle.manifest.contents).toEqual(bundle.manifest.contents);
-      expect(reopened.bundle.screens).toEqual(bundle.screens);
-      expect(reopened.bundle.tagTables).toEqual(bundle.tagTables);
-      expect(reopened.bundle.sourceDiagnostics).toEqual(bundle.sourceDiagnostics);
-      expect(await reopened.bundle.entries.get(graphicPath ?? "")?.readBytes?.()).toEqual(new Uint8Array(png));
+      const reopened = await openProducedBundle(source, expectedVersion);
+      expect(reopened.manifest.contents).toEqual(bundle.manifest.contents);
+      expect(reopened.screens).toEqual(bundle.screens);
+      expect(reopened.tagTables).toEqual(bundle.tagTables);
+      expect(reopened.sourceDiagnostics).toEqual(bundle.sourceDiagnostics);
+      expect(await reopened.entries.get(graphicPath ?? "")?.readBytes?.()).toEqual(new Uint8Array(png));
     }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 }, 35_000);
 
-it.skipIf(!cli || !rdf2xml)("validates the 0.2, 0.3 and 0.4 contracts with a synthetic compiled device", async () => {
+function expectGraphics(bundle: OpenedBundle) {
+  expect(bundle.manifest.contents.graphics).toBe("graphics/index.json");
+  expect(bundle.graphics?.graphics).toHaveLength(1);
+  expect(bundle.inventory?.resources?.categories).toContainEqual(
+    expect.objectContaining({ kind: "Project graphics", status: "included", count: 1 }),
+  );
+}
+
+function expectLists(bundle: OpenedBundle) {
+  expect(bundle.manifest.contents.lists).toBe("lists/index.json");
+  expect(bundle.listDiagnostics ?? []).toEqual([]);
+  expect(bundle.manifest.languages).toEqual(["en-US"]);
+  expect(bundle.inventory?.resources?.languages).toEqual(["en-US"]);
+  expect(bundle.lists).toEqual({
+    schemaVersion: "0.4",
+    graphicLists: {},
+    textLists: {
+      Mode: { objectId: 473, id: 12, mode: "value", entries: [{ value: 1, text: { "en-US": "Automatic" } }] },
+    },
+  });
+  expect(bundle.inventory?.resources?.categories).toContainEqual(
+    expect.objectContaining({ kind: "Text lists", status: "included", count: 1 }),
+  );
+}
+
+it.skipIf(!cli || !rdf2xml)("validates 0.5 exports with each combination of compiled graphics and lists", async () => {
   if (!cli || !rdf2xml) throw new Error("The contract test needs the CLI and the fake converter.");
+  const expectedVersion = await productVersion();
   const root = await mkdtemp(join(tmpdir(), "deifinu-lists-contract-"));
   const workspace = join(root, "workspace");
   const saved = join(root, "project", "IM", "HMI", "I", "1", "Saved");
   const tools = join(root, "Decoder", "Tools");
   const rdf = (body: string) =>
     `<RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${body}</RDF>`;
-  const buildBundle = async (archiveName: string) => {
-    const archive = join(root, archiveName);
-    execFileSync("dotnet", [resolve(cli), "vci", "bundle", workspace, archive, "--compiled", saved, "--zip"], {
+  const buildBundle = async (name: string, archive = true) => {
+    const output = join(root, name);
+    const args = [resolve(cli), "vci", "bundle", workspace, output, "--compiled", saved];
+    if (archive) args.push("--zip");
+    execFileSync("dotnet", args, {
       env: { ...process.env, DEIFINU_RDF2XML_PATH: join(tools, basename(rdf2xml)) },
       timeout: 15_000,
     });
-    const entries = await entriesFromArchive(new Blob([new Uint8Array(await readFile(archive))]));
-    const result = await readBundle(entries);
-    if (!result.ok) throw new Error(result.errors.join("\n"));
-    return result.bundle;
+    const entries = archive
+      ? await archiveEntries(output)
+      : entriesFromFileList(fileSelection(output, await bundleFiles(output)));
+    return openProducedBundle(entries, expectedVersion);
   };
   try {
     await mkdir(join(root, "Decoder", "Plugins"), { recursive: true });
@@ -242,7 +299,6 @@ Screens:
     await write(join(saved, "screens", "screen_1.rdf"), rdf(""));
 
     const bareBundle = await buildBundle("no-assets.deifinu");
-    expect(bareBundle.manifest.schemaVersion).toBe("0.2");
     expect(bareBundle.manifest.contents.graphics).toBeUndefined();
     expect(bareBundle.manifest.contents.lists).toBeUndefined();
     expect(bareBundle.sourceDiagnostics.some(({ path, message }) =>
@@ -259,13 +315,8 @@ Screens:
     `));
 
     const graphicsBundle = await buildBundle("graphics.deifinu");
-    expect(graphicsBundle.manifest.schemaVersion).toBe("0.3");
-    expect(graphicsBundle.manifest.contents.graphics).toBe("graphics/index.json");
-    expect(graphicsBundle.graphics?.graphics).toHaveLength(1);
-    expect(graphicsBundle.inventory?.resources?.categories).toContainEqual(
-      expect.objectContaining({ kind: "Project graphics", status: "included", count: 1 }),
-    );
-    await rm(neutral);
+    expectGraphics(graphicsBundle);
+    expect(graphicsBundle.manifest.contents.lists).toBeUndefined();
 
     await write(join(saved, "general", "textListLibrary.rdf"), rdf(`
       <subcatalog instanceID="473">
@@ -278,23 +329,19 @@ Screens:
     await write(join(saved, "general", "textLibrary_2_1033.rdf"), rdf(`
       <element><data xsi:type="TextResourceLibraryEntry"><elementID>42</elementID><text>Automatic</text></data></element>
     `));
+
+    const combinedArchive = await buildBundle("graphics-and-lists.deifinu");
+    const combinedFolder = await buildBundle("graphics-and-lists-folder", false);
+    for (const combined of [combinedArchive, combinedFolder]) {
+      expectGraphics(combined);
+      expectLists(combined);
+    }
+    expect(combinedFolder.manifest.contents).toEqual(combinedArchive.manifest.contents);
+
+    await rm(neutral);
     const listsBundle = await buildBundle("lists.deifinu");
-    expect(listsBundle.manifest.schemaVersion).toBe("0.4");
     expect(listsBundle.manifest.contents.graphics).toBeUndefined();
-    expect(listsBundle.manifest.contents.lists).toBe("lists/index.json");
-    expect(listsBundle.listDiagnostics ?? []).toEqual([]);
-    expect(listsBundle.manifest.languages).toEqual(["en-US"]);
-    expect(listsBundle.inventory?.resources?.languages).toEqual(["en-US"]);
-    expect(listsBundle.lists).toEqual({
-      schemaVersion: "0.4",
-      graphicLists: {},
-      textLists: {
-        Mode: { objectId: 473, id: 12, mode: "value", entries: [{ value: 1, text: { "en-US": "Automatic" } }] },
-      },
-    });
-    expect(listsBundle.inventory?.resources?.categories).toContainEqual(
-      expect.objectContaining({ kind: "Text lists", status: "included", count: 1 }),
-    );
+    expectLists(listsBundle);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

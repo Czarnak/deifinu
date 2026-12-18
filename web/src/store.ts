@@ -25,6 +25,7 @@ type BundleEntries = BundleEntry[] | Promise<BundleEntry[]>;
 export interface AppState {
   bundle: BundleState;
   doctor: DoctorState;
+  lastDoctorChecks: readonly DoctorCheck[];
   /** Opens the bundle in the chosen files; a promise is accepted while a dropped folder is still being listed. */
   openBundle: (entries: BundleEntries, desktopProduced?: boolean | Promise<boolean>) => Promise<void>;
   openVciBundle: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean) => Promise<void>;
@@ -78,6 +79,7 @@ export const useAppStore = create<AppState>()((set, get) => {
   return {
     bundle: { status: "idle" },
     doctor: { status: "idle" },
+    lastDoctorChecks: [],
 
     openBundle: (entries, desktopProduced) => open(entries, undefined, desktopProduced),
     openVciBundle: (entries, desktopProduced) => open(entries, "vciSession", desktopProduced),
@@ -93,7 +95,8 @@ export const useAppStore = create<AppState>()((set, get) => {
       const request = ++latestDoctor;
       set({ doctor: { status: "loading" } });
       const doctor = await loadDoctor(transport);
-      if (request === latestDoctor) set({ doctor });
+      if (request !== latestDoctor) return;
+      set(doctor.status === "ready" ? { doctor, lastDoctorChecks: doctor.checks } : { doctor });
     },
   };
 });

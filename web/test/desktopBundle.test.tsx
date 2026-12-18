@@ -2,12 +2,15 @@
 
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { OpenVciWorkspace } from "../src/components/OpenVciWorkspace";
 import { useAppStore } from "../src/store";
 import type { HostTransport } from "../src/transport";
 import type { TiaRead } from "../src/transport/tiaLive";
+
+beforeEach(() => localStorage.setItem("deifinu:preflight-completed", "1"));
+afterEach(() => localStorage.removeItem("deifinu:preflight-completed"));
 
 const manifest = {
   schemaVersion: "0.1",
@@ -18,6 +21,29 @@ const manifest = {
   registry: null,
   contents: { screens: [], faceplates: [], scenarios: [] },
 };
+const rdf2xmlCheck = {
+  id: "rdf2xml", title: "RDF2XML", status: "pass", detail: "Synthetic tool", fix: null,
+};
+
+it("marks only a mounted desktop viewer ready for its native window", () => {
+  useAppStore.setState(useAppStore.getInitialState(), true);
+  const request: HostTransport["request"] = <T,>() => Promise.resolve({ checks: [] } as T);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    flushSync(() => root.render(<App transport={{ mode: "desktop", request }} />));
+    expect(document.documentElement.dataset.viewerReady).toBe("true");
+    flushSync(() => root.render(<App transport={{ mode: "web", request }} />));
+    expect(document.documentElement.dataset.viewerReady).toBeUndefined();
+    flushSync(() => root.render(<App transport={{ mode: "desktop", request }} />));
+    expect(document.documentElement.dataset.viewerReady).toBe("true");
+  } finally {
+    root.unmount();
+    container.remove();
+    useAppStore.setState(useAppStore.getInitialState(), true);
+  }
+  expect(document.documentElement.dataset.viewerReady).toBeUndefined();
+});
 
 it.each([
   ["selected", "idle"],
@@ -33,6 +59,7 @@ it.each([
     mode: "desktop",
     request: <T,>(method: string) => {
       if (method === "host.doctor") return Promise.resolve({ checks: [] } as T);
+      if (method === "host.doctor.rdf2xml") return Promise.resolve(rdf2xmlCheck as T);
       if (method === "host.faceplates.registry") return Promise.resolve({ registry: null, notice: null } as T);
       if (method !== "host.vci.pickWorkspace") return Promise.reject(new Error(`Unexpected request: ${method}`));
       if (outcome === "failed") return Promise.reject(new Error("The workspace could not be opened."));
@@ -59,12 +86,31 @@ it.each([
   }
 });
 
-it("opts in to compiled graphics for the selected workspace and keeps legacy requests compatible", async () => {
+it.each([
+  {
+    description: "opts in to compiled graphics for the selected workspace and keeps legacy requests compatible",
+    check: rdf2xmlCheck,
+    toolStatus: "RDF2XML available",
+    selectCompiledFolder: true,
+  },
+  {
+    description: "keeps basic VCI import available when RDF2XML is missing",
+    check: { ...rdf2xmlCheck, status: "warn", detail: "Plugins folder missing", fix: "Repair Unified tools." },
+    toolStatus: "RDF2XML unavailable. Plugins folder missing",
+    selectCompiledFolder: false,
+  },
+  {
+    description: "keeps basic VCI import available when the RDF2XML response is malformed",
+    check: { status: "pass" },
+    toolStatus: "RDF2XML check unavailable",
+    selectCompiledFolder: false,
+  },
+])("$description", async ({ check, toolStatus, selectCompiledFolder }) => {
   const workspaceId = "synthetic-workspace";
   const path = "Demo/Panel/Screens/Overview.screen.hmi.yml";
   const folder = "C:/Synthetic/Project";
   const responses: Record<string, unknown> = {
-    "host.doctor": { checks: [{ id: "rdf2xml", status: "pass", detail: "Synthetic tool" }] },
+    "host.doctor.rdf2xml": check,
     "host.faceplates.registry": { registry: null, notice: null },
     "host.vci.pickWorkspace": { workspace: { workspaceId, screens: [{ path, name: "Overview", diagnostics: [] }], diagnostics: [] } },
     "host.vci.planSession": { screens: [{ path, explicit: true, reasons: [] }] },
@@ -95,7 +141,9 @@ it("opts in to compiled graphics for the selected workspace and keeps legacy req
     flushSync(() => root.render(<OpenVciWorkspace transport={transport}
       onOpen={async (entries) => { await entries; }} onWorkspaceChange={() => undefined} />));
     flushSync(() => button("Open VCI workspace").click());
-    await vi.waitFor(() => expect(container.querySelector("#vci-rdf2xml-check")?.textContent).toContain("RDF2XML available"));
+    await vi.waitFor(() => expect(container.querySelector("#vci-rdf2xml-check")?.textContent).toContain(toolStatus));
+    expect(request).toHaveBeenCalledWith("host.doctor.rdf2xml");
+    expect(request).not.toHaveBeenCalledWith("host.doctor");
     flushSync(() => container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());
     await vi.waitFor(() => expect(button("Open session bundle").disabled).toBe(false));
 
@@ -103,6 +151,7 @@ it("opts in to compiled graphics for the selected workspace and keeps legacy req
     flushSync(() => button("Open session bundle").click());
     expect(request).toHaveBeenLastCalledWith("host.vci.buildSession", selection, { timeoutMs: 120_000 });
     await vi.waitFor(() => expect(button("Choose folder").disabled).toBe(false));
+    if (!selectCompiledFolder) return;
 
     flushSync(() => button("Choose folder").click());
     expect(request).toHaveBeenLastCalledWith("host.vci.pickCompiledGraphicsFolder", { workspaceId }, { timeoutMs: null });
@@ -140,7 +189,7 @@ it("keeps a generated workspace and its screen selection when TIA disconnects", 
     softwareName: "HMI", exportedScreens: ["Overview"], warnings: [],
   };
   const responses: Record<string, unknown> = {
-    "host.doctor": { checks: [{ id: "rdf2xml", status: "pass", detail: "Synthetic tool" }] },
+    "host.doctor.rdf2xml": rdf2xmlCheck,
     "host.faceplates.registry": { registry: null, notice: null },
     "host.tia.status": { attachment: "disconnected", revision: 0, offlineWorkspaceId: null },
     "host.tia.listPortals": { portals: [{ processId: 42, mode: "WithUserInterface", projectPath }] },

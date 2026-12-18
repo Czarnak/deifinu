@@ -596,10 +596,12 @@ public sealed class WorkerClient(
     {
         for (var attempt = 1; ; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (_connection is null or { HasExited: true })
             {
                 Discard();
-                _connection = factory.Start();
+                _connection = factory.Start(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
             var connection = _connection;

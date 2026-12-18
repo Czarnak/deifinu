@@ -1,7 +1,12 @@
+import { readFile, readdir } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { crc32, deflateRawSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
-import { readBundle } from "../src/bundle";
+import { describe, expect, it, vi } from "vitest";
+import { entriesFromFileList, readBundle } from "../src/bundle";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
+import type { Bundle } from "../src/generated/types";
+import { exampleEntries } from "./helpers";
 
 type Entry = {
   path: string;
@@ -81,7 +86,96 @@ const manifest = {
   contents: { screens: [], faceplates: [], scenarios: [] },
 };
 
+async function exampleFiles(example: string): Promise<Entry[]> {
+  const directory = fileURLToPath(new URL(`../../examples/${example}.deifinu/`, import.meta.url));
+  const files = await readdir(directory, { recursive: true, withFileTypes: true });
+  return Promise.all(files.filter((file) => file.isFile()).map(async (file) => {
+    const absolute = join(file.parentPath, file.name);
+    return {
+      path: relative(directory, absolute).split(sep).join("/"),
+      text: await readFile(absolute),
+    };
+  }));
+}
+
+const laterProducer = { name: "Deifinu", version: "9.20.100-rc.3" };
+
+function compatibilityFiles(schemaVersion: "0.2" | "0.3" | "0.5"): Entry[] {
+  const files = exampleEntries("");
+  const base = JSON.parse(files["bundle.json"]!) as Bundle;
+  const bundle: Bundle = {
+    ...base,
+    schemaVersion,
+    source: { ...base.source, tiaVersion: "V21.1" },
+    contents: { ...base.contents, sources: [] },
+  };
+  if (schemaVersion === "0.3") {
+    bundle.contents.graphics = "graphics/index.json";
+    files[bundle.contents.graphics] = JSON.stringify({
+      source: { kind: "compiled", device: null, compiledAt: null, tool: null },
+      graphics: [],
+    });
+  }
+  if (schemaVersion === "0.5") bundle.producer = laterProducer;
+  files["bundle.json"] = JSON.stringify(bundle);
+  return Object.entries(files).map(([path, text]) => ({ path, text }));
+}
+
 describe("portable ZIP bundle intake", () => {
+  it.each([
+    { version: "0.1", name: "minimal", getFiles: () => exampleFiles("minimal") },
+    { version: "0.2", name: "source manifest", getFiles: () => compatibilityFiles("0.2") },
+    { version: "0.3", name: "graphics manifest", getFiles: () => compatibilityFiles("0.3") },
+    { version: "0.4", name: "render-demo", getFiles: () => exampleFiles("render-demo") },
+    { version: "0.4", name: "script-demo", getFiles: () => exampleFiles("script-demo") },
+    { version: "0.5", name: "later producer", getFiles: () => compatibilityFiles("0.5") },
+  ])("opens $version ($name) with both folder and ZIP readers", async ({ version, getFiles }) => {
+    const files = await getFiles();
+    const folder = files.map(({ path, text }) => {
+      const contents = typeof text === "string" ? text : Uint8Array.from(text);
+      const file = new File([contents], path.split("/").pop()!);
+      Object.defineProperty(file, "webkitRelativePath", { value: `example.deifinu/${path}` });
+      return file;
+    });
+    const archiveEntries = await entriesFromArchive(archiveOf(files));
+    for (const entries of [entriesFromFileList(folder), archiveEntries]) {
+      const result = await readBundle(entries);
+      if (!result.ok) throw new Error(result.errors.join("\n"));
+      expect(result.bundle.manifest.schemaVersion).toBe(version);
+      expect(result.bundle.manifest.producer).toEqual(version === "0.5" ? laterProducer : undefined);
+      if (version === "0.3") expect(result.bundle.graphics?.graphics).toEqual([]);
+    }
+  });
+
+  it.each(["0.10", "1.0"])("rejects future format %s without reading a deflated resource", async (schemaVersion) => {
+    const path = "scenarios/future.json";
+    const text = JSON.stringify({ schemaVersion, contents: { scenarios: [path] } });
+    const dependent = "{ broken";
+    const archive = archiveOf([
+      { path: "bundle.json", text },
+      { path, text: dependent, deflate: true },
+      // Keep the dependent payload outside the end-of-directory search window.
+      { path: "padding.bin", text: new Uint8Array(64 * 1024) },
+    ]);
+    const slice = vi.spyOn(archive, "slice");
+    const dependentStart = 30 + "bundle.json".length + text.length + 30 + path.length;
+    const dependentEnd = dependentStart + deflateRawSync(dependent).byteLength;
+    const entries = await entriesFromArchive(archive);
+    const result = await readBundle(entries);
+    if (result.ok) throw new Error("expected the future ZIP bundle to be rejected");
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]).toContain(schemaVersion);
+    expect(result.errors[0]).toContain("0.5");
+    expect(result.errors[0]).toMatch(/update.*Deifinu/i);
+    const touchedDependentPayload = () => slice.mock.calls.some(
+      ([start = 0, end = archive.size]) => start < dependentEnd && end > dependentStart,
+    );
+    expect(touchedDependentPayload()).toBe(false);
+    // Verify that the slice probe observes the payload when a consumer does read it.
+    await expect(entries.find((entry) => entry.path === path)?.read()).resolves.toBe(dependent);
+    expect(touchedDependentPayload()).toBe(true);
+  });
+
   it("reads a deflated manifest and a stored file beneath a UTF-8 folder", async () => {
     const archive = archiveOf([
       { path: "station-ä/", text: "" },

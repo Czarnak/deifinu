@@ -37,15 +37,18 @@ public sealed class VerifiedWorkerCache(
     private readonly Func<string, bool> _isWorkerActive = isWorkerActive ?? IsWorkerActive;
 
     /// <summary>Prepares the worker only when a caller is about to start a process.</summary>
-    public T Start<T>(Func<string, T> launch)
+    public T Start<T>(Func<string, T> launch) => Start(launch, CancellationToken.None);
+
+    public T Start<T>(Func<string, T> launch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(launch);
+        cancellationToken.ThrowIfCancellationRequested();
 
         FileStream gate;
         string folder;
         try
         {
-            (gate, folder) = Prepare();
+            (gate, folder) = Prepare(cancellationToken);
         }
         catch (Exception exception) when (IsCacheError(exception))
         {
@@ -57,13 +60,14 @@ public sealed class VerifiedWorkerCache(
 
         using (gate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var result = launch(ExecutableIn(folder));
-            TryMaintenance(() => RecordUseAndPrune(folder));
+            TryMaintenance(() => RecordUseAndPrune(folder, cancellationToken));
             return result;
         }
     }
 
-    private (FileStream Gate, string Folder) Prepare()
+    private (FileStream Gate, string Folder) Prepare(CancellationToken cancellationToken)
     {
         if (ContainsPath(_source, _root) || ContainsPath(_root, _source))
         {
@@ -82,15 +86,15 @@ public sealed class VerifiedWorkerCache(
 
         WorkerFileSet.RequireUnlinkedPath(_root);
         Directory.CreateDirectory(_root);
-        var gate = AcquireGate();
+        var gate = AcquireGate(cancellationToken);
         try
         {
-            var expected = ReadVerifiedSource();
-            RecoverInterruptedStages();
-            var folder = Path.Combine(_root, WorkerFileSet.Hash(expected));
-            if (!MatchesCache(folder, expected))
+            var expected = ReadVerifiedSource(cancellationToken);
+            RecoverInterruptedStages(cancellationToken);
+            var folder = Path.Combine(_root, WorkerFileSet.Hash(expected, cancellationToken));
+            if (!MatchesCache(folder, expected, cancellationToken))
             {
-                Publish(folder, expected);
+                Publish(folder, expected, cancellationToken);
             }
 
             return (gate, folder);
@@ -102,10 +106,13 @@ public sealed class VerifiedWorkerCache(
         }
     }
 
-    private WorkerFile[] ReadVerifiedSource()
+    private WorkerFile[] ReadVerifiedSource(CancellationToken cancellationToken)
     {
-        var source = WorkerFileSet.ReadDirectory(_source);
-        if (_manifest is not null && !source.SequenceEqual(WorkerFileSet.ReadManifest(_manifest)))
+        var source = WorkerFileSet.ReadDirectory(_source, cancellationToken);
+        if (
+            _manifest is not null
+            && !source.SequenceEqual(WorkerFileSet.ReadManifest(_manifest, cancellationToken))
+        )
         {
             throw new InvalidDataException(
                 "The bundled worker files do not match the worker manifest."
@@ -115,13 +122,14 @@ public sealed class VerifiedWorkerCache(
         return source;
     }
 
-    private FileStream AcquireGate()
+    private FileStream AcquireGate(CancellationToken cancellationToken)
     {
         var path = Path.Combine(_root, ".worker-cache.lock");
         WorkerFileSet.RequireUnlinkedPath(path);
         var waiting = Stopwatch.StartNew();
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 return new FileStream(
@@ -132,14 +140,23 @@ public sealed class VerifiedWorkerCache(
                 );
             }
             catch (IOException exception)
-                when (((exception.HResult & 0xFFFF) is 32 or 33) && waiting.Elapsed < GateTimeout)
+                when ((exception.HResult & 0xFFFF) is 32 or 33)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (waiting.Elapsed >= GateTimeout)
+                {
+                    throw;
+                }
                 Thread.Sleep(30);
             }
         }
     }
 
-    private static bool MatchesCache(string folder, WorkerFile[] expected)
+    private static bool MatchesCache(
+        string folder,
+        WorkerFile[] expected,
+        CancellationToken cancellationToken
+    )
     {
         if (!Directory.Exists(folder))
         {
@@ -148,7 +165,7 @@ public sealed class VerifiedWorkerCache(
 
         try
         {
-            return WorkerFileSet.ReadDirectory(folder).SequenceEqual(expected)
+            return WorkerFileSet.ReadDirectory(folder, cancellationToken).SequenceEqual(expected)
                 && File.GetLastWriteTimeUtc(ExecutableIn(folder)) == PinnedExecutableTimestamp;
         }
         catch (InvalidDataException)
@@ -158,8 +175,9 @@ public sealed class VerifiedWorkerCache(
         }
     }
 
-    private void Publish(string folder, WorkerFile[] expected)
+    private void Publish(string folder, WorkerFile[] expected, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var stage = Path.Combine(_root, StagePrefix + Guid.NewGuid().ToString("N"));
         var marker = stage + StageMarkerSuffix;
         using (
@@ -180,6 +198,7 @@ public sealed class VerifiedWorkerCache(
             Directory.CreateDirectory(stage);
             foreach (var file in expected)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var destination = Path.Combine(stage, file.Path);
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                 File.Copy(Path.Combine(_source, file.Path), destination);
@@ -187,24 +206,32 @@ public sealed class VerifiedWorkerCache(
             }
 
             File.SetLastWriteTimeUtc(ExecutableIn(stage), PinnedExecutableTimestamp);
-            if (!MatchesCache(stage, expected))
+            if (!MatchesCache(stage, expected, cancellationToken))
             {
                 throw new InvalidDataException(
                     "The staged worker copy does not match the bundled worker."
                 );
             }
 
-            if (WorkerFileSet.GetAttributesIfPresent(folder) is { } attributes)
+            var attributes = WorkerFileSet.GetAttributesIfPresent(folder);
+            if (attributes is not null)
             {
                 WorkerFileSet.RequireUnlinkedPath(folder);
                 if (_isWorkerActive(ExecutableIn(folder)))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     throw new IOException(
                         "The cached worker is in use and cannot be repaired yet."
                     );
                 }
 
-                if ((attributes & FileAttributes.Directory) != 0)
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            // Finish replacing the cache entry once deletion or publication starts.
+            if (attributes is { } existingAttributes)
+            {
+                if ((existingAttributes & FileAttributes.Directory) != 0)
                 {
                     DeleteRegularTree(folder);
                 }
@@ -223,7 +250,7 @@ public sealed class VerifiedWorkerCache(
         }
     }
 
-    private void RecoverInterruptedStages()
+    private void RecoverInterruptedStages(CancellationToken cancellationToken)
     {
         TryMaintenance(() =>
         {
@@ -231,6 +258,7 @@ public sealed class VerifiedWorkerCache(
                 var marker in Directory.EnumerateFiles(_root, StagePrefix + "*" + StageMarkerSuffix)
             )
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 TryMaintenance(() => RecoverStage(marker));
             }
         });
@@ -273,7 +301,7 @@ public sealed class VerifiedWorkerCache(
         File.Delete(marker);
     }
 
-    private void RecordUseAndPrune(string folder)
+    private void RecordUseAndPrune(string folder, CancellationToken cancellationToken)
     {
         EnsureMarker(MarkerFor(folder, OwnedPrefix));
         var marker = MarkerFor(folder, UsedPrefix);
@@ -284,6 +312,10 @@ public sealed class VerifiedWorkerCache(
             new List<(string Directory, string Owner, string UseMarker, DateTime? LastUse)>();
         foreach (var candidate in Directory.EnumerateDirectories(_root))
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
             if (!WorkerFileSet.IsLowerHex(Path.GetFileName(candidate), 64))
             {
                 continue;
@@ -313,6 +345,10 @@ public sealed class VerifiedWorkerCache(
                 .Skip(retentionCount)
         )
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
             if (!string.Equals(candidate.Directory, folder, StringComparison.OrdinalIgnoreCase))
             {
                 TryMaintenance(() =>

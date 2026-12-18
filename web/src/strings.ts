@@ -9,10 +9,13 @@ export const strings = {
     unknownCommit: "unavailable",
   },
   open: {
+    welcomeHeading: "Welcome to Deifinu",
+    welcome: "Open a bundle to inspect screens, graphics, and tags.",
     heading: "Open a bundle",
     button: "Open bundle",
     inputLabel: "Bundle folder",
     archiveButton: "Open ZIP bundle",
+    exampleButton: "Open example",
     archiveInputLabel: "Bundle archive",
     dropHint: "or drop a bundle folder or archive here",
     loading: "Reading the bundle…",
@@ -238,12 +241,84 @@ export const strings = {
   },
   systemCheck: {
     heading: "System check",
+    menu: "Application menu",
+    welcome: "Check which features are ready, then continue to the viewer.",
+    rerun: "Re-run",
+    continue: "Continue",
+    help: "Help",
+    helpOpening: "Opening the offline guide…",
+    helpOpened: "Offline guide opened.",
+    helpUnavailable: "The offline guide could not be opened.",
+    checkLiveRequirements: "Check TIA requirements",
+    checkCompiledRequirements: "Check compiled resources",
     running: "Checking this computer…",
     finished: (problems: number, warnings: number) =>
       `System check finished. Problems: ${String(problems)}, warnings: ${String(warnings)}.`,
     failed: (detail: string) => `The system check could not run. ${detail}`,
     invalidReport: "The desktop app sent a report this version cannot read.",
     status: { pass: "OK", warn: "Warning", fail: "Problem" },
+    readiness: {
+      pass: "Ready", warn: "Warning", fail: "Problem", incomplete: "Check incomplete", checking: "Checking…",
+    },
+    groups: {
+      desktop: {
+        heading: "Desktop viewing",
+        description: "The desktop viewer uses Windows and WebView2.",
+      },
+      offline: {
+        heading: "Offline bundles and basic VCI import",
+        description: "Opening bundles and importing basic VCI exports only need the desktop viewer.",
+      },
+      compiled: {
+        heading: "Compiled resources",
+        description: "Reading compiled WinCC Unified resources such as graphics requires RDF2XML.",
+      },
+      live: {
+        heading: "Live TIA integration",
+        description: "Reading from a running TIA Portal requires V21.1, the .NET Framework 4.8 worker, and Openness access.",
+      },
+    },
+    rdf2xml: {
+      checking: "Checking RDF2XML…",
+      unavailable: "RDF2XML check unavailable.",
+      result: (available: boolean, detail: string) =>
+        `RDF2XML ${available ? "available" : "unavailable"}. ${detail}`,
+    },
+    tiaProbe: {
+      heading: "TIA integration probe",
+      check: "Check TIA integration",
+      cancel: "Cancel check",
+      idle: "Not checked",
+      running: "Checking the worker and looking for TIA Portal projects…",
+      cancelling: "Cancelling the TIA integration check…",
+      cancelFailed: "Could not cancel yet. The TIA integration check is still running.",
+      busy: "Finish the current TIA operation or disconnect from TIA, then try again.",
+      timedOut: "Timed out waiting for the TIA integration check. Try again.",
+      failed: "Could not check TIA integration. Try again.",
+      invalidResult: "The desktop app returned a TIA integration result this version cannot read.",
+      description: "Discovery lists running projects. Use Read from TIA to request access.",
+      workerLabel: "Worker",
+      opennessLabel: "Openness discovery",
+      worker: {
+        ready: "Verified worker responded.",
+        incompatible: "The worker version or protocol is incompatible.",
+        timeout: "The worker check timed out.",
+        unavailable: "The verified worker could not start or respond.",
+        cancelled: "Worker check cancelled.",
+      },
+      openness: {
+        notChecked: "Not checked",
+        noInstances: "No running TIA Portal instances found.",
+        noOpenProject: "No open project found in a TIA Portal window.",
+        headless: "Only headless TIA Portal instances are running.",
+        unavailable: "The Siemens Openness API is unavailable.",
+        timeout: "Project discovery timed out.",
+        cancelled: "Project discovery cancelled.",
+        error: "Could not list TIA Portal projects.",
+      },
+      eligible: (count: number) => `${count} eligible UI ${count === 1 ? "project" : "projects"} found.`,
+      headless: (count: number) => `${count} headless ${count === 1 ? "instance" : "instances"}.`,
+    },
     fix: (fix: string) => `How to fix: ${fix}`,
     copyDiagnostics: "Copy diagnostics",
     copyingDiagnostics: "Copying diagnostics…",
@@ -261,6 +336,13 @@ export const strings = {
   bundleErrors: {
     noManifest:
       "No bundle.json found. Choose a Deifinu bundle folder (it contains a bundle.json file).",
+    formatMissing: "The bundle format version (schemaVersion) is missing.",
+    formatMalformed: (latest: string) =>
+      `Invalid bundle format version in schemaVersion. Use major.minor notation such as ${latest}.`,
+    formatNewer: (version: string, latest: string) =>
+      `Bundle format ${version} is newer than the latest supported format ${latest}. Update Deifinu to open this bundle.`,
+    formatOlder: (version: string, latest: string) =>
+      `Bundle format ${version} is unsupported. Supported formats are 0.1 through ${latest}.`,
     severalManifests: (paths: readonly string[]) =>
       `Several bundle.json files found (${paths.join(", ")}). Choose a single bundle folder.`,
     unreadable: (file: string, detail: string) =>

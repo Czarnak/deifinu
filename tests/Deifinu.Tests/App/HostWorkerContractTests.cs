@@ -5,7 +5,7 @@ namespace Deifinu.Tests.App;
 
 public sealed class HostWorkerContractTests
 {
-    private const string MainWindow = "MainWindow.xaml.cs";
+    private static readonly string BrowserStartupFile = Path.Combine("Startup", "MainWindowStartup.cs");
     private const string WorkerSubscription =
         @"\bDedicatedWorkerCreated\s*(?:\+=|=(?!=))|\badd_DedicatedWorkerCreated\s*\(|\bCoreWebView2DedicatedWorker\b";
     private const string MessageSubscription = @"\bWebMessageReceived\s*(?:\+=|=(?!=))|\badd_WebMessageReceived\s*\(";
@@ -22,10 +22,13 @@ public sealed class HostWorkerContractTests
         var app = Directory.CreateTempSubdirectory("deifinu-host-worker-");
         try
         {
+            app.CreateSubdirectory("Startup");
             File.WriteAllText(
-                Path.Combine(app.FullName, MainWindow),
+                Path.Combine(app.FullName, BrowserStartupFile),
                 """
-                var web = Browser.CoreWebView2;
+                var browser = new WebView2();
+                BrowserHost.Content = browser;
+                var web = browser.CoreWebView2;
                 web.WebMessageReceived += OnWebMessageReceived;
                 """
             );
@@ -57,13 +60,13 @@ public sealed class HostWorkerContractTests
     {
         var violations = new List<string>();
         var subscriptions = new List<(string Path, string Registration)>();
-        string? mainWindowCode = null;
+        string? startupCode = null;
         foreach (var file in SourceFiles(app))
         {
             var path = Path.GetRelativePath(app.FullName, file.FullName);
             var code = File.ReadAllText(file.FullName);
-            if (path == MainWindow)
-                mainWindowCode = code;
+            if (path == BrowserStartupFile)
+                startupCode = code;
             if (Regex.IsMatch(code, WorkerSubscription))
                 violations.Add($"{path}: dedicated workers must not be accessed.");
             foreach (Match match in Regex.Matches(code, MessageSubscription))
@@ -72,21 +75,23 @@ public sealed class HostWorkerContractTests
 
         if (
             subscriptions.Count != 1
-            || subscriptions[0].Path != MainWindow
+            || subscriptions[0].Path != BrowserStartupFile
             || !Regex.IsMatch(subscriptions[0].Registration, @"^WebMessageReceived\s*\+=$")
         )
         {
             var found = string.Join(", ", subscriptions.Select(entry => $"{entry.Path}: {entry.Registration}"));
-            violations.Add($"Expected exactly one WebMessageReceived subscription in {MainWindow}. Found {subscriptions.Count}: {found}");
+            violations.Add($"Expected exactly one WebMessageReceived subscription in {BrowserStartupFile}. Found {subscriptions.Count}: {found}");
         }
 
         if (
-            mainWindowCode is null
-            || !Regex.IsMatch(mainWindowCode, @"\bvar\s+web\s*=\s*Browser\s*\.\s*CoreWebView2\s*;")
-            || !Regex.IsMatch(mainWindowCode, @"\bweb\s*\.\s*WebMessageReceived\s*\+=\s*OnWebMessageReceived\s*;")
+            startupCode is null
+            || !Regex.IsMatch(startupCode, @"\bvar\s+browser\s*=\s*new\s+WebView2\s*\(\)\s*;")
+            || !Regex.IsMatch(startupCode, @"\bBrowserHost\s*\.\s*Content\s*=\s*browser\s*;")
+            || !Regex.IsMatch(startupCode, @"\bvar\s+web\s*=\s*browser\s*\.\s*CoreWebView2\s*;")
+            || !Regex.IsMatch(startupCode, @"\bweb\s*\.\s*WebMessageReceived\s*\+=\s*OnWebMessageReceived\s*;")
         )
         {
-            violations.Add($"{MainWindow}: subscribe to OnWebMessageReceived through Browser.CoreWebView2.");
+            violations.Add($"{BrowserStartupFile}: subscribe to OnWebMessageReceived through the window's top-level WebView2.");
         }
 
         return violations;
@@ -113,10 +118,10 @@ public sealed class HostWorkerContractTests
         for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
         {
             var app = Path.Combine(folder.FullName, "src", "Deifinu.App");
-            if (File.Exists(Path.Combine(app, MainWindow)))
+            if (File.Exists(Path.Combine(app, BrowserStartupFile)))
                 return new DirectoryInfo(app);
         }
 
-        throw new FileNotFoundException($"src/Deifinu.App/{MainWindow} was not found above the test output folder.");
+        throw new FileNotFoundException($"src/Deifinu.App/{BrowserStartupFile} was not found above the test output folder.");
     }
 }

@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Text.Json;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Tests.Core;
 using Xunit;
 
 namespace Deifinu.Tests.App;
@@ -11,6 +13,7 @@ public sealed class HostBridgeTests
     private const string Source = "https://app.deifinu.local/index.html";
 
     private int _doctorRuns;
+    private int _rdfChecks;
     private Exception? _doctorFailure;
 
     [Theory]
@@ -70,6 +73,69 @@ public sealed class HostBridgeTests
         var report = ProtocolJson.ReadResult<DoctorResult>(response);
         Assert.Equal("demo", Assert.Single(report.Checks).Id);
         Assert.Equal(1, _doctorRuns);
+    }
+
+    [Fact]
+    public void TheVciReadinessCheckQueriesOnlyRdf2XmlFromTheAppOrigin()
+    {
+        using var bridge = Bridge();
+        Assert.Null(
+            bridge.Handle("https://example.com/", """{"id":"rdf","method":"host.doctor.rdf2xml"}""")
+        );
+        Assert.Equal(
+            ErrorCodes.InvalidRequest,
+            Send(bridge, "host.doctor.rdf2xml", new { path = "ignored" }).Error?.Code
+        );
+        Assert.Equal(0, _rdfChecks);
+
+        var response = Send(bridge, "host.doctor.rdf2xml");
+
+        Assert.True(response.Ok);
+        Assert.Equal("rdf2xml", ProtocolJson.ReadResult<DoctorCheck>(response).Id);
+        Assert.Equal(1, _rdfChecks);
+        Assert.Equal(0, _doctorRuns);
+    }
+
+    [Fact]
+    public void OfflineHelpReportsUnavailableWithoutALocalLauncher()
+    {
+        using var bridge = Bridge();
+
+        var response = Send(bridge, "host.help.offline");
+
+        Assert.True(response.Ok);
+        Assert.False(response.Result!.Value.GetProperty("opened").GetBoolean());
+        Assert.Equal(0, _doctorRuns);
+    }
+
+    [Fact]
+    public void OfflineHelpInvokesOnlyTheFixedLauncherForTheAppOrigin()
+    {
+        var launches = 0;
+        using var bridge = new HostBridge(
+            "1.2.3",
+            () => throw new InvalidOperationException("Help does not require doctor."),
+            openOfflineHelp: () =>
+            {
+                launches++;
+                return true;
+            }
+        );
+
+        Assert.Null(
+            bridge.Handle("https://example.com/", """{"id":"help","method":"host.help.offline"}""")
+        );
+        Assert.Equal(
+            ErrorCodes.InvalidRequest,
+            Send(bridge, "host.help.offline", new { path = "ignored" }).Error?.Code
+        );
+        Assert.Equal(0, launches);
+
+        var response = Send(bridge, "host.help.offline");
+
+        Assert.True(response.Ok);
+        Assert.True(response.Result!.Value.GetProperty("opened").GetBoolean());
+        Assert.Equal(1, launches);
     }
 
     [Fact]
@@ -286,13 +352,16 @@ public sealed class HostBridgeTests
                 path.EndsWith("/graphics/demo.png", StringComparison.Ordinal)
             );
 
-            Assert.True(
-                Send(
-                    bridge,
-                    HostMethods.ReadVciSessionFile,
-                    new { sessionId, path = "bundle.json" }
-                ).Ok
+            var manifestFile = Send(
+                bridge,
+                HostMethods.ReadVciSessionFile,
+                new { sessionId, path = "bundle.json" }
             );
+            Assert.True(manifestFile.Ok, manifestFile.Error?.Message);
+            using var manifest = JsonDocument.Parse(
+                manifestFile.Result!.Value.GetProperty("content").GetString()!
+            );
+            VciBundleAssertions.AssertProductManifest(manifest.RootElement);
             Assert.True(
                 Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = viewPath }).Ok
             );
@@ -426,11 +495,20 @@ public sealed class HostBridgeTests
     private RpcResponse Send(string message) =>
         ProtocolJson.ParseResponse(Bridge().Handle(Source, message)!);
 
-    private HostBridge Bridge() => new("1.2.3", () =>
-        {
-            _doctorRuns++;
-            return _doctorFailure is null
-                ? new DoctorResult { Checks = { new DoctorCheck { Id = "demo" } } }
-                : throw _doctorFailure;
-        });
+    private HostBridge Bridge() =>
+        new(
+            "1.2.3",
+            () =>
+            {
+                _doctorRuns++;
+                return _doctorFailure is null
+                    ? new DoctorResult { Checks = { new DoctorCheck { Id = "demo" } } }
+                    : throw _doctorFailure;
+            },
+            checkRdf2Xml: () =>
+            {
+                _rdfChecks++;
+                return new DoctorCheck { Id = "rdf2xml" };
+            }
+        );
 }

@@ -198,6 +198,57 @@ public sealed class VerifiedWorkerCacheTests : IDisposable
     }
 
     [Fact]
+    public async Task CancellationWhileWaitingForTheGateDoesNotLaunchAndAllowsRetry()
+    {
+        var cache = CreateCache();
+        var worker = Launch(cache);
+        var gatePath = Path.Combine(_cacheRoot, ".worker-cache.lock");
+
+        using (File.Open(gatePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        using (var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(250)))
+        {
+            var waiting = Task.Run(() => cache.Start<string>(
+                _ => throw new InvalidOperationException("The locked cache must not launch."),
+                cancellation.Token
+            ));
+
+            var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                waiting.WaitAsync(TimeSpan.FromSeconds(5))
+            );
+            Assert.Equal(cancellation.Token, cancelled.CancellationToken);
+        }
+
+        Assert.Equal(worker, Launch(cache));
+    }
+
+    [Fact]
+    public void CancellationBeforeReplacingACacheKeepsTheOldFilesAndCleansTheStage()
+    {
+        var normalCache = CreateCache();
+        var worker = Launch(normalCache);
+        File.WriteAllText(CachedDependency(worker), "corrupted but unchanged on cancel");
+        using var cancellation = new CancellationTokenSource();
+        var checkingCache = new VerifiedWorkerCache(_source, _cacheRoot, isWorkerActive: candidate =>
+        {
+            if (candidate == worker)
+            {
+                cancellation.Cancel();
+            }
+            return false;
+        });
+
+        Assert.ThrowsAny<OperationCanceledException>(() => checkingCache.Start<string>(
+            _ => throw new InvalidOperationException("The cancelled repair must not launch."),
+            cancellation.Token
+        ));
+
+        Assert.Equal("corrupted but unchanged on cancel", File.ReadAllText(CachedDependency(worker)));
+        Assert.Empty(Directory.GetFileSystemEntries(_cacheRoot, ".stage-*"));
+        Assert.Equal(worker, Launch(normalCache));
+        Assert.Equal(OriginalDependency, File.ReadAllText(CachedDependency(worker)));
+    }
+
+    [Fact]
     public void RepairRecoversAnOwnedInterruptedStageAndKeepsUnmarkedFolders()
     {
         var cache = CreateCache();

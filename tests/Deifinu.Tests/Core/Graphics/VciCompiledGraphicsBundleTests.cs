@@ -259,10 +259,10 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
         Assert.Empty(Directory.GetFiles(source, "*.xml", SearchOption.AllDirectories));
         using var archive = ZipFile.OpenRead(archivePath);
         using var manifest = JsonDocument.Parse(archive.GetEntry("bundle.json")!.Open());
-        Assert.Equal("0.3", manifest.RootElement.GetProperty("schemaVersion").GetString());
-        var contents = manifest.RootElement.GetProperty("contents");
+        var contents = VciBundleAssertions.AssertProductManifest(manifest.RootElement);
         Assert.Single(contents.GetProperty("screens").EnumerateArray());
         Assert.Equal(GraphicsIndex.RelativePath, contents.GetProperty("graphics").GetString());
+        Assert.False(contents.TryGetProperty("lists", out _));
         using var indexStream = archive.GetEntry(GraphicsIndex.RelativePath)!.Open();
         var index = JsonSerializer.Deserialize<GraphicsIndex>(
             indexStream,
@@ -330,7 +330,7 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
     }
 
     [Fact]
-    public void TextListsAloneUseSchema04AndJoinTranslationsByReference()
+    public void TextListsAloneJoinTranslationsByReference()
     {
         var saved = PrepareCompiledProject();
         File.Delete(Path.Combine(saved, "graphics", "imageLibrary_127.rdf"));
@@ -368,7 +368,7 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
 
         using var archive = ZipFile.OpenRead(archivePath);
         using var manifest = JsonDocument.Parse(archive.GetEntry("bundle.json")!.Open());
-        Assert.Equal("0.4", manifest.RootElement.GetProperty("schemaVersion").GetString());
+        var contents = VciBundleAssertions.AssertProductManifest(manifest.RootElement);
         Assert.Contains(
             "de-DE",
             manifest
@@ -376,10 +376,10 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
                 .EnumerateArray()
                 .Select(value => value.GetString())
         );
-        var contents = manifest.RootElement.GetProperty("contents");
         Assert.False(contents.TryGetProperty("graphics", out _));
         Assert.Equal("lists/index.json", contents.GetProperty("lists").GetString());
         using var index = JsonDocument.Parse(archive.GetEntry("lists/index.json")!.Open());
+        Assert.Equal("0.4", index.RootElement.GetProperty("schemaVersion").GetString());
         var list = index.RootElement.GetProperty("textLists").GetProperty("list-17");
         Assert.Equal(17, list.GetProperty("id").GetInt32());
         Assert.Equal(473, list.GetProperty("objectId").GetInt32());
@@ -474,9 +474,10 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
     }
 
     [Fact]
-    public void DesktopUsesTheNativeCompiledFolderAndServesIndexAndBinaryGraphics()
+    public void DesktopPreviewsAndExportsCompiledGraphicsAndLists()
     {
         var source = PrepareCompiledProject();
+        var archivePath = Path.Combine(_tool.Root, "desktop-compiled.deifinu");
         Put(
             "project/IM/HMI/I/2/Saved/graphics/graphicListLibrary.rdf",
             ListLibrary(
@@ -497,7 +498,7 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
             new VciDesktopOptions(
                 () => null,
                 () => null,
-                () => null,
+                () => archivePath,
                 PickCompiledGraphicsFolder: () => source,
                 CompiledGraphicsDecoder: _tool.CreateDecoder()
             )
@@ -534,6 +535,27 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
 
         var session = Call(bridge, HostMethods.BuildVciSession, selection);
         var sessionId = session.GetProperty("sessionId").GetGuid();
+        var manifestFile = Call(
+            bridge,
+            HostMethods.ReadVciSessionFile,
+            new { sessionId, path = "bundle.json" }
+        );
+        using var previewManifest = JsonDocument.Parse(
+            manifestFile.GetProperty("content").GetString()!
+        );
+        var saved = Call(bridge, HostMethods.ExportVciSession, selection).GetProperty("archive");
+        Assert.Equal(JsonValueKind.Null, saved.GetProperty("archiveSha256").ValueKind);
+        using var archive = ZipFile.OpenRead(archivePath);
+        using var exportManifest = JsonDocument.Parse(archive.GetEntry("bundle.json")!.Open());
+        foreach (var manifest in new[] { previewManifest, exportManifest })
+        {
+            var contents = VciBundleAssertions.AssertProductManifest(manifest.RootElement);
+            Assert.Equal(GraphicsIndex.RelativePath, contents.GetProperty("graphics").GetString());
+            Assert.Equal(ResourceListsIndex.RelativePath, contents.GetProperty("lists").GetString());
+        }
+        Assert.NotNull(archive.GetEntry(GraphicsIndex.RelativePath));
+        Assert.NotNull(archive.GetEntry(ResourceListsIndex.RelativePath));
+
         var indexResult = Call(
             bridge,
             HostMethods.ReadVciSessionFile,
@@ -548,6 +570,7 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
             new { sessionId, path = ResourceListsIndex.RelativePath }
         );
         using var listIndex = JsonDocument.Parse(lists.GetProperty("content").GetString()!);
+        Assert.Equal("0.4", listIndex.RootElement.GetProperty("schemaVersion").GetString());
         var graphicList = listIndex
             .RootElement.GetProperty("graphicLists")
             .GetProperty("MarkerState");

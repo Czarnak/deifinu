@@ -29,10 +29,43 @@ const MAX_JSON_FILE_SIZE = 16 * MIB;
 const MAX_PROJECTION_JSON_SIZE = 64 * MIB;
 const MAX_ASSET_SIZE = 32 * MIB;
 const utf8 = new TextEncoder();
+const latestBundleFormat = ["0", "5"] as const;
+const latestBundleVersion = latestBundleFormat.join(".");
+const supportedBundleVersions = new Set(["0.1", "0.2", "0.3", "0.4", latestBundleVersion]);
+const bundleVersionPattern = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u;
 
 type FileResult<T> =
   | { ok: true; value: T }
   | { ok: false; errors: string[]; sizeLimit?: true };
+
+/** Canonical decimal components compare by digit count and then by value at each position. */
+function compareDecimalComponents(left: string, right: string): number {
+  return left.length - right.length || (left === right ? 0 : left < right ? -1 : 1);
+}
+
+function validateSupportedManifest(data: unknown): ValidationResult<Bundle> {
+  const text = strings.bundleErrors;
+  if (typeof data !== "object" || data === null || !Object.hasOwn(data, "schemaVersion")) {
+    return { ok: false, errors: [text.formatMissing] };
+  }
+  const version = (data as { schemaVersion: unknown }).schemaVersion;
+  const format = typeof version === "string" && bundleVersionPattern.exec(version);
+  if (!format) {
+    return { ok: false, errors: [text.formatMalformed(latestBundleVersion)] };
+  }
+  const [encountered, major = "0", minor = "0"] = format;
+  if (supportedBundleVersions.has(encountered)) return validateBundleManifest(data);
+
+  const newer = (compareDecimalComponents(major, latestBundleFormat[0]) ||
+    compareDecimalComponents(minor, latestBundleFormat[1])) > 0;
+  const displayedVersion = encountered.length <= 96 ? encountered : `${encountered.slice(0, 95)}…`;
+  return {
+    ok: false,
+    errors: [newer
+      ? text.formatNewer(displayedVersion, latestBundleVersion)
+      : text.formatOlder(displayedVersion, latestBundleVersion)],
+  };
+}
 
 /** Reads one JSON file and validates it; every error line starts with the file's path in the bundle. */
 async function readJsonFile<T>(
@@ -295,7 +328,7 @@ export async function readBundle(
   const manifest = await readJsonFile(
     manifestEntry,
     MANIFEST,
-    validateBundleManifest,
+    validateSupportedManifest,
   );
   if (!manifest.ok) return manifest;
 

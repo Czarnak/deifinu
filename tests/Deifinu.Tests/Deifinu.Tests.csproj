@@ -44,6 +44,7 @@
     <Compile Include="..\..\src\Deifinu.App\Bridge\*.cs" Link="AppBridge\%(Filename)%(Extension)" />
     <Compile Include="..\..\src\Deifinu.App\Updates\*.cs" Link="AppUpdates\%(Filename)%(Extension)" />
     <Compile Include="..\..\src\Deifinu.App\Installation\*.cs" Link="AppInstallation\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Deifinu.App\Startup\ViewerStartup.cs" Link="AppStartup\ViewerStartup.cs" />
     <Compile Include="..\..\src\Deifinu.App\DesktopUpdateStartup.cs" Link="AppUpdates\DesktopUpdateStartup.cs" />
     <EmbeddedResource
       Include="..\..\src\Deifinu.App\DesktopMessages.resx"

@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Deifinu.Cli;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Vci;
 using Xunit;
@@ -56,10 +58,7 @@ public sealed class VciSessionDocumentTests : IDisposable
         using var manifest = JsonDocument.Parse(
             File.ReadAllBytes(Path.Combine(output, "bundle.json"))
         );
-        var bundle = manifest.RootElement;
-        Assert.Equal("0.2", bundle.GetProperty("schemaVersion").GetString());
-        Assert.Equal("V21.1", bundle.GetProperty("source").GetProperty("tiaVersion").GetString());
-        var contents = bundle.GetProperty("contents");
+        var contents = VciBundleAssertions.AssertProductManifest(manifest.RootElement);
         var screen = Assert.Single(contents.GetProperty("screens").EnumerateArray()).GetString()!;
         var source = Assert.Single(contents.GetProperty("sources").EnumerateArray()).GetString()!;
         Assert.Contains(screen, result.Entries);
@@ -523,4 +522,23 @@ public sealed class VciSessionDocumentTests : IDisposable
     }
 
     public void Dispose() => _temp.Delete(recursive: true);
+}
+
+internal static class VciBundleAssertions
+{
+    public static JsonElement AssertProductManifest(JsonElement manifest)
+    {
+        Assert.Equal("0.5", manifest.GetProperty("schemaVersion").GetString());
+        Assert.Equal("V21.1", manifest.GetProperty("source").GetProperty("tiaVersion").GetString());
+        var producer = manifest.GetProperty("producer");
+        Assert.Equal(2, producer.EnumerateObject().Count());
+        Assert.Equal("Deifinu", producer.GetProperty("name").GetString());
+        var productVersion = typeof(CliApp)
+            .Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
+            .InformationalVersion.Split('+')[0];
+        Assert.Equal(productVersion, producer.GetProperty("version").GetString());
+        var contents = manifest.GetProperty("contents");
+        Assert.NotEmpty(contents.GetProperty("sources").EnumerateArray());
+        return contents;
+    }
 }

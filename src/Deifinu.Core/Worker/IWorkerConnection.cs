@@ -22,4 +22,10 @@ public interface IWorkerConnectionFactory
 {
     /// <exception cref="WorkerCrashedException">The worker cannot be started.</exception>
     IWorkerConnection Start();
+
+    IWorkerConnection Start(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Start();
+    }
 }

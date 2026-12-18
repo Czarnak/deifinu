@@ -223,6 +223,17 @@ internal sealed class TiaLiveBridge(
         }
     }
 
+    internal bool HasCurrentAttachment
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _attachmentState == TiaAttachmentState.Attached;
+            }
+        }
+    }
+
     public RpcResponse Disconnect(RpcRequest request) => Respond(request, () =>
         {
             RequireNoParams(request);

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Deifinu.Core.Faceplates;
@@ -451,18 +452,19 @@ public sealed class VciSessionDocument
             contents.Add("lists", ResourceListsIndex.RelativePath);
             compiledPaths.Add(ResourceListsIndex.RelativePath);
         }
-        var version =
-            contents.ContainsKey("lists") ? "0.4"
-            : contents.ContainsKey("graphics") ? "0.3"
-            : "0.2";
+        var productVersion = typeof(VciSessionDocument)
+            .Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion
+            ?? throw new InvalidOperationException("The product version is missing from this build.");
         WriteJson(
             stage,
             manifestPath,
             new
             {
-                SchemaVersion = version,
+                SchemaVersion = "0.5",
                 Name = "Unified VCI session",
                 CreatedAt = DateTimeOffset.UtcNow,
+                Producer = new { Name = "Deifinu", Version = productVersion.Split('+', 2)[0] },
                 Source = new
                 {
                     TiaVersion = "V21.1",

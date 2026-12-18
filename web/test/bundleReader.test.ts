@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   entriesFromDataTransfer,
   entriesFromFileList,
@@ -6,6 +6,7 @@ import {
 } from "../src/bundle";
 import type { DroppedEntry } from "../src/bundle/fromDrop";
 import type { Bundle } from "../src/generated/types";
+import * as bundleValidators from "../src/schema/validate";
 import { exampleEntries, memoryEntries } from "./helpers";
 
 function withFile(
@@ -158,6 +159,80 @@ describe("readBundle", () => {
     );
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatch(/^bundle\.json: not valid JSON \(.+\)$/);
+  });
+
+  it.each([
+    "0.6",
+    "0.9",
+    "0.10",
+    "1.0",
+    "90071992547409931234567890.0",
+    "0.90071992547409931234567890",
+  ])("rejects future format %s before manifest validation or dependent reads", async (schemaVersion) => {
+    const validate = vi.spyOn(bundleValidators, "validateBundleManifest");
+    const dependent = {
+      path: "scenarios/future.json",
+      byteLength: vi.fn(() => Promise.resolve(1)),
+      read: vi.fn(() => Promise.resolve("{")),
+      readBytes: vi.fn(() => Promise.resolve(new Uint8Array([0x7b]))),
+    };
+    try {
+      const entries = memoryEntries({
+        "bundle.json": JSON.stringify({ schemaVersion, contents: { scenarios: [dependent.path] } }),
+      });
+      const result = await readBundle([...entries, dependent]);
+      if (result.ok) throw new Error("expected the future bundle to be rejected");
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]).toContain("bundle.json");
+      expect(result.errors[0]).toContain(schemaVersion);
+      expect(result.errors[0]).toContain("0.5");
+      expect(result.errors[0]).toMatch(/update.*Deifinu/i);
+      expect(validate).not.toHaveBeenCalled();
+      expect(dependent.byteLength).not.toHaveBeenCalled();
+      expect(dependent.read).not.toHaveBeenCalled();
+      expect(dependent.readBytes).not.toHaveBeenCalled();
+    } finally {
+      validate.mockRestore();
+    }
+  });
+
+  it("reports a missing manifest format", async () => {
+    const errors = await expectErrors({ "bundle.json": "{}" });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/schemaVersion|format version/i);
+    expect(errors[0]).toMatch(/missing|required/i);
+  });
+
+  it.each([null, 0.6, "0.6.0", " 0.6", "0.06", "1e2.0"])(
+    "reports a malformed manifest format (%j)",
+    async (schemaVersion) => {
+      const errors = await expectErrors({ "bundle.json": JSON.stringify({ schemaVersion }) });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(/schemaVersion|format version/i);
+      expect(errors[0]).toMatch(/invalid|malformed|must be/i);
+      expect(errors[0]).not.toMatch(/update.*Deifinu/i);
+    },
+  );
+
+  it("reports an unsupported older format without suggesting an update", async () => {
+    const errors = await expectErrors({ "bundle.json": '{"schemaVersion":"0.0"}' });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("0.0");
+    expect(errors[0]).toMatch(/unsupported|not supported|older/i);
+    expect(errors[0]).not.toMatch(/update.*Deifinu/i);
+  });
+
+  it("checks the manifest JSON size limit before reading the format", async () => {
+    const entry = {
+      path: "bundle.json",
+      byteLength: () => Promise.resolve(16 * 1024 * 1024 + 1),
+      read: vi.fn(() => Promise.resolve('{"schemaVersion":"0.6"}')),
+    };
+    expect(await readBundle([entry])).toMatchObject({
+      ok: false,
+      errors: ["bundle.json: JSON exceeds the 16 MiB file limit"],
+    });
+    expect(entry.read).not.toHaveBeenCalled();
   });
 
   it("reports schema errors in bundle.json with the file name", async () => {

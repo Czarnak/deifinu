@@ -232,6 +232,53 @@ public sealed class WorkerClientTests
     }
 
     [Fact]
+    public async Task CancellationWhileStartingInterruptsTheFactory()
+    {
+        var factory = new CancellableStartFactory();
+        using var client = new WorkerClient(factory);
+        using var cancellation = new CancellationTokenSource();
+        var ping = Task.Run(() => client.PingAsync(cancellation.Token));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            var finished = await Task.WhenAny(factory.Starting.Task, ping).WaitAsync(timeout.Token);
+            if (finished == ping)
+            {
+                await ping;
+            }
+            Assert.Same(factory.Starting.Task, finished);
+
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ping.WaitAsync(timeout.Token));
+            Assert.True(ping.IsCanceled);
+        }
+        finally
+        {
+            cancellation.Cancel();
+        }
+    }
+
+    private sealed class CancellableStartFactory : IWorkerConnectionFactory
+    {
+        public TaskCompletionSource Starting { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IWorkerConnection Start() => throw new InvalidOperationException("Startup needs a token.");
+
+        public IWorkerConnection Start(CancellationToken cancellationToken)
+        {
+            Starting.SetResult();
+            if (!cancellationToken.WaitHandle.WaitOne(TimeSpan.FromSeconds(10)))
+            {
+                throw new TimeoutException("Timed out waiting for startup cancellation.");
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new InvalidOperationException("Startup continued after cancellation.");
+        }
+    }
+
+    [Fact]
     public async Task CancellationWhileWaitingKillsTheWorker()
     {
         using var factory = new ScriptedWorkerFactory(

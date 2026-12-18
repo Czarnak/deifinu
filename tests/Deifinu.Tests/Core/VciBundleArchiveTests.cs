@@ -32,8 +32,10 @@ public sealed class VciBundleArchiveTests : IDisposable
         );
         using var archive = ZipFile.OpenRead(output);
         using var manifest = JsonDocument.Parse(archive.GetEntry("bundle.json")!.Open());
-        Assert.Equal("0.2", manifest.RootElement.GetProperty("schemaVersion").GetString());
-        var paths = manifest.RootElement.GetProperty("contents").GetProperty("screens");
+        var contents = VciBundleAssertions.AssertProductManifest(manifest.RootElement);
+        Assert.False(contents.TryGetProperty("graphics", out _));
+        Assert.False(contents.TryGetProperty("lists", out _));
+        var paths = contents.GetProperty("screens");
         Assert.NotNull(archive.GetEntry(Assert.Single(paths.EnumerateArray()).GetString()!));
 
         var source = archive.GetEntry("source/" + SourcePath);

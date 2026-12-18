@@ -190,9 +190,9 @@ set of screens without TIA Portal. Its manifest is `bundle.json`:
 }
 ```
 
-- Schemas live in `schema/` (`$id` base `https://deifinu.dev/schema/v0/`): `bundle.schema.json`,
-  `scenario.schema.json` and shared definitions in `common.schema.json`. Relative paths use forward slashes and may
-  not contain `..` or start with `/`.
+- The schemas in `schema/` use the `$id` base `https://czarnak.github.io/deifinu/schema/v0/`.
+  `bundle.schema.json` and `scenario.schema.json` reference shared definitions in `common.schema.json`.
+  Relative paths use forward slashes and may not contain `..` or start with `/`.
 - A **scenario** is a named set of tag values: `{"schemaVersion":"0.1","name","description"?,"values":{"Demo.Motor1.Running":true}}`.
 - Schema 0.2 bundles carry projected screens, embedded faceplates, verbatim VCI sources and an inventory report.
   Schema 0.3 adds a project graphics index at `contents.graphics`. Versions 0.1 and 0.2 remain readable.
@@ -323,9 +323,11 @@ and numeric I/O field values. Explicit alignment and supported bindings take pre
 
 The compiled-folder exporter reuses the graphics converter to decode the device's text and graphic list libraries
 and localized text resources. It resolves named list references from screens and element IDs from faceplates.
-When any lists are present, the bundle uses schema 0.4 and declares `lists/index.json`. The index stores list modes,
-entry conditions and defaults. Text values are keyed by locale. Graphic entries reference images by their graphics
-index name. Bundles at 0.2 and 0.3 remain readable. Export warnings identify missing compiled resources.
+Every new VCI export uses bundle format 0.5 with producer name and product version. Graphics and lists are
+independently optional. When lists are present, the manifest declares `lists/index.json` in lists index format 0.4.
+The index stores list modes, entry conditions and defaults. Text values are keyed by locale. Graphic entries reference
+images by their graphics index name. Legacy bundle formats 0.1–0.4 remain readable. Export warnings identify missing
+compiled resources.
 
 At render time, list bindings use the simulated tag value to choose an entry. Symbolic I/O fields and text bindings
 also use the viewer language for localization. Missing entries or graphics surface in Problems.

@@ -2,11 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { rememberDesktopArchive } from "../scripts/archiveTrust";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
-import {
-  getDoctorReport,
-  type DoctorCheck,
-  type HostTransport,
-} from "../transport";
+import { strings } from "../strings";
+import type { DoctorCheck, HostTransport } from "../transport";
+import { getRdf2XmlCheck } from "../transport/hostApi";
 import {
   buildVciSession,
   clearCompiledGraphicsFolder,
@@ -20,10 +18,12 @@ import {
 } from "../transport/vciSession";
 import type { TiaRead } from "../transport/tiaLive";
 import { ReadFromTia } from "./ReadFromTia";
+import type { SystemCheckFeature } from "./SystemCheck";
 import { VciRegistryControls } from "./VciRegistryControls";
 import "./openVciWorkspace.css";
 
 const EMPTY_SELECTION: VciSelection = { selected: [], excluded: [] };
+const rdf2xmlText = strings.systemCheck.rdf2xml;
 
 type Preview =
   | { workspaceId: string; selection: VciSelection; plan: VciSessionPlan }
@@ -33,12 +33,18 @@ interface OpenVciWorkspaceProps {
   transport: HostTransport;
   onOpen: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean) => Promise<void>;
   onWorkspaceChange: () => void;
+  hasLiveCheckIssue?: boolean;
+  cachedRdf2xml?: DoctorCheck | undefined;
+  onShowSystemCheck?: (feature: SystemCheckFeature, opener: HTMLButtonElement) => void;
 }
 
 export function OpenVciWorkspace({
   transport,
   onOpen,
   onWorkspaceChange,
+  hasLiveCheckIssue = false,
+  cachedRdf2xml,
+  onShowSystemCheck,
 }: OpenVciWorkspaceProps) {
   const [workspace, setWorkspace] = useState<VciWorkspace | null>(null);
   const [selection, setSelection] = useState(EMPTY_SELECTION);
@@ -54,20 +60,17 @@ export function OpenVciWorkspace({
     useState<Awaited<ReturnType<typeof exportVciSession>>>(null);
   const [compiledFolder, setCompiledFolder] = useState<string | null>(null);
   const activeWorkspace = useRef({ id: "", live: false, revision: 0 });
-  const [toolCheck, setToolCheck] = useState<
+  const [workspaceToolCheck, setToolCheck] = useState<
     DoctorCheck | "checking" | "unavailable"
   >("checking");
+  const toolCheck = cachedRdf2xml ?? workspaceToolCheck;
 
   useEffect(() => {
-    if (!workspace) return;
+    if (!workspace || cachedRdf2xml) return;
     let active = true;
-    void getDoctorReport(transport).then(
-      (report) => {
-        if (active)
-          setToolCheck(
-            report.checks?.find((check) => check.id === "rdf2xml") ??
-              "unavailable",
-          );
+    void getRdf2XmlCheck(transport).then(
+      (check) => {
+        if (active) setToolCheck(check ?? "unavailable");
       },
       () => {
         if (active) setToolCheck("unavailable");
@@ -76,7 +79,7 @@ export function OpenVciWorkspace({
     return () => {
       active = false;
     };
-  }, [workspace, transport]);
+  }, [workspace, transport, cachedRdf2xml]);
 
   useEffect(() => {
     if (!workspace || selection.selected.length === 0) return;
@@ -288,6 +291,13 @@ export function OpenVciWorkspace({
         onWorkspaceOffline={makeWorkspaceOffline}
         onRead={openRead}
       />
+      {hasLiveCheckIssue && onShowSystemCheck && (
+        <button type="button" className="system-check-link"
+          onClick={(event) => onShowSystemCheck("live", event.currentTarget)}
+        >
+          {strings.systemCheck.checkLiveRequirements}
+        </button>
+      )}
       <VciRegistryControls transport={transport} />
       {error && (
         <p role="alert" className="alert">
@@ -333,13 +343,21 @@ export function OpenVciWorkspace({
                 </button>
               )}
             </div>
-            <small id="vci-rdf2xml-check" className="muted">
+            <small id="vci-rdf2xml-check" role="status" className="muted">
               {toolCheck === "checking"
-                ? "Checking RDF2XML…"
+                ? rdf2xmlText.checking
                 : toolCheck === "unavailable"
-                  ? "RDF2XML check unavailable."
-                  : `RDF2XML ${toolCheck.status === "pass" ? "available" : "unavailable"}. ${toolCheck.detail}`}
+                  ? rdf2xmlText.unavailable
+                  : rdf2xmlText.result(toolCheck.status === "pass", toolCheck.detail)}
             </small>
+            {onShowSystemCheck && toolCheck !== "checking" &&
+              (toolCheck === "unavailable" || toolCheck.status !== "pass") && (
+                <button type="button" className="system-check-link"
+                  onClick={(event) => onShowSystemCheck("compiled", event.currentTarget)}
+                >
+                  {strings.systemCheck.checkCompiledRequirements}
+                </button>
+              )}
             {compiledFolder &&
               (busy === "building" || busy === "exporting") && (
                 <p role="status">Reading compiled screens and graphics…</p>

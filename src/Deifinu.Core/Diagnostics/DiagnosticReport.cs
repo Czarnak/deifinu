@@ -188,6 +188,12 @@ public sealed class DiagnosticReport
                 or ErrorCodes.OpennessAccessDenied
                 or ErrorCodes.ProjectNotVisible
                 or ErrorCodes.ProjectModified
+                or ViewerStartupErrorCodes.RuntimeMissing
+                or ViewerStartupErrorCodes.RuntimeIncompatible
+                or ViewerStartupErrorCodes.ProfileInaccessible
+                or ViewerStartupErrorCodes.AssetsMissing
+                or ViewerStartupErrorCodes.InitializationTimedOut
+                or ViewerStartupErrorCodes.InitializationFailed
             ? errorCode
             : null;
 }
