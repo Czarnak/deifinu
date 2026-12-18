@@ -70,7 +70,7 @@ describe("bundle manifest validation", () => {
 
   it("reports a wrong schema version", () => {
     expect(bundleErrors((b) => (b.schemaVersion = "1.0"))).toContain(
-      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4"',
+      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4", "0.5"',
     );
   });
 
@@ -106,6 +106,37 @@ describe("bundle manifest validation", () => {
     files.graphics = "graphics/index.json";
     expect(validateBundleManifest(bundle).ok).toBe(true);
     bundle.schemaVersion = "0.3";
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+  });
+
+  it("keeps V21 and the original file restrictions for 0.1", () => {
+    expect(bundleErrors((bundle) => {
+      (bundle.source as Json).tiaVersion = "V21.1";
+    })).toContain('source.tiaVersion: must be "V21"');
+
+    for (const [field, value] of Object.entries({
+      sources: [],
+      inventory: "inventory.json",
+      resources: [],
+      graphics: "graphics/index.json",
+      lists: "lists/index.json",
+    })) {
+      expect(bundleErrors((bundle) => { contents(bundle)[field] = value; })).not.toHaveLength(0);
+    }
+  });
+
+  it.each(["0.1", "0.2", "0.3", "0.4"])("keeps producer out of legacy bundle %s", (version) => {
+    const bundle = clone(exampleBundle);
+    bundle.schemaVersion = version;
+    if (version !== "0.1") {
+      (bundle.source as Json).tiaVersion = "V21.1";
+      contents(bundle).sources = [];
+    }
+    if (version === "0.3") contents(bundle).graphics = "graphics/index.json";
+    if (version === "0.4") contents(bundle).lists = "lists/index.json";
+    expect(validateBundleManifest(bundle).ok).toBe(true);
+
+    bundle.producer = { name: "Deifinu", version: "0.1.0-rc.1" };
     expect(validateBundleManifest(bundle).ok).toBe(false);
   });
 
@@ -199,6 +230,80 @@ describe("bundle manifest validation", () => {
       ok: false,
       errors: ["(root): must be object"],
     });
+  });
+});
+
+describe("0.5 bundle manifest", () => {
+  function bundleWithProducer(): Json {
+    const bundle = clone(exampleBundle);
+    bundle.schemaVersion = "0.5";
+    (bundle.source as Json).tiaVersion = "V21.1";
+    contents(bundle).sources = [];
+    bundle.producer = { name: "Deifinu", version: "0.1.0-rc.1" };
+    return bundle;
+  }
+
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])("accepts graphics %s and lists %s independently", (graphics, lists) => {
+    const bundle = bundleWithProducer();
+    if (graphics) contents(bundle).graphics = "graphics/index.json";
+    if (lists) contents(bundle).lists = "lists/index.json";
+    expect(validateBundleManifest(bundle)).toEqual({ ok: true, value: bundle });
+  });
+
+  it.each([
+    ["graphics", "graphics/other.json"],
+    ["lists", "lists/other.json"],
+  ])("rejects a nonstandard %s index path", (field, path) => {
+    const bundle = bundleWithProducer();
+    contents(bundle)[field] = path;
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+  });
+
+  it("requires V21.1 source information and the sources list", () => {
+    const bundle = bundleWithProducer();
+    (bundle.source as Json).tiaVersion = "V21";
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+
+    (bundle.source as Json).tiaVersion = "V21.1";
+    delete contents(bundle).sources;
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+  });
+
+  it("requires producer metadata", () => {
+    const bundle = bundleWithProducer();
+    delete bundle.producer;
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+  });
+
+  it.each([
+    null,
+    { version: "0.1.0" },
+    { name: "Deifinu" },
+    { name: "", version: "0.1.0" },
+    { name: " \t", version: "0.1.0" },
+    { name: "Deifinu", version: 1 },
+    { name: "Deifinu", version: "0.1" },
+    { name: "Deifinu", version: "01.0.0" },
+    { name: "Deifinu", version: "0.1.0-rc.01" },
+    { name: "Deifinu", version: "0.1.0-rc..1" },
+    { name: "Deifinu", version: "0.1.0-rc.1\n" },
+    { name: "Deifinu", version: "0.1.0+build123" },
+    { name: "Deifinu", version: "0.1.0", commit: "badd00d" },
+  ])("rejects malformed producer metadata %j", (producer) => {
+    const bundle = bundleWithProducer();
+    bundle.producer = producer;
+    expect(validateBundleManifest(bundle).ok).toBe(false);
+  });
+
+  it.each(["0.1.0", "0.1.0-rc.1", "12.34.56-beta.0.01x"])("accepts product version %s", (version) => {
+    const bundle = bundleWithProducer();
+    bundle.producer = { name: "Deifinu", version };
+    expect(validateBundleManifest(bundle).ok).toBe(true);
   });
 });
 

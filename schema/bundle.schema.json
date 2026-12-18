@@ -42,10 +42,11 @@
       "type": ["string", "null"],
       "minLength": 1
     },
+    "producer": { "$ref": "#/$defs/producer" },
     "contents": { "$ref": "#/$defs/contents" }
   },
   "if": {
-    "properties": { "schemaVersion": { "enum": ["0.2", "0.3", "0.4"] } },
+    "properties": { "schemaVersion": { "enum": ["0.2", "0.3", "0.4", "0.5"] } },
     "required": ["schemaVersion"]
   },
   "then": {
@@ -104,13 +105,46 @@
         }
       },
       "else": {
-        "properties": {
-          "contents": { "type": "object", "properties": { "lists": false } }
+        "if": { "properties": { "schemaVersion": { "enum": ["0.1", "0.2", "0.3"] } } },
+        "then": {
+          "properties": {
+            "contents": { "type": "object", "properties": { "lists": false } }
+          }
         }
       }
+    },
+    {
+      "if": {
+        "properties": { "schemaVersion": { "const": "0.5" } },
+        "required": ["schemaVersion"]
+      },
+      "then": {
+        "properties": { "producer": true },
+        "required": ["producer"]
+      },
+      "else": { "properties": { "producer": false } }
     }
   ],
   "$defs": {
+    "producer": {
+      "title": "BundleProducer",
+      "description": "Product that exported the bundle.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": {
+          "description": "Product name.",
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "version": {
+          "description": "Canonical product release or prerelease version.",
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){2}(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$"
+        }
+      }
+    },
     "source": {
       "title": "BundleSource",
       "description": "Where the bundle was read from.",
@@ -180,11 +214,11 @@
           "uniqueItems": true
         },
         "graphics": {
-          "description": "Path to the device graphics index in a 0.3 or 0.4 bundle.",
+          "description": "Path to the device graphics index.",
           "const": "graphics/index.json"
         },
         "lists": {
-          "description": "Path to the device text and graphic list index in a 0.4 bundle.",
+          "description": "Path to the device text and graphic list index.",
           "const": "lists/index.json"
         }
       }
