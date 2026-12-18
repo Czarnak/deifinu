@@ -1,5 +1,12 @@
+import { useEffect, useState } from "react";
 import type { DoctorState } from "../store";
 import { strings } from "../strings";
+import {
+  copyDiagnostics,
+  isDiagnosticReportingEnabled,
+  reportProblem,
+} from "../transport/hostApi";
+import type { HostTransport } from "../transport";
 
 const text = strings.systemCheck;
 
@@ -11,8 +18,60 @@ function statusMessage(state: DoctorState): string {
   return text.finished(count("fail"), count("warn"));
 }
 
+function DiagnosticActions({ transport }: { transport: HostTransport }) {
+  const [reportingHost, setReportingHost] = useState<HostTransport | null>(null);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void isDiagnosticReportingEnabled(transport).then(
+      (enabled) => {
+        if (active) setReportingHost(enabled ? transport : null);
+      },
+      () => {
+        if (active) setReportingHost(null);
+      },
+    );
+    return () => { active = false; };
+  }, [transport]);
+
+  async function run(action: "copy" | "report"): Promise<void> {
+    const copying = action === "copy";
+    setPending(true);
+    setNotice(copying ? text.copyingDiagnostics : text.preparingReport);
+    try {
+      if (copying) {
+        setNotice(await copyDiagnostics(transport) ? text.diagnosticsCopied : text.diagnosticsCopyFailed);
+      } else {
+        setNotice(text.reportOutcome[await reportProblem(transport)]);
+      }
+    } catch {
+      setNotice(copying ? text.diagnosticsCopyFailed : text.reportOutcome.unavailable);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="system-check-actions">
+        <button type="button" disabled={pending} onClick={() => void run("copy")}>
+          {text.copyDiagnostics}
+        </button>
+        {reportingHost === transport && (
+          <button type="button" disabled={pending} onClick={() => void run("report")}>
+            {text.reportProblem}
+          </button>
+        )}
+      </div>
+      <div role="status">{notice}</div>
+    </>
+  );
+}
+
 /** The desktop app's `host.doctor` results: what this computer is ready for and how to fix the rest. */
-export function SystemCheck({ state }: { state: DoctorState }) {
+export function SystemCheck({ state, transport }: { state: DoctorState; transport?: HostTransport }) {
   return (
     <section aria-labelledby="system-check-heading">
       <h2 id="system-check-heading">{text.heading}</h2>
@@ -37,6 +96,7 @@ export function SystemCheck({ state }: { state: DoctorState }) {
           ))}
         </ul>
       )}
+      {transport?.mode === "desktop" && <DiagnosticActions transport={transport} />}
     </section>
   );
 }

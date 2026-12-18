@@ -449,6 +449,30 @@ sources, generated DLLs in `ref/`) that expose only the API surface Deifinu uses
 the committed stub DLLs match their sources. Siemens binaries are never redistributed. Local builds without the stub
 flag automatically use the installed TIA Portal V21.1 assemblies when the matching references are available.
 
+## Desktop update feeds
+
+Each `releases.<channel>.json` Velopack index is paired with a `deifinu-updates.<channel>.json` packaging manifest. Version 1 of the manifest has five fields.
+
+| Field | Value |
+| --- | --- |
+| `schemaVersion` | Integer `1` |
+| `packageId` | `DeifinuDesktop` |
+| `channel` | `stable` for final releases or `beta` for prereleases |
+| `runtimeIdentifier` | `win-x64` |
+| `indexSha256` | SHA-256 of the exact Velopack index bytes as 64 hexadecimal digits |
+
+The packaging step verifies the package identity, version, channel, runtime, size and digest of each index entry before writing the manifest. A local folder pairs the manifest with its cumulative index. A GitHub release pairs it with the index for that release alone. Publish the manifest after the packages and index are in place, and include it in the release checksums. If the index changes, regenerate the manifest from the final index bytes.
+
+Dispatch the **Release candidate** workflow from `main` for an `-rc.N` version. It requires successful CI and Visual runs for the dispatched commit and retains the verified packages, feed, checksums, and build evidence as a workflow artifact. The default dry run ends after artifact retention. Set `dry_run` to `false` to allow creation of a private prerelease draft for that commit. Set `generate_delta` to `false` for the first candidate in a release acceptance pair.
+
+If Upload is interrupted, rerun the failed job against its original Build artifact and use the logged release ID to identify the draft. Upload resumes only missing assets after verifying the pending tag, draft identity, target commit, release notes, and digests of the existing assets. An identical completed draft passes verification without another upload. A conflict requires inspection of the original artifact and draft before another attempt.
+
+The desktop verifies the pairing before showing a full-package offer. It trusts the folder the user selected or the fixed GitHub repository. Downloads go into a separate cache and are checked against the selected index entry and the package's own manifest. Before an update can be applied, the desktop rechecks the cached file and the current source, prerelease preference and installed version.
+
+Desktop and CLI sessions hold activity leases for their installation or portable folder. The desktop reserves its host and checks the other processes before a restart. A headless desktop process then waits for the originating desktop to exit before it invokes Velopack with the exact verified package. The persisted handoff identifies the participants by process ID and start time so ordinary launches remain blocked through the directory swap. This waiting step keeps Velopack's native wait timeout away from the original desktop session.
+
+For verified per-user installations, Setup's desktop hooks add the directory containing `deifinu-cli.exe` to the user PATH and remove the entry when they can still identify it as their own. The ownership journal lives in the roaming settings folder because Velopack repair can replace the whole installation root. The hooks preserve existing entries and the registry value type. Portable and development paths leave the user PATH alone.
+
 ## Risks
 
 | Risk                                                                                                                        | Mitigation                                                                                                                           |

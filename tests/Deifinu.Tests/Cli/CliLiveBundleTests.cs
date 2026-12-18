@@ -1,6 +1,7 @@
 using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
 using Deifinu.Tests.Core;
 using Xunit;
 
@@ -17,6 +18,7 @@ public sealed class CliLiveBundleTests : IDisposable
     private readonly List<HmiExportParams> _exports = [];
     private readonly HashSet<string> _noFiles = new(StringComparer.Ordinal);
     private bool _mainReferencesOther;
+    private string ManagedRoot => Path.Combine(_root.FullName, "workspaces");
 
     public CliLiveBundleTests()
     {
@@ -158,6 +160,8 @@ public sealed class CliLiveBundleTests : IDisposable
 
         Assert.Equal(0, code);
         var call = Assert.Single(_exports);
+        Assert.StartsWith(ManagedRoot + Path.DirectorySeparatorChar, call.WorkFolder);
+        Assert.Empty(Directory.EnumerateDirectories(ManagedRoot));
         Assert.Equal("HMI_RT_1", call.Device);
         Assert.Equal(["Main"], call.Screens);
         Assert.True(File.Exists(Path.Combine(export, "Panel_1", "Screens", "Main.screen.hmi.yml")));
@@ -305,6 +309,35 @@ public sealed class CliLiveBundleTests : IDisposable
         Assert.False(Directory.Exists(destination));
     }
 
+    [Fact]
+    public async Task KeepExportCannotUseTheReservedWorkspaceRoot()
+    {
+        var destination = Path.Combine(_root.FullName, "bundle");
+        var export = Path.Combine(ManagedRoot, "keep");
+
+        var code = await Run(
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--device",
+            "HMI_RT_1",
+            destination,
+            "--keep-export",
+            export
+        );
+
+        Assert.Equal(1, code);
+        Assert.Contains(
+            "Choose an output path outside Deifinu's temporary workspace folder.",
+            _error.ToString()
+        );
+        Assert.Equal(0, _workers.Starts);
+        Assert.False(Directory.Exists(destination));
+        Assert.False(Directory.Exists(export));
+    }
+
     public void Dispose()
     {
         _workers.Dispose();
@@ -312,5 +345,11 @@ public sealed class CliLiveBundleTests : IDisposable
     }
 
     private Task<int> Run(params string[] args) =>
-        new CliApp(() => new(), _workers, _output, _error).RunAsync(args);
+        new CliApp(
+            () => new(),
+            _workers,
+            _output,
+            _error,
+            workspaces: new TemporaryWorkspaceStore(ManagedRoot)
+        ).RunAsync(args);
 }

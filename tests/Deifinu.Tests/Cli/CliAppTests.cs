@@ -3,6 +3,8 @@ using System.Text.Json;
 using Deifinu.Cli;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
+using Deifinu.Core.Worker;
 using Deifinu.Tests.Core;
 using Deifinu.Worker.Dispatch;
 using Xunit;
@@ -90,7 +92,19 @@ public sealed class CliAppTests : IDisposable
                 source
             );
 
-            Assert.Equal(0, await Run("vci", "inventory", workspace.FullName, "--json"));
+            var paths = ApplicationPaths.Resolve(
+                ApplicationMode.Development,
+                Path.Combine(workspace.FullName, "local"),
+                Path.Combine(workspace.FullName, "roaming")
+            );
+            var worker = ProcessWorkerConnectionFactory.ForApplication(
+                paths,
+                Path.Combine(workspace.FullName, "app")
+            );
+            var app = new CliApp(() => _doctor, worker, _output, _error);
+
+            Assert.False(Directory.Exists(paths.WorkerRoot));
+            Assert.Equal(0, await app.RunAsync(["vci", "inventory", workspace.FullName, "--json"]));
 
             using var json = JsonDocument.Parse(_output.ToString());
             var inventory = json.RootElement.GetProperty("inventory");
@@ -101,7 +115,7 @@ public sealed class CliAppTests : IDisposable
             Assert.DoesNotContain("SyntheticScreen", _output.ToString());
             Assert.DoesNotContain("SyntheticContent", _output.ToString());
             Assert.Empty(_error.ToString());
-            Assert.Equal(0, _workers.Starts);
+            Assert.False(Directory.Exists(paths.WorkerRoot));
         }
         finally
         {
@@ -238,6 +252,40 @@ public sealed class CliAppTests : IDisposable
         Assert.Contains("openness_unavailable", _error.ToString());
         Assert.Contains("Openness is missing.", _error.ToString());
         Assert.Empty(_output.ToString());
+    }
+
+    [Theory]
+    [InlineData("add")]
+    [InlineData("select")]
+    public async Task FaceplateRegistryInLeasedWorkspaceCanBeListedButNotModified(string command)
+    {
+        var root = Directory.CreateTempSubdirectory("deifinu-cli-registry-");
+        try
+        {
+            var workspaces = new TemporaryWorkspaceStore(Path.Combine(root.FullName, "workspaces"));
+            using var lease = workspaces.Open();
+            var registry = Path.Combine(lease.Payload.FullName, "registry");
+            var app = new CliApp(() => _doctor, _workers, _output, _error, workspaces: workspaces);
+
+            Assert.Equal(0, await app.RunAsync(["faceplates", "list", registry]));
+            Assert.Contains("Registry registry: 0 entries.", _output.ToString());
+            Assert.Empty(_error.ToString());
+
+            string[] arguments =
+                command == "add"
+                    ? ["faceplates", "add", registry, Path.Combine(root.FullName, "capture")]
+                    : ["faceplates", "select", registry, "Demo_V_1_0", "hash"];
+            Assert.Equal(1, await app.RunAsync(arguments));
+            Assert.Contains(
+                "Choose an output path outside Deifinu's temporary workspace folder.",
+                _error.ToString()
+            );
+            Assert.False(Directory.Exists(registry));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 
     public void Dispose() => _workers.Dispose();

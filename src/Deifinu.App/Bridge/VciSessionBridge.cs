@@ -4,6 +4,7 @@ using System.Threading;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
 
 namespace Deifinu.App.Bridge;
@@ -16,8 +17,11 @@ internal sealed record LiveWorkspaceTarget(
 );
 
 /// <summary>Opens one native-picked workspace and serves the renderable bundle entries to the app origin.</summary>
-internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptions? options)
-    : IDisposable
+internal sealed class VciSessionBridge(
+    Func<string?> pickFolder,
+    VciDesktopOptions? options,
+    TemporaryWorkspaceStore? workspaces = null
+) : IDisposable
 {
     private const int MaximumTextBytes = 16 * 1024 * 1024;
     private const int MaximumGraphicBytes = 32 * 1024 * 1024;
@@ -25,10 +29,16 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
     private readonly object _gate = new();
     private readonly object _viewerGate = new();
     private readonly CancellationTokenSource _closing = new();
-    private readonly VciRegistrySelection _registry = new(options?.DefaultRegistryFile);
+    private readonly TemporaryWorkspaceStore _workspaces = workspaces
+        ?? TemporaryWorkspaceStore.Default;
+    private readonly VciRegistrySelection _registry = new(
+        options?.DefaultRegistryFile,
+        (workspaces ?? TemporaryWorkspaceStore.Default).IsInternalDestination
+    );
     private int _picking;
     private int _closeStarted;
-    private DirectoryInfo? _temporaryRoot;
+    private IDisposable? _liveWorkspaceLease;
+    private TemporaryWorkspaceLease? _viewerLease;
     private Guid _workspaceId;
     private VciSessionDocument? _workspace;
     private string? _compiledFolder;
@@ -63,11 +73,36 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         }
     }
 
-    /// <summary>Makes an export from the active native attachment the current workspace.</summary>
-    public object OpenHostWorkspace(VciSessionDocument workspace, LiveWorkspaceTarget target) =>
-        Open(workspace, target);
+    public Guid? ReleaseLiveAttachment()
+    {
+        lock (_gate)
+        {
+            RequirePublication();
+            _liveAttachment = Guid.Empty;
+            _liveTarget = null;
+            if (_workspace is not { IsLive: true } workspace)
+            {
+                return null;
+            }
 
-    private object Open(VciSessionDocument workspace, LiveWorkspaceTarget? target = null)
+            _compiledFolder = null;
+            _workspace = workspace.AsOffline();
+            return _workspaceId;
+        }
+    }
+
+    /// <summary>Makes an export from the active native attachment the current workspace.</summary>
+    public object OpenHostWorkspace(
+        VciSessionDocument workspace,
+        LiveWorkspaceTarget target,
+        IDisposable? lease = null
+    ) => Open(workspace, target, lease);
+
+    private object Open(
+        VciSessionDocument workspace,
+        LiveWorkspaceTarget? target = null,
+        IDisposable? lease = null
+    )
     {
         lock (_gate)
             lock (_viewerGate)
@@ -75,16 +110,12 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 RequirePublication();
                 if (target is not null && target.Attachment != _liveAttachment)
                 {
-                    throw Invalid("The TIA Portal attachment changed during the live read.");
+                    throw Invalid(DesktopText.Get("TiaAttachmentChangedDuringRead"));
                 }
-                ClearSession();
-                _compiledFolder = null;
-                _liveTarget = target;
-                _workspace = workspace;
-                _workspaceId = Guid.NewGuid();
-                return new
+                var workspaceId = Guid.NewGuid();
+                var response = new
                 {
-                    WorkspaceId = _workspaceId,
+                    WorkspaceId = workspaceId,
                     workspace.Screens,
                     Diagnostics = target is null
                         ? workspace.Diagnostics
@@ -102,6 +133,15 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                             target.SoftwareName,
                         },
                 };
+
+                ClearSession();
+                _liveWorkspaceLease?.Dispose();
+                _liveWorkspaceLease = lease;
+                _compiledFolder = null;
+                _liveTarget = target;
+                _workspace = workspace;
+                _workspaceId = workspaceId;
+                return response;
             }
     }
 
@@ -130,7 +170,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     return new { Folder = folder is null ? null : _compiledFolder };
                 }
             },
-            "The compiled project folder could not be opened."
+            DesktopText.Get("CompiledProjectOpenFailed")
         );
 
     public RpcResponse ClearCompiledGraphicsFolder(RpcRequest request) => Respond(request, () =>
@@ -169,7 +209,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     return _registry.Snapshot();
                 }
             },
-            "The faceplate registry could not be opened."
+            DesktopText.Get("RegistryOpenFailed")
         );
 
     public RpcResponse ImportCapture(RpcRequest request) =>
@@ -191,7 +231,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     return new { Selection = _registry.Snapshot(), Import = result };
                 }
             },
-            "The faceplate capture could not be imported."
+            DesktopText.Get("FaceplateCaptureImportFailed")
         );
 
     public RpcResponse RememberRegistry(RpcRequest request) =>
@@ -206,7 +246,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     return _registry.Snapshot();
                 }
             },
-            "The default registry setting could not be saved."
+            DesktopText.Get("DefaultRegistrySaveFailed")
         );
 
     public RpcResponse ClearRegistry(RpcRequest request) => Respond(request, () =>
@@ -234,7 +274,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     return _registry.Snapshot();
                 }
             },
-            "The faceplate definition preference could not be saved."
+            DesktopText.Get("FaceplatePreferenceSaveFailed")
         );
 
     public RpcResponse Plan(RpcRequest request) => Respond(request, () =>
@@ -253,22 +293,21 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             lock (_gate)
             {
                 var workspace = GetWorkspace(selection.WorkspaceId);
-                _temporaryRoot ??= Directory.CreateTempSubdirectory("deifinu-vci-");
                 var sessionId = Guid.NewGuid();
-                var output = Path.Combine(_temporaryRoot.FullName, sessionId.ToString("N"));
                 var (compiled, compiledWarning) = Compiled(
                     workspace,
                     selection.IncludeCompiledGraphics
                 );
-                var session = workspace.Write(
-                    output,
-                    selection.Selected,
-                    selection.Excluded,
-                    _registry.Active,
-                    compiled
-                );
+                TemporaryWorkspaceLease? lease = _workspaces.Open();
                 try
                 {
+                    var session = workspace.Write(
+                        Path.Combine(lease.Payload.FullName, "viewer"),
+                        selection.Selected,
+                        selection.Excluded,
+                        _registry.Active,
+                        compiled
+                    );
                     var viewerPaths = ViewerPaths(session);
                     var entrySizes = viewerPaths.Keys.ToDictionary(
                         path => path,
@@ -279,6 +318,8 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     {
                         RequirePublication();
                         ClearSession();
+                        _viewerLease = lease;
+                        lease = null;
                         _session = session;
                         _sessionId = sessionId;
                         _viewerPaths = viewerPaths;
@@ -292,10 +333,9 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                         CompiledWarning = compiledWarning,
                     };
                 }
-                catch
+                finally
                 {
-                    RemoveOwnedDirectory(output);
-                    throw;
+                    lease?.Dispose();
                 }
             }
         });
@@ -310,21 +350,21 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 : "text";
             if (encoding is not ("text" or "base64"))
             {
-                throw Invalid("The VCI session file encoding must be text or base64.");
+                throw Invalid(DesktopText.Get("VciFileEncodingInvalid"));
             }
             lock (_viewerGate)
             {
                 if (_session is not { } session || sessionId != _sessionId)
                 {
-                    throw Invalid("The VCI session is no longer available.");
+                    throw Invalid(DesktopText.Get("VciSessionUnavailable"));
                 }
                 if (!_viewerPaths.TryGetValue(path, out var kind))
                 {
-                    throw Invalid("The requested file is not part of the VCI session view.");
+                    throw Invalid(DesktopText.Get("VciFileOutsideSession"));
                 }
                 if (kind == ViewerFileKind.Graphic && encoding != "base64")
                 {
-                    throw Invalid("The VCI session graphic requires base64 encoding.");
+                    throw Invalid(DesktopText.Get("VciGraphicRequiresBase64"));
                 }
 
                 var fullPath = Path.GetFullPath(path, session.DirectoryPath);
@@ -332,14 +372,14 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     .Replace(Path.DirectorySeparatorChar, '/');
                 if (!string.Equals(relative, path, StringComparison.Ordinal))
                 {
-                    throw Invalid("The VCI session file path is invalid.");
+                    throw Invalid(DesktopText.Get("VciFilePathInvalid"));
                 }
                 using var file = File.OpenRead(fullPath);
                 var length = file.Length;
                 var limit = kind == ViewerFileKind.Graphic ? MaximumGraphicBytes : MaximumTextBytes;
                 if (length > limit)
                 {
-                    throw Invalid("The VCI session file exceeds the viewer size limit.");
+                    throw Invalid(DesktopText.Get("VciFileTooLarge"));
                 }
                 if (encoding == "base64")
                 {
@@ -367,7 +407,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                             .Screens.Count == 0
                     )
                     {
-                        throw Invalid("Choose screens before exporting a bundle.");
+                        throw Invalid(DesktopText.Get("VciChooseScreensBeforeExport"));
                     }
                 }
                 var output = PickLocalPath(options?.PickArchivePath);
@@ -375,9 +415,13 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 {
                     return new { Archive = (object?)null };
                 }
+                if (_workspaces.IsInternalDestination(output))
+                {
+                    throw Invalid(DesktopText.Get("BundleOutsideWorkspace"));
+                }
                 if (File.Exists(output) || Directory.Exists(output))
                 {
-                    throw Invalid("Choose a new .deifinu file. The destination already exists.");
+                    throw Invalid(DesktopText.Get("BundleDestinationExists"));
                 }
 
                 lock (_gate)
@@ -410,7 +454,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     };
                 }
             },
-            "The bundle could not be exported. Check the export folder and selected data."
+            DesktopText.Get("BundleExportFailed")
         );
 
     public void PreventPublication() => _closing.Cancel();
@@ -428,13 +472,9 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                 _workspace = null;
                 _compiledFolder = null;
                 _liveTarget = null;
-                _session = null;
-                _viewerPaths.Clear();
-                if (_temporaryRoot is { } root)
-                {
-                    RemoveOwnedDirectory(root.FullName);
-                    _temporaryRoot = null;
-                }
+                ClearSession();
+                _liveWorkspaceLease?.Dispose();
+                _liveWorkspaceLease = null;
                 _closing.Dispose();
             }
     }
@@ -442,13 +482,13 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
     private VciSessionDocument GetWorkspace(Guid workspaceId) =>
         _workspace is { } workspace && workspaceId == _workspaceId
             ? workspace
-            : throw Invalid("The selected VCI workspace is no longer available.");
+            : throw Invalid(DesktopText.Get("SelectedVciWorkspaceUnavailable"));
 
     private void RequirePublication()
     {
         if (_closing.IsCancellationRequested)
         {
-            throw new OperationCanceledException("The desktop host is closed.");
+            throw new OperationCanceledException(DesktopText.Get("DesktopHostClosed"));
         }
     }
 
@@ -465,8 +505,8 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
         {
             return (
                 new(
-                    _compiledFolder ?? throw Invalid("Choose the compiled project folder first."),
-                    options?.CompiledGraphicsDecoder,
+                    _compiledFolder ?? throw Invalid(DesktopText.Get("ChooseCompiledProjectFirst")),
+                    CreateCompiledDecoder(),
                     _closing.Token
                 ),
                 null
@@ -481,9 +521,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             var compiled = ResolveLiveCompiledFolder(workspace, folder);
             if (!string.Equals(compiled.InputPath, folder, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidDataException(
-                    "The selected folder now points to a different directory."
-                );
+                throw new InvalidDataException(DesktopText.Get("CompiledProjectDirectoryChanged"));
             }
             return (compiled, null);
         }
@@ -496,78 +534,44 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             )
         {
             _compiledFolder = null;
-            return (null, $"The selected Saved folder is no longer usable. {exception.Message}");
+            return (null, DesktopText.Format("SavedFolderUnusable", exception.Message));
         }
     }
 
     private VciCompiledGraphicsOptions ResolveLiveCompiledFolder(
         VciSessionDocument workspace,
         string folder
-    ) =>
-        workspace.SelectLiveCompiledFolder(
-            folder,
-            options?.CompiledGraphicsDecoder,
-            _closing.Token
-        );
+    ) => workspace.SelectLiveCompiledFolder(folder, CreateCompiledDecoder(), _closing.Token);
+
+    private Rdf2XmlDecoder CreateCompiledDecoder() =>
+        options?.CompiledGraphicsDecoder ?? new Rdf2XmlDecoder(workspaces: _workspaces);
 
     private void RequireCurrentLiveTarget()
     {
         if (_liveTarget is { } target && target.Attachment != _liveAttachment)
         {
-            throw Invalid(
-                "Read from the current TIA Portal attachment before selecting a Saved folder."
-            );
+            throw Invalid(DesktopText.Get("ReadFromTiaBeforeSavedFolder"));
         }
     }
 
     private void ClearSession()
     {
-        var previousSession = _session;
         _session = null;
         _sessionId = Guid.Empty;
         _viewerPaths.Clear();
-        if (previousSession is not null)
-        {
-            RemoveOwnedDirectory(previousSession.DirectoryPath);
-        }
-    }
-
-    private void RemoveOwnedDirectory(string directory)
-    {
-        if (_temporaryRoot is not { } root)
-        {
-            return;
-        }
-
-        // Own only this randomly generated root and direct session directories created under it.
-        var target = Path.GetFullPath(directory);
-        if (target != root.FullName && Path.GetDirectoryName(target) != root.FullName)
-        {
-            return;
-        }
-        try
-        {
-            Directory.Delete(target, recursive: true);
-        }
-        catch (IOException)
-        {
-            // Temporary session files may still be held open by another program.
-        }
-        catch (UnauthorizedAccessException)
-        {
-            // A cleanup failure must not lose the successfully generated session.
-        }
+        _viewerLease?.Dispose();
+        _viewerLease = null;
     }
 
     private string? PickLocalPath(Func<string?>? picker)
     {
         if (picker is null)
         {
-            throw Invalid("The desktop picker is unavailable.");
+            throw Invalid(DesktopText.Get("DesktopPickerUnavailable"));
         }
         if (Interlocked.Exchange(ref _picking, 1) != 0)
         {
-            throw Invalid("A desktop picker is already open.");
+            throw Invalid(DesktopText.Get("DesktopPickerAlreadyOpen"));
         }
 
         try
@@ -712,7 +716,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
     private static RpcResponse Respond(
         RpcRequest request,
         Func<object> action,
-        string failureMessage = "The VCI workspace or session could not be opened."
+        string? failureMessage = null
     )
     {
         try
@@ -728,7 +732,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             return RpcResponse.Failure(
                 request.Id,
                 ErrorCodes.Cancelled,
-                "The workspace operation was cancelled."
+                DesktopText.Get("WorkspaceOperationCancelled")
             );
         }
         catch (InvalidDataException exception)
@@ -740,7 +744,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             return RpcResponse.Failure(
                 request.Id,
                 ErrorCodes.InvalidRequest,
-                "The VCI session selection is invalid."
+                DesktopText.Get("VciSelectionInvalid")
             );
         }
         catch (Exception exception)
@@ -753,7 +757,11 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                         or TimeoutException
             )
         {
-            return RpcResponse.Failure(request.Id, ErrorCodes.InternalError, failureMessage);
+            return RpcResponse.Failure(
+                request.Id,
+                ErrorCodes.InternalError,
+                failureMessage ?? DesktopText.Get("VciWorkspaceOpenFailed")
+            );
         }
     }
 
@@ -761,7 +769,7 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
     {
         if (request.Params is not null)
         {
-            throw Invalid("This desktop request does not accept parameters.");
+            throw Invalid(DesktopText.Get("DesktopUnexpectedParameters"));
         }
     }
 
@@ -778,26 +786,26 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
                     {
                         JsonValueKind.True => true,
                         JsonValueKind.False => false,
-                        _ => throw Invalid("The compiled graphics option needs a Boolean value."),
+                        _ => throw Invalid(DesktopText.Get("CompiledGraphicsOptionInvalid")),
                     }
                 )
         );
     }
 
     private static JsonElement RequireParams(JsonElement? value) =>
-        value ?? throw Invalid("The VCI session request needs parameters.");
+        value ?? throw Invalid(DesktopText.Get("VciParametersRequired"));
 
     private static Guid RequireId(JsonElement parameters, string key) =>
         Guid.TryParse(RequireString(parameters, key), out var id) && id != Guid.Empty
             ? id
-            : throw Invalid($"The request needs a valid {key}.");
+            : throw Invalid(DesktopText.Format("RequestNeedsValidParameter", key));
 
     private static string RequireString(JsonElement parameters, string key) =>
         parameters.TryGetProperty(key, out var element)
         && element.ValueKind == JsonValueKind.String
         && element.GetString() is { Length: > 0 } value
             ? value
-            : throw Invalid($"The request needs a string {key}.");
+            : throw Invalid(DesktopText.Format("RequestNeedsString", key));
 
     private static string[] RequireStrings(JsonElement parameters, string key)
     {
@@ -806,14 +814,14 @@ internal sealed class VciSessionBridge(Func<string?> pickFolder, VciDesktopOptio
             || values.ValueKind != JsonValueKind.Array
         )
         {
-            throw Invalid($"The request needs a list of {key} screens.");
+            throw Invalid(DesktopText.Format("VciRequestNeedsScreens", key));
         }
         return values
             .EnumerateArray()
             .Select(value =>
                 value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } path
                     ? path
-                    : throw Invalid($"The {key} screens must have non-empty paths.")
+                    : throw Invalid(DesktopText.Format("VciScreenPathsMustBeNonEmpty", key))
             )
             .ToArray();
     }

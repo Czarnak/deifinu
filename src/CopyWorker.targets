@@ -13,6 +13,13 @@
       UndefineProperties="RuntimeIdentifier;SelfContained"
       Private="false"
     />
+    <None
+      Include="$(MSBuildThisFileDirectory)..\worker.lock"
+      Link="worker.lock"
+      CopyToOutputDirectory="Always"
+      CopyToPublishDirectory="Always"
+      Visible="false"
+    />
   </ItemGroup>
 
   <!-- A target, because the worker output does not exist yet when the project is evaluated. -->
@@ -34,6 +41,10 @@
       <DeifinuWorkerFile
         Include="$(DeifinuWorkerOutput)**\*"
         Exclude="$(DeifinuWorkerOutput)**\Siemens.*"
+      />
+      <DeifinuWorkerFile
+        Remove="$(DeifinuWorkerOutput)**\*.pdb"
+        Condition="'$(Configuration)' == 'Release'"
       />
       <None
         Include="@(DeifinuWorkerFile)"

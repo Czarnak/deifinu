@@ -9,7 +9,7 @@ import {
   type HostRequestOptions,
   type HostTransport,
 } from "../src/transport";
-import type { TiaCompile, TiaRead } from "../src/transport/tiaLive";
+import type { TiaCompile, TiaConnectionStatus, TiaRead } from "../src/transport/tiaLive";
 
 const project = "C:/Synthetic/Plant/Plant.ap21_1";
 const devices = [
@@ -60,6 +60,16 @@ let cancelCompletesRead: boolean;
 let attachedModified: boolean;
 let finishCompile: ((value: TiaCompile) => void) | null;
 let failCompile: ((error: Error) => void) | null;
+let availableDevices: typeof devices;
+let connection: TiaConnectionStatus;
+let onConnection: ((params: unknown) => void) | undefined;
+let statusReply: (() => Promise<TiaConnectionStatus>) | null;
+
+function changeConnection(attachment: TiaConnectionStatus["attachment"], offlineWorkspaceId: string | null = null) {
+  connection = { attachment, revision: connection.revision + 1, offlineWorkspaceId };
+  onConnection?.(connection);
+  return connection;
+}
 
 function compiled(overrides: Partial<TiaCompile> = {}): TiaCompile {
   return {
@@ -91,6 +101,11 @@ function compilerMessages(count: number, state: string) {
 
 const transport: HostTransport = {
   mode: "desktop",
+  subscribe: (method, listener) => {
+    expect(method).toBe("host.tia.attachmentChanged");
+    onConnection = listener;
+    return () => { onConnection = undefined; };
+  },
   request: <T,>(
     method: string,
     params?: unknown,
@@ -98,14 +113,19 @@ const transport: HostTransport = {
   ): Promise<T> => {
     calls.push({ method, params, options });
     switch (method) {
+      case "host.tia.status":
+        return (statusReply?.() ?? Promise.resolve(connection)) as Promise<T>;
+      case "host.tia.disconnect":
+        return Promise.resolve(changeConnection("disconnected", "live") as T);
       case "host.tia.listPortals":
         return Promise.resolve({ portals } as T);
       case "host.tia.attach":
+        changeConnection("attached");
         return Promise.resolve({
           processId: 42,
           projectPath: project,
           isModified: attachedModified,
-          devices,
+          devices: availableDevices,
           warnings: [],
         } as T);
       case "host.tia.listScreens":
@@ -150,6 +170,10 @@ beforeEach(() => {
   attachedModified = false;
   finishCompile = null;
   failCompile = null;
+  availableDevices = devices;
+  connection = { attachment: "disconnected", revision: 0, offlineWorkspaceId: null };
+  onConnection = undefined;
+  statusReply = null;
   localStorage.clear();
   container = document.createElement("div");
   document.body.append(container);
@@ -159,6 +183,7 @@ beforeEach(() => {
 afterEach(() => {
   root.unmount();
   container.remove();
+  vi.useRealTimers();
 });
 
 const liveWorkspace = {
@@ -170,6 +195,7 @@ const liveWorkspace = {
 function render(
   onRead: (value: TiaRead) => void = () => undefined,
   liveTarget: typeof liveWorkspace | null = null,
+  onWorkspaceOffline: (workspaceId: string) => void = () => undefined,
 ): void {
   flushSync(() =>
     root.render(
@@ -178,6 +204,7 @@ function render(
         disabled={false}
         liveTarget={liveTarget}
         onRead={onRead}
+        onWorkspaceOffline={onWorkspaceOffline}
       />,
     ),
   );
@@ -212,13 +239,14 @@ it("attaches to the only TIA Portal with a project and lists the first device's 
   await connect();
 
   expect(calls.map((call) => call.method)).toEqual([
+    "host.tia.status",
     "host.tia.listPortals",
     "host.tia.attach",
     "host.tia.listScreens",
   ]);
-  expect(calls[1]?.params).toEqual({ processId: 42 });
-  expect(calls[1]?.options?.timeoutMs).toBeNull();
-  expect(calls[2]?.params).toEqual({ device: "Panel_A" });
+  expect(calls[2]?.params).toEqual({ processId: 42 });
+  expect(calls[2]?.options?.timeoutMs).toBeNull();
+  expect(calls[3]?.params).toEqual({ device: "Panel_A" });
   expect(container.textContent).toContain("PopUp/Small");
   expect(button(/Read whole device/).textContent).toContain("3 screens");
 });
@@ -256,6 +284,102 @@ it("reads the chosen screens, shows each step, and hands the result over", async
     ),
   );
   expect(container.textContent).toContain("Synthetic warning");
+  expect(container.querySelector("#tia-device")).toBeNull();
+  expect(button(/Disconnect from TIA/).disabled).toBe(false);
+});
+
+it("keeps a no-device attachment disconnectable and allows reattachment", async () => {
+  availableDevices = [];
+  const offline = vi.fn();
+  render(undefined, null, offline);
+  flushSync(() => button(/Read from TIA Portal/).click());
+  await vi.waitFor(() => expect(container.textContent).toContain("no WinCC Unified device"));
+
+  const disconnect = button(/Disconnect from TIA/);
+  disconnect.focus();
+  flushSync(() => disconnect.click());
+  await vi.waitFor(() => expect(container.textContent).toContain("Disconnected from TIA Portal."));
+  expect(offline).toHaveBeenCalledOnce();
+  expect(offline).toHaveBeenCalledWith("live");
+  expect(calls.at(-1)?.method).toBe("host.tia.disconnect");
+  await vi.waitFor(() => expect(document.activeElement).toBe(button(/Read from TIA Portal/)));
+
+  availableDevices = devices;
+  flushSync(() => button(/Read from TIA Portal/).click());
+  await vi.waitFor(() => expect(container.textContent).toContain("Overview"));
+  expect(button(/Disconnect from TIA/).disabled).toBe(false);
+});
+
+it("shows a host attachment when the panel has not been opened", async () => {
+  connection = { attachment: "attached", revision: 5, offlineWorkspaceId: null };
+  render();
+
+  await vi.waitFor(() => expect(button(/Disconnect from TIA/).disabled).toBe(false));
+  expect(container.querySelector("#tia-device")).toBeNull();
+  expect(calls.map(({ method }) => method)).toEqual(["host.tia.status"]);
+});
+
+it("refreshes a closed attached panel without overlapping requests or polling after loss", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const offline = vi.fn();
+  render(undefined, null, offline);
+  const statusCalls = () => calls.filter(({ method }) => method === "host.tia.status").length;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(statusCalls()).toBe(1);
+
+  availableDevices = [];
+  flushSync(() => button(/Read from TIA Portal/).click());
+  await vi.waitFor(() => expect(button(/Disconnect from TIA/).disabled).toBe(false));
+  let finishStatus: ((value: TiaConnectionStatus) => void) | undefined;
+  statusReply = () => new Promise((resolve) => { finishStatus = resolve; });
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(statusCalls()).toBe(2);
+
+  finishStatus?.({ attachment: "lost", revision: 2, offlineWorkspaceId: "live" });
+  await vi.waitFor(() => expect(container.textContent).toContain("The connection to TIA Portal was lost."));
+  expect(offline).toHaveBeenCalledExactlyOnceWith("live");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(statusCalls()).toBe(2);
+});
+
+it("distinguishes an unsolicited loss, ignoring stale status and read completion", async () => {
+  const offline = vi.fn();
+  const onRead = vi.fn();
+  render(onRead, null, offline);
+  flushSync(() => button(/Read from TIA Portal/).click());
+  await vi.waitFor(() => expect(container.textContent).toContain("Overview"));
+  flushSync(() => button(/Read whole device/).click());
+  expect(button(/Disconnect from TIA/).disabled).toBe(true);
+  const before = connection;
+  flushSync(() => { changeConnection("lost", "previous-workspace"); });
+  flushSync(() => onConnection?.(before));
+  finishRead?.(read);
+
+  await vi.waitFor(() => expect(container.textContent).toContain("The connection to TIA Portal was lost."));
+  await vi.waitFor(() => expect(button(/Read from TIA Portal/).disabled).toBe(false));
+  expect(container.textContent).not.toContain("Disconnected from TIA Portal.");
+  expect(container.textContent).not.toContain("Disconnect from TIA");
+  expect(container.querySelector("#tia-device")).toBeNull();
+  expect(onRead).not.toHaveBeenCalled();
+  expect(offline).toHaveBeenCalledWith("previous-workspace");
+});
+
+it("keeps a published read offline when its response follows the loss notice", async () => {
+  const onRead = vi.fn();
+  render(onRead);
+  flushSync(() => button(/Read from TIA Portal/).click());
+  await vi.waitFor(() => expect(container.textContent).toContain("Overview"));
+  flushSync(() => button(/Read whole device/).click());
+
+  flushSync(() => { changeConnection("lost", read.workspace.workspaceId); });
+  finishRead?.({ ...read, workspace: { ...read.workspace, liveTarget: liveWorkspace } });
+
+  await vi.waitFor(() => expect(onRead).toHaveBeenCalledExactlyOnceWith({
+    ...read,
+    workspace: { ...read.workspace, liveTarget: null },
+    compiledFolder: null,
+  }));
+  expect(container.textContent).toContain("The connection to TIA Portal was lost.");
 });
 
 it("reads the whole device with one click", async () => {
@@ -368,7 +492,7 @@ it("lets the user choose between several TIA Portals", async () => {
   await vi.waitFor(() =>
     expect(container.querySelector("#tia-portal")).not.toBeNull(),
   );
-  expect(calls.map((call) => call.method)).toEqual(["host.tia.listPortals"]);
+  expect(calls.map((call) => call.method)).toEqual(["host.tia.status", "host.tia.listPortals"]);
   const select = container.querySelector<HTMLSelectElement>("#tia-portal")!;
   expect(select.textContent).toContain("Other.ap21_1");
 
@@ -378,7 +502,7 @@ it("lets the user choose between several TIA Portals", async () => {
   });
   flushSync(() => button(/Connect/).click());
 
-  await vi.waitFor(() => expect(calls[1]?.params).toEqual({ processId: 43 }));
+  await vi.waitFor(() => expect(calls[2]?.params).toEqual({ processId: 43 }));
 });
 
 it("says so when no TIA Portal has a project open", async () => {

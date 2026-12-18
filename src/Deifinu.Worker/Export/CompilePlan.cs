@@ -41,7 +41,7 @@ public static class CompilePlan
 
     /// <summary>
     /// With save chosen, a project that already has unsaved changes is refused before anything runs: saving would
-    /// store someone's unfinished edits along with the compile (Q65, Q65a).
+    /// store someone's unfinished edits along with the compile.
     /// </summary>
     /// <exception cref="WorkerRequestException">Save chosen and the project is modified.</exception>
     public static void RequireSaveAllowed(HmiCompileParams parameters, bool isModified)
@@ -58,7 +58,7 @@ public static class CompilePlan
 
     /// <summary>
     /// Whether to save after a compile that ended in <paramref name="state"/>, and if save was chosen but is not
-    /// done, why. Only a compile without errors is saved (Q65b).
+    /// done, why. Only a compile without errors is saved.
     /// </summary>
     public static (bool Save, string? NotSavedReason) SaveDecision(
         HmiCompileParams parameters,

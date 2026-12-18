@@ -5,7 +5,13 @@
     <RootNamespace>Deifinu.Core</RootNamespace>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(DeifinuPackaging)' == 'true'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
   <ItemGroup>
+    <InternalsVisibleTo Include="Deifinu.Tests" />
     <PackageReference Include="YamlDotNet" Version="18.1.0" />
     <ProjectReference Include="..\Deifinu.Contracts\Deifinu.Contracts.csproj" />
     <Compile

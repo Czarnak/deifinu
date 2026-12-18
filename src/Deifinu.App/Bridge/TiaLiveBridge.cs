@@ -1,7 +1,9 @@
 using System.IO;
 using System.Text.Json;
+using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Worker;
 
@@ -16,46 +18,71 @@ internal sealed class TiaLiveBridge(
     IWorkerConnectionFactory workers,
     VciSessionBridge vci,
     Action<string>? post,
-    Func<DirectoryInfo>? createLiveWorkspace = null
+    Func<DirectoryInfo>? createLiveWorkspace = null,
+    TemporaryWorkspaceStore? workspaces = null
 ) : IDisposable
 {
     private readonly WorkerClient _client = new(workers);
+    private readonly TemporaryWorkspaceStore _workspaces = workspaces
+        ?? TemporaryWorkspaceStore.Default;
     private readonly object _gate = new();
     private SessionAttachResult? _attached;
     private Guid _attachment;
+    private TiaAttachmentState _attachmentState;
+    private int _revision;
+    private Guid? _offlineWorkspaceId;
     private ReadOperation? _reading;
-    private bool _compiling;
-    private DirectoryInfo? _liveRoot;
+    private Operation _operation;
     private bool _disposed;
 
     public RpcResponse ListPortals(RpcRequest request) =>
-        Respond(request, () => Wait(_client.ListPortalsAsync()));
+        Respond(request, () => Wait(_client.ListPortalsAsync()), Operation.General);
 
     public RpcResponse Attach(RpcRequest request) => Respond(request, () =>
         {
             var processId = RequireProcessId(RequireParams(request.Params));
             var projectPath = Wait(LiveTia.OpenProjectAsync(_client, processId));
             var attached = Wait(LiveTia.AttachAsync(_client, processId, projectPath));
+            if (!_client.IsAttachedTo(attached.WorkerAttachmentId))
+            {
+                throw LostAttachment();
+            }
             lock (_gate)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
                 var attachment = Guid.NewGuid();
+                _offlineWorkspaceId = vci.ReleaseLiveAttachment() ?? _offlineWorkspaceId;
                 vci.ChangeLiveAttachment(attachment);
                 _attached = attached;
                 _attachment = attachment;
+                SetAttachmentState(TiaAttachmentState.Attached);
             }
-            return attached;
-        });
+            return new
+            {
+                attached.ProcessId,
+                attached.ProjectPath,
+                attached.IsModified,
+                attached.Devices,
+                attached.Warnings,
+            };
+        }, Operation.General);
 
     public RpcResponse ListScreens(RpcRequest request) => Respond(request, () =>
         {
             var device = RequireString(RequireParams(request.Params), "device");
             var (attached, _) = Attached();
             var screens = Wait(
-                LiveTia.ListScreensAsync(_client, attached.ProcessId, attached.ProjectPath, device)
+                LiveTia.ListScreensAsync(
+                    _client,
+                    attached.ProcessId,
+                    attached.ProjectPath,
+                    device,
+                    workspaces: _workspaces,
+                    workerAttachmentId: attached.WorkerAttachmentId
+                )
             );
             return new { Screens = screens };
-        });
+        }, Operation.General);
 
     public RpcResponse Read(RpcRequest request) => Respond(request, () =>
         {
@@ -65,7 +92,7 @@ internal sealed class TiaLiveBridge(
             var screens = all ? [] : RequireNames(parameters, "screens");
             if (!all && screens.Length == 0)
             {
-                throw Invalid("Choose at least one screen, or the whole device.");
+                throw Invalid(DesktopText.Get("TiaChooseScreens"));
             }
 
             var (attached, attachment) = Attached();
@@ -73,11 +100,10 @@ internal sealed class TiaLiveBridge(
                 candidate.DeviceName == device || candidate.SoftwareName == device
             );
             using var reading = StartReading(request.Id);
-            DirectoryInfo? root = null;
+            LiveExportWorkspace? owned = null;
             try
             {
-                root = createLiveWorkspace?.Invoke()
-                    ?? Directory.CreateTempSubdirectory("deifinu-tia-");
+                owned = OpenExportWorkspace();
                 reading.Token.ThrowIfCancellationRequested();
                 var export = Wait(
                     LiveVciExport.ExportAsync(
@@ -92,10 +118,12 @@ internal sealed class TiaLiveBridge(
                         )
                         {
                             ExpectedDevice = known,
+                            WorkerAttachmentId = attached.WorkerAttachmentId,
                         },
-                        Path.Combine(root.FullName, "workspace"),
+                        Path.Combine(owned.Payload.FullName, "workspace"),
                         new PostedProgress(request.Id, post),
-                        reading.Token
+                        reading.Token,
+                        workspaces: _workspaces
                     )
                 );
                 if (export.RejectionMessage is { } rejection)
@@ -111,10 +139,10 @@ internal sealed class TiaLiveBridge(
                 var workspace = PublishWorkspace(
                     document,
                     new(attachment, attached.ProjectPath, export.DeviceName, export.SoftwareName),
-                    root,
+                    owned,
                     reading.Token
                 );
-                root = null;
+                owned = null;
                 var chosen = export.ConfirmedRoots.ToHashSet(StringComparer.Ordinal);
                 return new
                 {
@@ -134,13 +162,10 @@ internal sealed class TiaLiveBridge(
             }
             finally
             {
-                if (root is not null)
-                {
-                    TryDelete(root);
-                }
+                owned?.Dispose();
                 StopReading(reading);
             }
-        });
+        }, Operation.Read);
 
     public RpcResponse CancelRead(RpcRequest request) => Respond(request, () =>
         {
@@ -167,37 +192,173 @@ internal sealed class TiaLiveBridge(
             var device = RequireString(parameters, "device");
             var save = RequireBoolean(parameters, "save");
             var (attached, _) = Attached();
+            return Wait(
+                LiveTia.CompileAsync(
+                    _client,
+                    attached.ProcessId,
+                    attached.ProjectPath,
+                    device,
+                    save,
+                    new PostedProgress(request.Id, post),
+                    workerAttachmentId: attached.WorkerAttachmentId
+                )
+            );
+        }, Operation.Compile);
+
+    public RpcResponse Status(RpcRequest request) => Respond(request, () =>
+    {
+        RequireNoParams(request);
+        return RefreshStatus();
+    });
+
+    public TiaAttachmentStatus RefreshStatus()
+    {
+        lock (_gate)
+        {
+            if (_operation == Operation.None && !_disposed)
+            {
+                ObserveLoss();
+            }
+            return AttachmentSnapshot();
+        }
+    }
+
+    public RpcResponse Disconnect(RpcRequest request) => Respond(request, () =>
+        {
+            RequireNoParams(request);
+            SessionAttachResult? attached;
             lock (_gate)
             {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                RequireIdle();
-                _compiling = true;
-            }
-            try
-            {
-                return Wait(
-                    LiveTia.CompileAsync(
-                        _client,
-                        attached.ProcessId,
-                        attached.ProjectPath,
-                        device,
-                        save,
-                        new PostedProgress(request.Id, post)
-                    )
-                );
-            }
-            finally
-            {
-                lock (_gate)
+                attached = _attached;
+                if (attached is null)
                 {
-                    _compiling = false;
+                    return AttachmentSnapshot();
                 }
             }
-        });
+
+            var result = Wait(_client.DisconnectAsync(attached.WorkerAttachmentId));
+            lock (_gate)
+            {
+                if (result == WorkerDisconnectStatus.Disconnected)
+                {
+                    EndAttachment(TiaAttachmentState.Disconnected);
+                }
+                else if (result == WorkerDisconnectStatus.Lost)
+                {
+                    EndAttachment(TiaAttachmentState.Lost);
+                }
+                else
+                {
+                    ObserveLoss();
+                    throw Invalid(DesktopText.Get(result == WorkerDisconnectStatus.Busy
+                        ? "TiaOperationBusy" : "TiaDisconnectFailed"));
+                }
+                return AttachmentSnapshot();
+            }
+        }, Operation.General);
+
+    internal async Task<HostRestartBlocker> PrepareRestartAsync(CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_operation != Operation.None)
+            {
+                return HostRestartBlocker.TiaOperation;
+            }
+            ObserveLoss();
+            if (_attached is not null)
+            {
+                return HostRestartBlocker.TiaAttached;
+            }
+        }
+
+        return await _client.TryStopIdleAsync(cancellationToken).ConfigureAwait(false)
+            ? HostRestartBlocker.None
+            : HostRestartBlocker.WorkerActive;
+    }
+
+    private object DuringOperation(Operation operation, Func<object> perform)
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            RequireIdle();
+            ObserveLoss();
+            _operation = operation;
+        }
+
+        try
+        {
+            return perform();
+        }
+        catch (WorkerException exception)
+        {
+            lock (_gate)
+            {
+                ObserveLoss(exception.Code);
+            }
+            throw;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _operation = Operation.None;
+                if (!_disposed)
+                {
+                    ObserveLoss();
+                }
+            }
+        }
+    }
+
+    // Called with the gate held.
+    private void ObserveLoss(string? code = null)
+    {
+        if (_attached is { } attached
+            && (code is ErrorCodes.SessionLost or ErrorCodes.NotAttached
+                || !_client.IsAttachedTo(attached.WorkerAttachmentId)))
+        {
+            EndAttachment(TiaAttachmentState.Lost);
+        }
+    }
+
+    private void EndAttachment(TiaAttachmentState state)
+    {
+        _offlineWorkspaceId = vci.ReleaseLiveAttachment() ?? _offlineWorkspaceId;
+        _attached = null;
+        _attachment = Guid.Empty;
+        SetAttachmentState(state);
+    }
+
+    private void SetAttachmentState(TiaAttachmentState state)
+    {
+        _attachmentState = state;
+        _revision++;
+        post?.Invoke(ProtocolJson.Serialize(new
+        {
+            Method = HostMethods.TiaAttachmentChanged,
+            Params = AttachmentSnapshot(),
+        }));
+    }
+
+    private TiaAttachmentStatus AttachmentSnapshot() => new()
+    {
+        Attachment = _attachmentState,
+        Revision = _revision,
+        OfflineWorkspaceId = _offlineWorkspaceId,
+    };
+
+    private static void RequireNoParams(RpcRequest request)
+    {
+        if (request.Params is { } value && (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Any()))
+        {
+            throw Invalid(DesktopText.Get("TiaUnexpectedParameters"));
+        }
+    }
 
     public void Dispose()
     {
-        DirectoryInfo? root;
         lock (_gate)
         {
             if (_disposed)
@@ -206,21 +367,19 @@ internal sealed class TiaLiveBridge(
             }
             _disposed = true;
             _reading?.Cancellation.Cancel();
-            root = _liveRoot;
-            _liveRoot = null;
         }
         _client.Dispose();
-        if (root is not null)
-        {
-            TryDelete(root);
-        }
     }
 
     private (SessionAttachResult Project, Guid Attachment) Attached()
     {
         lock (_gate)
         {
-            return (_attached ?? throw Invalid("Attach to a TIA Portal first."), _attachment);
+            if (_attachmentState == TiaAttachmentState.Lost)
+            {
+                throw LostAttachment();
+            }
+            return (_attached ?? throw Invalid(DesktopText.Get("TiaAttachFirst")), _attachment);
         }
     }
 
@@ -229,7 +388,6 @@ internal sealed class TiaLiveBridge(
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            RequireIdle();
             var cancellation = new CancellationTokenSource();
             _reading = new(requestId, cancellation);
             return cancellation;
@@ -239,13 +397,14 @@ internal sealed class TiaLiveBridge(
     /// <summary>One TIA Portal operation at a time. Call under the gate.</summary>
     private void RequireIdle()
     {
-        if (_reading is not null)
+        if (_operation != Operation.None)
         {
-            throw Invalid("A read from TIA Portal is already running.");
-        }
-        if (_compiling)
-        {
-            throw Invalid("A compile is running in TIA Portal; wait until it ends.");
+            throw Invalid(DesktopText.Get(_operation switch
+            {
+                Operation.Read => "TiaReadBusy",
+                Operation.Compile => "TiaCompileBusy",
+                _ => "TiaOperationBusy",
+            }));
         }
     }
 
@@ -263,11 +422,10 @@ internal sealed class TiaLiveBridge(
     private object PublishWorkspace(
         VciSessionDocument document,
         LiveWorkspaceTarget target,
-        DirectoryInfo root,
+        LiveExportWorkspace owned,
         CancellationToken cancellationToken
     )
     {
-        DirectoryInfo? previous;
         object workspace;
         lock (_gate)
         {
@@ -277,22 +435,45 @@ internal sealed class TiaLiveBridge(
             {
                 throw new WorkerRemoteException(
                     ErrorCodes.SessionLost,
-                    "The attached TIA project changed during the read."
+                    DesktopText.Get("TiaProjectChangedDuringRead")
                 );
             }
-            workspace = vci.OpenHostWorkspace(document, target);
-            previous = _liveRoot;
-            _liveRoot = root;
+            workspace = vci.OpenHostWorkspace(document, target, owned);
             _reading = null;
-        }
-        if (previous is not null)
-        {
-            TryDelete(previous);
         }
         return workspace;
     }
 
     private sealed record ReadOperation(string RequestId, CancellationTokenSource Cancellation);
+
+    private enum Operation { None, General, Read, Compile }
+
+    private LiveExportWorkspace OpenExportWorkspace()
+    {
+        if (createLiveWorkspace is not null)
+        {
+            return new(createLiveWorkspace(), null);
+        }
+
+        var lease = _workspaces.Open();
+        return new(lease.Payload, lease);
+    }
+
+    private sealed record LiveExportWorkspace(DirectoryInfo Payload, TemporaryWorkspaceLease? Lease)
+        : IDisposable
+    {
+        public void Dispose()
+        {
+            if (Lease is not null)
+            {
+                Lease.Dispose();
+            }
+            else
+            {
+                TryDelete(Payload);
+            }
+        }
+    }
 
     private static void TryDelete(DirectoryInfo directory)
     {
@@ -312,11 +493,12 @@ internal sealed class TiaLiveBridge(
 
     private static T Wait<T>(Task<T> task) => task.GetAwaiter().GetResult();
 
-    private static RpcResponse Respond(RpcRequest request, Func<object> action)
+    private RpcResponse Respond(RpcRequest request, Func<object> action, Operation operation = Operation.None)
     {
         try
         {
-            return RpcResponse.Success(request.Id, action());
+            var result = operation == Operation.None ? action() : DuringOperation(operation, action);
+            return RpcResponse.Success(request.Id, result);
         }
         catch (ProtocolException exception)
         {
@@ -331,7 +513,7 @@ internal sealed class TiaLiveBridge(
             return RpcResponse.Failure(
                 request.Id,
                 ErrorCodes.Cancelled,
-                "Reading from TIA Portal was cancelled."
+                DesktopText.Get("TiaReadCancelled")
             );
         }
         catch (InvalidDataException exception)
@@ -343,13 +525,13 @@ internal sealed class TiaLiveBridge(
             return RpcResponse.Failure(
                 request.Id,
                 ErrorCodes.InternalError,
-                "The export from TIA Portal could not be written: " + exception.Message
+                DesktopText.Format("TiaExportWriteFailed", exception.Message)
             );
         }
     }
 
     private static JsonElement RequireParams(JsonElement? value) =>
-        value ?? throw Invalid("The TIA Portal request needs parameters.");
+        value ?? throw Invalid(DesktopText.Get("TiaParametersRequired"));
 
     private static int RequireProcessId(JsonElement parameters) =>
         parameters.TryGetProperty("processId", out var element)
@@ -357,14 +539,14 @@ internal sealed class TiaLiveBridge(
         && element.TryGetInt32(out var processId)
         && processId > 0
             ? processId
-            : throw Invalid("The request needs a TIA Portal processId.");
+            : throw Invalid(DesktopText.Get("TiaProcessIdRequired"));
 
     private static string RequireString(JsonElement parameters, string key) =>
         parameters.TryGetProperty(key, out var element)
         && element.ValueKind == JsonValueKind.String
         && element.GetString() is { Length: > 0 } value
             ? value
-            : throw Invalid($"The request needs a string {key}.");
+            : throw Invalid(DesktopText.Format("RequestNeedsString", key));
 
     private static bool RequireBoolean(JsonElement parameters, string key) =>
         parameters.TryGetProperty(key, out var element)
@@ -372,9 +554,9 @@ internal sealed class TiaLiveBridge(
             {
                 JsonValueKind.True => true,
                 JsonValueKind.False => false,
-                _ => throw Invalid($"The {key} option needs a Boolean value."),
+                _ => throw Invalid(DesktopText.Format("TiaOptionNeedsBoolean", key)),
             }
-            : throw Invalid($"The request needs {key}.");
+            : throw Invalid(DesktopText.Format("TiaRequestNeedsParameter", key));
 
     private static string[] RequireNames(JsonElement parameters, string key)
     {
@@ -383,20 +565,23 @@ internal sealed class TiaLiveBridge(
             || values.ValueKind != JsonValueKind.Array
         )
         {
-            throw Invalid($"The request needs a list of {key}.");
+            throw Invalid(DesktopText.Format("TiaRequestNeedsList", key));
         }
         return values
             .EnumerateArray()
             .Select(value =>
                 value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } name
                     ? name
-                    : throw Invalid($"The {key} must be non-empty names.")
+                    : throw Invalid(DesktopText.Format("TiaNamesMustBeNonEmpty", key))
             )
             .ToArray();
     }
 
     private static ProtocolException Invalid(string message) =>
         new(ErrorCodes.InvalidRequest, message);
+
+    private static WorkerRemoteException LostAttachment() =>
+        new(ErrorCodes.SessionLost, DesktopText.Get("TiaAttachmentLost"));
 
     /// <summary>
     /// Posts each worker step to the UI as a progress message of the request, on the caller's thread, so the

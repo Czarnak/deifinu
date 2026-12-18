@@ -36,6 +36,7 @@ public sealed class CliLiveTests : IDisposable
             _attachedWith = ProtocolJson.ReadParams<SessionAttachParams>(request);
             return new SessionAttachResult
             {
+                WorkerAttachmentId = Guid.NewGuid(),
                 ProcessId = _attachedWith.ProcessId,
                 ProjectPath = _attachedWith.ProjectPath,
                 IsModified = true,
@@ -129,6 +130,7 @@ public sealed class CliLiveTests : IDisposable
         var text = _output.ToString();
         Assert.StartsWith("{\"processId\":42,", text);
         Assert.Contains("\"screenCount\":120", text);
+        Assert.DoesNotContain("workerAttachmentId", text);
         Assert.Single(Lines(_output));
     }
 

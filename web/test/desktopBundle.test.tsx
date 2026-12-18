@@ -7,6 +7,7 @@ import { App } from "../src/App";
 import { OpenVciWorkspace } from "../src/components/OpenVciWorkspace";
 import { useAppStore } from "../src/store";
 import type { HostTransport } from "../src/transport";
+import type { TiaRead } from "../src/transport/tiaLive";
 
 const manifest = {
   schemaVersion: "0.1",
@@ -122,6 +123,87 @@ it("opts in to compiled graphics for the selected workspace and keeps legacy req
     flushSync(() => button("Save as .deifinu ZIP").click());
     expect(request).toHaveBeenLastCalledWith("host.vci.exportSession", selection, { timeoutMs: null });
     await vi.waitFor(() => expect(button("Save as .deifinu ZIP").disabled).toBe(false));
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+it("keeps a generated workspace and its screen selection when TIA disconnects", async () => {
+  const projectPath = "C:/Synthetic/Project/Factory.ap21_1";
+  const path = "Demo/Panel/Screens/Overview.screen.hmi.yml";
+  const workspaceId = "synthetic-live";
+  const liveTarget = { projectPath, deviceName: "Panel", softwareName: "HMI" };
+  const read: TiaRead = {
+    workspace: { workspaceId, screens: [{ path, name: "Overview", diagnostics: [] }], diagnostics: [], liveTarget },
+    selected: [path], compiledFolder: "C:/Synthetic/Project/Saved", deviceName: "Panel",
+    softwareName: "HMI", exportedScreens: ["Overview"], warnings: [],
+  };
+  const responses: Record<string, unknown> = {
+    "host.doctor": { checks: [{ id: "rdf2xml", status: "pass", detail: "Synthetic tool" }] },
+    "host.faceplates.registry": { registry: null, notice: null },
+    "host.tia.status": { attachment: "disconnected", revision: 0, offlineWorkspaceId: null },
+    "host.tia.listPortals": { portals: [{ processId: 42, mode: "WithUserInterface", projectPath }] },
+    "host.tia.attach": {
+      processId: 42, projectPath, isModified: false, warnings: [],
+      devices: [{ deviceName: "Panel", softwareName: "HMI", typeIdentifier: null, screenCount: 1 }],
+    },
+    "host.tia.listScreens": { screens: [{ name: "Overview", group: "" }] },
+    "host.tia.read": read,
+    "host.tia.disconnect": { attachment: "disconnected", revision: 2, offlineWorkspaceId: workspaceId },
+    "host.vci.planSession": { screens: [{ path, explicit: true, reasons: [] }] },
+    "host.vci.buildSession": { sessionId: "synthetic-session", entries: [] },
+  };
+  const request = vi.fn((...args: Parameters<HostTransport["request"]>) => {
+    const [method] = args;
+    if (!Object.hasOwn(responses, method)) return Promise.reject(new Error(`Unexpected request: ${method}`));
+    return Promise.resolve(responses[method]);
+  });
+  const transport: HostTransport = {
+    mode: "desktop",
+    request: <T,>(...args: Parameters<HostTransport["request"]>) => request(...args) as Promise<T>,
+  };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const onOpen = vi.fn(async (...args: [entries: Promise<unknown>, desktopProduced?: boolean]) => {
+    await args[0];
+  });
+  const onWorkspaceChange = vi.fn();
+  const button = (label: string) => {
+    const match = [...container.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim().startsWith(label));
+    if (!match) throw new Error(`Missing button: ${label}`);
+    return match;
+  };
+  const folder = () => container.querySelector<HTMLInputElement>("#vci-compiled-folder")?.value;
+
+  try {
+    flushSync(() => root.render(<OpenVciWorkspace transport={transport} onOpen={onOpen} onWorkspaceChange={onWorkspaceChange} />));
+    flushSync(() => button("Read from TIA Portal").click());
+    await vi.waitFor(() => expect(button("Read whole device").disabled).toBe(false));
+    flushSync(() => button("Read whole device").click());
+    await vi.waitFor(() => expect(button("Open session bundle").disabled).toBe(false));
+    expect(folder()).toBe(read.compiledFolder);
+    flushSync(() => button("Open session bundle").click());
+    await vi.waitFor(() => expect(button("Disconnect from TIA").disabled).toBe(false));
+    expect(onOpen.mock.calls[0]?.[1]).toBe(true);
+
+    flushSync(() => button("Disconnect from TIA").click());
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Disconnected from TIA Portal.");
+      expect(folder()).toBe("");
+      expect(button("Open session bundle").disabled).toBe(false);
+    });
+    expect(container.querySelector<HTMLInputElement>('.vci-selection input[type="checkbox"]')?.checked).toBe(true);
+    expect(onWorkspaceChange).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    flushSync(() => button("Open session bundle").click());
+    expect(request).toHaveBeenLastCalledWith(
+      "host.vci.buildSession", { workspaceId, selected: [path], excluded: [] }, { timeoutMs: 120_000 },
+    );
+    expect(onOpen.mock.calls[1]?.[1]).toBe(false);
+    await vi.waitFor(() => expect(button("Open session bundle").disabled).toBe(false));
   } finally {
     root.unmount();
     container.remove();

@@ -9,6 +9,7 @@ export interface HostTransport {
     params?: unknown,
     options?: HostRequestOptions,
   ): Promise<T>;
+  subscribe?(method: string, listener: (params: unknown) => void): () => void;
 }
 
 export interface HostRequestOptions {

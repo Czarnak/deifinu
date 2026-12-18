@@ -1,3 +1,4 @@
+using System.Globalization;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
@@ -69,6 +70,25 @@ public sealed class HostBridgeTests
         var report = ProtocolJson.ReadResult<DoctorResult>(response);
         Assert.Equal("demo", Assert.Single(report.Checks).Id);
         Assert.Equal(1, _doctorRuns);
+    }
+
+    [Fact]
+    public void UnsupportedUiCultureUsesNeutralDesktopErrorMessage()
+    {
+        var previous = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("pl-PL");
+            var response = Send("""{"id":"localization","method":"ping"}""");
+            Assert.Equal("localization", response.Id);
+            Assert.False(response.Ok);
+            Assert.Equal(ErrorCodes.UnknownMethod, response.Error!.Code);
+            Assert.Equal("Unknown method 'ping'.", response.Error.Message);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
     }
 
     [Theory]

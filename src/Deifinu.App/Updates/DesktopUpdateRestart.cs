@@ -1,0 +1,353 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using Deifinu.App.Bridge;
+using Deifinu.Core.Hosting;
+using Velopack;
+using Velopack.Locators;
+
+namespace Deifinu.App.Updates;
+
+internal sealed record DesktopRestartResult(IDisposable? Reservation, string? MessageResource);
+
+internal enum DesktopUpdateHelperStatus
+{
+    Unclaimed,
+    Failed,
+    Started,
+    Unconfirmed,
+}
+
+internal static class DesktopUpdateRestart
+{
+    private const string HelperArgument = "--deifinu-update-coordinator";
+    private const string ResumeArgument = "--deifinu-update-resume";
+    private const string NativeUpdater = "Update.exe";
+
+    internal static bool IsHelper(string[] args) => args is [HelperArgument, ..];
+
+    internal static Guid? ReadResumeNonce(string[] args) =>
+        args is [ResumeArgument, var value] && Guid.TryParseExact(value, "N", out var nonce) ? nonce : null;
+
+    internal static async Task<DesktopRestartResult> TryStartHandoffAsync(
+        DesktopUpdateService updates,
+        DownloadedDesktopUpdate download,
+        InstallationActivityGate? gate,
+        InstallationHostLease? hostLease,
+        IVelopackLocator? locator,
+        Func<CancellationToken, Task<(IDisposable? Reservation, HostRestartBlocker Blocker)>> reserveHost,
+        CancellationToken cancellationToken
+    )
+    {
+        if (gate is null || hostLease is null || locator?.RootAppDir is not { } root)
+        {
+            return new(null, "UpdateRestartUnavailable");
+        }
+
+        var (reservation, blocker) = await reserveHost(cancellationToken).ConfigureAwait(false);
+        if (reservation is null)
+        {
+            return new(null, HostMessage(blocker));
+        }
+
+        InstallationUpdateHandoff? handoff = null;
+        var restarting = false;
+        try
+        {
+            var status = gate.TryBeginHandoff(hostLease, out handoff);
+            if (status != InstallationBlockReason.None || handoff is null)
+            {
+                return new(null, InstallationMessage(status));
+            }
+
+            if (HasOtherInstallationProcess(root, Environment.ProcessId))
+            {
+                return new(null, "UpdateRestartOtherProcess");
+            }
+
+            await updates.VerifyReadyToApplyAsync(download, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var start = CreateHelperStart(download.Offer, handoff.Nonce);
+            handoff.ArmLaunch();
+            using var helper = Process.Start(start) ?? throw new IOException("Could not start the update coordinator.");
+            handoff.RecordHelper(InstallationProcessIdentity.Capture(helper));
+            restarting = true;
+            return new(reservation, null);
+        }
+        catch (InvalidDataException)
+        {
+            return new(null, "UpdateRestartPackageInvalid");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
+        {
+            return new(null, "UpdateRestartStartFailed");
+        }
+        finally
+        {
+            if (!restarting && handoff is not null)
+            {
+                TryCancel(handoff.CancelFailedLaunch);
+            }
+
+            if (!restarting)
+            {
+                reservation.Dispose();
+            }
+        }
+    }
+
+    // This process has no desktop or worker session. It waits for the real desktop process
+    // to exit before calling Velopack, whose own wait continues after a timeout.
+    internal static DesktopUpdateHelperStatus RunHelper(string[] args)
+    {
+        if (!TryReadHelperArguments(args, out var nonce, out var channel, out var asset))
+        {
+            return DesktopUpdateHelperStatus.Unclaimed;
+        }
+
+        InstallationUpdateHelper? helper = null;
+        var updaterStarted = false;
+        try
+        {
+            var paths = ApplicationPaths.ResolveForExecutable();
+            if (paths.UpdateCoordinationRoot is not { } coordinationRoot)
+            {
+                return DesktopUpdateHelperStatus.Unclaimed;
+            }
+
+            var gate = new InstallationActivityGate(
+                Path.Combine(coordinationRoot, "installation-activity"),
+                installationRoot: paths.PortableRoot ?? coordinationRoot
+            );
+            var watch = Stopwatch.StartNew();
+            var claim = gate.TryClaimHandoff(nonce, out helper);
+            while (claim == InstallationBlockReason.ResumePending && watch.Elapsed < TimeSpan.FromSeconds(15))
+            {
+                Thread.Sleep(75);
+                claim = gate.TryClaimHandoff(nonce, out helper);
+            }
+
+            if (claim != InstallationBlockReason.None || helper is null)
+            {
+                return DesktopUpdateHelperStatus.Unclaimed;
+            }
+
+            watch.Restart();
+            while (!helper.Origin.IsDefinitelyExited())
+            {
+                if (watch.Elapsed >= TimeSpan.FromMinutes(1))
+                {
+                    return DesktopUpdateHelperStatus.Failed;
+                }
+
+                Thread.Sleep(100);
+            }
+
+            var locator = DesktopUpdateStartup.CreateLocator(paths);
+            if (
+                locator.RootAppDir is not { } root
+                || locator.UpdateExePath is not { } updater
+                || locator.PackagesDir is not { } packages
+                || locator.CurrentlyInstalledVersion is not { } installed
+                || UpdateFeedContract.CompareVersions(asset.Version, installed) <= 0
+                || HasOtherInstallationProcess(root, Environment.ProcessId)
+            )
+            {
+                return DesktopUpdateHelperStatus.Failed;
+            }
+
+            VerifyWritableRoot(root);
+            var package = DesktopUpdateService.DownloadPath(packages, asset);
+            DesktopUpdateService.VerifyLocalCache(packages, package);
+            DownloadedUpdatePackage.VerifyAsync(package, asset, channel, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            var start = CreateUpdaterStart(updater, root, package, Environment.ProcessId, nonce);
+            helper.ArmUpdater();
+            using var process = Process.Start(start) ?? throw new IOException("Could not start Update.exe.");
+            updaterStarted = true;
+            helper.RecordUpdater(InstallationProcessIdentity.Capture(process));
+            return DesktopUpdateHelperStatus.Started;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
+        {
+            if (updaterStarted)
+            {
+                return DesktopUpdateHelperStatus.Unconfirmed;
+            }
+
+            return helper is null ? DesktopUpdateHelperStatus.Unclaimed : DesktopUpdateHelperStatus.Failed;
+        }
+        finally
+        {
+            if (!updaterStarted && helper is not null)
+            {
+                TryCancel(helper.CancelFailedLaunch);
+            }
+        }
+    }
+
+    internal static ProcessStartInfo CreateUpdaterStart(
+        string updater, string root, string package, int helperPid, Guid nonce
+    )
+    {
+        // The SDK silently falls back to another full package when the selected file is missing.
+        // Passing an exact path keeps a disappearing package a failed update.
+        var start = new ProcessStartInfo(updater) { UseShellExecute = false, WorkingDirectory = root };
+        string[] arguments =
+        [
+            "apply", "--package", package, "--waitPid", helperPid.ToString(CultureInfo.InvariantCulture),
+            "--rootDir", root, "--packageDir", Path.GetDirectoryName(package)!, "--", ResumeArgument,
+            nonce.ToString("N"),
+        ];
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        return start;
+    }
+
+    private static ProcessStartInfo CreateHelperStart(DesktopUpdateOffer offer, Guid nonce)
+    {
+        var current = Environment.ProcessPath ?? throw new IOException("The desktop executable was not found.");
+        var start = new ProcessStartInfo(current) { UseShellExecute = false };
+        string[] arguments =
+        [
+            HelperArgument, nonce.ToString("N"), offer.Channel, offer.Asset.Version.ToString(),
+            offer.Asset.SHA256, offer.Asset.Size.ToString(CultureInfo.InvariantCulture),
+        ];
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        return start;
+    }
+
+    private static bool TryReadHelperArguments(
+        string[] args, out Guid nonce, out string channel, out VelopackAsset asset
+    )
+    {
+        nonce = Guid.Empty;
+        channel = "";
+        asset = new VelopackAsset();
+        if (
+            args is not [HelperArgument, var nonceText, var channelText, var versionText, var sha256, var sizeText]
+            || !Guid.TryParseExact(nonceText, "N", out nonce)
+            || channelText is not (UpdateFeedContract.StableChannel or UpdateFeedContract.BetaChannel)
+            || !UpdateFeedContract.IsSha256(sha256)
+            || !long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size)
+            || size < 1
+        )
+        {
+            return false;
+        }
+
+        SemanticVersion version;
+        try
+        {
+            version = ProductUpdateVersion.Parse(versionText);
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+
+        channel = channelText;
+        var id = ApplicationPaths.PackageId;
+        asset = new VelopackAsset
+        {
+            FileName = $"{id}-{versionText}-{channel}-full.nupkg",
+            PackageId = id,
+            Version = version,
+            Type = VelopackAssetType.Full,
+            SHA256 = sha256,
+            Size = size,
+        };
+        return true;
+    }
+
+    private static void VerifyWritableRoot(string root)
+    {
+        using var probe = new FileStream(
+            Path.Combine(root, $".deifinu-update-{Guid.NewGuid():N}"),
+            FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose
+        );
+    }
+
+    private static bool HasOtherInstallationProcess(string root, int currentPid)
+    {
+        // This also catches a worker or host left by an older build without an activity lease.
+        string[] names = ["Deifinu", "deifinu-cli", "Deifinu.Worker", "Deifinu.Worker.Dev", Path.GetFileNameWithoutExtension(NativeUpdater)];
+        var scope = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
+        foreach (var name in names)
+        {
+            var processes = Process.GetProcessesByName(name);
+            try
+            {
+                foreach (var process in processes)
+                {
+                    if (process.Id != currentPid && IsInInstallation(process, scope))
+                    {
+                        return true;
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var process in processes)
+                {
+                    process.Dispose();
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsInInstallation(Process process, string root)
+    {
+        try
+        {
+            return !process.HasExited
+                && (process.MainModule?.FileName is not { } image
+                    || image.StartsWith(root, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Win32Exception)
+        {
+            return !process.HasExited;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static void TryCancel(Action cancel)
+    {
+        try
+        {
+            cancel();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+    }
+
+    private static string HostMessage(HostRestartBlocker blocker) => blocker switch
+    {
+        HostRestartBlocker.TiaAttached => "UpdateRestartDisconnectTia",
+        HostRestartBlocker.TiaOperation or HostRestartBlocker.HostOperation => "UpdateRestartOperationActive",
+        HostRestartBlocker.WorkerActive => "UpdateRestartOtherProcess",
+        HostRestartBlocker.RestartInProgress => "UpdateInProgress",
+        _ => "UpdateRestartUnavailable",
+    };
+
+    private static string InstallationMessage(InstallationBlockReason blocker) => blocker switch
+    {
+        InstallationBlockReason.CliActive => "UpdateRestartCliActive",
+        InstallationBlockReason.DesktopActive => "UpdateRestartDesktopActive",
+        InstallationBlockReason.CoordinationUnavailable => "UpdateCoordinationUnavailable",
+        InstallationBlockReason.LaunchStatusUnknown => "UpdateLaunchStatusUnknown",
+        _ => "UpdateInProgress",
+    };
+}

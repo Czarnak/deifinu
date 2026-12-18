@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using Deifinu.Core.Hosting;
 
 namespace Deifinu.Core.Graphics;
 
@@ -13,11 +14,13 @@ public sealed class Rdf2XmlDecoder
 
     private readonly string _pluginsDirectory;
     private readonly TimeSpan _timeout;
+    private readonly TemporaryWorkspaceStore _workspaces;
 
     public Rdf2XmlDecoder(
         string? toolPath = null,
         string? pluginsDirectory = null,
-        TimeSpan? timeout = null
+        TimeSpan? timeout = null,
+        TemporaryWorkspaceStore? workspaces = null
     )
     {
         ToolPath = Path.GetFullPath(
@@ -27,6 +30,7 @@ public sealed class Rdf2XmlDecoder
             pluginsDirectory ?? Path.Combine(Path.GetDirectoryName(ToolPath)!, "..", "Plugins")
         );
         _timeout = timeout ?? TimeSpan.FromMinutes(2);
+        _workspaces = workspaces ?? TemporaryWorkspaceStore.Default;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_timeout, TimeSpan.Zero);
     }
 
@@ -84,19 +88,20 @@ public sealed class Rdf2XmlDecoder
             );
         }
 
-        var scratch = Directory.CreateTempSubdirectory("deifinu-rdf-");
-        var sourceCopy = Path.Combine(scratch.FullName, inputName);
-        var xmlPath = Path.ChangeExtension(sourceCopy, ".xml");
+        var workspace = _workspaces.Open();
         try
         {
+            var scratch = workspace.Payload.FullName;
+            var sourceCopy = Path.Combine(scratch, inputName);
+            var xmlPath = Path.ChangeExtension(sourceCopy, ".xml");
             await CopyAsync(rdfPath, sourceCopy, cancellationToken).ConfigureAwait(false);
-            await ConvertAsync(scratch.FullName, inputName, xmlPath, cancellationToken)
+            await ConvertAsync(scratch, inputName, xmlPath, cancellationToken)
                 .ConfigureAwait(false);
-            return new RdfDecodedDocument(scratch, sourceCopy, xmlPath);
+            return new RdfDecodedDocument(workspace, sourceCopy, xmlPath);
         }
         catch
         {
-            scratch.Delete(recursive: true);
+            workspace.Dispose();
             throw;
         }
     }
@@ -210,13 +215,16 @@ public sealed class Rdf2XmlDecoder
 
 public sealed class RdfDecodedDocument : IDisposable
 {
-    private readonly DirectoryInfo _scratch;
+    private readonly TemporaryWorkspaceLease _workspace;
     private readonly string _sourceCopy;
-    private bool _disposed;
 
-    internal RdfDecodedDocument(DirectoryInfo scratch, string sourceCopy, string filePath)
+    internal RdfDecodedDocument(
+        TemporaryWorkspaceLease workspace,
+        string sourceCopy,
+        string filePath
+    )
     {
-        _scratch = scratch;
+        _workspace = workspace;
         _sourceCopy = sourceCopy;
         FilePath = filePath;
     }
@@ -233,12 +241,5 @@ public sealed class RdfDecodedDocument : IDisposable
         );
     }
 
-    public void Dispose()
-    {
-        if (!_disposed)
-        {
-            _scratch.Delete(recursive: true);
-            _disposed = true;
-        }
-    }
+    public void Dispose() => _workspace.Dispose();
 }

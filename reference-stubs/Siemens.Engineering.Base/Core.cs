@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): reference-stubs/Siemens.Engineering.Base/Core.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 // Compile-only V21.1 declarations. No Siemens implementation code.
 // Surface checked against the installed V21.1 API documentation (Siemens.Engineering.Base.xml), tia-portal-mcp's
 // reflection-checked V21 stubs, and a worker build against the installed V21.1 Siemens.Engineering.Base.dll:

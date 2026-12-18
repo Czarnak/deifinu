@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms</value>
+  </resheader>
+  <data name="WindowsVersionTitle" xml:space="preserve">
+    <value>Windows version</value>
+  </data>
+  <data name="NetFrameworkTitle" xml:space="preserve">
+    <value>.NET Framework 4.8</value>
+  </data>
+  <data name="TiaInstallationTitle" xml:space="preserve">
+    <value>TIA Portal V21.1</value>
+  </data>
+  <data name="OpennessFilesTitle" xml:space="preserve">
+    <value>TIA Openness files</value>
+  </data>
+  <data name="OpennessGroupTitle" xml:space="preserve">
+    <value>TIA Openness user group</value>
+  </data>
+  <data name="RdfToolTitle" xml:space="preserve">
+    <value>WinCC Unified RDF2XML tool</value>
+  </data>
+  <data name="WebViewRuntimeTitle" xml:space="preserve">
+    <value>WebView2 Runtime</value>
+  </data>
+  <data name="CheckCouldNotRun" xml:space="preserve">
+    <value>The check could not run: {0}</value>
+  </data>
+  <data name="CheckCouldNotRunFix" xml:space="preserve">
+    <value>Run the system check again, and report this message if it comes back.</value>
+  </data>
+  <data name="OperatingSystemFix" xml:space="preserve">
+    <value>Use a 64-bit (x64) Windows 10 or Windows 11 computer, as TIA Portal V21 requires.</value>
+  </data>
+  <data name="OperatingSystemNotWindows" xml:space="preserve">
+    <value>This computer is not running on Windows.</value>
+  </data>
+  <data name="OperatingSystemUnsupported" xml:space="preserve">
+    <value>Windows {0} is too old or not supported.</value>
+  </data>
+  <data name="OperatingSystemWindows11" xml:space="preserve">
+    <value>Windows 11</value>
+  </data>
+  <data name="OperatingSystemWindows10" xml:space="preserve">
+    <value>Windows 10</value>
+  </data>
+  <data name="OperatingSystemDetail" xml:space="preserve">
+    <value>{0} (build {1}), {2}.</value>
+  </data>
+  <data name="NetFrameworkFix" xml:space="preserve">
+    <value>Install Microsoft .NET Framework 4.8 through Windows Update or from the Microsoft website.</value>
+  </data>
+  <data name="NetFrameworkMissing" xml:space="preserve">
+    <value>.NET Framework 4.8 was not found.</value>
+  </data>
+  <data name="NetFrameworkOutdated" xml:space="preserve">
+    <value>An older .NET Framework is installed (release {0}).</value>
+  </data>
+  <data name="NetFrameworkAvailable" xml:space="preserve">
+    <value>.NET Framework 4.8 or newer is installed (release {0}).</value>
+  </data>
+  <data name="OpennessGroupMember" xml:space="preserve">
+    <value>Your Windows user is in the group "{0}".</value>
+  </data>
+  <data name="OpennessGroupNonMember" xml:space="preserve">
+    <value>Your Windows user is not in the group "{0}".</value>
+  </data>
+  <data name="OpennessGroupNonMemberFix" xml:space="preserve">
+    <value>Ask your administrator to add your user to the Windows group "{0}", then sign out and sign in again.</value>
+  </data>
+  <data name="OpennessGroupMissing" xml:space="preserve">
+    <value>The Windows group "{0}" does not exist.</value>
+  </data>
+  <data name="OpennessGroupMissingFix" xml:space="preserve">
+    <value>Install TIA Portal V21.1 with the Openness option, which creates this group, then add your user to it and sign in again.</value>
+  </data>
+  <data name="OpennessGroupUnknown" xml:space="preserve">
+    <value>Windows could not tell whether your user is in the group "{0}".</value>
+  </data>
+  <data name="OpennessGroupUnknownFix" xml:space="preserve">
+    <value>Check in Windows Computer Management that your user is a member of the group "{0}".</value>
+  </data>
+  <data name="WebViewRuntimeMissing" xml:space="preserve">
+    <value>The Microsoft Edge WebView2 Runtime, which shows the user interface, was not found.</value>
+  </data>
+  <data name="WebViewRuntimeMissingFix" xml:space="preserve">
+    <value>Install the free Microsoft Edge WebView2 Runtime from the Microsoft website, then start Deifinu again.</value>
+  </data>
+  <data name="WebViewRuntimeAvailable" xml:space="preserve">
+    <value>WebView2 Runtime {0} is installed.</value>
+  </data>
+  <data name="TiaInstallationMissing" xml:space="preserve">
+    <value>No TIA Portal V21.1 installation was found.</value>
+  </data>
+  <data name="TiaInstallationMissingFix" xml:space="preserve">
+    <value>Install TIA Portal V21.1 on this computer to read screens from your projects.</value>
+  </data>
+  <data name="FoundAt" xml:space="preserve">
+    <value>Found at {0}.</value>
+  </data>
+  <data name="OpennessFilesFix" xml:space="preserve">
+    <value>Install TIA Portal V21.1 with Openness and WinCC Unified, or set TiaPortalV21_1Dir to its net48 API folder.</value>
+  </data>
+  <data name="OpennessFilesAvailable" xml:space="preserve">
+    <value>Found V21.1 in {0}.</value>
+  </data>
+  <data name="OpennessFilesUnexpected" xml:space="preserve">
+    <value>Expected assembly version {0} in {1}. {2}.</value>
+  </data>
+  <data name="NotFoundAt" xml:space="preserve">
+    <value>Not found: {0}.</value>
+  </data>
+  <data name="RdfToolMissingFix" xml:space="preserve">
+    <value>Install the WinCC Unified tools or set {0} to their RDF2XML.exe path.</value>
+  </data>
+  <data name="RdfToolVersionFound" xml:space="preserve">
+    <value>Version {0} at {1}.</value>
+  </data>
+</root>

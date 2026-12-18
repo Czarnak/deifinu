@@ -4,6 +4,7 @@ using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Worker;
 
@@ -14,12 +15,15 @@ public sealed class CliApp(
     IWorkerConnectionFactory workers,
     TextWriter output,
     TextWriter error,
-    TextReader? input = null
+    TextReader? input = null,
+    TemporaryWorkspaceStore? workspaces = null
 )
 {
     private const int Success = 0;
     private const int Failure = 1;
     private const int UsageError = 2;
+    private readonly TemporaryWorkspaceStore _workspaces = workspaces
+        ?? TemporaryWorkspaceStore.Default;
 
     // Long enough for the user to notice and answer TIA Portal's Openness access prompt on the first attach.
 
@@ -90,8 +94,10 @@ public sealed class CliApp(
                 return await GraphicsProbeAsync(compiledPath);
             case CliCommandKind.FaceplatesAdd
                 when command.FaceplateOptions is { CaptureDirectory: { } capture } add:
-                return WithFaceplateRegistry(add.RegistryDirectory, registry =>
-                    AddFaceplates(registry, capture)
+                return WithFaceplateRegistry(
+                    add.RegistryDirectory,
+                    registry => AddFaceplates(registry, capture),
+                    writes: true
                 );
             case CliCommandKind.FaceplatesList when command.FaceplateOptions is { } list:
                 return WithFaceplateRegistry(list.RegistryDirectory, registry =>
@@ -100,8 +106,10 @@ public sealed class CliApp(
             case CliCommandKind.FaceplatesSelect
                 when command.FaceplateOptions
                     is { ContainedType: { } type, ContentHash: { } hash } select:
-                return WithFaceplateRegistry(select.RegistryDirectory, registry =>
-                    SelectFaceplate(registry, type, hash)
+                return WithFaceplateRegistry(
+                    select.RegistryDirectory,
+                    registry => SelectFaceplate(registry, type, hash),
+                    writes: true
                 );
             case CliCommandKind.LiveDevices when command.LiveOptions is { } live:
                 return await WithWorkerAsync(client =>
@@ -204,6 +212,7 @@ public sealed class CliApp(
     {
         try
         {
+            RequireExternalOutputPath(options.Destination);
             var document = readWorkspace();
             var selected =
                 options.Selected.Count > 0
@@ -218,7 +227,10 @@ public sealed class CliApp(
                 var warning = VciSessionDocument.LiveCompiledDeviceUnconfirmed;
                 if (options.CompiledPath is { } saved)
                 {
-                    compiled = document.SelectLiveCompiledFolder(saved);
+                    compiled = document.SelectLiveCompiledFolder(
+                        saved,
+                        new Rdf2XmlDecoder(workspaces: _workspaces)
+                    );
                     output.WriteLine(
                         $"Using the selected Saved folder '{compiled.InputPath}' for {liveTarget}."
                     );
@@ -228,7 +240,7 @@ public sealed class CliApp(
             }
             else if (options.CompiledPath is { } path)
             {
-                compiled = new(path);
+                compiled = new(path, new Rdf2XmlDecoder(workspaces: _workspaces));
             }
             string destination;
             VciGraphicsReport? graphics;
@@ -283,7 +295,7 @@ public sealed class CliApp(
     {
         try
         {
-            var decoder = new Rdf2XmlDecoder();
+            var decoder = new Rdf2XmlDecoder(workspaces: _workspaces);
             var probe = await new CompiledHmiLocator(decoder).ProbeAsync(savedPath);
             output.WriteLine($"Device: {probe.Device.Device}");
             output.WriteLine(
@@ -301,6 +313,16 @@ public sealed class CliApp(
         }
     }
 
+    private void RequireExternalOutputPath(string path)
+    {
+        if (_workspaces.IsInternalDestination(path))
+        {
+            throw new IOException(
+                "Choose an output path outside Deifinu's temporary workspace folder."
+            );
+        }
+    }
+
     private static bool IsFileError(Exception exception) =>
         exception
             is IOException
@@ -310,10 +332,18 @@ public sealed class CliApp(
                 or InvalidDataException
                 or JsonException;
 
-    private int WithFaceplateRegistry(string directory, Func<FaceplateRegistry, int> run)
+    private int WithFaceplateRegistry(
+        string directory,
+        Func<FaceplateRegistry, int> run,
+        bool writes = false
+    )
     {
         try
         {
+            if (writes)
+            {
+                RequireExternalOutputPath(directory);
+            }
             return run(FaceplateRegistry.Open(directory));
         }
         catch (Exception exception) when (IsFileError(exception))
@@ -412,7 +442,14 @@ public sealed class CliApp(
         var attached = await LiveTia.AttachAsync(client, live.ProcessId, projectPath);
         if (json)
         {
-            output.WriteLine(ProtocolJson.Serialize(attached));
+            output.WriteLine(ProtocolJson.Serialize(new
+            {
+                attached.ProcessId,
+                attached.ProjectPath,
+                attached.IsModified,
+                attached.Devices,
+                attached.Warnings,
+            }));
             return;
         }
 
@@ -434,9 +471,13 @@ public sealed class CliApp(
     private async Task<int> LiveBundleAsync(LiveOptions live, VciBundleOptions options)
     {
         using var client = new WorkerClient(workers);
-        DirectoryInfo? scratch = null;
         try
         {
+            RequireExternalOutputPath(options.Destination);
+            if (live.KeepExport is { } keep)
+            {
+                RequireExternalOutputPath(keep);
+            }
             var projectPath = live.ProjectPath
                 ?? await LiveTia.OpenProjectAsync(client, live.ProcessId);
             output.WriteLine(
@@ -455,16 +496,8 @@ public sealed class CliApp(
                 return Failure;
             }
 
-            string workspace;
-            if (live.KeepExport is { } keep)
-            {
-                workspace = keep;
-            }
-            else
-            {
-                scratch = Directory.CreateTempSubdirectory("deifinu-live-");
-                workspace = Path.Combine(scratch.FullName, "workspace");
-            }
+            using var scratch = live.KeepExport is null ? _workspaces.Open() : null;
+            var workspace = live.KeepExport ?? Path.Combine(scratch!.Payload.FullName, "workspace");
 
             var progress = new StepWriter(step =>
             {
@@ -487,7 +520,8 @@ public sealed class CliApp(
                     ExpectedDevice = device,
                 },
                 workspace,
-                progress
+                progress,
+                workspaces: _workspaces
             );
             foreach (var warning in attached.Warnings.Union(export.Warnings))
             {
@@ -534,10 +568,6 @@ public sealed class CliApp(
         {
             error.WriteLine($"Error exporting from TIA Portal: {exception.Message}");
             return Failure;
-        }
-        finally
-        {
-            scratch?.Delete(recursive: true);
         }
     }
 
@@ -707,6 +737,7 @@ public sealed class CliApp(
         var created = false;
         try
         {
+            RequireExternalOutputPath(destination);
             var projectPath = probe.ProjectPath
                 ?? await LiveTia.OpenProjectAsync(client, probe.ProcessId);
             if (

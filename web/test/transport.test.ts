@@ -76,6 +76,22 @@ describe("WebView2Transport", () => {
     await expect(pending).resolves.toEqual({ appVersion: "0.0.1" });
   });
 
+  it("delivers host notices only to the matching active subscribers", () => {
+    const listener = vi.fn();
+    const method = "host.tia.attachmentChanged";
+    const params = { attachment: "lost", revision: 3, offlineWorkspaceId: "old" };
+    const unsubscribe = transport.subscribe(method, listener);
+
+    webview.emit({ id: "expired-request", method, params });
+    webview.emit({ method: "unrecognized", params });
+    webview.emit(JSON.stringify({ method, params }));
+    expect(listener).toHaveBeenCalledExactlyOnceWith(params);
+
+    unsubscribe();
+    webview.emit({ method, params });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
   it("passes params through", () => {
     // Never answered: dispose() rejects it after the test.
     transport.request("demo.echo", { value: 1 }).catch(() => undefined);

@@ -1,5 +1,6 @@
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Worker;
 
 namespace Deifinu.Core.Vci;
@@ -21,6 +22,9 @@ public sealed record LiveVciExportOptions(
 {
     /// <summary>The exact device/software pair from the attachment, when available.</summary>
     public LiveHmiDevice? ExpectedDevice { get; init; }
+
+    /// <summary>The desktop worker attachment that must remain current for every export batch.</summary>
+    public Guid? WorkerAttachmentId { get; init; }
 }
 
 /// <param name="WorkspacePath">A VCI workspace folder holding the export, readable by the folder route.</param>
@@ -84,7 +88,8 @@ public static class LiveVciExport
         LiveVciExportOptions options,
         string workspacePath,
         IProgress<WorkerProgress>? progress = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        TemporaryWorkspaceStore? workspaces = null
     )
     {
         var workspace = ResolveWorkspaceOutsideProject(workspacePath, options.ProjectPath);
@@ -111,7 +116,8 @@ public static class LiveVciExport
                     workspace,
                     stage.FullName,
                     progress,
-                    cancellationToken
+                    cancellationToken,
+                    workspaces ?? TemporaryWorkspaceStore.Default
                 )
                 .ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
@@ -165,12 +171,13 @@ public static class LiveVciExport
         string workspace,
         string stage,
         IProgress<WorkerProgress>? progress,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        TemporaryWorkspaceStore workspaces
     )
     {
-        var parts = Directory.CreateTempSubdirectory("deifinu-live-parts-");
-        try
+        using (var lease = workspaces.Open())
         {
+            var parts = lease.Payload;
             var all = options.Screens.Count == 0;
             var first = await CallAsync(
                     client,
@@ -285,10 +292,6 @@ public static class LiveVciExport
                 MissingDependencies = missingDependencies,
             };
         }
-        finally
-        {
-            parts.Delete(recursive: true);
-        }
     }
 
     private static string? ResolveDependency(
@@ -320,8 +323,9 @@ public static class LiveVciExport
     )
     {
         var folder = parts.CreateSubdirectory(Guid.NewGuid().ToString("N"));
-        var result = await client
-            .CallAsync<HmiExportResult>(
+        var result = await LiveTia.CallLiveProjectAsync<HmiExportResult>(
+                client,
+                options.WorkerAttachmentId,
                 WorkerMethods.HmiExport,
                 new HmiExportParams
                 {

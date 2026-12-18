@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { errorMessage } from "../errorMessage";
 import { HostError, type HostProgress, type HostTransport } from "../transport";
 import {
   attachToTia,
   cancelTiaRead,
   compileInTia,
+  disconnectTia,
+  getTiaConnectionStatus,
   listTiaPortals,
   listTiaScreens,
   readFromTia,
+  subscribeToTiaConnection,
   type TiaAttachment,
   type TiaCompile,
+  type TiaConnectionStatus,
   type TiaPortal,
   type TiaRead,
   type TiaScreen,
@@ -21,7 +25,7 @@ interface ReadFromTiaProps {
   disabled: boolean;
   /** The live device the current workspace was read from, if any: a save after compiling re-reads it. */
   liveTarget?: { projectPath: string; deviceName: string } | null;
-  onAttachmentChange?: () => void;
+  onWorkspaceOffline?: (workspaceId: string) => void;
   onBusyChange?: (busy: boolean) => void;
   onRead: (read: TiaRead) => void;
 }
@@ -56,6 +60,7 @@ interface LastRead {
 /** Compiler messages shown for a compile without errors; a failed compile shows all of them. */
 const shownMessages = 10;
 const saveChoiceKey = "deifinu.tia.saveAfterCompile";
+const tiaStatusRefreshMs = 5_000;
 
 /** The last "save after compiling" choice; off the first time (Q65d). */
 function rememberedSaveChoice(): boolean {
@@ -108,7 +113,7 @@ export function ReadFromTia({
   transport,
   disabled,
   liveTarget = null,
-  onAttachmentChange,
+  onWorkspaceOffline,
   onBusyChange,
   onRead,
 }: ReadFromTiaProps) {
@@ -117,6 +122,9 @@ export function ReadFromTia({
   const [filter, setFilter] = useState("");
   const [progress, setProgress] = useState<HostProgress | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [attached, setAttached] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [finishingOfflineRead, setFinishingOfflineRead] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -128,10 +136,20 @@ export function ReadFromTia({
     save: boolean;
   } | null>(null);
   const activeRead = useRef<string | null>(null);
+  const pendingOfflineRead = useRef<{ requestId: string; workspaceId: string } | null>(null);
   const lastRead = useRef<LastRead | null>(null);
   const lifetime = useRef(0);
   const screenLoad = useRef(0);
+  const connection = useRef({ revision: -1, attached: false });
+  const refreshConnection = useRef<(() => void) | null>(null);
+  const disconnectRequest = useRef<symbol | null>(null);
+  const readButton = useRef<HTMLButtonElement>(null);
+  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const devicePanel = useRef<HTMLFieldSetElement>(null);
+  const restoreFocus = useRef(false);
   const liveBusy =
+    disconnecting ||
+    finishingOfflineRead ||
     stage.kind === "listing" ||
     stage.kind === "attaching" ||
     stage.kind === "reading" ||
@@ -142,16 +160,92 @@ export function ReadFromTia({
     onBusyChange?.(liveBusy);
   }, [liveBusy, onBusyChange]);
 
-  useEffect(
-    () => () => {
-      lifetime.current++;
+  const updateConnection = (status: TiaConnectionStatus): void => {
+    const previous = connection.current;
+    if (status.revision <= previous.revision) return;
+    const isAttached = status.attachment === "attached";
+    connection.current = { revision: status.revision, attached: isAttached };
+    setAttached(isAttached);
+    if (status.offlineWorkspaceId !== null) {
+      lastRead.current = null;
+      onWorkspaceOffline?.(status.offlineWorkspaceId);
+    }
+    if (isAttached || (!previous.attached && status.attachment !== "lost")) return;
+
+    const focused = document.activeElement;
+    if (focused === disconnectButton.current || devicePanel.current?.contains(focused)) {
+      restoreFocus.current = true;
+    }
+    lifetime.current++;
+    if (activeRead.current !== null && status.offlineWorkspaceId !== null) {
+      pendingOfflineRead.current = {
+        requestId: activeRead.current,
+        workspaceId: status.offlineWorkspaceId,
+      };
+      setFinishingOfflineRead(true);
+    }
+    activeRead.current = null;
+    lastRead.current = null;
+    setStage({ kind: "idle" });
+    setChosen(new Set());
+    setFilter("");
+    setProgress(null);
+    setCancelling(false);
+    setCompiled(null);
+    setConfirmingCompile(false);
+    setWarnings([]);
+    const lost = status.attachment === "lost";
+    setProblem(lost ? "The connection to TIA Portal was lost." : null);
+    setNotice(lost ? null : "Disconnected from TIA Portal.");
+  };
+
+  const onConnectionNotice = useEffectEvent(updateConnection);
+  useEffect(() => {
+    if (transport.mode !== "desktop") return;
+    let active = true;
+    let checking = false;
+    const receive = (status: TiaConnectionStatus | null): void => {
+      if (active && status) onConnectionNotice(status);
+    };
+    const unsubscribe = subscribeToTiaConnection(transport, receive);
+    const refresh = (): void => {
+      if (!active || checking) return;
+      checking = true;
+      const connectionAtRequest = connection.current;
+      void getTiaConnectionStatus(transport).then((status) => {
+        if (connection.current === connectionAtRequest) receive(status);
+      }, () => undefined).finally(() => { checking = false; });
+    };
+    refreshConnection.current = refresh;
+    refresh();
+    return () => {
+      active = false;
+      unsubscribe?.();
+      refreshConnection.current = null;
+      connection.current = { revision: -1, attached: false };
+      disconnectRequest.current = null;
+      pendingOfflineRead.current = null;
+      lifetime.current += 1;
       const requestId = activeRead.current;
       activeRead.current = null;
       if (requestId)
         void cancelTiaRead(transport, requestId).catch(() => undefined);
-    },
-    [transport],
-  );
+    };
+  }, [transport]);
+
+  useEffect(() => {
+    if (!attached || transport.mode !== "desktop") return;
+    const timer = window.setInterval(() => refreshConnection.current?.(), tiaStatusRefreshMs);
+    return () => window.clearInterval(timer);
+  }, [attached, transport]);
+
+  const busy = disabled || liveBusy;
+  useEffect(() => {
+    if (!busy && restoreFocus.current) {
+      restoreFocus.current = false;
+      (attached ? disconnectButton : readButton).current?.focus();
+    }
+  }, [busy, attached]);
 
   const loadScreens = async (
     attachment: TiaAttachment,
@@ -191,7 +285,8 @@ export function ReadFromTia({
     try {
       const attachment = await attachToTia(transport, processId);
       if (lifetime.current !== owner) return;
-      onAttachmentChange?.();
+      connection.current = { ...connection.current, attached: true };
+      setAttached(true);
       setWarnings(attachment.warnings);
       const first = attachment.devices[0];
       if (!first) {
@@ -268,7 +363,13 @@ export function ReadFromTia({
           if (activeRead.current === requestId) setProgress(progress);
         },
       );
-      if (activeRead.current !== requestId) return;
+      if (activeRead.current !== requestId) {
+        const published = pendingOfflineRead.current;
+        if (published?.requestId === requestId && published.workspaceId === result.workspace.workspaceId) {
+          onRead({ ...result, workspace: { ...result.workspace, liveTarget: null }, compiledFolder: null });
+        }
+        return;
+      }
       onRead(result);
       lastRead.current = {
         projectPath: from.attachment.projectPath,
@@ -291,6 +392,10 @@ export function ReadFromTia({
       setStage({ kind: "attached", ...from });
     } finally {
       if (activeRead.current === requestId) activeRead.current = null;
+      if (pendingOfflineRead.current?.requestId === requestId) {
+        pendingOfflineRead.current = null;
+        setFinishingOfflineRead(false);
+      }
     }
   };
 
@@ -397,6 +502,33 @@ export function ReadFromTia({
     }
   };
 
+  const disconnect = async (): Promise<void> => {
+    if (busy || !attached || disconnectRequest.current !== null) return;
+    const request = Symbol();
+    const revision = connection.current.revision;
+    disconnectRequest.current = request;
+    if (document.activeElement === disconnectButton.current) restoreFocus.current = true;
+    setDisconnecting(true);
+    setProblem(null);
+    try {
+      const status = await disconnectTia(transport);
+      if (disconnectRequest.current !== request) return;
+      if (status) updateConnection(status);
+      else if (connection.current.revision === revision) {
+        setProblem("TIA Portal did not confirm the disconnection.");
+      }
+    } catch (error: unknown) {
+      if (disconnectRequest.current === request && connection.current.revision === revision) {
+        setProblem(errorMessage(error));
+      }
+    } finally {
+      if (disconnectRequest.current === request) {
+        disconnectRequest.current = null;
+        setDisconnecting(false);
+      }
+    }
+  };
+
   const toggle = (name: string, checked: boolean): void => {
     setChosen((current) => {
       const next = new Set(current);
@@ -406,7 +538,6 @@ export function ReadFromTia({
     });
   };
 
-  const busy = disabled || liveBusy;
   const view =
     stage.kind === "attached" ||
     stage.kind === "reading" ||
@@ -432,15 +563,28 @@ export function ReadFromTia({
 
   return (
     <div className="tia-read">
-      <button
-        type="button"
-        disabled={busy || stage.kind === "choosing-portal"}
-        onClick={() => void start()}
-      >
-        {stage.kind === "listing"
-          ? "Looking for TIA Portal…"
-          : "Read from TIA Portal"}
-      </button>
+      <div className="vci-build">
+        <button
+          ref={readButton}
+          type="button"
+          disabled={busy || stage.kind === "choosing-portal"}
+          onClick={() => void start()}
+        >
+          {stage.kind === "listing"
+            ? "Looking for TIA Portal…"
+            : "Read from TIA Portal"}
+        </button>
+        {attached && (
+          <button
+            ref={disconnectButton}
+            type="button"
+            disabled={busy}
+            onClick={() => void disconnect()}
+          >
+            {disconnecting ? "Disconnecting from TIA…" : "Disconnect from TIA"}
+          </button>
+        )}
+      </div>
       {problem && (
         <p role="alert" className="alert">
           {problem}
@@ -521,7 +665,7 @@ export function ReadFromTia({
         </div>
       )}
       {view && (
-        <fieldset>
+        <fieldset ref={devicePanel}>
           <legend>
             Screens in TIA Portal · {fileName(view.attachment.projectPath)}
           </legend>

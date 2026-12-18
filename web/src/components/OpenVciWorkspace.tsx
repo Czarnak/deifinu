@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { rememberDesktopArchive } from "../scripts/archiveTrust";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
@@ -53,6 +53,7 @@ export function OpenVciWorkspace({
   const [savedArchive, setSavedArchive] =
     useState<Awaited<ReturnType<typeof exportVciSession>>>(null);
   const [compiledFolder, setCompiledFolder] = useState<string | null>(null);
+  const activeWorkspace = useRef({ id: "", live: false, revision: 0 });
   const [toolCheck, setToolCheck] = useState<
     DoctorCheck | "checking" | "unavailable"
   >("checking");
@@ -103,6 +104,11 @@ export function OpenVciWorkspace({
       const picked = await pickVciWorkspace(transport);
       if (picked) {
         onWorkspaceChange();
+        activeWorkspace.current = {
+          id: picked.workspaceId,
+          live: Boolean(picked.liveTarget),
+          revision: activeWorkspace.current.revision + 1,
+        };
         setWorkspace(picked);
         setCompiledFolder(null);
         setToolCheck("checking");
@@ -119,6 +125,11 @@ export function OpenVciWorkspace({
 
   const openRead = (read: TiaRead): void => {
     onWorkspaceChange();
+    activeWorkspace.current = {
+      id: read.workspace.workspaceId,
+      live: Boolean(read.workspace.liveTarget),
+      revision: activeWorkspace.current.revision + 1,
+    };
     setProblem(null);
     setSavedArchive(null);
     setWorkspace(read.workspace);
@@ -129,8 +140,18 @@ export function OpenVciWorkspace({
     setFilter("");
   };
 
+  const makeWorkspaceOffline = (workspaceId: string): void => {
+    if (activeWorkspace.current.id !== workspaceId || !activeWorkspace.current.live) return;
+    activeWorkspace.current.live = false;
+    activeWorkspace.current.revision++;
+    setWorkspace((current) => current && { ...current, liveTarget: null });
+    setCompiledFolder(null);
+    setPreview(null);
+  };
+
   const pickCompiled = async (): Promise<void> => {
     if (!workspace) return;
+    const revision = activeWorkspace.current.revision;
     setBusy("picking-compiled");
     setProblem(null);
     try {
@@ -138,7 +159,7 @@ export function OpenVciWorkspace({
         transport,
         workspace.workspaceId,
       );
-      if (folder) setCompiledFolder(folder);
+      if (folder && activeWorkspace.current.revision === revision) setCompiledFolder(folder);
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -160,12 +181,13 @@ export function OpenVciWorkspace({
     }
   };
 
-  const updateCompiledFolder = (
-    folder: string | null,
-    warning?: string | null,
-  ): void => {
-    setCompiledFolder(folder);
-    if (warning) setProblem(warning);
+  const trackCompiledFolder = () => {
+    const revision = activeWorkspace.current.revision;
+    return (folder: string | null, warning?: string | null): void => {
+      if (activeWorkspace.current.revision !== revision) return;
+      setCompiledFolder(folder);
+      if (warning) setProblem(warning);
+    };
   };
 
   const saveArchive = async (): Promise<void> => {
@@ -179,7 +201,7 @@ export function OpenVciWorkspace({
         workspace.workspaceId,
         selection,
         compiledFolder !== null,
-        updateCompiledFolder,
+        trackCompiledFolder(),
       );
       setSavedArchive(archive);
       if (transport.mode === "desktop" && archive?.archiveSha256) rememberDesktopArchive(archive.archiveSha256);
@@ -201,7 +223,7 @@ export function OpenVciWorkspace({
           workspace.workspaceId,
           selection,
           compiledFolder !== null,
-          updateCompiledFolder,
+          trackCompiledFolder(),
         ),
         Boolean(workspace.liveTarget),
       );
@@ -263,9 +285,7 @@ export function OpenVciWorkspace({
         disabled={busy !== null}
         liveTarget={workspace?.liveTarget ?? null}
         onBusyChange={setLiveBusy}
-        onAttachmentChange={() => {
-          if (workspace?.liveTarget) setCompiledFolder(null);
-        }}
+        onWorkspaceOffline={makeWorkspaceOffline}
         onRead={openRead}
       />
       <VciRegistryControls transport={transport} />

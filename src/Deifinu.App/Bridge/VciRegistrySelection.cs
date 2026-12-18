@@ -6,7 +6,10 @@ using Deifinu.Core.Faceplates;
 namespace Deifinu.App.Bridge;
 
 /// <summary>Tracks the active local registry and an explicitly remembered default.</summary>
-internal sealed class VciRegistrySelection(string? settingsFile)
+internal sealed class VciRegistrySelection(
+    string? settingsFile,
+    Func<string, bool>? isInternalWorkspace = null
+)
 {
     private bool _defaultLoaded;
     private string? _defaultDirectory;
@@ -29,7 +32,7 @@ internal sealed class VciRegistrySelection(string? settingsFile)
             ? active
             : throw new ProtocolException(
                 ErrorCodes.InvalidRequest,
-                "The selected faceplate registry is no longer available."
+                DesktopText.Get("SelectedRegistryUnavailable")
             );
 
     public void Open(string directory)
@@ -55,7 +58,7 @@ internal sealed class VciRegistrySelection(string? settingsFile)
         {
             throw new ProtocolException(
                 ErrorCodes.InvalidRequest,
-                "Default faceplate registry settings are unavailable."
+                DesktopText.Get("DefaultRegistrySettingsUnavailable")
             );
         }
 
@@ -147,7 +150,7 @@ internal sealed class VciRegistrySelection(string? settingsFile)
                 || !Directory.Exists(directory)
             )
             {
-                _notice = "The default faceplate registry is unavailable.";
+                _notice = DesktopText.Get("DefaultRegistryUnavailable");
                 return;
             }
             SetActive(directory);
@@ -162,13 +165,17 @@ internal sealed class VciRegistrySelection(string? settingsFile)
                         or InvalidDataException
             )
         {
-            _notice = "The default faceplate registry could not be opened.";
+            _notice = DesktopText.Get("DefaultRegistryOpenFailed");
         }
     }
 
     private void SetActive(string directory)
     {
         var resolved = Path.GetFullPath(directory);
+        if (isInternalWorkspace?.Invoke(resolved) == true)
+        {
+            throw new InvalidDataException(DesktopText.Get("RegistryOutsideWorkspace"));
+        }
         _active = FaceplateRegistry.Open(resolved);
         _activeDirectory = resolved;
         _activeId = Guid.NewGuid();

@@ -1,11 +1,12 @@
 # Source-owned Openness compile references
 
 <!-- Adapted from tia-portal-mcp (MIT, same author): reference-stubs/README.md -->
+<!-- Upstream: https://github.com/Czarnak/tia-portal-mcp -->
 
-These net48 projects declare only the TIA Portal V21 Openness surface that the Deifinu worker compiles against.
-They let CI and contributors without TIA Portal build the worker. The generated reference assemblies are
-compile-only: never load them at runtime and never ship them. Placeholder members throw `NotSupportedException`;
-they contain no Siemens implementation code and prove nothing about runtime behaviour.
+These net48 projects contain Deifinu's declarations for the TIA Portal V21.1 Openness surface that its worker
+compiles against. They let CI and contributors without TIA Portal build the worker. The generated reference
+assemblies contain no Siemens implementation code and are excluded from distributions. Placeholder members
+throw `NotSupportedException`. Live integration loads the Openness assemblies installed with TIA Portal.
 
 Every declared member was checked against the installed V21.1 assemblies
 (`C:\Program Files\Siemens\Automation\Portal V21.1\PublicAPI\V21.1\net48`): by their API documentation
@@ -20,7 +21,7 @@ name or a signature.
 
 Assembly identity is `Siemens.Engineering.Base` / `Siemens.Engineering.WinCCUnified`, version 21.1.0.0,
 public-key token `29bfe5fdf4ba5d3b`. `Siemens.Engineering.PublicKey.snk` contains the public-only strong-name key
-extracted from installed V21 assembly metadata. It establishes assembly identity only and cannot sign any code.
+extracted from installed V21.1 assembly metadata. It establishes assembly identity only and cannot sign any code.
 No private signing key is present.
 
 Release builds are deterministic, path-mapped, delay-signed and contain no PDB. Provenance is recorded as
@@ -37,5 +38,6 @@ pwsh -NoProfile -File scripts/verify-reference-stubs.ps1 -Configuration Release
 pwsh -NoProfile -File scripts/verify-reference-stubs.ps1 -Configuration Release -Update
 ```
 
-The worker uses `ref/` when built with `/p:UseTiaPortalReferenceStubs=true`, and the installed V21 assemblies
-otherwise (`TiaPortalV21Dir`, default `C:\Program Files\Siemens\Automation\Portal V21\PublicAPI\V21\net48`).
+Use `/p:UseTiaPortalReferenceStubs=true` to build the worker against `ref/`. To build against the installed V21.1
+assemblies, use `/p:UseTiaPortalReferenceStubs=false`. Set `TiaPortalV21_1Dir` if the installation's net48 API
+directory differs from `C:\Program Files\Siemens\Automation\Portal V21.1\PublicAPI\V21.1\net48`.

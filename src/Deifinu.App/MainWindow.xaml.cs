@@ -1,49 +1,229 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Navigation;
 using Deifinu.App.Bridge;
+using Deifinu.App.Updates;
+using Deifinu.Contracts.Host;
+using Deifinu.Core.Diagnostics;
 using Deifinu.Core.Doctor;
+using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
+using Velopack.Locators;
 
 namespace Deifinu.App;
 
 public partial class MainWindow : Window
 {
-    private const string UiNotBuilt = "UI not built: run npm run build in web/";
+    private const string PublicIssueReportingSwitch = "Deifinu.PublicIssueReporting";
 
+    private readonly App _app;
     private readonly HostBridge _bridge;
+    private readonly UpdatePreferenceStore _updatePreferences;
+    private readonly string _installedVersion;
+    private Task<UpdateSettingsController>? _updateSettingsInitialization;
+    private UpdateSettingsController? _updateSettings;
+    private UpdateSettingsWindow? _updateSettingsWindow;
     private bool _closed;
+    private bool _restartRequestRunning;
+    private IDisposable? _restartReservation;
+    private volatile string? _webViewVersion;
 
     public MainWindow()
     {
+        _app =
+            Application.Current as App
+            ?? throw new InvalidOperationException(DesktopText.Get("DesktopApplicationNotStarted"));
         InitializeComponent();
+        _updatePreferences = new UpdatePreferenceStore(_app.Paths);
+        var updateLocator = VelopackLocator.IsCurrentSet ? VelopackLocator.Current : null;
+        _installedVersion = updateLocator?.CurrentlyInstalledVersion?.ToString() ?? AppVersion();
+        Updates = new DesktopUpdateService(
+            updateLocator?.CurrentlyInstalledVersion,
+            updateLocator?.PackagesDir,
+            _updatePreferences.Read,
+            DesktopUpdateService.CreateSource
+        );
         _bridge = new(
             AppVersion(),
-            () => DoctorRunner.CreateDefault().Run(),
-            () => Dispatcher.Invoke(() => PickFolder("Open WinCC Unified VCI workspace")),
+            RunDoctor,
+            () => Dispatcher.Invoke(() => PickFolder(DesktopText.Get("OpenVciWorkspace"))),
             new VciDesktopOptions(
-                () => Dispatcher.Invoke(() => PickFolder("Choose local faceplate registry")),
-                () => Dispatcher.Invoke(() => PickFolder("Import faceplate capture")),
+                () => Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseLocalRegistry"))),
+                () =>
+                    Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ImportFaceplateCapture"))),
                 () => Dispatcher.Invoke(PickVciArchivePath),
-                Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Deifinu",
-                    "default-faceplate-registry.json"
-                ),
+                _app.Paths.RegistryPreferencePath,
                 PickCompiledGraphicsFolder: () =>
-                    Dispatcher.Invoke(() => PickFolder("Choose compiled project or Saved folder"))
+                    Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseCompiledProject")))
             ),
-            new ProcessWorkerConnectionFactory(),
-            PostToUi
+            ProcessWorkerConnectionFactory.ForApplication(_app.Paths, log: _app.Log),
+            PostToUi,
+            log: _app.Log,
+            diagnostics: new DiagnosticsBridge(
+                CreateDiagnosticsReport,
+                CopyDiagnostics,
+                ConfirmIssueDraft,
+                OpenIssueDraft,
+                AppContext.TryGetSwitch(PublicIssueReportingSwitch, out var enabled) && enabled
+            ),
+            workspaces: _app.Workspaces
         );
         Loaded += OnLoaded;
+        Loaded += CheckUpdatesAtStartup;
+        Closing += (_, args) =>
+        {
+            if (_restartRequestRunning)
+            {
+                args.Cancel = true;
+            }
+        };
         Closed += (_, _) =>
         {
             _closed = true;
+            if (_updateSettings is { } updates)
+            {
+                updates.Changed -= RefreshUpdateNotice;
+                updates.Dispose();
+            }
             _bridge.Dispose();
+            _restartReservation?.Dispose();
         };
+    }
+
+    private DesktopUpdateService Updates { get; }
+
+    private async void CheckUpdatesAtStartup(object sender, RoutedEventArgs args)
+    {
+        Loaded -= CheckUpdatesAtStartup;
+        if (await GetUpdateSettingsAsync() is { } updates)
+        {
+            await updates.StartAsync();
+        }
+    }
+
+    private async void OpenUpdateSettings(object sender, RoutedEventArgs args)
+    {
+        if (await GetUpdateSettingsAsync() is not { } updates)
+        {
+            return;
+        }
+
+        if (_updateSettingsWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+
+        var settings = new UpdateSettingsWindow(updates, _installedVersion) { Owner = this };
+        settings.Closed += (_, _) => _updateSettingsWindow = null;
+        _updateSettingsWindow = settings;
+        settings.Show();
+    }
+
+    private async Task<UpdateSettingsController?> GetUpdateSettingsAsync()
+    {
+        _updateSettingsInitialization ??= Task.Run(
+            () => new UpdateSettingsController(_updatePreferences, Updates, RestartToUpdateAsync)
+        );
+        var settings = await _updateSettingsInitialization;
+        if (_closed)
+        {
+            settings.Dispose();
+            return null;
+        }
+
+        if (_updateSettings is null)
+        {
+            _updateSettings = settings;
+            settings.Changed += RefreshUpdateNotice;
+        }
+
+        return settings;
+    }
+
+    private void RefreshUpdateNotice()
+    {
+        var state = _updateSettings!.State;
+        var version = state.OfferVersion;
+        var message = state.IsPrerelease ? "UpdateQuietPrereleaseOffer" : "UpdateQuietOffer";
+        UpdateSettingsWindow.SetLiveText(UpdateNotice, version is null ? "" : DesktopText.Format(message, version));
+    }
+
+    internal async Task<string?> RestartToUpdateAsync(
+        DownloadedDesktopUpdate download,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_closed || _restartRequestRunning)
+        {
+            return DesktopText.Get("UpdateInProgress");
+        }
+
+        DesktopRestartResult result;
+        _restartRequestRunning = true;
+        try
+        {
+            result = await Task.Run(
+                () => DesktopUpdateRestart.TryStartHandoffAsync(
+                    Updates,
+                    download,
+                    _app.ActivityGate,
+                    _app.HostLease,
+                    VelopackLocator.IsCurrentSet ? VelopackLocator.Current : null,
+                    _bridge.TryReserveRestartAsync,
+                    cancellationToken
+                ),
+                cancellationToken
+            );
+        }
+        finally
+        {
+            _restartRequestRunning = false;
+        }
+
+        if (result.Reservation is not { } reservation)
+        {
+            return DesktopText.Get(result.MessageResource ?? "UpdateRestartStartFailed");
+        }
+
+        _restartReservation = reservation;
+        Close();
+        return null;
+    }
+
+    private void OpenPrivacyLink(object sender, RequestNavigateEventArgs args)
+    {
+        args.Handled = true;
+        var url = args.Uri.OriginalString;
+        if (
+            url
+            is not (
+                "https://aka.ms/privacy"
+                or "https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen"
+            )
+        )
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Win32Exception)
+        {
+            MessageBox.Show(
+                this,
+                DesktopText.Format("BrowserCannotOpenLink", url),
+                DesktopText.Get("PrivacyInformation")
+            );
+        }
     }
 
     private string? PickFolder(string title)
@@ -64,8 +244,8 @@ public partial class MainWindow : Window
         }
         var dialog = new SaveFileDialog
         {
-            Title = "Save Deifinu bundle",
-            Filter = "Deifinu bundle (*.deifinu)|*.deifinu",
+            Title = DesktopText.Get("SaveDeifinuBundle"),
+            Filter = DesktopText.Format("BundleFileDescription", "*.deifinu") + "|*.deifinu",
             DefaultExt = ".deifinu",
             AddExtension = true,
             OverwritePrompt = false,
@@ -79,12 +259,72 @@ public partial class MainWindow : Window
             ?.InformationalVersion.Split('+')[0]
         ?? "unknown";
 
+    private static DoctorResult RunDoctor() => DoctorRunner.CreateDefault().Run();
+
+    private DiagnosticReport CreateDiagnosticsReport(string? errorCode) =>
+        DiagnosticReport.Create(
+            _app.Paths.Mode,
+            new DiagnosticVersions(AppVersion(), ReadWorkerVersion(), _webViewVersion),
+            Environment.OSVersion.Version,
+            RuntimeInformation.OSArchitecture,
+            RunDoctor(),
+            errorCode
+        );
+
+    private static string? ReadWorkerVersion()
+    {
+        var path = ProcessWorkerConnectionFactory.DefaultWorkerPath;
+        try
+        {
+            return File.Exists(path)
+                ? FileVersionInfo.GetVersionInfo(path).ProductVersion?.Split('+')[0]
+                : null;
+        }
+        catch (Exception exception)
+            when (exception is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private bool CopyDiagnostics(string text) =>
+        Dispatcher.Invoke(() =>
+        {
+            if (_closed)
+            {
+                return false;
+            }
+
+            Clipboard.SetText(text);
+            return true;
+        });
+
+    private bool ConfirmIssueDraft(string text) =>
+        Dispatcher.Invoke(() =>
+            !_closed && new DiagnosticsPreviewWindow(text) { Owner = this }.ShowDialog() is true
+        );
+
+    private bool OpenIssueDraft(Uri uri) =>
+        Dispatcher.Invoke(() =>
+        {
+            if (_closed)
+            {
+                return false;
+            }
+
+            Process
+                .Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })
+                ?.Dispose();
+            return true;
+        });
+
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         var webRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot");
         if (!File.Exists(Path.Combine(webRoot, "index.html")))
         {
-            ShowMessage(UiNotBuilt);
+            _app.Log.Write(LocalLogEvent.WebViewStartupFailed);
+            ShowMessage(DesktopText.Get("UiNotBuilt"));
             return;
         }
 
@@ -95,22 +335,17 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             // Last chance handler of an async event: show the problem instead of ending the app.
-            ShowMessage(
-                "The user interface could not start. Check that the Microsoft Edge WebView2 Runtime "
-                    + $"is installed.\n\n{exception.Message}"
-            );
+            _app.Log.Write(LocalLogEvent.WebViewStartupFailed);
+            ShowMessage(DesktopText.Format("WebViewStartupFailed", exception.Message));
         }
     }
 
     private async Task StartBrowserAsync(string webRoot)
     {
-        // The default user data folder is next to the exe, which may be read only.
-        var userData = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Deifinu",
-            "WebView2"
+        var environment = await CoreWebView2Environment.CreateAsync(
+            userDataFolder: _app.Paths.WebView2Root
         );
-        var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData);
+        _webViewVersion = environment.BrowserVersionString.Split(' ', 2)[0];
         await Browser.EnsureCoreWebView2Async(environment);
 
         var web = Browser.CoreWebView2;

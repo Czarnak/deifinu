@@ -22,6 +22,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
     private readonly List<HmiExportParams> _exports = [];
     private readonly HashSet<string> _noFiles = new(StringComparer.Ordinal);
     private readonly string _project;
+    private readonly Guid _workerAttachment = Guid.NewGuid();
 
     public TiaLiveBridgeTests()
     {
@@ -42,6 +43,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
             {
                 ProcessId = parameters.ProcessId,
                 ProjectPath = parameters.ProjectPath,
+                WorkerAttachmentId = _workerAttachment,
             };
             result.Devices.Add(
                 new LiveHmiDevice
@@ -52,6 +54,12 @@ public sealed class TiaLiveBridgeTests : IDisposable
                 }
             );
             return result;
+        };
+        _workers.Handlers[WorkerMethods.SessionDetach] = (request, _) =>
+        {
+            var parameters = ProtocolJson.ReadParams<SessionDetachParams>(request);
+            Assert.Equal(_workerAttachment, parameters.WorkerAttachmentId);
+            return new SessionDetachResult { WorkerAttachmentId = _workerAttachment, Confirmed = true };
         };
         _workers.Handlers[WorkerMethods.HmiExport] = (request, context) =>
         {
@@ -133,6 +141,136 @@ public sealed class TiaLiveBridgeTests : IDisposable
         Assert.Equal(_project, result.GetProperty("projectPath").GetString());
         var device = Assert.Single(result.GetProperty("devices").EnumerateArray());
         Assert.Equal("TH-1", device.GetProperty("deviceName").GetString());
+        Assert.False(result.TryGetProperty("workerAttachmentId", out _));
+    }
+
+    [Fact]
+    public async Task AttachingWithoutDevicesStillRequiresACleanDisconnectBeforeRestart()
+    {
+        _workers.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
+        {
+            ProcessId = 42,
+            ProjectPath = _project,
+            WorkerAttachmentId = _workerAttachment,
+        };
+        using var bridge = Bridge();
+        Assert.Equal("disconnected", Attachment(bridge));
+
+        var attached = Result(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }));
+        Assert.Empty(attached.GetProperty("devices").EnumerateArray());
+        Assert.Equal("attached", Attachment(bridge));
+        Assert.Equal(HostRestartBlocker.TiaAttached, (await bridge.TryReserveRestartAsync(default)).Blocker);
+
+        var disconnected = Result(Send(bridge, HostMethods.TiaDisconnect));
+        Assert.Equal("disconnected", disconnected.GetProperty("attachment").GetString());
+        Assert.Equal(2, disconnected.GetProperty("revision").GetInt32());
+        var notices = _posted.Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+        Assert.All(notices, notice => Assert.Equal(HostMethods.TiaAttachmentChanged, notice.GetProperty("method").GetString()));
+        Assert.Equal(new[] { "attached", "disconnected" }, notices.Select(notice =>
+            notice.GetProperty("params").GetProperty("attachment").GetString()
+        ));
+
+        var (reservation, blocker) = await bridge.TryReserveRestartAsync(default);
+        Assert.Equal(HostRestartBlocker.None, blocker);
+        using (Assert.IsAssignableFrom<IDisposable>(reservation))
+        {
+            Assert.Equal(ErrorCodes.WorkspaceBusy, Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Error?.Code);
+        }
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+    }
+
+    [Fact]
+    public void AnUnattestedWorkerReplyDoesNotEnableLiveOperations()
+    {
+        _workers.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
+        {
+            ProcessId = 42,
+            ProjectPath = _project,
+        };
+        using var bridge = Bridge();
+
+        var response = Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
+
+        Assert.Equal(ErrorCodes.SessionLost, response.Error?.Code);
+        Assert.Equal("disconnected", Attachment(bridge));
+        Assert.Equal(ErrorCodes.InvalidRequest, Send(bridge, HostMethods.TiaListScreens, new { device = "TH-1" }).Error?.Code);
+        Assert.Equal(1, _workers.Starts);
+    }
+
+    [Fact]
+    public void DisconnectKeepsTheExportedWorkspaceAndViewerWithoutArchiveAuthority()
+    {
+        var archivePath = Path.Combine(_root.FullName, "offline.deifinu");
+        using var bridge = Bridge(new VciDesktopOptions(() => null, () => null, () => archivePath));
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+        var workspaceId = Result(Send(bridge, HostMethods.TiaRead, new
+        {
+            device = "TH-1", allScreens = false, screens = new[] { "Main" },
+        })).GetProperty("workspace").GetProperty("workspaceId").GetGuid();
+        var selection = new
+        {
+            workspaceId,
+            selected = new[] { "TH-1/Screens/Main.screen.hmi.yml" },
+            excluded = Array.Empty<string>(),
+        };
+        var sessionId = Result(Send(bridge, HostMethods.BuildVciSession, selection)).GetProperty("sessionId").GetGuid();
+
+        var disconnected = Result(Send(bridge, HostMethods.TiaDisconnect));
+
+        Assert.Equal(workspaceId, disconnected.GetProperty("offlineWorkspaceId").GetGuid());
+        Assert.True(Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = "bundle.json" }).Ok);
+        Assert.True(Send(bridge, HostMethods.PlanVciSession, selection).Ok);
+        var saved = Result(Send(bridge, HostMethods.ExportVciSession, selection)).GetProperty("archive");
+        Assert.Equal(JsonValueKind.Null, saved.GetProperty("archiveSha256").ValueKind);
+        Assert.True(File.Exists(archivePath));
+    }
+
+    [Fact]
+    public void SessionLossDoesNotReportACleanDisconnectAndAllowsReattachment()
+    {
+        _workers.Handlers[WorkerMethods.SessionDetach] = (_, _) =>
+            throw new WorkerRequestException(ErrorCodes.SessionLost, "Portal closed");
+        using var bridge = Bridge();
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+        var lost = Result(Send(bridge, HostMethods.TiaDisconnect));
+        Assert.Equal("lost", lost.GetProperty("attachment").GetString());
+        Assert.Equal("lost", Attachment(bridge));
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+        Assert.Equal("attached", Attachment(bridge));
+    }
+
+    [Fact]
+    public async Task StatusDetectsAnExitedAttachedWorkerWithoutLaunchingAnotherOne()
+    {
+        using var bridge = Bridge();
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+        _workers.Current.Kill();
+        await _workers.Current.Exited.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("lost", Attachment(bridge));
+        Assert.Equal(1, _workers.Starts);
+        Assert.Equal("lost", Result(Send(bridge, HostMethods.TiaDisconnect)).GetProperty("attachment").GetString());
+        Assert.Equal(1, _workers.Starts);
+    }
+
+    [Fact]
+    public async Task RestartClosesAnIdleWorkerWithoutTerminatingIt()
+    {
+        _workers.Handlers[WorkerMethods.SessionDetach] = (request, _) =>
+        {
+            var parameters = ProtocolJson.ReadParams<SessionDetachParams>(request);
+            Assert.Equal(Guid.Empty, parameters.WorkerAttachmentId);
+            return new SessionDetachResult { Confirmed = true };
+        };
+        using var bridge = Bridge();
+        Assert.True(Send(bridge, HostMethods.TiaListPortals).Ok);
+
+        var (reservation, blocker) = await bridge.TryReserveRestartAsync(default);
+
+        using var lease = Assert.IsAssignableFrom<IDisposable>(reservation);
+        Assert.Equal(HostRestartBlocker.None, blocker);
+        Assert.Equal(1, _workers.Starts);
+        Assert.Equal(0, _workers.ForcedStops);
     }
 
     [Fact]
@@ -241,7 +379,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
         );
 
         Assert.True(response.Ok, response.Error?.Message);
-        var steps = _posted.Select(ProtocolJson.ParseWorkerLine).ToList();
+        var steps = PostedProgress().ToList();
         Assert.All(steps, line => Assert.Equal("read-1", line.Id));
         Assert.Equal(
             ["Screen Main", "Screen Detail", "Screen Other"],
@@ -525,7 +663,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
         Assert.Equal(save, result.GetProperty("saved").GetBoolean());
         Assert.Equal(
             ["Compiling HMI_RT_1", "Saving the project"],
-            _posted.Select(ProtocolJson.ParseWorkerLine).Select(line => line.Progress!.Message)
+            PostedProgress().Select(line => line.Progress!.Message)
         );
     }
 
@@ -605,6 +743,8 @@ public sealed class TiaLiveBridgeTests : IDisposable
             }
         );
         var cancel = Send(bridge, HostMethods.TiaCancelRead, new { requestId = "tia" });
+        Assert.Equal(HostRestartBlocker.TiaOperation, (await bridge.TryReserveRestartAsync(default)).Blocker);
+        Assert.Equal(ErrorCodes.InvalidRequest, Send(bridge, HostMethods.TiaDisconnect).Error?.Code);
         release.Set();
 
         Assert.Equal(ErrorCodes.InvalidRequest, read.Error?.Code);
@@ -631,14 +771,22 @@ public sealed class TiaLiveBridgeTests : IDisposable
         _root.Delete(recursive: true);
     }
 
-    private HostBridge Bridge() =>
+    private HostBridge Bridge(VciDesktopOptions? options = null) =>
         new(
             "1.2.3",
             () => new DoctorResult(),
             () => null,
+            options,
             workers: _workers,
             post: _posted.Enqueue
         );
+
+    private static string? Attachment(HostBridge bridge) =>
+        Result(Send(bridge, HostMethods.TiaStatus)).GetProperty("attachment").GetString();
+
+    private IEnumerable<WorkerLine> PostedProgress() => _posted
+        .Where(line => JsonSerializer.Deserialize<JsonElement>(line).TryGetProperty("progress", out _))
+        .Select(ProtocolJson.ParseWorkerLine);
 
     private static RpcResponse Send(HostBridge bridge, string method, object? parameters = null) =>
         ProtocolJson.ParseResponse(

@@ -1,4 +1,5 @@
 # Adapted from tia-portal-mcp (MIT, same author): scripts/verify-reference-stubs.ps1
+# Upstream: https://github.com/Czarnak/tia-portal-mcp
 # Verifies that the committed compile-only stubs in ref/ were generated from the current reference-stubs/ sources.
 # -Update regenerates them and replaces ref/*.dll after every generated file passed verification.
 [CmdletBinding()]

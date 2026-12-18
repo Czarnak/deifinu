@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageReference Include="Velopack" Version="[1.2.161]" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
       <PrivateAssets>all</PrivateAssets>
@@ -40,11 +41,15 @@
       Include="..\..\src\Deifinu.Worker\Export\*.cs"
       Link="WorkerExport\%(Filename)%(Extension)"
     />
-    <Compile
-      Include="..\..\src\Deifinu.Worker\Openness\OpennessDirectory.cs"
-      Link="WorkerOpenness\OpennessDirectory.cs"
-    />
     <Compile Include="..\..\src\Deifinu.App\Bridge\*.cs" Link="AppBridge\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Deifinu.App\Updates\*.cs" Link="AppUpdates\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Deifinu.App\Installation\*.cs" Link="AppInstallation\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\Deifinu.App\DesktopUpdateStartup.cs" Link="AppUpdates\DesktopUpdateStartup.cs" />
+    <EmbeddedResource
+      Include="..\..\src\Deifinu.App\DesktopMessages.resx"
+      Link="AppBridge\DesktopMessages.resx"
+      LogicalName="Deifinu.App.DesktopMessages.resources"
+    />
   </ItemGroup>
 
   <!-- Copies the real worker to bin\...\worker\ so an end-to-end ping test can start it. -->

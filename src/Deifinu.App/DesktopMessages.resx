@@ -1,0 +1,403 @@
+<?xml version='1.0' encoding='utf-8'?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="BrowserCannotOpenLink" xml:space="preserve">
+    <value>The browser could not open this link.
+
+{0}</value>
+  </data>
+  <data name="BundleDestinationExists" xml:space="preserve">
+    <value>Choose a new .deifinu file. The destination already exists.</value>
+  </data>
+  <data name="BundleExportFailed" xml:space="preserve">
+    <value>The bundle could not be exported. Check the export folder and selected data.</value>
+  </data>
+  <data name="BundleFileDescription" xml:space="preserve">
+    <value>Deifinu bundle ({0})</value>
+  </data>
+  <data name="BundleOutsideWorkspace" xml:space="preserve">
+    <value>Choose a bundle destination outside the temporary workspace.</value>
+  </data>
+  <data name="Cancel" xml:space="preserve">
+    <value>Cancel</value>
+  </data>
+  <data name="ChooseCompiledProject" xml:space="preserve">
+    <value>Choose compiled project or Saved folder</value>
+  </data>
+  <data name="ChooseCompiledProjectFirst" xml:space="preserve">
+    <value>Choose the compiled project folder first.</value>
+  </data>
+  <data name="ChooseLocalRegistry" xml:space="preserve">
+    <value>Choose local faceplate registry</value>
+  </data>
+  <data name="CompiledGraphicsOptionInvalid" xml:space="preserve">
+    <value>The compiled graphics option needs a Boolean value.</value>
+  </data>
+  <data name="CompiledProjectDirectoryChanged" xml:space="preserve">
+    <value>The selected folder now points to a different directory.</value>
+  </data>
+  <data name="CompiledProjectOpenFailed" xml:space="preserve">
+    <value>The compiled project folder could not be opened.</value>
+  </data>
+  <data name="DefaultRegistryOpenFailed" xml:space="preserve">
+    <value>The default faceplate registry could not be opened.</value>
+  </data>
+  <data name="DefaultRegistrySaveFailed" xml:space="preserve">
+    <value>The default registry setting could not be saved.</value>
+  </data>
+  <data name="DefaultRegistrySettingsUnavailable" xml:space="preserve">
+    <value>Default faceplate registry settings are unavailable.</value>
+  </data>
+  <data name="DefaultRegistryUnavailable" xml:space="preserve">
+    <value>The default faceplate registry is unavailable.</value>
+  </data>
+  <data name="DesktopApplicationNotStarted" xml:space="preserve">
+    <value>The desktop application has not started.</value>
+  </data>
+  <data name="DesktopHostClosed" xml:space="preserve">
+    <value>The desktop host is closed.</value>
+  </data>
+  <data name="DesktopPickerAlreadyOpen" xml:space="preserve">
+    <value>A desktop picker is already open.</value>
+  </data>
+  <data name="DesktopPickerUnavailable" xml:space="preserve">
+    <value>The desktop picker is unavailable.</value>
+  </data>
+  <data name="DesktopUnexpectedParameters" xml:space="preserve">
+    <value>This desktop request does not accept parameters.</value>
+  </data>
+  <data name="DesktopWorkspaceOperationBusy" xml:space="preserve">
+    <value>Wait for the current workspace operation to finish.</value>
+  </data>
+  <data name="DiagnosticsReport" xml:space="preserve">
+    <value>Diagnostics report</value>
+  </data>
+  <data name="DiagnosticsUnexpectedParameters" xml:space="preserve">
+    <value>Diagnostics actions do not accept parameters.</value>
+  </data>
+  <data name="DiagnosticsUnknownAction" xml:space="preserve">
+    <value>Unknown diagnostics action.</value>
+  </data>
+  <data name="DraftExplanation" xml:space="preserve">
+    <value>Opening a draft sends the diagnostics below to GitHub. You can review the draft in your browser before submitting it.</value>
+  </data>
+  <data name="FaceplateCaptureImportFailed" xml:space="preserve">
+    <value>The faceplate capture could not be imported.</value>
+  </data>
+  <data name="FaceplatePreferenceSaveFailed" xml:space="preserve">
+    <value>The faceplate definition preference could not be saved.</value>
+  </data>
+  <data name="ImportFaceplateCapture" xml:space="preserve">
+    <value>Import faceplate capture</value>
+  </data>
+  <data name="MicrosoftPrivacyStatement" xml:space="preserve">
+    <value>Microsoft Privacy Statement</value>
+  </data>
+  <data name="OpenGitHubDraft" xml:space="preserve">
+    <value>Open GitHub draft</value>
+  </data>
+  <data name="OpenVciWorkspace" xml:space="preserve">
+    <value>Open WinCC Unified VCI workspace</value>
+  </data>
+  <data name="PrivacyInformation" xml:space="preserve">
+    <value>Privacy information</value>
+  </data>
+  <data name="ReadFromTiaBeforeSavedFolder" xml:space="preserve">
+    <value>Read from the current TIA Portal attachment before selecting a Saved folder.</value>
+  </data>
+  <data name="RegistryOpenFailed" xml:space="preserve">
+    <value>The faceplate registry could not be opened.</value>
+  </data>
+  <data name="RegistryOutsideWorkspace" xml:space="preserve">
+    <value>Choose a faceplate registry outside the temporary workspace.</value>
+  </data>
+  <data name="ReportAProblem" xml:space="preserve">
+    <value>Report a problem</value>
+  </data>
+  <data name="RequestNeedsString" xml:space="preserve">
+    <value>The request needs a string {0}.</value>
+  </data>
+  <data name="RequestNeedsValidParameter" xml:space="preserve">
+    <value>The request needs a valid {0}.</value>
+  </data>
+  <data name="SaveDeifinuBundle" xml:space="preserve">
+    <value>Save Deifinu bundle</value>
+  </data>
+  <data name="SavedFolderUnusable" xml:space="preserve">
+    <value>The selected Saved folder is no longer usable. {0}</value>
+  </data>
+  <data name="SelectedRegistryUnavailable" xml:space="preserve">
+    <value>The selected faceplate registry is no longer available.</value>
+  </data>
+  <data name="SelectedVciWorkspaceUnavailable" xml:space="preserve">
+    <value>The selected VCI workspace is no longer available.</value>
+  </data>
+  <data name="SmartScreenDisclosure" xml:space="preserve">
+    <value>The app uses Microsoft Defender SmartScreen. It collects information about site and download activity and sends it to Microsoft for reputation checks.</value>
+  </data>
+  <data name="SmartScreenPrivacyDetails" xml:space="preserve">
+    <value>SmartScreen privacy details</value>
+  </data>
+  <data name="TiaAttachFirst" xml:space="preserve">
+    <value>Attach to a TIA Portal first.</value>
+  </data>
+  <data name="TiaAttachmentChangedDuringRead" xml:space="preserve">
+    <value>The TIA Portal attachment changed during the live read.</value>
+  </data>
+  <data name="TiaChooseScreens" xml:space="preserve">
+    <value>Choose at least one screen, or the whole device.</value>
+  </data>
+  <data name="TiaCompileBusy" xml:space="preserve">
+    <value>A compile is running in TIA Portal; wait until it ends.</value>
+  </data>
+  <data name="TiaExportWriteFailed" xml:space="preserve">
+    <value>The export from TIA Portal could not be written: {0}</value>
+  </data>
+  <data name="TiaNamesMustBeNonEmpty" xml:space="preserve">
+    <value>The {0} must be non-empty names.</value>
+  </data>
+  <data name="TiaOptionNeedsBoolean" xml:space="preserve">
+    <value>The {0} option needs a Boolean value.</value>
+  </data>
+  <data name="TiaParametersRequired" xml:space="preserve">
+    <value>The TIA Portal request needs parameters.</value>
+  </data>
+  <data name="TiaProcessIdRequired" xml:space="preserve">
+    <value>The request needs a TIA Portal processId.</value>
+  </data>
+  <data name="TiaProjectChangedDuringRead" xml:space="preserve">
+    <value>The attached TIA project changed during the read.</value>
+  </data>
+  <data name="TiaReadBusy" xml:space="preserve">
+    <value>A read from TIA Portal is already running.</value>
+  </data>
+  <data name="TiaReadCancelled" xml:space="preserve">
+    <value>Reading from TIA Portal was cancelled.</value>
+  </data>
+  <data name="TiaRequestNeedsList" xml:space="preserve">
+    <value>The request needs a list of {0}.</value>
+  </data>
+  <data name="TiaRequestNeedsParameter" xml:space="preserve">
+    <value>The request needs {0}.</value>
+  </data>
+  <data name="UiNotBuilt" xml:space="preserve">
+    <value>UI not built: run npm run build in web/</value>
+  </data>
+  <data name="UnknownMethod" xml:space="preserve">
+    <value>Unknown method '{0}'.</value>
+  </data>
+  <data name="VciChooseScreensBeforeExport" xml:space="preserve">
+    <value>Choose screens before exporting a bundle.</value>
+  </data>
+  <data name="VciFileEncodingInvalid" xml:space="preserve">
+    <value>The VCI session file encoding must be text or base64.</value>
+  </data>
+  <data name="VciFileOutsideSession" xml:space="preserve">
+    <value>The requested file is not part of the VCI session view.</value>
+  </data>
+  <data name="VciFilePathInvalid" xml:space="preserve">
+    <value>The VCI session file path is invalid.</value>
+  </data>
+  <data name="VciFileTooLarge" xml:space="preserve">
+    <value>The VCI session file exceeds the viewer size limit.</value>
+  </data>
+  <data name="VciGraphicRequiresBase64" xml:space="preserve">
+    <value>The VCI session graphic requires base64 encoding.</value>
+  </data>
+  <data name="VciParametersRequired" xml:space="preserve">
+    <value>The VCI session request needs parameters.</value>
+  </data>
+  <data name="VciRequestNeedsScreens" xml:space="preserve">
+    <value>The request needs a list of {0} screens.</value>
+  </data>
+  <data name="VciScreenPathsMustBeNonEmpty" xml:space="preserve">
+    <value>The {0} screens must have non-empty paths.</value>
+  </data>
+  <data name="VciSelectionInvalid" xml:space="preserve">
+    <value>The VCI session selection is invalid.</value>
+  </data>
+  <data name="VciSessionUnavailable" xml:space="preserve">
+    <value>The VCI session is no longer available.</value>
+  </data>
+  <data name="VciWorkspaceOpenFailed" xml:space="preserve">
+    <value>The VCI workspace or session could not be opened.</value>
+  </data>
+  <data name="WebViewStartupFailed" xml:space="preserve">
+    <value>The user interface could not start. Check that the Microsoft Edge WebView2 Runtime is installed.
+
+{0}</value>
+  </data>
+  <data name="WorkspaceOperationCancelled" xml:space="preserve">
+    <value>The workspace operation was cancelled.</value>
+  </data>
+  <data name="PortableRootUnavailable" xml:space="preserve">
+    <value>Deifinu could not write to the portable folder. Extract or move the entire portable build to a folder you can write to, then start Deifinu again.</value>
+  </data>
+  <data name="ChooseUpdateFeedFolder" xml:space="preserve">
+    <value>Choose a trusted update folder or network share</value>
+  </data>
+  <data name="UpdateAboutButton" xml:space="preserve">
+    <value>About and updates</value>
+  </data>
+  <data name="UpdateQuietOffer" xml:space="preserve">
+    <value>Version {0} available</value>
+  </data>
+  <data name="UpdateQuietPrereleaseOffer" xml:space="preserve">
+    <value>Prerelease {0} available</value>
+  </data>
+  <data name="TiaOperationBusy" xml:space="preserve">
+    <value>A TIA Portal operation is in progress. Wait for it to finish.</value>
+  </data>
+  <data name="TiaDisconnectFailed" xml:space="preserve">
+    <value>The worker could not confirm a clean disconnect from TIA Portal.</value>
+  </data>
+  <data name="TiaAttachmentLost" xml:space="preserve">
+    <value>The connection to TIA Portal was lost. Attach again to read or compile the project.</value>
+  </data>
+  <data name="TiaUnexpectedParameters" xml:space="preserve">
+    <value>This TIA Portal request does not accept parameters.</value>
+  </data>
+  <data name="DesktopRestartReserved" xml:space="preserve">
+    <value>Deifinu is preparing to restart for an update.</value>
+  </data>
+  <data name="UpdateInProgress" xml:space="preserve">
+    <value>A Deifinu update is in progress. Try again after it completes.</value>
+  </data>
+  <data name="UpdateCoordinationUnavailable" xml:space="preserve">
+    <value>Deifinu could not coordinate access to this installation.</value>
+  </data>
+  <data name="UpdateLaunchStatusUnknown" xml:space="preserve">
+    <value>Deifinu could not confirm the status of the last update. A new session cannot start while the updater may still be active.</value>
+  </data>
+  <data name="UpdateRestartUnavailable" xml:space="preserve">
+    <value>Restart to update is unavailable for this desktop session.</value>
+  </data>
+  <data name="UpdateRestartDisconnectTia" xml:space="preserve">
+    <value>Disconnect from TIA before restarting to update.</value>
+  </data>
+  <data name="UpdateRestartOperationActive" xml:space="preserve">
+    <value>Wait for the current desktop operation to finish, then try restarting again.</value>
+  </data>
+  <data name="UpdateRestartOtherProcess" xml:space="preserve">
+    <value>Deifinu could not confirm that this installation is idle. Close any other Deifinu sessions or wait for their commands to finish before restarting.</value>
+  </data>
+  <data name="UpdateRestartCliActive" xml:space="preserve">
+    <value>Wait for the running Deifinu CLI command to finish before restarting.</value>
+  </data>
+  <data name="UpdateRestartDesktopActive" xml:space="preserve">
+    <value>Close the other Deifinu window before restarting to update.</value>
+  </data>
+  <data name="UpdateRestartPackageInvalid" xml:space="preserve">
+    <value>The downloaded update could not be verified. Check for updates and download it again.</value>
+  </data>
+  <data name="UpdateRestartStartFailed" xml:space="preserve">
+    <value>Deifinu could not start the update. Check your update settings and try again.</value>
+  </data>
+  <data name="UpdateRestartHelperFailed" xml:space="preserve">
+    <value>Deifinu could not start the update after closing. You can reopen Deifinu and try again.</value>
+  </data>
+  <data name="UpdateSettingsTitle" xml:space="preserve">
+    <value>About and updates</value>
+  </data>
+  <data name="UpdateSettingsInstalledVersion" xml:space="preserve">
+    <value>Installed version {0}</value>
+  </data>
+  <data name="UpdateSettingsSource" xml:space="preserve">
+    <value>Update _source</value>
+  </data>
+  <data name="UpdateSettingsNone" xml:space="preserve">
+    <value>None</value>
+  </data>
+  <data name="UpdateSettingsLocal" xml:space="preserve">
+    <value>Trusted folder or network share</value>
+  </data>
+  <data name="UpdateSettingsGitHub" xml:space="preserve">
+    <value>GitHub</value>
+  </data>
+  <data name="UpdateSettingsChooseFolder" xml:space="preserve">
+    <value>Choose _folder…</value>
+  </data>
+  <data name="UpdateSettingsAtStartup" xml:space="preserve">
+    <value>Check for updates at s_tartup</value>
+  </data>
+  <data name="UpdateSettingsPrereleases" xml:space="preserve">
+    <value>Include _prereleases</value>
+  </data>
+  <data name="UpdateSettingsPrereleaseWarning" xml:space="preserve">
+    <value>Prereleases may be less reliable than stable releases.</value>
+  </data>
+  <data name="UpdateSettingsCheck" xml:space="preserve">
+    <value>_Check now</value>
+  </data>
+  <data name="UpdateSettingsDownload" xml:space="preserve">
+    <value>_Download</value>
+  </data>
+  <data name="UpdateSettingsRestart" xml:space="preserve">
+    <value>_Restart to update</value>
+  </data>
+  <data name="UpdateSettingsClose" xml:space="preserve">
+    <value>Cl_ose</value>
+  </data>
+  <data name="UpdateSettingsChecking" xml:space="preserve">
+    <value>Checking for updates…</value>
+  </data>
+  <data name="UpdateSettingsDownloading" xml:space="preserve">
+    <value>Downloading and verifying the update…</value>
+  </data>
+  <data name="UpdateSettingsRestarting" xml:space="preserve">
+    <value>Preparing to restart…</value>
+  </data>
+  <data name="UpdateSettingsChooseSource" xml:space="preserve">
+    <value>Choose an update source to check for updates.</value>
+  </data>
+  <data name="UpdateSettingsDisabled" xml:space="preserve">
+    <value>Update checks are unavailable in this build.</value>
+  </data>
+  <data name="UpdateSettingsUnavailable" xml:space="preserve">
+    <value>The update source is unavailable. Try again when you can access it.</value>
+  </data>
+  <data name="UpdateSettingsInvalid" xml:space="preserve">
+    <value>The update feed could not be verified.</value>
+  </data>
+  <data name="UpdateSettingsEmpty" xml:space="preserve">
+    <value>No releases were found at this source.</value>
+  </data>
+  <data name="UpdateSettingsUpToDate" xml:space="preserve">
+    <value>Deifinu is up to date.</value>
+  </data>
+  <data name="UpdateSettingsUpToDateIncomplete" xml:space="preserve">
+    <value>No newer version was found in the feeds that were checked.</value>
+  </data>
+  <data name="UpdateSettingsStableOffer" xml:space="preserve">
+    <value>Version {0} is available.</value>
+  </data>
+  <data name="UpdateSettingsBetaOffer" xml:space="preserve">
+    <value>Prerelease {0} is available.</value>
+  </data>
+  <data name="UpdateSettingsDownloaded" xml:space="preserve">
+    <value>The update is ready. Restart Deifinu to apply it.</value>
+  </data>
+  <data name="UpdateSettingsIncomplete" xml:space="preserve">
+    <value>Some update feeds could not be checked.</value>
+  </data>
+  <data name="UpdateSettingsSaveFailed" xml:space="preserve">
+    <value>Deifinu could not save the update settings.</value>
+  </data>
+  <data name="UpdateSettingsCheckFailed" xml:space="preserve">
+    <value>Deifinu could not check for updates. Try again.</value>
+  </data>
+  <data name="UpdateSettingsDownloadFailed" xml:space="preserve">
+    <value>The update could not be downloaded or verified. Check for updates and try again.</value>
+  </data>
+</root>

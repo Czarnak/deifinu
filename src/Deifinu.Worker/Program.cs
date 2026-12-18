@@ -1,4 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/Program.cs
+// Upstream: https://github.com/Czarnak/tia-portal-mcp
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -31,6 +32,8 @@ internal static class Program
         {
             [WorkerMethods.SessionAttach] = (request, context) =>
                 session.Attach(ProtocolJson.ReadParams<SessionAttachParams>(request), context),
+            [WorkerMethods.SessionDetach] = (request, _) =>
+                session.Detach(ProtocolJson.ReadParams<SessionDetachParams>(request)),
             [WorkerMethods.HmiExport] = (request, context) =>
                 session.Export(ProtocolJson.ReadParams<HmiExportParams>(request), context),
             [WorkerMethods.HmiCompile] = (request, context) =>

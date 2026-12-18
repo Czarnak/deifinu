@@ -1,11 +1,15 @@
 <!-- Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer.OpennessWorker/TiaMcpServer.OpennessWorker.csproj -->
-<Project Sdk="Microsoft.NET.Sdk">
+<!-- Upstream: https://github.com/Czarnak/tia-portal-mcp -->
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="Version">
+  <Import Project="..\WorkerRelease.props" />
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net48</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>Deifinu.Worker</AssemblyName>
     <RootNamespace>Deifinu.Worker</RootNamespace>
+    <Version>$(WorkerVersion)</Version>
     <!-- Use the installed V21.1 assemblies when present, the committed compile-only stubs otherwise. -->
     <UseTiaPortalReferenceStubs
       Condition="'$(UseTiaPortalReferenceStubs)' == '' and Exists('$(TiaPortalV21_1Dir)\Siemens.Engineering.Base.dll') and Exists('$(TiaPortalV21_1Dir)\Siemens.Engineering.WinCCUnified.dll')"
