@@ -1,0 +1,169 @@
+:root {
+  color-scheme: light;
+  color: #152431;
+  background: #f7f9fa;
+  font: 1rem/1.6 system-ui, "Segoe UI", sans-serif;
+  --muted: #435665;
+  --link: #075685;
+  --brand: #123b55;
+  --line: #c9d6de;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+a {
+  color: var(--link);
+  text-underline-offset: 0.18em;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 3px solid #006f9e;
+  outline-offset: 4px;
+}
+
+.shell {
+  width: min(100% - 2rem, 67rem);
+  margin-inline: auto;
+}
+
+.skip-link {
+  position: absolute;
+  z-index: 1;
+  inset: 0.5rem auto auto 0.5rem;
+  padding: 0.5rem 1rem;
+  background: white;
+}
+
+.skip-link:not(:focus) {
+  clip-path: inset(50%);
+}
+
+.site-header,
+.footer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem 2rem;
+  padding-block: 1rem;
+}
+
+.site-header {
+  border-block-end: 1px solid var(--line);
+}
+
+.wordmark {
+  color: var(--brand);
+  font-size: 1.15rem;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.wordmark:hover {
+  text-decoration: underline;
+}
+
+nav,
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+}
+
+.intro {
+  padding-block: clamp(2.75rem, 7vw, 6rem);
+}
+
+h1,
+h2 {
+  margin: 0;
+  line-height: 1.12;
+}
+
+h1 {
+  max-width: 22ch;
+  color: var(--brand);
+  font-size: clamp(2.4rem, 6.4vw, 5rem);
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+h2 {
+  font-size: 1.25rem;
+}
+
+p {
+  max-width: 64ch;
+  margin-block: 0.75rem 0;
+  color: var(--muted);
+}
+
+.intro p {
+  margin-block: 1.2rem 1.5rem;
+  font-size: clamp(1.05rem, 2.2vw, 1.2rem);
+}
+
+.primary-link {
+  display: inline-block;
+  padding: 0.65rem 1.1rem;
+  border-radius: 0.35rem;
+  color: white;
+  background: var(--brand);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.primary-link:hover {
+  background: #0a567b;
+  text-decoration: underline;
+}
+
+.workflows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 1rem;
+}
+
+.workflows section {
+  padding: clamp(1.1rem, 4vw, 1.8rem);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: white;
+}
+
+.workflows a {
+  display: inline-block;
+  margin-block-start: 0.75rem;
+}
+
+.policy {
+  padding-block: 2.25rem;
+}
+
+.links {
+  margin-block: 0.75rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.site-footer {
+  border-block-start: 1px solid var(--line);
+  background: #ebf1f5;
+}
+
+.footer-meta {
+  border-block-start: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.925rem;
+}

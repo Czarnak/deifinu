@@ -5,6 +5,7 @@ import { BundleView } from "./components/BundleView";
 import { OpenBundle } from "./components/OpenBundle";
 import { OpenVciWorkspace } from "./components/OpenVciWorkspace";
 import { hasLivePrerequisiteIssue, SystemCheck, type SystemCheckFeature } from "./components/SystemCheck";
+import { ViewerLegalDocuments } from "./components/ViewerLegalDocuments";
 import { useAppStore } from "./store";
 import { strings } from "./strings";
 import type { HostTransport } from "./transport";
@@ -156,6 +157,7 @@ export function App({ transport }: { transport: HostTransport }) {
       <footer className="build-footer">
         <span>{text.version} {import.meta.env.DEIFINU_VERSION}</span>
         <span>{text.commit} <code title={commit ?? undefined}>{commit?.slice(0, 12) ?? text.unknownCommit}</code></span>
+        {isDesktop && <ViewerLegalDocuments transport={transport} />}
       </footer>
     </>
   );

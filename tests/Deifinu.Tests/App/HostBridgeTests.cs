@@ -158,6 +158,18 @@ public sealed class HostBridgeTests
     }
 
     [Theory]
+    [InlineData("host.viewer.license")]
+    [InlineData("host.viewer.notices")]
+    public void ViewerLegalDocumentsAcceptNoCallerSuppliedPath(string method)
+    {
+        using var bridge = Bridge();
+        var response = Send(bridge, method, new { path = "ignored" });
+        Assert.Equal(ErrorCodes.InvalidRequest, response.Error?.Code);
+        Assert.True(Send(bridge, method).Ok);
+        Assert.Equal(0, _doctorRuns);
+    }
+
+    [Theory]
     [InlineData("{\"id\":\"3\",\"method\":\"ping\"}", "3", ErrorCodes.UnknownMethod)]
     [InlineData("{\"id\":\"4\"}", "4", ErrorCodes.InvalidRequest)]
     [InlineData("\"{\\\"id\\\":\\\"5\\\"}\"", "", ErrorCodes.InvalidRequest)]

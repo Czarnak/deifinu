@@ -8,6 +8,13 @@ export const strings = {
     commit: "Commit",
     unknownCommit: "unavailable",
   },
+  legal: {
+    license: "Licence",
+    notices: "Third-party notices",
+    loading: "Opening document…",
+    unavailable: "This document is unavailable in this installation.",
+    close: "Close",
+  },
   open: {
     welcomeHeading: "Welcome to Deifinu",
     welcome: "Open a bundle to inspect screens, graphics, and tags.",

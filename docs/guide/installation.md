@@ -16,4 +16,5 @@ Extract the entire ZIP into a writable folder and start `Deifinu.exe` at its roo
 
 Before disconnecting, prepare a local bundle or copy the project's synthetic `examples/render-demo.deifinu` folder to your PC. Open Deifinu, choose **Open bundle**, then select the copied bundle folder or archive. Select a screen to inspect it. Reading an open TIA Portal project is a separate workflow.
 
-Open `LICENSE` and `THIRD-PARTY-NOTICES.txt` beside the guide folder to read them offline.
+Use **Licence** and **Third-party notices** in the viewer footer to read the viewer documents offline.
+The files beside the guide folder include the notices for the entire desktop distribution.

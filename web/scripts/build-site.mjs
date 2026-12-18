@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderGuide } from "./build-guide.mjs";
@@ -45,7 +45,9 @@ function copy(sourceFile, path) {
 const { paths, version } = verifyViewer(viewer);
 const names = schemaFiles();
 prepareOutput();
-copy(join(source, "index.html"), "index.html");
+const landingPage = readFileSync(join(source, "index.html"), "utf8");
+writeFileSync(join(output, "index.html"), landingPage.replace("{{version}}", () => version), { flag: "wx" });
+copy(join(source, "site.css"), "site.css");
 for (const path of paths) copy(join(viewer, path), join("app", path));
 renderGuide({ outputDirectory: join(output, "guide"), version });
 for (const name of names) copy(join(schemas, name), join("schema", "v0", name));
