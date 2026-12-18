@@ -5,6 +5,7 @@ import {
   type BundleEntry,
 } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
+import { loadExampleEntries } from "../examples/loadExample";
 import { strings } from "../strings";
 
 const text = strings.open;
@@ -70,6 +71,9 @@ export function OpenBundle({ onOpen, onArchive, welcome = false }: OpenBundlePro
         </button>
         <button type="button" onClick={() => archiveInput.current?.click()}>
           {text.archiveButton}
+        </button>
+        <button type="button" onClick={() => onOpen(loadExampleEntries())}>
+          {text.exampleButton}
         </button>
         <p>{text.dropHint}</p>
         <input

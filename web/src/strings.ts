@@ -15,6 +15,7 @@ export const strings = {
     button: "Open bundle",
     inputLabel: "Bundle folder",
     archiveButton: "Open ZIP bundle",
+    exampleButton: "Open example",
     archiveInputLabel: "Bundle archive",
     dropHint: "or drop a bundle folder or archive here",
     loading: "Reading the bundle…",
