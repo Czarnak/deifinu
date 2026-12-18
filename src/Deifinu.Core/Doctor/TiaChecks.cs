@@ -1,6 +1,5 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer/Diagnostics/Checks/OpennessAssembliesCheck.cs
 // Upstream: https://github.com/Czarnak/tia-portal-mcp
-using Deifinu.Core.Graphics;
 using Deifinu.Openness;
 using Microsoft.Win32;
 
@@ -61,27 +60,6 @@ internal sealed class TiaChecks(
                 string.Join(", ", closestProblems!)
             ),
             DoctorText.Get("OpennessFilesFix")
-        );
-    }
-
-    public CheckOutcome FaceplateTool()
-    {
-        var toolPath = Rdf2XmlDecoder.ResolveToolPath(
-            environment.GetVariable(Rdf2XmlDecoder.ToolPathVariable)
-        );
-        if (!files.FileExists(toolPath))
-        {
-            return CheckOutcome.Warn(
-                DoctorText.Format("NotFoundAt", toolPath),
-                DoctorText.Format("RdfToolMissingFix", Rdf2XmlDecoder.ToolPathVariable)
-            );
-        }
-
-        var version = Rdf2XmlDecoder.ReadVersion(toolPath);
-        return CheckOutcome.Pass(
-            version is null
-                ? DoctorText.Format("FoundAt", toolPath)
-                : DoctorText.Format("RdfToolVersionFound", version, toolPath)
         );
     }
 

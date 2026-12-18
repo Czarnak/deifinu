@@ -120,8 +120,17 @@
   <data name="NotFoundAt" xml:space="preserve">
     <value>Not found: {0}.</value>
   </data>
+  <data name="RdfToolInvalidOverride" xml:space="preserve">
+    <value>{0} does not specify a valid path to RDF2XML.exe.</value>
+  </data>
+  <data name="RdfToolOverrideUnavailable" xml:space="preserve">
+    <value>The {0} override could not be used. {1}</value>
+  </data>
+  <data name="RdfToolPluginsMissing" xml:space="preserve">
+    <value>The required Plugins directory was not found at {0}.</value>
+  </data>
   <data name="RdfToolMissingFix" xml:space="preserve">
-    <value>Install the WinCC Unified tools or set {0} to their RDF2XML.exe path.</value>
+    <value>Install the WinCC Unified tools with their Plugins directory and either point {0} to RDF2XML.exe or unset it to use automatic discovery.</value>
   </data>
   <data name="RdfToolVersionFound" xml:space="preserve">
     <value>Version {0} at {1}.</value>

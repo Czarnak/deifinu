@@ -29,9 +29,12 @@ public sealed class HostBridge(
     Func<DirectoryInfo>? createLiveWorkspace = null,
     LocalDiagnosticLog? log = null,
     DiagnosticsBridge? diagnostics = null,
-    TemporaryWorkspaceStore? workspaces = null
+    TemporaryWorkspaceStore? workspaces = null,
+    Func<DoctorCheck>? checkRdf2Xml = null
 ) : IDisposable
 {
+    internal const string CheckRdf2XmlMethod = "host.doctor.rdf2xml";
+
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
         ? null
         : new VciSessionBridge(pickVciWorkspace, vciOptions, workspaces);
@@ -164,6 +167,13 @@ public sealed class HostBridge(
             {
                 HostMethods.Info => RpcResponse.Success(request.Id, Info()),
                 HostMethods.Doctor => RpcResponse.Success(request.Id, runDoctor()),
+                CheckRdf2XmlMethod when checkRdf2Xml is not null => request.Params is null
+                    ? RpcResponse.Success(request.Id, checkRdf2Xml())
+                    : RpcResponse.Failure(
+                        request.Id,
+                        ErrorCodes.InvalidRequest,
+                        DesktopText.Get("DesktopUnexpectedParameters")
+                    ),
                 _ when diagnostics is not null
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),

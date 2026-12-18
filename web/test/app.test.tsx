@@ -33,6 +33,47 @@ describe("App", () => {
 });
 
 describe("SystemCheck", () => {
+  it("groups each static check under the feature that needs it", () => {
+    const checks = ([
+      { id: "os", title: "Windows version", status: "pass" },
+      { id: "webview2", title: "WebView2 runtime", status: "pass" },
+      { id: "rdf2xml", title: "Faceplate decoder", status: "warn" },
+      { id: "netfx48", title: ".NET Framework 4.8", status: "pass" },
+      { id: "tia-v21", title: "TIA Portal V21.1", status: "fail" },
+      { id: "openness-assemblies", title: "Openness assemblies", status: "fail" },
+      { id: "openness-group", title: "Openness access", status: "warn" },
+    ] as const).map(({ id, title, status }) => ({ id, title, status, detail: title, fix: null }));
+    const html = renderToStaticMarkup(
+      <SystemCheck state={{ status: "ready", checks }} />,
+    );
+    const group = (name: string) => html.match(
+      new RegExp(`<section aria-labelledby="system-check-${name}-heading">(.*?)</section>`),
+    )?.[1] ?? "";
+
+    expect(group("desktop")).toContain("Desktop viewing");
+    expect(group("desktop")).toContain("Windows version");
+    expect(group("desktop")).toContain("WebView2 runtime");
+    expect(group("offline")).toContain("Offline bundles and basic VCI import");
+    expect(group("offline")).toContain(">Ready<");
+    expect(group("offline")).not.toContain("Faceplate decoder");
+    expect(group("compiled")).toContain("Faceplate decoder");
+    expect(group("compiled")).toContain(">Warning<");
+    for (const title of [".NET Framework 4.8", "TIA Portal V21.1", "Openness assemblies", "Openness access"]) {
+      expect(group("live")).toContain(title);
+    }
+    expect(group("live")).toContain(">Problem<");
+  });
+
+  it("does not claim readiness when prerequisite results are missing", () => {
+    const html = renderToStaticMarkup(
+      <SystemCheck state={{ status: "ready", checks: [
+        { id: "os", title: "Windows version", status: "pass", detail: "Windows 11", fix: null },
+      ] }} />,
+    );
+    expect(html).not.toContain(">Ready<");
+    expect(html.match(/>Check incomplete</g) ?? []).toHaveLength(4);
+  });
+
   it("lists every check with its status in words and the fix for problems", () => {
     const html = renderToStaticMarkup(
       <SystemCheck

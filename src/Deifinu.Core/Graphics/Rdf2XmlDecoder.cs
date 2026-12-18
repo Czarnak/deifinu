@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.Cryptography;
+using Deifinu.Core.Doctor;
 using Deifinu.Core.Hosting;
 
 namespace Deifinu.Core.Graphics;
@@ -23,12 +24,14 @@ public sealed class Rdf2XmlDecoder
         TemporaryWorkspaceStore? workspaces = null
     )
     {
-        ToolPath = Path.GetFullPath(
-            ResolveToolPath(toolPath ?? Environment.GetEnvironmentVariable(ToolPathVariable))
-        );
-        _pluginsDirectory = Path.GetFullPath(
-            pluginsDirectory ?? Path.Combine(Path.GetDirectoryName(ToolPath)!, "..", "Plugins")
-        );
+        var paths = toolPath is null
+            ? Rdf2XmlToolResolver.CreateDefault().Resolve(pluginsDirectory).Paths
+                ?? throw new InvalidDataException(
+                    DoctorText.Format("RdfToolInvalidOverride", ToolPathVariable)
+                )
+            : Rdf2XmlToolResolver.GetPaths(ResolveToolPath(toolPath), pluginsDirectory);
+        ToolPath = paths.Executable;
+        _pluginsDirectory = paths.Plugins;
         _timeout = timeout ?? TimeSpan.FromMinutes(2);
         _workspaces = workspaces ?? TemporaryWorkspaceStore.Default;
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(_timeout, TimeSpan.Zero);

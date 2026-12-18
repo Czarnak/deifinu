@@ -2,11 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { rememberDesktopArchive } from "../scripts/archiveTrust";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
-import {
-  getDoctorReport,
-  type DoctorCheck,
-  type HostTransport,
-} from "../transport";
+import { strings } from "../strings";
+import type { DoctorCheck, HostTransport } from "../transport";
+import { getRdf2XmlCheck } from "../transport/hostApi";
 import {
   buildVciSession,
   clearCompiledGraphicsFolder,
@@ -24,6 +22,7 @@ import { VciRegistryControls } from "./VciRegistryControls";
 import "./openVciWorkspace.css";
 
 const EMPTY_SELECTION: VciSelection = { selected: [], excluded: [] };
+const rdf2xmlText = strings.systemCheck.rdf2xml;
 
 type Preview =
   | { workspaceId: string; selection: VciSelection; plan: VciSessionPlan }
@@ -61,13 +60,9 @@ export function OpenVciWorkspace({
   useEffect(() => {
     if (!workspace) return;
     let active = true;
-    void getDoctorReport(transport).then(
-      (report) => {
-        if (active)
-          setToolCheck(
-            report.checks?.find((check) => check.id === "rdf2xml") ??
-              "unavailable",
-          );
+    void getRdf2XmlCheck(transport).then(
+      (check) => {
+        if (active) setToolCheck(check ?? "unavailable");
       },
       () => {
         if (active) setToolCheck("unavailable");
@@ -333,12 +328,12 @@ export function OpenVciWorkspace({
                 </button>
               )}
             </div>
-            <small id="vci-rdf2xml-check" className="muted">
+            <small id="vci-rdf2xml-check" role="status" className="muted">
               {toolCheck === "checking"
-                ? "Checking RDF2XML…"
+                ? rdf2xmlText.checking
                 : toolCheck === "unavailable"
-                  ? "RDF2XML check unavailable."
-                  : `RDF2XML ${toolCheck.status === "pass" ? "available" : "unavailable"}. ${toolCheck.detail}`}
+                  ? rdf2xmlText.unavailable
+                  : rdf2xmlText.result(toolCheck.status === "pass", toolCheck.detail)}
             </small>
             {compiledFolder &&
               (busy === "building" || busy === "exporting") && (

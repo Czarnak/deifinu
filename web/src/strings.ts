@@ -244,6 +244,31 @@ export const strings = {
     failed: (detail: string) => `The system check could not run. ${detail}`,
     invalidReport: "The desktop app sent a report this version cannot read.",
     status: { pass: "OK", warn: "Warning", fail: "Problem" },
+    readiness: { pass: "Ready", warn: "Warning", fail: "Problem", incomplete: "Check incomplete" },
+    groups: {
+      desktop: {
+        heading: "Desktop viewing",
+        description: "The desktop viewer uses Windows and WebView2.",
+      },
+      offline: {
+        heading: "Offline bundles and basic VCI import",
+        description: "Opening bundles and importing basic VCI exports only need the desktop viewer.",
+      },
+      compiled: {
+        heading: "Compiled resources",
+        description: "Reading compiled WinCC Unified resources such as graphics requires RDF2XML.",
+      },
+      live: {
+        heading: "Live TIA integration",
+        description: "Reading from a running TIA Portal requires V21.1, the .NET Framework 4.8 worker, and Openness access.",
+      },
+    },
+    rdf2xml: {
+      checking: "Checking RDF2XML…",
+      unavailable: "RDF2XML check unavailable.",
+      result: (available: boolean, detail: string) =>
+        `RDF2XML ${available ? "available" : "unavailable"}. ${detail}`,
+    },
     fix: (fix: string) => `How to fix: ${fix}`,
     copyDiagnostics: "Copy diagnostics",
     copyingDiagnostics: "Copying diagnostics…",
