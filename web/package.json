@@ -16,6 +16,8 @@
     "test": "npm run generate && vitest run",
     "test:watch": "npm run generate && vitest",
     "build": "npm run generate && vite build",
+    "build:site": "npm run build && node ../scripts/generate-distribution-notices.mjs web && node scripts/build-site.mjs",
+    "preview:site": "node scripts/serve-site.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

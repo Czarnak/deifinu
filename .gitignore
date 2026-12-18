@@ -16,6 +16,7 @@ web/dist/
 # Distribution output
 /artifacts/notices/
 /artifacts/pack/
+/artifacts/site/
 
 # IDE / user state
 .vs/
