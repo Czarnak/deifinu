@@ -69,6 +69,8 @@ try {
     if ([string]::IsNullOrWhiteSpace($vpkVersion)) { throw 'The local tool manifest must pin vpk.' }
     Invoke-PackTool dotnet @('tool', 'restore', '--tool-manifest', $toolManifestPath) | Write-Host
     $vpkHelp = Invoke-PackTool dotnet @('tool', 'run', 'vpk', '--', '--skip-updates', '-H')
+    # Velopack styles its help banner under GitHub Actions even when output is captured.
+    $vpkHelp = $vpkHelp -replace '\x1b\[[0-9;]*m', ''
     if ($vpkHelp -cnotmatch ('(?m)^\s*Velopack CLI ' + [regex]::Escape($vpkVersion) + '(?=,|\s|$)')) {
         throw "The restored vpk must report version $vpkVersion."
     }
