@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
@@ -34,13 +35,18 @@ public sealed class HostBridge(
 ) : IDisposable
 {
     internal const string CheckRdf2XmlMethod = "host.doctor.rdf2xml";
+    internal const string CheckTiaIntegrationMethod = "host.readiness.checkTia";
+    internal const string CancelTiaIntegrationMethod = "host.readiness.cancelTia";
+    private const int PendingTiaCancellationsLimit = 16;
 
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
         ? null
         : new VciSessionBridge(pickVciWorkspace, vciOptions, workspaces);
 
     private readonly object _workspaceGate = new();
+    private readonly Queue<string> _pendingTiaCancellations = new();
     private TiaLiveBridge? _tia;
+    private TiaReadinessOperation? _tiaReadiness;
     private bool _workspaceBusy;
     private int _activeHostRequests;
     private int _activeTiaRequests;
@@ -117,6 +123,7 @@ public sealed class HostBridge(
     {
         var changesWorkspace = ChangesWorkspace(request.Method);
         var tiaRequest = request.Method.StartsWith("host.tia.", StringComparison.Ordinal);
+        var liveRequest = tiaRequest && request.Method != HostMethods.TiaStatus;
         lock (_workspaceGate)
         {
             if (_disposed)
@@ -143,11 +150,15 @@ public sealed class HostBridge(
                     DesktopText.Get("DesktopWorkspaceOperationBusy")
                 );
             }
+            if (liveRequest && _tiaReadiness is not null)
+            {
+                return TiaReadinessBusy(request);
+            }
             if (changesWorkspace)
             {
                 _workspaceBusy = true;
             }
-            if (tiaRequest)
+            if (liveRequest)
             {
                 _activeTiaRequests++;
             }
@@ -169,11 +180,9 @@ public sealed class HostBridge(
                 HostMethods.Doctor => RpcResponse.Success(request.Id, runDoctor()),
                 CheckRdf2XmlMethod when checkRdf2Xml is not null => request.Params is null
                     ? RpcResponse.Success(request.Id, checkRdf2Xml())
-                    : RpcResponse.Failure(
-                        request.Id,
-                        ErrorCodes.InvalidRequest,
-                        DesktopText.Get("DesktopUnexpectedParameters")
-                    ),
+                    : UnexpectedParameters(request),
+                CheckTiaIntegrationMethod => CheckTiaIntegration(request),
+                CancelTiaIntegrationMethod => CancelTiaIntegration(request),
                 _ when diagnostics is not null
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
@@ -206,7 +215,8 @@ public sealed class HostBridge(
                 HostMethods.TiaRead when Tia is { } tia => tia.Read(request),
                 HostMethods.TiaCancelRead when Tia is { } tia => tia.CancelRead(request),
                 HostMethods.TiaCompile when Tia is { } tia => tia.Compile(request),
-                HostMethods.TiaStatus when Tia is { } tia => tia.Status(request),
+                HostMethods.TiaStatus when workers is not null && _vci is not null =>
+                    ReadTiaStatus(request),
                 HostMethods.TiaDisconnect when Tia is { } tia => tia.Disconnect(request),
                 _ => RpcResponse.Failure(
                     request.Id,
@@ -228,7 +238,7 @@ public sealed class HostBridge(
                 {
                     _workspaceBusy = false;
                 }
-                if (tiaRequest)
+                if (liveRequest)
                 {
                     _activeTiaRequests--;
                 }
@@ -239,6 +249,119 @@ public sealed class HostBridge(
             }
         }
     }
+
+    private RpcResponse CheckTiaIntegration(RpcRequest request)
+    {
+        if (request.Params is not null)
+        {
+            return UnexpectedParameters(request);
+        }
+
+        TiaReadinessOperation operation;
+        lock (_workspaceGate)
+        {
+            if (_disposed)
+            {
+                return RpcResponse.Failure(
+                    request.Id,
+                    ErrorCodes.Cancelled,
+                    DesktopText.Get("DesktopHostClosed")
+                );
+            }
+            if (_pendingTiaCancellations.Contains(request.Id))
+            {
+                return RpcResponse.Success(request.Id, new TiaReadinessResult("cancelled"));
+            }
+            if (_tiaReadiness is not null || _activeTiaRequests > 0 || _tia?.HasCurrentAttachment == true)
+            {
+                return TiaReadinessBusy(request);
+            }
+            operation = new(request.Id, new CancellationTokenSource());
+            _tiaReadiness = operation;
+        }
+
+        try
+        {
+            var result = TiaReadinessProbe.RunAsync(workers, operation.Cancellation.Token)
+                .GetAwaiter()
+                .GetResult();
+            return RpcResponse.Success(request.Id, result);
+        }
+        finally
+        {
+            lock (_workspaceGate)
+            {
+                _tiaReadiness = null;
+                operation.Cancellation.Dispose();
+            }
+        }
+    }
+
+    private RpcResponse CancelTiaIntegration(RpcRequest request)
+    {
+        if (request.Params is not { ValueKind: JsonValueKind.Object } parameters
+            || !parameters.TryGetProperty("requestId", out var id)
+            || id.ValueKind != JsonValueKind.String
+            || id.GetString() is not { Length: > 0 and <= 128 } requestId
+            || string.IsNullOrWhiteSpace(requestId))
+        {
+            return RpcResponse.Failure(
+                request.Id,
+                ErrorCodes.InvalidRequest,
+                DesktopText.Get("TiaReadinessMissingRequest")
+            );
+        }
+
+        lock (_workspaceGate)
+        {
+            if (_tiaReadiness is { } operation && operation.RequestId == requestId)
+            {
+                operation.Cancellation.Cancel();
+                return RpcResponse.Success(request.Id, new { cancelled = true });
+            }
+
+            // WebView messages are dispatched on parallel threads. A posted check may not have reserved its worker yet.
+            if (!_pendingTiaCancellations.Contains(requestId))
+            {
+                if (_pendingTiaCancellations.Count == PendingTiaCancellationsLimit)
+                {
+                    _pendingTiaCancellations.Dequeue();
+                }
+                _pendingTiaCancellations.Enqueue(requestId);
+            }
+            return RpcResponse.Success(request.Id, new { cancelled = false });
+        }
+    }
+
+    private RpcResponse ReadTiaStatus(RpcRequest request)
+    {
+        TiaLiveBridge? tia;
+        lock (_workspaceGate)
+        {
+            tia = _tia;
+        }
+        if (tia is not null)
+        {
+            return tia.Status(request);
+        }
+
+        return request.Params is { } value
+            && (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Any())
+            ? UnexpectedParameters(request)
+            : RpcResponse.Success(request.Id, new TiaAttachmentStatus());
+    }
+
+    private static RpcResponse UnexpectedParameters(RpcRequest request) =>
+        RpcResponse.Failure(
+            request.Id,
+            ErrorCodes.InvalidRequest,
+            DesktopText.Get("DesktopUnexpectedParameters")
+        );
+
+    private static RpcResponse TiaReadinessBusy(RpcRequest request) =>
+        RpcResponse.Failure(request.Id, ErrorCodes.WorkspaceBusy, DesktopText.Get("TiaReadinessBusy"));
+
+    private sealed record TiaReadinessOperation(string RequestId, CancellationTokenSource Cancellation);
 
     internal async Task<(IDisposable? Reservation, HostRestartBlocker Blocker)> TryReserveRestartAsync(
         CancellationToken cancellationToken
@@ -256,7 +379,7 @@ public sealed class HostBridge(
             {
                 return (null, HostRestartBlocker.RestartInProgress);
             }
-            if (_activeTiaRequests > 0)
+            if (_activeTiaRequests > 0 || _tiaReadiness is not null)
             {
                 return (null, HostRestartBlocker.TiaOperation);
             }
@@ -324,6 +447,7 @@ public sealed class HostBridge(
                 return;
             }
             _disposed = true;
+            _tiaReadiness?.Cancellation.Cancel();
             _vci?.PreventPublication();
             tia = _tia;
             _tia = null;

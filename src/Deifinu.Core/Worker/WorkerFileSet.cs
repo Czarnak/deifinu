@@ -10,26 +10,39 @@ internal static class WorkerFileSet
 {
     internal const string ExecutableName = "Deifinu.Worker.exe";
 
-    internal static WorkerFile[] ReadDirectory(string directory)
+    internal static WorkerFile[] ReadDirectory(string directory, CancellationToken cancellationToken)
     {
         RequireUnlinkedPath(directory);
 
         var files = new List<WorkerFile>();
-        foreach (var file in EnumerateRegularFiles(new DirectoryInfo(directory)))
+        var buffer = new byte[64 * 1024];
+        foreach (var file in EnumerateRegularFiles(new DirectoryInfo(directory), cancellationToken))
         {
             var relativePath = Path.GetRelativePath(directory, file.FullName)
                 .Replace(Path.DirectorySeparatorChar, '/');
             using var stream = file.OpenRead();
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var bytesRead = stream.Read(buffer);
+                if (bytesRead == 0)
+                {
+                    break;
+                }
+                hash.AppendData(buffer.AsSpan(0, bytesRead));
+            }
             files.Add(
-                new WorkerFile(relativePath, Convert.ToHexStringLower(SHA256.HashData(stream)))
+                new WorkerFile(relativePath, Convert.ToHexStringLower(hash.GetHashAndReset()))
             );
         }
 
         return ValidateAndSort(files);
     }
 
-    internal static WorkerFile[] ReadManifest(string manifestPath)
+    internal static WorkerFile[] ReadManifest(string manifestPath, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         RequireUnlinkedPath(manifestPath);
         using var stream = File.OpenRead(manifestPath);
         using var document = JsonDocument.Parse(stream);
@@ -49,6 +62,7 @@ internal static class WorkerFileSet
         var files = new List<WorkerFile>();
         foreach (var entry in entries.EnumerateArray())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (
                 entry.ValueKind != JsonValueKind.Object
                 || !entry.TryGetProperty("path", out var path)
@@ -68,13 +82,14 @@ internal static class WorkerFileSet
         return ValidateAndSort(files);
     }
 
-    internal static string Hash(WorkerFile[] files)
+    internal static string Hash(WorkerFile[] files, CancellationToken cancellationToken)
     {
         using var encoded = new MemoryStream();
         using var writer = new BinaryWriter(encoded, Encoding.UTF8, leaveOpen: true);
         writer.Write(files.Length);
         foreach (var file in files)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             // BinaryWriter prefixes UTF-8 strings with their byte lengths. The file hash is 32 bytes.
             writer.Write(file.Path);
             writer.Write(Convert.FromHexString(file.Sha256));
@@ -84,15 +99,20 @@ internal static class WorkerFileSet
         return Convert.ToHexStringLower(SHA256.HashData(encoded.ToArray()));
     }
 
-    internal static IEnumerable<FileInfo> EnumerateRegularFiles(DirectoryInfo directory)
+    internal static IEnumerable<FileInfo> EnumerateRegularFiles(
+        DirectoryInfo directory,
+        CancellationToken cancellationToken = default
+    )
     {
         var pending = new Stack<DirectoryInfo>();
         pending.Push(directory);
         while (pending.TryPop(out var folder))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             RequireRegular(folder.FullName, File.GetAttributes(folder.FullName));
             foreach (var entry in folder.EnumerateFileSystemInfos())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 RequireRegular(entry.FullName, entry.Attributes);
                 if (entry is FileInfo file)
                 {

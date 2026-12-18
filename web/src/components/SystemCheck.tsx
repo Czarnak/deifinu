@@ -1,15 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DoctorState } from "../store";
 import { strings } from "../strings";
 import {
+  cancelTiaIntegration,
+  checkTiaIntegration,
   copyDiagnostics,
   isDoctorCheck,
   isDiagnosticReportingEnabled,
   reportProblem,
   type DoctorCheck,
   type DoctorStatus,
+  type TiaIntegrationResult,
 } from "../transport/hostApi";
-import type { HostTransport } from "../transport";
+import { HostError, type HostTransport } from "../transport";
 
 const text = strings.systemCheck;
 
@@ -61,6 +64,104 @@ function ReadinessGroups({ checks }: { checks: readonly DoctorCheck[] }) {
       </section>
     );
   });
+}
+
+const probeText = text.tiaProbe;
+
+type ProbeStatus =
+  | { kind: "running"; cancel: "available" | "requested" | "failed" }
+  | { kind: "error"; message: string }
+  | { kind: "result"; value: TiaIntegrationResult };
+
+interface ActiveProbe {
+  transport: HostTransport;
+  id: string;
+  cancelRequested: boolean;
+}
+
+function ProbeSummary({ status }: { status: ProbeStatus | undefined }) {
+  if (!status) return probeText.idle;
+  if (status.kind === "running") {
+    if (status.cancel === "requested") return probeText.cancelling;
+    return status.cancel === "failed" ? probeText.cancelFailed : probeText.running;
+  }
+  if (status.kind === "error") return status.message;
+
+  const { worker, openness, eligibleProjects, headlessInstances } = status.value;
+  const discovery = openness === "eligible" ? probeText.eligible(eligibleProjects) : probeText.openness[openness];
+  return (
+    <dl>
+      <div><dt>{probeText.workerLabel}</dt><dd>{probeText.worker[worker]}</dd></div>
+      <div>
+        <dt>{probeText.opennessLabel}</dt>
+        <dd>{discovery}{headlessInstances > 0 && ` ${probeText.headless(headlessInstances)}`}</dd>
+      </div>
+    </dl>
+  );
+}
+
+function TiaIntegrationProbe({ transport }: { transport: HostTransport }) {
+  const active = useRef<ActiveProbe | null>(null);
+  const [record, setRecord] = useState<{ transport: HostTransport; status: ProbeStatus }>();
+  const status = record?.transport === transport ? record.status : undefined;
+  const running = status?.kind === "running";
+  const update = (next: ProbeStatus) => setRecord({ transport, status: next });
+
+  useEffect(() => () => {
+    const request = active.current;
+    if (request?.transport !== transport) return;
+    active.current = null;
+    if (!request.cancelRequested) void cancelTiaIntegration(transport, request.id).catch(() => undefined);
+  }, [transport]);
+
+  async function start(): Promise<void> {
+    if (active.current) return;
+    const request: ActiveProbe = { transport, id: crypto.randomUUID(), cancelRequested: false };
+    active.current = request;
+    update({ kind: "running", cancel: "available" });
+    try {
+      const value = await checkTiaIntegration(transport, request.id);
+      if (active.current !== request) return;
+      update(value ? { kind: "result", value } : { kind: "error", message: probeText.invalidResult });
+    } catch (error) {
+      if (active.current !== request) return;
+      let message: string = probeText.failed;
+      if (error instanceof HostError && error.code === "workspace-busy") message = probeText.busy;
+      if (error instanceof HostError && error.code === "timeout") {
+        message = probeText.timedOut;
+        if (!request.cancelRequested) void cancelTiaIntegration(transport, request.id).catch(() => undefined);
+      }
+      update({ kind: "error", message });
+    } finally {
+      if (active.current === request) active.current = null;
+    }
+  }
+
+  async function cancel(): Promise<void> {
+    const request = active.current;
+    if (!request || request.transport !== transport || request.cancelRequested) return;
+    request.cancelRequested = true;
+    update({ kind: "running", cancel: "requested" });
+    const accepted = await cancelTiaIntegration(transport, request.id).catch(() => false);
+    if (active.current === request && !accepted) {
+      request.cancelRequested = false;
+      update({ kind: "running", cancel: "failed" });
+    }
+  }
+
+  return (
+    <section aria-labelledby="tia-integration-probe-heading">
+      <h3 id="tia-integration-probe-heading">{probeText.heading}</h3>
+      <p>{probeText.description}</p>
+      <div className="system-check-actions">
+        <button type="button" disabled={running} onClick={() => void start()}>{probeText.check}</button>
+        {running && (
+          <button type="button" disabled={status.cancel === "requested"} onClick={() => void cancel()}>{probeText.cancel}</button>
+        )}
+      </div>
+      <div role="status" aria-atomic="true"><ProbeSummary status={status} /></div>
+    </section>
+  );
 }
 
 function DiagnosticActions({ transport }: { transport: HostTransport }) {
@@ -129,7 +230,12 @@ export function SystemCheck({ state, transport }: { state: DoctorState; transpor
         </p>
       )}
       {state.status === "ready" && <ReadinessGroups checks={checks} />}
-      {transport?.mode === "desktop" && <DiagnosticActions transport={transport} />}
+      {transport?.mode === "desktop" && (
+        <>
+          <TiaIntegrationProbe transport={transport} />
+          <DiagnosticActions transport={transport} />
+        </>
+      )}
     </section>
   );
 }

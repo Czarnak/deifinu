@@ -55,14 +55,20 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
         );
     }
 
-    public IWorkerConnection Start()
+    public IWorkerConnection Start() => Start(CancellationToken.None);
+
+    public IWorkerConnection Start(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var session = _log is null ? Guid.Empty : Guid.NewGuid();
         try
         {
             return _workerCache is null
-                ? StartWorker(_workerPath, _log, session)
-                : _workerCache.Start(path => StartWorker(path, _log, session));
+                ? StartWorker(_workerPath, _log, session, cancellationToken)
+                : _workerCache.Start(
+                    path => StartWorker(path, _log, session, cancellationToken),
+                    cancellationToken
+                );
         }
         catch (WorkerCrashedException)
         {
@@ -74,7 +80,8 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
     private static IWorkerConnection StartWorker(
         string workerPath,
         LocalDiagnosticLog? log,
-        Guid session
+        Guid session,
+        CancellationToken cancellationToken
     )
     {
         if (!File.Exists(workerPath))
@@ -86,6 +93,7 @@ public sealed class ProcessWorkerConnectionFactory(string? workerPath = null)
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return new ProcessWorkerConnection(workerPath, log, session);
         }
         catch (Win32Exception exception)

@@ -77,6 +77,12 @@
   <data name="DesktopUnexpectedParameters" xml:space="preserve">
     <value>This desktop request does not accept parameters.</value>
   </data>
+  <data name="TiaReadinessBusy" xml:space="preserve">
+    <value>Wait for the current TIA check or operation to finish, or disconnect from TIA.</value>
+  </data>
+  <data name="TiaReadinessMissingRequest" xml:space="preserve">
+    <value>A request ID is needed to cancel the TIA integration check.</value>
+  </data>
   <data name="DesktopWorkspaceOperationBusy" xml:space="preserve">
     <value>Wait for the current workspace operation to finish.</value>
   </data>
