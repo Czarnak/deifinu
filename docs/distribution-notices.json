@@ -263,7 +263,7 @@
     {
       "id": "npm/eslint",
       "name": "eslint",
-      "version": "10.16.0",
+      "version": "10.17.0",
       "origin": "https://github.com/eslint/eslint",
       "spdx": "MIT",
       "ships": [],
@@ -362,7 +362,7 @@
     {
       "id": "npm/jsdom",
       "name": "jsdom",
-      "version": "31.0.1",
+      "version": "31.3.0",
       "origin": "https://github.com/jsdom/jsdom",
       "spdx": "MIT",
       "ships": [],
@@ -576,7 +576,7 @@
     {
       "id": "npm/typescript-eslint",
       "name": "typescript-eslint",
-      "version": "8.75.0",
+      "version": "8.76.0",
       "origin": "https://github.com/typescript-eslint/typescript-eslint",
       "spdx": "MIT",
       "ships": [],
