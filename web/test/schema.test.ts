@@ -408,8 +408,7 @@ describe("scenario validation", () => {
     );
   });
 
-  // Catches scenarios being pinned to 0.1 while the bundles that carry them support later versions.
-  it.each(["0.1", "0.2", "0.3", "0.4"])("accepts schema version %s, like the bundle manifest", (version) => {
+  it.each(["0.1", "0.2", "0.3", "0.4"])("accepts legacy tag-only scenario format %s", (version) => {
     const scenario = clone(exampleScenario);
     scenario.schemaVersion = version;
     expect(validateScenarioFile(scenario).ok).toBe(true);

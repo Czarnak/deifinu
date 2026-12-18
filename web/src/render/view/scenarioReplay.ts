@@ -19,14 +19,17 @@ function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : "The bundle could not verify the scenario's faceplate placements.";
 }
 
-export function scenarioSnapshot(name: string, schemaVersion: Bundle["schemaVersion"],
+export function scenarioSnapshot(name: string, bundleVersion: Bundle["schemaVersion"],
   values: Readonly<Record<string, ScalarTagValue>>, user?: SimulatedUser,
   instances: readonly ScenarioInstance[] = []): Scenario {
   const [first, ...others] = instances;
   const instanceValues: Scenario["instances"] = first ? [first, ...others] : undefined;
+  const tagOnlyVersion = bundleVersion === "0.1" || bundleVersion === "0.2" || bundleVersion === "0.3"
+    ? bundleVersion
+    : "0.4";
   return {
     name,
-    schemaVersion: user !== undefined ? "0.6" : instanceValues ? "0.5" : schemaVersion,
+    schemaVersion: user !== undefined ? "0.6" : instanceValues ? "0.5" : tagOnlyVersion,
     values: Object.fromEntries(Object.entries(values)
       .filter(([path]) => user === undefined || path.toLowerCase() !== "@username")),
     ...(instanceValues && { instances: instanceValues }),

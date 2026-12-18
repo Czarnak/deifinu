@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { SimulatorControls, SimulatorWriteLog } from "../src/components/SimulatorControls";
 import { scenarioInstanceScope, TagStore } from "../src/render/bindings/tagStore";
 import type { ScenarioReplay } from "../src/render/view/scenarioReplay";
+import { validateScenarioFile } from "../src/schema/validate";
 
 it("applies and reapplies a scenario, shows I/O writes, and resets the current values", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -57,7 +58,15 @@ it("applies and reapplies a scenario, shows I/O writes, and resets the current v
   }
 });
 
-it("downloads a scenario whose values reproduce the current state from start values", async () => {
+it.each([
+  ["0.1", "0.1", undefined],
+  ["0.2", "0.2", undefined],
+  ["0.3", "0.3", undefined],
+  ["0.4", "0.4", undefined],
+  ["0.5", "0.4", undefined],
+  ["0.5", "0.6", { name: "Operator", roles: ["Start"] }],
+  ["0.5", "0.6", { name: "", roles: [] }],
+] as const)("downloads version %s bundle values as scenario %s (identity: %j)", async (bundleVersion, scenarioVersion, user) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:scenario");
@@ -80,9 +89,10 @@ it("downloads a scenario whose values reproduce the current state from start val
   const scope = store.screenScope("source/Station/Panel/Screens/Controls.screen.hmi.yml");
   const ref = { scope, path: "Speed" };
   store.write(ref, 22);
+  store.setSimulatedUser(user);
 
   try {
-    act(() => root.render(<SimulatorControls store={store} scope={scope} schemaVersion="0.3" scenarios={[]} />));
+    act(() => root.render(<SimulatorControls store={store} scope={scope} schemaVersion={bundleVersion} scenarios={[]} />));
     const save = [...host.querySelectorAll("button")].find((button) => button.textContent === "Save scenario");
     act(() => save?.click());
     const input = host.querySelector("input")!;
@@ -105,12 +115,18 @@ it("downloads a scenario whose values reproduce the current state from start val
       reader.onerror = reject;
       reader.readAsText(blob!);
     });
-    expect(JSON.parse(saved)).toEqual({ schemaVersion: "0.3", name: "Night shift", values: { Speed: 22 } });
+    const validated = validateScenarioFile(JSON.parse(saved));
+    if (!validated.ok) throw new Error(validated.errors.join("\n"));
+    expect(validated.value).toEqual({
+      schemaVersion: scenarioVersion, name: "Night shift", values: { Speed: 22 }, ...(user && { user }),
+    });
     act(() => store.reset());
     expect(store.read(ref)?.value).toBe(3);
-    const { values } = JSON.parse(saved) as { values: { Speed: number } };
-    act(() => expect(store.applyScenario(scope, values)).toEqual({ ok: true }));
+    const speed = validated.value.values.Speed;
+    if (typeof speed !== "number") throw new Error("Expected the saved Speed value.");
+    act(() => expect(store.applyScenario(scope, { Speed: speed }, [], [], validated.value.user)).toEqual({ ok: true }));
     expect(store.read(ref)?.value).toBe(22);
+    expect(store.simulatedUser).toEqual(user);
     vi.runAllTimers();
     expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:scenario");
   } finally {
@@ -156,7 +172,7 @@ it("downloads a guarded 0.5 snapshot after collecting the active device's instan
     apply: vi.fn<ScenarioReplay["apply"]>(() => Promise.resolve({ ok: true })),
   };
   try {
-    act(() => root.render(<SimulatorControls store={store} scope={scope} schemaVersion="0.4"
+    act(() => root.render(<SimulatorControls store={store} scope={scope} schemaVersion="0.5"
       scenarioReplay={replay} scenarios={[]} />));
     const save = [...host.querySelectorAll("button")].find((button) => button.textContent === "Save scenario");
     act(() => save?.click());
@@ -169,7 +185,7 @@ it("downloads a guarded 0.5 snapshot after collecting the active device's instan
       host.querySelector<HTMLButtonElement>("button[type=submit]")?.click();
       await Promise.resolve();
     });
-    expect(saveSnapshot).toHaveBeenCalledExactlyOnceWith(scope, "Guarded", "0.4", [{ ...address, values: { Count: 42 } }]);
+    expect(saveSnapshot).toHaveBeenCalledExactlyOnceWith(scope, "Guarded", "0.5", [{ ...address, values: { Count: 42 } }]);
     expect(click).toHaveBeenCalledOnce();
     expect(host.querySelector('[role="status"]')?.textContent).toContain("Skipped 1 faceplate placement");
     const blob = createObjectURL.mock.calls[0]?.[0];
@@ -183,7 +199,9 @@ it("downloads a guarded 0.5 snapshot after collecting the active device's instan
       reader.onerror = reject;
       reader.readAsText(blob!);
     });
-    expect(JSON.parse(downloaded)).toMatchObject({ schemaVersion: "0.5", instances: [{ values: { Count: 42 } }] });
+    const validated = validateScenarioFile(JSON.parse(downloaded));
+    if (!validated.ok) throw new Error(validated.errors.join("\n"));
+    expect(validated.value).toMatchObject({ schemaVersion: "0.5", instances: [{ values: { Count: 42 } }] });
     vi.runAllTimers();
   } finally {
     act(() => root.unmount());

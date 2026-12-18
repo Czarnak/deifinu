@@ -33,7 +33,7 @@ function screen(sourcePath: string, children: ScreenNode[]): ScreenView {
     root: node("root", { kind: "screen", children }), diagnostics: [] };
 }
 
-function files(): Record<string, unknown> {
+function files(version: Bundle["schemaVersion"] = "0.2"): Record<string, unknown> {
   const screens = [
     screen(rootPath, [
       placement("first", drivePath, "Drive"), placement("second", drivePath, "Drive"),
@@ -47,7 +47,6 @@ function files(): Record<string, unknown> {
   ];
   const manifest = readExampleJson("bundle.json") as Bundle;
   const faceplates = [[drivePath, "Drive", "DeviceFlag"], [nestedDrivePath, "NestedDrive", "InferredSignal"]] as const;
-  manifest.schemaVersion = "0.2";
   manifest.source.tiaVersion = "V21.1";
   manifest.contents = {
     screens: screens.map((_, index) => `screens/${index}.json`),
@@ -56,7 +55,10 @@ function files(): Record<string, unknown> {
     faceplates: faceplates.map(([path, type]) => ({ path, type, version: "1.0", containedType: `${type}_V_1_0`, files: [] })),
   };
   return {
-    "bundle.json": manifest,
+    "bundle.json": {
+      ...manifest, schemaVersion: version,
+      ...(version === "0.5" && { producer: { name: "Deifinu", version: "0.1.0-rc.2" } }),
+    },
     ...Object.fromEntries(screens.map((view, index) => [`screens/${index}.json`, view])),
     ...Object.fromEntries(screens.map(({ sourcePath }) => [`source/${sourcePath}`, "#Version: 2.0\n"])),
     ...Object.fromEntries(faceplates.map(([path, type, alias]) => [path, {
@@ -106,8 +108,18 @@ function ref(address: ReturnType<typeof direct>, path = "Count") {
   return { scope: scenarioInstanceScope(address), path };
 }
 
-async function snapshot() {
-  const context = await open();
+async function reopenScenario(saved: Scenario, version: Bundle["schemaVersion"] = "0.5") {
+  const input = files(version);
+  const manifest = input["bundle.json"] as Bundle;
+  const path = "scenarios/current.json";
+  manifest.contents.scenarios = [path];
+  const reopened = await open({ ...input, [path]: JSON.stringify(saved) });
+  expect(reopened.bundle.scenarios).toEqual([{ path, scenario: saved }]);
+  return { ...reopened, scenario: reopened.bundle.scenarios[0]!.scenario };
+}
+
+async function snapshot(version: Bundle["schemaVersion"] = "0.2") {
+  const context = await open(files(version));
   const { bundle, model, resolver, store, scope, replay } = context;
   let scene = buildViewScene(model.screens[0]!, model, bundle.entries, undefined, undefined, { resolver });
   let tagScope = scene.byId.get(JSON.stringify(["window", "shared-item", "1"]))?.tagScope;
@@ -123,12 +135,22 @@ async function snapshot() {
   tagScope = scene.byId.get(JSON.stringify(["window", "shared-item", "1"]))?.tagScope;
   expect(tagScope).toBe(ref(embedded(secondTarget)).scope);
   expect(store.write(ref(embedded(secondTarget)), "12").ok).toBe(true);
-  const saved = await replay.save(scope, "Shift A", "0.2", store.scenarioInstanceValues(scope));
+  const saved = await replay.save(scope, "Shift A", version, store.scenarioInstanceValues(scope));
   if (!saved.ok) throw new Error(saved.error);
   return saved.scenario;
 }
 
 describe("faceplate scenario replay", () => {
+  it.each([
+    ["0.1", "0.1"], ["0.2", "0.2"], ["0.3", "0.3"], ["0.4", "0.4"], ["0.5", "0.4"],
+  ] as const)("reopens a tag-only save from bundle version %s as scenario version %s", async (bundleVersion, scenarioVersion) => {
+    const saved = scenarioSnapshot("Tag settings", bundleVersion, { DeviceFlag: true });
+    expect(saved).toEqual({ schemaVersion: scenarioVersion, name: "Tag settings", values: { DeviceFlag: true } });
+    const { replay, scope, store, scenario } = await reopenScenario(saved);
+    expect(await replay.apply(scope, scenario)).toEqual({ ok: true });
+    expect(store.read({ scope, path: "DeviceFlag" })?.value).toBe(true);
+  });
+
   it("writes 0.6 only for an explicit identity, including logout", () => {
     expect(scenarioSnapshot("Legacy", "0.2", { "@UserName": "Legacy" })).toEqual({
       schemaVersion: "0.2", name: "Legacy", values: { "@UserName": "Legacy" },
@@ -137,15 +159,28 @@ describe("faceplate scenario replay", () => {
       .toEqual({ schemaVersion: "0.6", name: "Signed out", values: { DeviceFlag: true }, user: { name: "", roles: [] } });
   });
 
+  it.each([
+    { name: "Operator", roles: ["Start"] },
+    { name: "", roles: [] },
+  ])("reopens a tag-only 0.6 save with explicit identity $name", async (user) => {
+    const saved = scenarioSnapshot("Device state", "0.5", { DeviceFlag: true }, user);
+    expect(saved).toEqual({ schemaVersion: "0.6", name: "Device state", values: { DeviceFlag: true }, user });
+    const { replay, scope, store, scenario } = await reopenScenario(saved);
+    store.setSimulatedUser({ name: "Previous operator", roles: [] });
+    expect(await replay.apply(scope, scenario)).toEqual({ ok: true });
+    expect(store.simulatedUser).toEqual(user);
+    expect(store.read({ scope, path: "DeviceFlag" })?.value).toBe(true);
+  });
+
   it("snapshots an explicit user and global and instance values before verifying content hashes", async () => {
-    const { store, scope, replay } = await open();
+    const { store, scope, replay } = await open(files("0.5"));
     const user = { name: "First operator", roles: ["Start"] };
     const device = { scope, path: "DeviceFlag" };
     const local = ref(direct("first"));
     store.setSimulatedUser(user);
     expect(store.write(device, true).ok).toBe(true);
     expect(store.write(local, "12").ok).toBe(true);
-    const saving = replay.save(scope, "Live snapshot", "0.2", store.scenarioInstanceValues(scope));
+    const saving = replay.save(scope, "Live snapshot", "0.5", store.scenarioInstanceValues(scope));
     store.setSimulatedUser({ name: "Second operator", roles: [] });
     expect(store.write(device, false).ok).toBe(true);
     expect(store.write(local, "42").ok).toBe(true);
@@ -157,19 +192,35 @@ describe("faceplate scenario replay", () => {
       instances: [{ rootScreen: rootPath, values: { Count: 12 } }],
     });
     expect(Object.hasOwn(saved.scenario.values, "@UserName")).toBe(false);
-    const reopened = await open();
-    expect(await reopened.replay.apply(reopened.scope, saved.scenario)).toEqual({ ok: true });
+    const reopened = await reopenScenario(saved.scenario);
+    expect(await reopened.replay.apply(reopened.scope, reopened.scenario)).toEqual({ ok: true });
     expect(reopened.store.simulatedUser).toEqual(user);
     expect(reopened.store.read({ scope: reopened.scope, path: "@UserName" })?.value).toBe(user.name);
     expect(reopened.store.read(local)?.value).toBe(12);
   });
 
+  it("reopens an explicit logout with guarded instance values as 0.6", async () => {
+    const { store, scope, replay } = await open(files("0.5"));
+    const user = { name: "", roles: [] };
+    const local = ref(direct("first"));
+    store.setSimulatedUser(user);
+    expect(store.write(local, 27).ok).toBe(true);
+    const saved = await replay.save(scope, "Signed out snapshot", "0.5", store.scenarioInstanceValues(scope));
+    if (!saved.ok) throw new Error(saved.error);
+    expect(saved.scenario).toMatchObject({ schemaVersion: "0.6", user, instances: [{ values: { Count: 27 } }] });
+    const reopened = await reopenScenario(saved.scenario);
+    reopened.store.setSimulatedUser({ name: "Operator", roles: ["Start"] });
+    expect(await reopened.replay.apply(reopened.scope, reopened.scenario)).toEqual({ ok: true });
+    expect(reopened.store.simulatedUser).toEqual(user);
+    expect(reopened.store.read(local)?.value).toBe(27);
+  });
+
   it("reopens a saved scenario and applies dormant instances in one batch", async () => {
-    const saved = await snapshot();
+    const saved = await snapshot("0.5");
     expect(saved.schemaVersion).toBe("0.5");
     expect(saved.values).toEqual({ DeviceFlag: true, WindowTarget: secondTarget });
     expect(saved.instances).toHaveLength(4);
-    const reopened = await open({ ...files(), "scenarios/current.json": JSON.stringify(saved) });
+    const reopened = await reopenScenario(saved);
     const { bundle, store, scope, replay } = reopened;
     expect(bundle.scenarios).toHaveLength(1);
     expect(store.read(ref(embedded(firstTarget)))).toBeUndefined();
@@ -207,8 +258,8 @@ describe("faceplate scenario replay", () => {
     expect(crossDevice.store.log).toEqual([]);
   });
 
-  it("saves supported values with a warning when a live window embeds a different HMI device", async () => {
-    const { bundle, model, resolver, store, scope, replay } = await open();
+  it.each([true, false])("saves values with a warning for a cross-device window (same-device overrides: %s)", async (hasSupportedInstance) => {
+    const { bundle, model, resolver, store, scope, replay } = await open(files("0.5"));
     const scene = buildViewScene(model.screens[0]!, model, bundle.entries, undefined, undefined, { resolver });
     const window = { scope, path: "WindowTarget" };
     expect(store.write(window, otherPath).ok).toBe(true);
@@ -218,17 +269,24 @@ describe("faceplate scenario replay", () => {
     };
     expect(changed.byId.get(JSON.stringify(["window", "first", "1"]))?.tagScope).toBe(ref(crossDevice).scope);
     expect(store.write(ref(crossDevice), 95).ok).toBe(true);
-    expect(store.write(ref(direct("first")), 42).ok).toBe(true);
+    if (hasSupportedInstance) expect(store.write(ref(direct("first")), 42).ok).toBe(true);
 
-    const saved = await replay.save(scope, "Supported values", "0.2", store.scenarioInstanceValues(scope));
+    const instances = store.scenarioInstanceValues(scope);
+    expect(instances).toHaveLength(hasSupportedInstance ? 2 : 1);
+    const saved = await replay.save(scope, "Supported values", "0.5", instances);
 
     if (!saved.ok) throw new Error(saved.error);
     expect(saved.warning).toBe("Skipped 1 faceplate placement in windows targeting another HMI device.");
-    expect(saved.scenario.schemaVersion).toBe("0.5");
+    expect(saved.scenario.schemaVersion).toBe(hasSupportedInstance ? "0.5" : "0.4");
     expect(saved.scenario.values).toEqual({ WindowTarget: otherPath });
-    expect(saved.scenario.instances).toHaveLength(1);
-    expect(saved.scenario.instances?.[0]?.route).toEqual(direct("first").route);
-    expect(saved.scenario.instances?.[0]?.values).toEqual({ Count: 42 });
+    if (hasSupportedInstance) {
+      expect(saved.scenario.instances).toHaveLength(1);
+      expect(saved.scenario.instances?.[0]?.route).toEqual(direct("first").route);
+      expect(saved.scenario.instances?.[0]?.values).toEqual({ Count: 42 });
+    } else expect(saved.scenario).not.toHaveProperty("instances");
+    const reopened = await reopenScenario(saved.scenario);
+    expect(await reopened.replay.apply(reopened.scope, reopened.scenario)).toEqual({ ok: true });
+    expect(reopened.store.read({ scope: reopened.scope, path: "WindowTarget" })?.value).toBe(otherPath);
   });
 
   it("keeps values, log, subscriptions and prior alias inference unchanged on a failed cold apply", async () => {
