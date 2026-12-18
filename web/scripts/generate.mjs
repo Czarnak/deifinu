@@ -12,7 +12,7 @@ import { compile } from "json-schema-to-typescript";
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const schemaDir = path.resolve(webDir, "..", "schema");
 const outDir = path.join(webDir, "src", "generated");
-const SCHEMA_BASE = "https://deifinu.dev/schema/v0/";
+const SCHEMA_BASE = "https://czarnak.github.io/deifinu/schema/v0/";
 
 /** Exported validator name -> schema file. */
 const VALIDATORS = {

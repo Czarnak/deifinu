@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://deifinu.dev/schema/v0/lists.schema.json",
+  "$id": "https://czarnak.github.io/deifinu/schema/v0/lists.schema.json",
   "title": "ListsIndex",
   "description": "Device text and graphic lists, keyed by their name or a compile-local list-<id>.",
   "type": "object",

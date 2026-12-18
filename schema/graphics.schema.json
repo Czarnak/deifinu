@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://deifinu.dev/schema/v0/graphics.schema.json",
+  "$id": "https://czarnak.github.io/deifinu/schema/v0/graphics.schema.json",
   "title": "GraphicsIndex",
   "description": "Named and unnamed images contained in the graphics folder of a bundle.",
   "type": "object",

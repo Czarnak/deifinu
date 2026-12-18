@@ -4,7 +4,7 @@ JSON Schemas (draft 2020-12) for the Deifinu bundle format. These files are the 
 truth: the web app generates its TypeScript types and its validators from them
 (`web/scripts/generate.mjs`, output in `web/src/generated/`, not committed).
 
-`$id` base: `https://deifinu.dev/schema/v0/`. Cross-file references are relative
+Schema IDs start with `https://czarnak.github.io/deifinu/schema/v0/`. Cross-file references are relative
 (`common.schema.json#/$defs/...`) so they resolve both against the `$id` and on disk.
 
 | File                                | Describes |

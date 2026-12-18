@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://deifinu.dev/schema/v0/common.schema.json",
+  "$id": "https://czarnak.github.io/deifinu/schema/v0/common.schema.json",
   "title": "Deifinu common definitions",
   "description": "Shared definitions used by the other Deifinu bundle schemas.",
   "$defs": {

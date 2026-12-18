@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://deifinu.dev/schema/v0/scenario.schema.json",
+  "$id": "https://czarnak.github.io/deifinu/schema/v0/scenario.schema.json",
   "title": "Scenario",
   "description": "A named set of simulated tag values and an optional simulated user for a bundle.",
   "type": "object",
