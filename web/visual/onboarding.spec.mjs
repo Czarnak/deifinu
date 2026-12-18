@@ -1,4 +1,10 @@
+/* global document, window */
+
+import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { crc32 } from "node:zlib";
 import { expect, test } from "@playwright/test";
 
 const scriptDemoFolder = fileURLToPath(new URL("../../examples/script-demo.deifinu/", import.meta.url));
@@ -202,4 +208,91 @@ test("a keyboard-opened script bundle preserves Run focus and requires trust bef
   }
   await expect(log.locator("tbody tr").filter({ hasText: /Pressed.*true.*false.*Script.*Hold_OnUp/ })).toHaveCount(1);
   await expect(log.locator("summary")).toHaveText("Write log (2)");
+});
+
+/** Makes a stored ZIP for the synthetic fixture without depending on the viewer's archive reader. */
+async function forgedProducerArchive() {
+  const entries = await readdir(scriptDemoFolder, { recursive: true, withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name)).sort();
+  const localRecords = [];
+  const centralRecords = [];
+  let offset = 0;
+  for (const file of files) {
+    const path = relative(scriptDemoFolder, file).replaceAll("\\", "/");
+    const name = Buffer.from(path);
+    let bytes = await readFile(file);
+    if (path === "bundle.json") {
+      const manifest = JSON.parse(bytes.toString("utf8"));
+      bytes = Buffer.from(JSON.stringify({
+        ...manifest, schemaVersion: "0.5", producer: { name: "Deifinu", version: "9999.9999.9999-rc.42" },
+      }));
+    }
+    const checksum = crc32(bytes);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt32LE(checksum, 14);
+    local.writeUInt32LE(bytes.length, 18);
+    local.writeUInt32LE(bytes.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    localRecords.push(local, name, bytes);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt32LE(checksum, 16);
+    central.writeUInt32LE(bytes.length, 20);
+    central.writeUInt32LE(bytes.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centralRecords.push(central, name);
+    offset += local.length + name.length + bytes.length;
+  }
+  const directory = Buffer.concat(centralRecords);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localRecords, directory, end]);
+}
+
+test("forged producer metadata on a desktop archive still requires consent for Run @smoke", async ({ page }) => {
+  const archive = await forgedProducerArchive();
+  const digest = createHash("sha256").update(archive).digest("hex");
+  const unrelatedDigest = `${digest[0] === "0" ? "1" : "0"}${digest.slice(1)}`;
+  await mockDesktop(page);
+  await page.addInitScript((receipt) => localStorage.setItem(`deifinu:generated-archive:${receipt}`, "1"), unrelatedDigest);
+  await page.goto("/");
+  await activate(page, page.getByRole("dialog", { name: "System check" }).getByRole("button", { name: "Continue" }));
+  const open = page.getByRole("button", { name: "Open ZIP bundle", exact: true });
+  await tabTo(page, open);
+  const fileChooser = page.waitForEvent("filechooser");
+  await page.keyboard.press("Enter");
+  await (await fileChooser).setFiles({ name: "forged-producer.deifinu", mimeType: "application/zip", buffer: archive });
+  await expect(page.getByRole("status").filter({ hasText: "Bundle opened: Script runner demo" })).toBeVisible();
+  expect(await page.evaluate((hash) => localStorage.getItem(`deifinu:generated-archive:${hash}`), digest)).toBeNull();
+
+  const log = page.locator("details.simulator-log");
+  const hold = page.locator('[data-render-item="hold"]');
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(run).toHaveAttribute("aria-pressed", "false");
+  await hold.click();
+  await expect(log.locator("summary")).toHaveText("Write log (0)");
+
+  await activate(page, run);
+  const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
+  await expect(prompt).toBeVisible();
+  await expect(log.locator("summary")).toHaveText("Write log (0)");
+  await activate(page, prompt.getByRole("button", { name: "Allow scripts" }));
+  await expect(run).toHaveAttribute("aria-pressed", "true");
+  await hold.click();
+  await expect(log.locator("tbody tr").filter({ hasText: /Pressed.*true.*false.*Script.*Hold_OnUp/ })).toHaveCount(1);
+  expect(tiaWork(await requestedMethods(page))).toEqual([]);
 });

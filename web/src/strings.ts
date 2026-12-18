@@ -336,6 +336,13 @@ export const strings = {
   bundleErrors: {
     noManifest:
       "No bundle.json found. Choose a Deifinu bundle folder (it contains a bundle.json file).",
+    formatMissing: "The bundle format version (schemaVersion) is missing.",
+    formatMalformed: (latest: string) =>
+      `Invalid bundle format version in schemaVersion. Use major.minor notation such as ${latest}.`,
+    formatNewer: (version: string, latest: string) =>
+      `Bundle format ${version} is newer than the latest supported format ${latest}. Update Deifinu to open this bundle.`,
+    formatOlder: (version: string, latest: string) =>
+      `Bundle format ${version} is unsupported. Supported formats are 0.1 through ${latest}.`,
     severalManifests: (paths: readonly string[]) =>
       `Several bundle.json files found (${paths.join(", ")}). Choose a single bundle folder.`,
     unreadable: (file: string, detail: string) =>
