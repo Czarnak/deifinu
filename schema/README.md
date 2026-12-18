@@ -41,9 +41,11 @@ The format also represents bit and bit-number lists. Default entries have the sa
 text or graphic payload as regular entries. Text payloads hold translations by
 culture, and graphic payloads use the project name or a compile-local `graphic-<id>`.
 
-The presence of the lists index selects version 0.4. A 0.4 bundle can include a
-graphics index. Bundles with graphics and no lists use 0.3, and VCI bundles with
-neither use 0.2. Version 0.1 manifests remain supported.
+New CLI and desktop exports use bundle format 0.5. The manifest includes V21.1
+source information, a source inventory, and `producer` with the Deifinu product
+name and version. Graphics and lists are independently optional. The lists
+index uses format 0.4. Legacy bundle formats 0.1–0.4 remain readable. Archive
+script authorization still requires user consent or a verified desktop receipt.
 
 Scenarios have their own format versions. A tag-only save from bundle formats
 0.1–0.4 retains its legacy version. A tag-only save from bundle format 0.5 uses

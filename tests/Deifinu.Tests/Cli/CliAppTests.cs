@@ -182,7 +182,8 @@ public sealed class CliAppTests : IDisposable
                 ? archive.GetEntry("bundle.json")!.Open()
                 : File.OpenRead(Path.Combine(destination, "bundle.json"));
             using var manifest = JsonDocument.Parse(manifestFile);
-            var selected = manifest.RootElement.GetProperty("contents").GetProperty("screens");
+            var contents = VciBundleAssertions.AssertProductManifest(manifest.RootElement);
+            var selected = contents.GetProperty("screens");
             Assert.Equal(screenCount, selected.GetArrayLength());
             Assert.Empty(_error.ToString());
             Assert.Equal(0, _workers.Starts);

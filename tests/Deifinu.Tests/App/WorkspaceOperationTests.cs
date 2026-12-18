@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Deifinu.App.Bridge;
@@ -204,6 +205,9 @@ public sealed class WorkspaceOperationTests : IDisposable
         Assert.True(File.Exists(archivePath));
         Assert.Equal(JsonValueKind.Null, archive.GetProperty("archiveSha256").ValueKind);
         Assert.True(ReadManifest(bridge, session).Ok);
+        using var savedBundle = ZipFile.OpenRead(archivePath);
+        using var manifest = JsonDocument.Parse(savedBundle.GetEntry("bundle.json")!.Open());
+        VciBundleAssertions.AssertProductManifest(manifest.RootElement);
     }
 
     [Fact]
@@ -237,6 +241,9 @@ public sealed class WorkspaceOperationTests : IDisposable
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(archivePath))),
             archive.GetProperty("archiveSha256").GetString()
         );
+        using var savedBundle = ZipFile.OpenRead(archivePath);
+        using var manifest = JsonDocument.Parse(savedBundle.GetEntry("bundle.json")!.Open());
+        VciBundleAssertions.AssertProductManifest(manifest.RootElement);
     }
 
     [Fact]

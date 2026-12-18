@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Text.Json;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Tests.Core;
 using Xunit;
 
 namespace Deifinu.Tests.App;
@@ -350,13 +352,16 @@ public sealed class HostBridgeTests
                 path.EndsWith("/graphics/demo.png", StringComparison.Ordinal)
             );
 
-            Assert.True(
-                Send(
-                    bridge,
-                    HostMethods.ReadVciSessionFile,
-                    new { sessionId, path = "bundle.json" }
-                ).Ok
+            var manifestFile = Send(
+                bridge,
+                HostMethods.ReadVciSessionFile,
+                new { sessionId, path = "bundle.json" }
             );
+            Assert.True(manifestFile.Ok, manifestFile.Error?.Message);
+            using var manifest = JsonDocument.Parse(
+                manifestFile.Result!.Value.GetProperty("content").GetString()!
+            );
+            VciBundleAssertions.AssertProductManifest(manifest.RootElement);
             Assert.True(
                 Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = viewPath }).Ok
             );
