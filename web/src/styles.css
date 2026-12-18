@@ -85,6 +85,60 @@ button {
   border-radius: 1rem;
 }
 
+.desktop-menu {
+  margin-inline-start: auto;
+}
+
+.desktop-menu button {
+  padding: 0.3rem 0.7rem;
+}
+
+.system-check-dialog {
+  box-sizing: border-box;
+  width: min(42rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: 1.25rem;
+  overflow: auto;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.system-check-dialog::backdrop {
+  background: #1b243066;
+}
+
+.system-check > h2 {
+  margin-top: 0;
+}
+
+.system-check details {
+  margin-block: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+}
+
+.system-check summary {
+  cursor: pointer;
+}
+
+.system-check summary h3 {
+  display: inline;
+}
+
+.system-check summary .status {
+  margin-inline-start: 0.25rem;
+}
+
+.system-check-link {
+  padding: 0.25rem;
+  color: var(--accent);
+  background: transparent;
+  text-decoration: underline;
+}
+
 .drop-zone {
   padding: 1.5rem 1rem;
   text-align: center;

@@ -95,6 +95,48 @@ public sealed class HostBridgeTests
     }
 
     [Fact]
+    public void OfflineHelpReportsUnavailableWithoutALocalLauncher()
+    {
+        using var bridge = Bridge();
+
+        var response = Send(bridge, "host.help.offline");
+
+        Assert.True(response.Ok);
+        Assert.False(response.Result!.Value.GetProperty("opened").GetBoolean());
+        Assert.Equal(0, _doctorRuns);
+    }
+
+    [Fact]
+    public void OfflineHelpInvokesOnlyTheFixedLauncherForTheAppOrigin()
+    {
+        var launches = 0;
+        using var bridge = new HostBridge(
+            "1.2.3",
+            () => throw new InvalidOperationException("Help does not require doctor."),
+            openOfflineHelp: () =>
+            {
+                launches++;
+                return true;
+            }
+        );
+
+        Assert.Null(
+            bridge.Handle("https://example.com/", """{"id":"help","method":"host.help.offline"}""")
+        );
+        Assert.Equal(
+            ErrorCodes.InvalidRequest,
+            Send(bridge, "host.help.offline", new { path = "ignored" }).Error?.Code
+        );
+        Assert.Equal(0, launches);
+
+        var response = Send(bridge, "host.help.offline");
+
+        Assert.True(response.Ok);
+        Assert.True(response.Result!.Value.GetProperty("opened").GetBoolean());
+        Assert.Equal(1, launches);
+    }
+
+    [Fact]
     public void UnsupportedUiCultureUsesNeutralDesktopErrorMessage()
     {
         var previous = CultureInfo.CurrentUICulture;

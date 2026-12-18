@@ -2,12 +2,15 @@
 
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "../src/App";
 import { OpenVciWorkspace } from "../src/components/OpenVciWorkspace";
 import { useAppStore } from "../src/store";
 import type { HostTransport } from "../src/transport";
 import type { TiaRead } from "../src/transport/tiaLive";
+
+beforeEach(() => localStorage.setItem("deifinu:preflight-completed", "1"));
+afterEach(() => localStorage.removeItem("deifinu:preflight-completed"));
 
 const manifest = {
   schemaVersion: "0.1",

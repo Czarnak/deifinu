@@ -7,6 +7,7 @@ import {
   copyDiagnostics,
   isDoctorCheck,
   isDiagnosticReportingEnabled,
+  openOfflineHelp,
   reportProblem,
   type DoctorCheck,
   type DoctorStatus,
@@ -17,12 +18,20 @@ import { HostError, type HostTransport } from "../transport";
 const text = strings.systemCheck;
 
 const desktopChecks = ["os", "webview2"] as const;
+const liveChecks = ["netfx48", "tia-v21", "openness-assemblies", "openness-group"] as const;
 const readinessGroups = [
   { name: "desktop", checkIds: desktopChecks },
   { name: "offline", checkIds: desktopChecks },
   { name: "compiled", checkIds: ["rdf2xml"] },
-  { name: "live", checkIds: ["netfx48", "tia-v21", "openness-assemblies", "openness-group"] },
+  { name: "live", checkIds: liveChecks },
 ] as const;
+
+export type SystemCheckFeature = "compiled" | "live";
+
+export function hasLivePrerequisiteIssue(checks: readonly DoctorCheck[]): boolean {
+  return checks.some((check) =>
+    isDoctorCheck(check) && liveChecks.some((id) => id === check.id) && check.status !== "pass");
+}
 
 function statusMessage(state: DoctorState, checks: readonly DoctorCheck[]): string {
   if (state.status === "error") return ""; // the alert covers it
@@ -38,29 +47,33 @@ function readinessStatus(checks: readonly DoctorCheck[], expectedCount: number):
   return checks.some(({ status }) => status === "warn") ? "warn" : "pass";
 }
 
-function ReadinessGroups({ checks }: { checks: readonly DoctorCheck[] }) {
+function ReadinessGroups({ checks, checking }: { checks: readonly DoctorCheck[]; checking: boolean }) {
   const byId = new Map(checks.map((check) => [check.id, check]));
   return readinessGroups.map(({ name, checkIds }) => {
     const featureChecks = checkIds.map((id) => byId.get(id)).filter((check) => check !== undefined);
-    const status = readinessStatus(featureChecks, checkIds.length);
+    const status = checking ? "checking" : readinessStatus(featureChecks, checkIds.length);
     const headingId = `system-check-${name}-heading`;
     const { heading, description } = text.groups[name];
     return (
       <section key={name} aria-labelledby={headingId}>
-        <h3 id={headingId}>{heading}</h3>
-        <p><span className={`status status-${status}`}>{text.readiness[status]}</span>{" "}{description}</p>
-        {name !== "offline" && featureChecks.length > 0 && (
-          <ul className="cards">
-            {featureChecks.map((check) => (
-              <li key={check.id}>
-                <span className={`status status-${check.status}`}>{text.status[check.status]}</span>{" "}
-                <strong>{check.title}</strong>
-                <p>{check.detail}</p>
-                {check.fix && <p>{text.fix(check.fix)}</p>}
-              </li>
-            ))}
-          </ul>
-        )}
+        <details data-system-check-feature={name}>
+          <summary>
+            <h3 id={headingId}>{heading}{" "}<span className={`status status-${status}`}>{text.readiness[status]}</span></h3>
+          </summary>
+          <p>{description}</p>
+          {name !== "offline" && featureChecks.length > 0 && (
+            <ul className="cards">
+              {featureChecks.map((check) => (
+                <li key={check.id}>
+                  <span className={`status status-${check.status}`}>{text.status[check.status]}</span>{" "}
+                  <strong>{check.title}</strong>
+                  <p>{check.detail}</p>
+                  {check.fix && <p>{text.fix(check.fix)}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </details>
       </section>
     );
   });
@@ -216,12 +229,53 @@ function DiagnosticActions({ transport }: { transport: HostTransport }) {
   );
 }
 
-/** The desktop app's `host.doctor` results: what this computer is ready for and how to fix the rest. */
-export function SystemCheck({ state, transport }: { state: DoctorState; transport?: HostTransport }) {
-  const checks = state.status === "ready" ? state.checks.filter(isDoctorCheck) : [];
+function SystemCheckActions({ transport, checking, onRerun, onContinue }: {
+  transport: HostTransport;
+  checking: boolean;
+  onRerun: () => void;
+  onContinue: () => void;
+}) {
+  const [openingHelp, setOpeningHelp] = useState(false);
+  const [helpStatus, setHelpStatus] = useState("");
+
+  async function help(): Promise<void> {
+    setOpeningHelp(true);
+    setHelpStatus(text.helpOpening);
+    try {
+      setHelpStatus(await openOfflineHelp(transport) ? text.helpOpened : text.helpUnavailable);
+    } catch {
+      setHelpStatus(text.helpUnavailable);
+    } finally {
+      setOpeningHelp(false);
+    }
+  }
+
   return (
-    <section aria-labelledby="system-check-heading">
+    <>
+      <div className="system-check-actions">
+        <button id="system-check-continue" type="button" onClick={onContinue}>{text.continue}</button>
+        <button type="button" disabled={checking} onClick={onRerun}>{text.rerun}</button>
+        <button type="button" disabled={openingHelp} onClick={() => void help()}>{text.help}</button>
+      </div>
+      <div role="status">{helpStatus}</div>
+    </>
+  );
+}
+
+/** The desktop app's `host.doctor` results: what this computer is ready for and how to fix the rest. */
+export function SystemCheck({ state, transport, firstRun = false, onRerun, onContinue }: {
+  state: DoctorState;
+  transport?: HostTransport;
+  firstRun?: boolean;
+  onRerun?: () => void;
+  onContinue?: () => void;
+}) {
+  const checks = state.status === "ready" ? state.checks.filter(isDoctorCheck) : [];
+  const checking = state.status === "idle" || state.status === "loading";
+  return (
+    <section className="system-check" aria-labelledby="system-check-heading">
       <h2 id="system-check-heading">{text.heading}</h2>
+      {firstRun && <p>{text.welcome}</p>}
       {/* Always in the page, so screen readers announce changes to it. */}
       <p role="status">{statusMessage(state, checks)}</p>
       {state.status === "error" && (
@@ -229,7 +283,10 @@ export function SystemCheck({ state, transport }: { state: DoctorState; transpor
           {text.failed(state.message)}
         </p>
       )}
-      {state.status === "ready" && <ReadinessGroups checks={checks} />}
+      {transport?.mode === "desktop" && onRerun && onContinue && (
+        <SystemCheckActions transport={transport} checking={checking} onRerun={onRerun} onContinue={onContinue} />
+      )}
+      <ReadinessGroups checks={checks} checking={checking} />
       {transport?.mode === "desktop" && (
         <>
           <TiaIntegrationProbe transport={transport} />

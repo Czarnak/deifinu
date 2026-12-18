@@ -80,6 +80,11 @@ export async function cancelTiaIntegration(transport: HostTransport, requestId: 
   return result?.cancelled === true;
 }
 
+export async function openOfflineHelp(transport: HostTransport): Promise<boolean> {
+  const result = await transport.request<{ opened?: unknown }>("host.help.offline");
+  return result?.opened === true;
+}
+
 export async function isDiagnosticReportingEnabled(
   transport: HostTransport,
 ): Promise<boolean> {

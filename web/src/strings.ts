@@ -9,6 +9,8 @@ export const strings = {
     unknownCommit: "unavailable",
   },
   open: {
+    welcomeHeading: "Welcome to Deifinu",
+    welcome: "Open a bundle to inspect screens, graphics, and tags.",
     heading: "Open a bundle",
     button: "Open bundle",
     inputLabel: "Bundle folder",
@@ -238,13 +240,25 @@ export const strings = {
   },
   systemCheck: {
     heading: "System check",
+    menu: "Application menu",
+    welcome: "Check which features are ready, then continue to the viewer.",
+    rerun: "Re-run",
+    continue: "Continue",
+    help: "Help",
+    helpOpening: "Opening the offline guide…",
+    helpOpened: "Offline guide opened.",
+    helpUnavailable: "The offline guide could not be opened.",
+    checkLiveRequirements: "Check TIA requirements",
+    checkCompiledRequirements: "Check compiled resources",
     running: "Checking this computer…",
     finished: (problems: number, warnings: number) =>
       `System check finished. Problems: ${String(problems)}, warnings: ${String(warnings)}.`,
     failed: (detail: string) => `The system check could not run. ${detail}`,
     invalidReport: "The desktop app sent a report this version cannot read.",
     status: { pass: "OK", warn: "Warning", fail: "Problem" },
-    readiness: { pass: "Ready", warn: "Warning", fail: "Problem", incomplete: "Check incomplete" },
+    readiness: {
+      pass: "Ready", warn: "Warning", fail: "Problem", incomplete: "Check incomplete", checking: "Checking…",
+    },
     groups: {
       desktop: {
         heading: "Desktop viewing",

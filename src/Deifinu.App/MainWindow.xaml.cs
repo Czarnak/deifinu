@@ -73,7 +73,8 @@ public partial class MainWindow : Window
                 AppContext.TryGetSwitch(PublicIssueReportingSwitch, out var enabled) && enabled
             ),
             workspaces: _app.Workspaces,
-            checkRdf2Xml: () => DoctorRunner.CreateDefault().CheckRdf2Xml()
+            checkRdf2Xml: () => DoctorRunner.CreateDefault().CheckRdf2Xml(),
+            openOfflineHelp: OpenOfflineHelp
         );
         Loaded += OnLoaded;
         Loaded += CheckUpdatesAtStartup;

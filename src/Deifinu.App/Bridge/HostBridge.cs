@@ -31,12 +31,14 @@ public sealed class HostBridge(
     LocalDiagnosticLog? log = null,
     DiagnosticsBridge? diagnostics = null,
     TemporaryWorkspaceStore? workspaces = null,
-    Func<DoctorCheck>? checkRdf2Xml = null
+    Func<DoctorCheck>? checkRdf2Xml = null,
+    Func<bool>? openOfflineHelp = null
 ) : IDisposable
 {
     internal const string CheckRdf2XmlMethod = "host.doctor.rdf2xml";
     internal const string CheckTiaIntegrationMethod = "host.readiness.checkTia";
     internal const string CancelTiaIntegrationMethod = "host.readiness.cancelTia";
+    internal const string OfflineHelpMethod = "host.help.offline";
     private const int PendingTiaCancellationsLimit = 16;
 
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
@@ -183,6 +185,9 @@ public sealed class HostBridge(
                     : UnexpectedParameters(request),
                 CheckTiaIntegrationMethod => CheckTiaIntegration(request),
                 CancelTiaIntegrationMethod => CancelTiaIntegration(request),
+                OfflineHelpMethod => request.Params is null
+                    ? RpcResponse.Success(request.Id, new { opened = openOfflineHelp?.Invoke() == true })
+                    : UnexpectedParameters(request),
                 _ when diagnostics is not null
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),

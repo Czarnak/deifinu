@@ -24,11 +24,12 @@ describe("App", () => {
     expect(html).not.toContain("System check");
   });
 
-  it("shows the desktop badge and the system check panel in the desktop app", () => {
+  it("shows the desktop badge and the system check menu in the desktop app", () => {
     const html = renderToStaticMarkup(<App transport={transport("desktop")} />);
 
     expect(html).toContain(">Desktop</");
-    expect(html).toContain("System check");
+    expect(html).toContain('aria-label="Application menu"');
+    expect(html).toContain('aria-haspopup="dialog">System check</button>');
   });
 });
 

@@ -1,16 +1,35 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { entriesFromArchive } from "./bundle/fromArchive";
 import { prepareDesktopArchive } from "./scripts/archiveTrust";
 import { BundleView } from "./components/BundleView";
 import { OpenBundle } from "./components/OpenBundle";
 import { OpenVciWorkspace } from "./components/OpenVciWorkspace";
-import { SystemCheck } from "./components/SystemCheck";
+import { hasLivePrerequisiteIssue, SystemCheck, type SystemCheckFeature } from "./components/SystemCheck";
 import { useAppStore } from "./store";
 import { strings } from "./strings";
 import type { HostTransport } from "./transport";
+import { isDoctorCheck } from "./transport/hostApi";
 
 const text = strings.app;
 const commit = import.meta.env.DEIFINU_COMMIT;
+const preflightKey = "deifinu:preflight-completed";
+
+interface SystemCheckRequest {
+  firstRun: boolean;
+  feature?: SystemCheckFeature;
+  opener?: HTMLElement;
+}
+
+function showFirstRun(): boolean {
+  if (typeof window === "undefined") return false;
+  try { return window.localStorage.getItem(preflightKey) !== "1"; }
+  catch { return true; }
+}
+
+function completeFirstRun(): void {
+  try { window.localStorage.setItem(preflightKey, "1"); }
+  catch { /* Continue works even when this profile cannot save the preference. */ }
+}
 
 /** A folder dropped beside the drop zone would otherwise make the browser leave the app to open it. */
 function useIgnoreStrayDrops(): void {
@@ -28,11 +47,42 @@ function useIgnoreStrayDrops(): void {
 export function App({ transport }: { transport: HostTransport }) {
   const bundle = useAppStore((state) => state.bundle);
   const doctor = useAppStore((state) => state.doctor);
+  const lastDoctorChecks = useAppStore((state) => state.lastDoctorChecks);
   const openBundle = useAppStore((state) => state.openBundle);
   const openVciBundle = useAppStore((state) => state.openVciBundle);
   const discardVciBundle = useAppStore((state) => state.discardVciBundle);
   const runSystemCheck = useAppStore((state) => state.runSystemCheck);
   const isDesktop = transport.mode === "desktop";
+  const cachedRdf2xml = lastDoctorChecks.find((check) => isDoctorCheck(check) && check.id === "rdf2xml");
+  const [systemCheck, setSystemCheck] = useState<SystemCheckRequest | null>(() =>
+    isDesktop && showFirstRun() ? { firstRun: true } : null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const panel = dialog.current;
+    if (!isDesktop || !panel || !systemCheck) return;
+    if (!panel.open) panel.showModal();
+    if (systemCheck.feature) {
+      const details = panel.querySelector<HTMLDetailsElement>(`[data-system-check-feature="${systemCheck.feature}"]`);
+      if (details) {
+        details.open = true;
+        details.querySelector("summary")?.focus();
+        return;
+      }
+    }
+    panel.querySelector<HTMLButtonElement>("#system-check-continue")?.focus();
+  }, [isDesktop, systemCheck]);
+
+  function closeSystemCheck(continued: boolean): void {
+    if (continued) completeFirstRun();
+    dialog.current?.close();
+    setSystemCheck(null);
+    const opener = systemCheck?.opener;
+    if (opener?.isConnected) opener.focus();
+    else menuButton.current?.focus();
+  }
+
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -54,23 +104,55 @@ export function App({ transport }: { transport: HostTransport }) {
           <span className="visually-hidden">{text.modeLabel}: </span>
           {text.mode[transport.mode]}
         </span>
+        {isDesktop && (
+          <nav className="desktop-menu" aria-label={strings.systemCheck.menu}>
+            <button
+              ref={menuButton}
+              type="button"
+              aria-haspopup="dialog"
+              onClick={(event) => setSystemCheck({ firstRun: false, opener: event.currentTarget })}
+            >
+              {strings.systemCheck.heading}
+            </button>
+          </nav>
+        )}
       </header>
       <main>
-        {isDesktop && <SystemCheck state={doctor} transport={transport} />}
+        <OpenBundle welcome={bundle.status === "idle"} onOpen={(entries) => void openBundle(entries)} onArchive={isDesktop ? (file) => {
+          const prepared = prepareDesktopArchive(file);
+          void openBundle(prepared.then(({ archive }) => entriesFromArchive(archive)),
+            prepared.then(({ desktopProduced }) => desktopProduced));
+        } : undefined} />
         {isDesktop && (
           <OpenVciWorkspace
             transport={transport}
             onOpen={openVciBundle}
             onWorkspaceChange={discardVciBundle}
+            hasLiveCheckIssue={hasLivePrerequisiteIssue(lastDoctorChecks)}
+            cachedRdf2xml={cachedRdf2xml}
+            onShowSystemCheck={(feature, opener) => setSystemCheck({ firstRun: false, feature, opener })}
           />
         )}
-        <OpenBundle onOpen={(entries) => void openBundle(entries)} onArchive={isDesktop ? (file) => {
-          const prepared = prepareDesktopArchive(file);
-          void openBundle(prepared.then(({ archive }) => entriesFromArchive(archive)),
-            prepared.then(({ desktopProduced }) => desktopProduced));
-        } : undefined} />
         <BundleView state={bundle} desktopProduced={isDesktop && bundle.status === "ready" && bundle.desktopProduced === true} />
       </main>
+      {isDesktop && (
+        <dialog
+          className="system-check-dialog"
+          aria-labelledby="system-check-heading"
+          ref={dialog}
+          onCancel={(event) => { event.preventDefault(); closeSystemCheck(false); }}
+        >
+          {systemCheck && (
+            <SystemCheck
+              state={doctor}
+              transport={transport}
+              firstRun={systemCheck.firstRun}
+              onRerun={() => void runSystemCheck(transport)}
+              onContinue={() => closeSystemCheck(true)}
+            />
+          )}
+        </dialog>
+      )}
       <footer className="build-footer">
         <span>{text.version} {import.meta.env.DEIFINU_VERSION}</span>
         <span>{text.commit} <code title={commit ?? undefined}>{commit?.slice(0, 12) ?? text.unknownCommit}</code></span>

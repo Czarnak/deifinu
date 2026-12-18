@@ -15,10 +15,11 @@ const FOLDER_INPUT = { webkitdirectory: "" };
 interface OpenBundleProps {
   onOpen: (entries: BundleEntry[] | Promise<BundleEntry[]>) => void;
   onArchive?: ((file: File) => void) | undefined;
+  welcome?: boolean;
 }
 
 /** Opens a bundle folder or a portable ZIP archive from the picker or drop zone. */
-export function OpenBundle({ onOpen, onArchive }: OpenBundleProps) {
+export function OpenBundle({ onOpen, onArchive, welcome = false }: OpenBundleProps) {
   const input = useRef<HTMLInputElement>(null);
   const archiveInput = useRef<HTMLInputElement>(null);
   const [isDragging, setDragging] = useState(false);
@@ -56,7 +57,8 @@ export function OpenBundle({ onOpen, onArchive }: OpenBundleProps) {
 
   return (
     <section aria-labelledby="open-heading">
-      <h2 id="open-heading">{text.heading}</h2>
+      <h2 id="open-heading">{welcome ? text.welcomeHeading : text.heading}</h2>
+      {welcome && <p>{text.welcome}</p>}
       <div
         className={isDragging ? "drop-zone is-dragging" : "drop-zone"}
         onDragOver={dragOver}

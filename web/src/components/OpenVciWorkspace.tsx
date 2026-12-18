@@ -18,6 +18,7 @@ import {
 } from "../transport/vciSession";
 import type { TiaRead } from "../transport/tiaLive";
 import { ReadFromTia } from "./ReadFromTia";
+import type { SystemCheckFeature } from "./SystemCheck";
 import { VciRegistryControls } from "./VciRegistryControls";
 import "./openVciWorkspace.css";
 
@@ -32,12 +33,18 @@ interface OpenVciWorkspaceProps {
   transport: HostTransport;
   onOpen: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean) => Promise<void>;
   onWorkspaceChange: () => void;
+  hasLiveCheckIssue?: boolean;
+  cachedRdf2xml?: DoctorCheck | undefined;
+  onShowSystemCheck?: (feature: SystemCheckFeature, opener: HTMLButtonElement) => void;
 }
 
 export function OpenVciWorkspace({
   transport,
   onOpen,
   onWorkspaceChange,
+  hasLiveCheckIssue = false,
+  cachedRdf2xml,
+  onShowSystemCheck,
 }: OpenVciWorkspaceProps) {
   const [workspace, setWorkspace] = useState<VciWorkspace | null>(null);
   const [selection, setSelection] = useState(EMPTY_SELECTION);
@@ -53,12 +60,13 @@ export function OpenVciWorkspace({
     useState<Awaited<ReturnType<typeof exportVciSession>>>(null);
   const [compiledFolder, setCompiledFolder] = useState<string | null>(null);
   const activeWorkspace = useRef({ id: "", live: false, revision: 0 });
-  const [toolCheck, setToolCheck] = useState<
+  const [workspaceToolCheck, setToolCheck] = useState<
     DoctorCheck | "checking" | "unavailable"
   >("checking");
+  const toolCheck = cachedRdf2xml ?? workspaceToolCheck;
 
   useEffect(() => {
-    if (!workspace) return;
+    if (!workspace || cachedRdf2xml) return;
     let active = true;
     void getRdf2XmlCheck(transport).then(
       (check) => {
@@ -71,7 +79,7 @@ export function OpenVciWorkspace({
     return () => {
       active = false;
     };
-  }, [workspace, transport]);
+  }, [workspace, transport, cachedRdf2xml]);
 
   useEffect(() => {
     if (!workspace || selection.selected.length === 0) return;
@@ -283,6 +291,13 @@ export function OpenVciWorkspace({
         onWorkspaceOffline={makeWorkspaceOffline}
         onRead={openRead}
       />
+      {hasLiveCheckIssue && onShowSystemCheck && (
+        <button type="button" className="system-check-link"
+          onClick={(event) => onShowSystemCheck("live", event.currentTarget)}
+        >
+          {strings.systemCheck.checkLiveRequirements}
+        </button>
+      )}
       <VciRegistryControls transport={transport} />
       {error && (
         <p role="alert" className="alert">
@@ -335,6 +350,14 @@ export function OpenVciWorkspace({
                   ? rdf2xmlText.unavailable
                   : rdf2xmlText.result(toolCheck.status === "pass", toolCheck.detail)}
             </small>
+            {onShowSystemCheck && toolCheck !== "checking" &&
+              (toolCheck === "unavailable" || toolCheck.status !== "pass") && (
+                <button type="button" className="system-check-link"
+                  onClick={(event) => onShowSystemCheck("compiled", event.currentTarget)}
+                >
+                  {strings.systemCheck.checkCompiledRequirements}
+                </button>
+              )}
             {compiledFolder &&
               (busy === "building" || busy === "exporting") && (
                 <p role="status">Reading compiled screens and graphics…</p>
