@@ -4,6 +4,10 @@ All notable changes to Deifinu are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.1.0-rc.3]
+
+- Private beta candidate for installation and update acceptance after adding the standalone web viewer site.
+
 ## [0.1.0-rc.2]
 
 - Private beta candidate for verifying delta updates from 0.1.0-rc.1.
