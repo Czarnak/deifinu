@@ -18,7 +18,8 @@ internal sealed record DesktopUpdateOffer(
     UpdatePreferences Preferences,
     string Channel,
     VelopackAsset Asset,
-    UpdateFeedDocument Feed
+    UpdateFeedDocument Feed,
+    DesktopDeltaOffer? Delta = null
 );
 
 internal sealed record DesktopUpdateChannelResult(
@@ -39,13 +40,23 @@ internal sealed record DesktopUpdateCheckResult(
         );
 }
 
-internal sealed record DownloadedDesktopUpdate(DesktopUpdateOffer Offer, string Path);
+internal sealed record DownloadedDesktopUpdate(
+    DesktopUpdateOffer Offer,
+    string Path,
+    VelopackAsset? ReconstructedAsset = null
+)
+{
+    internal VelopackAsset PreparedAsset => ReconstructedAsset ?? Offer.Asset;
+    internal string? PayloadSha256 =>
+        ReconstructedAsset is null ? null : Offer.Delta?.TargetPayloadSha256;
+}
 
 internal sealed class DesktopUpdateService(
     SemanticVersion? installedVersion,
     string? packagesDirectory,
     Func<UpdatePreferences> readPreferences,
-    Func<UpdatePreferences, IUpdateFeedSource?> createSource
+    Func<UpdatePreferences, IUpdateFeedSource?> createSource,
+    Func<string, string, string, CancellationToken, Task>? patchDelta = null
 )
 {
     private const int CopyBufferSize = 64 * 1024;
@@ -147,12 +158,34 @@ internal sealed class DesktopUpdateService(
             }
         }
 
-        var temporary = Path.Combine(Path.GetDirectoryName(target)!, $"{Guid.NewGuid():N}.download");
+        if (patchDelta is not null && offer.Delta is { } delta && delta.Asset.Size < asset.Size)
+        {
+            var reconstructed = await TryDownloadDeltaAsync(
+                    offer,
+                    delta,
+                    patchDelta,
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureEligible(offer);
+            if (reconstructed is not null)
+            {
+                return reconstructed;
+            }
+        }
+
+        var temporary = Path.Combine(
+            Path.GetDirectoryName(target)!,
+            $"{Guid.NewGuid():N}.download"
+        );
         try
         {
             offer.Feed.ValidatePackage(asset);
-            await CopyPackageAsync(offer, temporary, cancellationToken).ConfigureAwait(false);
-            await DownloadedUpdatePackage.VerifyAsync(temporary, asset, offer.Channel, cancellationToken)
+            await CopyPackageAsync(offer.Feed, asset, temporary, cancellationToken)
+                .ConfigureAwait(false);
+            await DownloadedUpdatePackage
+                .VerifyAsync(temporary, asset, offer.Channel, cancellationToken)
                 .ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             EnsureEligible(offer);
@@ -170,24 +203,250 @@ internal sealed class DesktopUpdateService(
         }
     }
 
+    private async Task<DownloadedDesktopUpdate?> TryDownloadDeltaAsync(
+        DesktopUpdateOffer offer,
+        DesktopDeltaOffer delta,
+        Func<string, string, string, CancellationToken, Task> patch,
+        CancellationToken cancellationToken
+    )
+    {
+        string? scratch = null;
+        var preserveScratch = false;
+        try
+        {
+            var target = PreparePath(
+                DownloadPath(packagesDirectory!, offer.Asset, delta.TargetPayloadSha256)
+            );
+            if (File.Exists(target))
+            {
+                try
+                {
+                    return await VerifyReconstructionAsync(offer, target, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (InvalidDataException)
+                {
+                    // Retry a damaged reconstruction without overwriting it until verification succeeds.
+                }
+            }
+
+            scratch = Path.Combine(Path.GetDirectoryName(target)!, $"{Guid.NewGuid():N}.patch");
+            Directory.CreateDirectory(scratch);
+            CheckLocalPath(scratch, FileAttributes.Directory);
+            var basePackage = Path.Combine(scratch, "base.nupkg");
+            if (
+                !await CopyDeltaBaseAsync(offer.Channel, delta, basePackage, cancellationToken)
+                    .ConfigureAwait(false)
+            )
+            {
+                return null;
+            }
+
+            var deltaPackage = Path.Combine(scratch, "delta.nupkg");
+            offer.Feed.ValidatePackage(delta.Asset);
+            await CopyPackageAsync(offer.Feed, delta.Asset, deltaPackage, cancellationToken)
+                .ConfigureAwait(false);
+            await DownloadedUpdatePackage
+                .VerifyBytesAsync(deltaPackage, delta.Asset, cancellationToken)
+                .ConfigureAwait(false);
+            EnsureEligible(offer);
+            var output = Path.Combine(scratch, "reconstructed.nupkg");
+            await patch(basePackage, deltaPackage, output, cancellationToken).ConfigureAwait(false);
+            CheckLocalPath(output, 0);
+            var prepared = await VerifyReconstructionAsync(offer, output, cancellationToken)
+                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureEligible(offer);
+            VerifyLocalCache(packagesDirectory!, target);
+
+            // Reconstructed ZIP bytes can differ while their verified payload is the same. Keep a
+            // valid cache winner so its raw digest stays valid for any pending restart handoff.
+            var lockPath = Path.Combine(Path.GetDirectoryName(target)!, "publish.lock");
+            VerifyLocalCache(packagesDirectory!, lockPath);
+            using var publish = new FileStream(
+                lockPath,
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None
+            );
+            if (File.Exists(target))
+            {
+                try
+                {
+                    return await VerifyReconstructionAsync(offer, target, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (InvalidDataException) { }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureEligible(offer);
+            File.Move(output, target, overwrite: true);
+            return prepared with { Path = target };
+        }
+        catch (DesktopDeltaPatcher.ProcessExitUnconfirmedException)
+        {
+            preserveScratch = true;
+            throw;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex)
+            when (ex
+                    is InvalidDataException
+                        or IOException
+                        or UnauthorizedAccessException
+                        or HttpRequestException
+            )
+        {
+            return null;
+        }
+        finally
+        {
+            if (scratch is not null && !preserveScratch)
+            {
+                try
+                {
+                    CheckLocalPath(scratch, FileAttributes.Directory);
+                    Directory.Delete(scratch, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    private async Task<bool> CopyDeltaBaseAsync(
+        string channel,
+        DesktopDeltaOffer delta,
+        string destination,
+        CancellationToken cancellationToken
+    )
+    {
+        var baseAsset = delta.BaseAsset;
+        var root = packagesDirectory!;
+        var installedBase = Path.Combine(
+            root,
+            $"{baseAsset.PackageId}-{baseAsset.Version.ToNormalizedString()}-full.nupkg"
+        );
+        var reconstructedBase = DownloadPath(root, baseAsset, delta.BasePayloadSha256);
+        var cachedBase = DownloadPath(root, baseAsset);
+        CheckLocalPath(root, FileAttributes.Directory);
+        foreach (var candidate in new[] { installedBase, cachedBase, reconstructedBase })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (candidate == installedBase)
+                {
+                    CheckLocalPath(candidate, 0);
+                }
+                else
+                {
+                    VerifyLocalCache(root, candidate);
+                }
+
+                if (!File.Exists(candidate))
+                {
+                    continue;
+                }
+
+                if (candidate == reconstructedBase)
+                {
+                    await DownloadedUpdatePackage
+                        .VerifyPayloadAsync(
+                            candidate,
+                            baseAsset,
+                            channel,
+                            delta.BasePayloadSha256,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    await DownloadedUpdatePackage
+                        .VerifyAsync(candidate, baseAsset, channel, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                File.Copy(candidate, destination, overwrite: true);
+                await DownloadedUpdatePackage
+                    .VerifyPayloadAsync(
+                        destination,
+                        baseAsset,
+                        channel,
+                        delta.BasePayloadSha256,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex)
+                when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { }
+        }
+
+        return false;
+    }
+
+    private static async Task<DownloadedDesktopUpdate> VerifyReconstructionAsync(
+        DesktopUpdateOffer offer,
+        string path,
+        CancellationToken cancellationToken
+    )
+    {
+        var (size, sha256) = await DownloadedUpdatePackage
+            .VerifyPayloadAsync(
+                path,
+                offer.Asset,
+                offer.Channel,
+                offer.Delta!.TargetPayloadSha256,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        var original = offer.Asset;
+        return new(
+            offer,
+            path,
+            new VelopackAsset
+            {
+                FileName = original.FileName,
+                PackageId = original.PackageId,
+                Version = original.Version,
+                Type = VelopackAssetType.Full,
+                SHA256 = sha256,
+                Size = size,
+            }
+        );
+    }
+
     private async Task VerifyReadyToApplyCoreAsync(
         DownloadedDesktopUpdate download,
         CancellationToken cancellationToken
     )
     {
         EnsureEligible(download.Offer);
-        if (!string.Equals(download.Path, DownloadPath(packagesDirectory!, download.Offer.Asset), StringComparison.OrdinalIgnoreCase))
+        if (
+            !string.Equals(
+                download.Path,
+                DownloadPath(packagesDirectory!, download.PreparedAsset, download.PayloadSha256),
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
         {
             throw new InvalidDataException("The update is outside its expected download cache.");
         }
 
         VerifyLocalCache(packagesDirectory!, download.Path);
-        await DownloadedUpdatePackage.VerifyAsync(
-            download.Path,
-            download.Offer.Asset,
-            download.Offer.Channel,
-            cancellationToken
-        ).ConfigureAwait(false);
+        await DownloadedUpdatePackage
+            .VerifyAsync(
+                download.Path,
+                download.PreparedAsset,
+                download.Offer.Channel,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
         EnsureEligible(download.Offer);
     }
 
@@ -199,7 +458,11 @@ internal sealed class DesktopUpdateService(
         CancellationToken cancellationToken
     )
     {
-        var options = new UpdateOptions { ExplicitChannel = channel, AllowVersionDowngrade = false };
+        var options = new UpdateOptions
+        {
+            ExplicitChannel = channel,
+            AllowVersionDowngrade = false,
+        };
         var hasFullPackage = false;
         DesktopUpdateOffer? offer = null;
         DesktopUpdateStatus? issue = null;
@@ -208,10 +471,21 @@ internal sealed class DesktopUpdateService(
             await foreach (var feed in source.GetFeedsAsync(options, cancellationToken).ConfigureAwait(false))
             {
                 IReadOnlyList<VelopackAsset> packages;
+                IReadOnlyDictionary<string, DesktopDeltaOffer> deltas;
                 try
                 {
-                    packages = UpdateFeedContract.Parse(feed.Index, feed.Manifest, channel, feed.ReleaseTag);
-                    foreach (var package in packages)
+                    packages = UpdateFeedContract.Parse(
+                        feed.Index,
+                        feed.Manifest,
+                        channel,
+                        feed.ReleaseTag,
+                        out deltas
+                    );
+                    foreach (
+                        var package in packages.Where(package =>
+                            package.Type == VelopackAssetType.Full
+                        )
+                    )
                     {
                         feed.ValidatePackage(package);
                     }
@@ -235,7 +509,19 @@ internal sealed class DesktopUpdateService(
                         && IsNewerOffer(package, offer)
                     )
                     {
-                        offer = new(preferences, channel, package, feed);
+                        deltas.TryGetValue(package.Version.ToFullString(), out var delta);
+                        if (
+                            delta is not null
+                            && UpdateFeedContract.CompareVersions(
+                                delta.BaseAsset.Version,
+                                installed
+                            ) != 0
+                        )
+                        {
+                            delta = null;
+                        }
+
+                        offer = new(preferences, channel, package, feed, delta);
                     }
                 }
             }
@@ -288,12 +574,30 @@ internal sealed class DesktopUpdateService(
         }
     }
 
-    internal static string DownloadPath(string packagesRoot, VelopackAsset asset) =>
-        Path.Combine(packagesRoot, "DeifinuDownloads", asset.SHA256.ToUpperInvariant(), asset.FileName);
+    internal static string DownloadPath(
+        string packagesRoot,
+        VelopackAsset asset,
+        string? payloadSha256 = null
+    ) =>
+        payloadSha256 is null
+            ? Path.Combine(
+                packagesRoot,
+                "DeifinuDownloads",
+                asset.SHA256.ToUpperInvariant(),
+                asset.FileName
+            )
+            : Path.Combine(
+                packagesRoot,
+                "DeifinuDeltaDownloads",
+                payloadSha256.ToUpperInvariant(),
+                asset.FileName
+            );
 
-    private string PrepareDownloadPath(VelopackAsset asset)
+    private string PrepareDownloadPath(VelopackAsset asset) =>
+        PreparePath(DownloadPath(packagesDirectory!, asset));
+
+    private string PreparePath(string target)
     {
-        var target = DownloadPath(packagesDirectory!, asset);
         VerifyLocalCache(packagesDirectory!, target);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         VerifyLocalCache(packagesDirectory!, target);
@@ -324,18 +628,19 @@ internal sealed class DesktopUpdateService(
     }
 
     private static async Task CopyPackageAsync(
-        DesktopUpdateOffer offer,
+        UpdateFeedDocument feed,
+        VelopackAsset asset,
         string temporary,
         CancellationToken cancellationToken
     )
     {
-        await using var source = await offer.Feed.OpenPackageAsync(offer.Asset, cancellationToken)
+        await using var source = await feed.OpenPackageAsync(asset, cancellationToken)
             .ConfigureAwait(false);
         await using var destination = new FileStream(
             temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, CopyBufferSize, useAsync: true
         );
         var buffer = new byte[CopyBufferSize];
-        var remaining = offer.Asset.Size;
+        var remaining = asset.Size;
         int read;
         while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
         {

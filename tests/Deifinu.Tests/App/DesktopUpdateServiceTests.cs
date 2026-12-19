@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Deifinu.App.Updates;
 using Velopack;
@@ -17,7 +19,11 @@ public sealed class DesktopUpdateServiceTests : IDisposable
     [Fact]
     public async Task DisabledSourceDoesNotCreateAnUpdateSource()
     {
-        _preferences = _preferences with { Source = UpdateSourceKind.None, IncludePrereleases = true };
+        _preferences = _preferences with
+        {
+            Source = UpdateSourceKind.None,
+            IncludePrereleases = true,
+        };
         var updates = new DesktopUpdateService(
             SemanticVersion.Parse("0.1.0"), _cache.FullName, () => _preferences,
             _ => throw new InvalidOperationException("The update source must stay disabled.")
@@ -53,12 +59,13 @@ public sealed class DesktopUpdateServiceTests : IDisposable
     public async Task FailedFeedLeavesValidOfferAvailable(bool malformed)
     {
         _preferences = _preferences with { IncludePrereleases = true };
-        var updates = Service(new TestSource(channel =>
-        {
-            if (channel == "beta")
+        var updates = Service(
+            new TestSource(channel =>
             {
-                return Feed("0.2.0-rc.1", "beta");
-            }
+                if (channel == "beta")
+                {
+                    return Feed("0.2.0-rc.1", "beta");
+                }
 
             throw malformed ? new InvalidDataException() : new IOException();
         }));
@@ -126,57 +133,279 @@ public sealed class DesktopUpdateServiceTests : IDisposable
         );
     }
 
-    private DesktopUpdateService Service(IUpdateFeedSource source, string installed = "0.1.0") =>
-        new(SemanticVersion.Parse(installed), _cache.FullName, () => _preferences, _ => source);
+    [Fact]
+    public async Task DownloadUsesVerifiedDeltaWithoutTransferringFullPackage()
+    {
+        var requests = new List<VelopackAssetType>();
+        var fixture = CreateDeltaFixture(requests);
+        var reconstructed = Package("0.1.1", "stable", CompressionLevel.NoCompression);
+        Assert.False(fixture.Full.AsSpan().SequenceEqual(reconstructed));
+
+        var updates = Service(
+            new TestSource(_ => fixture.Feed),
+            patchDelta: async (old, delta, output, token) =>
+            {
+                Assert.Equal(fixture.Base, await File.ReadAllBytesAsync(old, token));
+                Assert.Equal(fixture.Delta, await File.ReadAllBytesAsync(delta, token));
+                await File.WriteAllBytesAsync(output, reconstructed, token);
+            }
+        );
+        var offer = Assert.IsType<DesktopUpdateOffer>(
+            (await updates.CheckAsync(CancellationToken.None)).Offer
+        );
+        var download = await updates.DownloadAsync(offer, CancellationToken.None);
+
+        Assert.Equal(new[] { VelopackAssetType.Delta }, requests);
+        Assert.Equal(reconstructed, await File.ReadAllBytesAsync(download.Path));
+        await updates.VerifyReadyToApplyAsync(download, CancellationToken.None);
+
+        await File.AppendAllTextAsync(download.Path, "changed after verification");
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            updates.VerifyReadyToApplyAsync(download, CancellationToken.None)
+        );
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BadDeltaOrReconstructedContentsFallBackToVerifiedFullPackage(
+        bool corruptDelta
+    )
+    {
+        var requests = new List<VelopackAssetType>();
+        var fixture = CreateDeltaFixture(requests, corruptDelta);
+        var patches = 0;
+        var updates = Service(
+            new TestSource(_ => fixture.Feed),
+            patchDelta: (_, _, output, token) =>
+            {
+                patches++;
+                return File.WriteAllBytesAsync(
+                    output,
+                    Package("0.1.1", "stable", payload: "Wrong file contents"),
+                    token
+                );
+            }
+        );
+        var offer = Assert.IsType<DesktopUpdateOffer>(
+            (await updates.CheckAsync(CancellationToken.None)).Offer
+        );
+        var download = await updates.DownloadAsync(offer, CancellationToken.None);
+
+        Assert.Equal(corruptDelta ? 0 : 1, patches);
+        Assert.Equal(new[] { VelopackAssetType.Delta, VelopackAssetType.Full }, requests);
+        Assert.Equal(fixture.Full, await File.ReadAllBytesAsync(download.Path));
+        await updates.VerifyReadyToApplyAsync(download, CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task CancelledDeltaDoesNotTransferTheFullPackage()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var requests = new List<VelopackAssetType>();
+        var fixture = CreateDeltaFixture(requests);
+        var updates = Service(new TestSource(_ => fixture.Feed), patchDelta: (_, _, _, token) =>
+        {
+            cancellation.Cancel();
+            return Task.FromCanceled(token);
+        });
+        var offer = Assert.IsType<DesktopUpdateOffer>(
+            (await updates.CheckAsync(CancellationToken.None)).Offer
+        );
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            updates.DownloadAsync(offer, cancellation.Token)
+        );
+        Assert.Equal(new[] { VelopackAssetType.Delta }, requests);
+    }
+
+    private DesktopUpdateService Service(
+        IUpdateFeedSource source,
+        string installed = "0.1.0",
+        Func<string, string, string, CancellationToken, Task>? patchDelta = null
+    ) =>
+        new(
+            SemanticVersion.Parse(installed),
+            _cache.FullName,
+            () => _preferences,
+            _ => source,
+            patchDelta
+        );
 
     private static UpdateFeedDocument Feed(string version, string channel, Action? open = null)
+    {
+        var package = Package(version, channel);
+        var (index, manifest) = FeedMetadata(
+            channel,
+            PackageEntry(package, version, channel, "Full")
+        );
+        return new(
+            index,
+            manifest,
+            null,
+            _ => { },
+            (_, _) =>
+            {
+                open?.Invoke();
+                return Task.FromResult<Stream>(new MemoryStream(package));
+            }
+        );
+    }
+
+    private DeltaFixture CreateDeltaFixture(
+        List<VelopackAssetType> requests,
+        bool corruptDelta = false
+    )
+    {
+        const string installed = "0.1.0";
+        const string target = "0.1.1";
+        const string channel = "stable";
+        var basePackage = Package(installed, channel);
+        var full = Package(target, channel);
+        var delta = "synthetic delta"u8.ToArray();
+        var deliveredDelta = delta.ToArray();
+        if (corruptDelta)
+        {
+            deliveredDelta[0] = (byte)'!';
+        }
+
+        File.WriteAllBytes(
+            Path.Combine(_cache.FullName, $"DeifinuDesktop-{installed}-full.nupkg"),
+            basePackage
+        );
+        var deltaEntry = PackageEntry(delta, target, channel, "Delta");
+        deltaEntry.Add(
+            "DeifinuDelta",
+            new
+            {
+                BaseVersion = installed,
+                BaseSize = basePackage.LongLength,
+                BaseSha256 = Convert.ToHexString(SHA256.HashData(basePackage)),
+                BasePayloadSha256 = PayloadHash(basePackage),
+                TargetPayloadSha256 = PayloadHash(full),
+            }
+        );
+        var (index, manifest) = FeedMetadata(
+            channel,
+            PackageEntry(full, target, channel, "Full"),
+            deltaEntry
+        );
+        var feed = new UpdateFeedDocument(
+            index,
+            manifest,
+            null,
+            _ => { },
+            (asset, _) =>
+            {
+                requests.Add(asset.Type);
+                return Task.FromResult<Stream>(
+                    new MemoryStream(asset.Type == VelopackAssetType.Delta ? deliveredDelta : full)
+                );
+            }
+        );
+        return new(basePackage, full, delta, feed);
+    }
+
+    private static byte[] Package(
+        string version,
+        string channel,
+        CompressionLevel compression = CompressionLevel.Optimal,
+        string payload = "Fixture executable payload"
+    )
     {
         using var buffer = new MemoryStream();
         using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
         {
-            using var manifest = new StreamWriter(archive.CreateEntry("DeifinuDesktop.nuspec").Open());
-            manifest.Write($"""
+            WriteEntry("lib/app/Deifinu.exe", payload);
+            WriteEntry(
+                "DeifinuDesktop.nuspec",
+                $"""
                 <package xmlns="http://schemas.microsoft.com/packaging/2010/07/nuspec.xsd">
                   <metadata>
                     <id>DeifinuDesktop</id><version>{version}</version><channel>{channel}</channel>
                     <rid>win-x64</rid><mainExe>Deifinu.exe</mainExe><os>win</os>
                   </metadata>
                 </package>
-                """);
+                """
+            );
+
+            void WriteEntry(string name, string content)
+            {
+                var entry = archive.CreateEntry(name, compression);
+                entry.LastWriteTime = new DateTimeOffset(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write(content);
+            }
         }
 
-        var package = buffer.ToArray();
-        var index = JsonSerializer.SerializeToUtf8Bytes(new
+        return buffer.ToArray();
+    }
+
+    private static Dictionary<string, object> PackageEntry(
+        byte[] package,
+        string version,
+        string channel,
+        string type
+    ) =>
+        new()
         {
-            Assets = new[]
+            ["PackageId"] = "DeifinuDesktop",
+            ["Version"] = version,
+            ["Type"] = type,
+            ["FileName"] = $"DeifinuDesktop-{version}-{channel}-{type.ToLowerInvariant()}.nupkg",
+            ["Size"] = package.LongLength,
+            ["SHA256"] = Convert.ToHexString(SHA256.HashData(package)),
+        };
+
+    private static (byte[] Index, byte[] Manifest) FeedMetadata(
+        string channel,
+        params Dictionary<string, object>[] assets
+    )
+    {
+        var index = JsonSerializer.SerializeToUtf8Bytes(new { Assets = assets });
+        var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(
+            new
             {
-                new
-                {
-                    PackageId = "DeifinuDesktop",
-                    Version = version,
-                    Type = "Full",
-                    FileName = $"DeifinuDesktop-{version}-{channel}-full.nupkg",
-                    Size = package.LongLength,
-                    SHA256 = Convert.ToHexString(SHA256.HashData(package)),
-                },
-            },
-        });
-        var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(new
+                schemaVersion = 1,
+                packageId = "DeifinuDesktop",
+                channel,
+                runtimeIdentifier = "win-x64",
+                indexSha256 = Convert.ToHexString(SHA256.HashData(index)),
+            }
+        );
+
+        return (index, manifestBytes);
+    }
+
+    private static string PayloadHash(byte[] package)
+    {
+        using var archive = new ZipArchive(new MemoryStream(package), ZipArchiveMode.Read);
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (
+            var entry in archive.Entries.OrderBy(entry => entry.FullName, StringComparer.Ordinal)
+        )
         {
-            schemaVersion = 1,
-            packageId = "DeifinuDesktop",
-            channel,
-            runtimeIdentifier = "win-x64",
-            indexSha256 = Convert.ToHexString(SHA256.HashData(index)),
-        });
-        return new(index, manifestBytes, null, _ => { }, (_, _) =>
-        {
-            open?.Invoke();
-            return Task.FromResult<Stream>(new MemoryStream(package));
-        });
+            using var contents = entry.Open();
+            var bytes = Encoding.UTF8.GetBytes(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{entry.FullName}\0{entry.Length}\0{Convert.ToHexString(SHA256.HashData(contents))}\n"
+                )
+            );
+            digest.AppendData(bytes);
+        }
+
+        return Convert.ToHexString(digest.GetHashAndReset());
     }
 
     public void Dispose() => _cache.Delete(recursive: true);
+
+    private sealed record DeltaFixture(
+        byte[] Base,
+        byte[] Full,
+        byte[] Delta,
+        UpdateFeedDocument Feed
+    );
 
     private sealed class TestSource(Func<string, UpdateFeedDocument[]> feeds) : IUpdateFeedSource
     {

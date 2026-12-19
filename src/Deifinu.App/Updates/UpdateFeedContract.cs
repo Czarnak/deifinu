@@ -6,6 +6,13 @@ using Velopack;
 
 namespace Deifinu.App.Updates;
 
+internal sealed record DesktopDeltaOffer(
+    VelopackAsset Asset,
+    VelopackAsset BaseAsset,
+    string BasePayloadSha256,
+    string TargetPayloadSha256
+);
+
 internal static class UpdateFeedContract
 {
     internal const string StableChannel = "stable";
@@ -22,6 +29,14 @@ internal static class UpdateFeedContract
         byte[] manifest,
         string channel,
         string? releaseTag
+    ) => Parse(index, manifest, channel, releaseTag, out _);
+
+    internal static IReadOnlyList<VelopackAsset> Parse(
+        byte[] index,
+        byte[] manifest,
+        string channel,
+        string? releaseTag,
+        out IReadOnlyDictionary<string, DesktopDeltaOffer> deltas
     )
     {
         ValidateChannel(channel);
@@ -30,7 +45,10 @@ internal static class UpdateFeedContract
             using var manifestDocument = JsonDocument.Parse(WithoutUtf8Bom(manifest));
             ValidateManifest(manifestDocument.RootElement, channel, index);
             using var indexDocument = JsonDocument.Parse(WithoutUtf8Bom(index));
-            return ReadIndex(indexDocument.RootElement, channel, releaseTag);
+            var deltaOffers = new Dictionary<string, DesktopDeltaOffer>(StringComparer.Ordinal);
+            var packages = ReadIndex(indexDocument.RootElement, channel, releaseTag, deltaOffers);
+            deltas = deltaOffers;
+            return packages;
         }
         catch (JsonException exception)
         {
@@ -69,7 +87,12 @@ internal static class UpdateFeedContract
         }
     }
 
-    private static IReadOnlyList<VelopackAsset> ReadIndex(JsonElement index, string channel, string? releaseTag)
+    private static IReadOnlyList<VelopackAsset> ReadIndex(
+        JsonElement index,
+        string channel,
+        string? releaseTag,
+        Dictionary<string, DesktopDeltaOffer> deltas
+    )
     {
         ValidateObject(index);
         if (!index.TryGetProperty("Assets", out var entries) || entries.ValueKind != JsonValueKind.Array)
@@ -98,6 +121,13 @@ internal static class UpdateFeedContract
             var versions = asset.Type == VelopackAssetType.Full ? fullVersions : deltaVersions;
             versions.Add(version);
             assets.Add(asset);
+            if (
+                asset.Type == VelopackAssetType.Delta
+                && entry.TryGetProperty("DeifinuDelta", out var delta)
+            )
+            {
+                deltas.Add(version, ReadDelta(delta, asset, channel));
+            }
         }
 
         if (!deltaVersions.IsSubsetOf(fullVersions) || (releaseTag is not null && fullVersions.Count != 1))
@@ -130,19 +160,14 @@ internal static class UpdateFeedContract
         };
 
         var fileName = ReadString(entry, "FileName");
-        if (fileName != $"{ApplicationPaths.PackageId}-{version.ToNormalizedString()}-{channel}-{suffix}.nupkg")
-        {
-            throw new InvalidDataException("The update package filename does not match its release metadata.");
-        }
-
         if (
-            !entry.TryGetProperty("Size", out var sizeField)
-            || sizeField.ValueKind != JsonValueKind.Number
-            || !sizeField.TryGetInt64(out var size)
-            || size <= 0
+            fileName
+            != $"{ApplicationPaths.PackageId}-{version.ToNormalizedString()}-{channel}-{suffix}.nupkg"
         )
         {
-            throw new InvalidDataException("The update package size is invalid.");
+            throw new InvalidDataException(
+                "The update package filename does not match its release metadata."
+            );
         }
 
         return new VelopackAsset
@@ -151,7 +176,7 @@ internal static class UpdateFeedContract
             Version = version,
             Type = type,
             FileName = fileName,
-            Size = size,
+            Size = ReadSize(entry, "Size"),
             SHA256 = ReadHex(entry, "SHA256", 64),
             SHA1 = entry.TryGetProperty("SHA1", out _) ? ReadHex(entry, "SHA1", 40) : string.Empty,
             NotesMarkdown = ReadOptionalString(entry, "NotesMarkdown"),
@@ -159,7 +184,54 @@ internal static class UpdateFeedContract
         };
     }
 
-    internal static bool IsSha256(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+    private static DesktopDeltaOffer ReadDelta(
+        JsonElement value,
+        VelopackAsset asset,
+        string channel
+    )
+    {
+        ValidateObject(value);
+        var baseVersion = ProductUpdateVersion.Parse(ReadString(value, "BaseVersion"));
+        if (
+            baseVersion.IsPrerelease != asset.Version.IsPrerelease
+            || CompareVersions(baseVersion, asset.Version) >= 0
+        )
+        {
+            throw new InvalidDataException(
+                "The update delta does not have an older base in the same channel."
+            );
+        }
+
+        var baseAsset = new VelopackAsset
+        {
+            PackageId = ApplicationPaths.PackageId,
+            Version = baseVersion,
+            Type = VelopackAssetType.Full,
+            FileName =
+                $"{ApplicationPaths.PackageId}-{baseVersion.ToNormalizedString()}-{channel}-full.nupkg",
+            Size = ReadSize(value, "BaseSize"),
+            SHA256 = ReadHex(value, "BaseSha256", 64),
+        };
+        return new(
+            asset,
+            baseAsset,
+            ReadHex(value, "BasePayloadSha256", 64),
+            ReadHex(value, "TargetPayloadSha256", 64)
+        );
+    }
+
+    internal static bool IsSha256(string? value) =>
+        value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+
+    private static long ReadSize(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value)
+        && value.ValueKind == JsonValueKind.Number
+        && value.TryGetInt64(out var size)
+        && size > 0
+            ? size
+            : throw new InvalidDataException(
+                $"The update metadata field '{property}' is not a valid package size."
+            );
 
     private static string ReadHex(JsonElement element, string property, int length)
     {

@@ -9,6 +9,8 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+. (Join-Path $PSScriptRoot 'package-payload-digest.ps1')
+
 function Get-ReleaseInput([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
     if ($item -isnot [IO.FileInfo] -or $item.Length -le 0 -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -103,10 +105,11 @@ if ([bool]$priorFile -ne $artifactNames.Contains('Delta')) { throw 'The verified
 $expectedRecords = if ($priorFile) { 3 } else { 1 }
 if ($feed.Assets.Count -ne $expectedRecords) { throw 'Unexpected number of records in the verified cumulative index.' }
 $included = [ordered]@{}
-$olderFound = $false
+$olderEntry = $null
 foreach ($entry in $feed.Assets) {
     if ($entry -isnot [Collections.IDictionary] -or $entry['PackageId'] -cne $product -or $entry['Version'] -cnotmatch $versionPattern -or
         $entry['Type'] -cnotin 'Full', 'Delta' -or $entry['Size'] -isnot [long] -or
+        ($entry.Type -ceq 'Full' -and $entry.Contains('DeifinuDelta')) -or
         $entry['SHA256'] -notmatch '\A[0-9a-f]{64}\z' -or $entry['SHA1'] -notmatch '\A[0-9a-f]{40}\z') {
         throw 'Invalid package record in the verified cumulative index.'
     }
@@ -118,16 +121,26 @@ foreach ($entry in $feed.Assets) {
             throw 'The current release index record does not match the verified build and release notes.'
         }
         $included.Add($entry.Type, $entry)
-    } elseif ($olderFound -or -not $priorFile -or $entry.Type -cne 'Full' -or
+    } elseif ($olderEntry -or -not $priorFile -or $entry.Type -cne 'Full' -or
         $entry.FileName -cne "$product-$($entry.Version)-$channel-full.nupkg" -or $entry.FileName -cne $priorFile.Name -or
         $entry.Size -ne $priorFile.Length -or $entry.SHA256 -ine (Get-ReleaseHash $priorFile.FullName) -or
         [System.Management.Automation.SemanticVersion]::new($entry.Version) -ge [System.Management.Automation.SemanticVersion]::new($version)) {
         throw 'The cumulative index contains an unexpected predecessor record.'
-    } else { $olderFound = $true }
+    } else { $olderEntry = $entry }
 }
 if (-not $included.Contains('Full') -or $included.Contains('Delta') -ne $artifactNames.Contains('Delta') -or
-    [bool]$priorFile -ne $olderFound) {
+    [bool]$priorFile -ne [bool]$olderEntry) {
     throw 'The verified cumulative index is missing an expected package.'
+}
+if ($included.Contains('Delta') -and $included['Delta'].Contains('DeifinuDelta')) {
+    $metadata = $included['Delta']['DeifinuDelta']
+    if ($metadata -isnot [Collections.IDictionary] -or $metadata['BaseVersion'] -cne $olderEntry.Version -or
+        $metadata['BaseSize'] -isnot [long] -or $metadata['BaseSize'] -ne $olderEntry.Size -or
+        $metadata['BaseSha256'] -ine $olderEntry.SHA256 -or
+        $metadata['BasePayloadSha256'] -ine (Get-CanonicalPackagePayloadDigest $priorFile.FullName).Sha256 -or
+        $metadata['TargetPayloadSha256'] -ine (Get-CanonicalPackagePayloadDigest $sources['Full']).Sha256) {
+        throw 'The delta metadata does not match the verified predecessor and target.'
+    }
 }
 
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)

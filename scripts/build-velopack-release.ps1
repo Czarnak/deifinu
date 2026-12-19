@@ -14,6 +14,7 @@ function Get-PackDigest([string]$Path) {
 }
 
 . (Join-Path $PSScriptRoot 'release-package-identity.ps1')
+. (Join-Path $PSScriptRoot 'package-payload-digest.ps1')
 
 function Write-PackJson([string]$Path, $Value) {
     $json = ($Value | ConvertTo-Json -Depth 6).Replace("`r`n", "`n") + "`n"
@@ -41,20 +42,6 @@ function Invoke-PinnedVelopack([string[]]$Arguments) {
         if ($errors) { Write-Host $errors }
         if ($process.ExitCode -ne 0) { throw "Pinned vpk command failed (exit $($process.ExitCode))." }
     } finally { $process.Dispose() }
-}
-
-function Get-PackagePayloadDigests([string]$Path) {
-    $files = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
-    try {
-        foreach ($entry in $archive.Entries) {
-            if (-not $entry.FullName.StartsWith('lib/app/', [StringComparison]::Ordinal) -or $entry.Name.Length -eq 0) { continue }
-            $stream = $entry.Open()
-            try { $files.Add($entry.FullName, [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))) }
-            finally { $stream.Dispose() }
-        }
-    } finally { $archive.Dispose() }
-    return ,$files
 }
 
 if ([bool]$Predecessor -ne [bool]$PredecessorSha256) { throw 'Supply a predecessor full package and its verified SHA-256 together.' }
@@ -104,15 +91,26 @@ if ($artifacts.Delta) {
     $reconstructed = Join-Path $verify.EvidenceDirectory 'reconstructed.nupkg'
     Invoke-PinnedVelopack @($tool, '--skip-updates', 'delta', 'patch', '--base', $stagedPredecessor,
         '--patch', $artifacts.Delta, '--output', $reconstructed)
-    $actual = Get-PackagePayloadDigests $reconstructed
-    $expected = Get-PackagePayloadDigests $artifacts.Full
-    if ($actual.Count -ne $expected.Count) { throw 'The delta reconstructed a different number of payload files.' }
-    foreach ($path in $expected.Keys) {
-        if (-not $actual.ContainsKey($path) -or $actual[$path] -cne $expected[$path]) {
-            throw "The delta did not reconstruct the verified payload file '$path'."
-        }
+    $actual = Get-CanonicalPackagePayloadDigest $reconstructed
+    $expected = Get-CanonicalPackagePayloadDigest $artifacts.Full
+    if ($actual.Sha256 -cne $expected.Sha256) {
+        throw 'The delta did not reconstruct the verified full-package contents.'
     }
-    Write-Host "Verified the delta reconstructs all $($expected.Count) full-package payload files."
+    Write-Host "Verified the delta reconstructs all $($expected.EntryCount) full-package file entries."
+
+    $index = Get-Content -LiteralPath $artifacts.ReleaseIndex -Raw | ConvertFrom-Json -AsHashtable
+    $delta = $index.Assets | Where-Object Type -CEQ 'Delta'
+    $olderFull = $index.Assets | Where-Object FileName -CEQ ([IO.Path]::GetFileName($stagedPredecessor))
+    $delta['DeifinuDelta'] = [ordered]@{
+        BaseVersion = $olderFull.Version
+        BaseSize = $olderFull.Size
+        BaseSha256 = $PredecessorSha256.ToLowerInvariant()
+        BasePayloadSha256 = (Get-CanonicalPackagePayloadDigest $stagedPredecessor).Sha256
+        TargetPayloadSha256 = $expected.Sha256
+    }
+    $updatedIndex = Join-Path $verify.EvidenceDirectory 'releases-with-delta-metadata.json'
+    Write-PackJson $updatedIndex $index
+    [IO.File]::Move($updatedIndex, $artifacts.ReleaseIndex, $true)
 }
 $feedManifest = [ordered]@{
     schemaVersion = 1

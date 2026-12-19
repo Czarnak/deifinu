@@ -47,7 +47,11 @@ public partial class MainWindow : Window
             updateLocator?.CurrentlyInstalledVersion,
             updateLocator?.PackagesDir,
             _updatePreferences.Read,
-            DesktopUpdateService.CreateSource
+            DesktopUpdateService.CreateSource,
+            updateLocator?.UpdateExePath is { } updater
+                ? (basePackage, delta, output, token) =>
+                    DesktopDeltaPatcher.PatchAsync(updater, basePackage, delta, output, token)
+                : null
         );
         _bridge = new(
             AppVersion(),
