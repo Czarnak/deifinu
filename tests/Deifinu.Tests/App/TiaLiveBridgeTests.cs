@@ -190,7 +190,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
         using (Assert.IsAssignableFrom<IDisposable>(reservation))
         {
             Assert.Equal(
-                ErrorCodes.WorkspaceBusy,
+                HostErrorCodes.WorkspaceBusy,
                 Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Error?.Code
             );
         }

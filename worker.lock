@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "Deifinu.Contracts.dll",
-      "sha256": "20be27ccb9f55800132114b2236fc506167ea6c796318ed025d1bede77b33107"
+      "sha256": "01e1dd286689fb64b16438130b093ba95c6d6436300cb97b633acb2f5585a467"
     },
     {
       "path": "Deifinu.Worker.exe",

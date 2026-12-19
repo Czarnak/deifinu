@@ -180,7 +180,7 @@ public sealed class DiagnosticReport
                 or ErrorCodes.InvalidRequest
                 or ErrorCodes.OpennessUnavailable
                 or ErrorCodes.InternalError
-                or ErrorCodes.WorkspaceBusy
+                or HostErrorCodes.WorkspaceBusy
                 or ErrorCodes.Cancelled
                 or ErrorCodes.TargetNotFound
                 or ErrorCodes.SessionLost

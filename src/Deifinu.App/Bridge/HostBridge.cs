@@ -140,7 +140,7 @@ public sealed class HostBridge(
             {
                 return RpcResponse.Failure(
                     request.Id,
-                    ErrorCodes.WorkspaceBusy,
+                    HostErrorCodes.WorkspaceBusy,
                     DesktopText.Get("DesktopRestartReserved")
                 );
             }
@@ -148,7 +148,7 @@ public sealed class HostBridge(
             {
                 return RpcResponse.Failure(
                     request.Id,
-                    ErrorCodes.WorkspaceBusy,
+                    HostErrorCodes.WorkspaceBusy,
                     DesktopText.Get("DesktopWorkspaceOperationBusy")
                 );
             }
@@ -399,7 +399,7 @@ public sealed class HostBridge(
     private static RpcResponse TiaReadinessBusy(RpcRequest request) =>
         RpcResponse.Failure(
             request.Id,
-            ErrorCodes.WorkspaceBusy,
+            HostErrorCodes.WorkspaceBusy,
             DesktopText.Get("TiaReadinessBusy")
         );
 
@@ -522,7 +522,7 @@ public sealed class HostBridge(
         new()
         {
             AppVersion = appVersion,
-            ProtocolVersion = ProtocolInfo.Version,
+            ProtocolVersion = HostProtocolInfo.Version,
             Mode = HostInfoResult.DesktopMode,
         };
 }

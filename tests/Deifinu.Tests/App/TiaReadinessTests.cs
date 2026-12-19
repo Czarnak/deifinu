@@ -320,9 +320,9 @@ public sealed class TiaReadinessTests
                     .GetProperty("cancelled")
                     .GetBoolean()
             );
-            Assert.Equal(ErrorCodes.WorkspaceBusy, Send(bridge, CheckMethod).Error?.Code);
+            Assert.Equal(HostErrorCodes.WorkspaceBusy, Send(bridge, CheckMethod).Error?.Code);
             Assert.Equal(
-                ErrorCodes.WorkspaceBusy,
+                HostErrorCodes.WorkspaceBusy,
                 Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Error?.Code
             );
             Assert.Equal(
@@ -370,7 +370,7 @@ public sealed class TiaReadinessTests
         Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
         var attachedWorker = workers.Current;
 
-        Assert.Equal(ErrorCodes.WorkspaceBusy, Send(bridge, CheckMethod).Error?.Code);
+        Assert.Equal(HostErrorCodes.WorkspaceBusy, Send(bridge, CheckMethod).Error?.Code);
 
         Assert.Equal(1, workers.Starts);
         Assert.Same(attachedWorker, workers.Current);

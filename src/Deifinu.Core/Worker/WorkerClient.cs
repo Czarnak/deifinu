@@ -3,6 +3,7 @@
 using System.Globalization;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.HostMessages;
 
 namespace Deifinu.Core.Worker;
 
@@ -67,7 +68,7 @@ public sealed class WorkerClient(
             if (_closingConnection is { HasExited: false })
             {
                 throw new WorkerRemoteException(
-                    ErrorCodes.WorkspaceBusy,
+                    HostErrorCodes.WorkspaceBusy,
                     "The worker is still shutting down."
                 );
             }
