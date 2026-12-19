@@ -134,8 +134,9 @@ protocol: request `{id, method, params}`, response `{id, ok, result | error}`. T
 - `WebOnlyTransport` is used in Deifinu Web; host methods fail with a clear message.
 - `createTransport()` picks one based on whether `window.chrome.webview` exists.
 
-The `host.*` method names and their result types live in `Deifinu.Core/HostMessages`. They stay out of
-`Deifinu.Contracts`, which ships with the worker, so a new app message never changes the worker's files.
+Shared `host.*` method names, result types, app error codes and the bridge version live in `Deifinu.Core/HostMessages`.
+A few names that only one class needs stay in `Deifinu.App`. None of them are in `Deifinu.Contracts`, which ships with the
+worker, so a new app message never changes the worker's files.
 
 M0 host methods: `host.info` returns `{appVersion, protocolVersion, mode: "desktop"}`; `host.doctor` returns
 `{checks: [{id, title, status: "pass" | "warn" | "fail", detail, fix | null}]}`.
@@ -354,7 +355,7 @@ evaluated with no matching entry at the current value. The report keeps tag name
   installed. The `rdf2xml` doctor check warns when that tool is missing.
 - **Instances** reference their type through `ContainedType`, in the format `V<version>\<TypeName>` (for example
   `V1.0.2\Motor`).
-- Faceplate types are **read-only** for Deifinu. The user's faceplate library is assumed to exist in the TIA project.
+- Faceplate types are **read-only** for Deifinu for now; editing them is planned after the first public version. The user's faceplate library is assumed to exist in the TIA project.
 
 ## Faceplate registry
 
@@ -440,7 +441,8 @@ them. Editing them comes later.
 **One project, TIA Portal's own files.** The `.deifinu` folder becomes the editable project. The editor changes the VCI
 files that the bundle already keeps under `source/` and leaves everything it does not understand as it was. Drawable
 screens and the manifest are rebuilt from those files on every save. An unchanged copy of each file, as it was read from
-TIA Portal, makes changes on either side visible and allows merging.
+TIA Portal, makes changes on either side visible. Changes to different objects are merged. If both sides changed
+the same object, the user decides.
 
 **One editing core.** Reading, changing, checking and writing these files is TypeScript code shared by the desktop app,
 Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and
@@ -448,10 +450,12 @@ agent edits are the same operations in one undo history.
 
 **Agents work on files first.** CLI commands take and return JSON. A live link to the running app follows. It is off
 until the user turns it on. The CLI runs on Windows first and on Linux later. A macOS version is not planned.
+This milestone has no MCP server.
 
 **Only a person can approve an import.** An agent can prepare an import plan. The approval is a click in the app, counts
 for one plan and one run, and is never stored in a file. The CLI has no command or option that approves or runs an
-import, and the live link cannot do it either.
+import, and the live link cannot do it either. This does not stop an agent that controls the mouse or runs its own Openness
+program. Do not give such an agent access to a PC with a real project open.
 
 **Getting files into TIA Portal.** The app writes a new, empty VCI folder that the user imports by hand. Direct import
 through Openness follows for the kinds of object that pass a live test. Deifinu never saves the TIA Portal project after
@@ -462,10 +466,11 @@ an import.
 - After the import, a fresh export is compared object by object. TIA Portal can report success and still leave objects
   out, for example a group inside a group.
 - An existing screen is replaced only if the user chose that for this screen, after a backup.
-- Renaming or deleting a screen, script or tag that already exists in TIA Portal is blocked, because an import cannot
-  carry that over.
+- Renaming or deleting a screen, script or tag that already exists in TIA Portal is blocked, and so is clearing a value
+  that is already set there, because an import cannot carry that over.
 
-**First device and elements.** The first editor targets WinCC Unified PC Runtime with 20 element types: rectangle, circle,
+**First device and elements.** The first editor targets WinCC Unified PC Runtime and warns that limits are not checked
+on screens for other devices. It has 20 element types: rectangle, circle,
 line, polyline, polygon, elliptical arc, text, text box, IO field, symbolic IO field, button, graphic view, faceplate
 container, group, screen window, toggle switch, bar, slider, checkbox and clock. Other elements are kept unchanged and
 shown as locked boxes. Dynamic properties can use tags, value ranges, single bits, existing lists and scripts.
@@ -490,8 +495,8 @@ Every change to the worker executable therefore triggers the prompt again. Conse
 
 - The worker is the **only** process that connects to Openness, and its install path stays **stable across updates**.
 - Worker changes are kept small and infrequent; most features live in the host and the UI.
-- `Deifinu.Contracts` ships with the worker, so it contains only what the worker uses. A test keeps `host.*` messages
-  out of it.
+- `Deifinu.Contracts` ships with the worker, so it contains only the worker protocol. A test lists its public types and
+  error codes and fails when something else is added.
 
 ## Development without TIA Portal
 
@@ -526,14 +531,14 @@ For verified per-user installations, Setup's desktop hooks add the directory con
 
 ## Risks
 
-| Risk                                                                                                                        | Mitigation                                                                                                                           |
-| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Compiled runtime file format is undocumented and may change between TIA updates.                                            | Decoding is isolated in the reader; bundles record `tiaVersion`; registry stores decoded results so a change only affects new reads. |
-| Openness behaviour differs between TIA updates.                                                                             | CI validates the reference-stub build. Runtime behaviour needs verification on a matching TIA Portal installation.                   |
-| Earlier V21 Update 3 research found that items created in an Openness transaction received no layer and crashed the editor. | The editor writes TIA Portal's own VCI files instead of creating items through Openness. Direct import never uses a transaction.     |
-| Mock runtime silently diverging from the real runtime.                                                                      | Unimplemented API members stop the script; Problems panel; screens must still be checked in the real runtime before commissioning.   |
-| Private data leaking into the public repository.                                                                            | `priv/` is ignored; `scripts/check-private-data.ps1` runs in CI; examples are synthetic.                                             |
-| Redistributing Siemens binaries by accident.                                                                                | Only compile-only stubs are committed; real assemblies are resolved from the local installation at run time.                         |
+| Risk                                                                                                                        | Mitigation                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Compiled runtime file format is undocumented and may change between TIA updates.                                            | Decoding is isolated in the reader; bundles record `tiaVersion`; registry stores decoded results so a change only affects new reads.          |
+| Openness behaviour differs between TIA updates.                                                                             | CI validates the reference-stub build. Runtime behaviour needs verification on a matching TIA Portal installation.                            |
+| Earlier V21 Update 3 research found that items created in an Openness transaction received no layer and crashed the editor. | The planned editor writes VCI files instead of creating items; direct import will not use a transaction. Both still need the live V21.1 test. |
+| Mock runtime silently diverging from the real runtime.                                                                      | Unimplemented API members stop the script; Problems panel; screens must still be checked in the real runtime before commissioning.            |
+| Private data leaking into the public repository.                                                                            | `priv/` is ignored; `scripts/check-private-data.ps1` runs in CI; examples are synthetic.                                                      |
+| Redistributing Siemens binaries by accident.                                                                                | Only compile-only stubs are committed; real assemblies are resolved from the local installation at run time.                                  |
 
 ## Decisions log
 
@@ -546,7 +551,7 @@ For verified per-user installations, Setup's desktop hooks add the directory con
 | TypeScript, React and Vite for the UI.                                                                   | Unified scripts are JavaScript; the renderer runs them natively.                                                              |
 | JSON Schema (draft 2020-12) as the single source of truth; types and validators generated at build time. | The UI's types and validators follow the schemas; no runtime code generation in the UI.                                       |
 | Bundle = plain folder with optional zip.                                                                 | Easy to inspect, diff and share.                                                                                              |
-| Faceplate types decoded from compiled runtime files, read-only.                                          | Openness does not export faceplate type contents; Deifinu never writes faceplate types.                                       |
+| Faceplate types decoded from compiled runtime files, read-only.                                          | Openness does not export faceplate type contents; Deifinu does not write faceplate types for now.                             |
 | Several named faceplate registries in user-chosen folders; conflicts kept and flagged.                   | Libraries are shared across projects and teams; silent overwrites would hide real differences.                                |
 | Library version GUID stability remains a live check with two projects that share a global library (Q16). | Offline registry resolution uses the contained type and content hash.                                                         |
 | Dynamization engine before script runner.                                                                | Covers most visible behaviour first.                                                                                          |
