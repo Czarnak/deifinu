@@ -11,6 +11,7 @@ it.each(["web", "desktop"] as const)("opens the bundled example in %s without gr
   useAppStore.setState(useAppStore.getInitialState(), true);
   const preference = "deifinu:preflight-completed";
   const stored = localStorage.getItem(preference);
+  const startingUrl = window.location.href;
   localStorage.setItem(preference, "1");
   const methods: string[] = [];
   const transport: HostTransport = {
@@ -45,6 +46,7 @@ it.each(["web", "desktop"] as const)("opens the bundled example in %s without gr
     root.unmount();
     container.remove();
     useAppStore.setState(useAppStore.getInitialState(), true);
+    window.history.replaceState(null, "", startingUrl);
     if (stored === null) localStorage.removeItem(preference);
     else localStorage.setItem(preference, stored);
   }

@@ -8,6 +8,13 @@ export const strings = {
     commit: "Commit",
     unknownCommit: "unavailable",
   },
+  legal: {
+    license: "Licence",
+    notices: "Third-party notices",
+    loading: "Opening document…",
+    unavailable: "This document is unavailable in this installation.",
+    close: "Close",
+  },
   open: {
     welcomeHeading: "Welcome to Deifinu",
     welcome: "Open a bundle to inspect screens, graphics, and tags.",
@@ -49,6 +56,10 @@ export const strings = {
       run: "Run",
       reviewPermission: "Review script permission",
       permissionPrompt: "Allow scripts for this bundle?",
+      permissionLifetime: {
+        web: "This decision lasts until you close or reload this page.",
+        desktop: "This decision is saved in this desktop profile.",
+      },
       permissionDenied: "Script permission is denied for this bundle.",
       allow: "Allow scripts",
       keepInspect: "Keep Inspect",

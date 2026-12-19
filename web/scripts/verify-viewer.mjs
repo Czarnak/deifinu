@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { JSDOM } from "jsdom";
 import { scriptPolicy } from "../src/scripts/scriptPolicy.ts";
 
@@ -134,22 +134,27 @@ function verifyNotices(dist) {
   );
 }
 
+export function verifyViewer(dist) {
+  const paths = viewerPaths(dist);
+  const version = readVersion();
+  verifyHtml(readFileSync(join(dist, "index.html"), "utf8"), new Set(paths), version);
+  verifyNotices(dist);
+  return { paths, version };
+}
+
 function main(args) {
   assert(
     args.length === 2 && args[0] === "--inventory" && isAbsolute(args[1]),
     "Usage: node web/scripts/verify-viewer.mjs --inventory <absolute-output-path>",
   );
   const dist = join(repo, "web", "dist");
-  const paths = viewerPaths(dist);
+  const { paths, version } = verifyViewer(dist);
   const inventoryDirectory = realpathSync(dirname(args[1]));
   const relativeOutput = relative(realpathSync(dist), inventoryDirectory);
   assert(
     relativeOutput === ".." || relativeOutput.startsWith(".." + sep) || isAbsolute(relativeOutput),
     "Viewer inventory must be written outside web/dist.",
   );
-  const version = readVersion();
-  verifyHtml(readFileSync(join(dist, "index.html"), "utf8"), new Set(paths), version);
-  verifyNotices(dist);
   const files = paths.map(path => {
     const bytes = readFileSync(join(dist, path));
     return { path, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
@@ -158,9 +163,11 @@ function main(args) {
   console.log("Verified production viewer " + version + " (" + files.length + " files).");
 }
 
-try {
-  main(process.argv.slice(2));
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

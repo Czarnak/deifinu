@@ -48,3 +48,31 @@ jobs:
           path: web/visual/test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  site:
+    name: Static site (Chromium, Firefox, WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
+      options: --user 1001 # Match the runner's mounted home owner for Firefox.
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Install Playwright
+        run: npm --prefix visual ci
+
+      - name: Assemble the static site
+        run: npm run build:site
+
+      - name: Verify the assembled site
+        run: npm --prefix visual run test:site

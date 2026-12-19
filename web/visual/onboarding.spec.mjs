@@ -46,6 +46,14 @@ async function openExample(page, scripts) {
   await expect(page.locator("[data-render-screen]").first().getByText("Mixer cell", { exact: true })).toBeVisible();
 }
 
+async function pickBundle(page, buttonName, files) {
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: buttonName, exact: true }).click(),
+  ]);
+  await chooser.setFiles(files);
+}
+
 async function mockDesktop(page) {
   const checks = ["os", "webview2", "rdf2xml", "netfx48", "tia-v21", "openness-assemblies", "openness-group"].map(
     (id) => ({ id, title: id, status: "pass", detail: "Available in test", fix: null }),
@@ -118,6 +126,102 @@ test("the web welcome opens its lazy example and navigates screens and tags by k
   const tag = page.getByRole("textbox", { name: "DemoSetpoint", exact: true });
   await tabTo(page, tag);
   await expect(tag).toHaveValue("42");
+});
+
+test("an example bookmark selects its screen on entry, reload, Back and Forward @smoke", async ({ page }) => {
+  await page.goto("/#example=demo&screen=Dynamics");
+  const screen = page.getByRole("combobox", { name: "Screen", exact: true });
+  const selection = screen.locator("option:checked");
+  await expect(selection).toHaveText("Dynamics");
+  await page.reload();
+  await expect(selection).toHaveText("Dynamics");
+
+  await screen.selectOption({ label: "Detail" });
+  await expect(page).toHaveURL(/#example=demo&screen=Detail$/);
+  await expect(selection).toHaveText("Detail");
+  await page.goBack();
+  await expect(page).toHaveURL(/#example=demo&screen=Dynamics$/);
+  await expect(selection).toHaveText("Dynamics");
+  await page.goForward();
+  await expect(page).toHaveURL(/#example=demo&screen=Detail$/);
+  await expect(selection).toHaveText("Detail");
+});
+
+test("invalid and obsolete example links preserve the active screen and tag edits @smoke", async ({ page }) => {
+  await page.goto("/#example=demo&screen=Dynamics");
+  const selection = page.getByRole("combobox", { name: "Screen", exact: true }).locator("option:checked");
+  await expect(selection).toHaveText("Dynamics");
+  await page.getByRole("button", { name: "Tags", exact: true }).click();
+  await page.getByRole("searchbox", { name: "Find tags" }).fill("DemoSetpoint");
+  const tag = page.getByRole("textbox", { name: "DemoSetpoint", exact: true });
+  await tag.fill("83");
+  await tag.press("Enter");
+  await expect(tag).toHaveValue("83");
+
+  for (const fragment of [
+    "#screen=Overview",
+    "#example=demo&screen=%ZZ",
+    "#example=demo&screen=Overview&screen=Detail",
+    "#example=unknown",
+    "#example=demo&screen=RetiredExampleScreen",
+    "",
+  ]) {
+    await page.evaluate(async (nextFragment) => {
+      await new Promise((resolve) => {
+        window.addEventListener("hashchange", resolve, { once: true });
+        window.location.hash = nextFragment;
+      });
+      await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+    }, fragment);
+    await expect(selection).toHaveText("Dynamics");
+    await expect(tag).toHaveValue("83");
+  }
+});
+
+test("opening a local folder or ZIP clears the example bookmark @smoke", async ({ page }) => {
+  const archive = await forgedProducerArchive();
+  for (const [button, files] of [
+    ["Open bundle", scriptDemoFolder],
+    ["Open ZIP bundle", { name: "script-demo.zip", mimeType: "application/zip", buffer: archive }],
+  ]) {
+    await page.goto("/#example=demo&screen=Dynamics");
+    await expect(page.getByRole("status").filter({ hasText: renderDemoStatus })).toBeVisible();
+    await pickBundle(page, button, files);
+    await expect(page.getByRole("status").filter({ hasText: "Bundle opened: Script runner demo" })).toBeVisible();
+    await expect.poll(() => new URL(page.url()).hash).toBe("");
+  }
+});
+
+test("a local picker open wins over a delayed example chunk @smoke", async ({ page }) => {
+  await page.goto("/");
+  const exampleChunk = /\/render-demo-[^/]+\.js$/;
+  const releaseChunk = Promise.withResolvers();
+  await page.route(exampleChunk, async (route) => {
+    await releaseChunk.promise;
+    await route.continue();
+  });
+
+  try {
+    const requested = page.waitForRequest(exampleChunk);
+    await page.getByRole("button", { name: "Open example", exact: true }).click();
+    const chunk = await requested;
+    await expect(page).toHaveURL(/#example=demo$/);
+    await pickBundle(page, "Open bundle", scriptDemoFolder);
+    const localStatus = page.getByRole("status").filter({ hasText: "Bundle opened: Script runner demo" });
+    await expect(localStatus).toBeVisible();
+    await expect.poll(() => new URL(page.url()).hash).toBe("");
+
+    releaseChunk.resolve();
+    await page.evaluate(async (moduleUrl) => {
+      // Join the same module load, then let its bundle publication render if it was not cancelled.
+      await import(moduleUrl);
+      await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)));
+    }, chunk.url());
+    await expect(localStatus).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: renderDemoStatus })).toHaveCount(0);
+  } finally {
+    releaseChunk.resolve();
+  }
 });
 
 test("desktop preflight stays static until the explicit integration check @smoke", async ({ page, baseURL }) => {

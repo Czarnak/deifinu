@@ -5,7 +5,6 @@ import {
   type BundleEntry,
 } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
-import { loadExampleEntries } from "../examples/loadExample";
 import { strings } from "../strings";
 
 const text = strings.open;
@@ -15,12 +14,13 @@ const FOLDER_INPUT = { webkitdirectory: "" };
 
 interface OpenBundleProps {
   onOpen: (entries: BundleEntry[] | Promise<BundleEntry[]>) => void;
+  onExample: () => void;
   onArchive?: ((file: File) => void) | undefined;
   welcome?: boolean;
 }
 
 /** Opens a bundle folder or a portable ZIP archive from the picker or drop zone. */
-export function OpenBundle({ onOpen, onArchive, welcome = false }: OpenBundleProps) {
+export function OpenBundle({ onOpen, onExample, onArchive, welcome = false }: OpenBundleProps) {
   const input = useRef<HTMLInputElement>(null);
   const archiveInput = useRef<HTMLInputElement>(null);
   const [isDragging, setDragging] = useState(false);
@@ -72,7 +72,7 @@ export function OpenBundle({ onOpen, onArchive, welcome = false }: OpenBundlePro
         <button type="button" onClick={() => archiveInput.current?.click()}>
           {text.archiveButton}
         </button>
-        <button type="button" onClick={() => onOpen(loadExampleEntries())}>
+        <button type="button" onClick={onExample}>
           {text.exampleButton}
         </button>
         <p>{text.dropHint}</p>

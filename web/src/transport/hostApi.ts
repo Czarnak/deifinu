@@ -85,6 +85,16 @@ export async function openOfflineHelp(transport: HostTransport): Promise<boolean
   return result?.opened === true;
 }
 
+export async function readViewerLegalDocument(
+  transport: HostTransport,
+  kind: "license" | "notices",
+): Promise<string | null> {
+  const result = await transport.request<{ text?: unknown }>(
+    kind === "license" ? "host.viewer.license" : "host.viewer.notices",
+  );
+  return typeof result?.text === "string" && result.text.length > 0 ? result.text : null;
+}
+
 export async function isDiagnosticReportingEnabled(
   transport: HostTransport,
 ): Promise<boolean> {

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Inspect WinCC Unified screens and simulate tag values with Deifinu.">
+    <title>Deifinu | WinCC Unified viewer</title>
+    <link rel="stylesheet" href="./site.css">
+  </head>
+  <body>
+    <a class="skip-link" href="#content" tabindex="0">Skip to content</a>
+    <header class="site-header shell">
+      <a class="wordmark" href="./">Deifinu</a>
+      <nav aria-label="Main navigation">
+        <a href="./guide/">User guide</a>
+        <a href="https://github.com/Czarnak/deifinu">GitHub</a>
+      </nav>
+    </header>
+
+    <main class="shell" id="content" tabindex="-1">
+      <section class="intro" aria-labelledby="page-title">
+        <h1 id="page-title">Inspect WinCC Unified screens</h1>
+        <p>Deifinu opens WinCC Unified screen bundles at their exported tag values. Simulate tag changes and inspect how the screens respond.</p>
+        <a class="primary-link" href="./app/">Try Deifinu Web</a>
+      </section>
+
+      <div class="workflows">
+        <section>
+          <h2>Web viewer</h2>
+          <p>Start with the included example or open one of your own bundle folders or archives in your browser.</p>
+        </section>
+        <section>
+          <h2>Windows desktop</h2>
+          <p>Use the Windows app to create bundles from existing VCI exports or read screens directly from TIA Portal. You can also open existing bundles offline.</p>
+          <a href="./guide/installation.html">Desktop installation guide</a>
+        </section>
+      </div>
+
+      <section class="policy" id="privacy">
+        <h2>Privacy</h2>
+        <p>The web viewer reads and processes local bundles in your browser. The hosted site serves the viewer and the files for the built-in example.</p>
+        <p>The Windows app uses Microsoft Defender SmartScreen in WebView2 for reputation checks. Microsoft can receive information about site and download activity.</p>
+        <ul class="links" role="list">
+          <li><a href="https://aka.ms/privacy">Microsoft Privacy Statement</a></li>
+          <li><a href="https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen">SmartScreen privacy details</a></li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell">
+        <section class="policy" id="disclaimer">
+          <h2>Disclaimer</h2>
+          <p>Deifinu is independent of Siemens AG. SIMATIC, WinCC and TIA Portal are trademarks of Siemens AG.</p>
+          <p>Verify screens in WinCC Unified Runtime and against the real process before commissioning.</p>
+        </section>
+        <div class="footer-meta">
+          <span>Deifinu {{version}}</span>
+          <nav aria-label="Product information">
+            <a href="#privacy">Privacy</a>
+            <a href="./app/LICENSE">Licence</a>
+            <a href="./app/THIRD-PARTY-NOTICES.txt">Third-party notices</a>
+          </nav>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

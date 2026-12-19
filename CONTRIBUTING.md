@@ -58,6 +58,10 @@ npm run build            # output: web/dist
 `npm run build` writes the UI to `web/dist`. The desktop app copies it into its `wwwroot` folder at build time if
 `web/dist/index.html` exists; otherwise the app window shows "UI not built: run npm run build in web/".
 
+To preview the standalone site, run `npm run build:site` and `npm run preview:site` from `web/`, then
+open `http://127.0.0.1:4180/deifinu/`. The site build replaces `artifacts/site` with the landing page,
+viewer, guide and versioned schemas.
+
 ### Web dev server
 
 ```sh

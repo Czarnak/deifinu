@@ -4,6 +4,7 @@ import type {
   BundleResourceCoverage,
   OpenedBundle,
 } from "../bundle/types";
+import type { ExampleRoute } from "../examples/loadExample";
 import { createLiveResolver } from "../render/bindings";
 import { TagStore } from "../render/bindings/tagStore";
 import { normalizeBundle } from "../render/normalize";
@@ -28,7 +29,13 @@ export function graphicsSourceIssues(
     .map(({ message }) => ({ path: "graphics/index.json", message }));
 }
 
-function BundleInspector({ bundle, desktopProduced }: { bundle: OpenedBundle; desktopProduced: boolean }) {
+function BundleInspector({ bundle, desktopProduced, persistScriptDecisions, example, onExampleScreenChange }: {
+  bundle: OpenedBundle;
+  desktopProduced: boolean;
+  persistScriptDecisions: boolean;
+  example: Extract<BundleState, { status: "ready" }>["example"];
+  onExampleScreenChange: ((route: ExampleRoute) => void) | undefined;
+}) {
   const model = useMemo(() => normalizeBundle(bundle), [bundle]);
   const live = useMemo(() => {
     const resolver = createLiveResolver(
@@ -51,6 +58,7 @@ function BundleInspector({ bundle, desktopProduced }: { bundle: OpenedBundle; de
       faceplates={bundle.faceplates}
       scriptCatalog={bundle.scriptCatalog}
       desktopProduced={desktopProduced}
+      persistScriptDecisions={persistScriptDecisions}
       model={model}
       entries={bundle.entries}
       sourceIssues={sourceIssues}
@@ -59,6 +67,10 @@ function BundleInspector({ bundle, desktopProduced }: { bundle: OpenedBundle; de
       scenarios={bundle.scenarios}
       scenarioReplay={scenarioReplay}
       schemaVersion={bundle.manifest.schemaVersion}
+      example={example}
+      onExampleScreenChange={example && onExampleScreenChange
+        ? (screen) => onExampleScreenChange({ example: example.alias, screen })
+        : undefined}
     />
   );
 }
@@ -146,7 +158,12 @@ function statusMessage(state: BundleState): string {
 }
 
 /** What came out of the last selection: progress, the errors, or the opened bundle. */
-export function BundleView({ state, desktopProduced = false }: { state: BundleState; desktopProduced?: boolean }) {
+export function BundleView({ state, desktopProduced = false, persistScriptDecisions = false, onExampleScreenChange }: {
+  state: BundleState;
+  desktopProduced?: boolean;
+  persistScriptDecisions?: boolean;
+  onExampleScreenChange?: (route: ExampleRoute) => void;
+}) {
   return (
     <>
       {/* Always in the page, so screen readers announce changes to it. */}
@@ -167,7 +184,9 @@ export function BundleView({ state, desktopProduced = false }: { state: BundleSt
         <>
           <BundleSummary bundle={state.bundle} />
           {state.bundle.screens.length > 0 ? (
-            <BundleInspector key={state.openId} bundle={state.bundle} desktopProduced={desktopProduced} />
+            <BundleInspector key={state.openId} bundle={state.bundle} desktopProduced={desktopProduced}
+              persistScriptDecisions={persistScriptDecisions} example={state.example}
+              onExampleScreenChange={onExampleScreenChange} />
           ) : (state.bundle.scriptCatalog.modules.size > 0 || state.bundle.scriptCatalog.diagnostics.length > 0) && (
             <ScriptInventoryPanel key={state.openId} inventory={state.bundle.scriptCatalog.apiInventory}
               diagnostics={state.bundle.scriptCatalog.diagnostics} />

@@ -13,10 +13,17 @@ export interface ScriptTrustStore {
   write(hash: string, decision: ScriptTrustDecision): void;
 }
 
+const pageDecisions = new Map<string, ScriptTrustDecision>();
+
+export const pageScriptTrustStore: ScriptTrustStore = {
+  read: (hash) => pageDecisions.get(hash),
+  write: (hash, decision) => { pageDecisions.set(hash, decision); },
+};
+
 const trustPrefix = "deifinu:script-trust:v1:";
 const fallbackDecisions = new Map<string, ScriptTrustDecision>();
 
-export const scriptTrustStore: ScriptTrustStore = {
+export const desktopScriptTrustStore: ScriptTrustStore = {
   read(hash) {
     const pending = fallbackDecisions.get(hash);
     if (pending !== undefined) return pending;

@@ -188,6 +188,8 @@ public sealed class HostBridge(
                 OfflineHelpMethod => request.Params is null
                     ? RpcResponse.Success(request.Id, new { opened = openOfflineHelp?.Invoke() == true })
                     : UnexpectedParameters(request),
+                "host.viewer.license" => ReadViewerDocument(request, "LICENSE"),
+                "host.viewer.notices" => ReadViewerDocument(request, "THIRD-PARTY-NOTICES.txt"),
                 _ when diagnostics is not null
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
@@ -253,6 +255,25 @@ public sealed class HostBridge(
                 }
             }
         }
+    }
+
+    private static RpcResponse ReadViewerDocument(RpcRequest request, string fileName)
+    {
+        if (request.Params is not null)
+        {
+            return UnexpectedParameters(request);
+        }
+
+        string? text;
+        try
+        {
+            text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "wwwroot", fileName));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            text = null;
+        }
+        return RpcResponse.Success(request.Id, new { text });
     }
 
     private RpcResponse CheckTiaIntegration(RpcRequest request)
