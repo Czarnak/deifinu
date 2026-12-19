@@ -29,6 +29,13 @@
     A two-dot Git range (<base>..<head>) with both endpoints available locally. Use
     ..<head> to scan all ancestors of the head, including the root commit.
 
+.PARAMETER AllRefs
+    Audit the complete history available from local refs and linked worktree HEADs.
+
+.PARAMETER CompareRemote
+    Compare branches, tags and PR refs from this configured remote with the audited
+    local object IDs. This read-only comparison also enables AllRefs.
+
 .PARAMETER DenylistPath
     A UTF-8 file with one literal term per line, kept in ignored, untracked priv/ storage.
     Relative paths start at the repository root. Blank lines are ignored and terms are
@@ -47,6 +54,8 @@
 param(
     [string]$Root = (Join-Path $PSScriptRoot '..'),
     [string]$CommitRange,
+    [switch]$AllRefs,
+    [string]$CompareRemote,
     [string]$DenylistPath,
     [switch]$PublicationAudit
 )
@@ -309,6 +318,96 @@ function Get-CommitFindings([string]$Top, [string]$Commit) {
     }
 }
 
+function Get-HistoryAudit([string]$Top, [string]$Remote, [bool]$CheckRemote) {
+    $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $checkedContent = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $objects = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $findings = [Collections.Generic.List[string]]::new()
+    $gaps = [Collections.Generic.List[string]]::new()
+    $summary = $null
+    $remoteSummary = $null
+
+    Get-PrivateAuditHistory -Top $Top | ForEach-Object {
+        $record = $_
+        switch ($record.Kind) {
+            'Ref' {
+                $location = "history ref $(Format-Location $record.Name)"
+                foreach ($finding in Get-PathFindings $record.Name $location 'private history ref name') {
+                    $findings.Add($finding)
+                }
+            }
+            'Commit' {
+                [void]$objects.Add($record.ObjectId)
+                $location = "history commit $(Format-Location $record.ObjectId) message"
+                foreach ($finding in Get-TextFindings $location $record.MessageBytes) { $findings.Add($finding) }
+            }
+            'Tag' {
+                [void]$objects.Add($record.ObjectId)
+                $location = "history tag $(Format-Location $record.Name)"
+                foreach ($finding in Get-PathFindings $record.Name $location 'private history tag name') {
+                    $findings.Add($finding)
+                }
+                foreach ($finding in Get-TextFindings "$location message" $record.MessageBytes) { $findings.Add($finding) }
+            }
+            'Tree' { [void]$objects.Add($record.ObjectId) }
+            { $_ -in @('TreeEntry', 'DirectBlob') } {
+                $path = if ($record.Kind -eq 'TreeEntry') { $record.Path } else { '' }
+                $location = if ($path) { Format-PathLocation $path } else { Format-Location $record.ObjectId }
+                if ($path -and $paths.Add($path)) {
+                    foreach ($finding in Get-PathFindings $path "history path $location" 'path under priv/ is in history') {
+                        $findings.Add($finding)
+                    }
+                }
+                if ($record.Kind -eq 'TreeEntry' -and $record.ObjectType -ne 'blob') { break }
+
+                # Check all names above, even when identical bytes have already been checked
+                # under a filename with the same image format.
+                $extension = [IO.Path]::GetExtension($path).ToLowerInvariant()
+                $format = if ($extension -in @('.png', '.svg')) { $extension } else { '' }
+                if (-not $checkedContent.Add("$format`0$($record.ObjectId)")) { break }
+                try {
+                    $bytes = Read-PrivateHistoryGit $Top @('cat-file', 'blob', $record.ObjectId)
+                    [void]$objects.Add($record.ObjectId)
+                    $contentPath = if ($path) { $path } else { 'history-blob' }
+                    foreach ($finding in Get-ContentFindings $contentPath "history blob $location" $bytes) {
+                        $findings.Add($finding)
+                    }
+                } catch {
+                    $gaps.Add('history-blob-unreadable')
+                }
+            }
+            'Gap' { $gaps.Add($record.Reason) }
+            'Summary' { $summary = $record }
+        }
+    }
+
+    if ($CheckRemote) {
+        Get-PrivateAuditRemoteCoverage -Top $Top -Remote $Remote -AuditedObjectIds $objects | ForEach-Object {
+            $record = $_
+            switch ($record.Kind) {
+                'RemoteRef' {
+                    $location = "remote ref $(Format-Location $record.Name)"
+                    foreach ($finding in Get-PathFindings $record.Name $location 'private remote ref name') {
+                        $findings.Add($finding)
+                    }
+                }
+                'Gap' { $gaps.Add($record.Reason) }
+                'RemoteSummary' {
+                    $remoteSummary = $record
+                    if ($record.UncoveredCount -gt 0) { $gaps.Add('remote-objects-not-audited') }
+                }
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        Findings = $findings
+        Gaps = $gaps
+        Summary = $summary
+        RemoteSummary = $remoteSummary
+    }
+}
+
 $stage = 'initialization'
 try {
     . (Join-Path $PSScriptRoot 'private-data-images.ps1')
@@ -333,6 +432,14 @@ try {
         $stage = 'commit scan'
         $violations += @(foreach ($commit in $commits) { Get-CommitFindings $top $commit })
     }
+    $history = $null
+    $checkRemote = $PSBoundParameters.ContainsKey('CompareRemote')
+    if ($AllRefs -or $checkRemote) {
+        $stage = 'full history scan'
+        . (Join-Path $PSScriptRoot 'private-data-history.ps1')
+        $history = Get-HistoryAudit $top $CompareRemote $checkRemote
+        $violations += @($history.Findings)
+    }
 } catch {
     [Console]::Error.WriteLine("[scan-incomplete] Private-data guard could not run during $stage.")
     exit 2
@@ -346,6 +453,27 @@ $checkedFiles = $files.Count - $incompleteLocations.Count
 Write-Output "Private-data guard: $checkedFiles file(s) checked, $($violations.Count) violation(s)."
 if ($PSBoundParameters.ContainsKey('CommitRange')) {
     Write-Output "Private-data guard: $($commits.Count) commit(s) checked."
+}
+if ($null -ne $history) {
+    $summary = $history.Summary
+    if ($null -ne $summary) {
+        $head = Format-Location $summary.Head
+        Write-Output ("Local history: HEAD $head, $($summary.WorktreeCount) worktree(s), $($summary.RefCount) refs, " +
+            "$($summary.CommitCount) commits, $($summary.TreeCount) trees, $($summary.BlobCount) blobs, " +
+            "$($summary.TagCount) annotated tags, $($summary.DistinctPathCount) paths.")
+    }
+    $remote = $history.RemoteSummary
+    if ($null -ne $remote) {
+        Write-Output ("Remote coverage: $($remote.BranchCount) branches, $($remote.TagCount) tags, $($remote.PullRefCount) PR refs, " +
+            "$($remote.UncoveredCount) uncovered ($($remote.PresentButUnauditedCount) present locally without an audit, " +
+            "$($remote.UnverifiedLocallyCount) unverified locally).")
+    } elseif ($checkRemote) {
+        Write-Output 'Remote coverage: incomplete.'
+    } else {
+        Write-Output 'Remote coverage: unverified.'
+    }
+    foreach ($gap in $history.Gaps) { [Console]::Error.WriteLine("[scan-incomplete] History audit: $gap.") }
+    if ($history.Gaps.Count -gt 0) { exit 2 }
 }
 if ($incompleteLocations.Count -gt 0) { exit 2 }
 if ($violations.Count -gt 0) {
