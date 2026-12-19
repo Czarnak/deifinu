@@ -152,6 +152,28 @@ public sealed class PrivateDataHistoryTests : IDisposable
     }
 
     [Fact]
+    public void AMissingHistoricalBlobTakesPrecedenceOverAPathFinding()
+    {
+        var path = $"missing-{Term}.txt";
+        Write(_repository, path, $"{Term} {Payload}");
+        Git("add", "--", path);
+        Git("commit", "--quiet", "-m", "test: add a synthetic archival file");
+        var objectId = Git("rev-parse", $"HEAD:{path}").Trim();
+        Git("rm", "--quiet", "--", path);
+        Git("commit", "--quiet", "-m", "test: remove the synthetic archival file");
+
+        var looseBlob = Path.Combine(_repository, ".git", "objects", objectId[..2], objectId[2..]);
+        File.SetAttributes(looseBlob, FileAttributes.Normal);
+        File.Delete(looseBlob);
+
+        var history = RunHistory();
+        Assert.True(history.ExitCode == 2, history.Output);
+        Assert.Contains("[private-term] history path missing-<private>.txt:", history.StandardOutput);
+        Assert.Contains("[scan-incomplete] History audit: history-blob-unreadable.", history.StandardError);
+        AssertRedacted(history);
+    }
+
+    [Fact]
     public void AHistoricalGitlinkRemainsAnUnsupportedAuditTarget()
     {
         var objectId = Git("rev-parse", "HEAD").Trim();
