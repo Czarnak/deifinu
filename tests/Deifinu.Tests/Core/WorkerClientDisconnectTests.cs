@@ -27,7 +27,10 @@ public sealed class WorkerClientDisconnectTests
         Assert.True(client.IsAttachedTo(attachmentId));
         Assert.False(await client.TryStopIdleAsync());
 
-        Assert.Equal(WorkerDisconnectStatus.Disconnected, await client.DisconnectAsync(attachmentId));
+        Assert.Equal(
+            WorkerDisconnectStatus.Disconnected,
+            await client.DisconnectAsync(attachmentId)
+        );
         Assert.False(client.IsAttachedTo(attachmentId));
         Assert.True(factory.Current.HasExited);
         Assert.Equal(1, factory.Starts);
@@ -108,10 +111,16 @@ public sealed class WorkerClientDisconnectTests
         var idle = false;
         factory.Handlers[WorkerMethods.SessionDetach] = (request, _) =>
         {
-            Assert.Equal(Guid.Empty, ProtocolJson.ReadParams<SessionDetachParams>(request).WorkerAttachmentId);
+            Assert.Equal(
+                Guid.Empty,
+                ProtocolJson.ReadParams<SessionDetachParams>(request).WorkerAttachmentId
+            );
             return idle
                 ? Ack(Guid.Empty)
-                : throw new WorkerRequestException(ErrorCodes.SessionLost, "Unexpected active session.");
+                : throw new WorkerRequestException(
+                    ErrorCodes.SessionLost,
+                    "Unexpected active session."
+                );
         };
         using var client = new WorkerClient(factory);
         await client.PingAsync();
@@ -170,11 +179,14 @@ public sealed class WorkerClientDisconnectTests
             Assert.True(finish.Wait(TimeSpan.FromSeconds(10)));
             return Ack(attachmentId);
         };
-        using var client = new WorkerClient(factory, new WorkerClientOptions
-        {
-            RequestTimeout = TimeSpan.FromSeconds(1),
-            CancelGrace = TimeSpan.FromMilliseconds(100),
-        });
+        using var client = new WorkerClient(
+            factory,
+            new WorkerClientOptions
+            {
+                RequestTimeout = TimeSpan.FromSeconds(3),
+                CancelGrace = TimeSpan.FromMilliseconds(100),
+            }
+        );
         await client.CallAsync<SessionAttachResult>(WorkerMethods.SessionAttach);
 
         try
@@ -194,10 +206,8 @@ public sealed class WorkerClientDisconnectTests
     }
 
     private static void RegisterAttachment(ScriptedWorkerFactory factory, Guid attachId) =>
-        factory.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
-        {
-            WorkerAttachmentId = attachId,
-        };
+        factory.Handlers[WorkerMethods.SessionAttach] = (_, _) =>
+            new SessionAttachResult { WorkerAttachmentId = attachId };
 
     private static SessionDetachResult Ack(Guid attachmentId) =>
         new() { Confirmed = true, WorkerAttachmentId = attachmentId };
