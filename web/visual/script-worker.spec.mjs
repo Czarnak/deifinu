@@ -1,3 +1,5 @@
+import { appendFile, cp } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { build } from "vite";
@@ -6,6 +8,8 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const entry = fileURLToPath(new URL("./script-worker-probe.mjs", import.meta.url));
 const demoFolder = fileURLToPath(new URL("../../examples/script-demo.deifinu/", import.meta.url));
 const probeUrl = "/__deifinu_script_worker_probe__.js";
+const webPermissionLifetime = "This decision lasts until you close or reload this page.";
+const permissionKeyPrefix = "deifinu:script-trust:v1:";
 let probe;
 
 function injectCommitFailure() {
@@ -127,8 +131,8 @@ test("trigger Promises settle separately from their foreground and continuation 
   });
 });
 
-async function openScriptDemo(page) {
-  await page.locator("input[webkitdirectory]").setInputFiles(demoFolder);
+async function openScriptDemo(page, folder = demoFolder) {
+  await page.locator("input[webkitdirectory]").setInputFiles(folder);
   await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
   return page.locator('[data-render-item="hold"]');
@@ -144,7 +148,7 @@ async function allowScriptDemo(page) {
   await expect(run).toBeEnabled();
 }
 
-test("Inspect selects items, Run pairs momentary writes, and permission follows the script hash", async ({ page }) => {
+test("Inspect selects items, Run pairs momentary writes, and reload requests permission again", async ({ page }) => {
   const hold = await openScriptDemo(page);
   await hold.click();
   await expect(page.locator(".screen-inspector__selected-name")).toHaveText("Hold");
@@ -154,6 +158,7 @@ test("Inspect selects items, Run pairs momentary writes, and permission follows 
   const run = page.getByRole("button", { name: "Run", exact: true });
   const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
   await run.click();
+  await expect(prompt).toContainText(webPermissionLifetime);
   await expect(prompt.getByRole("button", { name: "Keep Inspect" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(prompt).toHaveCount(0);
@@ -174,8 +179,88 @@ test("Inspect selects items, Run pairs momentary writes, and permission follows 
   await page.reload();
   await openScriptDemo(page);
   await run.click();
-  await expect(run).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("dialog", { name: "Allow scripts for this bundle?" })).toHaveCount(0);
+  await expect(prompt).toBeVisible();
+  await expect(run).toHaveAttribute("aria-pressed", "false");
+});
+
+function readWebPermissionKeys(page) {
+  return page.evaluate((prefix) => [globalThis.localStorage, globalThis.sessionStorage].map((storage) =>
+    Object.entries(storage).filter(([key]) => key.startsWith(prefix))), permissionKeyPrefix);
+}
+
+for (const decision of ["allow", "deny"]) {
+  test(`web script ${decision} stays with the current page when reopening a bundle`, async ({ page, context }) => {
+    await openScriptDemo(page);
+    const run = page.getByRole("button", { name: "Run", exact: true });
+    const review = page.getByRole("button", { name: "Review script permission", exact: true });
+    const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
+    await run.click();
+    await expect(prompt).toContainText(webPermissionLifetime);
+    await prompt.getByRole("button", { name: decision === "allow" ? "Allow scripts" : "Keep Inspect" }).click();
+    await expect(prompt).toHaveCount(0);
+
+    await openScriptDemo(page);
+    await run.click();
+    if (decision === "allow") await expect(run).toHaveAttribute("aria-pressed", "true");
+    else await expect(review).toBeVisible();
+    await expect(prompt).toHaveCount(0);
+    expect(await readWebPermissionKeys(page)).toEqual([[], []]);
+
+    const newTab = await context.newPage();
+    try {
+      await newTab.goto("/");
+      await openScriptDemo(newTab);
+      await newTab.getByRole("button", { name: "Run", exact: true }).click();
+      await expect(newTab.getByRole("dialog", { name: "Allow scripts for this bundle?" }))
+        .toContainText(webPermissionLifetime);
+    } finally {
+      await newTab.close();
+    }
+
+    await page.reload();
+    await openScriptDemo(page);
+    await run.click();
+    await expect(prompt).toBeVisible();
+  });
+}
+
+test("web script permission ignores stale allow and deny entries for the exact module hash", async ({ page }) => {
+  await openScriptDemo(page);
+  await page.evaluate((prefix) => {
+    const subtle = globalThis.crypto.subtle;
+    const digest = subtle.digest.bind(subtle);
+    // Seed both stores with the real production hash, before the permission store can read it.
+    subtle.digest = async (algorithm, bytes) => {
+      const result = await digest(algorithm, bytes);
+      const hex = Array.from(new Uint8Array(result), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      globalThis.localStorage.setItem(prefix + hex, "allow");
+      globalThis.sessionStorage.setItem(prefix + hex, "deny");
+      return result;
+    };
+  }, permissionKeyPrefix);
+
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await run.click();
+  await expect(page.getByRole("dialog", { name: "Allow scripts for this bundle?" })).toBeVisible();
+  const [local, session] = await readWebPermissionKeys(page);
+  expect(local).toEqual([[expect.stringMatching(/^deifinu:script-trust:v1:[0-9a-f]{64}$/), "allow"]]);
+  expect(session).toEqual([[local[0][0], "deny"]]);
+  await expect(run).toHaveAttribute("aria-pressed", "false");
+});
+
+test("changing a script module requests permission again on the same page", async ({ page }, testInfo) => {
+  const changedFolder = testInfo.outputPath("changed-script-demo");
+  await cp(demoFolder, changedFolder, { recursive: true });
+  await appendFile(join(changedFolder, "source", "Simulator", "Screens", "Main.screen.VirtualEventModule.hmi.js"),
+    "\n// Changed script module for the permission test.\n");
+
+  await openScriptDemo(page);
+  await allowScriptDemo(page);
+  await openScriptDemo(page, changedFolder);
+  const run = page.getByRole("button", { name: "Run", exact: true });
+  await run.click();
+  await expect(page.getByRole("dialog", { name: "Allow scripts for this bundle?" })).toContainText(webPermissionLifetime);
+  await expect(run).toHaveAttribute("aria-pressed", "false");
 });
 
 test("the user-visible watchdog disables the looping handler and restarts the script worker", async ({ page }) => {

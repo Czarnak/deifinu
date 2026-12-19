@@ -19,6 +19,7 @@ import type { ScriptCatalog, ScriptDynamization, ScriptEvent } from "../scripts/
 import { normalizeScriptItemWrite } from "../scripts/scriptItemValues";
 import { ScriptSession, type ScriptFaceplateInstance, type ScriptProblemTarget, type ScriptScreenInstance, type ScriptTraceEntry,
   type ScriptUiOrigin, type ScriptUiProblem } from "../scripts/scriptSession";
+import { desktopScriptTrustStore, pageScriptTrustStore } from "../scripts/scriptTrust";
 import type { ScriptItemWrite, ScriptUiEffect } from "../scripts/scriptWorkerProtocol";
 import { strings } from "../strings";
 import { FaceplateDefinition } from "./FaceplateDefinition";
@@ -1124,7 +1125,7 @@ interface LocalScreenNavigation {
 }
 
 export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
-  sourceIssues = noSourceIssues, scriptCatalog, desktopProduced = false, resolveProperties, live,
+  sourceIssues = noSourceIssues, scriptCatalog, desktopProduced = false, persistScriptDecisions = false, resolveProperties, live,
   tagTables = noTagTables, scenarios = noScenarios,
   scenarioReplay, schemaVersion = "0.1", example, onExampleScreenChange }: {
   screens: readonly ScreenView[];
@@ -1134,6 +1135,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   sourceIssues?: readonly { path: string; message: string }[];
   scriptCatalog?: ScriptCatalog;
   desktopProduced?: boolean;
+  persistScriptDecisions?: boolean;
   resolveProperties?: ResolveRenderProperties;
   live?: LiveResolver;
   tagTables?: readonly BundleTagTable[];
@@ -1181,7 +1183,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   }, []);
   const scriptSession = useMemo(() => live && scriptCatalog?.modules.size ? new ScriptSession({
     catalog: scriptCatalog, store: live.store, tables: tagTables, desktopProduced,
-  }) : undefined, [live, scriptCatalog, tagTables, desktopProduced]);
+    trustStore: persistScriptDecisions ? desktopScriptTrustStore : pageScriptTrustStore,
+  }) : undefined, [live, scriptCatalog, tagTables, desktopProduced, persistScriptDecisions]);
   useEffect(() => {
     scriptSession?.connect();
     return () => scriptSession?.disconnect();
@@ -1413,7 +1416,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
           <button type="button" onClick={() => saveModel(renderScreen)}>{text.render.saveModel}</button>
         )}
       </div>
-      {scriptSession && scriptState && <ScriptRunControls session={scriptSession} state={scriptState} />}
+      {scriptSession && scriptState && <ScriptRunControls session={scriptSession} state={scriptState}
+        persistDecision={persistScriptDecisions} />}
       <ScreenDocument screen={active} session={rootSession} faceplates={faceplates} model={model}
         entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
         scriptSession={scriptSession} scriptRunning={scriptRunning} scriptPausing={scriptState?.pausing === true}

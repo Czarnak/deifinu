@@ -56,6 +56,10 @@ export const strings = {
       run: "Run",
       reviewPermission: "Review script permission",
       permissionPrompt: "Allow scripts for this bundle?",
+      permissionLifetime: {
+        web: "This decision lasts until you close or reload this page.",
+        desktop: "This decision is saved in this desktop profile.",
+      },
       permissionDenied: "Script permission is denied for this bundle.",
       allow: "Allow scripts",
       keepInspect: "Keep Inspect",

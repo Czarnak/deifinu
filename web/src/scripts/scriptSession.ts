@@ -9,7 +9,7 @@ import { normalizeScriptItemWrite } from "./scriptItemValues";
 import type { ScriptTagSnapshot } from "./scriptTagMirror";
 import { scriptCycleMilliseconds, ScriptTriggerScheduler, type ScriptTriggerTarget } from "./scriptTriggers";
 import {
-  hashScriptModules, hasProductionScriptPolicy, scriptTrustStore, type ScriptTrustDecision, type ScriptTrustStore,
+  hashScriptModules, hasProductionScriptPolicy, pageScriptTrustStore, type ScriptTrustDecision, type ScriptTrustStore,
 } from "./scriptTrust";
 import { ScriptWorker, ScriptWorkerTimeoutError, type ScriptWorkerObserver } from "./scriptWorker";
 import type {
@@ -260,7 +260,7 @@ export class ScriptSession {
   constructor(options: SessionOptions) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
-    this.#trustStore = options.trustStore ?? scriptTrustStore;
+    this.#trustStore = options.trustStore ?? pageScriptTrustStore;
     this.#triggers = new ScriptTriggerScheduler(options.store, () => this.#schedule());
     this.#applyUiEffects = options.applyUiEffects;
   }

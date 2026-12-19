@@ -183,6 +183,7 @@ export function App({ transport }: { transport: HostTransport }) {
         <BundleView
           state={bundle.status === "idle" && exampleLoading ? { status: "loading" } : bundle}
           desktopProduced={isDesktop && bundle.status === "ready" && bundle.desktopProduced === true}
+          persistScriptDecisions={isDesktop}
           onExampleScreenChange={navigateExample}
         />
       </main>
