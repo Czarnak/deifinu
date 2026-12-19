@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { entriesFromArchive } from "./bundle/fromArchive";
 import { prepareDesktopArchive } from "./scripts/archiveTrust";
 import { BundleView } from "./components/BundleView";
@@ -6,6 +6,7 @@ import { OpenBundle } from "./components/OpenBundle";
 import { OpenVciWorkspace } from "./components/OpenVciWorkspace";
 import { hasLivePrerequisiteIssue, SystemCheck, type SystemCheckFeature } from "./components/SystemCheck";
 import { ViewerLegalDocuments } from "./components/ViewerLegalDocuments";
+import { parseExampleFragment, type ExampleRoute } from "./examples/loadExample";
 import { useAppStore } from "./store";
 import { strings } from "./strings";
 import type { HostTransport } from "./transport";
@@ -47,9 +48,12 @@ function useIgnoreStrayDrops(): void {
 
 export function App({ transport }: { transport: HostTransport }) {
   const bundle = useAppStore((state) => state.bundle);
+  const exampleLoading = useAppStore((state) => state.exampleLoading);
   const doctor = useAppStore((state) => state.doctor);
   const lastDoctorChecks = useAppStore((state) => state.lastDoctorChecks);
   const openBundle = useAppStore((state) => state.openBundle);
+  const openExample = useAppStore((state) => state.openExample);
+  const cancelExample = useAppStore((state) => state.cancelExample);
   const openVciBundle = useAppStore((state) => state.openVciBundle);
   const discardVciBundle = useAppStore((state) => state.discardVciBundle);
   const runSystemCheck = useAppStore((state) => state.runSystemCheck);
@@ -59,6 +63,36 @@ export function App({ transport }: { transport: HostTransport }) {
     isDesktop && showFirstRun() ? { firstRun: true } : null);
   const dialog = useRef<HTMLDialogElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
+
+  const followExampleFragment = useCallback(() => {
+    const route = parseExampleFragment(window.location.hash);
+    if (route) void openExample(route);
+    else cancelExample();
+  }, [openExample, cancelExample]);
+
+  useEffect(() => {
+    followExampleFragment();
+    window.addEventListener("hashchange", followExampleFragment);
+    return () => {
+      window.removeEventListener("hashchange", followExampleFragment);
+      cancelExample();
+    };
+  }, [followExampleFragment, cancelExample]);
+
+  function navigateExample({ example, screen }: ExampleRoute): void {
+    const params = new URLSearchParams({ example });
+    if (screen !== undefined) params.set("screen", screen);
+    const fragment = "#" + params.toString();
+    if (window.location.hash !== fragment) window.history.pushState(null, "", fragment);
+    followExampleFragment();
+  }
+
+  function clearExampleFragment(): void {
+    if (window.location.hash === "") return;
+    const url = new URL(window.location.href);
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+  }
 
   useEffect(() => {
     const panel = dialog.current;
@@ -119,22 +153,38 @@ export function App({ transport }: { transport: HostTransport }) {
         )}
       </header>
       <main>
-        <OpenBundle welcome={bundle.status === "idle"} onOpen={(entries) => void openBundle(entries)} onArchive={isDesktop ? (file) => {
-          const prepared = prepareDesktopArchive(file);
-          void openBundle(prepared.then(({ archive }) => entriesFromArchive(archive)),
-            prepared.then(({ desktopProduced }) => desktopProduced));
-        } : undefined} />
+        <OpenBundle
+          welcome={bundle.status === "idle" && !exampleLoading}
+          onExample={() => navigateExample({ example: "demo" })}
+          onOpen={(entries) => {
+            clearExampleFragment();
+            void openBundle(entries);
+          }}
+          onArchive={isDesktop ? (file) => {
+            clearExampleFragment();
+            const prepared = prepareDesktopArchive(file);
+            void openBundle(prepared.then(({ archive }) => entriesFromArchive(archive)),
+              prepared.then(({ desktopProduced }) => desktopProduced));
+          } : undefined}
+        />
         {isDesktop && (
           <OpenVciWorkspace
             transport={transport}
-            onOpen={openVciBundle}
+            onOpen={(entries, desktopProduced) => {
+              clearExampleFragment();
+              return openVciBundle(entries, desktopProduced);
+            }}
             onWorkspaceChange={discardVciBundle}
             hasLiveCheckIssue={hasLivePrerequisiteIssue(lastDoctorChecks)}
             cachedRdf2xml={cachedRdf2xml}
             onShowSystemCheck={(feature, opener) => setSystemCheck({ firstRun: false, feature, opener })}
           />
         )}
-        <BundleView state={bundle} desktopProduced={isDesktop && bundle.status === "ready" && bundle.desktopProduced === true} />
+        <BundleView
+          state={bundle.status === "idle" && exampleLoading ? { status: "loading" } : bundle}
+          desktopProduced={isDesktop && bundle.status === "ready" && bundle.desktopProduced === true}
+          onExampleScreenChange={navigateExample}
+        />
       </main>
       {isDesktop && (
         <dialog

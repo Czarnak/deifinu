@@ -147,6 +147,32 @@ describe("openBundle", () => {
   });
 });
 
+describe("openExample", () => {
+  it("does not replace a local bundle with a slow example", async () => {
+    const example = deferredEntries();
+    const opening = state().openExample({ example: "demo" }, () => example.promise);
+    await state().openBundle(memoryEntries(exampleEntries()));
+    const local = state().bundle;
+
+    example.resolve(memoryEntries(exampleEntries()));
+    await opening;
+
+    expect(state().bundle).toBe(local);
+  });
+
+  it("cancels a pending example without clearing the current work", async () => {
+    await state().openBundle(memoryEntries(exampleEntries()));
+    const local = state().bundle;
+    const example = deferredEntries();
+    const opening = state().openExample({ example: "demo" }, () => example.promise);
+    state().cancelExample();
+    example.resolve(memoryEntries(exampleEntries()));
+    await opening;
+
+    expect(state().bundle).toBe(local);
+  });
+});
+
 describe("runSystemCheck", () => {
   const check = {
     id: "os",

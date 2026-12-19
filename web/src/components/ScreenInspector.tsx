@@ -1112,10 +1112,21 @@ function saveModel(screen: RenderScreen) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
+interface ExampleScreenSelection {
+  screenPath: string | undefined;
+}
+
+interface LocalScreenNavigation {
+  example: ExampleScreenSelection | undefined;
+  path: string;
+  item?: { id: string };
+  session?: SceneSession | undefined;
+}
+
 export function ScreenInspector({ screens, faceplates = noFaceplates, model, entries = noEntries,
   sourceIssues = noSourceIssues, scriptCatalog, desktopProduced = false, resolveProperties, live,
   tagTables = noTagTables, scenarios = noScenarios,
-  scenarioReplay, schemaVersion = "0.1" }: {
+  scenarioReplay, schemaVersion = "0.1", example, onExampleScreenChange }: {
   screens: readonly ScreenView[];
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
   model?: RenderModel;
@@ -1129,10 +1140,14 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   scenarios?: readonly BundleScenario[];
   scenarioReplay?: ScenarioReplay | undefined;
   schemaVersion?: Bundle["schemaVersion"];
+  example?: ExampleScreenSelection | undefined;
+  onExampleScreenChange?: ((screen: string) => void) | undefined;
 }) {
   const headingId = useId();
-  const [activePath, setActivePath] = useState(screens[0]?.sourcePath);
-  const [requestedItem, setRequestedItem] = useState<{ id: string }>();
+  const [localNavigation, setLocalNavigation] = useState<LocalScreenNavigation>();
+  // A new history selection supersedes navigation made under the previous selection.
+  const navigation = localNavigation?.example === example ? localNavigation : undefined;
+  const activePath = navigation?.path ?? example?.screenPath ?? screens[0]?.sourcePath;
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
   const [paused, setPaused] = useState(false);
   const active = screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
@@ -1140,16 +1155,19 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
     ...screens.map(({ sourcePath, root }) => [sourcePath, root.id] as const),
     ...[...scriptCatalog?.faceplates ?? []].map(([path, { rootItemId }]) => [path, rootItemId] as const),
   ]), [screens, scriptCatalog]);
-  const [navigationScene, setNavigationScene] = useState<{ sourcePath: string; session: SceneSession }>();
-  const rootSession = useMemo(() => navigationScene?.sourcePath === active?.sourcePath && navigationScene
-    ? navigationScene.session
-    : sceneSession(model?.screens.find(({ sourcePath }) => sourcePath === active?.sourcePath),
+  const navigationScene = navigation?.path === active?.sourcePath ? navigation?.session : undefined;
+  const rootSession = useMemo(() => navigationScene ??
+    sceneSession(model?.screens.find(({ sourcePath }) => sourcePath === active?.sourcePath),
       model, entries, screenRootIds, resolveProperties, live),
   [navigationScene, active?.sourcePath, model, entries, screenRootIds, resolveProperties, live]);
   const [popups, setPopups] = useState<readonly OpenPopup[]>([]);
   const currentPopups = useRef<readonly OpenPopup[]>([]);
   const nextPopup = useRef(0);
-  const [scriptFocus, setScriptFocus] = useState<{ surfaceKey: string; request: ScreenSceneFocusRequest }>();
+  const [scriptFocus, setScriptFocus] = useState<{
+    example: ExampleScreenSelection | undefined;
+    surfaceKey: string;
+    request: ScreenSceneFocusRequest;
+  }>();
   const [loginRequest, setLoginRequest] = useState<object>();
   const onDismissLogin = useCallback((request: object) => {
     setLoginRequest((pending) => pending === request ? undefined : pending);
@@ -1292,10 +1310,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
             rootPath = target.sourcePath;
             activeSession = sceneSession(target, model, entries, screenRootIds, resolveProperties, live);
             activeSession.setPreview({ mode: "at-rest", visibility: new Map() });
-            setNavigationScene({ sourcePath: target.sourcePath, session: activeSession });
             setScriptFocus(undefined);
-            setRequestedItem(undefined);
-            setActivePath(target.sourcePath);
+            setLocalNavigation({ example, path: target.sourcePath, session: activeSession });
           } else {
             const parent = callerWindow === undefined ? undefined : currentMounts().get(callerWindow);
             const container = caller.placement.containerId;
@@ -1331,7 +1347,7 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
       } else if (effect.kind === "focus") {
         const resolved = findObject(effect.path);
         if (resolved && scriptNodeOperable(resolved.node)) {
-          setScriptFocus({ surfaceKey: resolved.surface.key, request: { nodeId: resolved.node.id } });
+          setScriptFocus({ example, surfaceKey: resolved.surface.key, request: { nodeId: resolved.node.id } });
         } else problems.push({ code: "script-focus-target", message: scriptUiText.cannotFocusItem(effect.path) });
       }
     }
@@ -1349,9 +1365,8 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
   }
   function navigateToItem(screenPath: string, id: string) {
     setScriptFocus(undefined);
-    if (screenPath !== active?.sourcePath) setNavigationScene(undefined);
-    setActivePath(screenPath);
-    setRequestedItem({ id });
+    const session = screenPath === navigation?.path ? navigation.session : undefined;
+    setLocalNavigation({ example, path: screenPath, item: { id }, session });
   }
   function navigateToScript(target: ScriptApiTarget) {
     if (target.kind === "screen") {
@@ -1380,10 +1395,11 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
           <label>
             {text.screen}
             <select aria-label={text.screen} value={active.sourcePath} onChange={(event) => {
+              const path = event.currentTarget.value;
               setScriptFocus(undefined);
-              setNavigationScene(undefined);
-              setActivePath(event.currentTarget.value);
-              setRequestedItem(undefined);
+              setLocalNavigation({ example, path });
+              const name = screens.find(({ sourcePath }) => sourcePath === path)?.name;
+              if (example && name?.trim() && !ambiguousNames.has(name)) onExampleScreenChange?.(name);
             }}>
               {screens.map((screen) => (
                 <option value={screen.sourcePath} key={screen.sourcePath}>
@@ -1401,14 +1417,15 @@ export function ScreenInspector({ screens, faceplates = noFaceplates, model, ent
       <ScreenDocument screen={active} session={rootSession} faceplates={faceplates} model={model}
         entries={entries} sourceIssues={sourceIssues} scriptCatalog={scriptCatalog}
         scriptSession={scriptSession} scriptRunning={scriptRunning} scriptPausing={scriptState?.pausing === true}
-        popups={popups} onClosePopup={onClosePopup} scriptFocus={scriptFocus}
+        popups={popups} onClosePopup={onClosePopup}
+        scriptFocus={scriptFocus?.surfaceKey === rootScriptInstance && scriptFocus.example !== example ? undefined : scriptFocus}
         loginRequest={loginRequest} onDismissLogin={onDismissLogin}
         scriptProblems={scriptProblems} stoppedProblemIds={scriptState?.stoppedProblemIds ?? noStoppedScriptProblems}
         scriptTrace={scriptState?.trace} navigateToScript={navigateToScript}
         live={live} tagTables={tagTables}
         previewMode={scriptRunning ? "at-rest" : previewMode}
         scenarios={scenarios} scenarioReplay={scenarioReplay} schemaVersion={schemaVersion}
-        requestedItem={requestedItem} navigate={(use) => navigateToItem(use.screenPath, use.id)}
+        requestedItem={navigation?.item} navigate={(use) => navigateToItem(use.screenPath, use.id)}
         setPreviewMode={setPreviewMode} paused={paused} setPaused={setPaused} key={active.sourcePath} />
       {scriptCatalog?.apiInventory && scriptCatalog.modules.size > 0 && (
         <ScriptInventoryPanel inventory={scriptCatalog.apiInventory} onSelect={navigateToScript} />

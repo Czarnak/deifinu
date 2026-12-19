@@ -3,7 +3,37 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { readBundle } from "../src/bundle";
-import { loadExampleEntries } from "../src/examples/loadExample";
+import { loadExampleEntries, parseExampleFragment } from "../src/examples/loadExample";
+
+it("accepts the registered example route with or without a screen", () => {
+  expect(parseExampleFragment("#example=demo")).toEqual({ example: "demo" });
+  expect(parseExampleFragment("#example=demo&screen=Dynamics")).toEqual({ example: "demo", screen: "Dynamics" });
+  expect(parseExampleFragment("#screen=Tank+%26+Valve%2B&example=demo"))
+    .toEqual({ example: "demo", screen: "Tank & Valve+" });
+});
+
+it.each([
+  "",
+  "#",
+  "example=demo",
+  "#screen=Dynamics",
+  "#example=",
+  "#example=other",
+  "#example=constructor",
+  "#example=..%2Fgenerated%2Frender-demo",
+  "#example=demo&screen",
+  "#example=demo&screen=",
+  "#example=demo&screen=+",
+  "#example=demo&screen=%",
+  "#example=demo&screen=%C3%28",
+  "#example=demo&%ZZ=Dynamics",
+  "#example=demo&example=demo",
+  "#example=demo&screen=Dynamics&%73creen=Overview",
+  "#example=demo&file=local",
+  "#example=demo&",
+])("ignores an invalid example fragment %j", (fragment) => {
+  expect(parseExampleFragment(fragment)).toBeUndefined();
+});
 
 it("loads the exact render demo files through the normal bundle reader", async () => {
   const directory = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
@@ -13,6 +43,7 @@ it("loads the exact render demo files through the normal bundle reader", async (
     .sort();
   const entries = await loadExampleEntries();
   expect(entries.map((entry) => entry.path)).toEqual(filenames);
+  expect((await loadExampleEntries("demo")).map((entry) => entry.path)).toEqual(filenames);
 
   for (const entry of entries) {
     const original = await readFile(join(directory, entry.path));

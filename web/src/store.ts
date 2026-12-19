@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { readBundle, type BundleEntry, type OpenedBundle } from "./bundle";
 import { errorMessage } from "./errorMessage";
+import { loadExampleEntries, type ExampleAlias, type ExampleRoute } from "./examples/loadExample";
 import { strings } from "./strings";
 import {
   getDoctorReport,
@@ -12,7 +13,14 @@ export type BundleState =
   | { status: "idle" }
   | { status: "loading"; source?: "vciSession" }
   | { status: "error"; errors: string[] }
-  | { status: "ready"; bundle: OpenedBundle; source?: "vciSession"; desktopProduced?: true; openId?: number };
+  | {
+    status: "ready";
+    bundle: OpenedBundle;
+    source?: "vciSession";
+    desktopProduced?: true;
+    openId?: number;
+    example?: { alias: ExampleAlias; screenPath: string | undefined };
+  };
 
 export type DoctorState =
   | { status: "idle" }
@@ -24,10 +32,13 @@ type BundleEntries = BundleEntry[] | Promise<BundleEntry[]>;
 
 export interface AppState {
   bundle: BundleState;
+  exampleLoading: boolean;
   doctor: DoctorState;
   lastDoctorChecks: readonly DoctorCheck[];
   /** Opens the bundle in the chosen files; a promise is accepted while a dropped folder is still being listed. */
   openBundle: (entries: BundleEntries, desktopProduced?: boolean | Promise<boolean>) => Promise<void>;
+  openExample: (route: ExampleRoute, load?: typeof loadExampleEntries) => Promise<void>;
+  cancelExample: () => void;
   openVciBundle: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean) => Promise<void>;
   discardVciBundle: () => void;
   runSystemCheck: (transport: HostTransport) => Promise<void>;
@@ -47,6 +58,14 @@ async function loadBundle(
   }
 }
 
+function exampleScreenPath(bundle: OpenedBundle, name?: string): string | undefined {
+  if (name === undefined) {
+    return (bundle.screens.find((screen) => screen.name === "Overview") ?? bundle.screens[0])?.sourcePath;
+  }
+  const screens = bundle.screens.filter((screen) => screen.name === name);
+  return screens.length === 1 ? screens[0]?.sourcePath : undefined;
+}
+
 async function loadDoctor(transport: HostTransport): Promise<DoctorState> {
   try {
     // The report comes from outside the page, so its shape is checked before it is shown.
@@ -63,12 +82,14 @@ async function loadDoctor(transport: HostTransport): Promise<DoctorState> {
 export const useAppStore = create<AppState>()((set, get) => {
   // Only the latest request of each kind may publish its result.
   let latestBundle = 0;
+  let latestExample = 0;
   let latestDoctor = 0;
 
   const open = async (entries: BundleEntries, source?: "vciSession", desktopProduced: boolean | Promise<boolean> = false) => {
     const request = ++latestBundle;
+    latestExample++;
     const origin = source === undefined ? {} : { source };
-    set({ bundle: { status: "loading", ...origin } });
+    set({ bundle: { status: "loading", ...origin }, exampleLoading: false });
     const [bundle, trustedOrigin] = await Promise.all([loadBundle(entries), Promise.resolve(desktopProduced).catch(() => false)]);
     if (request !== latestBundle) return;
     set({ bundle: bundle.status === "ready" ? {
@@ -78,17 +99,57 @@ export const useAppStore = create<AppState>()((set, get) => {
 
   return {
     bundle: { status: "idle" },
+    exampleLoading: false,
     doctor: { status: "idle" },
     lastDoctorChecks: [],
 
     openBundle: (entries, desktopProduced) => open(entries, undefined, desktopProduced),
+    openExample: async ({ example: alias, screen }, load = loadExampleEntries) => {
+      const request = ++latestExample;
+      const opened = get().bundle;
+      if (opened.status === "ready" && opened.example?.alias === alias) {
+        const screenPath = exampleScreenPath(opened.bundle, screen);
+        set({
+          exampleLoading: false,
+          bundle: screenPath === undefined ? opened : { ...opened, example: { alias, screenPath } },
+        });
+        return;
+      }
+
+      set({ exampleLoading: true });
+      const result = await loadBundle(Promise.resolve().then(() => load(alias)));
+      if (request !== latestExample) return;
+
+      const current = get().bundle;
+      const hasWork = current.status === "ready" || current.status === "loading";
+      if (result.status === "error") {
+        set({ exampleLoading: false, bundle: hasWork ? current : result });
+        return;
+      }
+
+      const requestedPath = exampleScreenPath(result.bundle, screen);
+      if (screen !== undefined && requestedPath === undefined && hasWork) {
+        set({ exampleLoading: false });
+        return;
+      }
+      const screenPath = requestedPath ?? exampleScreenPath(result.bundle);
+      set({
+        bundle: { ...result, openId: ++latestBundle, example: { alias, screenPath } },
+        exampleLoading: false,
+      });
+    },
+    cancelExample: () => {
+      latestExample++;
+      if (get().exampleLoading) set({ exampleLoading: false });
+    },
     openVciBundle: (entries, desktopProduced) => open(entries, "vciSession", desktopProduced),
 
     discardVciBundle: () => {
       const { bundle } = get();
       if ((bundle.status !== "loading" && bundle.status !== "ready") || bundle.source !== "vciSession") return;
       latestBundle++;
-      set({ bundle: { status: "idle" } });
+      latestExample++;
+      set({ bundle: { status: "idle" }, exampleLoading: false });
     },
 
     runSystemCheck: async (transport) => {
