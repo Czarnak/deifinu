@@ -40,6 +40,10 @@
     Inspect assets in explicit distribution directories. Use extracted payloads for archives.
     Relative directories start at the repository root.
 
+.PARAMETER PrReviewExportPath
+    Read a GitHub pull request export created by export-private-pr-review.ps1 and inspect
+    its decoded text. Keep the export in ignored, untracked priv/ storage.
+
 .PARAMETER DenylistPath
     A UTF-8 file with one literal term per line, kept in ignored, untracked priv/ storage.
     Relative paths start at the repository root. Blank lines are ignored and terms are
@@ -61,6 +65,7 @@ param(
     [switch]$AllRefs,
     [string]$CompareRemote,
     [string[]]$DistributionRoot,
+    [string]$PrReviewExportPath,
     [string]$DenylistPath,
     [switch]$PublicationAudit
 )
@@ -136,27 +141,35 @@ function Test-PrivatePath([string]$RelativePath) {
     return $RelativePath.StartsWith($PrivatePrefix, [StringComparison]::OrdinalIgnoreCase)
 }
 
-function Read-Denylist([string]$Top, [string]$Path, [object[]]$IndexEntries) {
-    if ([string]::IsNullOrWhiteSpace($Path)) { throw 'A local denylist path is required.' }
+function Resolve-IgnoredPrivateInput([string]$Top, [string]$Path, [object[]]$IndexEntries) {
+    if ([string]::IsNullOrWhiteSpace($Path)) { throw 'A local private file path is required.' }
     $full = [IO.Path]::GetFullPath($Path, $Top)
     $relative = [IO.Path]::GetRelativePath($Top, $full).Replace([IO.Path]::DirectorySeparatorChar, [char]'/')
-    if (-not (Test-PrivatePath $relative)) { throw 'Keep the denylist under priv/.' }
+    if (-not (Test-PrivatePath $relative) -or ($IsWindows -and $relative.Contains(':'))) {
+        throw 'Keep the private input in an ordinary file under priv/.'
+    }
 
     $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
     foreach ($entry in $IndexEntries) {
-        if ($entry.Path.Equals($relative, $comparison)) { throw 'The denylist must be untracked.' }
+        if ($entry.Path.Equals($relative, $comparison)) { throw 'The private input must be untracked.' }
     }
     $null = Read-GitBytes $Top 'check-ignore', '-q', '--', $relative
 
-    # Check every path component before reading, so the list cannot escape via a link.
+    # Check each component before opening the input.
     $current = $Top
     foreach ($component in $relative.Split('/')) {
         $current = Join-Path $current $component
         $item = Get-Item -LiteralPath $current -Force
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Denylist links are not allowed.' }
+        if ($item.Attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Device)) {
+            throw 'Private input links and devices are not allowed.'
+        }
     }
-    if ($item -isnot [IO.FileInfo]) { throw 'The denylist must be a file.' }
+    if ($item -isnot [IO.FileInfo]) { throw 'The private input must be a file.' }
+    return $full
+}
 
+function Read-Denylist([string]$Top, [string]$Path, [object[]]$IndexEntries) {
+    $full = Resolve-IgnoredPrivateInput $Top $Path $IndexEntries
     $terms = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($line in [IO.File]::ReadAllLines($full, $Utf8)) {
         $term = $line.Trim()
@@ -424,6 +437,11 @@ try {
         $DenylistPattern = Read-Denylist $top $DenylistPath $indexEntries
         $RedactionPattern = [regex]::new("$DenylistPattern|$TokenPattern", [Text.RegularExpressions.RegexOptions]::CultureInvariant)
     }
+    $prReviewPath = $null
+    if ($PSBoundParameters.ContainsKey('PrReviewExportPath')) {
+        $stage = 'PR export validation'
+        $prReviewPath = Resolve-IgnoredPrivateInput $top $PrReviewExportPath $indexEntries
+    }
     $stage = 'commit range'
     $commits = @()
     if ($PSBoundParameters.ContainsKey('CommitRange')) { $commits = @(Get-RangeCommits $top $CommitRange) }
@@ -451,6 +469,13 @@ try {
         $distribution = Get-DistributionImageAudit -Top $top -Roots $DistributionRoot
         $violations += @($distribution.Findings)
     }
+    $prReview = $null
+    if ($null -ne $prReviewPath) {
+        $stage = 'PR export scan'
+        . (Join-Path $PSScriptRoot 'private-data-pr-review.ps1')
+        $prReview = Get-PrivatePrReviewAudit -Path $prReviewPath
+        $violations += @($prReview.Findings)
+    }
 } catch {
     [Console]::Error.WriteLine("[scan-incomplete] Private-data guard could not run during $stage.")
     exit 2
@@ -468,6 +493,11 @@ if ($PSBoundParameters.ContainsKey('CommitRange')) {
 if ($null -ne $distribution) {
     Write-Output "Distribution image audit: $($distribution.RootCount) root(s), $($distribution.ImageCount) image(s) checked."
     foreach ($gap in $distribution.Gaps) { [Console]::Error.WriteLine("[scan-incomplete] Distribution audit: $gap.") }
+}
+if ($null -ne $prReview) {
+    Write-Output ("Private PR review: $($prReview.PullRequestCount) PRs, $($prReview.DiscussionCommentCount) discussion comments, " +
+        "$($prReview.ReviewCount) reviews, $($prReview.InlineCommentCount) inline comments.")
+    foreach ($gap in $prReview.Gaps) { [Console]::Error.WriteLine("[scan-incomplete] PR review audit: $gap.") }
 }
 if ($null -ne $history) {
     $summary = $history.Summary
@@ -488,9 +518,10 @@ if ($null -ne $history) {
         Write-Output 'Remote coverage: unverified.'
     }
     foreach ($gap in $history.Gaps) { [Console]::Error.WriteLine("[scan-incomplete] History audit: $gap.") }
-    if ($history.Gaps.Count -gt 0) { exit 2 }
 }
-if ($incompleteLocations.Count -gt 0 -or ($null -ne $distribution -and $distribution.Gaps.Count -gt 0)) { exit 2 }
+if ($incompleteLocations.Count -gt 0 -or ($null -ne $history -and $history.Gaps.Count -gt 0) -or
+    ($null -ne $distribution -and $distribution.Gaps.Count -gt 0) -or
+    ($null -ne $prReview -and $prReview.Gaps.Count -gt 0)) { exit 2 }
 if ($violations.Count -gt 0) {
     Write-Output 'Remove private names and data from these files (use synthetic examples), and keep priv/ ignored.'
     exit 1
