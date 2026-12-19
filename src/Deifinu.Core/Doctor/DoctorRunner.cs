@@ -66,11 +66,11 @@ public sealed class DoctorRunner(
         }
 
         var variable = Rdf2XmlDecoder.ToolPathVariable;
-        var detail = tool.Paths is not { } paths
-            ? DoctorText.Format("RdfToolInvalidOverride", variable)
+        var detail =
+            tool.Paths is not { } paths ? DoctorText.Format("RdfToolInvalidOverride", variable)
             : tool.Status == Rdf2XmlToolStatus.PluginsMissing
                 ? DoctorText.Format("RdfToolPluginsMissing", paths.Plugins)
-                : DoctorText.Format("NotFoundAt", paths.Executable);
+            : DoctorText.Format("NotFoundAt", paths.Executable);
         if (tool.IsOverride && tool.Paths is not null)
         {
             detail = DoctorText.Format("RdfToolOverrideUnavailable", variable, detail);

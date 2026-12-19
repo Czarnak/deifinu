@@ -135,8 +135,8 @@ public partial class MainWindow : Window
 
     private async Task<UpdateSettingsController?> GetUpdateSettingsAsync()
     {
-        _updateSettingsInitialization ??= Task.Run(
-            () => new UpdateSettingsController(_updatePreferences, Updates, RestartToUpdateAsync)
+        _updateSettingsInitialization ??= Task.Run(() =>
+            new UpdateSettingsController(_updatePreferences, Updates, RestartToUpdateAsync)
         );
         var settings = await _updateSettingsInitialization;
         if (_closed)
@@ -159,7 +159,10 @@ public partial class MainWindow : Window
         var state = _updateSettings!.State;
         var version = state.OfferVersion;
         var message = state.IsPrerelease ? "UpdateQuietPrereleaseOffer" : "UpdateQuietOffer";
-        UpdateSettingsWindow.SetLiveText(UpdateNotice, version is null ? "" : DesktopText.Format(message, version));
+        UpdateSettingsWindow.SetLiveText(
+            UpdateNotice,
+            version is null ? "" : DesktopText.Format(message, version)
+        );
     }
 
     internal async Task<string?> RestartToUpdateAsync(
@@ -177,15 +180,16 @@ public partial class MainWindow : Window
         try
         {
             result = await Task.Run(
-                () => DesktopUpdateRestart.TryStartHandoffAsync(
-                    Updates,
-                    download,
-                    _app.ActivityGate,
-                    _app.HostLease,
-                    VelopackLocator.IsCurrentSet ? VelopackLocator.Current : null,
-                    _bridge.TryReserveRestartAsync,
-                    cancellationToken
-                ),
+                () =>
+                    DesktopUpdateRestart.TryStartHandoffAsync(
+                        Updates,
+                        download,
+                        _app.ActivityGate,
+                        _app.HostLease,
+                        VelopackLocator.IsCurrentSet ? VelopackLocator.Current : null,
+                        _bridge.TryReserveRestartAsync,
+                        cancellationToken
+                    ),
                 cancellationToken
             );
         }
@@ -335,7 +339,11 @@ public partial class MainWindow : Window
         CoreWebView2WebMessageReceivedEventArgs e
     )
     {
-        if (_closed || sender is not CoreWebView2 web || !ReferenceEquals(_browser?.CoreWebView2, web))
+        if (
+            _closed
+            || sender is not CoreWebView2 web
+            || !ReferenceEquals(_browser?.CoreWebView2, web)
+        )
         {
             return;
         }

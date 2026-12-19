@@ -37,8 +37,14 @@ public sealed class TiaReadinessTests
         Assert.True(Send(bridge, "diagnostics.copy").Ok);
         Assert.True(Send(bridge, HostMethods.PickVciWorkspace).Ok);
         Assert.True(Send(bridge, "host.doctor.rdf2xml").Ok);
-        Assert.False(Result(Send(bridge, CancelMethod, new { requestId = NewRequestId() })).GetProperty("cancelled").GetBoolean());
-        var foreignRequest = ProtocolJson.SerializeLine(RpcRequest.Create(NewRequestId(), CheckMethod));
+        Assert.False(
+            Result(Send(bridge, CancelMethod, new { requestId = NewRequestId() }))
+                .GetProperty("cancelled")
+                .GetBoolean()
+        );
+        var foreignRequest = ProtocolJson.SerializeLine(
+            RpcRequest.Create(NewRequestId(), CheckMethod)
+        );
         Assert.Null(bridge.Handle("https://example.com/", foreignRequest));
 
         Assert.Equal(1, copies);
@@ -88,12 +94,12 @@ public sealed class TiaReadinessTests
     {
         private readonly StringWriter _input = new();
         public TextWriter Input => _input;
-        public TextReader Output { get; } = new StringReader(
-            ProtocolJson.SerializeLine(RpcResponse.Success("1", ReadyWorker()))
-        );
+        public TextReader Output { get; } =
+            new StringReader(ProtocolJson.SerializeLine(RpcResponse.Success("1", ReadyWorker())));
         public bool HasExited => _input.GetStringBuilder().Length > 0;
         public int? ProcessId => null;
         public string RecentDiagnostics => string.Empty;
+
         public void Kill() { }
 
         public void Dispose()
@@ -118,14 +124,16 @@ public sealed class TiaReadinessTests
             calls.Enqueue(request.Method);
             return Portals(Portal(42, ProjectPath));
         };
-        foreach (var method in new[]
-        {
-            WorkerMethods.SessionAttach,
-            WorkerMethods.SessionDetach,
-            WorkerMethods.HmiCompile,
-            WorkerMethods.HmiExport,
-            WorkerMethods.HmiProbeDefaults,
-        })
+        foreach (
+            var method in new[]
+            {
+                WorkerMethods.SessionAttach,
+                WorkerMethods.SessionDetach,
+                WorkerMethods.HmiCompile,
+                WorkerMethods.HmiExport,
+                WorkerMethods.HmiProbeDefaults,
+            }
+        )
         {
             workers.Handlers[method] = (request, _) =>
             {
@@ -143,11 +151,20 @@ public sealed class TiaReadinessTests
 
         AssertProbe(first, "ready", "eligible", eligibleProjects: 1);
         AssertProbe(second, "ready", "eligible", eligibleProjects: 1);
-        Assert.DoesNotContain("projectPath", first.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(
+            "projectPath",
+            first.GetRawText(),
+            StringComparison.OrdinalIgnoreCase
+        );
         Assert.Equal(2, workers.Starts);
         Assert.NotSame(firstWorker, workers.Current);
         Assert.Equal(
-            [WorkerMethods.Ping, WorkerMethods.ListPortals, WorkerMethods.Ping, WorkerMethods.ListPortals],
+            [
+                WorkerMethods.Ping,
+                WorkerMethods.ListPortals,
+                WorkerMethods.Ping,
+                WorkerMethods.ListPortals,
+            ],
             calls.ToArray()
         );
     }
@@ -169,7 +186,9 @@ public sealed class TiaReadinessTests
         workers.Handlers[WorkerMethods.Ping] = (_, _) => ReadyWorker();
         for (var index = 0; index < uiInstances; index++)
         {
-            workers.Lister.Result.Portals.Add(Portal(42 + index, projectIsOpen ? ProjectPath : null));
+            workers.Lister.Result.Portals.Add(
+                Portal(42 + index, projectIsOpen ? ProjectPath : null)
+            );
         }
         if (headlessInstances > 0)
         {
@@ -241,11 +260,16 @@ public sealed class TiaReadinessTests
     {
         using var workers = new ScriptedWorkerFactory();
         workers.Handlers[WorkerMethods.Ping] = (_, _) => ReadyWorker();
-        workers.Handlers[timeOutDiscovery ? WorkerMethods.ListPortals : WorkerMethods.Ping] = (_, context) =>
+        workers.Handlers[timeOutDiscovery ? WorkerMethods.ListPortals : WorkerMethods.Ping] = (
+            _,
+            context
+        ) =>
         {
             context.Cancellation.WaitHandle.WaitOne(TestDeadline);
             context.Cancellation.ThrowIfCancellationRequested();
-            throw new InvalidOperationException("The timeout test never received worker cancellation.");
+            throw new InvalidOperationException(
+                "The timeout test never received worker cancellation."
+            );
         };
         var options = new WorkerClientOptions
         {
@@ -254,7 +278,11 @@ public sealed class TiaReadinessTests
         };
 
         var probe = await TiaReadinessProbe.RunAsync(workers, CancellationToken.None, options);
-        var result = Result(ProtocolJson.ParseResponse(ProtocolJson.SerializeLine(RpcResponse.Success("timeout", probe))));
+        var result = Result(
+            ProtocolJson.ParseResponse(
+                ProtocolJson.SerializeLine(RpcResponse.Success("timeout", probe))
+            )
+        );
 
         AssertProbe(result, expectedWorker, expectedOpenness);
         await workers.Current.Exited.WaitAsync(TestDeadline);
@@ -265,7 +293,9 @@ public sealed class TiaReadinessTests
     {
         using var workers = new ScriptedWorkerFactory();
         using var release = new ManualResetEvent(initialState: false);
-        var enteredDiscovery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var enteredDiscovery = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var listed = 0;
         workers.Handlers[WorkerMethods.Ping] = (_, _) => ReadyWorker();
         workers.Handlers[WorkerMethods.ListPortals] = (_, context) =>
@@ -285,12 +315,26 @@ public sealed class TiaReadinessTests
         try
         {
             await enteredDiscovery.Task.WaitAsync(TestDeadline);
-            Assert.False(Result(Send(bridge, CancelMethod, new { requestId = NewRequestId() })).GetProperty("cancelled").GetBoolean());
+            Assert.False(
+                Result(Send(bridge, CancelMethod, new { requestId = NewRequestId() }))
+                    .GetProperty("cancelled")
+                    .GetBoolean()
+            );
             Assert.Equal(ErrorCodes.WorkspaceBusy, Send(bridge, CheckMethod).Error?.Code);
-            Assert.Equal(ErrorCodes.WorkspaceBusy, Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Error?.Code);
-            Assert.Equal(HostRestartBlocker.TiaOperation, (await bridge.TryReserveRestartAsync(default)).Blocker);
+            Assert.Equal(
+                ErrorCodes.WorkspaceBusy,
+                Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Error?.Code
+            );
+            Assert.Equal(
+                HostRestartBlocker.TiaOperation,
+                (await bridge.TryReserveRestartAsync(default)).Blocker
+            );
             Assert.Equal(1, workers.Starts);
-            Assert.True(Result(Send(bridge, CancelMethod, new { requestId })).GetProperty("cancelled").GetBoolean());
+            Assert.True(
+                Result(Send(bridge, CancelMethod, new { requestId }))
+                    .GetProperty("cancelled")
+                    .GetBoolean()
+            );
 
             AssertProbe(Result(await pending.WaitAsync(TestDeadline)), "ready", "cancelled");
         }
@@ -300,7 +344,11 @@ public sealed class TiaReadinessTests
             await pending.WaitAsync(TestDeadline);
         }
 
-        Assert.False(Result(Send(bridge, CancelMethod, new { requestId })).GetProperty("cancelled").GetBoolean());
+        Assert.False(
+            Result(Send(bridge, CancelMethod, new { requestId }))
+                .GetProperty("cancelled")
+                .GetBoolean()
+        );
         AssertProbe(Result(Send(bridge, CheckMethod)), "ready", "noInstances");
         Assert.Equal(2, workers.Starts);
     }
@@ -311,12 +359,13 @@ public sealed class TiaReadinessTests
         using var workers = new ScriptedWorkerFactory();
         var workerAttachment = Guid.NewGuid();
         workers.Lister.Result.Portals.Add(Portal(42, ProjectPath));
-        workers.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
-        {
-            ProcessId = 42,
-            ProjectPath = ProjectPath,
-            WorkerAttachmentId = workerAttachment,
-        };
+        workers.Handlers[WorkerMethods.SessionAttach] = (_, _) =>
+            new SessionAttachResult
+            {
+                ProcessId = 42,
+                ProjectPath = ProjectPath,
+                WorkerAttachmentId = workerAttachment,
+            };
         using var bridge = Bridge(workers);
         Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
         var attachedWorker = workers.Current;
@@ -326,7 +375,10 @@ public sealed class TiaReadinessTests
         Assert.Equal(1, workers.Starts);
         Assert.Same(attachedWorker, workers.Current);
         Assert.False(attachedWorker.HasExited);
-        Assert.Equal("attached", Result(Send(bridge, HostMethods.TiaStatus)).GetProperty("attachment").GetString());
+        Assert.Equal(
+            "attached",
+            Result(Send(bridge, HostMethods.TiaStatus)).GetProperty("attachment").GetString()
+        );
     }
 
     private static HostBridge Bridge(IWorkerConnectionFactory workers, Action? copied = null) =>
@@ -336,14 +388,15 @@ public sealed class TiaReadinessTests
             () => null,
             workers: workers,
             diagnostics: new DiagnosticsBridge(
-                _ => DiagnosticReport.Create(
-                    ApplicationMode.Portable,
-                    new DiagnosticVersions("1.2.3", "0.1.1"),
-                    new Version(10, 0, 26100),
-                    Architecture.X64,
-                    new DoctorResult(),
-                    null
-                ),
+                _ =>
+                    DiagnosticReport.Create(
+                        ApplicationMode.Portable,
+                        new DiagnosticVersions("1.2.3", "0.1.1"),
+                        new Version(10, 0, 26100),
+                        Architecture.X64,
+                        new DoctorResult(),
+                        null
+                    ),
                 _ =>
                 {
                     copied?.Invoke();
@@ -355,30 +408,42 @@ public sealed class TiaReadinessTests
             checkRdf2Xml: () => new DoctorCheck { Id = "rdf2xml" }
         );
 
-    private static PingResult ReadyWorker() => new()
-    {
-        ProtocolVersion = ProtocolInfo.Version,
-        Is64Bit = true,
-        WorkerVersion = "0.1.1",
-        Framework = ".NET Framework 4.8",
-    };
+    private static PingResult ReadyWorker() =>
+        new()
+        {
+            ProtocolVersion = ProtocolInfo.Version,
+            Is64Bit = true,
+            WorkerVersion = "0.1.1",
+            Framework = ".NET Framework 4.8",
+        };
 
-    private static ListPortalsResult Portals(params PortalInfo[] portals) => new() { Portals = [..portals] };
+    private static ListPortalsResult Portals(params PortalInfo[] portals) =>
+        new() { Portals = [.. portals] };
 
-    private static PortalInfo Portal(int processId, string? projectPath, bool headless = false) => new()
-    {
-        ProcessId = processId,
-        ProjectPath = projectPath,
-        Mode = headless ? "WithoutUserInterface" : "WithUserInterface",
-    };
+    private static PortalInfo Portal(int processId, string? projectPath, bool headless = false) =>
+        new()
+        {
+            ProcessId = processId,
+            ProjectPath = projectPath,
+            Mode = headless ? "WithoutUserInterface" : "WithUserInterface",
+        };
 
     private static string NewRequestId() => Guid.NewGuid().ToString("D");
 
-    private static RpcResponse Send(HostBridge bridge, string method, object? parameters = null, string? id = null) =>
-        ProtocolJson.ParseResponse(bridge.Handle(
-            Source,
-            ProtocolJson.SerializeLine(RpcRequest.Create(id ?? NewRequestId(), method, parameters))
-        )!);
+    private static RpcResponse Send(
+        HostBridge bridge,
+        string method,
+        object? parameters = null,
+        string? id = null
+    ) =>
+        ProtocolJson.ParseResponse(
+            bridge.Handle(
+                Source,
+                ProtocolJson.SerializeLine(
+                    RpcRequest.Create(id ?? NewRequestId(), method, parameters)
+                )
+            )!
+        );
 
     private static JsonElement Result(RpcResponse response)
     {

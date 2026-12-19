@@ -186,7 +186,10 @@ public sealed class HostBridge(
                 CheckTiaIntegrationMethod => CheckTiaIntegration(request),
                 CancelTiaIntegrationMethod => CancelTiaIntegration(request),
                 OfflineHelpMethod => request.Params is null
-                    ? RpcResponse.Success(request.Id, new { opened = openOfflineHelp?.Invoke() == true })
+                    ? RpcResponse.Success(
+                        request.Id,
+                        new { opened = openOfflineHelp?.Invoke() == true }
+                    )
                     : UnexpectedParameters(request),
                 "host.viewer.license" => ReadViewerDocument(request, "LICENSE"),
                 "host.viewer.notices" => ReadViewerDocument(request, "THIRD-PARTY-NOTICES.txt"),
@@ -222,8 +225,9 @@ public sealed class HostBridge(
                 HostMethods.TiaRead when Tia is { } tia => tia.Read(request),
                 HostMethods.TiaCancelRead when Tia is { } tia => tia.CancelRead(request),
                 HostMethods.TiaCompile when Tia is { } tia => tia.Compile(request),
-                HostMethods.TiaStatus when workers is not null && _vci is not null =>
-                    ReadTiaStatus(request),
+                HostMethods.TiaStatus when workers is not null && _vci is not null => ReadTiaStatus(
+                    request
+                ),
                 HostMethods.TiaDisconnect when Tia is { } tia => tia.Disconnect(request),
                 _ => RpcResponse.Failure(
                     request.Id,
@@ -298,7 +302,11 @@ public sealed class HostBridge(
             {
                 return RpcResponse.Success(request.Id, new TiaReadinessResult("cancelled"));
             }
-            if (_tiaReadiness is not null || _activeTiaRequests > 0 || _tia?.HasCurrentAttachment == true)
+            if (
+                _tiaReadiness is not null
+                || _activeTiaRequests > 0
+                || _tia?.HasCurrentAttachment == true
+            )
             {
                 return TiaReadinessBusy(request);
             }
@@ -308,7 +316,8 @@ public sealed class HostBridge(
 
         try
         {
-            var result = TiaReadinessProbe.RunAsync(workers, operation.Cancellation.Token)
+            var result = TiaReadinessProbe
+                .RunAsync(workers, operation.Cancellation.Token)
                 .GetAwaiter()
                 .GetResult();
             return RpcResponse.Success(request.Id, result);
@@ -325,11 +334,13 @@ public sealed class HostBridge(
 
     private RpcResponse CancelTiaIntegration(RpcRequest request)
     {
-        if (request.Params is not { ValueKind: JsonValueKind.Object } parameters
+        if (
+            request.Params is not { ValueKind: JsonValueKind.Object } parameters
             || !parameters.TryGetProperty("requestId", out var id)
             || id.ValueKind != JsonValueKind.String
             || id.GetString() is not { Length: > 0 and <= 128 } requestId
-            || string.IsNullOrWhiteSpace(requestId))
+            || string.IsNullOrWhiteSpace(requestId)
+        )
         {
             return RpcResponse.Failure(
                 request.Id,
@@ -371,7 +382,8 @@ public sealed class HostBridge(
             return tia.Status(request);
         }
 
-        return request.Params is { } value
+        return
+            request.Params is { } value
             && (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Any())
             ? UnexpectedParameters(request)
             : RpcResponse.Success(request.Id, new TiaAttachmentStatus());
@@ -385,13 +397,21 @@ public sealed class HostBridge(
         );
 
     private static RpcResponse TiaReadinessBusy(RpcRequest request) =>
-        RpcResponse.Failure(request.Id, ErrorCodes.WorkspaceBusy, DesktopText.Get("TiaReadinessBusy"));
+        RpcResponse.Failure(
+            request.Id,
+            ErrorCodes.WorkspaceBusy,
+            DesktopText.Get("TiaReadinessBusy")
+        );
 
-    private sealed record TiaReadinessOperation(string RequestId, CancellationTokenSource Cancellation);
+    private sealed record TiaReadinessOperation(
+        string RequestId,
+        CancellationTokenSource Cancellation
+    );
 
-    internal async Task<(IDisposable? Reservation, HostRestartBlocker Blocker)> TryReserveRestartAsync(
-        CancellationToken cancellationToken
-    )
+    internal async Task<(
+        IDisposable? Reservation,
+        HostRestartBlocker Blocker
+    )> TryReserveRestartAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         TiaLiveBridge? tia;

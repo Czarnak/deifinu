@@ -59,7 +59,11 @@ public sealed class TiaLiveBridgeTests : IDisposable
         {
             var parameters = ProtocolJson.ReadParams<SessionDetachParams>(request);
             Assert.Equal(_workerAttachment, parameters.WorkerAttachmentId);
-            return new SessionDetachResult { WorkerAttachmentId = _workerAttachment, Confirmed = true };
+            return new SessionDetachResult
+            {
+                WorkerAttachmentId = _workerAttachment,
+                Confirmed = true,
+            };
         };
         _workers.Handlers[WorkerMethods.HmiExport] = (request, context) =>
         {
@@ -147,34 +151,48 @@ public sealed class TiaLiveBridgeTests : IDisposable
     [Fact]
     public async Task AttachingWithoutDevicesStillRequiresACleanDisconnectBeforeRestart()
     {
-        _workers.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
-        {
-            ProcessId = 42,
-            ProjectPath = _project,
-            WorkerAttachmentId = _workerAttachment,
-        };
+        _workers.Handlers[WorkerMethods.SessionAttach] = (_, _) =>
+            new SessionAttachResult
+            {
+                ProcessId = 42,
+                ProjectPath = _project,
+                WorkerAttachmentId = _workerAttachment,
+            };
         using var bridge = Bridge();
         Assert.Equal("disconnected", Attachment(bridge));
 
         var attached = Result(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }));
         Assert.Empty(attached.GetProperty("devices").EnumerateArray());
         Assert.Equal("attached", Attachment(bridge));
-        Assert.Equal(HostRestartBlocker.TiaAttached, (await bridge.TryReserveRestartAsync(default)).Blocker);
+        Assert.Equal(
+            HostRestartBlocker.TiaAttached,
+            (await bridge.TryReserveRestartAsync(default)).Blocker
+        );
 
         var disconnected = Result(Send(bridge, HostMethods.TiaDisconnect));
         Assert.Equal("disconnected", disconnected.GetProperty("attachment").GetString());
         Assert.Equal(2, disconnected.GetProperty("revision").GetInt32());
-        var notices = _posted.Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
-        Assert.All(notices, notice => Assert.Equal(HostMethods.TiaAttachmentChanged, notice.GetProperty("method").GetString()));
-        Assert.Equal(new[] { "attached", "disconnected" }, notices.Select(notice =>
-            notice.GetProperty("params").GetProperty("attachment").GetString()
-        ));
+        var notices = _posted
+            .Select(line => JsonSerializer.Deserialize<JsonElement>(line))
+            .ToArray();
+        Assert.All(notices, notice =>
+            Assert.Equal(HostMethods.TiaAttachmentChanged, notice.GetProperty("method").GetString())
+        );
+        Assert.Equal(
+            new[] { "attached", "disconnected" },
+            notices.Select(notice =>
+                notice.GetProperty("params").GetProperty("attachment").GetString()
+            )
+        );
 
         var (reservation, blocker) = await bridge.TryReserveRestartAsync(default);
         Assert.Equal(HostRestartBlocker.None, blocker);
         using (Assert.IsAssignableFrom<IDisposable>(reservation))
         {
-            Assert.Equal(ErrorCodes.WorkspaceBusy, Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Error?.Code);
+            Assert.Equal(
+                ErrorCodes.WorkspaceBusy,
+                Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Error?.Code
+            );
         }
         Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
     }
@@ -182,18 +200,18 @@ public sealed class TiaLiveBridgeTests : IDisposable
     [Fact]
     public void AnUnattestedWorkerReplyDoesNotEnableLiveOperations()
     {
-        _workers.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
-        {
-            ProcessId = 42,
-            ProjectPath = _project,
-        };
+        _workers.Handlers[WorkerMethods.SessionAttach] = (_, _) =>
+            new SessionAttachResult { ProcessId = 42, ProjectPath = _project };
         using var bridge = Bridge();
 
         var response = Send(bridge, HostMethods.TiaAttach, new { processId = 42 });
 
         Assert.Equal(ErrorCodes.SessionLost, response.Error?.Code);
         Assert.Equal("disconnected", Attachment(bridge));
-        Assert.Equal(ErrorCodes.InvalidRequest, Send(bridge, HostMethods.TiaListScreens, new { device = "TH-1" }).Error?.Code);
+        Assert.Equal(
+            ErrorCodes.InvalidRequest,
+            Send(bridge, HostMethods.TiaListScreens, new { device = "TH-1" }).Error?.Code
+        );
         Assert.Equal(1, _workers.Starts);
     }
 
@@ -203,24 +221,40 @@ public sealed class TiaLiveBridgeTests : IDisposable
         var archivePath = Path.Combine(_root.FullName, "offline.deifinu");
         using var bridge = Bridge(new VciDesktopOptions(() => null, () => null, () => archivePath));
         Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
-        var workspaceId = Result(Send(bridge, HostMethods.TiaRead, new
-        {
-            device = "TH-1", allScreens = false, screens = new[] { "Main" },
-        })).GetProperty("workspace").GetProperty("workspaceId").GetGuid();
+        var workspaceId = Result(
+                Send(
+                    bridge,
+                    HostMethods.TiaRead,
+                    new
+                    {
+                        device = "TH-1",
+                        allScreens = false,
+                        screens = new[] { "Main" },
+                    }
+                )
+            )
+            .GetProperty("workspace")
+            .GetProperty("workspaceId")
+            .GetGuid();
         var selection = new
         {
             workspaceId,
             selected = new[] { "TH-1/Screens/Main.screen.hmi.yml" },
             excluded = Array.Empty<string>(),
         };
-        var sessionId = Result(Send(bridge, HostMethods.BuildVciSession, selection)).GetProperty("sessionId").GetGuid();
+        var sessionId = Result(Send(bridge, HostMethods.BuildVciSession, selection))
+            .GetProperty("sessionId")
+            .GetGuid();
 
         var disconnected = Result(Send(bridge, HostMethods.TiaDisconnect));
 
         Assert.Equal(workspaceId, disconnected.GetProperty("offlineWorkspaceId").GetGuid());
-        Assert.True(Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = "bundle.json" }).Ok);
+        Assert.True(
+            Send(bridge, HostMethods.ReadVciSessionFile, new { sessionId, path = "bundle.json" }).Ok
+        );
         Assert.True(Send(bridge, HostMethods.PlanVciSession, selection).Ok);
-        var saved = Result(Send(bridge, HostMethods.ExportVciSession, selection)).GetProperty("archive");
+        var saved = Result(Send(bridge, HostMethods.ExportVciSession, selection))
+            .GetProperty("archive");
         Assert.Equal(JsonValueKind.Null, saved.GetProperty("archiveSha256").ValueKind);
         Assert.True(File.Exists(archivePath));
     }
@@ -249,7 +283,10 @@ public sealed class TiaLiveBridgeTests : IDisposable
 
         Assert.Equal("lost", Attachment(bridge));
         Assert.Equal(1, _workers.Starts);
-        Assert.Equal("lost", Result(Send(bridge, HostMethods.TiaDisconnect)).GetProperty("attachment").GetString());
+        Assert.Equal(
+            "lost",
+            Result(Send(bridge, HostMethods.TiaDisconnect)).GetProperty("attachment").GetString()
+        );
         Assert.Equal(1, _workers.Starts);
     }
 
@@ -743,8 +780,14 @@ public sealed class TiaLiveBridgeTests : IDisposable
             }
         );
         var cancel = Send(bridge, HostMethods.TiaCancelRead, new { requestId = "tia" });
-        Assert.Equal(HostRestartBlocker.TiaOperation, (await bridge.TryReserveRestartAsync(default)).Blocker);
-        Assert.Equal(ErrorCodes.InvalidRequest, Send(bridge, HostMethods.TiaDisconnect).Error?.Code);
+        Assert.Equal(
+            HostRestartBlocker.TiaOperation,
+            (await bridge.TryReserveRestartAsync(default)).Blocker
+        );
+        Assert.Equal(
+            ErrorCodes.InvalidRequest,
+            Send(bridge, HostMethods.TiaDisconnect).Error?.Code
+        );
         release.Set();
 
         Assert.Equal(ErrorCodes.InvalidRequest, read.Error?.Code);
@@ -784,9 +827,12 @@ public sealed class TiaLiveBridgeTests : IDisposable
     private static string? Attachment(HostBridge bridge) =>
         Result(Send(bridge, HostMethods.TiaStatus)).GetProperty("attachment").GetString();
 
-    private IEnumerable<WorkerLine> PostedProgress() => _posted
-        .Where(line => JsonSerializer.Deserialize<JsonElement>(line).TryGetProperty("progress", out _))
-        .Select(ProtocolJson.ParseWorkerLine);
+    private IEnumerable<WorkerLine> PostedProgress() =>
+        _posted
+            .Where(line =>
+                JsonSerializer.Deserialize<JsonElement>(line).TryGetProperty("progress", out _)
+            )
+            .Select(ProtocolJson.ParseWorkerLine);
 
     private static RpcResponse Send(HostBridge bridge, string method, object? parameters = null) =>
         ProtocolJson.ParseResponse(
