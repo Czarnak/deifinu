@@ -54,12 +54,16 @@ function Test-PrivateImagePngCrc([byte[]]$Bytes, [int]$DataStart, [int]$CrcStart
     return ($crc -bxor [uint32]::MaxValue) -eq (Read-PrivateImagePngInteger $Bytes $CrcStart)
 }
 
-function Get-PrivateImagePngFindings([byte[]]$Bytes) {
-    if ($Bytes.Length -lt $PrivateImagePngSignature.Length) { return 'png-invalid' }
+function Test-PrivateImagePngSignature([byte[]]$Bytes) {
+    if ($Bytes.Length -lt $PrivateImagePngSignature.Length) { return $false }
     for ($index = 0; $index -lt $PrivateImagePngSignature.Length; $index++) {
-        if ($Bytes[$index] -ne $PrivateImagePngSignature[$index]) { return 'png-invalid' }
+        if ($Bytes[$index] -ne $PrivateImagePngSignature[$index]) { return $false }
     }
+    return $true
+}
 
+function Get-PrivateImagePngFindings([byte[]]$Bytes) {
+    if (-not (Test-PrivateImagePngSignature $Bytes)) { return 'png-invalid' }
     $offset = $PrivateImagePngSignature.Length
     $colorType = -1
     $depth = 0
@@ -168,7 +172,7 @@ function Add-PrivateImageSvgFindings(
     }
 }
 
-function Get-PrivateImageSvgFindings([byte[]]$Bytes, [scriptblock]$FindPrivateTerm) {
+function Get-PrivateImageSvgFindings([byte[]]$Bytes, [scriptblock]$FindPrivateTerm, [bool]$ProbeRoot = $false) {
     $settings = [Xml.XmlReaderSettings]::new()
     $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
     $settings.XmlResolver = $null
@@ -185,6 +189,7 @@ function Get-PrivateImageSvgFindings([byte[]]$Bytes, [scriptblock]$FindPrivateTe
                 if ($reader.Depth -eq 0) {
                     if ($reader.LocalName -cne 'svg' -or
                         $reader.NamespaceURI -cnotin '', 'http://www.w3.org/2000/svg') {
+                        if ($ProbeRoot) { return }
                         return 'svg-invalid'
                     }
                     $hasRoot = $true
@@ -224,19 +229,23 @@ function Get-PrivateImageSvgFindings([byte[]]$Bytes, [scriptblock]$FindPrivateTe
             }
         }
     } catch [Xml.XmlException] {
+        if ($ProbeRoot -and -not $hasRoot) { return }
         return 'svg-invalid'
     } finally {
         if ($null -ne $reader) { $reader.Dispose() }
         $stream.Dispose()
     }
-    if (-not $hasRoot) { return 'svg-invalid' }
+    if (-not $hasRoot) {
+        if (-not $ProbeRoot) { return 'svg-invalid' }
+        return
+    }
     return $findings | Sort-Object
 }
 
 function Get-ImageAuditFindings {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$RelativePath,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$RelativePath,
         [Parameter(Mandatory)][AllowEmptyCollection()][byte[]]$Bytes,
         [Parameter(Mandatory)][scriptblock]$FindPrivateTerm
     )
@@ -244,5 +253,10 @@ function Get-ImageAuditFindings {
     switch ([IO.Path]::GetExtension($RelativePath)) {
         '.png' { Get-PrivateImagePngFindings $Bytes }
         '.svg' { Get-PrivateImageSvgFindings $Bytes $FindPrivateTerm }
+        default {
+            # A tag can point directly at an image blob without a filename.
+            if (Test-PrivateImagePngSignature $Bytes) { Get-PrivateImagePngFindings $Bytes }
+            elseif ($RelativePath.Length -eq 0) { Get-PrivateImageSvgFindings $Bytes $FindPrivateTerm $true }
+        }
     }
 }

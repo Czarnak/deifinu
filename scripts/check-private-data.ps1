@@ -36,6 +36,10 @@
     Compare branches, tags and PR refs from this configured remote with the audited
     local object IDs. This read-only comparison also enables AllRefs.
 
+.PARAMETER DistributionRoot
+    Inspect assets in explicit distribution directories. Use extracted payloads for archives.
+    Relative directories start at the repository root.
+
 .PARAMETER DenylistPath
     A UTF-8 file with one literal term per line, kept in ignored, untracked priv/ storage.
     Relative paths start at the repository root. Blank lines are ignored and terms are
@@ -56,6 +60,7 @@ param(
     [string]$CommitRange,
     [switch]$AllRefs,
     [string]$CompareRemote,
+    [string[]]$DistributionRoot,
     [string]$DenylistPath,
     [switch]$PublicationAudit
 )
@@ -363,13 +368,12 @@ function Get-HistoryAudit([string]$Top, [string]$Remote, [bool]$CheckRemote) {
                 # Check all names above, even when identical bytes have already been checked
                 # under a filename with the same image format.
                 $extension = [IO.Path]::GetExtension($path).ToLowerInvariant()
-                $format = if ($extension -in @('.png', '.svg')) { $extension } else { '' }
+                $format = if (-not $path) { 'pathless' } elseif ($extension -in @('.png', '.svg')) { $extension } else { '' }
                 if (-not $checkedContent.Add("$format`0$($record.ObjectId)")) { break }
                 try {
                     $bytes = Read-PrivateHistoryGit $Top @('cat-file', 'blob', $record.ObjectId)
                     [void]$objects.Add($record.ObjectId)
-                    $contentPath = if ($path) { $path } else { 'history-blob' }
-                    foreach ($finding in Get-ContentFindings $contentPath "history blob $location" $bytes) {
+                    foreach ($finding in Get-ContentFindings $path "history blob $location" $bytes) {
                         $findings.Add($finding)
                     }
                 } catch {
@@ -440,6 +444,13 @@ try {
         $history = Get-HistoryAudit $top $CompareRemote $checkRemote
         $violations += @($history.Findings)
     }
+    $distribution = $null
+    if ($PSBoundParameters.ContainsKey('DistributionRoot')) {
+        $stage = 'distribution image scan'
+        . (Join-Path $PSScriptRoot 'private-data-assets.ps1')
+        $distribution = Get-DistributionImageAudit -Top $top -Roots $DistributionRoot
+        $violations += @($distribution.Findings)
+    }
 } catch {
     [Console]::Error.WriteLine("[scan-incomplete] Private-data guard could not run during $stage.")
     exit 2
@@ -453,6 +464,10 @@ $checkedFiles = $files.Count - $incompleteLocations.Count
 Write-Output "Private-data guard: $checkedFiles file(s) checked, $($violations.Count) violation(s)."
 if ($PSBoundParameters.ContainsKey('CommitRange')) {
     Write-Output "Private-data guard: $($commits.Count) commit(s) checked."
+}
+if ($null -ne $distribution) {
+    Write-Output "Distribution image audit: $($distribution.RootCount) root(s), $($distribution.ImageCount) image(s) checked."
+    foreach ($gap in $distribution.Gaps) { [Console]::Error.WriteLine("[scan-incomplete] Distribution audit: $gap.") }
 }
 if ($null -ne $history) {
     $summary = $history.Summary
@@ -475,7 +490,7 @@ if ($null -ne $history) {
     foreach ($gap in $history.Gaps) { [Console]::Error.WriteLine("[scan-incomplete] History audit: $gap.") }
     if ($history.Gaps.Count -gt 0) { exit 2 }
 }
-if ($incompleteLocations.Count -gt 0) { exit 2 }
+if ($incompleteLocations.Count -gt 0 -or ($null -ne $distribution -and $distribution.Gaps.Count -gt 0)) { exit 2 }
 if ($violations.Count -gt 0) {
     Write-Output 'Remove private names and data from these files (use synthetic examples), and keep priv/ ignored.'
     exit 1

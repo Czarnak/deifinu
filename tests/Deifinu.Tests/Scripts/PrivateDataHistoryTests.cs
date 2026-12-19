@@ -114,6 +114,27 @@ public sealed class PrivateDataHistoryTests : IDisposable
     }
 
     [Fact]
+    public void DirectlyTaggedImagesAreInspectedWithoutFileNames()
+    {
+        // A synthetic 1x1 PNG with a valid compressed text chunk.
+        const string png =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAAMHpUWHREZXNjcmlwdGlvbgAAeJwLrswryUgtyUxW"
+            + "KElM183Py6lUyE0tSUxJLEkEAJJrCmhdnItOAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+        var fixture = Path.Combine(_repository, "png-data");
+        File.WriteAllBytes(fixture, Convert.FromBase64String(png));
+        Git("tag", "image-bytes", Git("hash-object", "-w", "--", "png-data").Trim());
+        File.Delete(fixture);
+        var svg = WriteBlob("svg-data", """<svg xmlns="http://www.w3.org/2000/svg"><image href="file:///synthetic/local.svg"/></svg>""");
+        Git("tag", "vector-bytes", svg);
+
+        var history = RunHistory();
+        Assert.True(history.ExitCode == 1, history.Output);
+        Assert.Contains("[png-excluded-metadata] history blob", history.Output);
+        Assert.Contains("[svg-external-path] history blob", history.Output);
+        Assert.DoesNotContain("file:///", history.Output);
+    }
+
+    [Fact]
     public void AShallowCloneCannotEstablishFullHistoryCoverage()
     {
         Write(_repository, "baseline.txt", $"{Term} {Payload}");
