@@ -18,3 +18,10 @@ Before disconnecting, prepare a local bundle or copy the project's synthetic `ex
 
 Use **Licence** and **Third-party notices** in the viewer footer to read the viewer documents offline.
 The files beside the guide folder include the notices for the entire desktop distribution.
+
+### Keep the web viewer open while offline
+
+Opening the hosted viewer and loading its built-in example for the first time require access to the site.
+After both are loaded, keep the page open to continue with the example or open a local bundle without a
+connection. Browser script decisions last until the page closes or reloads. Desktop decisions are saved
+in the current desktop profile.
