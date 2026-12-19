@@ -66,7 +66,10 @@ public sealed class WorkerClient(
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_closingConnection is { HasExited: false })
             {
-                throw new WorkerRemoteException(ErrorCodes.WorkspaceBusy, "The worker is still shutting down.");
+                throw new WorkerRemoteException(
+                    ErrorCodes.WorkspaceBusy,
+                    "The worker is still shutting down."
+                );
             }
 
             var request = CreateRequest(method, parameters);
@@ -146,7 +149,8 @@ public sealed class WorkerClient(
 
             if (connection.HasExited || ReferenceEquals(connection, _closingConnection))
             {
-                return await CloseAndDrainAsync(connection, cancellationToken).ConfigureAwait(false);
+                return await CloseAndDrainAsync(connection, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             if (_attachment is not null)
@@ -229,7 +233,10 @@ public sealed class WorkerClient(
     }
 
     private static WorkerRemoteException AttachedWorkerLost() =>
-        new(ErrorCodes.SessionLost, "The attached TIA worker is no longer available. Attach again to continue.");
+        new(
+            ErrorCodes.SessionLost,
+            "The attached TIA worker is no longer available. Attach again to continue."
+        );
 
     private static T ReadResult<T>(RpcResponse response)
         where T : class
@@ -275,9 +282,10 @@ public sealed class WorkerClient(
             try
             {
                 var attached = ProtocolJson.ReadResult<SessionAttachResult>(response);
-                _attachment = attached.WorkerAttachmentId == Guid.Empty
-                    ? null
-                    : new LiveAttachment(connection, attached.WorkerAttachmentId);
+                _attachment =
+                    attached.WorkerAttachmentId == Guid.Empty
+                        ? null
+                        : new LiveAttachment(connection, attached.WorkerAttachmentId);
             }
             catch (ProtocolException)
             {
@@ -301,11 +309,14 @@ public sealed class WorkerClient(
 
         try
         {
-            await connection.Input.WriteLineAsync(ProtocolJson.SerializeLine(request))
+            await connection
+                .Input.WriteLineAsync(ProtocolJson.SerializeLine(request))
                 .WaitAsync(deadline.Token)
                 .ConfigureAwait(false);
             await connection.Input.FlushAsync(deadline.Token).ConfigureAwait(false);
-            var answer = await new LineReader(connection.Output).NextAsync(deadline.Token).ConfigureAwait(false);
+            var answer = await new LineReader(connection.Output)
+                .NextAsync(deadline.Token)
+                .ConfigureAwait(false);
             if (answer is null)
             {
                 await CloseAndDrainAsync(connection, CancellationToken.None).ConfigureAwait(false);
@@ -316,7 +327,12 @@ public sealed class WorkerClient(
             var response = line.Id == request.Id ? line.Response : null;
             if (response?.Error is { } error)
             {
-                if (error.Code is ErrorCodes.SessionLost or ErrorCodes.NotAttached or ErrorCodes.OpennessAccessDenied)
+                if (
+                    error.Code
+                    is ErrorCodes.SessionLost
+                        or ErrorCodes.NotAttached
+                        or ErrorCodes.OpennessAccessDenied
+                )
                 {
                     _attachment = null;
                     return WorkerDisconnectStatus.Lost;
@@ -327,7 +343,8 @@ public sealed class WorkerClient(
 
             if (
                 response is not null
-                && ProtocolJson.ReadResult<SessionDetachResult>(response) is { Confirmed: true } result
+                && ProtocolJson.ReadResult<SessionDetachResult>(response)
+                    is { Confirmed: true } result
                 && result.WorkerAttachmentId == attachmentId
             )
             {
@@ -339,7 +356,8 @@ public sealed class WorkerClient(
             await CloseAndDrainAsync(connection, CancellationToken.None).ConfigureAwait(false);
             return WorkerDisconnectStatus.Lost;
         }
-        catch (Exception exception) when (exception is ProtocolException or OperationCanceledException)
+        catch (Exception exception)
+            when (exception is ProtocolException or OperationCanceledException)
         {
             // A half-finished or malformed exchange cannot be reused for a different request.
         }
@@ -364,10 +382,14 @@ public sealed class WorkerClient(
                 _closingConnection = connection;
                 try
                 {
-                    await connection.Input.DisposeAsync().AsTask().WaitAsync(deadline.Token)
+                    await connection
+                        .Input.DisposeAsync()
+                        .AsTask()
+                        .WaitAsync(deadline.Token)
                         .ConfigureAwait(false);
                 }
-                catch (Exception exception) when (exception is IOException or InvalidOperationException)
+                catch (Exception exception)
+                    when (exception is IOException or InvalidOperationException)
                 {
                     // Closing a pipe can race its final write or the worker's exit.
                 }
@@ -375,7 +397,8 @@ public sealed class WorkerClient(
 
             while (!connection.HasExited)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(20), deadline.Token).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(20), deadline.Token)
+                    .ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -383,7 +406,12 @@ public sealed class WorkerClient(
             return false;
         }
 
-        if (ReferenceEquals(Interlocked.CompareExchange(ref _connection, null, connection), connection))
+        if (
+            ReferenceEquals(
+                Interlocked.CompareExchange(ref _connection, null, connection),
+                connection
+            )
+        )
         {
             _closingConnection = null;
             connection.Dispose();
@@ -440,12 +468,19 @@ public sealed class WorkerClient(
         var lines = new LineReader(connection.Output);
         try
         {
-            return await ReadResponseAsync(lines, request, progress, deadline.Token, attached is null)
+            return await ReadResponseAsync(
+                    lines,
+                    request,
+                    progress,
+                    deadline.Token,
+                    attached is null
+                )
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            var late = await TryCancelAsync(connection, lines, request, attached is null).ConfigureAwait(false);
+            var late = await TryCancelAsync(connection, lines, request, attached is null)
+                .ConfigureAwait(false);
             if (late is null)
             {
                 await EndFailedExchangeAsync(attached).ConfigureAwait(false);
@@ -460,7 +495,9 @@ public sealed class WorkerClient(
             throw TimedOut(request, timeout, stopped: late is null && attached is null);
         }
         catch (Exception exception)
-            when (exception is IOException || (exception is ObjectDisposedException && attached is not null))
+            when (exception is IOException
+                || (exception is ObjectDisposedException && attached is not null)
+            )
         {
             var diagnostics = await EndFailedExchangeAsync(attached).ConfigureAwait(false);
             throw new WorkerCrashedException(
@@ -502,7 +539,8 @@ public sealed class WorkerClient(
             if (answer is null)
             {
                 throw new WorkerCrashedException(
-                    "The worker exited without answering. " + (discardOnFailure ? Discard() : string.Empty)
+                    "The worker exited without answering. "
+                        + (discardOnFailure ? Discard() : string.Empty)
                 );
             }
 
@@ -546,11 +584,22 @@ public sealed class WorkerClient(
                 .WaitAsync(grace.Token)
                 .ConfigureAwait(false);
             await connection.Input.FlushAsync(grace.Token).ConfigureAwait(false);
-            return await ReadResponseAsync(lines, request, progress: null, grace.Token, discardOnFailure)
+            return await ReadResponseAsync(
+                    lines,
+                    request,
+                    progress: null,
+                    grace.Token,
+                    discardOnFailure
+                )
                 .ConfigureAwait(false);
         }
         catch (Exception exception)
-            when (exception is OperationCanceledException or IOException or WorkerException or ObjectDisposedException)
+            when (exception
+                    is OperationCanceledException
+                        or IOException
+                        or WorkerException
+                        or ObjectDisposedException
+            )
         {
             return null;
         }
@@ -624,7 +673,10 @@ public sealed class WorkerClient(
         CancellationToken cancellationToken
     )
     {
-        await connection.Input.WriteLineAsync(line).WaitAsync(cancellationToken).ConfigureAwait(false);
+        await connection
+            .Input.WriteLineAsync(line)
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
         await connection.Input.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
