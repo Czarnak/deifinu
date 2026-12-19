@@ -68,7 +68,7 @@ The full design is in [`docs/architecture.md`](docs/architecture.md).
 - **Bundle format:** a plain folder of JSON files (optionally zipped) that holds everything needed to render and debug screens without TIA Portal.
 - **Renderer:** basic shapes and widgets, faceplates as components, mock `HMIRuntime` and `Faceplate` APIs.
 - **Tag simulator:** set any HMI tag value by hand; save and switch between named **scenarios** (e.g. "motor faulted", "all OK").
-- **Deifinu desktop app** (Windows) and **Deifinu Web**, the same UI as a static web app that opens bundles in any modern browser on any OS.
+- **Deifinu desktop app** (Windows) and **Deifinu Web**, a static browser viewer for opening local bundles.
 
 ### After 0.1
 
@@ -154,7 +154,7 @@ No Python in the shipped product.
 
 ### Requirements
 
-- **Viewing and debugging:** the Deifinu desktop app on Windows 10/11 x64, or Deifinu Web in any modern browser on any OS. No TIA Portal needed.
+- **Viewing and debugging:** the Deifinu desktop app on Windows 10/11 x64, or Deifinu Web in Chromium and Firefox. No TIA Portal needed. The site suite also checks the WebKit engine. Safari verification is pending.
 - **Offline ingestion and export:** the desktop app or CLI on Windows and an existing WinCC Unified V21.1 VCI export. For faceplate definitions, point Deifinu at a local registry populated from a captured set.
 - **Live engineering:** the worker targets the V21.1 Openness assemblies in `PublicAPI\V21.1\net48`. Live acquisition and writing are separate from the offline workflow.
 

@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "playwright test",
+    "test:site": "playwright test --config site.config.mjs",
     "smoke": "playwright test --grep @smoke"
   },
   "devDependencies": {

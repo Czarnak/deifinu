@@ -4,7 +4,11 @@ import { strings } from "../strings";
 
 const text = strings.inspector.scripts;
 
-function ScriptTrustPrompt({ session, persistDecision }: { session: ScriptSession; persistDecision: boolean }) {
+function ScriptTrustPrompt({ session, persistDecision, restoreFocus }: {
+  session: ScriptSession;
+  persistDecision: boolean;
+  restoreFocus: () => void;
+}) {
   const promptId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const keepInspect = useRef<HTMLButtonElement>(null);
@@ -19,12 +23,14 @@ function ScriptTrustPrompt({ session, persistDecision }: { session: ScriptSessio
 
   function answer(allow: boolean) {
     dialog.current?.close();
+    restoreFocus();
     session.answerTrust(allow);
   }
 
   return <dialog ref={dialog} aria-labelledby={promptId} aria-describedby={promptId + "-lifetime"} onCancel={(event) => {
     event.preventDefault();
     event.currentTarget.close();
+    restoreFocus();
     session.dismissTrust();
   }}>
     <h3 id={promptId}>{text.permissionPrompt}</h3>
@@ -41,18 +47,20 @@ export function ScriptRunControls({ session, state, persistDecision = false }: {
   state: ReturnType<ScriptSession["getSnapshot"]>;
   persistDecision?: boolean;
 }) {
+  const runButton = useRef<HTMLButtonElement>(null);
   const startupError = state.mode === "inspect" && !state.starting && !state.blocked
     ? state.problems.findLast((problem) => problem.severity === "error" && !problem.target) : undefined;
   return <div className="screen-inspector__script-run">
     <div className="screen-inspector__property-choices" role="group" aria-label={text.execution}>
       <button type="button" aria-pressed={state.mode === "inspect"} disabled={state.pausing}
         onClick={() => session.inspect()}>{text.inspect}</button>
-      <button type="button" aria-pressed={state.mode === "run"} disabled={state.starting || state.pausing || state.blocked}
+      <button ref={runButton} type="button" aria-pressed={state.mode === "run"} disabled={state.starting || state.pausing || state.blocked}
         onClick={() => state.trust === "denied" ? session.reviewTrust() : void session.requestRun()}>
         {state.trust === "denied" ? text.reviewPermission : text.run}
       </button>
     </div>
-    {state.trust === "prompt" && <ScriptTrustPrompt session={session} persistDecision={persistDecision} />}
+    {state.trust === "prompt" && <ScriptTrustPrompt session={session} persistDecision={persistDecision}
+      restoreFocus={() => runButton.current?.focus()} />}
     {state.trust === "denied" && <p role="status">{text.permissionDenied}</p>}
     {state.starting && <p role="status">{text.starting}</p>}
     {state.pausing && <p role="status">{text.pausing}</p>}

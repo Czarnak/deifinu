@@ -91,6 +91,7 @@ describe("script Run controls", () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(close.mock.invocationCallOrder[0]).toBeLessThan(dismissTrust.mock.invocationCallOrder[0]!);
     expect(host.querySelector("dialog")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Run");
   });
 
   it("closes the dialog before explicitly denying trust with Keep Inspect", async () => {
@@ -104,6 +105,7 @@ describe("script Run controls", () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect(close.mock.invocationCallOrder[0]).toBeLessThan(answerTrust.mock.invocationCallOrder[0]!);
     expect(host.querySelector("dialog")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Review script permission");
     expect(session.getSnapshot().trust).toBe("denied");
   });
 });
