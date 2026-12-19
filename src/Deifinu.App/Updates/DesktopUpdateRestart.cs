@@ -68,7 +68,7 @@ internal static class DesktopUpdateRestart
 
             await updates.VerifyReadyToApplyAsync(download, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            var start = CreateHelperStart(download.Offer, handoff.Nonce);
+            var start = CreateHelperStart(download, handoff.Nonce);
             handoff.ArmLaunch();
             using var helper = Process.Start(start) ?? throw new IOException("Could not start the update coordinator.");
             handoff.RecordHelper(InstallationProcessIdentity.Capture(helper));
@@ -101,7 +101,15 @@ internal static class DesktopUpdateRestart
     // to exit before calling Velopack, whose own wait continues after a timeout.
     internal static DesktopUpdateHelperStatus RunHelper(string[] args)
     {
-        if (!TryReadHelperArguments(args, out var nonce, out var channel, out var asset))
+        if (
+            !TryReadHelperArguments(
+                args,
+                out var nonce,
+                out var channel,
+                out var asset,
+                out var payloadSha256
+            )
+        )
         {
             return DesktopUpdateHelperStatus.Unclaimed;
         }
@@ -158,7 +166,7 @@ internal static class DesktopUpdateRestart
             }
 
             VerifyWritableRoot(root);
-            var package = DesktopUpdateService.DownloadPath(packages, asset);
+            var package = DesktopUpdateService.DownloadPath(packages, asset, payloadSha256);
             DesktopUpdateService.VerifyLocalCache(packages, package);
             DownloadedUpdatePackage.VerifyAsync(package, asset, channel, CancellationToken.None)
                 .GetAwaiter().GetResult();
@@ -208,14 +216,20 @@ internal static class DesktopUpdateRestart
         return start;
     }
 
-    private static ProcessStartInfo CreateHelperStart(DesktopUpdateOffer offer, Guid nonce)
+    private static ProcessStartInfo CreateHelperStart(DownloadedDesktopUpdate download, Guid nonce)
     {
         var current = Environment.ProcessPath ?? throw new IOException("The desktop executable was not found.");
         var start = new ProcessStartInfo(current) { UseShellExecute = false };
+        var asset = download.PreparedAsset;
         string[] arguments =
         [
-            HelperArgument, nonce.ToString("N"), offer.Channel, offer.Asset.Version.ToString(),
-            offer.Asset.SHA256, offer.Asset.Size.ToString(CultureInfo.InvariantCulture),
+            HelperArgument,
+            nonce.ToString("N"),
+            download.Offer.Channel,
+            asset.Version.ToString(),
+            asset.SHA256,
+            asset.Size.ToString(CultureInfo.InvariantCulture),
+            download.PayloadSha256 ?? "",
         ];
         foreach (var argument in arguments)
         {
@@ -226,18 +240,38 @@ internal static class DesktopUpdateRestart
     }
 
     private static bool TryReadHelperArguments(
-        string[] args, out Guid nonce, out string channel, out VelopackAsset asset
+        string[] args,
+        out Guid nonce,
+        out string channel,
+        out VelopackAsset asset,
+        out string? payloadSha256
     )
     {
         nonce = Guid.Empty;
         channel = "";
         asset = new VelopackAsset();
+        payloadSha256 = null;
         if (
-            args is not [HelperArgument, var nonceText, var channelText, var versionText, var sha256, var sizeText]
+            args
+                is not [
+                    HelperArgument,
+                    var nonceText,
+                    var channelText,
+                    var versionText,
+                    var sha256,
+                    var sizeText,
+                    var payload,
+                ]
             || !Guid.TryParseExact(nonceText, "N", out nonce)
             || channelText is not (UpdateFeedContract.StableChannel or UpdateFeedContract.BetaChannel)
             || !UpdateFeedContract.IsSha256(sha256)
-            || !long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size)
+            || (payload.Length != 0 && !UpdateFeedContract.IsSha256(payload))
+            || !long.TryParse(
+                sizeText,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var size
+            )
             || size < 1
         )
         {
@@ -255,6 +289,7 @@ internal static class DesktopUpdateRestart
         }
 
         channel = channelText;
+        payloadSha256 = payload.Length == 0 ? null : payload;
         var id = ApplicationPaths.PackageId;
         asset = new VelopackAsset
         {
