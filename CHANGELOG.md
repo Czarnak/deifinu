@@ -4,6 +4,11 @@ All notable changes to Deifinu are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.1.0-rc.5]
+
+- Add verified in-app delta updates with full-package fallback.
+- Use this private beta as the full-package base for upgrade acceptance.
+
 ## [0.1.0-rc.4]
 
 - Private beta candidate for verifying delta updates from 0.1.0-rc.3.
