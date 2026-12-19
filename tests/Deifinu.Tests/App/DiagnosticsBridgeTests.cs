@@ -1,11 +1,11 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Deifinu.App.Bridge;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Core.Diagnostics;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.HostMessages;
 using Deifinu.Tests.Core;
 using Xunit;
 

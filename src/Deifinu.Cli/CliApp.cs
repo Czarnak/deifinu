@@ -1,5 +1,5 @@
-using Deifinu.Contracts.Host;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.HostMessages;
 using Deifinu.Core.Worker;
 using static Deifinu.Cli.CliExit;
 

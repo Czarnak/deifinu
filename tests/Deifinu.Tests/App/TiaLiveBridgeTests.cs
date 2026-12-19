@@ -1,9 +1,9 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Deifinu.App.Bridge;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.HostMessages;
 using Deifinu.Core.Worker;
 using Deifinu.Tests.Core;
 using Deifinu.Worker.Dispatch;

@@ -1,4 +1,4 @@
-namespace Deifinu.Contracts.Host;
+namespace Deifinu.Core.HostMessages;
 
 /// <summary>Methods of the host/UI bridge (WebView2 web messages).</summary>
 public static class HostMethods

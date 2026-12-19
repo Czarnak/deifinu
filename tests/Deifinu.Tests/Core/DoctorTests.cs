@@ -1,10 +1,10 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Doctor;
 using Deifinu.Core.Graphics;
+using Deifinu.Core.HostMessages;
 using Microsoft.Win32;
 using Xunit;
 

@@ -1,8 +1,8 @@
 using System.IO;
 using System.Text.Json;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.HostMessages;
 using Deifinu.Core.Logging;
 using Deifinu.Core.Worker;
 

@@ -4,6 +4,10 @@ All notable changes to Deifinu are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- Separate the app's messages from the TIA Portal worker, so later app changes leave the worker untouched. TIA Portal may ask once more whether to allow access.
+
 ## [0.1.0-rc.6]
 
 - Private beta candidate for verifying in-app delta updates and full-package fallback from 0.1.0-rc.5.

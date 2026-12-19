@@ -1,6 +1,4 @@
-using System;
-
-namespace Deifinu.Contracts.Host;
+namespace Deifinu.Core.HostMessages;
 
 public enum TiaAttachmentState
 {
