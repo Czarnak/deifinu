@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { openedBundle, scriptDemoFolder } from "./bundles.mjs";
+import { openedBundle, scriptDemoFolder, setBundleDirectory } from "./bundles.mjs";
 
 function runButton(page) {
   return page.getByRole("button", { name: "Run", exact: true });
@@ -14,7 +14,7 @@ function permissionPrompt(page) {
 }
 
 async function openScriptDemo(page) {
-  await page.locator("input[webkitdirectory]").setInputFiles(scriptDemoFolder);
+  await setBundleDirectory(page, scriptDemoFolder);
   await expect(openedBundle(page, "Script runner demo")).toBeVisible();
   await expect(inspectButton(page)).toHaveAttribute("aria-pressed", "true");
 }

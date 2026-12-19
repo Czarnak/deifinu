@@ -13,8 +13,6 @@ export default defineConfig({
   projects: ["chromium", "firefox", "webkit"].map((browserName) => ({
     name: browserName,
     use: { browserName },
-    // Native folder selection can consume the default test budget on a shared runner.
-    ...(browserName === "webkit" ? { timeout: 60_000 } : {}),
   })),
   use: {
     baseURL,

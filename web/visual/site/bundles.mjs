@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateRawSync } from "node:zlib";
-import { expect } from "@playwright/test";
+import { errors, expect, test } from "@playwright/test";
 
 export const renderDemoFolder = fileURLToPath(new URL("../../../examples/render-demo.deifinu/", import.meta.url));
 export const scriptDemoFolder = fileURLToPath(new URL("../../../examples/script-demo.deifinu/", import.meta.url));
@@ -27,7 +27,43 @@ export async function chooseBundle(page, buttonName, files) {
     page.waitForEvent("filechooser"),
     activateWithKeyboard(page, page.getByRole("button", { name: buttonName, exact: true })),
   ]);
-  await chooser.setFiles(files);
+  const input = chooser.element();
+  if (await input.getAttribute("webkitdirectory") !== null) {
+    await setBundleDirectory(page, files, input);
+  } else {
+    await chooser.setFiles(files);
+  }
+}
+
+export async function setBundleDirectory(page, directory, input = page.locator("input[webkitdirectory]")) {
+  if (page.context().browser()?.browserType().name() !== "webkit") {
+    await input.setInputFiles(directory);
+    return;
+  }
+
+  const [previousInspector] = await page.locator(".screen-inspector").elementHandles();
+  // Playwright's WebKit directory setter can miss the native input event and wait after the
+  // application has already received the files. Arm a separate change check before selecting.
+  await input.evaluate((element) => {
+    element.removeAttribute("data-test-folder-selected");
+    element.addEventListener("change", (event) => {
+      if (event.isTrusted && element.files?.length) {
+        element.setAttribute("data-test-folder-selected", "yes");
+      }
+    }, { once: true });
+  });
+  try {
+    await input.setInputFiles(directory, { timeout: 3_000 });
+  } catch (error) {
+    if (!(error instanceof errors.TimeoutError) || await input.getAttribute("data-test-folder-selected") !== "yes") {
+      throw error;
+    }
+    test.info().annotations.push({ type: "webkit", description: "Directory changed without a Playwright acknowledgement." });
+  }
+  await expect.poll(() => input.getAttribute("data-test-folder-selected")).toBe("yes");
+  if (previousInspector) {
+    await expect.poll(() => previousInspector.evaluate((element) => element.isConnected)).toBe(false);
+  }
 }
 
 export function openedBundle(page, name) {
