@@ -1,36 +1,75 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Vci;
 
 namespace Deifinu.Cli;
 
-internal sealed record EditorProjectScreen(string ViewPath, string SourcePath, VciScreenView View);
+internal sealed record EditorProjectScreen(
+    string ViewPath,
+    string SourcePath,
+    VciScreenView View,
+    string ViewHash
+)
+{
+    public byte[] ReadViewVersion(EditorProject project)
+    {
+        var bytes = EditorProject.ReadProjectJsonBytes(project.Resolve(ViewPath));
+        if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(ViewHash, StringComparison.Ordinal))
+        {
+            throw new EditorProjectException(
+                "stale_view",
+                $"Screen view '{ViewPath}' changed. Read the project again before editing."
+            );
+        }
+        return bytes;
+    }
+}
 
 internal sealed record EditorProjectBaseline(string Path, string Hash);
+
+internal sealed record EditorProjectDraft(string SourcePath, string ViewPath);
 
 internal sealed class EditorProject(
     string root,
     string name,
-    JsonObject contents,
+    JsonObject manifest,
+    byte[] manifestBytes,
     IReadOnlyList<EditorProjectScreen> screens,
     IReadOnlyList<string> sourceFiles,
-    IReadOnlyList<EditorProjectBaseline> baseline
+    IReadOnlyList<EditorProjectBaseline> baseline,
+    IReadOnlyList<EditorProjectDraft> drafts,
+    byte[]? metadataBytes
 )
 {
-    private const string ManifestFile = "bundle.json";
-    private const string MetadataFile = ".editor/project.json";
+    internal const string ManifestFile = "bundle.json";
+    internal const string MetadataFile = ".editor/project.json";
+    internal const string SourcePrefix = "source/";
     private const string BaselineFolder = ".editor/baseline/";
-    private const string SourcePrefix = "source/";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public string Root { get; } = root;
     public string Name { get; } = name;
-    public JsonObject Contents { get; } = contents;
+    public JsonObject Contents { get; } = (JsonObject)manifest["contents"]!;
+    public byte[] ManifestBytes { get; } = manifestBytes;
+    public byte[] MetadataBytes =>
+        metadataBytes ?? throw new InvalidOperationException("The project has no editor metadata.");
     public IReadOnlyList<EditorProjectScreen> Screens { get; } = screens;
     public IReadOnlyList<string> SourceFiles { get; } = sourceFiles;
+    public IReadOnlyList<string> ResourcePaths => OptionalPaths(Contents, "resources");
     public IReadOnlyList<EditorProjectBaseline> Baseline { get; } = baseline;
+    public IReadOnlyList<EditorProjectDraft> Drafts { get; } = drafts;
+
+    public JsonObject CloneManifest() => (JsonObject)manifest.DeepClone();
+
+    public bool IsDraft(EditorProjectScreen screen) =>
+        Drafts.Contains(new(screen.SourcePath, screen.ViewPath));
+
+    public byte[] SerializeDrafts(IReadOnlyList<EditorProjectDraft> edited) =>
+        JsonSerializer.SerializeToUtf8Bytes(new Metadata(2, Baseline, edited), Json);
 
     public static string RequireProjectRoot(string path)
     {
@@ -128,9 +167,14 @@ internal sealed class EditorProject(
 
     public static EditorProject Open(string root)
     {
-        var metadata = ReadJson<Metadata>(EditorProjectPaths.Resolve(root, MetadataFile));
+        var metadata = ReadJson<Metadata>(
+            EditorProjectPaths.Resolve(root, MetadataFile),
+            out var bytes
+        );
         if (
-            metadata.Version != 1
+            metadata.Version is not (1 or 2)
+            || (metadata.Version == 1 && metadata.Drafts is { Count: > 0 })
+            || (metadata.Version == 2 && metadata.Drafts is null)
             || metadata.Baseline is null
             || metadata.Baseline.Any(source =>
                 source?.Path is not { } path
@@ -150,7 +194,35 @@ internal sealed class EditorProject(
             _ = EditorProjectPaths.Resolve(root, original.Path);
         }
 
-        return OpenBundle(root, metadata.Baseline);
+        var originals = metadata
+            .Baseline.Select(entry => entry.Path)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (originals.Count != metadata.Baseline.Count)
+        {
+            throw new InvalidDataException(
+                "The editable project lists a baseline path more than once."
+            );
+        }
+
+        var project = OpenBundle(root, metadata.Baseline, metadata.Drafts, bytes);
+        var screens = project
+            .Screens.Select(screen => new EditorProjectDraft(screen.SourcePath, screen.ViewPath))
+            .ToHashSet();
+        if (
+            project.Drafts.Any(draft =>
+                draft is null
+                || !screens.Contains(draft)
+                || originals.Contains(SourcePrefix + draft.SourcePath)
+            )
+            || project.Drafts.Distinct().Count() != project.Drafts.Count
+        )
+        {
+            throw new InvalidDataException(
+                "The editable project draft metadata does not match the retained screens."
+            );
+        }
+
+        return project;
     }
 
     public static EditorProject Create(string destinationPath, string? inputPath)
@@ -211,18 +283,19 @@ internal sealed class EditorProject(
             }
 
             Directory.CreateDirectory(project.Resolve(".editor"));
-            File.WriteAllText(
-                project.Resolve(MetadataFile),
-                ProtocolJson.Serialize(new Metadata(1, baseline))
-            );
+            var metadata = JsonSerializer.SerializeToUtf8Bytes(new Metadata(1, baseline), Json);
+            File.WriteAllBytes(project.Resolve(MetadataFile), metadata);
             Directory.Move(stagedProject, destination);
             return new(
                 destination,
                 project.Name,
-                project.Contents,
+                project.CloneManifest(),
+                project.ManifestBytes,
                 project.Screens,
                 project.SourceFiles,
-                baseline
+                baseline,
+                [],
+                metadata
             );
         }
         finally
@@ -240,10 +313,15 @@ internal sealed class EditorProject(
 
     private static EditorProject OpenBundle(
         string root,
-        IReadOnlyList<EditorProjectBaseline> baseline
+        IReadOnlyList<EditorProjectBaseline> baseline,
+        IReadOnlyList<EditorProjectDraft>? drafts = null,
+        byte[]? metadata = null
     )
     {
-        var manifest = ReadJson<JsonObject>(EditorProjectPaths.Resolve(root, ManifestFile));
+        var manifest = ReadJson<JsonObject>(
+            EditorProjectPaths.Resolve(root, ManifestFile),
+            out var manifestBytes
+        );
         if (
             String(manifest["schemaVersion"]) is not ("0.2" or "0.3" or "0.4" or "0.5")
             || manifest["source"] is not JsonObject source
@@ -263,7 +341,10 @@ internal sealed class EditorProject(
         var screens = new List<EditorProjectScreen>(views.Count);
         foreach (var viewPath in views)
         {
-            var view = ReadJson<VciScreenView>(ResolveBundleEntry(root, viewPath));
+            var view = ReadJson<VciScreenView>(
+                ResolveBundleEntry(root, viewPath),
+                out var viewBytes
+            );
             if (
                 view.Name is not { Length: > 0 }
                 || view.Root is null
@@ -281,7 +362,7 @@ internal sealed class EditorProject(
                 );
             }
 
-            screens.Add(new(viewPath, path, view));
+            screens.Add(new(viewPath, path, view, Convert.ToHexString(SHA256.HashData(viewBytes))));
         }
 
         if (
@@ -305,7 +386,17 @@ internal sealed class EditorProject(
             _ = EditorProjectPaths.Resolve(root, path);
         }
 
-        return new(root, name, contents, screens, captured, baseline);
+        return new(
+            root,
+            name,
+            manifest,
+            manifestBytes,
+            screens,
+            captured,
+            baseline,
+            drafts ?? [],
+            metadata
+        );
     }
 
     private static IReadOnlyList<string> OptionalPaths(JsonObject item, string key) =>
@@ -338,16 +429,34 @@ internal sealed class EditorProject(
     internal static string? String(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
 
-    internal static T ReadJson<T>(string file)
+    internal static T ReadJson<T>(string file) => ReadJson<T>(file, out _);
+
+    private static T ReadJson<T>(string file, out byte[] bytes)
+    {
+        bytes = ReadProjectJsonBytes(file);
+        return ReadJsonContent<T>(bytes);
+    }
+
+    private static T ReadJsonContent<T>(ReadOnlySpan<byte> content)
+    {
+        if (content.StartsWith(Encoding.UTF8.Preamble))
+        {
+            content = content[Encoding.UTF8.Preamble.Length..];
+        }
+        return JsonSerializer.Deserialize<T>(content, Json)
+            ?? throw new InvalidDataException("A project JSON file is empty.");
+    }
+
+    internal static byte[] ReadProjectJsonBytes(string file)
     {
         using var stream = File.OpenRead(file);
         if (stream.Length > 16 * 1024 * 1024)
         {
             throw new IOException("A project JSON file exceeds the 16 MiB viewer limit.");
         }
-
-        return JsonSerializer.Deserialize<T>(stream, Json)
-            ?? throw new InvalidDataException("A project JSON file is empty.");
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
     }
 
     private static void CopyBundle(string source, string destination)
@@ -469,11 +578,11 @@ internal sealed class EditorProject(
             ? path
             : throw new InvalidDataException("A bundle file reference is invalid.");
 
-    internal static IReadOnlyList<string> ViewPaths(string root)
-    {
-        var manifest = ReadJson<JsonObject>(ResolveBundleEntry(root, ManifestFile));
-        return Paths((manifest["contents"] as JsonObject)?["screens"]);
-    }
+    internal static IReadOnlyList<string> ViewPaths(string root) =>
+        ViewPaths(ReadProjectJsonBytes(ResolveBundleEntry(root, ManifestFile)));
+
+    internal static IReadOnlyList<string> ViewPaths(byte[] manifest) =>
+        Paths((ReadJsonContent<JsonObject>(manifest)["contents"] as JsonObject)?["screens"]);
 
     private static string ResolveBundleEntry(string root, string path)
     {
@@ -520,7 +629,12 @@ internal sealed class EditorProject(
         );
     }
 
-    private sealed record Metadata(int Version, IReadOnlyList<EditorProjectBaseline> Baseline);
+    private sealed record Metadata(
+        int Version,
+        IReadOnlyList<EditorProjectBaseline> Baseline,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            IReadOnlyList<EditorProjectDraft>? Drafts = null
+    );
 }
 
 internal sealed class EditorProjectException(string code, string message) : IOException(message)

@@ -120,6 +120,225 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task CapturedScreenIdentityIsProtectedButItsObjectsCanChangeAndBeUndone()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        var originalView = File.ReadAllBytes(view);
+        using var rejected = await Apply(
+            1,
+            """
+            {"operations":[{"op":"renameScreen","screen":"Test","name":"Replacement"}]}
+            """
+        );
+        Assert.Equal("protected_screen", ErrorCode(rejected));
+
+        using var edited = await Apply(
+            0,
+            """
+            {"screen":"Test","operations":[
+              {"op":"renameItem","item":"Start","name":"Renamed"},
+              {"op":"moveItem","item":"Renamed","left":75},
+              {"op":"deleteItem","item":"Renamed"}]}
+            """
+        );
+        Assert.DoesNotContain(
+            "Start:",
+            File.ReadAllText(Path.Combine(project, "source", SourcePath))
+        );
+        Assert.True(File.Exists(Path.Combine(project, ".editor", "history.json")));
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.Equal(Source, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+        Assert.Equal(originalView, File.ReadAllBytes(view));
+
+        async Task<JsonDocument> Apply(int exit, string batch)
+        {
+            File.WriteAllText(ops, batch);
+            return await Run(exit, "edit apply", "edit", "apply", project, "--ops", ops);
+        }
+    }
+
+    [Fact]
+    public async Task DraftPackageRenameAndDeleteKeepTheViewIdentityAndUndoCleanly()
+    {
+        var (project, _, ops, originalView) = await CreateProject();
+        const string create = """
+            {"operations":[{"op":"createScreen","name":"New Screen","width":320,"height":240}]}
+            """;
+        File.WriteAllText(ops, create);
+        using var preview = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.Single(Directory.EnumerateFiles(Path.Combine(project, "screens")));
+        using var added = await Apply(create);
+        var draftView = Assert.Single(
+            Directory.EnumerateFiles(Path.Combine(project, "screens")),
+            path => path != originalView
+        );
+        var addedSource = ScreenSource(added);
+
+        using var edited = await Apply(
+            """
+            {"screen":"New Screen","operations":[
+              {"op":"addItem","type":"HmiButton","name":"Home","set":{"Left":5,"Top":10},"text":{"en-US":"Home"}},
+              {"op":"setEvent","item":"Home","event":"Tapped","action":{"kind":"changeScreen","screen":"Test"}}]}
+            """
+        );
+        var oldStem = addedSource[..^".screen.hmi.yml".Length];
+        Assert.True(File.Exists(oldStem + ".screen.TextLibrary.hmi.yml"));
+        Assert.Contains("Test", File.ReadAllText(oldStem + ".screen.VirtualEventModule.hmi.js"));
+
+        using var renamed = await Apply(
+            """
+            {"operations":[{"op":"renameScreen","screen":"New Screen","name":"Draft"}]}
+            """
+        );
+        var newSource = ScreenSource(renamed);
+        Assert.False(File.Exists(addedSource));
+        Assert.Contains("Draft.screen.VirtualEventModule.hmi.js", File.ReadAllText(newSource));
+        Assert.Contains("Draft.screen.hmi.yml", File.ReadAllText(draftView));
+
+        using var removed = await Apply(
+            """
+            {"operations":[{"op":"deleteScreen","screen":"Draft"}]}
+            """
+        );
+        Assert.False(File.Exists(newSource));
+        Assert.False(File.Exists(draftView));
+        using var undoRemove = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.True(File.Exists(newSource));
+        Assert.True(File.Exists(draftView));
+        using var undoRename = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.False(File.Exists(newSource));
+        Assert.True(File.Exists(addedSource));
+        using var checkedProject = await Run(0, "check", "check", project);
+
+        string ScreenSource(JsonDocument report) =>
+            Path.Combine(
+                project,
+                "source",
+                report.RootElement.GetProperty("data").GetProperty("sourcePath").GetString()!
+            );
+
+        async Task<JsonDocument> Apply(string batch)
+        {
+            File.WriteAllText(ops, batch);
+            return await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        }
+    }
+
+    [Fact]
+    public async Task CheckIncludesCapturedResourcesWhoseSectionsBecameInvalid()
+    {
+        var export = _root.CreateSubdirectory("capture").FullName;
+        const string script = "Station/Panel/Scripts/Actions.hmi.yml";
+        const string tags = "Station/Panel/HMI tags/Values.hmi.yml";
+        Write(export, SourcePath, Source);
+        Write(
+            export,
+            script,
+            """
+            #Version: 2.0
+            ScriptModules:
+              Actions:
+                ObjectType: HmiScriptModule
+                ScriptFile: Actions.hmi.js
+            """
+        );
+        Write(export, "Station/Panel/Scripts/Actions.hmi.js", "export function Test() {}\n");
+        Write(
+            export,
+            tags,
+            """
+            #Version: 2.0
+            TagTables:
+              Values:
+                ObjectType: HmiTagTable
+                SimpleTags:
+                  Flag:
+                    ObjectType: HmiSimpleTag
+                    DataType: Bool
+            """
+        );
+        var project = Path.Combine(_root.FullName, "Resources.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            export
+        );
+        var retained = Path.Combine(project, "source");
+        Assert.True(File.Exists(Path.Combine(retained, script)));
+        Assert.True(File.Exists(Path.Combine(retained, tags)));
+        Write(retained, script, "#Version: 2.0\nScriptModules: []\n");
+        Write(retained, tags, "#Version: 2.0\nTagTables: []\n");
+        using var result = await Run(1, "check", "check", project);
+        var codes = result
+            .RootElement.GetProperty("diagnostics")
+            .EnumerateArray()
+            .Select(issue => issue.GetProperty("code").GetString())
+            .ToArray();
+        Assert.Contains("invalid_script_import_source", codes);
+        Assert.Contains("invalid_tag_table_source", codes);
+
+        static void Write(string directory, string relative, string data)
+        {
+            var path = Path.Combine(directory, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, data);
+        }
+    }
+
+    [Fact]
+    public async Task ScreenFileEventPackageUsesTheActualFilenameStem()
+    {
+        var screen = Path.Combine(_root.FullName, "Copy.screen.hmi.yml");
+        var batch = Path.Combine(_root.FullName, "event.json");
+        var output = Path.Combine(_root.FullName, "out");
+        File.WriteAllText(screen, Source);
+        File.WriteAllText(
+            batch,
+            """
+            {"screen":"Test","operations":[
+              {"op":"setEvent","item":"Start","event":"Tapped","action":{"kind":"script","script":"return;"}}]}
+            """
+        );
+
+        using var edited = await Run(
+            0,
+            "edit screen-file",
+            "edit",
+            "screen-file",
+            screen,
+            "--ops",
+            batch,
+            "--out",
+            output
+        );
+
+        Assert.Contains(
+            "Copy.screen.VirtualEventModule.hmi.js",
+            File.ReadAllText(Path.Combine(output, "Copy.screen.hmi.yml"))
+        );
+        Assert.True(File.Exists(Path.Combine(output, "Copy.screen.VirtualEventModule.hmi.js")));
+        using var checkedScreen = await Run(
+            0,
+            "check",
+            "check",
+            Path.Combine(output, "Copy.screen.hmi.yml")
+        );
+    }
+
+    [Fact]
     public async Task BatchWithASecondInvalidEditDoesNotChangeTheProject()
     {
         var (project, _, ops, view) = await CreateProject();

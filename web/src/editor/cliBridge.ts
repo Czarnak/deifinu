@@ -1,5 +1,8 @@
 import { catalogueTarget, getItemDescription } from "./catalogue";
-import { editScreen, type ScreenEditDiagnostic, type ScreenEditOperation, type ScreenEditResult } from "./screenEdits";
+import { checkScreenImport, checkScriptImport, checkTagTableImport } from "./importDiagnostics";
+import { isObjectOperationName, parseObjectOperation } from "./objectEdits";
+import { editScreen, type ScreenEditDiagnostic, type ScreenEditOperation, type ScreenEditResult, type ScreenSourceFiles } from "./screenEdits";
+import { changeScreenIdentity, type ScreenIdentityRequest } from "./screenIdentity";
 
 export function describeItemTypeJson(type: string): string {
   const item = getItemDescription(type);
@@ -17,11 +20,21 @@ export function editScreenJson(input: string): string {
   if (!isRecord(request) || typeof request.source !== "string") {
     return JSON.stringify(failure({ source: "" }, "invalid_edit_request", "An edit request must contain a source string."));
   }
-  const { source, textLibrary, batch } = request;
+  const { source, textLibrary, eventModule, sourceStem, batch } = request;
   if (textLibrary !== undefined && typeof textLibrary !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional text library must be a string."));
   }
-  const files = textLibrary === undefined ? { source } : { source, textLibrary };
+  if (eventModule !== undefined && typeof eventModule !== "string") {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional event module must be a string."));
+  }
+  if (sourceStem !== undefined && !isName(sourceStem)) {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional source stem must be a nonempty string."));
+  }
+  const files = {
+    source,
+    ...(textLibrary === undefined ? {} : { textLibrary }),
+    ...(eventModule === undefined ? {} : { eventModule }),
+  };
   if (!isRecord(batch) || !isName(batch.screen) || !Array.isArray(batch.operations)) {
     return JSON.stringify(failure(files, "invalid_edit_batch", "An edit batch needs a screen name and an operations array."));
   }
@@ -39,7 +52,23 @@ export function editScreenJson(input: string): string {
     }
     operations.push(operation);
   }
-  return JSON.stringify(editScreen({ ...files, batch: { screen: batch.screen, operations } }));
+  return JSON.stringify(editScreen({ ...files, ...(sourceStem === undefined ? {} : { sourceStem }),
+    batch: { screen: batch.screen, operations } }));
+}
+
+export function changeScreenIdentityJson(input: string): string {
+  return JSON.stringify(changeScreenIdentity(JSON.parse(input) as ScreenIdentityRequest));
+}
+
+export function checkImportJson(input: string): string {
+  const checks = JSON.parse(input) as ({ kind: "screen"; files: ScreenSourceFiles;
+    options: Parameters<typeof checkScreenImport>[1] } |
+    { kind: "script" | "tags"; files: ScreenSourceFiles; options: { retainedFiles: string[] } })[];
+  return JSON.stringify(checks.map(({ kind, files, options }) => {
+    if (kind === "screen") return checkScreenImport(files, options);
+    if (kind === "script") return checkScriptImport(files.source, options.retainedFiles);
+    return checkTagTableImport(files.source);
+  }));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -55,7 +84,9 @@ function isPosition(value: unknown): value is number {
 }
 
 function readOperation(value: unknown): ScreenEditOperation | undefined {
-  if (!isRecord(value) || !isName(value.item) || (value.layer !== undefined && !isName(value.layer))) return undefined;
+  if (!isRecord(value)) return undefined;
+  if (isObjectOperationName(value.op)) return parseObjectOperation(value);
+  if (!isName(value.item) || (value.layer !== undefined && !isName(value.layer))) return undefined;
   const target = { item: value.item, ...(value.layer === undefined ? {} : { layer: value.layer }) };
   const { op, property, left, top } = value;
   switch (op) {
@@ -80,7 +111,7 @@ function readOperation(value: unknown): ScreenEditOperation | undefined {
 }
 
 function failure(
-  files: { source: string; textLibrary?: string },
+  files: ScreenSourceFiles,
   code: string,
   message: string,
   location: Pick<ScreenEditDiagnostic, "screen" | "item" | "property"> = {},

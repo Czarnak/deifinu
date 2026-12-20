@@ -1,4 +1,6 @@
 import { isAlias, isMap, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
+import { isResourceReference, validResourceReference } from "./importDiagnostics";
+import { applyObjectOperation, isObjectOperation, type ObjectEditOperation } from "./objectEdits";
 import { SourcePatches, sourceDocument, type EditValue } from "./sourcePatches";
 
 interface ItemTarget {
@@ -6,16 +8,22 @@ interface ItemTarget {
   layer?: string;
 }
 
-export type ScreenEditOperation = ItemTarget & (
+type ScalarOperation = ItemTarget & (
   | { op: "moveItem"; left?: number; top?: number }
   | { op: "setProperty"; property: string; value: EditValue }
   | { op: "setText"; property?: "Text"; language?: string; text: string }
   | { op: "bindTag"; property: string; tag: string }
 );
+export type ScreenEditOperation = ScalarOperation | ObjectEditOperation;
 
-export interface ScreenEditInput {
+export interface ScreenSourceFiles {
   source: string;
   textLibrary?: string;
+  eventModule?: string;
+}
+
+export interface ScreenEditInput extends ScreenSourceFiles {
+  sourceStem?: string;
   batch: { screen: string; operations: readonly ScreenEditOperation[] };
 }
 
@@ -30,9 +38,7 @@ export interface ScreenEditDiagnostic {
   suggestion?: string;
 }
 
-export interface ScreenEditResult {
-  source: string;
-  textLibrary?: string;
+export interface ScreenEditResult extends ScreenSourceFiles {
   diagnostics: ScreenEditDiagnostic[];
 }
 
@@ -69,19 +75,44 @@ function scalarValue(map: YAMLMap | undefined, key: string): Scalar | undefined 
 }
 
 /** Apply a validated operation batch to the original VCI text. Both files roll back on error. */
-export function editScreen({ source, textLibrary, batch }: ScreenEditInput): ScreenEditResult {
-  const originals = { source, ...(textLibrary === undefined ? {} : { textLibrary }) };
+export function editScreen({ batch, sourceStem, ...originals }: ScreenEditInput): ScreenEditResult {
+  const diagnostics: ScreenEditDiagnostic[] = [];
+  let current: ScreenSourceFiles = originals;
+  let scalarOperations: ScalarOperation[] = [];
+  const accept = (result: ScreenEditResult): boolean => {
+    diagnostics.push(...result.diagnostics);
+    current = result;
+    return !result.diagnostics.some((issue) => issue.severity === "error");
+  };
+  for (const operation of batch.operations) {
+    if (!isObjectOperation(operation)) {
+      scalarOperations.push(operation);
+      continue;
+    }
+    if (scalarOperations.length && !accept(editScalars(current, batch.screen, scalarOperations))) {
+      return { ...originals, diagnostics };
+    }
+    scalarOperations = [];
+    if (!accept(applyObjectOperation(current, batch.screen, operation, sourceStem))) return { ...originals, diagnostics };
+  }
+  if (!accept(editScalars(current, batch.screen, scalarOperations))) return { ...originals, diagnostics };
+  return { ...current, diagnostics };
+}
+
+function editScalars(files: ScreenSourceFiles, screenName: string, operations: readonly ScalarOperation[]): ScreenEditResult {
+  const { source, textLibrary } = files;
+  const originals = files;
   const fail = (error: EditError, item?: string): ScreenEditResult => ({
     ...originals,
-    diagnostics: [{ severity: "error", screen: batch.screen, ...(item === undefined ? {} : { item }), ...error }],
+    diagnostics: [{ severity: "error", screen: screenName, ...(item === undefined ? {} : { item }), ...error }],
   });
   const document = parseSource(source);
   if (!document) return fail({ code: "invalid_screen_file", message: "The screen file is not valid YAML." });
-  const screen = mapValue(document.getIn(["Screens", batch.screen], true));
+  const screen = mapValue(document.getIn(["Screens", screenName], true));
   if (!screen || screen.get("ObjectType") !== "HmiScreen") {
     return fail({ code: "screen_not_found", message: "No screen with this name exists in the source file." });
   }
-  if (!batch.operations.length) return { ...originals, diagnostics: [] };
+  if (!operations.length) return { ...originals, diagnostics: [] };
   if (usesAliases(document)) {
     return fail({ code: "aliased_screen", message: "This screen uses YAML aliases and cannot be edited in place." });
   }
@@ -90,7 +121,7 @@ export function editScreen({ source, textLibrary, batch }: ScreenEditInput): Scr
   const textDocument = textLibrary === undefined ? undefined : parseSource(textLibrary);
   const textEdits = textLibrary === undefined ? undefined : new SourcePatches(textLibrary);
   const items = indexItems(screen);
-  for (const operation of batch.operations) {
+  for (const operation of operations) {
     const matching = (items.get(operation.item) ?? []).filter(({ layer }) =>
       operation.layer === undefined || layer === operation.layer);
     if (matching.length !== 1) {
@@ -130,7 +161,7 @@ export function editScreen({ source, textLibrary, batch }: ScreenEditInput): Scr
   )) {
     return fail({ code: "invalid_edited_source", message: "The edited files would not be valid YAML." });
   }
-  return { source: updated, ...(updatedTexts === undefined ? {} : { textLibrary: updatedTexts }), diagnostics: [] };
+  return { ...files, source: updated, ...(updatedTexts === undefined ? {} : { textLibrary: updatedTexts }), diagnostics: [] };
 }
 
 function indexItems(screen: YAMLMap): Map<string, { layer: string; item: YAMLMap }[]> {
@@ -185,6 +216,9 @@ function setProperty(edits: SourcePatches, item: YAMLMap, property: string, valu
   }
   if (property === "Text") {
     return { code: "use_set_text", property, message: "Use setText to change the object's text." };
+  }
+  if (isResourceReference(property) && value !== "" && !validResourceReference(property, value)) {
+    return { code: "invalid_resource_reference", property, message: "Use the corresponding reference spelling from a TIA export." };
   }
   return setScalar(edits, item, property, value);
 }

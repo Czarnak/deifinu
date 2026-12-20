@@ -1,0 +1,90 @@
+import type { EditValue } from "./sourcePatches";
+
+interface ItemTarget {
+  item: string;
+  layer?: string;
+}
+
+export type EventAction =
+  | { kind: "script"; script: string }
+  | { kind: "changeScreen"; screen: string }
+  | { kind: "existing"; functionName: string };
+
+export type ObjectEditOperation =
+  | { op: "addItem"; type: string; name: string; layer?: string;
+      set?: Record<string, EditValue | readonly string[]>; text?: Record<string, string> }
+  | { op: "createLayer"; index: number }
+  | { op: "setLayerVisibility"; layer: string; visible: boolean }
+  | { op: "groupItems"; name: string; layer?: string; items: readonly string[] }
+  | (ItemTarget & (
+    | { op: "copyItem" | "renameItem"; name: string }
+    | { op: "deleteItem" | "ungroupItem" }
+    | { op: "orderItem"; index: number }
+    | { op: "moveItemToLayer"; toLayer: string }
+    | { op: "setEvent"; event: string; action: EventAction | null }
+  ));
+
+const operationNames = new Set([
+  "addItem", "createLayer", "setLayerVisibility", "groupItems", "copyItem", "renameItem",
+  "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent",
+]);
+
+export function isObjectOperationName(op: unknown): boolean {
+  return typeof op === "string" && operationNames.has(op);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isName(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isIndex(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isSetValue(value: unknown): value is EditValue | readonly string[] {
+  return typeof value === "string" || typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value)) ||
+    (Array.isArray(value) && value.every((part) => typeof part === "string"));
+}
+
+function isEventAction(value: unknown): value is EventAction {
+  if (!isRecord(value)) return false;
+  switch (value.kind) {
+    case "changeScreen": return isName(value.screen);
+    case "script": return typeof value.script === "string";
+    case "existing": return isName(value.functionName);
+    default: return false;
+  }
+}
+
+export function isObjectOperation(operation: unknown): operation is ObjectEditOperation {
+  if (!isRecord(operation) || (operation.layer !== undefined && !isName(operation.layer))) return false;
+  const { op, name, layer, item, index, set, text, items } = operation;
+  switch (op) {
+    case "addItem":
+      return isName(name) && isName(operation.type) &&
+        (set === undefined || (isRecord(set) && Object.values(set).every(isSetValue))) &&
+        (text === undefined || (isRecord(text) && Object.values(text).every((part) => typeof part === "string")));
+    case "createLayer": return isIndex(index);
+    case "setLayerVisibility": return isName(layer) && typeof operation.visible === "boolean";
+    case "groupItems": return isName(name) && Array.isArray(items) && items.length >= 2 &&
+      items.every(isName) && new Set(items).size === items.length;
+    case "copyItem":
+    case "renameItem": return isName(item) && isName(name);
+    case "deleteItem":
+    case "ungroupItem": return isName(item);
+    case "orderItem": return isName(item) && isIndex(index);
+    case "moveItemToLayer": return isName(item) && isName(operation.toLayer);
+    case "setEvent": return isName(item) && isName(operation.event) &&
+      (operation.action === null || isEventAction(operation.action));
+    default: return false;
+  }
+}
+
+export function parseObjectOperation(raw: Record<string, unknown>): ObjectEditOperation | undefined {
+  return isObjectOperation(raw) ? raw : undefined;
+}

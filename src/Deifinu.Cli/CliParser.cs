@@ -19,6 +19,7 @@ public enum CliCommandKind
     ProjectCreate,
     ProjectInspect,
     ProjectApply,
+    ProjectUndo,
     ProjectDiff,
     ProjectCheck,
     DescribeItemType,
@@ -157,6 +158,7 @@ public static class CliParser
                 options
             ),
             ["edit", "apply", .. var options] => ParseProject(CliCommandKind.ProjectApply, options),
+            ["edit", "undo", .. var options] => ParseProject(CliCommandKind.ProjectUndo, options),
             ["diff", .. var options] => ParseProject(CliCommandKind.ProjectDiff, options),
             ["check", .. var options] => ParseProject(CliCommandKind.ProjectCheck, options),
             ["describe", "item-type", var type] when IsPathArgument(type) => new(

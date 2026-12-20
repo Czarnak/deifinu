@@ -434,15 +434,24 @@ applies the rest of the report.
 Milestone M6 adds an editor for WinCC Unified screens and CLI commands for AI agents.
 
 The file-scoped command `edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)`
-accepts a UTF-8 VCI screen and reads its adjacent text library when present. It writes the resulting files
-into a new directory in one publication step. An empty batch copies the input files byte for byte. Its
-JSON response reports the changed filenames, the resulting fingerprint and any diagnostics.
+accepts a UTF-8 VCI screen and its standard text, font, event and trigger companions. It writes the
+resulting package into a new directory in one publication step. An empty batch copies the package byte
+for byte. Its JSON response reports the changed filenames, the resulting fingerprint and any diagnostics.
 
-The batch names the `screen` and lists its `operations`. The current operations are `moveItem` with
+The batch names the `screen` and lists its `operations`. Value edits include `moveItem` with
 `left` and/or `top`, `setProperty` with `property` and `value`, `setText` with `text` and an optional
 `language`, and `bindTag` with `property` and `tag`. Each also takes an `item` name. `bindTag` retargets
-an existing direct binding and keeps its TIA metadata. Supply `expectHash` to guard an edit against
-changes since the last read. A dry run with an empty batch returns the current fingerprint.
+an existing direct binding and keeps its TIA metadata. Supply `expectHash` to guard edits against changes
+in the screen, text library or event module since the last read. A dry run with an empty batch returns
+the current fingerprint.
+
+Object operations include `addItem` (`type`, `name`, optional `layer`, `set` and multilingual `text`),
+`copyItem` and `renameItem` (`item`, `name`), `deleteItem` (`item`), `orderItem` (`item`, zero-based `index`
+from back to front), `createLayer` (`index`), `setLayerVisibility` (`layer`, `visible`), `moveItemToLayer`
+(`item`, `toLayer`), `groupItems` (`items`, `name`) and `ungroupItem` (`item`). A target can specify its
+`layer` when a name is ambiguous. `setEvent` takes an `item`, an `event`, and an `action` for screen
+navigation, a handler body or an existing exported function. Use a null action to remove a binding.
+Some event signatures require an existing exported function.
 
 `project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]` creates a new editable
 folder. It keeps the viewer's bundle format and stores the original export under `.editor/baseline/`.
@@ -450,12 +459,22 @@ folder. It keeps the viewer's bundle format and stores the original export under
 `--screen <name-or-source-path>` to narrow the results and `--kind` to query screens, objects, tags,
 faceplates, scripts, lists or graphics.
 
-`edit apply <project.deifinu> --ops <batch.json> [--dry-run]` accepts the same batch as `edit screen-file`.
-Use the source path for `screen` if two screens share a name. The command checks that replacement tags
-were captured for that HMI device and updates the screen view alongside its retained source. Open the
-result with the existing bundle picker. The manifest stays valid because the source and view paths stay
-the same. Use `diff <project.deifinu>` to compare with the original and `check <project.deifinu>` to check
-the raw files and their companions.
+`edit apply <project.deifinu> --ops <batch.json> [--dry-run]` accepts the same object batch as
+`edit screen-file`. Use the source path for `screen` if two screens share a name. The command checks that
+references are captured and updates the screen view alongside the retained source. Open the result with
+the existing bundle picker.
+
+Run each screen operation in its own batch. `createScreen` takes `name`, `width` and `height`.
+`copyScreen` takes a source `screen` and a new `name`. Both accept an optional relative `directory`
+under a device's `Screens` tree. Only screens created or copied in Deifinu accept `renameScreen`
+(`screen`, `name`) and `deleteScreen` (`screen`). A rename retains the viewer path. Use
+`edit undo <project.deifinu>` to restore the previous batch. Undo checks the versions of changed and
+guarded files before writing. It retains up to 50 batches within a 64 MiB history.
+
+Use `diff <project.deifinu>` to compare with the captured baseline. `check <project.deifinu>` validates
+the retained resources and dependencies. `check <source.screen.hmi.yml>` runs screen checks directly
+against an export and its adjacent files. Destination faceplate availability requires a complete
+library inventory for the target device.
 
 Project commands coordinate through a folder lock. An interrupted write is recovered when a project
 command next opens the folder. The existing viewer can read intermediate files if it opens the folder
@@ -499,7 +518,8 @@ an import.
   screen.
 - After the import, a fresh export is compared object by object. TIA Portal can report success and still leave objects
   out, for example a group inside a group.
-- An existing screen is replaced only if the user chose that for this screen, after a backup.
+- Edits to objects on existing screens, including rename and delete, require explicit approval to
+  replace that screen in TIA Portal. Take the backup before replacement.
 - Renaming or deleting a screen, script or tag that already exists in TIA Portal is blocked, and so is clearing a value
   that is already set there, because an import cannot carry that over.
 

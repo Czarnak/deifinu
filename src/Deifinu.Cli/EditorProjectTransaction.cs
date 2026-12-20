@@ -1,12 +1,14 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using static Deifinu.Cli.CliFiles;
 
 namespace Deifinu.Cli;
 
-internal sealed record EditorProjectChange(string Path, byte[] Before, byte[] After);
+// Null represents an absent file. An empty array is an existing zero-byte file.
+internal sealed record EditorProjectChange(string Path, byte[]? Before, byte[]? After);
 
-internal sealed record EditorProjectGuard(string Path, byte[] Expected);
+internal sealed record EditorProjectGuard(string Path, byte[]? Expected);
 
 /// <summary>Serializes project access and rolls back an interrupted save on the next open.</summary>
 internal sealed class EditorProjectTransaction : IDisposable
@@ -16,6 +18,9 @@ internal sealed class EditorProjectTransaction : IDisposable
     private const string PreparingJournal = "preparing.json";
     private const string PendingJournal = "pending.json";
     private const string CommittedJournal = "committed.json";
+    private const string Manifest = "bundle.json";
+    private const string BeforeManifest = "manifest.before";
+    private const string AfterManifest = "manifest.after";
 
     private readonly string _root;
     private readonly FileStream _lock;
@@ -74,27 +79,29 @@ internal sealed class EditorProjectTransaction : IDisposable
         var items = changes
             .Select(change => new JournalItem(change.Path, Hash(change.Before), Hash(change.After)))
             .ToArray();
-        var paths = ResolveTargets(items);
+        if (items.Any(item => item.BeforeHash is null && item.AfterHash is null))
+        {
+            throw new InvalidDataException("A save entry must change at least one file version.");
+        }
+
+        var manifest = changes.FirstOrDefault(change => change.Path == Manifest);
+        var existingManifest = new Lazy<byte[]>(() =>
+            EditorProject.ReadProjectJsonBytes(EditorProjectPaths.Resolve(_root, Manifest))
+        );
+        var views = new Lazy<HashSet<string>>(() =>
+            manifest is null
+                ? ManifestViewPaths(existingManifest.Value)
+                : ManifestViewPaths(manifest.Before, manifest.After)
+        );
+        var paths = ResolveTargets(items, views);
         var guarded = (guards ?? [])
             .Select(guard =>
-            {
-                if (!guard.Path.StartsWith("source/", StringComparison.Ordinal))
-                {
-                    throw new InvalidDataException(
-                        "A save guard must refer to a captured source file."
-                    );
-                }
-
-                return (
-                    guard.Path,
-                    Target: EditorProjectPaths.Resolve(_root, guard.Path),
-                    Hash: Hash(guard.Expected)
-                );
-            })
+                (guard.Path, Target: ResolveTarget(guard.Path, views), Hash: Hash(guard.Expected))
+            )
             .ToArray();
         for (var index = 0; index < items.Length; index++)
         {
-            using var current = OpenVersion(
+            using var current = VerifyVersion(
                 paths[index],
                 items[index].Path,
                 items[index].BeforeHash
@@ -103,7 +110,7 @@ internal sealed class EditorProjectTransaction : IDisposable
 
         foreach (var guard in guarded)
         {
-            using var current = OpenVersion(guard.Target, guard.Path, guard.Hash, FileShare.Read);
+            using var current = VerifyVersion(guard.Target, guard.Path, guard.Hash, FileShare.Read);
         }
 
         Directory.CreateDirectory(EditorProjectPaths.Resolve(_root, TransactionDirectory));
@@ -111,7 +118,30 @@ internal sealed class EditorProjectTransaction : IDisposable
         {
             for (var index = 0; index < changes.Count; index++)
             {
-                WriteDurable(Staged(index), changes[index].After);
+                if (changes[index].After is { } next)
+                {
+                    WriteDurable(Staged(index), next);
+                }
+            }
+
+            // Keep the manifests that authorize custom paths through an interrupted rollback.
+            if (existingManifest.IsValueCreated)
+            {
+                var bytes = existingManifest.Value;
+                WriteDurable(JournalPath(BeforeManifest), bytes);
+                items[0] = items[0] with { UnchangedManifestHash = Hash(bytes) };
+            }
+            else if (views.IsValueCreated && manifest is not null)
+            {
+                if (manifest.Before is { } before)
+                {
+                    WriteDurable(JournalPath(BeforeManifest), before);
+                }
+
+                if (manifest.After is { } after)
+                {
+                    WriteDurable(JournalPath(AfterManifest), after);
+                }
             }
 
             var pending = JournalPath(PendingJournal);
@@ -121,48 +151,41 @@ internal sealed class EditorProjectTransaction : IDisposable
 
             for (var index = 0; index < items.Length; index++)
             {
-                // Allow our atomic replacement while preventing an in-place write to the open file.
-                using var current = OpenVersion(
-                    paths[index],
-                    items[index].Path,
-                    items[index].BeforeHash
-                );
-                File.Replace(Staged(index), paths[index], Before(index));
-                if (
-                    !items[index]
-                        .BeforeHash.Equals(HashFile(Before(index)), StringComparison.Ordinal)
-                )
-                {
-                    throw ChangedExternally(items[index].Path);
-                }
+                Apply(index, EditorProjectPaths.Resolve(_root, items[index].Path), items[index]);
             }
 
             // Hold the checked outputs and unchanged inputs through the commit point.
-            var guardedFiles = new List<FileStream>(items.Length + guarded.Length);
+            var checkedFiles = paths
+                .Zip(items, (target, item) => (item.Path, Target: target, Hash: item.AfterHash))
+                .Concat(guarded)
+                .ToArray();
+            var readHandles = new List<FileStream>(checkedFiles.Length);
             try
             {
-                for (var index = 0; index < items.Length; index++)
+                foreach (var file in checkedFiles)
                 {
-                    var item = items[index];
-                    guardedFiles.Add(
-                        OpenVersion(paths[index], item.Path, item.AfterHash, FileShare.Read)
-                    );
+                    if (file.Hash is { } hash)
+                    {
+                        readHandles.Add(OpenVersion(file.Target, file.Path, hash, FileShare.Read));
+                    }
                 }
 
-                foreach (var guard in guarded)
+                // There is no open handle for an absent file. Check absence at the commit point.
+                foreach (var file in checkedFiles)
                 {
-                    guardedFiles.Add(
-                        OpenVersion(guard.Target, guard.Path, guard.Hash, FileShare.Read)
-                    );
+                    if (file.Hash is null)
+                    {
+                        VerifyAbsent(file.Target, file.Path);
+                    }
                 }
 
                 File.Move(pending, JournalPath(CommittedJournal));
             }
             finally
             {
-                foreach (var guardedFile in guardedFiles)
+                foreach (var handle in readHandles)
                 {
-                    guardedFile.Dispose();
+                    handle.Dispose();
                 }
             }
         }
@@ -193,6 +216,32 @@ internal sealed class EditorProjectTransaction : IDisposable
         }
     }
 
+    private void Apply(int index, string target, JournalItem item)
+    {
+        // Allow our atomic replacement while preventing in-place writes to the open file.
+        using var current = VerifyVersion(target, item.Path, item.BeforeHash);
+        if (item.BeforeHash is null)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Move(Staged(index), EditorProjectPaths.Resolve(_root, item.Path));
+            return;
+        }
+
+        if (item.AfterHash is null)
+        {
+            File.Move(target, Before(index));
+        }
+        else
+        {
+            File.Replace(Staged(index), target, Before(index));
+        }
+
+        if (HashFile(Before(index)) != item.BeforeHash)
+        {
+            throw ChangedExternally(item.Path);
+        }
+    }
+
     private void Recover()
     {
         var transaction = EditorProjectPaths.Resolve(_root, TransactionDirectory);
@@ -205,13 +254,14 @@ internal sealed class EditorProjectTransaction : IDisposable
         if (File.Exists(pending))
         {
             var items = ReadJournal(pending);
-            var targets = ResolveTargets(items);
+            ResolveTargets(items, new Lazy<HashSet<string>>(() => RecoveryViewPaths(items)));
             var conflicts = new List<string>();
             for (var index = items.Length - 1; index >= 0; index--)
             {
                 try
                 {
-                    if (Restore(index, targets[index], items[index]))
+                    var target = EditorProjectPaths.Resolve(_root, items[index].Path);
+                    if (Restore(index, target, items[index]))
                     {
                         continue;
                     }
@@ -239,19 +289,52 @@ internal sealed class EditorProjectTransaction : IDisposable
 
     private bool Restore(int index, string target, JournalItem item)
     {
+        if (item.BeforeHash is null)
+        {
+            return RestoreCreation(index, target, item.Path, item.AfterHash!);
+        }
+
         var previous = Before(index);
         var staged = Staged(index);
         var previousHash = HashIfPresent(previous);
         if (previousHash is null)
         {
-            // Without a preimage, a consumed staged file may have already been replaced.
+            // A deletion without a moved preimage has not run. A replacement needs its stage.
+            if (item.AfterHash is null)
+            {
+                return true;
+            }
+
             return File.Exists(staged) || HashIfPresent(target) == item.BeforeHash;
         }
 
         var current = HashIfPresent(target);
         var restoring = JournalPath($"{index}.restore");
+        if (item.AfterHash is null)
+        {
+            if (current is null)
+            {
+                File.Move(previous, target);
+                return true;
+            }
+
+            if (current != previousHash)
+            {
+                return false;
+            }
+
+            File.Delete(previous);
+            return true;
+        }
+
         var displaced = JournalPath($"{index}.displaced");
         var displacedHash = HashIfPresent(displaced);
+        if (displacedHash == item.AfterHash && !File.Exists(restoring))
+        {
+            // Replace consumed the restoring file and kept the expected displaced postimage.
+            return true;
+        }
+
         if (displacedHash is not null && displacedHash != item.AfterHash)
         {
             if (current == previousHash && !File.Exists(JournalPath($"{index}.external")))
@@ -275,9 +358,7 @@ internal sealed class EditorProjectTransaction : IDisposable
             return false;
         }
 
-        // Keep the preimage until rollback finishes, so an interrupted rollback can be retried.
-        File.Delete(restoring);
-        File.Copy(previous, restoring);
+        CopyForRestore(previous, restoring);
         if (replacementFailedAfterBackup)
         {
             File.Move(restoring, target);
@@ -299,6 +380,63 @@ internal sealed class EditorProjectTransaction : IDisposable
         return true;
     }
 
+    private bool RestoreCreation(int index, string target, string relative, string afterHash)
+    {
+        if (File.Exists(Staged(index)))
+        {
+            return true;
+        }
+
+        var displaced = JournalPath($"{index}.displaced");
+        var displacedHash = HashIfPresent(displaced);
+        if (displacedHash == afterHash)
+        {
+            // An earlier attempt already rolled back the creation. Leave any new file alone.
+            return true;
+        }
+
+        var current = HashIfPresent(target);
+        if (displacedHash is not null)
+        {
+            if (current is null)
+            {
+                File.Move(displaced, target);
+            }
+
+            return false;
+        }
+
+        if (current is null)
+        {
+            return true;
+        }
+
+        if (current != afterHash)
+        {
+            return false;
+        }
+
+        using (OpenVersion(target, relative, afterHash))
+        {
+            File.Move(target, displaced);
+        }
+
+        if (HashFile(displaced) == afterHash)
+        {
+            return true;
+        }
+
+        File.Move(displaced, target);
+        return false;
+    }
+
+    // Keep the preimage until rollback finishes, so an interrupted rollback can be retried.
+    private static void CopyForRestore(string previous, string restoring)
+    {
+        File.Delete(restoring);
+        File.Copy(previous, restoring);
+    }
+
     private void RestoreDisplaced(
         int index,
         string target,
@@ -310,10 +448,40 @@ internal sealed class EditorProjectTransaction : IDisposable
     {
         // A program outside Deifinu replaced the path while rollback was starting.
         // Put its version back and leave both recovery copies for manual review.
-        File.Delete(restoring);
-        File.Copy(displaced, restoring);
+        CopyForRestore(displaced, restoring);
         using var file = OpenVersion(target, item.Path, previousHash);
         File.Replace(restoring, target, JournalPath($"{index}.external"));
+    }
+
+    private static FileStream? VerifyVersion(
+        string path,
+        string relative,
+        string? expectedHash,
+        FileShare sharing = FileShare.Read | FileShare.Delete
+    )
+    {
+        if (expectedHash is not null)
+        {
+            return OpenVersion(path, relative, expectedHash, sharing);
+        }
+
+        VerifyAbsent(path, relative);
+        return null;
+    }
+
+    private static void VerifyAbsent(string path, string relative)
+    {
+        try
+        {
+            File.GetAttributes(path);
+        }
+        catch (Exception exception)
+            when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return;
+        }
+
+        throw ChangedExternally(relative);
     }
 
     private static FileStream OpenVersion(
@@ -340,39 +508,20 @@ internal sealed class EditorProjectTransaction : IDisposable
         }
     }
 
-    private string[] ResolveTargets(IReadOnlyList<JournalItem> items)
+    private string[] ResolveTargets(
+        IReadOnlyList<JournalItem> items,
+        Lazy<HashSet<string>> viewPaths
+    )
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        IReadOnlyList<string>? viewPaths = null;
         return items
             .Select(item =>
             {
-                if (
-                    item?.Path is not { } path
-                    || path.Equals(".editor", StringComparison.OrdinalIgnoreCase)
-                    || path.StartsWith(".editor/", StringComparison.OrdinalIgnoreCase)
-                    || !(
-                        path == "bundle.json"
-                        || path.StartsWith("source/", StringComparison.Ordinal)
-                        || path.StartsWith("screens/", StringComparison.Ordinal)
-                        || path.StartsWith("reports/", StringComparison.Ordinal)
-                        || (viewPaths ??= EditorProject.ViewPaths(_root)).Contains(
-                            path,
-                            StringComparer.Ordinal
-                        )
-                    )
-                )
-                {
-                    throw new InvalidDataException(
-                        "A save entry must refer to a viewer or source file in the project."
-                    );
-                }
-
-                var target = EditorProjectPaths.Resolve(_root, path);
+                var target = ResolveTarget(item.Path, viewPaths);
                 if (!seen.Add(target))
                 {
                     throw new InvalidDataException(
-                        $"The project save contains a duplicate path: {path}."
+                        $"The project save contains a duplicate path: {item.Path}."
                     );
                 }
 
@@ -381,6 +530,71 @@ internal sealed class EditorProjectTransaction : IDisposable
             .ToArray();
     }
 
+    private string ResolveTarget(string path, Lazy<HashSet<string>> viewPaths)
+    {
+        if (
+            path is Manifest or ".editor/project.json" or EditorProjectHistory.RelativePath
+            || (
+                !path.Equals(".editor", StringComparison.OrdinalIgnoreCase)
+                && !path.StartsWith(".editor/", StringComparison.OrdinalIgnoreCase)
+                && (
+                    path.StartsWith("source/", StringComparison.Ordinal)
+                    || path.StartsWith("screens/", StringComparison.Ordinal)
+                    || path.StartsWith("reports/", StringComparison.Ordinal)
+                    || viewPaths.Value.Contains(path)
+                )
+            )
+        )
+        {
+            return EditorProjectPaths.Resolve(_root, path);
+        }
+
+        throw new InvalidDataException(
+            "A save entry must refer to a viewer, source, or editor state file in the project."
+        );
+    }
+
+    private HashSet<string> ExistingViewPaths() =>
+        EditorProject.ViewPaths(_root).ToHashSet(StringComparer.Ordinal);
+
+    private HashSet<string> RecoveryViewPaths(IReadOnlyList<JournalItem> items)
+    {
+        var manifest = items.FirstOrDefault(item => item.Path == Manifest);
+        if (manifest is null)
+        {
+            return items[0].UnchangedManifestHash is { } hash
+                ? ManifestViewPaths(ReadManifestSnapshot(BeforeManifest, hash))
+                : ExistingViewPaths();
+        }
+
+        return ManifestViewPaths(
+            ReadManifestSnapshot(BeforeManifest, manifest.BeforeHash),
+            ReadManifestSnapshot(AfterManifest, manifest.AfterHash)
+        );
+    }
+
+    private byte[]? ReadManifestSnapshot(string name, string? hash)
+    {
+        if (hash is null)
+        {
+            return null;
+        }
+
+        var bytes = EditorProject.ReadProjectJsonBytes(JournalPath(name));
+        if (Hash(bytes) != hash)
+        {
+            throw ChangedExternally(Manifest);
+        }
+
+        return bytes;
+    }
+
+    private static HashSet<string> ManifestViewPaths(params byte[]?[] manifests) =>
+        manifests
+            .OfType<byte[]>()
+            .SelectMany(EditorProject.ViewPaths)
+            .ToHashSet(StringComparer.Ordinal);
+
     private static JournalItem[] ReadJournal(string path)
     {
         using var stream = File.OpenRead(path);
@@ -388,7 +602,11 @@ internal sealed class EditorProjectTransaction : IDisposable
         if (
             items is not { Length: > 0 }
             || items.Any(item =>
-                item is null || !IsHash(item.BeforeHash) || !IsHash(item.AfterHash)
+                item?.Path is not { Length: > 0 }
+                || (item.BeforeHash is null && item.AfterHash is null)
+                || (item.BeforeHash is not null && !IsHash(item.BeforeHash))
+                || (item.AfterHash is not null && !IsHash(item.AfterHash))
+                || (item.UnchangedManifestHash is not null && !IsHash(item.UnchangedManifestHash))
             )
         )
         {
@@ -411,7 +629,11 @@ internal sealed class EditorProjectTransaction : IDisposable
                 (extension is ".stage" or ".before" or ".restore" or ".displaced" or ".external")
                 && int.TryParse(Path.GetFileNameWithoutExtension(name), out var index)
                 && index >= 0;
-            if (name is not (PreparingJournal or CommittedJournal) && !isStageFile)
+            if (
+                name
+                    is not (PreparingJournal or CommittedJournal or BeforeManifest or AfterManifest)
+                && !isStageFile
+            )
             {
                 throw new IOException(
                     "The editor found an unexpected file in its transaction directory."
@@ -444,7 +666,8 @@ internal sealed class EditorProjectTransaction : IDisposable
         {
             return HashFile(path);
         }
-        catch (FileNotFoundException)
+        catch (Exception exception)
+            when (exception is FileNotFoundException or DirectoryNotFoundException)
         {
             return null;
         }
@@ -456,7 +679,8 @@ internal sealed class EditorProjectTransaction : IDisposable
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
-    private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+    private static string? Hash(byte[]? bytes) =>
+        bytes is null ? null : Convert.ToHexString(SHA256.HashData(bytes));
 
     private static bool IsHash(string? value) =>
         value is { Length: 64 } && value.All(Uri.IsHexDigit);
@@ -469,5 +693,11 @@ internal sealed class EditorProjectTransaction : IDisposable
     // Keep the marker path in place so another process cannot acquire a different file for the same lock.
     public void Dispose() => _lock.Dispose();
 
-    private sealed record JournalItem(string Path, string BeforeHash, string AfterHash);
+    private sealed record JournalItem(
+        [property: JsonRequired] string Path,
+        [property: JsonRequired] string? BeforeHash,
+        [property: JsonRequired] string? AfterHash,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            string? UnchangedManifestHash = null
+    );
 }

@@ -6,6 +6,19 @@ const MAX_NODES = 2_000_000;
 const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const NAME_KEYS = new Set(["Tag", "ResourceList"]);
 
+function exceedsSourceLimit(source: string): boolean {
+  if (source.length > MAX_SOURCE_BYTES) return true;
+  // A surrogate pair becomes one four-byte code point. A lone surrogate becomes U+FFFD.
+  // Count without allocating a second copy, and without the browser's TextEncoder in native V8.
+  let bytes = 0;
+  for (const point of source) {
+    const first = point.charCodeAt(0);
+    bytes += point.length === 2 ? 4 : first < 0x80 ? 1 : first < 0x800 ? 2 : 3;
+    if (bytes > MAX_SOURCE_BYTES) return true;
+  }
+  return false;
+}
+
 function simaticVersion(source: string): string | undefined {
   let version: string | undefined;
   for (const rawLine of source.split(/\r\n|\n|\r/)) {
@@ -18,7 +31,7 @@ function simaticVersion(source: string): string | undefined {
 
 /** Read scalar spellings before interpreting the subset typed by the bundle producer. */
 export function parseSimaticMapping(source: string): YAMLMap {
-  if (source.length > MAX_SOURCE_BYTES || new TextEncoder().encode(source).length > MAX_SOURCE_BYTES) {
+  if (exceedsSourceLimit(source)) {
     throw new Error("SIMATIC SD source exceeds the 32 MiB file limit.");
   }
   if (simaticVersion(source) !== "2.0") throw new Error("Expected the SIMATIC SD header #Version: 2.0.");

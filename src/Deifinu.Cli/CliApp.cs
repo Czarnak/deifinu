@@ -34,9 +34,11 @@ public sealed class CliApp
           deifinu-cli project inspect <project.deifinu> [--screen <name-or-source-path>]
               [--kind screens|objects|tags|faceplates|scripts|lists|graphics]
           deifinu-cli edit apply <project.deifinu> --ops <batch.json> [--dry-run]
+          deifinu-cli edit undo <project.deifinu>
               Apply a batch to one screen. Use project inspect to get the screen name, source path and hash.
           deifinu-cli diff <project.deifinu> [--screen <name-or-source-path>]
           deifinu-cli check <project.deifinu> [--screen <name-or-source-path>]
+          deifinu-cli check <source.screen.hmi.yml>
           deifinu-cli describe item-type <VCI-object-type>
               List the catalogue properties and events for a WinCC Unified item type.
           deifinu-cli live devices --pid <process-id> [--project <path>] [--json]
@@ -151,6 +153,7 @@ public sealed class CliApp
             case CliCommandKind.ProjectCreate
             or CliCommandKind.ProjectInspect
             or CliCommandKind.ProjectApply
+            or CliCommandKind.ProjectUndo
             or CliCommandKind.ProjectDiff
             or CliCommandKind.ProjectCheck:
                 return _editorProjects.Run(command.Kind, command.ProjectOptions);

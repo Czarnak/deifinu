@@ -14,6 +14,16 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
     private const string Command = "edit screen-file";
     internal const string ScreenSuffix = ".screen.hmi.yml";
     internal const string TextSuffix = ".screen.TextLibrary.hmi.yml";
+    internal const string EventSuffix = ".screen.VirtualEventModule.hmi.js";
+    internal const string FontSuffix = ".screen.FontLibrary.hmi.yml";
+    internal const string TriggerSuffix = ".screen.VirtualTriggerModule.hmi.js";
+    internal static readonly string[] CompanionSuffixes =
+    [
+        TextSuffix,
+        EventSuffix,
+        FontSuffix,
+        TriggerSuffix,
+    ];
     private const int MaximumInputBytes = 32 * 1024 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal static readonly JsonSerializerOptions BridgeJson = new(JsonSerializerDefaults.Web);
@@ -42,8 +52,10 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             }
 
             var source = EditorFile.Read(inputPath);
-            var library = EditorFile.ReadIfPresent(inputPath[..^ScreenSuffix.Length] + TextSuffix);
-            hash = Fingerprint(source.Bytes, library?.Bytes);
+            var stem = inputPath[..^ScreenSuffix.Length];
+            var library = EditorFile.ReadIfPresent(stem + TextSuffix);
+            var eventModule = EditorFile.ReadIfPresent(stem + EventSuffix);
+            hash = Fingerprint(source.Bytes, library?.Bytes, eventModule?.Bytes);
             using var batch = JsonDocument.Parse(EditorFile.Read(options.BatchFile).Text);
             if (!IsValidBatch(batch.RootElement))
             {
@@ -61,12 +73,20 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             {
                 return Fail(
                     "stale_hash",
-                    "The source screen or its text library changed. Read it again before editing.",
+                    "The source screen, text library, or event module changed. Read it again before editing.",
                     hash
                 );
             }
 
-            var result = Edit(new BridgeRequest(source.Text, library?.Text, batch.RootElement));
+            var result = Edit(
+                new BridgeRequest(
+                    source.Text,
+                    library?.Text,
+                    batch.RootElement,
+                    eventModule?.Text,
+                    Path.GetFileName(stem)
+                )
+            );
             if (result?.Source is null || result.Diagnostics is null)
             {
                 return Fail("editor_failed", "The CLI editor returned an invalid response.", hash);
@@ -77,22 +97,45 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 return Report(Failure, [], hash, result.Diagnostics);
             }
 
-            if ((library is null) != (result.TextLibrary is null))
+            if (
+                (library is not null && result.TextLibrary is null)
+                || (eventModule is not null && result.EventModule is null)
+            )
             {
                 return Fail(
                     "editor_failed",
-                    "The CLI editor returned an unexpected text library.",
+                    "The CLI editor removed an existing screen companion.",
                     hash
                 );
             }
 
-            var changes = new List<string>(2);
+            var changes = new List<string>(3);
             var sourceOutput = source.WithText(result.Source, changes);
-            var libraryOutput = library?.WithText(result.TextLibrary!, changes);
-            var newHash = Fingerprint(sourceOutput.Bytes, libraryOutput?.Bytes);
+            var libraryOutput = CompanionOutput(
+                stem + TextSuffix,
+                library,
+                result.TextLibrary,
+                changes
+            );
+            var eventOutput = CompanionOutput(
+                stem + EventSuffix,
+                eventModule,
+                result.EventModule,
+                changes
+            );
+            var newHash = Fingerprint(sourceOutput.Bytes, libraryOutput?.Bytes, eventOutput?.Bytes);
             if (options.OutputDirectory is { } destination)
             {
-                WriteCopy(destination, sourceOutput, libraryOutput);
+                WriteCopy(
+                    destination,
+                    [
+                        sourceOutput,
+                        libraryOutput,
+                        eventOutput,
+                        EditorFile.ReadIfPresent(stem + FontSuffix),
+                        EditorFile.ReadIfPresent(stem + TriggerSuffix),
+                    ]
+                );
             }
 
             return Report(Success, changes, newHash, result.Diagnostics);
@@ -125,6 +168,57 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             BridgeJson
         ) ?? throw new InvalidOperationException("The CLI editor returned an invalid response.");
 
+    internal static BridgeResult ChangeIdentity(
+        string? oldName,
+        string newName,
+        EditorFile? source,
+        int width,
+        int height
+    ) =>
+        JsonSerializer.Deserialize<BridgeResult>(
+            EditorScriptHost.ChangeScreenIdentity(
+                JsonSerializer.Serialize(
+                    new
+                    {
+                        oldName,
+                        oldStem = source is null
+                            ? null
+                            : Path.GetFileName(source.Name[..^ScreenSuffix.Length]),
+                        newName,
+                        source = source?.Text,
+                        width,
+                        height,
+                    },
+                    BridgeJson
+                )
+            ),
+            BridgeJson
+        )
+        ?? throw new InvalidOperationException(
+            "The CLI editor returned an invalid screen identity."
+        );
+
+    internal static EditorFile? CompanionOutput(
+        string path,
+        EditorFile? previous,
+        string? text,
+        List<string> changes
+    )
+    {
+        if (previous is not null)
+            return text is null
+                ? throw new InvalidOperationException(
+                    "The editor removed an existing screen companion."
+                )
+                : previous.WithText(text, changes);
+        if (text is null)
+            return null;
+
+        var created = EditorFile.Create(path, text);
+        changes.Add(created.Name);
+        return created;
+    }
+
     internal static bool IsValidBatch(JsonElement batch) =>
         batch.ValueKind == JsonValueKind.Object
         && batch.TryGetProperty("screen", out var screen)
@@ -141,7 +235,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             )
         );
 
-    private void WriteCopy(string requestedPath, EditorFile source, EditorFile? library)
+    private void WriteCopy(string requestedPath, IReadOnlyList<EditorFile?> package)
     {
         var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(requestedPath));
         workspaces.RequireExternalOutputPath(destination);
@@ -160,14 +254,11 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         var stage = Directory.CreateDirectory(
             Path.Combine(parent, $".deifinu-edit-{Guid.NewGuid():N}")
         );
-        var stagedScreen = Path.Combine(stage.FullName, source.Name);
-        var stagedLibrary = library is null ? null : Path.Combine(stage.FullName, library.Name);
         try
         {
-            File.WriteAllBytes(stagedScreen, source.Bytes);
-            if (stagedLibrary is not null)
+            foreach (var file in package.OfType<EditorFile>())
             {
-                File.WriteAllBytes(stagedLibrary, library!.Bytes);
+                File.WriteAllBytes(Path.Combine(stage.FullName, file.Name), file.Bytes);
             }
 
             Directory.Move(stage.FullName, destination);
@@ -176,10 +267,9 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         {
             if (Directory.Exists(stage.FullName))
             {
-                File.Delete(stagedScreen);
-                if (stagedLibrary is not null)
+                foreach (var file in package.OfType<EditorFile>())
                 {
-                    File.Delete(stagedLibrary);
+                    File.Delete(Path.Combine(stage.FullName, file.Name));
                 }
 
                 Directory.Delete(stage.FullName);
@@ -188,13 +278,16 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
     }
 
     // Hash each stream separately to delimit the screen and its optional companion.
-    internal static string Fingerprint(byte[] source, byte[]? library)
+    internal static string Fingerprint(byte[] source, byte[]? library, byte[]? eventModule = null)
     {
         var sourceHash = SHA256.HashData(source);
+        var hash = library is null
+            ? sourceHash
+            : SHA256.HashData([.. sourceHash, .. SHA256.HashData(library)]);
         return Convert.ToHexStringLower(
-            library is null
-                ? sourceHash
-                : SHA256.HashData([.. sourceHash, .. SHA256.HashData(library)])
+            eventModule is null
+                ? hash
+                : SHA256.HashData([.. hash, 0x45, .. SHA256.HashData(eventModule)])
         );
     }
 
@@ -227,13 +320,18 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
     internal sealed record BridgeRequest(
         string Source,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TextLibrary,
-        JsonElement Batch
+        JsonElement Batch,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            string? EventModule = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            string? SourceStem = null
     );
 
     internal sealed record BridgeResult(
         string? Source,
         string? TextLibrary,
-        EditorDiagnostic[]? Diagnostics
+        EditorDiagnostic[]? Diagnostics,
+        string? EventModule = null
     );
 
     internal sealed record EditorDiagnostic(
@@ -249,6 +347,9 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
 
     internal sealed record EditorFile(string Name, byte[] Bytes, string Text, bool HasBom)
     {
+        public static EditorFile Create(string path, string text) =>
+            new(Path.GetFileName(path), Utf8.GetBytes(text), text, HasBom: false);
+
         public static EditorFile? ReadIfPresent(string path)
         {
             try

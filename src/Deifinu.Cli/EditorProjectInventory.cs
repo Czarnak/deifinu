@@ -36,6 +36,7 @@ internal static class EditorProjectInventory
                     candidate.View.Name,
                     candidate.SourcePath,
                     Hash = fingerprint(candidate),
+                    Origin = project.IsDraft(candidate) ? "draft" : "capture",
                     candidate.View.Width,
                     candidate.View.Height,
                 })
@@ -97,6 +98,51 @@ internal static class EditorProjectInventory
                 tag.Name.Equals(tagName, StringComparison.OrdinalIgnoreCase)
                 || tag.ExportName.Equals(tagName, StringComparison.OrdinalIgnoreCase)
             );
+
+    public static bool HasResource(EditorProject project, string kind, string value) =>
+        kind switch
+        {
+            "faceplate" => CapturedFaceplateLinks(project).ContainsKey(value),
+            "graphic" => Graphics(project)
+                .OfType<JsonObject>()
+                .Any(graphic =>
+                    EditorProject.String(graphic["name"]) is { } name
+                    && (name == value || "GraphicCollection." + name == value)
+                ),
+            "list" => HasResourceList(project, value),
+            _ => false,
+        };
+
+    public static Dictionary<string, VciFaceplateLink> CapturedFaceplateLinks(
+        EditorProject project
+    ) =>
+        Faceplates(project)
+            .OfType<JsonObject>()
+            .Select(faceplate =>
+                (
+                    Name: EditorProject.String(faceplate["containedType"]),
+                    Path: EditorProject.String(faceplate["path"]),
+                    Hash: EditorProject.String(faceplate["contentHash"])
+                )
+            )
+            .Where(item => item.Name is not null && item.Path is not null && item.Hash is not null)
+            .GroupBy(item => item.Name!, StringComparer.Ordinal)
+            .Where(group => group.Count() == 1)
+            .ToDictionary(
+                group => group.Key,
+                group => new VciFaceplateLink("resolved", group.Single().Path, group.Single().Hash),
+                StringComparer.Ordinal
+            );
+
+    private static bool HasResourceList(EditorProject project, string value)
+    {
+        var index = ReadIndex(project, "lists");
+        var withoutDefault = value.StartsWith("@Default.", StringComparison.Ordinal)
+            ? value[9..]
+            : value;
+        return (index?["textLists"] as JsonObject)?.ContainsKey(withoutDefault) == true
+            || (index?["graphicLists"] as JsonObject)?.ContainsKey(withoutDefault) == true;
+    }
 
     private static IEnumerable<object> Objects(
         EditorProjectScreen screen,
