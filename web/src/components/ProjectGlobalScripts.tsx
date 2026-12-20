@@ -9,17 +9,23 @@ type Inventory = Awaited<ReturnType<typeof inspectProjectGlobalScripts>>;
 type Script = Inventory["scripts"][number];
 type ScriptNotice = { message: string; path?: string };
 type Apply = (operation: GlobalScriptOperation, done: (notices: readonly ScriptNotice[]) => void) => void;
+type SelectScript = (path: string, notices: readonly ScriptNotice[]) => void;
+
+function formText(data: FormData, key: string): string {
+  const value = data.get(key);
+  return typeof value === "string" ? value : "";
+}
 
 function CreateScript({ inventory, busy, onApply, onSelect }: {
-  inventory: Inventory; busy: boolean; onApply: Apply; onSelect(path: string, notices: readonly ScriptNotice[]): void;
+  inventory: Inventory; busy: boolean; onApply: Apply; onSelect: SelectScript;
 }) {
   const directoriesId = useId();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const directory = String(data.get("directory") ?? "").trim();
-    const name = String(data.get("name") ?? "").trim();
-    const source = String(data.get("source") ?? "");
+    const directory = formText(data, "directory").trim();
+    const name = formText(data, "name").trim();
+    const source = formText(data, "source");
     onApply({ op: "createGlobalScript", directory, name, source }, (notices) =>
       onSelect(`${directory}/${name}.hmi.yml`, notices));
   }
@@ -39,7 +45,7 @@ function CreateScript({ inventory, busy, onApply, onSelect }: {
 }
 
 function EditScript({ script, busy, onApply, onSelect }: {
-  script: Script; busy: boolean; onApply: Apply; onSelect(path: string, notices: readonly ScriptNotice[]): void;
+  script: Script; busy: boolean; onApply: Apply; onSelect: SelectScript;
 }) {
   const [source, setSource] = useState(script.source);
   function saveSource(event: FormEvent<HTMLFormElement>) {
@@ -49,14 +55,14 @@ function EditScript({ script, busy, onApply, onSelect }: {
   function renameFunction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const from = String(data.get("from") ?? "");
-    const to = String(data.get("to") ?? "").trim();
+    const from = formText(data, "from");
+    const to = formText(data, "to").trim();
     onApply({ op: "renameGlobalFunction", path: script.path, from, to }, (notices) => onSelect(script.path, notices));
   }
   function renameScript(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const name = String(data.get("name") ?? "").trim();
+    const name = formText(data, "name").trim();
     const renamed = script.path.slice(0, script.path.lastIndexOf("/") + 1) + name + ".hmi.yml";
     onApply({ op: "renameGlobalScript", path: script.path, name }, (notices) => onSelect(renamed, notices));
   }
