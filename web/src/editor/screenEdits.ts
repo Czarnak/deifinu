@@ -1,7 +1,7 @@
 import { isAlias, isMap, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
 import { parseColor } from "../render/normalize/values";
 import { isResourceReference, validResourceReference } from "./importDiagnostics";
-import { applyObjectOperation, isObjectOperation, type ObjectEditOperation } from "./objectEdits";
+import { applyObjectOperation, isObjectOperation, isObjectOperationName, type ObjectEditOperation } from "./objectEdits";
 import { SourcePatches, sourceDocument, type EditValue } from "./sourcePatches";
 import { reject, StructuralEditError, StructuralYaml } from "./structuralYaml";
 
@@ -90,6 +90,13 @@ export function editScreen({ batch, sourceStem, ...originals }: ScreenEditInput)
   };
   for (const operation of batch.operations) {
     if (!isObjectOperation(operation)) {
+      if (isObjectOperationName(operation.op)) {
+        return { ...originals, diagnostics: [{
+          severity: "error", code: "invalid_operation", screen: batch.screen,
+          ...("item" in operation && { item: operation.item }),
+          message: "The object operation has invalid parameters.",
+        }] };
+      }
       scalarOperations.push(operation);
       continue;
     }

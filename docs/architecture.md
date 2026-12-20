@@ -453,6 +453,11 @@ from back to front), `createLayer` (`index`), `setLayerVisibility` (`layer`, `vi
 navigation, a handler body or an existing exported function. Use a null action to remove a binding.
 Some event signatures require an existing exported function.
 
+`moveItemBy` translates an object by integer `dx` and `dy` in its parent coordinate system.
+`resizeItem` takes `width` and `height` in the object's unrotated coordinate system, with optional
+`dx` and `dy` to move its origin. The editor uses these operations for pointer and keyboard changes.
+Arrow keys move by one pixel, Shift with an arrow moves by one grid step, and Ctrl with an arrow resizes.
+
 `project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]` creates a new editable
 folder. It keeps the viewer's bundle format and stores the original export under `.editor/baseline/`.
 `project inspect <project.deifinu>` returns the screen names, source paths and fingerprints. Use

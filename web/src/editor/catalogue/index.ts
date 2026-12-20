@@ -143,3 +143,7 @@ export const itemCatalogue: Readonly<Record<string, ItemDescription>> = Object.f
 export function getItemDescription(type: string): ItemDescription | undefined {
   return Object.hasOwn(itemCatalogue, type) ? itemCatalogue[type] : undefined;
 }
+
+export function supportsItemGeometry(type: string): boolean {
+  return getItemDescription(type)?.group === "base";
+}

@@ -1,3 +1,4 @@
+import { isGeometryInteger, type ItemGeometryOperation } from "./itemGeometryEdits";
 import type { EditValue } from "./sourcePatches";
 
 interface ItemTarget {
@@ -11,6 +12,7 @@ export type EventAction =
   | { kind: "existing"; functionName: string };
 
 export type ObjectEditOperation =
+  | ItemGeometryOperation
   | { op: "addItem"; type: string; name: string; layer?: string;
       set?: Record<string, EditValue | readonly string[]>; text?: Record<string, string> }
   | { op: "createLayer"; index: number }
@@ -26,7 +28,7 @@ export type ObjectEditOperation =
 
 const operationNames = new Set([
   "addItem", "createLayer", "setLayerVisibility", "groupItems", "copyItem", "renameItem",
-  "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent",
+  "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent", "moveItemBy", "resizeItem",
 ]);
 
 export function isObjectOperationName(op: unknown): boolean {
@@ -73,6 +75,11 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
     case "setLayerVisibility": return isName(layer) && typeof operation.visible === "boolean";
     case "groupItems": return isName(name) && Array.isArray(items) && items.length >= 2 &&
       items.every(isName) && new Set(items).size === items.length;
+    case "moveItemBy": return isName(item) && isGeometryInteger(operation.dx) && isGeometryInteger(operation.dy);
+    case "resizeItem": return isName(item) && isGeometryInteger(operation.width) && isGeometryInteger(operation.height) &&
+      operation.width >= 0 && operation.height >= 0 &&
+      (operation.dx === undefined || isGeometryInteger(operation.dx)) &&
+      (operation.dy === undefined || isGeometryInteger(operation.dy));
     case "copyItem":
     case "renameItem": return isName(item) && isName(name);
     case "deleteItem":

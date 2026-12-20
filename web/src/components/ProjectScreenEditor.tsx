@@ -1,16 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { OpenedBundle } from "../bundle";
 import { projectScreenRoots } from "../editor/projectScreenLifecycle";
 import type { ProjectScreenCommand } from "../editor/projectScreens";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenView } from "../generated/types";
-import { createLiveResolver } from "../render/bindings";
-import { TagStore } from "../render/bindings/tagStore";
-import { normalizeBundle } from "../render/normalize";
+import type { RenderPoint } from "../render/normalize";
 import { parseColor } from "../render/normalize/values";
-import { ScreenScene } from "../render/view/ScreenScene";
-import { buildViewScene, prepareBundleTagAliases } from "../render/view/scene";
-import { RenderViewport } from "./RenderViewport";
+import { ProjectObjectCanvas, type EditorItemTarget } from "./ProjectObjectCanvas";
+import { placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools, type Placement } from "./ProjectObjectTools";
 
 interface ScreenSelection {
   viewPath: string;
@@ -24,7 +21,7 @@ interface ScreenEditorProps {
   disabled: boolean;
   onSelect: (path: string) => void;
   onScreenCommand: (command: ProjectScreenCommand, onDone?: () => void) => void;
-  onEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[]) => void;
+  onEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[], onDone?: () => void) => void;
 }
 
 type ScreenForm = "create" | "copy" | "rename";
@@ -32,26 +29,6 @@ type ScreenForm = "create" | "copy" | "rename";
 function readName(form: HTMLFormElement): string {
   const value = new FormData(form).get("screenName");
   return typeof value === "string" ? value.trim() : "";
-}
-
-function ProjectScreenCanvas({ bundle, target }: { bundle: OpenedBundle; target: ScreenView }) {
-  const language = bundle.manifest.languages[0] ?? "";
-  const scene = useMemo(() => {
-    const model = normalizeBundle(bundle);
-    const screen = model.screens.find(({ sourcePath }) => sourcePath === target.sourcePath);
-    if (!screen) return undefined;
-    const resolver = createLiveResolver(new TagStore(bundle.tagTables, language), bundle.lists);
-    prepareBundleTagAliases(model, resolver);
-    return buildViewScene(screen, model, bundle.entries, undefined, { mode: "editor", visibility: new Map() }, {
-      resolver, scriptsRunning: false,
-    });
-  }, [bundle, language, target.sourcePath]);
-  if (!scene) return null;
-  return (
-    <RenderViewport width={target.width} height={target.height} overlay={null} compare={false}>
-      <ScreenScene scene={scene} language={language} selection={null} selectItem={() => {}} />
-    </RenderViewport>
-  );
 }
 
 function ScreenSettings({ screen, disabled, onEdit }: {
@@ -89,6 +66,11 @@ function ScreenSettings({ screen, disabled, onEdit }: {
 export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, onSelect, onScreenCommand, onEdit }: ScreenEditorProps) {
   const [form, setForm] = useState<ScreenForm | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  const canvas = useRef<HTMLDivElement>(null);
+  const [selection, setSelection] = useState<{ viewPath: string; object: EditorItemTarget } | null>(null);
+  const [placement, setPlacement] = useState<{ viewPath: string; tool: Placement } | null>(null);
+  const [grid, setGrid] = useState(10);
+  const [snap, setSnap] = useState(true);
   const screens = bundle.screens.flatMap((screen, index): ScreenSelection[] => {
     const viewPath = bundle.manifest.contents.screens[index];
     return viewPath ? [{ screen, viewPath }] : [];
@@ -96,6 +78,11 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
   const target = screens.find(({ viewPath }) => viewPath === selected) ?? screens[0];
   const screenRoots = projectScreenRoots(screens.map(({ screen }) => screen.sourcePath));
   const draft = target ? draftViews.has(target.viewPath) : false;
+  const objects = target ? projectObjects(target.screen) : [];
+  const object = selection && selection.viewPath === target?.viewPath
+    ? objects.find(({ target: item }) => item.item === selection.object.item && item.layer === selection.object.layer)
+    : undefined;
+  const tool = placement?.viewPath === target?.viewPath ? placement?.tool : undefined;
   const formHeading = form === "copy" ? "Copy screen" : form === "rename" ? "Rename screen" : "New screen";
 
   useEffect(() => {
@@ -120,6 +107,25 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
     }
   }
 
+  function selectObject(item: EditorItemTarget | null): void {
+    setSelection(item && target ? { viewPath: target.viewPath, object: item } : null);
+  }
+
+  function focusCanvas(): void {
+    canvas.current?.querySelector<HTMLElement>("[data-project-canvas]")?.focus();
+  }
+
+  function place(placementTool: Placement, point: RenderPoint): void {
+    if (!target) return;
+    const operations: ScreenEditOperation[] = target.screen.root.children.length ? [] : [{ op: "createLayer", index: 0 }];
+    operations.push(placeObject(placementTool, point));
+    onEdit(target, operations, () => {
+      setPlacement(null);
+      selectObject({ item: placementTool.name, layer: placementTool.layer || "Layer_0" });
+      focusCanvas();
+    });
+  }
+
   return (
     <div className="project-editor">
       <section className="project-editor__panel" aria-labelledby="project-screen-list">
@@ -132,7 +138,7 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
             {screens.map(({ screen, viewPath }) => (
               <li key={viewPath}>
                 <button type="button" disabled={disabled} aria-pressed={target?.viewPath === viewPath} title={screen.sourcePath}
-                  onClick={() => { setForm(null); onSelect(viewPath); }}>
+                  onClick={() => { setForm(null); setPlacement(null); onSelect(viewPath); }}>
                   {screen.name}
                 </button>
               </li>
@@ -157,9 +163,38 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
             </div>
           </form>
         )}
+        {objects.length > 0 && (
+          <>
+            <h3 id="project-object-list">Objects</h3>
+            <ul className="project-editor__screens project-editor__objects" aria-labelledby="project-object-list">
+              {objects.map(({ node, target: item, depth }) => (
+                <li key={node.id} style={{ marginInlineStart: `${depth * 0.65}rem` }}>
+                  <button type="button" disabled={disabled} aria-pressed={object?.node.id === node.id}
+                    title={`${item.layer} · ${node.objectType}`} onClick={() => { selectObject(item); focusCanvas(); }}>
+                    {item.item}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </section>
-      <div className="project-editor__canvas" aria-label="Screen canvas">
-        {target ? <ProjectScreenCanvas bundle={bundle} target={target.screen} /> : <p>No screens yet.</p>}
+      <div className="project-editor__canvas" ref={canvas}>
+        {target ? <>
+          <div className="project-editor__canvas-options">
+            <label><input type="checkbox" checked={snap} onChange={(event) => setSnap(event.currentTarget.checked)} /> Snap</label>
+            <label>Grid <input type="number" min={1} max={1000} step={1} value={grid}
+              onChange={(event) => {
+                const next = event.currentTarget.valueAsNumber;
+                if (Number.isInteger(next) && next >= 1 && next <= 1000) setGrid(next);
+              }} /> px</label>
+            {tool && <span role="status">Click the canvas or press Enter to place {tool.name}.</span>}
+          </div>
+          <ProjectObjectCanvas key={target.viewPath} bundle={bundle} target={target.screen}
+            selected={object?.target ?? null} select={selectObject} edit={(operations) => onEdit(target, operations)}
+            grid={grid} snap={snap} disabled={disabled} place={tool ? (point) => place(tool, point) : undefined}
+            cancelPlacement={() => setPlacement(null)} />
+        </> : <p>No screens yet.</p>}
       </div>
       <section className="project-editor__panel" aria-labelledby="project-screen-settings">
         <h3 id="project-screen-settings">Screen settings</h3>
@@ -176,6 +211,17 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
           {!draft && <p className="muted">Rename or delete this screen in TIA Portal.</p>}
           <ScreenSettings key={JSON.stringify([target.viewPath, target.screen.width, target.screen.height, target.screen.root.properties.BackColor])}
             screen={target.screen} disabled={disabled} onEdit={(operation) => onEdit(target, [operation])} />
+          <h3>Place object</h3>
+          <ProjectObjectTools key={target.viewPath} screen={target.screen} objects={objects} disabled={disabled} placing={Boolean(tool)}
+            onPlace={place} onArm={(nextTool) => {
+              setPlacement({ viewPath: target.viewPath, tool: nextTool });
+              focusCanvas();
+            }} onCancel={() => setPlacement(null)} />
+          {object && <>
+            <h3>{object.node.name}</h3>
+            <ProjectObjectSettings key={object.node.id} object={object} disabled={disabled}
+              onEdit={(operation) => onEdit(target, [operation])} />
+          </>}
         </>}
       </section>
     </div>

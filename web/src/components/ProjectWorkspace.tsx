@@ -179,10 +179,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     });
   }
 
-  function editScreen(current: OpenProject, screen: ScreenView, viewPath: string, operations: readonly ScreenEditOperation[]): void {
+  function editScreen(
+    current: OpenProject, screen: ScreenView, viewPath: string, operations: readonly ScreenEditOperation[], onDone?: () => void,
+  ): void {
     run(async () => {
       const edits = await planProjectScreenEdits(projectEntries(current.snapshot, current.changes), screen, viewPath, operations);
       await applyEdit(current, edits, viewPath);
+      onDone?.();
     });
   }
 
@@ -312,7 +315,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             <ProjectScreenEditor bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
               selected={project.selected} disabled={busy} onSelect={(selected) => setProject({ ...project, selected })}
               onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
-              onEdit={({ screen, viewPath }, operations) => editScreen(project, screen, viewPath, operations)} />
+              onEdit={({ screen, viewPath }, operations, onDone) => editScreen(project, screen, viewPath, operations, onDone)} />
           ) : <>
             {!editorWide && <p className="muted">Widen the window to edit screens.</p>}
             <BundleView state={project.preview} />

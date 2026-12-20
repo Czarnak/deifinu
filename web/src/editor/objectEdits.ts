@@ -1,7 +1,9 @@
 import { isMap, isPair, isScalar, parseDocument, visit, type Pair, type Scalar, type YAMLMap } from "yaml";
 import { getItemDescription, type ItemProperty } from "./catalogue";
 import { pcRuntimeCreationValues } from "./catalogue/pcRuntimeDefaults";
+import { appendFlowProperty } from "./flowYaml";
 import { validResourceReference, validateTiaName } from "./importDiagnostics";
+import { editItemGeometry } from "./itemGeometryEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
 import { writeItemEvent } from "./objectEvents";
 import { ObjectText } from "./objectText";
@@ -311,6 +313,13 @@ function edit(
     requireNewName(operation.name, names);
     const layer = layerAt(layers, operation.layer ?? "Layer_0");
     const newFields = newItemFields(operation, texts);
+    const items = mapAt(layer, "Items");
+    if (layer.flow || items?.flow) {
+      if (!items && layer.has("Items")) return reject("unsupported_yaml_layout", "The Items entry is not a mapping.");
+      return output(items
+        ? appendFlowProperty(yaml, items, operation.name, newFields)
+        : appendFlowProperty(yaml, layer, "Items", { [operation.name]: newFields }));
+    }
     const text = yaml.generate({ [operation.name]: newFields }, yaml.childIndent(layer, "Items"));
     return output(yaml.patch([yaml.appendTo(layer, "Items", text)]));
   }
@@ -343,6 +352,9 @@ function edit(
     return output(group(yaml, screen, eventModule, selection, operation.name));
   }
   const location = findItem(all, operation.item, operation.layer);
+  if (operation.op === "moveItemBy" || operation.op === "resizeItem") {
+    return output(editItemGeometry(yaml, location.item, location.type, operation));
+  }
   const children = location.type === "HmiGroup" ? descendants(all, location) : [];
   const itemNames = [location.name, ...children.map(({ name }) => name)];
   switch (operation.op) {
