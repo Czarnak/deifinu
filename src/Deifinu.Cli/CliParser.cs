@@ -15,6 +15,7 @@ public enum CliCommandKind
     LiveDevices,
     LiveProbeDefaults,
     LiveCompile,
+    EditScreenFile,
     Help,
     Invalid,
 }
@@ -26,7 +27,14 @@ public sealed record CliCommand(
     VciBundleOptions? BundleOptions = null,
     FaceplateOptions? FaceplateOptions = null,
     string? CompiledPath = null,
-    LiveOptions? LiveOptions = null
+    LiveOptions? LiveOptions = null,
+    ScreenFileOptions? ScreenFileOptions = null
+);
+
+public sealed record ScreenFileOptions(
+    string ScreenFile,
+    string BatchFile,
+    string? OutputDirectory
 );
 
 /// <summary>Which running TIA Portal to attach to; without a project path, the one it has open.</summary>
@@ -128,12 +136,51 @@ public static class CliParser
                 withDestination: false,
                 withSave: true
             ),
+            ["edit", "screen-file", .. var options] => new(
+                CliCommandKind.EditScreenFile,
+                ScreenFileOptions: ParseScreenFile(options)
+            ),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };
 
     private static bool IsPathArgument(string path) =>
         !string.IsNullOrWhiteSpace(path) && !path.StartsWith('-');
+
+    private static ScreenFileOptions? ParseScreenFile(string[] options)
+    {
+        if (options is not [var screen, ..] || !IsPathArgument(screen))
+        {
+            return null;
+        }
+
+        string? batch = null;
+        string? destination = null;
+        var dryRun = false;
+        for (var index = 1; index < options.Length; index++)
+        {
+            switch (options[index])
+            {
+                case "--ops" when batch is null && HasPath():
+                    batch = options[++index];
+                    break;
+                case "--out" when destination is null && HasPath():
+                    destination = options[++index];
+                    break;
+                case "--dry-run" when !dryRun:
+                    dryRun = true;
+                    break;
+                default:
+                    return null;
+            }
+
+            bool HasPath() => index + 1 < options.Length && IsPathArgument(options[index + 1]);
+        }
+
+        return batch is not null && dryRun == (destination is null)
+            ? new(screen, batch, destination)
+            : null;
+    }
 
     private static CliCommand ParseLive(CliCommandKind kind, IReadOnlyList<string> options)
     {

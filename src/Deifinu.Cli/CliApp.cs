@@ -26,6 +26,8 @@ public sealed class CliApp
           deifinu-cli faceplates add <registry-directory> <capture-directory>
           deifinu-cli faceplates list <registry-directory> [--json]
           deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
+          deifinu-cli edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)
+              Edit a copy of one exported VCI screen offline, including its text library if present.
           deifinu-cli live devices --pid <process-id> [--project <path>] [--json]
               Attach to a running TIA Portal (read only) and list its WinCC Unified devices.
           deifinu-cli live probe-defaults --pid <process-id> [--project <path>] --device <name>
@@ -60,6 +62,7 @@ public sealed class CliApp
     private readonly LiveBundleCommand _liveBundle;
     private readonly FaceplateCommands _faceplates;
     private readonly ProjectChangeCommands _projectChanges;
+    private readonly ScreenFileCommands _screenFiles;
 
     public CliApp(
         Func<DoctorResult> runDoctor,
@@ -79,6 +82,7 @@ public sealed class CliApp
         _liveBundle = new(workers, output, error, store, _vci);
         _faceplates = new(output, error, store);
         _projectChanges = new(workers, output, error, input, store);
+        _screenFiles = new(output, store);
     }
 
     public async Task<int> RunAsync(IReadOnlyList<string> args)
@@ -129,6 +133,8 @@ public sealed class CliApp
                 return await _projectChanges.ProbeDefaultsAsync(probe);
             case CliCommandKind.LiveCompile when command.LiveOptions is { } compile:
                 return await _projectChanges.CompileAsync(compile);
+            case CliCommandKind.EditScreenFile:
+                return _screenFiles.Run(command.ScreenFileOptions);
             case CliCommandKind.Help:
                 _output.WriteLine(Usage);
                 return Success;

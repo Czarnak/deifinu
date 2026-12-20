@@ -179,6 +179,43 @@ try {
     }
     & (Join-Path $PSScriptRoot 'verify-distribution.ps1') @distributionCheck
 
+    $editorProbe = Join-Path $context.StageRoot 'editor-smoke'
+    $null = [IO.Directory]::CreateDirectory($editorProbe)
+    $screen = Join-Path $editorProbe 'Example.screen.hmi.yml'
+    $ops = Join-Path $editorProbe 'operations.json'
+    $probeOutput = [IO.Directory]::CreateTempSubdirectory('deifinu-editor-smoke-')
+    $edited = Join-Path $probeOutput.FullName 'edited'
+    $editedScreen = Join-Path $edited 'Example.screen.hmi.yml'
+    $screenText = @'
+#Version: 2.0
+Screens:
+  Example:
+    ObjectType: HmiScreen
+    Layers:
+      Layer_0:
+        ObjectType: HmiLayerPart
+        Items:
+          Rectangle:
+            ObjectType: HmiRectangle
+            Left: 4 # Keep this comment
+'@
+    [IO.File]::WriteAllText($screen, $screenText)
+    [IO.File]::WriteAllText($ops, '{"screen":"Example","operations":[{"op":"moveItem","item":"Rectangle","left":17}]}')
+    $editorResult = Invoke-PackTool (Join-Path $context.MergedPayload 'deifinu-cli.exe') `
+        @('edit', 'screen-file', $screen, '--ops', $ops, '--out', $edited) | ConvertFrom-Json -AsHashtable
+    if ($editorResult['contract'] -cne '1.0' -or $editorResult['command'] -cne 'edit screen-file' -or
+        $editorResult['ok'] -ne $true -or $editorResult['hash'] -cnotmatch '^[0-9a-f]{64}$' -or
+        $null -eq $editorResult['changed'] -or $editorResult['changed'].Count -ne 1 -or
+        $editorResult['changed'][0] -cne 'Example.screen.hmi.yml' -or
+        [IO.File]::ReadAllText($screen) -cne $screenText -or
+        [IO.File]::ReadAllText($editedScreen) -cne $screenText.Replace('Left: 4', 'Left: 17')) {
+        throw 'The packaged CLI did not complete the screen editor smoke check.'
+    }
+    [IO.File]::Delete($editedScreen)
+    [IO.Directory]::Delete($edited)
+    $probeOutput.Delete()
+    Write-Host 'Verified the packaged CLI editor with ClearScript V8.'
+
     if (-not $StageOnly) {
         $packArguments = @{
             Context = $context

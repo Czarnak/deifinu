@@ -429,10 +429,20 @@ based on a stale value for a tag the simulator has changed, that write and subse
 same tag in the report are dropped. The simulator sends its current value back to the worker and
 applies the rest of the report.
 
-## Screen editor and agent CLI (planned)
+## Screen editor and agent CLI
 
-Milestone M6 adds an editor for WinCC Unified screens and CLI commands for AI agents. Nothing in this section is
-available yet. It records the decisions that the steps build on.
+Milestone M6 adds an editor for WinCC Unified screens and CLI commands for AI agents.
+
+The file-scoped command `edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)`
+accepts a UTF-8 VCI screen and reads its adjacent text library when present. It writes the resulting files
+into a new directory in one publication step. An empty batch copies the input files byte for byte. Its
+JSON response reports the changed filenames, the resulting fingerprint and any diagnostics.
+
+The batch names the `screen` and lists its `operations`. The current operations are `moveItem` with
+`left` and/or `top`, `setProperty` with `property` and `value`, `setText` with `text` and an optional
+`language`, and `bindTag` with `property` and `tag`. Each also takes an `item` name. `bindTag` retargets
+an existing direct binding and keeps its TIA metadata. Supply `expectHash` to guard an edit against
+changes since the last read. A dry run with an empty batch returns the current fingerprint.
 
 **Scope of the first public version:** screens with their elements, scripts and internal tags. Text and graphic lists,
 PLC tags, graphics, user data types and faceplate types must already exist in the TIA Portal project. Screens can use

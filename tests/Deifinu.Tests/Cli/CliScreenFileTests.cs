@@ -1,0 +1,149 @@
+using System.Text;
+using System.Text.Json;
+using Deifinu.Cli;
+using Deifinu.Tests.Core;
+using Xunit;
+
+namespace Deifinu.Tests.Cli;
+
+public sealed class CliScreenFileTests : IDisposable
+{
+    private const string ScreenFile = "Test.screen.hmi.yml";
+    private const string TextLibraryFile = "Test.screen.TextLibrary.hmi.yml";
+    private const string Source = """
+        #Version: 2.0
+        Screens:
+          Test:
+            ObjectType: HmiScreen
+            Layers:
+              Layer_0:
+                ObjectType: HmiLayerPart
+                Items:
+                  Button:
+                    ObjectType: HmiButton
+                    Left: 12 # Keep the comment
+                    Top: 20
+                    Text: TextLibrary.Text_1
+        """;
+    private const string TextLibrary = """
+        #Version: 2.0
+        TextLibraries:
+          TextLibrary:
+            DefaultLanguage: pl-PL
+            Languages: [pl-PL]
+            Entries:
+              Text_1:
+                ObjectType: HmiText
+                Text: [Łódź]
+        """;
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-screen-file-");
+    private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
+
+    [Fact]
+    public async Task EditCopiesThePairAndChangesOnlyTheRequestedValue()
+    {
+        var (input, library, ops, destination) = Prepare(
+            """{"screen":"Test","operations":[{"op":"moveItem","item":"Button","left":40}]}"""
+        );
+
+        using var report = await Run(0, input, "--out", destination, "--ops", ops);
+
+        Assert.True(report.RootElement.GetProperty("ok").GetBoolean());
+        var changed = Assert.Single(report.RootElement.GetProperty("changed").EnumerateArray());
+        Assert.Equal(ScreenFile, changed.GetString());
+        Assert.Equal(Utf8WithBom(Source), File.ReadAllBytes(input));
+        Assert.Equal(
+            Utf8WithBom(Source.Replace("Left: 12", "Left: 40", StringComparison.Ordinal)),
+            File.ReadAllBytes(Path.Combine(destination, ScreenFile))
+        );
+        Assert.Equal(
+            File.ReadAllBytes(library),
+            File.ReadAllBytes(Path.Combine(destination, TextLibraryFile))
+        );
+    }
+
+    [Fact]
+    public async Task EmptyBatchCopiesBothInputsByteForByte()
+    {
+        var (input, library, ops, destination) = Prepare("""{"screen":"Test","operations":[]}""");
+
+        using var report = await Run(0, input, "--ops", ops, "--out", destination);
+
+        Assert.Empty(report.RootElement.GetProperty("changed").EnumerateArray());
+        Assert.Matches("^[0-9a-f]{64}$", report.RootElement.GetProperty("hash").GetString()!);
+        Assert.Equal(
+            File.ReadAllBytes(input),
+            File.ReadAllBytes(Path.Combine(destination, ScreenFile))
+        );
+        Assert.Equal(
+            File.ReadAllBytes(library),
+            File.ReadAllBytes(Path.Combine(destination, TextLibraryFile))
+        );
+    }
+
+    [Fact]
+    public async Task StaleHashFailsWithoutAnOutputDirectory()
+    {
+        var (input, _, ops, destination) = Prepare(
+            $$"""{"screen":"Test","expectHash":"{{new string('0', 64)}}","operations":[]}"""
+        );
+
+        using var report = await Run(1, input, "--ops", ops, "--out", destination);
+
+        Assert.False(report.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Empty(report.RootElement.GetProperty("changed").EnumerateArray());
+        Assert.Equal("stale_hash", ErrorCode(report));
+        Assert.False(Directory.Exists(destination));
+    }
+
+    [Fact]
+    public async Task InvalidUsageStillReturnsTheEditorEnvelope()
+    {
+        using var report = await Run(2, "--ops");
+
+        Assert.False(report.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, report.RootElement.GetProperty("hash").ValueKind);
+        Assert.Equal("invalid_arguments", ErrorCode(report));
+    }
+
+    private (string Input, string Library, string Ops, string Destination) Prepare(string batch)
+    {
+        var input = Path.Combine(_root.FullName, ScreenFile);
+        var library = Path.Combine(_root.FullName, TextLibraryFile);
+        var ops = Path.Combine(_root.FullName, "ops.json");
+        File.WriteAllBytes(input, Utf8WithBom(Source));
+        File.WriteAllText(library, TextLibrary);
+        File.WriteAllText(ops, batch);
+        return (input, library, ops, Path.Combine(_root.FullName, "result"));
+    }
+
+    private async Task<JsonDocument> Run(int expectedExitCode, params string[] arguments)
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var cli = new CliApp(() => throw new InvalidOperationException(), _workers, output, error);
+        Assert.Equal(expectedExitCode, await cli.RunAsync(["edit", "screen-file", .. arguments]));
+        Assert.Empty(error.ToString());
+        Assert.Equal(0, _workers.Starts);
+        var report = JsonDocument.Parse(output.ToString());
+        Assert.Equal("1.0", report.RootElement.GetProperty("contract").GetString());
+        Assert.Equal("edit screen-file", report.RootElement.GetProperty("command").GetString());
+        return report;
+    }
+
+    private static string? ErrorCode(JsonDocument report) =>
+        Assert
+            .Single(report.RootElement.GetProperty("diagnostics").EnumerateArray())
+            .GetProperty("code")
+            .GetString();
+
+    private static byte[] Utf8WithBom(string source) =>
+        [.. Encoding.UTF8.Preamble, .. Encoding.UTF8.GetBytes(source.ReplaceLineEndings("\r\n"))];
+
+    public void Dispose()
+    {
+        _workers.Dispose();
+        _root.Delete(recursive: true);
+    }
+}

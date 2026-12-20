@@ -1,0 +1,276 @@
+import { isAlias, isMap, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
+import { SourcePatches, sourceDocument, type EditValue } from "./sourcePatches";
+
+interface ItemTarget {
+  item: string;
+  layer?: string;
+}
+
+export type ScreenEditOperation = ItemTarget & (
+  | { op: "moveItem"; left?: number; top?: number }
+  | { op: "setProperty"; property: string; value: EditValue }
+  | { op: "setText"; property?: "Text"; language?: string; text: string }
+  | { op: "bindTag"; property: string; tag: string }
+);
+
+export interface ScreenEditInput {
+  source: string;
+  textLibrary?: string;
+  batch: { screen: string; operations: readonly ScreenEditOperation[] };
+}
+
+export interface ScreenEditDiagnostic {
+  severity: "error" | "warning";
+  code: string;
+  screen?: string;
+  item?: string;
+  property?: string;
+  message: string;
+  value?: unknown;
+  suggestion?: string;
+}
+
+export interface ScreenEditResult {
+  source: string;
+  textLibrary?: string;
+  diagnostics: ScreenEditDiagnostic[];
+}
+
+type ScreenDocument = ReturnType<typeof sourceDocument>;
+type EditError = Omit<ScreenEditDiagnostic, "severity" | "screen" | "item">;
+
+const editableTypes = new Set([
+  "HmiRectangle", "HmiCircle", "HmiEllipse", "HmiLine", "HmiPolyline", "HmiPolygon",
+  "HmiCircularArc", "HmiEllipticalArc", "HmiCircleSegment", "HmiEllipseSegment", "HmiTextItem",
+  "HmiTextBox", "HmiIOField", "HmiSymbolicIOField", "HmiButton", "HmiGraphicView", "HmiFaceplateContainer",
+  "HmiGroup", "HmiScreenWindow",
+]);
+const centeredTypes = new Set([
+  "HmiCircle", "HmiEllipse", "HmiCircularArc", "HmiEllipticalArc", "HmiCircleSegment", "HmiEllipseSegment",
+]);
+
+function parseSource(source: string): ScreenDocument | undefined {
+  try {
+    const document = sourceDocument(source);
+    return document.errors.length ? undefined : document;
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
+}
+
+function mapValue(value: unknown): YAMLMap | undefined {
+  return isMap(value) ? value : undefined;
+}
+
+function scalarValue(map: YAMLMap | undefined, key: string): Scalar | undefined {
+  const value = map?.get(key, true);
+  return isScalar(value) ? value : undefined;
+}
+
+/** Apply a validated operation batch to the original VCI text. Both files roll back on error. */
+export function editScreen({ source, textLibrary, batch }: ScreenEditInput): ScreenEditResult {
+  const originals = { source, ...(textLibrary === undefined ? {} : { textLibrary }) };
+  const fail = (error: EditError, item?: string): ScreenEditResult => ({
+    ...originals,
+    diagnostics: [{ severity: "error", screen: batch.screen, ...(item === undefined ? {} : { item }), ...error }],
+  });
+  const document = parseSource(source);
+  if (!document) return fail({ code: "invalid_screen_file", message: "The screen file is not valid YAML." });
+  const screen = mapValue(document.getIn(["Screens", batch.screen], true));
+  if (!screen || screen.get("ObjectType") !== "HmiScreen") {
+    return fail({ code: "screen_not_found", message: "No screen with this name exists in the source file." });
+  }
+  if (!batch.operations.length) return { ...originals, diagnostics: [] };
+  if (usesAliases(document)) {
+    return fail({ code: "aliased_screen", message: "This screen uses YAML aliases and cannot be edited in place." });
+  }
+
+  const edits = new SourcePatches(source);
+  const textDocument = textLibrary === undefined ? undefined : parseSource(textLibrary);
+  const textEdits = textLibrary === undefined ? undefined : new SourcePatches(textLibrary);
+  const items = indexItems(screen);
+  for (const operation of batch.operations) {
+    const matching = (items.get(operation.item) ?? []).filter(({ layer }) =>
+      operation.layer === undefined || layer === operation.layer);
+    if (matching.length !== 1) {
+      const error = matching.length
+        ? { code: "ambiguous_item", message: "Several objects have this name.", suggestion: "Supply the layer key to identify the object." }
+        : { code: "item_not_found", message: "No object with this name exists in the requested screen or layer." };
+      return fail(error, operation.item);
+    }
+    const item = matching[0]!.item;
+    if (!editableTypes.has(String(item.get("ObjectType")))) {
+      return fail({ code: "locked_item", message: "This object type is read-only in the editor." }, operation.item);
+    }
+
+    let error: EditError | undefined;
+    switch (operation.op) {
+      case "moveItem":
+        if (operation.left !== undefined) error = moveAxis(edits, item, "Left", operation.left);
+        if (!error && operation.top !== undefined) error = moveAxis(edits, item, "Top", operation.top);
+        break;
+      case "setProperty":
+        error = setProperty(edits, item, operation.property, operation.value);
+        break;
+      case "setText":
+        error = setText(document, item, operation, edits, textDocument, textEdits);
+        break;
+      case "bindTag":
+        error = bindTag(edits, item, operation.property, operation.tag);
+        break;
+    }
+    if (error) return fail(error, operation.item);
+  }
+
+  const updated = edits.finish();
+  const updatedTexts = textEdits?.finish();
+  if ((updated !== source && !parseSource(updated)) || (
+    updatedTexts !== undefined && updatedTexts !== textLibrary && !parseSource(updatedTexts)
+  )) {
+    return fail({ code: "invalid_edited_source", message: "The edited files would not be valid YAML." });
+  }
+  return { source: updated, ...(updatedTexts === undefined ? {} : { textLibrary: updatedTexts }), diagnostics: [] };
+}
+
+function indexItems(screen: YAMLMap): Map<string, { layer: string; item: YAMLMap }[]> {
+  const index = new Map<string, { layer: string; item: YAMLMap }[]>();
+  const layers = mapValue(screen.get("Layers", true));
+  if (!layers) return index;
+  for (const pair of layers.items) {
+    if (!isScalar(pair.key) || typeof pair.key.value !== "string") continue;
+    const layer = pair.key.value;
+    const layerItems = mapValue(mapValue(pair.value)?.get("Items", true));
+    if (!layerItems) continue;
+    const pending = [layerItems];
+    while (pending.length) {
+      for (const child of pending.pop()!.items) {
+        if (!isScalar(child.key) || typeof child.key.value !== "string" || !isMap(child.value)) continue;
+        const [name, item] = [child.key.value, child.value];
+        const existing = index.get(name);
+        if (existing) existing.push({ layer, item });
+        else index.set(name, [{ layer, item }]);
+        const children = item.get("ObjectType") === "HmiGroup" ? mapValue(item.get("Items", true)) : undefined;
+        if (children) pending.push(children);
+      }
+    }
+  }
+  return index;
+}
+
+function setScalar(edits: SourcePatches, item: YAMLMap, property: string, value: EditValue): EditError | undefined {
+  const node = scalarValue(item, property);
+  if (!node) return { code: "property_not_found", property, message: "This object has no editable scalar with this property key." };
+  return edits.replace(node, value) ? undefined
+    : { code: "property_not_editable", property, message: "This property's YAML form cannot be edited in place." };
+}
+
+function moveAxis(edits: SourcePatches, item: YAMLMap, property: "Left" | "Top", position: number): EditError | undefined {
+  if (!centeredTypes.has(String(item.get("ObjectType"))) || (!item.has("CenterX") && !item.has("CenterY"))) {
+    return setScalar(edits, item, property, position);
+  }
+  // The arc and ellipse use the bounding box of the full ellipse in the screen projector.
+  const axis = property === "Left" ? "X" : "Y";
+  const rawRadius = edits.value(scalarValue(item, `Radius${axis}`) ?? scalarValue(item, "Radius"));
+  const radius = typeof rawRadius === "number" || typeof rawRadius === "string" ? Number(rawRadius) : NaN;
+  if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(position + radius)) {
+    return { code: "invalid_geometry", property, message: "The centered shape has no valid radius on this axis." };
+  }
+  return setScalar(edits, item, `Center${axis}`, position + radius);
+}
+
+function setProperty(edits: SourcePatches, item: YAMLMap, property: string, value: EditValue): EditError | undefined {
+  if (property === "ObjectType" || property === "Name") {
+    return { code: "read_only_property", property, message: "This property identifies the object and cannot be changed here." };
+  }
+  if (property === "Text") {
+    return { code: "use_set_text", property, message: "Use setText to change the object's text." };
+  }
+  return setScalar(edits, item, property, value);
+}
+
+function bindTag(edits: SourcePatches, item: YAMLMap, property: string, tag: string): EditError | undefined {
+  const dynamics = mapValue(item.get("Dynamics", true));
+  const matches = (dynamics?.items ?? []).flatMap(({ key, value }) => {
+    const dynamic = mapValue(value);
+    const target = dynamic?.get("Property");
+    return dynamic && (target === property || (target === undefined && isScalar(key) && key.value === property))
+      ? [dynamic] : [];
+  });
+  if (matches.length > 1) {
+    return { code: "ambiguous_binding", property, message: "Several dynamics target this property." };
+  }
+  const binding = matches[0];
+  if (!binding) {
+    return { code: "binding_not_found", property, message: "This property has no existing tag binding to retarget." };
+  }
+  const indirect = binding.get("Indirect");
+  if (binding.get("ObjectType") !== "HmiTagDynamic" ||
+      (indirect !== undefined && indirect !== false && indirect !== "False" && indirect !== "false")) {
+    return { code: "unsupported_binding", property, message: "This property does not have a supported direct tag binding." };
+  }
+  const error = setScalar(edits, binding, "Tag", tag);
+  return error ? { ...error, property } : undefined;
+}
+
+function usesAliases(document: ScreenDocument): boolean {
+  let aliases = false;
+  visit(document, (_key, node) => {
+    if (!isAlias(node)) return;
+    aliases = true;
+    return visit.BREAK;
+  });
+  return aliases;
+}
+
+function isSharedText(document: ScreenDocument, reference: string): boolean {
+  let count = 0;
+  visit(document, (_key, node) => {
+    if (isScalar(node) && node.value === reference && ++count > 1) return visit.BREAK;
+  });
+  return count > 1;
+}
+
+function setText(
+  document: ScreenDocument,
+  item: YAMLMap,
+  operation: Extract<ScreenEditOperation, { op: "setText" }>,
+  edits: SourcePatches,
+  textDocument: ScreenDocument | undefined,
+  textEdits: SourcePatches | undefined,
+): EditError | undefined {
+  const property = "Text";
+  const raw = scalarValue(item, property);
+  if (!raw) return { code: "property_not_found", property, message: "This object has no editable Text property." };
+  const reference = typeof raw.value === "string" ? /^TextLibrary\.(.+)$/u.exec(raw.value) : null;
+  if (!reference) {
+    if (operation.language !== undefined) {
+      return { code: "inline_text_language", property, message: "An inline Text value has no language slots." };
+    }
+    if (operation.text.startsWith("TextLibrary.")) {
+      return { code: "invalid_inline_text", property, message: "This value would be interpreted as a text library reference." };
+    }
+    return setScalar(edits, item, property, operation.text);
+  }
+  if (!textDocument || !textEdits || usesAliases(textDocument)) {
+    return { code: "text_library_unavailable", property, message: "Supply the screen's valid, unaliased text library." };
+  }
+  const library = mapValue(textDocument.getIn(["TextLibraries", "TextLibrary"], true));
+  const languages = library?.get("Languages", true);
+  const entries = mapValue(library?.get("Entries", true));
+  const translations = mapValue(entries?.get(reference[1]!, true))?.get("Text", true);
+  if (!isSeq(languages) || !isSeq(translations) || languages.items.length !== translations.items.length) {
+    return { code: "invalid_text_library_entry", property, message: "The text entry and its language slots do not match." };
+  }
+  const language = operation.language ?? library?.get("DefaultLanguage");
+  const slots = languages.items.flatMap((slot, index) => isScalar(slot) && slot.value === language ? [index] : []);
+  const target = slots.length === 1 ? translations.items[slots[0]!] : undefined;
+  if (typeof language !== "string" || !isScalar(target)) {
+    return { code: "text_language_not_found", property, message: "There is no unique text slot for the requested or default language." };
+  }
+  if (target.value !== operation.text && isSharedText(document, reference[0])) {
+    return { code: "shared_text_reference", property, message: "This text entry is shared by several references on the screen." };
+  }
+  return textEdits.replace(target, operation.text) ? undefined
+    : { code: "property_not_editable", property, message: "This translation's YAML form cannot be edited in place." };
+}

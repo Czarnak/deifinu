@@ -1,0 +1,60 @@
+using Microsoft.ClearScript;
+using Microsoft.ClearScript.V8;
+
+namespace Deifinu.Cli;
+
+/// <summary>Runs the bundled editor with only a JSON string crossing into JavaScript.</summary>
+internal static class EditorScriptHost
+{
+    private static readonly Lazy<string> EditorScript = new(ReadEditorScript);
+
+    public static string EditScreen(string requestJson)
+    {
+        try
+        {
+            using var engine = new V8ScriptEngine();
+            engine.Execute("editor-cli.js", EditorScript.Value);
+            if (
+                engine.Evaluate("DeifinuEditor.editScreenJson") is ScriptObject edit
+                && edit.Invoke(false, requestJson) is string result
+            )
+                return result;
+
+            throw new InvalidOperationException(
+                "The bundled CLI editor returned an invalid response."
+            );
+        }
+        catch (Exception exception)
+            when (exception
+                    is FileLoadException
+                        or FileNotFoundException
+                        or DllNotFoundException
+                        or BadImageFormatException
+                        or PlatformNotSupportedException
+                        or TypeInitializationException
+            )
+        {
+            throw new InvalidOperationException(
+                "The CLI editor could not start. Reinstall Deifinu for Windows x64."
+            );
+        }
+        catch (ScriptEngineException)
+        {
+            throw new InvalidOperationException(
+                "The CLI editor encountered an unexpected error while processing the edit."
+            );
+        }
+    }
+
+    private static string ReadEditorScript()
+    {
+        using var stream = typeof(EditorScriptHost).Assembly.GetManifestResourceStream(
+            "Deifinu.Cli.EditorScript.js"
+        )
+            ?? throw new InvalidOperationException(
+                "The CLI editor bundle is missing. Rebuild or reinstall Deifinu."
+            );
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+}
