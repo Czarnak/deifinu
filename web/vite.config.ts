@@ -2,7 +2,9 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { fileURLToPath } from "node:url";
 import { auditWebDistribution } from "./scripts/distributionAudit.ts";
+import { capturePolicy } from "./src/capture/capturePolicy.ts";
 import { scriptPolicy } from "./src/scripts/scriptPolicy.ts";
 
 const packageMetadata = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as {
@@ -35,10 +37,13 @@ export default defineConfig({
     apply: "build",
     transformIndexHtml: {
       order: "pre",
-      handler: () => [
+      handler: (_html, context) => [
         {
           tag: "meta",
-          attrs: { "http-equiv": "Content-Security-Policy", content: scriptPolicy },
+          attrs: {
+            "http-equiv": "Content-Security-Policy",
+            content: context.path === "/render.html" ? capturePolicy : scriptPolicy,
+          },
           injectTo: "head-prepend",
         },
         {
@@ -53,6 +58,12 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    rolldownOptions: {
+      input: {
+        viewer: fileURLToPath(new URL("./index.html", import.meta.url)),
+        render: fileURLToPath(new URL("./render.html", import.meta.url)),
+      },
+    },
   },
   test: {
     environment: "node",

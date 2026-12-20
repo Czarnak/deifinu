@@ -147,7 +147,8 @@ internal sealed class TiaLiveBridge(
                     var document = VciSessionDocument.ReadLive(
                         export.WorkspacePath,
                         attached.ProjectPath,
-                        export.AvailableScreens.Select(screen => screen.Name).ToArray()
+                        export.AvailableScreens.Select(screen => screen.Name).ToArray(),
+                        known?.TypeIdentifier
                     );
                     var workspace = PublishWorkspace(
                         document,

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.HostMessages;
 using Deifinu.Core.Worker;
@@ -26,6 +28,24 @@ public sealed class CliApp
           deifinu-cli faceplates add <registry-directory> <capture-directory>
           deifinu-cli faceplates list <registry-directory> [--json]
           deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
+          deifinu-cli edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)
+              Edit a copy of one exported VCI screen offline, including its text library if present.
+          deifinu-cli project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]
+          deifinu-cli project inspect <project.deifinu> [--screen <name-or-source-path>]
+              [--kind screens|objects|tags|faceplates|scripts|lists|graphics]
+          deifinu-cli edit apply <project.deifinu> --ops <batch.json> [--dry-run]
+          deifinu-cli edit undo <project.deifinu>
+              Apply a batch to one screen. Use project inspect to get the screen name, source path and hash.
+          deifinu-cli diff <project.deifinu> [--screen <name-or-source-path>]
+          deifinu-cli check <project.deifinu> [--screen <name-or-source-path>]
+          deifinu-cli check <source.screen.hmi.yml>
+          deifinu-cli render <project.deifinu> --screen <name-or-source-path> --out <new-image.png>
+          deifinu-cli tia plan <project.deifinu> --target-export <folder> --device <path>
+              --out <new-plan.json> [--screen <name-or-source-path>]
+          deifinu-cli tia verify <approved-handoff-folder> --target-export <fresh-folder>
+          deifinu-cli tia verify <expected.screen.hmi.yml> --actual <fresh.screen.hmi.yml>
+          deifinu-cli describe item-type <VCI-object-type>
+              List the catalogue properties and events for a WinCC Unified item type.
           deifinu-cli live devices --pid <process-id> [--project <path>] [--json]
               Attach to a running TIA Portal (read only) and list its WinCC Unified devices.
           deifinu-cli live probe-defaults --pid <process-id> [--project <path>] --device <name>
@@ -60,6 +80,11 @@ public sealed class CliApp
     private readonly LiveBundleCommand _liveBundle;
     private readonly FaceplateCommands _faceplates;
     private readonly ProjectChangeCommands _projectChanges;
+    private readonly ScreenFileCommands _screenFiles;
+    private readonly EditorProjectCommands _editorProjects;
+    private readonly RenderScreenCommands _renderer;
+    private readonly TiaPlanCommands _tiaPlan;
+    private readonly TiaVerifyCommands _tiaVerify;
 
     public CliApp(
         Func<DoctorResult> runDoctor,
@@ -79,6 +104,11 @@ public sealed class CliApp
         _liveBundle = new(workers, output, error, store, _vci);
         _faceplates = new(output, error, store);
         _projectChanges = new(workers, output, error, input, store);
+        _screenFiles = new(output, store);
+        _editorProjects = new(output, store);
+        _renderer = new(output, store);
+        _tiaPlan = new(output, store);
+        _tiaVerify = new(output);
     }
 
     public async Task<int> RunAsync(IReadOnlyList<string> args)
@@ -129,12 +159,107 @@ public sealed class CliApp
                 return await _projectChanges.ProbeDefaultsAsync(probe);
             case CliCommandKind.LiveCompile when command.LiveOptions is { } compile:
                 return await _projectChanges.CompileAsync(compile);
+            case CliCommandKind.EditScreenFile:
+                return _screenFiles.Run(command.ScreenFileOptions);
+            case CliCommandKind.ProjectCreate
+            or CliCommandKind.ProjectInspect
+            or CliCommandKind.ProjectApply
+            or CliCommandKind.ProjectUndo
+            or CliCommandKind.ProjectDiff
+            or CliCommandKind.ProjectCheck:
+                return _editorProjects.Run(command.Kind, command.ProjectOptions);
+            case CliCommandKind.RenderScreen:
+                return await _renderer.RunAsync(command.RenderOptions);
+            case CliCommandKind.TiaPlan:
+                return _tiaPlan.Run(command.TiaPlanOptions);
+            case CliCommandKind.TiaVerify:
+                return _tiaVerify.Run(command.TiaVerifyOptions);
+            case CliCommandKind.DescribeItemType:
+                return DescribeItemType(command.ItemType);
             case CliCommandKind.Help:
                 _output.WriteLine(Usage);
                 return Success;
             default:
                 _error.WriteLine(Usage);
                 return UsageError;
+        }
+    }
+
+    private int DescribeItemType(string? itemType)
+    {
+        if (itemType is null)
+        {
+            return Report(
+                UsageError,
+                diagnostic: new(
+                    "error",
+                    "invalid_arguments",
+                    "Use describe item-type <VCI-object-type>."
+                )
+            );
+        }
+
+        try
+        {
+            using var description = JsonDocument.Parse(EditorScriptHost.DescribeItemType(itemType));
+            return description.RootElement.ValueKind switch
+            {
+                JsonValueKind.Object => Report(Success, description.RootElement),
+                JsonValueKind.Null => Report(
+                    Failure,
+                    diagnostic: new(
+                        "error",
+                        "unknown_item_type",
+                        "Choose a VCI object type from the catalogue, such as HmiButton."
+                    )
+                ),
+                _ => Report(
+                    Failure,
+                    diagnostic: new(
+                        "error",
+                        "editor_failed",
+                        "The CLI editor returned an invalid item description."
+                    )
+                ),
+            };
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Report(Failure, diagnostic: new("error", "editor_failed", exception.Message));
+        }
+        catch (JsonException)
+        {
+            return Report(
+                Failure,
+                diagnostic: new(
+                    "error",
+                    "editor_failed",
+                    "The CLI editor returned an invalid item description."
+                )
+            );
+        }
+
+        int Report(
+            int exitCode,
+            JsonElement? data = null,
+            ScreenFileCommands.EditorDiagnostic? diagnostic = null
+        )
+        {
+            _output.WriteLine(
+                ProtocolJson.Serialize(
+                    new
+                    {
+                        contract = "1.0",
+                        command = "describe item-type",
+                        ok = exitCode == Success,
+                        changed = Array.Empty<string>(),
+                        hash = (string?)null,
+                        diagnostics = diagnostic is null ? [] : new[] { diagnostic },
+                        data,
+                    }
+                )
+            );
+            return exitCode;
         }
     }
 }

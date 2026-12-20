@@ -59,6 +59,10 @@ public sealed class VciSessionDocumentTests : IDisposable
             File.ReadAllBytes(Path.Combine(output, "bundle.json"))
         );
         var contents = VciBundleAssertions.AssertProductManifest(manifest.RootElement);
+        Assert.Equal(
+            JsonValueKind.Null,
+            manifest.RootElement.GetProperty("source").GetProperty("deviceType").ValueKind
+        );
         var screen = Assert.Single(contents.GetProperty("screens").EnumerateArray()).GetString()!;
         var source = Assert.Single(contents.GetProperty("sources").EnumerateArray()).GetString()!;
         Assert.Contains(screen, result.Entries);
@@ -225,6 +229,44 @@ public sealed class VciSessionDocumentTests : IDisposable
     }
 
     private string Workspace => Path.Combine(_temp.FullName, "workspace");
+
+    [Theory]
+    [InlineData("OrderNumber:6AV2 155-xxxxx-xxxx/21.0.1.0", "PcRuntime")]
+    [InlineData("OrderNumber:6AV2 155-xxxxx-xxxx", "PcRuntime")]
+    [InlineData("System:Device.PC", "PcRuntime")]
+    [InlineData("OrderNumber:6AV2 155-xxxxx-xxxx/unknown", null)]
+    [InlineData("OrderNumber:6AV2 155-1EW02-5AA0/21.0.1.0", null)]
+    [InlineData("OrderNumber:6AV2 128-3GB06-0AXx/21.0.1.0", null)]
+    [InlineData(null, null)]
+    public void LiveBundleReportsOnlyPositivelyIdentifiedPcRuntime(
+        string? identifier,
+        string? expectedType
+    )
+    {
+        Screen("Overview", OverviewPath);
+        var project = _temp.CreateSubdirectory("project").FullName;
+        var document = VciSessionDocument.ReadLive(
+            Workspace,
+            Path.Combine(project, "Example.ap21_1"),
+            ["Overview"],
+            identifier
+        );
+        var output = Path.Combine(_temp.FullName, "live-session");
+        document.Write(output, [OverviewPath], []);
+        var disconnectedOutput = Path.Combine(_temp.FullName, "disconnected-session");
+        document.AsOffline().Write(disconnectedOutput, [OverviewPath], []);
+
+        foreach (var destination in new[] { output, disconnectedOutput })
+        {
+            using var manifest = JsonDocument.Parse(
+                File.ReadAllBytes(Path.Combine(destination, "bundle.json"))
+            );
+            Assert.Equal(
+                expectedType,
+                manifest.RootElement.GetProperty("source").GetProperty("deviceType").GetString()
+            );
+        }
+    }
 
     [Fact]
     public void RawLiveBundleRefusesFolderAndArchiveDestinationsInsideTheAttachedProject()

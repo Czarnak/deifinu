@@ -55,6 +55,7 @@
         <TextBlock x:Name="UpdateNotice" Margin="0,0,10,0" VerticalAlignment="Center" MaxWidth="210"
           TextTrimming="CharacterEllipsis"
           AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
+        <Button Content="Review import plan" Click="OpenImportApproval" Padding="8,3" Margin="0,0,8,0" />
         <Button Content="{x:Static app:DesktopText.UpdateAboutButton}" Click="OpenUpdateSettings"
           Padding="8,3" />
       </StackPanel>

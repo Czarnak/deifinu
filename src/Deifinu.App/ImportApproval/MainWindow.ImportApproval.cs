@@ -1,0 +1,106 @@
+using System.Windows;
+using Deifinu.App.ImportApproval;
+using Deifinu.Core.Editor;
+using Deifinu.Core.Vci.ImportPlanning;
+using Microsoft.Win32;
+
+namespace Deifinu.App;
+
+public partial class MainWindow
+{
+    private bool _openingImportPlan;
+
+    private async void OpenImportApproval(object sender, RoutedEventArgs args)
+    {
+        if (_openingImportPlan)
+            return;
+        var picker = new OpenFileDialog
+        {
+            Title = "Open a Deifinu VCI import plan",
+            Filter = "Deifinu import plan (*.json)|*.json",
+            CheckFileExists = true,
+        };
+        if (picker.ShowDialog(this) != true)
+            return;
+
+        _openingImportPlan = true;
+        try
+        {
+            var reviewed = await Task.Run(() =>
+                EditorImportPlanSession
+                    .Refresh(EditorImportPlanSession.ReadDocument(picker.FileName))
+                    .Document
+            );
+            var plan = reviewed.Review;
+            var preview = new ImportApprovalPreview(
+                plan.PlanId,
+                plan.ProjectIdentity,
+                $"{plan.DevicePath}\nFresh target export: {plan.TargetIdentity}",
+                plan.Screens.Select(Row).ToArray(),
+                plan.Diagnostics.Select(issue => issue.Message).ToArray()
+            );
+            var dialog = new ImportApprovalWindow(preview, request =>
+                Task.Run(() =>
+                {
+                    if (request.PlanFingerprint != plan.PlanId)
+                        return new ImportApprovalResult(
+                            false,
+                            "The reviewed plan changed. Open the plan again."
+                        );
+
+                    EditorImportPlanSession.Approve(
+                        reviewed,
+                        request.Replacements,
+                        request.Destination
+                    );
+                    return new ImportApprovalResult(
+                        true,
+                        $"VCI handoff prepared in {request.Destination}. Follow instructions.txt to import it in TIA Portal."
+                    );
+                })
+            )
+            {
+                Owner = this,
+            };
+            dialog.ShowDialog();
+        }
+        catch (Exception exception)
+            when (EditorProjectPaths.IsFileError(exception)
+                || exception is InvalidOperationException
+            )
+        {
+            MessageBox.Show(
+                this,
+                exception.Message,
+                "Could not open the import plan",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning
+            );
+        }
+        finally
+        {
+            _openingImportPlan = false;
+        }
+    }
+
+    private static ImportApprovalScreen Row(VciImportScreenPlan screen)
+    {
+        var existing = screen.Target is not null;
+        var details = existing
+            ? $"Target: {screen.Target!.SourcePath}. Check the screen in TIA for responsive layout or SiVArc data omitted from a VCI export."
+            : "Creates a screen on the selected device.";
+        if (screen.ChangedTargetFiles.Count != 0)
+            details += $" Changed files: {string.Join(", ", screen.ChangedTargetFiles)}";
+        return new(
+            screen.Edited.SourcePath,
+            screen.Edited.Name,
+            screen.Edited.SourcePath,
+            existing ? ImportApprovalOperation.Replace : ImportApprovalOperation.Create,
+            details,
+            screen
+                .Diagnostics.Where(issue => issue.Code != "screen_replace_required")
+                .Select(issue => issue.Message)
+                .ToArray()
+        );
+    }
+}

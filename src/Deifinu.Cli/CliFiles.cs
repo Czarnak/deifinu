@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Deifinu.Core.Hosting;
 
 namespace Deifinu.Cli;
@@ -19,12 +18,5 @@ internal static class CliFiles
         }
     }
 
-    public static bool IsFileError(Exception exception) =>
-        exception
-            is IOException
-                or UnauthorizedAccessException
-                or ArgumentException
-                or NotSupportedException
-                or InvalidDataException
-                or JsonException;
+    public static bool IsFileError(Exception exception) => EditorProjectPaths.IsFileError(exception);
 }

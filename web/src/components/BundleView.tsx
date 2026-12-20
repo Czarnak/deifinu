@@ -67,6 +67,7 @@ function BundleInspector({ bundle, desktopProduced, persistScriptDecisions, exam
       scenarios={bundle.scenarios}
       scenarioReplay={scenarioReplay}
       schemaVersion={bundle.manifest.schemaVersion}
+      catalogueSource={bundle.manifest.source}
       example={example}
       onExampleScreenChange={example && onExampleScreenChange
         ? (screen) => onExampleScreenChange({ example: example.alias, screen })

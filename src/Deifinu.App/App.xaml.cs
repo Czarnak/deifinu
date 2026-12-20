@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using Deifinu.App.Bridge;
+using Deifinu.App.Rendering;
 using Deifinu.App.Updates;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.Logging;
@@ -14,6 +15,11 @@ public partial class App : Application
     [STAThread]
     public static int Main(string[] args)
     {
+        if (ScreenRenderHost.IsRenderRequest(args))
+        {
+            return ScreenRenderHost.Run(args);
+        }
+
         if (DesktopUpdateRestart.IsHelper(args))
         {
             var status = DesktopUpdateRestart.RunHelper(args);

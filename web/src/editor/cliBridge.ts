@@ -1,0 +1,128 @@
+import { catalogueTarget, getItemDescription } from "./catalogue";
+import { checkScreenImport, checkScriptImport, checkTagTableImport } from "./importDiagnostics";
+import { isObjectOperationName, parseObjectOperation } from "./objectEdits";
+import { editScreen, type ScreenEditDiagnostic, type ScreenEditOperation, type ScreenEditResult, type ScreenSourceFiles } from "./screenEdits";
+import { changeScreenIdentity, type ScreenIdentityRequest } from "./screenIdentity";
+import { verifyScreenImport, type ScreenVerificationFiles } from "./verifyScreenImport";
+
+export function describeItemTypeJson(type: string): string {
+  const item = getItemDescription(type);
+  return JSON.stringify(item ? { type, target: catalogueTarget, ...item } : null);
+}
+
+/** Plain JSON bridge for the .NET host. The editing core itself has no host dependencies. */
+export function editScreenJson(input: string): string {
+  let request: unknown;
+  try {
+    request = JSON.parse(input) as unknown;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  if (!isRecord(request) || typeof request.source !== "string") {
+    return JSON.stringify(failure({ source: "" }, "invalid_edit_request", "An edit request must contain a source string."));
+  }
+  const { source, textLibrary, eventModule, sourceStem, batch } = request;
+  if (textLibrary !== undefined && typeof textLibrary !== "string") {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional text library must be a string."));
+  }
+  if (eventModule !== undefined && typeof eventModule !== "string") {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional event module must be a string."));
+  }
+  if (sourceStem !== undefined && !isName(sourceStem)) {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional source stem must be a nonempty string."));
+  }
+  const files = {
+    source,
+    ...(textLibrary === undefined ? {} : { textLibrary }),
+    ...(eventModule === undefined ? {} : { eventModule }),
+  };
+  if (!isRecord(batch) || !isName(batch.screen) || !Array.isArray(batch.operations)) {
+    return JSON.stringify(failure(files, "invalid_edit_batch", "An edit batch needs a screen name and an operations array."));
+  }
+  const operations: ScreenEditOperation[] = [];
+  for (const [index, raw] of batch.operations.entries()) {
+    const operation = readOperation(raw);
+    if (!operation) {
+      const location = isRecord(raw) ? {
+        ...(isName(raw.item) ? { item: raw.item } : {}),
+        ...(isName(raw.property) ? { property: raw.property } : {}),
+      } : {};
+      return JSON.stringify(failure(files, "invalid_operation", `Operation ${index + 1} is invalid.`, {
+        screen: batch.screen, ...location,
+      }));
+    }
+    operations.push(operation);
+  }
+  return JSON.stringify(editScreen({ ...files, ...(sourceStem === undefined ? {} : { sourceStem }),
+    batch: { screen: batch.screen, operations } }));
+}
+
+export function changeScreenIdentityJson(input: string): string {
+  return JSON.stringify(changeScreenIdentity(JSON.parse(input) as ScreenIdentityRequest));
+}
+
+export function checkImportJson(input: string): string {
+  const checks = JSON.parse(input) as ({ kind: "screen"; files: ScreenSourceFiles;
+    options: Parameters<typeof checkScreenImport>[1] } |
+    { kind: "script" | "tags"; files: ScreenSourceFiles; options: { retainedFiles: string[] } })[];
+  return JSON.stringify(checks.map(({ kind, files, options }) => {
+    if (kind === "screen") return checkScreenImport(files, options);
+    if (kind === "script") return checkScriptImport(files.source, options.retainedFiles);
+    return checkTagTableImport(files.source);
+  }));
+}
+
+export function verifyScreenJson(input: string): string {
+  const { expected, actual } = JSON.parse(input) as {
+    expected: ScreenVerificationFiles; actual: ScreenVerificationFiles | null;
+  };
+  return JSON.stringify(verifyScreenImport(expected, actual));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isName(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isPosition(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value);
+}
+
+function readOperation(value: unknown): ScreenEditOperation | undefined {
+  if (!isRecord(value)) return undefined;
+  if (isObjectOperationName(value.op)) return parseObjectOperation(value);
+  if (!isName(value.item) || (value.layer !== undefined && !isName(value.layer))) return undefined;
+  const target = { item: value.item, ...(value.layer === undefined ? {} : { layer: value.layer }) };
+  const { op, property, left, top } = value;
+  switch (op) {
+    case "moveItem":
+      if ((left === undefined && top === undefined) || (left !== undefined && !isPosition(left)) ||
+          (top !== undefined && !isPosition(top))) return undefined;
+      return { ...target, op, ...(left === undefined ? {} : { left }), ...(top === undefined ? {} : { top }) };
+    case "setProperty":
+      if (!isName(property) || !(typeof value.value === "boolean" || typeof value.value === "string" ||
+          (typeof value.value === "number" && Number.isFinite(value.value)))) return undefined;
+      return { ...target, op, property, value: value.value };
+    case "setText":
+      if ((property !== undefined && property !== "Text") || typeof value.text !== "string" ||
+          (value.language !== undefined && !isName(value.language))) return undefined;
+      return { ...target, op, text: value.text, ...(value.language === undefined ? {} : { language: value.language }) };
+    case "bindTag":
+      if (!isName(property) || !isName(value.tag)) return undefined;
+      return { ...target, op, property, tag: value.tag };
+    default:
+      return undefined;
+  }
+}
+
+function failure(
+  files: ScreenSourceFiles,
+  code: string,
+  message: string,
+  location: Pick<ScreenEditDiagnostic, "screen" | "item" | "property"> = {},
+): ScreenEditResult {
+  return { ...files, diagnostics: [{ severity: "error", code, message, ...location }] };
+}

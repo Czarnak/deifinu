@@ -17,8 +17,33 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Deifinu.Tests" />
+    <PackageReference Include="Microsoft.ClearScript.V8" Version="[7.5.1.1]" />
+    <PackageReference Include="Microsoft.ClearScript.V8.Native.win-x64" Version="[7.5.1.1]" />
     <ProjectReference Include="..\Deifinu.Core\Deifinu.Core.csproj" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <EditorWebDir>$(MSBuildProjectDirectory)\..\..\web</EditorWebDir>
+  </PropertyGroup>
+
+  <Target Name="BuildCliEditorScript" BeforeTargets="AssignTargetPaths">
+    <PropertyGroup>
+      <EditorScriptPath>$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'editor-cli.js'))</EditorScriptPath>
+    </PropertyGroup>
+    <Error
+      Condition="!Exists('$(EditorWebDir)\node_modules\vite\package.json')"
+      Text="The CLI editor needs the web build tools. Run npm ci in web/ before building the CLI."
+    />
+    <Exec
+      Command="node scripts/build-cli-editor.mjs &quot;$(EditorScriptPath)&quot;"
+      WorkingDirectory="$(EditorWebDir)"
+    />
+    <ItemGroup>
+      <EmbeddedResource Include="$(EditorScriptPath)" LogicalName="Deifinu.Cli.EditorScript.js" />
+      <FileWrites Include="$(EditorScriptPath)" />
+    </ItemGroup>
+  </Target>
 
   <Import Project="..\CopyWorker.targets" />
 </Project>

@@ -96,7 +96,8 @@ internal sealed class LiveBundleCommand(
                     VciSessionDocument.ReadLive(
                         export.WorkspacePath,
                         projectPath,
-                        export.AvailableScreens.Select(screen => screen.Name).ToArray()
+                        export.AvailableScreens.Select(screen => screen.Name).ToArray(),
+                        device.TypeIdentifier
                     ),
                 options with
                 {

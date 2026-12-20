@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { BundleFaceplate } from "../bundle";
+import { catalogueTarget, getItemDescription, type CatalogueSourceProfile } from "../editor/catalogue";
 import type { ScreenNode } from "../generated/types";
 import type { ScriptResult } from "../render/bindings";
 import type { TagRef } from "../render/bindings/tagStore";
@@ -14,6 +15,7 @@ const text = strings.inspector;
 
 export function Properties({
   node,
+  catalogueSource,
   faceplates,
   view,
   screen,
@@ -22,6 +24,7 @@ export function Properties({
   onSelectTag,
 }: {
   node: ScreenNode;
+  catalogueSource: CatalogueSourceProfile | null;
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   view?: ViewNode | undefined;
   screen?: RenderScreen | undefined;
@@ -33,6 +36,9 @@ export function Properties({
     "render",
   );
   const resolution = node.faceplate;
+  const catalogue = getItemDescription(node.objectType);
+  const supportedProfile = catalogueSource?.deviceType === catalogueTarget.deviceType
+    && catalogueSource.tiaVersion === catalogueTarget.tiaVersion;
   const embedded = resolution?.path
     ? faceplates.get(resolution.path)
     : undefined;
@@ -111,6 +117,33 @@ export function Properties({
       ) : null}
       {!view && node.kind === "item" && node.geometry === null && (
         <p className="muted">{text.noWireframeGeometry}</p>
+      )}
+      {!supportedProfile && (
+        <p className="muted">{text.catalogue.uncheckedDevice}</p>
+      )}
+      {catalogue && (
+        <details>
+          <summary>{text.catalogue.title}</summary>
+          {!catalogue.properties.some((property) => property.default !== null) && (
+            <p>{text.catalogue.unavailableDefaults}</p>
+          )}
+          <dl className="screen-inspector__facts">
+            {catalogue.properties.map((property) => (
+              <div key={property.vciPath.join(".")} className="screen-inspector__property">
+                <dt><code>{property.vciPath.join(".")}</code></dt>
+                <dd>
+                  {text.catalogue.kinds[property.kind]}
+                  {property.choices && ` · ${text.catalogue.apiChoices(property.choices.values)}`}
+                  {property.default && ` · ${text.catalogue[property.default.kind](JSON.stringify(property.default.value))}`}
+                </dd>
+              </div>
+            ))}
+            <div className="screen-inspector__property">
+              <dt>{text.catalogue.events}</dt>
+              <dd>{catalogue.events?.map((event) => event.name).join(", ") ?? text.catalogue.unverifiedEvents}</dd>
+            </div>
+          </dl>
+        </details>
       )}
       {resolution && (
         <FaceplateDefinition

@@ -710,6 +710,72 @@
       ]
     },
     {
+      "id": "nuget/microsoft.clearscript.core",
+      "name": "Microsoft.ClearScript.Core",
+      "version": "7.5.1.1",
+      "origin": "https://www.nuget.org/packages/Microsoft.ClearScript.Core/7.5.1.1",
+      "spdx": "MIT",
+      "ships": ["desktop"],
+      "contributions": ["managed-runtime-assets"],
+      "nugetPackage": "Microsoft.ClearScript.Core",
+      "artifacts": { "cli": ["ClearScript.Core.dll"] },
+      "texts": [
+        { "kind": "license", "nuget": "microsoft.clearscript.core/7.5.1.1", "path": "licenses/ClearScript/License.txt" }
+      ]
+    },
+    {
+      "id": "nuget/microsoft.clearscript.v8",
+      "name": "Microsoft.ClearScript.V8",
+      "version": "7.5.1.1",
+      "origin": "https://www.nuget.org/packages/Microsoft.ClearScript.V8/7.5.1.1",
+      "spdx": "MIT",
+      "ships": ["desktop"],
+      "contributions": ["managed-runtime-assets"],
+      "nugetPackage": "Microsoft.ClearScript.V8",
+      "artifacts": { "cli": ["ClearScript.V8.dll"] },
+      "texts": [
+        { "kind": "license", "nuget": "microsoft.clearscript.v8/7.5.1.1", "path": "licenses/ClearScript/License.txt" }
+      ]
+    },
+    {
+      "id": "nuget/microsoft.clearscript.v8.icudata",
+      "name": "Microsoft.ClearScript.V8.ICUData",
+      "version": "7.5.1.1",
+      "origin": "https://www.nuget.org/packages/Microsoft.ClearScript.V8.ICUData/7.5.1.1",
+      "spdx": "LicenseRef-ClearScript-ICUData-Licenses",
+      "ships": ["desktop"],
+      "contributions": ["embedded-icu-data"],
+      "nugetPackage": "Microsoft.ClearScript.V8.ICUData",
+      "artifacts": { "cli": ["ClearScript.V8.ICUData.dll"] },
+      "texts": [
+        {
+          "kind": "license",
+          "nuget": "microsoft.clearscript.v8.icudata/7.5.1.1",
+          "path": "License.txt",
+          "sha256": "064c49e68051c5bead5f8034605a8ee765e660beec37fc9a615c564ce44d0c18"
+        }
+      ]
+    },
+    {
+      "id": "nuget/microsoft.clearscript.v8.native.win-x64",
+      "name": "Microsoft.ClearScript.V8.Native.win-x64",
+      "version": "7.5.1.1",
+      "origin": "https://www.nuget.org/packages/Microsoft.ClearScript.V8.Native.win-x64/7.5.1.1",
+      "spdx": "LicenseRef-ClearScript-V8-Native-Licenses",
+      "ships": ["desktop"],
+      "contributions": ["native-v8-windows-x64"],
+      "nugetPackage": "Microsoft.ClearScript.V8.Native.win-x64",
+      "artifacts": { "cli": ["ClearScriptV8.win-x64.dll"] },
+      "texts": [
+        {
+          "kind": "license",
+          "nuget": "microsoft.clearscript.v8.native.win-x64/7.5.1.1",
+          "path": "License.txt",
+          "sha256": "064c49e68051c5bead5f8034605a8ee765e660beec37fc9a615c564ce44d0c18"
+        }
+      ]
+    },
+    {
       "id": "nuget/microsoft.netcore.platforms",
       "name": "Microsoft.NETCore.Platforms",
       "version": "1.1.0",
@@ -816,6 +882,20 @@
           "nuget": "netstandard.library/2.0.3",
           "path": "THIRD-PARTY-NOTICES.TXT"
         }
+      ]
+    },
+    {
+      "id": "nuget/newtonsoft.json",
+      "name": "Newtonsoft.Json",
+      "version": "13.0.3",
+      "origin": "https://www.nuget.org/packages/Newtonsoft.Json/13.0.3",
+      "spdx": "MIT",
+      "ships": ["desktop"],
+      "contributions": ["managed-runtime-assets"],
+      "nugetPackage": "Newtonsoft.Json",
+      "artifacts": { "cli": ["Newtonsoft.Json.dll"] },
+      "texts": [
+        { "kind": "license", "nuget": "newtonsoft.json/13.0.3", "path": "LICENSE.md" }
       ]
     },
     {

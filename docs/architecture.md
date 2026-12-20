@@ -429,20 +429,79 @@ based on a stale value for a tag the simulator has changed, that write and subse
 same tag in the report are dropped. The simulator sends its current value back to the worker and
 applies the rest of the report.
 
-## Screen editor and agent CLI (planned)
+## Screen editor and agent CLI
 
-Milestone M6 adds an editor for WinCC Unified screens and CLI commands for AI agents. Nothing in this section is
-available yet. It records the decisions that the steps build on.
+Milestone M6 adds an editor for WinCC Unified screens and CLI commands for AI agents.
+
+The file-scoped command `edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)`
+accepts a UTF-8 VCI screen and its standard text, font, event and trigger companions. It writes the
+resulting package into a new directory in one publication step. An empty batch copies the package byte
+for byte. Its JSON response reports the changed filenames, the resulting fingerprint and any diagnostics.
+
+The batch names the `screen` and lists its `operations`. Value edits include `moveItem` with
+`left` and/or `top`, `setProperty` with `property` and `value`, `setText` with `text` and an optional
+`language`, and `bindTag` with `property` and `tag`. Each also takes an `item` name. `bindTag` retargets
+an existing direct binding and keeps its TIA metadata. Supply `expectHash` to guard edits against changes
+in the screen, text library or event module since the last read. A dry run with an empty batch returns
+the current fingerprint.
+
+Object operations include `addItem` (`type`, `name`, optional `layer`, `set` and multilingual `text`),
+`copyItem` and `renameItem` (`item`, `name`), `deleteItem` (`item`), `orderItem` (`item`, zero-based `index`
+from back to front), `createLayer` (`index`), `setLayerVisibility` (`layer`, `visible`), `moveItemToLayer`
+(`item`, `toLayer`), `groupItems` (`items`, `name`) and `ungroupItem` (`item`). A target can specify its
+`layer` when a name is ambiguous. `setEvent` takes an `item`, an `event`, and an `action` for screen
+navigation, a handler body or an existing exported function. Use a null action to remove a binding.
+Some event signatures require an existing exported function.
+
+`project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]` creates a new editable
+folder. It keeps the viewer's bundle format and stores the original export under `.editor/baseline/`.
+`project inspect <project.deifinu>` returns the screen names, source paths and fingerprints. Use
+`--screen <name-or-source-path>` to narrow the results and `--kind` to query screens, objects, tags,
+faceplates, scripts, lists or graphics.
+
+`edit apply <project.deifinu> --ops <batch.json> [--dry-run]` accepts the same object batch as
+`edit screen-file`. Use the source path for `screen` if two screens share a name. The command checks that
+references are captured and updates the screen view alongside the retained source. Open the result with
+the existing bundle picker.
+
+Run each screen operation in its own batch. `createScreen` takes `name`, `width` and `height`.
+`copyScreen` takes a source `screen` and a new `name`. Both accept an optional relative `directory`
+under a device's `Screens` tree. Only screens created or copied in Deifinu accept `renameScreen`
+(`screen`, `name`) and `deleteScreen` (`screen`). A rename retains the viewer path. Use
+`edit undo <project.deifinu>` to restore the previous batch. Undo checks the versions of changed and
+guarded files before writing. It retains up to 50 batches within a 64 MiB history.
+
+Use `diff <project.deifinu>` to compare with the captured baseline. `check <project.deifinu>` validates
+the retained resources and dependencies. `check <source.screen.hmi.yml>` runs screen checks directly
+against an export and its adjacent files. Destination faceplate availability requires a complete
+library inventory for the target device.
+
+`render <project.deifinu> --screen <name-or-source-path> --out <new-image.png>` writes a PNG and a
+matching `.layout.json` file. The report lists overlapping objects in the same scene, objects outside
+the screen and text that does not fit its box. The command renders a project snapshot using the
+desktop viewer components in an isolated WebView2 window. The desktop application must be installed
+alongside the CLI.
+
+Project commands coordinate through a folder lock. An interrupted write is recovered when a project
+command next opens the folder. The existing viewer can read intermediate files if it opens the folder
+while a write is in progress.
+
+`describe item-type HmiButton` returns the same element catalogue that the screen inspector uses.
+The catalogue targets WinCC Unified PC Runtime engineered in TIA Portal V21.1. It reports known
+property paths, choices and events with their evidence sources. A measured default is marked
+`omission` when the export leaves the field out and `creation` when TIA emits the initial value.
+The inspector warns when the bundle's device type or TIA version falls outside the measured profile
+or is unknown. Unmeasured fields appear without a default or a range.
 
 **Scope of the first public version:** screens with their elements, scripts and internal tags. Text and graphic lists,
 PLC tags, graphics, user data types and faceplate types must already exist in the TIA Portal project. Screens can use
 them. Editing them comes later.
 
 **One project, TIA Portal's own files.** The `.deifinu` folder becomes the editable project. The editor changes the VCI
-files that the bundle already keeps under `source/` and leaves everything it does not understand as it was. Drawable
-screens and the manifest are rebuilt from those files on every save. An unchanged copy of each file, as it was read from
-TIA Portal, makes changes on either side visible. Changes to different objects are merged. If both sides changed
-the same object, the user decides.
+files that the bundle already keeps under `source/` and leaves everything it does not understand as it was. The viewer's
+screen projections are rebuilt when edits are saved. An unchanged copy of the captured source files makes edits
+visible. When project merge support is added, changes to different objects can be merged, and the user decides when
+both sides changed the same object.
 
 **One editing core.** Reading, changing, checking and writing these files is TypeScript code shared by the desktop app,
 Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and
@@ -457,6 +516,26 @@ for one plan and one run, and is never stored in a file. The CLI has no command 
 import, and the live link cannot do it either. This does not stop an agent that controls the mouse or runs its own Openness
 program. Do not give such an agent access to a PC with a real project open.
 
+`tia plan <project.deifinu> --target-export <folder> --device <path> --out <new-plan.json>` compares the
+editable project with a complete, fresh SIMATIC SD export of the selected device. Repeat `--screen`
+to restrict the plan to particular screens. Run `check` on the editable project first for source preflight.
+The command writes a review file. Open it with **Review
+import plan** in the desktop app. The app reads the input files again at approval and requires a
+confirmation that the export is complete and fresh, plus a separate replacement choice for each
+existing screen. A detected responsive grid blocks replacement
+because its layout does not survive the export.
+
+After approval, the app creates a new handoff folder with `approved/`, any required `backup/`, an
+empty `workspace/` and `instructions.txt`. The backup stores the exact target packages from the
+reviewed export. For a replacement, export the current screen into the new workspace to map the
+exact TIA row, then follow the instructions to copy the approved package and import that row.
+
+After import, `tia verify <approved-handoff-folder> --target-export <fresh-folder>` compares the
+approved packages with a fresh SIMATIC SD export from the same device. The result names missing
+or changed objects, text, bindings and events. It resolves generated references and tolerates
+formatting changes while checking the stacking order of overlapping siblings. The comparison covers
+data represented in SIMATIC SD. See the [CLI guide](guide/screen-editor-cli.md) for the full loop.
+
 **Getting files into TIA Portal.** The app writes a new, empty VCI folder that the user imports by hand. Direct import
 through Openness follows for the kinds of object that pass a live test. Deifinu never saves the TIA Portal project after
 an import.
@@ -465,7 +544,8 @@ an import.
   screen.
 - After the import, a fresh export is compared object by object. TIA Portal can report success and still leave objects
   out, for example a group inside a group.
-- An existing screen is replaced only if the user chose that for this screen, after a backup.
+- Edits to objects on existing screens, including rename and delete, require explicit approval to
+  replace that screen in TIA Portal. Take the backup before replacement.
 - Renaming or deleting a screen, script or tag that already exists in TIA Portal is blocked, and so is clearing a value
   that is already set there, because an import cannot carry that over.
 

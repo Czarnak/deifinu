@@ -15,6 +15,17 @@ public enum CliCommandKind
     LiveDevices,
     LiveProbeDefaults,
     LiveCompile,
+    EditScreenFile,
+    ProjectCreate,
+    ProjectInspect,
+    ProjectApply,
+    ProjectUndo,
+    ProjectDiff,
+    ProjectCheck,
+    RenderScreen,
+    TiaPlan,
+    TiaVerify,
+    DescribeItemType,
     Help,
     Invalid,
 }
@@ -26,7 +37,19 @@ public sealed record CliCommand(
     VciBundleOptions? BundleOptions = null,
     FaceplateOptions? FaceplateOptions = null,
     string? CompiledPath = null,
-    LiveOptions? LiveOptions = null
+    LiveOptions? LiveOptions = null,
+    ScreenFileOptions? ScreenFileOptions = null,
+    EditorProjectOptions? ProjectOptions = null,
+    string? ItemType = null,
+    RenderScreenOptions? RenderOptions = null,
+    TiaPlanOptions? TiaPlanOptions = null,
+    TiaVerifyOptions? TiaVerifyOptions = null
+);
+
+public sealed record ScreenFileOptions(
+    string ScreenFile,
+    string BatchFile,
+    string? OutputDirectory
 );
 
 /// <summary>Which running TIA Portal to attach to; without a project path, the one it has open.</summary>
@@ -128,12 +151,83 @@ public static class CliParser
                 withDestination: false,
                 withSave: true
             ),
+            ["edit", "screen-file", .. var options] => new(
+                CliCommandKind.EditScreenFile,
+                ScreenFileOptions: ParseScreenFile(options)
+            ),
+            ["project", "create", .. var options] => ParseProject(
+                CliCommandKind.ProjectCreate,
+                options
+            ),
+            ["project", "inspect", .. var options] => ParseProject(
+                CliCommandKind.ProjectInspect,
+                options
+            ),
+            ["edit", "apply", .. var options] => ParseProject(CliCommandKind.ProjectApply, options),
+            ["edit", "undo", .. var options] => ParseProject(CliCommandKind.ProjectUndo, options),
+            ["diff", .. var options] => ParseProject(CliCommandKind.ProjectDiff, options),
+            ["check", .. var options] => ParseProject(CliCommandKind.ProjectCheck, options),
+            ["render", .. var options] => new(
+                CliCommandKind.RenderScreen,
+                RenderOptions: RenderScreenOptions.Parse(options)
+            ),
+            ["tia", "plan", .. var options] => new(
+                CliCommandKind.TiaPlan,
+                TiaPlanOptions: TiaPlanOptions.Parse(options)
+            ),
+            ["tia", "verify", .. var options] => new(
+                CliCommandKind.TiaVerify,
+                TiaVerifyOptions: TiaVerifyOptions.Parse(options)
+            ),
+            ["describe", "item-type", var type] when IsPathArgument(type) => new(
+                CliCommandKind.DescribeItemType,
+                ItemType: type
+            ),
+            ["describe", "item-type", ..] => new(CliCommandKind.DescribeItemType),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };
 
     private static bool IsPathArgument(string path) =>
         !string.IsNullOrWhiteSpace(path) && !path.StartsWith('-');
+
+    private static CliCommand ParseProject(CliCommandKind command, string[] options) =>
+        new(command, ProjectOptions: EditorProjectOptions.Parse(command, options));
+
+    private static ScreenFileOptions? ParseScreenFile(string[] options)
+    {
+        if (options is not [var screen, ..] || !IsPathArgument(screen))
+        {
+            return null;
+        }
+
+        string? batch = null;
+        string? destination = null;
+        var dryRun = false;
+        for (var index = 1; index < options.Length; index++)
+        {
+            switch (options[index])
+            {
+                case "--ops" when batch is null && HasPath():
+                    batch = options[++index];
+                    break;
+                case "--out" when destination is null && HasPath():
+                    destination = options[++index];
+                    break;
+                case "--dry-run" when !dryRun:
+                    dryRun = true;
+                    break;
+                default:
+                    return null;
+            }
+
+            bool HasPath() => index + 1 < options.Length && IsPathArgument(options[index + 1]);
+        }
+
+        return batch is not null && dryRun == (destination is null)
+            ? new(screen, batch, destination)
+            : null;
+    }
 
     private static CliCommand ParseLive(CliCommandKind kind, IReadOnlyList<string> options)
     {

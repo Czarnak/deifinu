@@ -13,6 +13,7 @@ import type {
   BundleScenario,
   BundleTagTable,
 } from "../bundle";
+import type { CatalogueSourceProfile } from "../editor/catalogue";
 import type { Bundle, ScreenNode, ScreenView } from "../generated/types";
 import type { LiveResolver } from "../render/bindings";
 import { useFlashClock } from "../render/bindings/flashClock";
@@ -97,6 +98,7 @@ export function ScreenDocument({
   scenarios,
   scenarioReplay,
   schemaVersion,
+  catalogueSource,
   requestedItem,
   navigate,
 }: {
@@ -129,6 +131,7 @@ export function ScreenDocument({
   scenarios: readonly BundleScenario[];
   scenarioReplay?: ScenarioReplay | undefined;
   schemaVersion: Bundle["schemaVersion"];
+  catalogueSource: CatalogueSourceProfile | null;
   requestedItem?: { id: string } | undefined;
   navigate: (use: TagUse) => void;
 }) {
@@ -1074,6 +1077,7 @@ export function ScreenDocument({
           <h3>{text.properties}</h3>
           <Properties
             node={selected}
+            catalogueSource={catalogueSource}
             faceplates={faceplates}
             view={selectedView}
             screen={

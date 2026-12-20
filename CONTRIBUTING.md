@@ -9,7 +9,7 @@ to build, test and keep the repository clean. The design is described in [`docs/
 | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Windows 10/11 x64                                    | The .NET parts (worker, desktop app, CLI).                                     |
 | [.NET 10 SDK](https://dotnet.microsoft.com/download) | Building and testing the .NET parts. `global.json` asks for 10.0.400 or newer. |
-| [Node.js 24](https://nodejs.org/) (with npm)         | Building and testing the web UI. Works on Windows, macOS and Linux.            |
+| [Node.js 24](https://nodejs.org/) (with npm)         | Building the web UI and the CLI editor, and running web tests.                |
 | PowerShell 7 (`pwsh`)                                | The repository scripts in `scripts/`.                                          |
 | TIA Portal V21.1 with Openness _(optional)_          | Building against the installed API and verifying the live integration.        |
 
@@ -26,6 +26,7 @@ software is needed.
 ```powershell
 dotnet build reference-stubs/Deifinu.ReferenceStubs.slnx -c Release
 pwsh -NoProfile -File scripts/verify-reference-stubs.ps1 -Configuration Release
+npm --prefix web ci
 dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
 dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
 ```
@@ -38,11 +39,14 @@ Select the installed V21.1 Openness assemblies explicitly. For a non-default ins
 to its `PublicAPI\V21.1\net48` directory.
 
 ```powershell
+npm --prefix web ci
 dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=false
 dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
 ```
 
 Never commit or redistribute Siemens assemblies.
+
+The .NET build embeds the shared TypeScript editor into the CLI. The installed CLI uses ClearScript V8 without Node.js.
 
 ### Web UI (any OS)
 

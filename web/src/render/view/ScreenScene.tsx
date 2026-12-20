@@ -516,6 +516,7 @@ export interface ScreenSceneProps {
   stretchEmbeds?: boolean;
   showHidden?: boolean;
   onImageIssues?: (issues: readonly ViewIssue[]) => void;
+  onImagesSettled?: () => void;
   onWriteTag?: WriteTag | undefined;
   onScriptEvent?: DispatchScriptEvent | undefined;
   isScriptFocusTarget?: ((node: ViewNode) => boolean) | undefined;
@@ -525,7 +526,7 @@ export interface ScreenSceneProps {
 
 export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
-  onImageIssues, onWriteTag, onScriptEvent, isScriptFocusTarget, focusRequest, renderScriptBadge,
+  onImageIssues, onImagesSettled, onWriteTag, onScriptEvent, isScriptFocusTarget, focusRequest, renderScriptBadge,
 }: ScreenSceneProps) {
   const surfaceRef = useScriptSceneEvents(scene.screen.sourcePath, onScriptEvent);
   const handledFocus = useRef<ScreenSceneFocusRequest>(undefined);
@@ -544,6 +545,11 @@ export function ScreenScene({
     (input ?? item).focus({ preventScroll: true });
   }, [focusRequest, running, surfaceRef]);
   const images = useImages(scene.images, scene.visibleImages);
+  useEffect(() => {
+    if (onImagesSettled && Array.from(scene.visibleImages).every(
+      (path) => !scene.images.has(path) || images.has(path),
+    )) onImagesSettled();
+  }, [images, scene, onImagesSettled]);
   useEffect(() => {
     if (!onImageIssues) return;
     const issues: ViewIssue[] = [];
