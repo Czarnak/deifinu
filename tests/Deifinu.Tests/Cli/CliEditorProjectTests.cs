@@ -175,6 +175,40 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task InternalTagCanBeCreatedAndBoundInOneAtomicBatch()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        const string relativeTable = "source/Station/Panel/HMI tags/TestTags.hmi.yml";
+        const string batch = """
+            {"screen":"Test","operations":[
+              {"op":"createTagTable","path":"source/Station/Panel/HMI tags/TestTags.hmi.yml"},
+              {"op":"upsertInternalTags","path":"source/Station/Panel/HMI tags/TestTags.hmi.yml",
+               "rows":[{"name":"TestCount","dataType":"DInt","initialValue":"301"}]},
+              {"op":"addItem","type":"HmiIOField","name":"Indicator","set":{"IOFieldType":"Output"}},
+              {"op":"setItemBinding","item":"Indicator","property":"ProcessValue",
+               "binding":{"kind":"tag","tag":"TestCount"}}
+            ]}
+            """;
+        var table = Path.Combine(project, relativeTable);
+        var originalView = File.ReadAllText(view);
+        File.WriteAllText(ops, batch.Replace("\"301\"", "\"not-an-integer\"", StringComparison.Ordinal));
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.False(File.Exists(table));
+        Assert.Equal(originalView, File.ReadAllText(view));
+
+        File.WriteAllText(ops, batch);
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("TestCount", File.ReadAllText(table));
+        Assert.Contains("301", File.ReadAllText(table));
+        Assert.Contains("TestCount", File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+        Assert.Contains(relativeTable, File.ReadAllText(Path.Combine(project, "bundle.json")));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.False(File.Exists(table));
+        Assert.Equal(originalView, File.ReadAllText(view));
+    }
+
+    [Fact]
     public async Task CapturedScreenIdentityIsProtectedButItsObjectsCanChangeAndBeUndone()
     {
         var (project, _, ops, view) = await CreateProject();

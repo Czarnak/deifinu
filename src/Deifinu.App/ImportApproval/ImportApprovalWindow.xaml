@@ -24,7 +24,7 @@
       <TextBlock
         Margin="0,6,0,8"
         TextWrapping="Wrap"
-        Text="Confirm each replacement. After approval, Deifinu writes the packages for you to import manually in TIA Portal."
+        Text="Confirm each replacement or merge. After approval, Deifinu writes the packages for you to import manually in TIA Portal."
       />
       <Grid>
         <Grid.ColumnDefinitions>

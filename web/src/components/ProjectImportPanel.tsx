@@ -1,6 +1,9 @@
 import { useRef, useState } from "react";
 import { entriesFromFileList, type OpenedBundle } from "../bundle";
-import { compareProjectScreen, compareProjectScript, projectScriptsForComparison } from "../editor/projectImportComparison";
+import {
+  compareProjectScreen, compareProjectScript, compareProjectTagTable,
+  projectScriptsForComparison, projectTagTablesForComparison,
+} from "../editor/projectImportComparison";
 import type { ProjectSnapshot } from "../editor/projectFiles";
 import { screenSuffix } from "../editor/projectScreenLifecycle";
 import { verifyScreenImport, type ScreenVerificationDifference, type ScreenVerificationFiles } from "../editor/verifyScreenImport";
@@ -47,9 +50,11 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
   const [result, setResult] = useState<ComparisonResult | null>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const workingScreens = bundle.screens.filter(({ sourcePath }) => sourcePath.toLowerCase().endsWith(screenSuffix));
-  const workingScripts = nativeSessionId ? [] : projectScriptsForComparison(bundle.entries);
-  const workingPath = [...workingScreens, ...workingScripts].some(({ sourcePath }) => sourcePath === workingItem)
-    ? workingItem : workingScreens[0]?.sourcePath ?? workingScripts[0]?.sourcePath ?? "";
+  const workingAssets = nativeSessionId ? [] : [
+    ...projectScriptsForComparison(bundle.entries), ...projectTagTablesForComparison(bundle.entries),
+  ];
+  const workingPath = [...workingScreens, ...workingAssets].some(({ sourcePath }) => sourcePath === workingItem)
+    ? workingItem : workingScreens[0]?.sourcePath ?? workingAssets[0]?.sourcePath ?? "";
 
   function chooseTarget(sessionId: string) {
     run(async () => {
@@ -130,7 +135,7 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
         <div className="project-actions">
           <label>Project item <select value={workingPath} disabled={busy || !workingPath}
             onChange={(event) => { setWorkingItem(event.currentTarget.value); setResult(null); }}>
-            <ComparisonOptions screens={workingScreens} assets={workingScripts} />
+            <ComparisonOptions screens={workingScreens} assets={workingAssets} />
           </select></label>
           <button type="button" disabled={busy || !workingPath} onClick={() => folderInput.current?.click()}>
             Compare with fresh export folder
@@ -141,8 +146,10 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
             event.currentTarget.value = "";
             if (entries) run(async () => {
               setResult(null);
-              const isScript = workingScripts.some(({ sourcePath }) => sourcePath === workingPath);
-              setResult(await (isScript ? compareProjectScript : compareProjectScreen)(bundle, workingPath, entries));
+              const kind = workingAssets.find(({ sourcePath }) => sourcePath === workingPath)?.kind;
+              if (kind === "script") setResult(await compareProjectScript(bundle, workingPath, entries));
+              else if (kind === "tags") setResult(await compareProjectTagTable(bundle, workingPath, entries));
+              else setResult(await compareProjectScreen(bundle, workingPath, entries));
             });
           }} />
         </div>

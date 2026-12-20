@@ -1,4 +1,5 @@
 import type { BundleEntry, OpenedBundle } from "../bundle";
+import { readInternalTagTable } from "./internalTagEdits";
 import {
   projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenSuffix, screenTextSuffix, screenTriggerSuffix,
 } from "./projectScreenLifecycle";
@@ -11,8 +12,9 @@ const companions = [
 ] as const;
 const fileLimit = 32 * 1024 * 1024;
 const pairLimit = 64 * 1024 * 1024;
-const scriptYamlSuffix = ".hmi.yml";
+const hmiYamlSuffix = ".hmi.yml";
 const scriptSourceSuffix = ".hmi.js";
+const legacyTagTableSuffix = ".tagtable.hmi.yml";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const encoder = new TextEncoder();
 
@@ -87,7 +89,7 @@ export function projectScriptsForComparison(entries: ReadonlyMap<string, BundleE
     .map((path) => path.slice(projectSourcePrefix.length))
     .filter(isScriptMetadata)
     .map((sourcePath) => ({
-      sourcePath, kind: "script" as const, name: sourcePath.split("/").at(-1)!.slice(0, -scriptYamlSuffix.length),
+      sourcePath, kind: "script" as const, name: sourcePath.split("/").at(-1)!.slice(0, -hmiYamlSuffix.length),
     }));
 }
 
@@ -112,7 +114,7 @@ export async function compareProjectScript(bundle: Pick<OpenedBundle, "entries">
   entries: readonly BundleEntry[]): Promise<ScreenVerificationResult> {
   const metadata = bundle.entries.get(projectSourcePrefix + sourcePath);
   if (!metadata || !isScriptMetadata(sourcePath)) throw new Error("Choose a global script with retained VCI source in the project.");
-  const scriptPath = sourcePath.slice(0, -scriptYamlSuffix.length) + scriptSourceSuffix;
+  const scriptPath = sourcePath.slice(0, -hmiYamlSuffix.length) + scriptSourceSuffix;
   const script = bundle.entries.get(projectSourcePrefix + scriptPath);
   if (!script) throw new Error(`The project is missing retained VCI source for ${scriptPath}.`);
 
@@ -162,6 +164,112 @@ export async function compareProjectScript(bundle: Pick<OpenedBundle, "entries">
     differences.push({ code: "script_code_changed", path: scriptPath,
       message: `The global script code differs starting at line ${line}.`,
       expected: excerpt(before), actual: excerpt(after) });
+  }
+  return { equal: differences.length === 0, differences };
+}
+
+type TagRow = ReturnType<typeof readInternalTagTable>["rows"][number];
+
+function isTagTable(sourcePath: string): boolean {
+  return /^(?:.+\/)?HMI tags\/.+\.hmi\.yml$/iu.test(sourcePath);
+}
+
+function canonicalTagPath(path: string): string {
+  return path.endsWith(legacyTagTableSuffix) ? path.slice(0, -legacyTagTableSuffix.length) + hmiYamlSuffix : path;
+}
+
+export function projectTagTablesForComparison(entries: ReadonlyMap<string, BundleEntry>) {
+  return [...entries.keys()].filter((path) => path.startsWith(projectSourcePrefix))
+    .map((path) => path.slice(projectSourcePrefix.length))
+    .filter(isTagTable)
+    .map((sourcePath) => ({
+      sourcePath, kind: "tags" as const,
+      name: canonicalTagPath(sourcePath).split("/").at(-1)!.slice(0, -hmiYamlSuffix.length),
+    }));
+}
+
+function tagKey(name: string): string {
+  return name.normalize("NFC").toLowerCase();
+}
+
+function indexedTagRows(rows: readonly TagRow[], path: string): Map<string, TagRow> {
+  const index = new Map<string, TagRow>();
+  for (const row of rows) {
+    const key = tagKey(row.name);
+    if (index.has(key)) throw new Error(`The tag table has more than one spelling of "${row.name}": ${path}.`);
+    index.set(key, row);
+  }
+  return index;
+}
+
+function matchingInitialValue(before: TagRow, after: TagRow): boolean {
+  const expected = before.initialValue;
+  const actual = after.initialValue;
+  return expected === undefined || expected === actual || (before.dataType === "Bool" &&
+    /^(?:true|false)$/iu.test(expected) && expected.toLowerCase() === actual?.toLowerCase());
+}
+
+export async function compareProjectTagTable(bundle: Pick<OpenedBundle, "entries">, sourcePath: string,
+  entries: readonly BundleEntry[]): Promise<ScreenVerificationResult> {
+  const source = bundle.entries.get(projectSourcePrefix + sourcePath);
+  if (!source || !isTagTable(sourcePath)) throw new Error("Choose a tag table with retained VCI source in the project.");
+
+  const canonicalPath = canonicalTagPath(sourcePath);
+  const legacyPath = canonicalPath.slice(0, -hmiYamlSuffix.length) + legacyTagTableSuffix;
+  const exported = exportEntries(entries);
+  const current = exported.get(canonicalPath.toLowerCase());
+  const legacy = exported.get(legacyPath.toLowerCase());
+  if (current && legacy) {
+    return { equal: false, differences: [{ code: "tag_table_path_ambiguous", path: sourcePath,
+      message: "The fresh export contains two files for this tag table." }] };
+  }
+  const fresh = current ?? legacy;
+  if (!fresh) {
+    return { equal: false, differences: [{ code: "tag_table_missing", path: sourcePath,
+      message: "The fresh export is missing this tag table." }] };
+  }
+  if (fresh.path !== canonicalPath && fresh.path !== legacyPath) {
+    return { equal: false, differences: [{ code: "tag_table_path_changed", path: sourcePath,
+      message: "The fresh export spells the tag table path differently.", expected: sourcePath, actual: fresh.path }] };
+  }
+
+  const read = boundedReader();
+  const path = projectSourcePrefix + canonicalPath;
+  const expected = readInternalTagTable(path, await read(source));
+  const actual = readInternalTagTable(path, await read(fresh.entry));
+  const differences: ScreenVerificationResult["differences"] = [];
+  if (expected.name !== actual.name) {
+    differences.push({ code: "tag_table_name_changed", path: sourcePath, message: "The tag table name changed.",
+      expected: expected.name, actual: actual.name });
+  }
+  const before = indexedTagRows(expected.rows, sourcePath);
+  const after = indexedTagRows(actual.rows, fresh.path);
+  for (const [key, row] of before) {
+    if (!row.editable) continue;
+    const actualRow = after.get(key);
+    const location = { path: sourcePath, item: row.name };
+    if (!actualRow) {
+      differences.push({ ...location, code: "tag_missing", message: `The fresh table is missing "${row.name}".` });
+      continue;
+    }
+    if (actualRow.name !== row.name || !actualRow.editable) {
+      differences.push({ ...location, code: "tag_identity_changed",
+        message: `The fresh tag "${actualRow.name}" has a different identity.` });
+      continue;
+    }
+    function different(property: string, expected: string | undefined, actual: string | undefined) {
+      differences.push({ ...location, code: "tag_property_changed", property,
+        message: `"${row.name}" has a different ${property} value.`, expected, actual });
+    }
+    if (row.dataType !== actualRow.dataType) different("DataType", row.dataType, actualRow.dataType);
+    if (!matchingInitialValue(row, actualRow)) different("InitialValue", row.initialValue, actualRow.initialValue);
+    if (row.comment !== undefined && row.comment !== actualRow.comment) different("Comment", row.comment, actualRow.comment);
+  }
+  for (const [key, row] of after) {
+    if (row.editable && !before.get(key)?.editable) {
+      differences.push({ code: "tag_unexpected", path: sourcePath, item: row.name,
+        message: `The fresh table contains an additional internal tag "${row.name}".` });
+    }
   }
   return { equal: differences.length === 0, differences };
 }

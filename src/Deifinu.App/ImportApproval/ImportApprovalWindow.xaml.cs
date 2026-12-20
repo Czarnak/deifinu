@@ -11,6 +11,7 @@ internal enum ImportApprovalOperation
 {
     Create,
     Replace,
+    Merge,
 }
 
 internal sealed record ImportApprovalScreen(
@@ -150,7 +151,7 @@ internal partial class ImportApprovalWindow : Window
         ApprovalStatus.Text =
             _hasBlockers ? "Resolve the issues shown above before exporting."
             : !exportConfirmed ? "Confirm the complete, fresh target export."
-            : missingChoices ? "Select Replace for every existing item in this plan."
+            : missingChoices ? "Confirm every replacement or merge in this plan."
             : "";
         Approve.IsEnabled = !_hasBlockers && exportConfirmed && !missingChoices && validDestination;
     }
@@ -214,7 +215,7 @@ internal partial class ImportApprovalWindow : Window
         public bool HasIdentity =>
             !string.IsNullOrWhiteSpace(Id) && Enum.IsDefined(screen.Operation);
         public bool Blocked => screen.Blockers is { Count: > 0 };
-        public bool NeedsReplacement => screen.Operation == ImportApprovalOperation.Replace;
+        public bool NeedsReplacement => screen.Operation is ImportApprovalOperation.Replace or ImportApprovalOperation.Merge;
         public bool CanReplace => NeedsReplacement && !Blocked;
         public string Status =>
             Blocked ? "Blocked"
@@ -225,8 +226,12 @@ internal partial class ImportApprovalWindow : Window
                 Environment.NewLine,
                 new[] { screen.Details }.Concat(screen.Blockers ?? [])
             );
-        public string ReplaceCaption => $"Replace this {screen.Kind}";
-        public string ReplaceLabel => $"Replace {screen.Kind} {Name} ({SourcePath})";
+        public string ReplaceCaption => screen.Operation == ImportApprovalOperation.Merge
+            ? "Merge these tag rows"
+            : $"Replace this {screen.Kind}";
+        public string ReplaceLabel => screen.Operation == ImportApprovalOperation.Merge
+            ? $"Merge tags into {Name} ({SourcePath})"
+            : $"Replace {screen.Kind} {Name} ({SourcePath})";
         public Visibility ReplaceVisibility =>
             NeedsReplacement ? Visibility.Visible : Visibility.Collapsed;
 

@@ -508,7 +508,7 @@ internal sealed class EditorImportPlanSession
             "4. Copy the complete approved package into the matching path under workspace. Remove only an omitted companion of the exact approved replacement from this new workspace."
         );
         text.AppendLine(
-            "5. Import scripts before screens that use them. For a replacement, select the exact mapped row and choose Import from workspace. For a new item, drag its exact workspace leaf into the matching TIA collection."
+            "5. Import tag tables, scripts, then screens. For an existing item, select the exact mapped row and choose Import from workspace. For a new item, drag its exact workspace leaf into the matching TIA collection."
         );
         text.AppendLine(
             "6. Review TIA’s import messages and read the imported items back before saving the project."
@@ -536,11 +536,15 @@ internal sealed class EditorImportPlanSession
         }
         foreach (var asset in plan.Assets ?? [])
         {
-            text.AppendLine($"{asset.Action} {asset.Edited.SourcePath}");
+            var action = asset.Edited.Kind == EditorTagImport.Kind && asset.Action == VciImportScreenAction.Replace
+                ? "Merge" : asset.Action.ToString();
+            text.AppendLine($"{action} {asset.Edited.SourcePath}");
             foreach (var file in asset.Edited.Files)
                 text.AppendLine($"  approved/{file.Path}");
             foreach (var file in asset.Target?.Files ?? [])
                 text.AppendLine($"  backup/{file.Path}");
+            if (action == "Merge")
+                text.AppendLine("  The backup records the previous table for comparison. VCI cannot undo tag merges.");
         }
         return text.ToString();
     }

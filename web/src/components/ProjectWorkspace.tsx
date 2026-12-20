@@ -3,7 +3,8 @@ import { entriesFromFileList, readBundle } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
 import { createNativeProject, pickNativeProject } from "../editor/nativeProject";
 import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
-import { planProjectGlobalScriptEdit } from "../editor/projectContentEdits";
+import type { InternalTagOperation } from "../editor/internalTagEdits";
+import { planProjectGlobalScriptEdit, planProjectInternalTagEdit } from "../editor/projectContentEdits";
 import {
   invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, type ProjectChange, type ProjectSnapshot,
 } from "../editor/projectFiles";
@@ -24,6 +25,7 @@ import type { HostTransport } from "../transport";
 import { BundleView } from "./BundleView";
 import { ProjectGlobalScripts } from "./ProjectGlobalScripts";
 import { ProjectImportPanel } from "./ProjectImportPanel";
+import { ProjectInternalTags } from "./ProjectInternalTags";
 import { ProjectProblems } from "./ProjectProblems";
 import { ProjectScreenEditor } from "./ProjectScreenEditor";
 import "./projectWorkspace.css";
@@ -75,7 +77,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const active = useRef(false);
   const [project, setProject] = useState<OpenProject | null>(null);
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<"edit" | "run" | "scripts" | "problems" | "export">("edit");
+  const [panel, setPanel] = useState<"edit" | "run" | "scripts" | "tags" | "problems" | "export">("edit");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
@@ -220,6 +222,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       done(result.diagnostics);
     });
   }
+  function editInternalTags(current: OpenProject, operation: InternalTagOperation, done: () => void): void {
+    run(async () => {
+      const { edits } = await planProjectInternalTagEdit(projectEntries(current.snapshot, current.changes), operation);
+      await applyEdit(current, edits);
+      done();
+    });
+  }
 
   function setProjectName(event: FormEvent<HTMLFormElement>, current: OpenProject): void {
     event.preventDefault();
@@ -306,11 +315,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
               onClick={() => setPanel(panel === "run" ? "edit" : "run")}>
               {panel === "run" ? "Edit screens" : "Inspect and run"}
             </button>}
-            {(editorWide || panel === "scripts") && <button type="button" disabled={busy || !project.undo.length}
+            {(editorWide || panel === "scripts" || panel === "tags") && <button type="button" disabled={busy || !project.undo.length}
               onClick={() => undoLast(project)}>Undo</button>}
             {project.preview.status === "ready" && !project.recovery && <>
               <button type="button" disabled={busy} aria-pressed={panel === "scripts"}
                 onClick={() => setPanel(panel === "scripts" ? "edit" : "scripts")}>Global scripts</button>
+              <button type="button" disabled={busy} aria-pressed={panel === "tags"}
+                onClick={() => setPanel(panel === "tags" ? "edit" : "tags")}>Internal tags</button>
               <button type="button" disabled={busy} aria-pressed={panel === "problems"}
                 onClick={() => setPanel(panel === "problems" ? "edit" : "problems")}>Problems</button>
               <button type="button" disabled={busy} aria-pressed={panel === "export"}
@@ -353,6 +364,9 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
           {panel === "scripts" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectGlobalScripts snapshot={project.snapshot} changes={project.changes} busy={busy}
               onApply={(operation, done) => editGlobalScript(project, operation, done)} />
+          ) : panel === "tags" && project.preview.status === "ready" && !project.recovery ? (
+            <ProjectInternalTags snapshot={project.snapshot} changes={project.changes} busy={busy}
+              onApply={(operation, done) => editInternalTags(project, operation, done)} />
           ) : panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectProblems bundle={project.preview.bundle} />
           ) : panel === "export" && project.preview.status === "ready" && !project.recovery ? (

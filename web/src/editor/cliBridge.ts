@@ -3,6 +3,7 @@ import { catalogueTarget, getItemDescription } from "./catalogue";
 import { checkScreenImport, checkScriptImport, checkTagTableImport } from "./importDiagnostics";
 import { isObjectOperationName, parseObjectOperation } from "./objectEdits";
 import { editGlobalScripts } from "./globalScriptEdits";
+import { editInternalTags } from "./internalTagEdits";
 import { editScreen, type ScreenEditDiagnostic, type ScreenEditOperation, type ScreenEditResult, type ScreenSourceFiles } from "./screenEdits";
 import {
   ProjectScreenError, completeProjectScreenChange, prepareProjectScreenChange,
@@ -104,13 +105,28 @@ export function checkImportJson(input: string): string {
 }
 
 export function editProjectContentJson(input: string): string {
-  const request = JSON.parse(input) as Parameters<typeof editGlobalScripts>[0] & { eventPath?: string };
-  const result = editGlobalScripts(request);
+  const request = JSON.parse(input) as Parameters<typeof editGlobalScripts>[0] & {
+    eventPath?: string;
+    tagBaseline: Record<string, string>;
+  };
+  const isTagOperation = (operation: unknown) => isRecord(operation) &&
+    (operation.op === "createTagTable" || operation.op === "upsertInternalTags" ||
+      operation.op === "renameInternalTag" || operation.op === "deleteInternalTag");
+  const scriptOperations = request.operations.filter((operation) => !isTagOperation(operation));
+  const tagOperations = request.operations.filter(isTagOperation);
+  const scripts = scriptOperations.length ? editGlobalScripts({ ...request, operations: scriptOperations })
+    : { changes: {}, diagnostics: [] };
+  const tags = tagOperations.length ? editInternalTags({
+    files: request.files, baseline: request.tagBaseline, operations: tagOperations,
+  }) : { changes: {}, diagnostics: [] };
+  const diagnostics = [...scripts.diagnostics, ...tags.diagnostics];
+  const changes: Record<string, string | null> = diagnostics.some(({ severity }) => severity === "error")
+    ? {} : { ...scripts.changes, ...tags.changes };
   const path = request.eventPath;
   const module = path == null ? undefined
-    : Object.hasOwn(result.changes, path) ? result.changes[path] : request.files[path];
+    : Object.hasOwn(changes, path) ? changes[path] : request.files[path];
   const eventImports: [string, string][] = [];
-  if (module && !result.diagnostics.some(({ severity }) => severity === "error")) {
+  if (module && !diagnostics.some(({ severity }) => severity === "error")) {
     try {
       for (const statement of parse(module, { ecmaVersion: "latest", sourceType: "module" }).body) {
         if (statement.type !== "ImportDeclaration" || typeof statement.source.value !== "string") continue;
@@ -124,7 +140,7 @@ export function editProjectContentJson(input: string): string {
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
-  return JSON.stringify({ ...result, eventImports: Object.fromEntries(eventImports) });
+  return JSON.stringify({ changes, diagnostics, eventImports: Object.fromEntries(eventImports) });
 }
 
 export function verifyScreenJson(input: string): string {

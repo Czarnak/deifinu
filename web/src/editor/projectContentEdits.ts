@@ -1,6 +1,7 @@
 import type { BundleEntry } from "../bundle";
 import type { Bundle } from "../generated/types";
 import { editGlobalScripts, globalScriptInventory, type GlobalScriptOperation } from "./globalScriptEdits";
+import { editInternalTags, type InternalTagOperation } from "./internalTagEdits";
 import type { ProjectChange } from "./projectFiles";
 import { projectManifestPath, projectMetadataPath, projectSourcePrefix } from "./projectScreenLifecycle";
 import { entryBytes, withOriginalEncoding } from "./projectScreens";
@@ -74,12 +75,32 @@ export async function planProjectGlobalScriptEdit(entries: readonly BundleEntry[
   const content = await loadProjectContent(entries, (path) => isGlobalScriptFile(path) ||
     (checksReferences && /(?:\.hmi\.js|\.xml|\/definition\.json)$/iu.test(path)), checksReferences);
   const result = editGlobalScripts({ files: content.files, baseline: content.baseline, operations: [operation] });
+  return planContentChanges(content, result);
+}
+
+export async function planProjectInternalTagEdit(entries: readonly BundleEntry[], operation: InternalTagOperation) {
+  const section = projectContentSection(operation.path, "hmi tags")?.toLowerCase();
+  const content = await loadProjectContent(entries, (path) => operation.op !== "createTagTable" && section !== undefined &&
+    projectContentSection(path, "hmi tags")?.toLowerCase() === section && /\.hmi\.yml$/iu.test(path));
+  const baseline: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const path of content.baseline) {
+    if (path.toLowerCase() !== operation.path.toLowerCase()) continue;
+    const bytes = await entryBytes(requireEntry(content.indexed, `.editor/baseline/${path}`));
+    baseline[operation.path] = decoder.decode(bytes);
+  }
+  const result = editInternalTags({ files: content.files, baseline, operations: [operation] });
+  return planContentChanges(content, result);
+}
+
+async function planContentChanges<T extends { severity: "error" | "warning"; message: string; path?: string }>(
+  content: Awaited<ReturnType<typeof loadProjectContent>>, result: { changes: Record<string, string | null>; diagnostics: T[] },
+) {
   const errors = result.diagnostics.filter(({ severity }) => severity === "error");
   if (errors.length) throw new Error(errors.map(({ path, message }) => path ? `${path} — ${message}` : message).join("\n"));
   const edits: ProjectChange[] = [];
   const sources = new Set(content.manifest.contents.sources ?? []);
   const resources = new Set(content.manifest.contents.resources ?? []);
-  const occupied = new Map(entries.map(({ path }) => [path.toLowerCase(), path]));
+  const occupied = new Map([...content.indexed.keys()].map((path) => [path.toLowerCase(), path]));
   let manifestChanged = false;
   for (const [path, source] of Object.entries(result.changes)) {
     if (source === null) {

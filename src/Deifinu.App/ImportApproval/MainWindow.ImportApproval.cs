@@ -133,14 +133,19 @@ public partial class MainWindow
     {
         var existing = asset.Target is not null;
         var kind = asset.Edited.Kind == EditorImportAssets.Script ? "script" : "tag table";
+        var merges = asset.Edited.Kind == EditorTagImport.Kind;
         var details = existing ? $"Target: {asset.Target!.SourcePath}." : $"Creates a {kind} on the selected device.";
+        if (existing && merges)
+            details += " The import merges only the rows shown below. VCI cannot undo tag merges.";
         if (asset.Changes.Count != 0)
             details += Environment.NewLine + string.Join(Environment.NewLine, asset.Changes);
         return new(
             asset.Edited.SourcePath,
             asset.Edited.Name,
             asset.Edited.SourcePath,
-            existing ? ImportApprovalOperation.Replace : ImportApprovalOperation.Create,
+            !existing ? ImportApprovalOperation.Create
+                : merges ? ImportApprovalOperation.Merge
+                : ImportApprovalOperation.Replace,
             details,
             asset.Diagnostics.Where(issue => !EditorImportAssets.NeedsApproval(issue))
                 .Select(issue => issue.Message).ToArray(),

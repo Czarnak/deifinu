@@ -224,21 +224,18 @@ internal sealed class EditorImportComparison
     public IReadOnlyList<EditorImportVerificationDiagnostic> ReadAsset(string sourcePath)
     {
         if (!_assets.TryGetValue(sourcePath, out var plan))
-            throw new InvalidDataException("Choose a script from the approved plan.");
+            throw new InvalidDataException("Choose a script or tag table from the approved plan.");
         var stamp = plan.Edited;
-        var diagnostics = new List<EditorImportVerificationDiagnostic>();
-        var sources = new VciSourceReader();
-        var packageDiagnostics = new List<VciDiagnostic>();
-        var approved = stamp.Files.Select(file =>
+        var approved = ReadAssetFiles(_approved, stamp);
+        if (stamp.Kind == EditorTagImport.Kind)
         {
-            var source = sources.Read(EditorProjectPaths.Resolve(_approved, file.Path), file.Path, packageDiagnostics);
-            if (!string.Equals(
-                    VciImportFileHashes.Digest(source.Content.Span), file.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"The approved package changed or is incomplete at '{file.Path}'.");
-            return source;
-        }).ToArray();
-        if (packageDiagnostics.Count != 0)
-            throw new InvalidDataException($"The approved package for '{stamp.Name}' has SIMATIC SD diagnostics.");
+            var backup = plan.Target is null
+                ? null
+                : ReadAssetFiles(EditorProjectPaths.Resolve(Path.GetDirectoryName(_approved)!, "backup"), plan.Target)[0];
+            return EditorTagImport.CompareFresh(plan, approved[0], backup, _fresh, _device);
+        }
+
+        var diagnostics = new List<EditorImportVerificationDiagnostic>();
         var requested = EditorImportAssets.ReadScript(new(approved[0], approved[1]));
         if (!EditorImportAssets.SameIdentity(requested.Stamp, stamp))
             throw new InvalidDataException($"The approved package does not match script '{stamp.Name}'.");
@@ -282,6 +279,23 @@ internal sealed class EditorImportComparison
 
         void Add(string code, string message, string? path = null) =>
             diagnostics.Add(new(code, message, SourcePath: path ?? sourcePath));
+    }
+
+    private static VciSource[] ReadAssetFiles(string root, VciImportAssetStamp stamp)
+    {
+        var sources = new VciSourceReader();
+        var diagnostics = new List<VciDiagnostic>();
+        var result = stamp.Files.Select(file =>
+        {
+            var source = sources.Read(EditorProjectPaths.Resolve(root, file.Path), file.Path, diagnostics);
+            if (!string.Equals(
+                    VciImportFileHashes.Digest(source.Content.Span), file.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"The handoff package changed or is incomplete at '{file.Path}'.");
+            return source;
+        }).ToArray();
+        if (diagnostics.Count != 0)
+            throw new InvalidDataException($"The handoff package for '{stamp.Name}' has SIMATIC SD diagnostics.");
+        return result;
     }
 
     private static VciImportPlan ReadPlan(string path, string? approvedPlanDigest)
@@ -372,8 +386,10 @@ internal sealed class EditorImportComparison
                     && EditorImportAssets.ValidStamp(row.Target, plan.DevicePath)
                     && EditorImportAssets.ValidStamp(row.Baseline, plan.DevicePath)
                     && EditorImportAssets.SameIdentity(row.Edited, row.Target)
-                    && EditorImportAssets.SameIdentity(row.Edited, row.Baseline)
-                    && EditorImportAssets.SameFiles(row.Target, row.Baseline),
+                    && (row.Edited.Kind == EditorTagImport.Kind
+                        ? EditorTagImport.SameCapturedIdentity(row.Edited, row.Baseline)
+                        : EditorImportAssets.SameIdentity(row.Edited, row.Baseline)
+                            && EditorImportAssets.SameFiles(row.Target, row.Baseline)),
                 _ => false,
             };
             if (!validAction)

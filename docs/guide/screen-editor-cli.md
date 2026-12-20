@@ -114,6 +114,27 @@ can omit `screen`. Use `renameGlobalScript` with `path` and `name`, or `deleteGl
 with `path`, for scripts that were created locally and are still absent from TIA.
 Open a fresh TIA capture before making further file-level edits after a manual import.
 
+## Edit internal tags
+
+Use the table's project-relative SIMATIC SD path. Each row describes a tag by name.
+An omitted field keeps its current value. The editor validates each row before writing
+the batch and blocks clearing values already held by TIA.
+
+```json
+{
+  "operations": [
+    { "op": "createTagTable", "path": "source/PC station/DF_RT/HMI tags/PumpTags.hmi.yml" },
+    { "op": "upsertInternalTags", "path": "source/PC station/DF_RT/HMI tags/PumpTags.hmi.yml",
+      "rows": [{ "name": "PumpStartCount", "dataType": "DInt", "initialValue": "0" }] }
+  ]
+}
+```
+
+In the app, paste the Excel columns **Name**, **DataType**, **InitialValue**, and **Comment**
+into the internal tag editor. The first two columns are required for new tags.
+The handoff sends only new and changed rows for existing tables. TIA merges those rows.
+Choose an existing PLC tag in a binding when the screen needs a PLC value.
+
 ## Prepare a TIA handoff
 
 In the desktop editor, open **Export to TIA** from a saved project, choose a fresh target
@@ -143,4 +164,4 @@ export folder and download the editable ZIP for desktop approval.
 
 Inspect verification differences before the operator saves the TIA project. For a direct comparison
 of two retained files, use `tia verify <expected.screen.hmi.yml> --actual <fresh.screen.hmi.yml>`.
-Omit `--screen` from the plan to include changed global scripts.
+Omit `--screen` from the plan to include changed global scripts and internal tag tables.

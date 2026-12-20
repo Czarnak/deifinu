@@ -1,0 +1,57 @@
+.project-internal-tags {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 0.35rem;
+  padding: 1rem;
+}
+.project-internal-tags h3 {
+  margin-block: 0 0.75rem;
+}
+.project-internal-tags__picker {
+  display: grid;
+  gap: 0.3rem;
+  max-width: 44rem;
+  margin-block-end: 1rem;
+}
+.project-internal-tags__editor,
+.project-internal-tags__paste form,
+.project-internal-tags__paste label {
+  display: grid;
+  gap: 0.65rem;
+}
+.project-internal-tags__editor > button,
+.project-internal-tags__paste button {
+  justify-self: start;
+}
+.project-internal-tags__paste p {
+  margin: 0.5rem 0 0;
+}
+.project-internal-tags__paste textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  font-family: ui-monospace, Consolas, monospace;
+}
+.project-internal-tags__scroll {
+  overflow: auto;
+  max-height: 65vh;
+}
+.project-internal-tags table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.project-internal-tags thead {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+.project-internal-tags :is(th, td) {
+  border-bottom: 1px solid var(--border);
+  padding: 0.45rem 0.65rem;
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.project-internal-tags td .project-actions {
+  margin: 0;
+}

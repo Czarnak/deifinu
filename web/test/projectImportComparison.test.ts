@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { BundleEntry } from "../src/bundle";
-import { compareProjectScreen, compareProjectScript, projectScriptsForComparison } from "../src/editor/projectImportComparison";
+import {
+  compareProjectScreen, compareProjectScript, compareProjectTagTable,
+  projectScriptsForComparison, projectTagTablesForComparison,
+} from "../src/editor/projectImportComparison";
 import { projectVciScreen } from "../src/editor/projection";
 
 const sourcePath = "Station/Panel/Screens/Motors.screen.hmi.yml";
@@ -79,5 +82,65 @@ ScriptModules:
         code: "script_code_changed", message: "The global script code differs starting at line 2.",
         expected: "  return 17;", actual: "  return 23;",
       }] });
+  });
+});
+
+describe("browser internal tag comparison", () => {
+  const projectPath = "Station/Panel/HMI tags/Group/Signals.tagtable.hmi.yml";
+  const exportPath = "Station/Panel/HMI tags/Group/Signals.hmi.yml";
+  const body = `#Version: 2.0
+TagTables:
+  Signals:
+    ObjectType: TagTable
+    SimpleTags:
+      Ready:
+        ObjectType: HmiSimpleTag
+        DataType: Bool
+        StartValue: True
+      Count:
+        ObjectType: HmiSimpleTag
+        DataType: DInt
+        Comment: Parts counted
+      PlcStatus:
+        ObjectType: HmiSimpleTag
+        DataType: Word
+        Connection: PLC
+`;
+  const retained = entry(`source/${projectPath}`, body);
+  const project = { entries: new Map([[retained.path, retained]]) };
+
+  it("uses the related path in the same HMI device and accepts TIA's defaults and Bool spelling", async () => {
+    expect(projectTagTablesForComparison(project.entries)).toEqual([
+      { kind: "tags", sourcePath: projectPath, name: "Signals" },
+    ]);
+    const readback = body.replace("StartValue: True", "InitialValue: true")
+      .replace("Comment: Parts counted", "InitialValue: 0\n        Comment: Parts counted");
+    const sameNameElsewhere = entry(`fresh/${exportPath.replace("Panel", "Another")}`, readback);
+    await expect(compareProjectTagTable(project, projectPath, [sameNameElsewhere]))
+      .resolves.toMatchObject({ equal: false, differences: [{ code: "tag_table_missing" }] });
+    await expect(compareProjectTagTable(project, projectPath, [entry(`fresh/${exportPath}`, readback), sameNameElsewhere]))
+      .resolves.toMatchObject({ equal: true });
+  });
+
+  it("lists changed values and missing or additional internal rows while ignoring linked rows", async () => {
+    const readback = `#Version: 2.0
+TagTables:
+  Signals:
+    ObjectType: TagTable
+    SimpleTags:
+      Ready:
+        ObjectType: HmiSimpleTag
+        DataType: Bool
+        InitialValue: false
+      New:
+        ObjectType: HmiSimpleTag
+        DataType: Int
+`;
+    await expect(compareProjectTagTable(project, projectPath, [entry(`fresh/${exportPath}`, readback)]))
+      .resolves.toMatchObject({ equal: false, differences: [
+        { code: "tag_property_changed", item: "Ready", property: "InitialValue", expected: "True", actual: "false" },
+        { code: "tag_missing", item: "Count" },
+        { code: "tag_unexpected", item: "New" },
+      ] });
   });
 });

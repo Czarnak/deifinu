@@ -51,13 +51,31 @@ internal static class EditorImportAssets
     private const string MetadataSuffix = ".hmi.yml";
     private const string ModuleSuffix = ".hmi.js";
     private const string Folder = "Scripts/";
-    private const string ReplaceRequired = "asset_replace_required";
+    internal const string ReplaceRequired = "asset_replace_required";
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
     public static bool NeedsApproval(VciImportDiagnostic diagnostic) =>
         diagnostic.Code == ReplaceRequired;
 
     public static EditorImportAssetSet Plan(
+        EditorProject project,
+        VciWorkspace workspace,
+        VciWorkspace? baseline,
+        VciWorkspace target,
+        string device,
+        IReadOnlySet<string>? replacements
+    )
+    {
+        var scripts = PlanScripts(project, workspace, baseline, target, device, replacements);
+        var tags = EditorTagImport.Plan(project, workspace, baseline, target, device, replacements);
+        return new(
+            tags.Rows.Concat(scripts.Rows).ToArray(),
+            tags.Edited.Concat(scripts.Edited).ToDictionary(StringComparer.Ordinal),
+            tags.Targets.Concat(scripts.Targets).ToDictionary(StringComparer.Ordinal)
+        );
+    }
+
+    private static EditorImportAssetSet PlanScripts(
         EditorProject project,
         VciWorkspace workspace,
         VciWorkspace? baseline,
@@ -215,7 +233,9 @@ internal static class EditorImportAssets
     }
 
     public static bool ValidStamp(VciImportAssetStamp stamp, string device) =>
-        stamp.Kind == Script
+        stamp.Kind == EditorTagImport.Kind
+            ? EditorTagImport.ValidStamp(stamp, device)
+            : stamp.Kind == Script
         && !string.IsNullOrWhiteSpace(stamp.Name)
         && stamp.SourcePath is { } path
         && UnderDevice(stamp.Kind, path, device)

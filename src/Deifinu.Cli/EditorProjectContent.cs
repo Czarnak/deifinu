@@ -12,8 +12,11 @@ internal sealed partial class EditorProjectCommands
         operation.ValueKind == JsonValueKind.Object
         && operation.TryGetProperty("op", out var name)
         && name.ValueKind == JsonValueKind.String
-        && name.GetString() is "createGlobalScript" or "setGlobalScript" or "renameGlobalFunction"
-            or "renameGlobalScript" or "deleteGlobalScript";
+        && (IsTagEdit(name.GetString()) || name.GetString() is "createGlobalScript" or "setGlobalScript"
+            or "renameGlobalFunction" or "renameGlobalScript" or "deleteGlobalScript");
+
+    private static bool IsTagEdit(string? name) =>
+        name is "createTagTable" or "upsertInternalTags" or "renameInternalTag" or "deleteInternalTag";
 
     private static ContentPlan PlanContent(
         EditorProject project,
@@ -26,6 +29,8 @@ internal sealed partial class EditorProjectCommands
         var originals = new Dictionary<string, EditorFile>(StringComparer.Ordinal);
         var staged = pending.ToDictionary(change => change.Path, StringComparer.Ordinal);
         var sourcePaths = project.SourceFiles.ToHashSet(StringComparer.Ordinal);
+        var editsTags = operations.Any(operation => IsTagEdit(operation.GetProperty("op").GetString()));
+        var editsScripts = operations.Any(operation => !IsTagEdit(operation.GetProperty("op").GetString()));
         var checkReferences = operations.Any(operation =>
             operation.GetProperty("op").GetString() is "renameGlobalFunction" or "renameGlobalScript" or "deleteGlobalScript");
         if (checkReferences && project.Contents["faceplates"] is JsonArray faceplates)
@@ -36,7 +41,7 @@ internal sealed partial class EditorProjectCommands
                 .Where(EditorProject.IsFaceplateDefinitionPath));
         }
         var candidatePaths = sourcePaths.Concat(staged.Keys)
-            .Where(path => IsScriptEditInput(path) || (checkReferences &&
+            .Where(path => (editsTags && IsTagTablePath(path)) || (editsScripts && IsScriptEditInput(path)) || (checkReferences &&
                 (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) || EditorProject.IsFaceplateDefinitionPath(path))))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -53,14 +58,26 @@ internal sealed partial class EditorProjectCommands
                 continue;
             length += bytes.LongLength;
             if (length > 64L * 1024 * 1024)
-                throw new IOException("Project script inputs exceed 64 MiB.");
+                throw new IOException("Project content inputs exceed 64 MiB.");
             var start = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? Encoding.UTF8.Preamble.Length : 0;
             files.Add(path, Encoding.UTF8.GetString(bytes.AsSpan(start)));
         }
 
         var baseline = project.Baseline.Select(entry => entry.Path).ToArray();
+        var tagBaseline = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (editsTags)
+        {
+            foreach (var path in baseline.Where(IsTagTablePath))
+            {
+                var file = EditorFile.Read(project.ResolveBaseline(path));
+                length += file.Bytes.LongLength;
+                if (length > 64L * 1024 * 1024)
+                    throw new IOException("Project content inputs exceed 64 MiB.");
+                tagBaseline.Add(path, file.Text);
+            }
+        }
         var result = JsonSerializer.Deserialize<ContentResult>(
-            EditorScriptHost.EditProjectContent(JsonSerializer.Serialize(new { files, baseline, operations, eventPath }, BridgeJson)),
+            EditorScriptHost.EditProjectContent(JsonSerializer.Serialize(new { files, baseline, tagBaseline, operations, eventPath }, BridgeJson)),
             BridgeJson
         ) ?? throw new InvalidOperationException("The CLI editor returned an invalid project content response.");
 
@@ -74,10 +91,10 @@ internal sealed partial class EditorProjectCommands
         {
             var original = originals.GetValueOrDefault(path);
             var before = staged.TryGetValue(path, out var prior) ? prior.After : original?.Bytes;
-            if (!IsScriptEditInput(path) || (text is null && originalSources.Contains(path)))
-                throw new InvalidDataException($"'{path}' is not an editable project script.");
-            if (before is null && (!IsGlobalScriptPath(path) || known.Contains(path) || Path.Exists(project.Resolve(path))))
-                throw new InvalidDataException($"The project script destination '{path}' is unavailable.");
+            if ((!IsScriptEditInput(path) && !IsTagTablePath(path)) || (text is null && originalSources.Contains(path)))
+                throw new InvalidDataException($"'{path}' is not an editable project content file.");
+            if (before is null && (!IsContentResource(path) || known.Contains(path) || Path.Exists(project.Resolve(path))))
+                throw new InvalidDataException($"The project content destination '{path}' is unavailable.");
 
             var after = text is null ? null : Encoding.UTF8.GetBytes(text);
             if (after is not null && before is not null && before.AsSpan().StartsWith(Encoding.UTF8.Preamble))
@@ -108,6 +125,14 @@ internal sealed partial class EditorProjectCommands
         IsGlobalScriptPath(path) || (path.StartsWith(SourcePrefix, StringComparison.Ordinal)
             && path.EndsWith(".hmi.js", StringComparison.OrdinalIgnoreCase));
 
+    private static bool IsTagTablePath(string path) =>
+        path.StartsWith(SourcePrefix, StringComparison.Ordinal)
+        && (path.AsSpan(SourcePrefix.Length).StartsWith("HMI tags/", StringComparison.OrdinalIgnoreCase)
+            || path.Contains("/HMI tags/", StringComparison.OrdinalIgnoreCase))
+        && path.EndsWith(".hmi.yml", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsContentResource(string path) => IsGlobalScriptPath(path) || IsTagTablePath(path);
+
     private static void MergeContentChanges(
         List<EditorProjectChange> combined,
         IReadOnlyList<EditorProjectChange> content
@@ -126,7 +151,7 @@ internal sealed partial class EditorProjectCommands
     private static void UpdateContentManifest(EditorProject project, ContentPlan content, List<EditorProjectChange> changes)
     {
         var resources = content.Changes
-            .Where(change => IsGlobalScriptPath(change.Path) && (change.Before is null || change.After is null))
+            .Where(change => IsContentResource(change.Path) && (change.Before is null || change.After is null))
             .ToArray();
         if (resources.Length == 0)
             return;
