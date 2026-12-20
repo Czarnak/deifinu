@@ -444,15 +444,32 @@ The batch names the `screen` and lists its `operations`. The current operations 
 an existing direct binding and keeps its TIA metadata. Supply `expectHash` to guard an edit against
 changes since the last read. A dry run with an empty batch returns the current fingerprint.
 
+`project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]` creates a new editable
+folder. It keeps the viewer's bundle format and stores the original export under `.editor/baseline/`.
+`project inspect <project.deifinu>` returns the screen names, source paths and fingerprints. Use
+`--screen <name-or-source-path>` to narrow the results and `--kind` to query screens, objects, tags,
+faceplates, scripts, lists or graphics.
+
+`edit apply <project.deifinu> --ops <batch.json> [--dry-run]` accepts the same batch as `edit screen-file`.
+Use the source path for `screen` if two screens share a name. The command checks that replacement tags
+were captured for that HMI device and updates the screen view alongside its retained source. Open the
+result with the existing bundle picker. The manifest stays valid because the source and view paths stay
+the same. Use `diff <project.deifinu>` to compare with the original and `check <project.deifinu>` to check
+the raw files and their companions.
+
+Project commands coordinate through a folder lock. An interrupted write is recovered when a project
+command next opens the folder. The existing viewer can read intermediate files if it opens the folder
+while a write is in progress.
+
 **Scope of the first public version:** screens with their elements, scripts and internal tags. Text and graphic lists,
 PLC tags, graphics, user data types and faceplate types must already exist in the TIA Portal project. Screens can use
 them. Editing them comes later.
 
 **One project, TIA Portal's own files.** The `.deifinu` folder becomes the editable project. The editor changes the VCI
-files that the bundle already keeps under `source/` and leaves everything it does not understand as it was. Drawable
-screens and the manifest are rebuilt from those files on every save. An unchanged copy of each file, as it was read from
-TIA Portal, makes changes on either side visible. Changes to different objects are merged. If both sides changed
-the same object, the user decides.
+files that the bundle already keeps under `source/` and leaves everything it does not understand as it was. The viewer's
+screen projections are rebuilt when edits are saved. An unchanged copy of the captured source files makes edits
+visible. When project merge support is added, changes to different objects can be merged, and the user decides when
+both sides changed the same object.
 
 **One editing core.** Reading, changing, checking and writing these files is TypeScript code shared by the desktop app,
 Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and

@@ -16,6 +16,11 @@ public enum CliCommandKind
     LiveProbeDefaults,
     LiveCompile,
     EditScreenFile,
+    ProjectCreate,
+    ProjectInspect,
+    ProjectApply,
+    ProjectDiff,
+    ProjectCheck,
     Help,
     Invalid,
 }
@@ -28,7 +33,8 @@ public sealed record CliCommand(
     FaceplateOptions? FaceplateOptions = null,
     string? CompiledPath = null,
     LiveOptions? LiveOptions = null,
-    ScreenFileOptions? ScreenFileOptions = null
+    ScreenFileOptions? ScreenFileOptions = null,
+    EditorProjectOptions? ProjectOptions = null
 );
 
 public sealed record ScreenFileOptions(
@@ -140,12 +146,26 @@ public static class CliParser
                 CliCommandKind.EditScreenFile,
                 ScreenFileOptions: ParseScreenFile(options)
             ),
+            ["project", "create", .. var options] => ParseProject(
+                CliCommandKind.ProjectCreate,
+                options
+            ),
+            ["project", "inspect", .. var options] => ParseProject(
+                CliCommandKind.ProjectInspect,
+                options
+            ),
+            ["edit", "apply", .. var options] => ParseProject(CliCommandKind.ProjectApply, options),
+            ["diff", .. var options] => ParseProject(CliCommandKind.ProjectDiff, options),
+            ["check", .. var options] => ParseProject(CliCommandKind.ProjectCheck, options),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };
 
     private static bool IsPathArgument(string path) =>
         !string.IsNullOrWhiteSpace(path) && !path.StartsWith('-');
+
+    private static CliCommand ParseProject(CliCommandKind command, string[] options) =>
+        new(command, ProjectOptions: EditorProjectOptions.Parse(command, options));
 
     private static ScreenFileOptions? ParseScreenFile(string[] options)
     {

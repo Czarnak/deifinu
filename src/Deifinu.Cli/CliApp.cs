@@ -28,6 +28,13 @@ public sealed class CliApp
           deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
           deifinu-cli edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)
               Edit a copy of one exported VCI screen offline, including its text library if present.
+          deifinu-cli project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]
+          deifinu-cli project inspect <project.deifinu> [--screen <name-or-source-path>]
+              [--kind screens|objects|tags|faceplates|scripts|lists|graphics]
+          deifinu-cli edit apply <project.deifinu> --ops <batch.json> [--dry-run]
+              Apply a batch to one screen. Use project inspect to get the screen name, source path and hash.
+          deifinu-cli diff <project.deifinu> [--screen <name-or-source-path>]
+          deifinu-cli check <project.deifinu> [--screen <name-or-source-path>]
           deifinu-cli live devices --pid <process-id> [--project <path>] [--json]
               Attach to a running TIA Portal (read only) and list its WinCC Unified devices.
           deifinu-cli live probe-defaults --pid <process-id> [--project <path>] --device <name>
@@ -63,6 +70,7 @@ public sealed class CliApp
     private readonly FaceplateCommands _faceplates;
     private readonly ProjectChangeCommands _projectChanges;
     private readonly ScreenFileCommands _screenFiles;
+    private readonly EditorProjectCommands _editorProjects;
 
     public CliApp(
         Func<DoctorResult> runDoctor,
@@ -83,6 +91,7 @@ public sealed class CliApp
         _faceplates = new(output, error, store);
         _projectChanges = new(workers, output, error, input, store);
         _screenFiles = new(output, store);
+        _editorProjects = new(output, store);
     }
 
     public async Task<int> RunAsync(IReadOnlyList<string> args)
@@ -135,6 +144,12 @@ public sealed class CliApp
                 return await _projectChanges.CompileAsync(compile);
             case CliCommandKind.EditScreenFile:
                 return _screenFiles.Run(command.ScreenFileOptions);
+            case CliCommandKind.ProjectCreate
+            or CliCommandKind.ProjectInspect
+            or CliCommandKind.ProjectApply
+            or CliCommandKind.ProjectDiff
+            or CliCommandKind.ProjectCheck:
+                return _editorProjects.Run(command.Kind, command.ProjectOptions);
             case CliCommandKind.Help:
                 _output.WriteLine(Usage);
                 return Success;

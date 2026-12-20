@@ -1,0 +1,529 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Vci;
+
+namespace Deifinu.Cli;
+
+internal sealed record EditorProjectScreen(string ViewPath, string SourcePath, VciScreenView View);
+
+internal sealed record EditorProjectBaseline(string Path, string Hash);
+
+internal sealed class EditorProject(
+    string root,
+    string name,
+    JsonObject contents,
+    IReadOnlyList<EditorProjectScreen> screens,
+    IReadOnlyList<string> sourceFiles,
+    IReadOnlyList<EditorProjectBaseline> baseline
+)
+{
+    private const string ManifestFile = "bundle.json";
+    private const string MetadataFile = ".editor/project.json";
+    private const string BaselineFolder = ".editor/baseline/";
+    private const string SourcePrefix = "source/";
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public string Root { get; } = root;
+    public string Name { get; } = name;
+    public JsonObject Contents { get; } = contents;
+    public IReadOnlyList<EditorProjectScreen> Screens { get; } = screens;
+    public IReadOnlyList<string> SourceFiles { get; } = sourceFiles;
+    public IReadOnlyList<EditorProjectBaseline> Baseline { get; } = baseline;
+
+    public static string RequireProjectRoot(string path)
+    {
+        var root = EditorProjectPaths.FullPath(path);
+        if (!File.Exists(EditorProjectPaths.Resolve(root, MetadataFile)))
+        {
+            throw new InvalidDataException(
+                "This folder is not an editable project. Create one with project create."
+            );
+        }
+
+        return root;
+    }
+
+    public string Resolve(string path) => EditorProjectPaths.Resolve(Root, path);
+
+    public string ResolveBaseline(string path) => Resolve(BaselineFolder + path);
+
+    public VciWorkspace? ReadWorkspace()
+    {
+        var source = Resolve("source");
+        if (!Directory.Exists(source))
+        {
+            return null;
+        }
+
+        var workspace = VciWorkspaceReader.Read(source);
+        var sources = SourceFiles.ToHashSet(StringComparer.Ordinal);
+        var resources = OptionalPaths(Contents, "resources").ToHashSet(StringComparer.Ordinal);
+        return workspace with
+        {
+            Screens = workspace
+                .Screens.Where(screen => sources.Contains(SourcePrefix + screen.Screen.Path))
+                .ToArray(),
+            TagTables = workspace
+                .TagTables.Where(tag => resources.Contains(SourcePrefix + tag.Path))
+                .ToArray(),
+            GlobalScripts = workspace
+                .GlobalScripts.Where(script =>
+                    resources.Contains(SourcePrefix + script.Metadata.Path)
+                )
+                .Select(script =>
+                    script.Module is { } module && !resources.Contains(SourcePrefix + module.Path)
+                        ? script with
+                        {
+                            Module = null,
+                        }
+                        : script
+                )
+                .ToArray(),
+            Sources = workspace
+                .Sources.Where(entry => sources.Contains(SourcePrefix + entry.Path))
+                .ToArray(),
+            Diagnostics = workspace
+                .Diagnostics.Where(issue =>
+                    issue.Path == "." || sources.Contains(SourcePrefix + issue.Path)
+                )
+                .ToArray(),
+        };
+    }
+
+    public EditorProjectScreen FindScreen(string selector)
+    {
+        var path = selector.Replace('\\', '/');
+        if (path.StartsWith(SourcePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            path = path[SourcePrefix.Length..];
+        }
+
+        if (
+            Screens.FirstOrDefault(screen =>
+                string.Equals(screen.SourcePath, path, StringComparison.OrdinalIgnoreCase)
+            ) is
+            { } exact
+        )
+        {
+            return exact;
+        }
+
+        return Screens
+            .Where(screen => screen.View.Name.Equals(selector, StringComparison.Ordinal))
+            .ToArray() switch
+        {
+            [var screen] => screen,
+            [] => throw new EditorProjectException(
+                "screen_not_found",
+                $"The project has no screen named '{selector}'."
+            ),
+            _ => throw new EditorProjectException(
+                "ambiguous_screen",
+                $"More than one screen is named '{selector}'. Select its source path."
+            ),
+        };
+    }
+
+    public static EditorProject Open(string root)
+    {
+        var metadata = ReadJson<Metadata>(EditorProjectPaths.Resolve(root, MetadataFile));
+        if (
+            metadata.Version != 1
+            || metadata.Baseline is null
+            || metadata.Baseline.Any(source =>
+                source?.Path is not { } path
+                || !path.StartsWith(SourcePrefix, StringComparison.Ordinal)
+                || source.Hash is not { Length: 64 } hash
+                || !hash.All(Uri.IsHexDigit)
+            )
+        )
+        {
+            throw new InvalidDataException(
+                "The editable project metadata is unsupported or incomplete."
+            );
+        }
+
+        foreach (var original in metadata.Baseline)
+        {
+            _ = EditorProjectPaths.Resolve(root, original.Path);
+        }
+
+        return OpenBundle(root, metadata.Baseline);
+    }
+
+    public static EditorProject Create(string destinationPath, string? inputPath)
+    {
+        var destination = EditorProjectPaths.FullPath(destinationPath);
+        if (
+            !destination.EndsWith(".deifinu", StringComparison.OrdinalIgnoreCase)
+            || Path.Exists(destination)
+        )
+        {
+            throw new IOException("Choose a new project directory ending in .deifinu.");
+        }
+
+        var input = inputPath is null ? null : EditorProjectPaths.FullPath(inputPath);
+        if (
+            input is not null
+            && (!Directory.Exists(input) || EditorProjectPaths.IsInside(input, destination))
+        )
+        {
+            throw new IOException("Choose an existing export folder and a destination outside it.");
+        }
+
+        var parent = Path.GetDirectoryName(destination)
+            ?? throw new IOException("Choose a project directory below the drive root.");
+        Directory.CreateDirectory(parent);
+        var stage = Directory.CreateDirectory(
+            Path.Combine(parent, $".deifinu-project-{Guid.NewGuid():N}")
+        );
+        try
+        {
+            var stagedProject = Path.Combine(stage.FullName, "project.deifinu");
+            if (input is null)
+            {
+                CreateEmptyBundle(stagedProject, Path.GetFileNameWithoutExtension(destination));
+            }
+            else if (File.Exists(EditorProjectPaths.Resolve(input, ManifestFile)))
+            {
+                CopyBundle(input, stagedProject);
+            }
+            else
+            {
+                var export = VciSessionDocument.Read(input);
+                export.Write(
+                    stagedProject,
+                    export.Screens.Select(screen => screen.Path).ToArray(),
+                    []
+                );
+            }
+
+            var project = OpenBundle(stagedProject, []);
+            var baseline = new List<EditorProjectBaseline>();
+            foreach (var path in project.SourceFiles)
+            {
+                var target = project.ResolveBaseline(path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(project.Resolve(path), target);
+                baseline.Add(new(path, HashFile(target)));
+            }
+
+            Directory.CreateDirectory(project.Resolve(".editor"));
+            File.WriteAllText(
+                project.Resolve(MetadataFile),
+                ProtocolJson.Serialize(new Metadata(1, baseline))
+            );
+            Directory.Move(stagedProject, destination);
+            return new(
+                destination,
+                project.Name,
+                project.Contents,
+                project.Screens,
+                project.SourceFiles,
+                baseline
+            );
+        }
+        finally
+        {
+            // This stage was created beside the requested destination and contains only our copy.
+            stage.Delete(recursive: true);
+        }
+    }
+
+    public static string HashFile(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
+    }
+
+    private static EditorProject OpenBundle(
+        string root,
+        IReadOnlyList<EditorProjectBaseline> baseline
+    )
+    {
+        var manifest = ReadJson<JsonObject>(EditorProjectPaths.Resolve(root, ManifestFile));
+        if (
+            String(manifest["schemaVersion"]) is not ("0.2" or "0.3" or "0.4" or "0.5")
+            || manifest["source"] is not JsonObject source
+            || String(source["tiaVersion"]) != "V21.1"
+            || String(manifest["name"]) is not { Length: > 0 } name
+            || manifest["contents"] is not JsonObject contents
+        )
+        {
+            throw new InvalidDataException(
+                "The editor requires a V21.1 bundle with retained source files."
+            );
+        }
+
+        var sourceFiles = Paths(contents["sources"], SourcePrefix);
+        var resources = OptionalPaths(contents, "resources");
+        var views = Paths(contents["screens"]);
+        var screens = new List<EditorProjectScreen>(views.Count);
+        foreach (var viewPath in views)
+        {
+            var view = ReadJson<VciScreenView>(ResolveBundleEntry(root, viewPath));
+            if (
+                view.Name is not { Length: > 0 }
+                || view.Root is null
+                || view.Diagnostics is null
+                || view.SourcePath is not { } path
+                || !path.EndsWith(
+                    ScreenFileCommands.ScreenSuffix,
+                    StringComparison.OrdinalIgnoreCase
+                )
+                || !sourceFiles.Contains(SourcePrefix + path, StringComparer.Ordinal)
+            )
+            {
+                throw new InvalidDataException(
+                    "A bundle screen does not identify a retained source file."
+                );
+            }
+
+            screens.Add(new(viewPath, path, view));
+        }
+
+        if (
+            screens
+                .Select(screen => screen.SourcePath)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count() != screens.Count
+        )
+        {
+            throw new InvalidDataException("Bundle screens must use distinct source paths.");
+        }
+
+        var captured = sourceFiles
+            .Concat(
+                resources.Where(path => path.StartsWith(SourcePrefix, StringComparison.Ordinal))
+            )
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        foreach (var path in captured)
+        {
+            _ = EditorProjectPaths.Resolve(root, path);
+        }
+
+        return new(root, name, contents, screens, captured, baseline);
+    }
+
+    private static IReadOnlyList<string> OptionalPaths(JsonObject item, string key) =>
+        item.ContainsKey(key) ? Paths(item[key]) : [];
+
+    private static IReadOnlyList<string> Paths(JsonNode? node, string? prefix = null)
+    {
+        if (node is not JsonArray array)
+        {
+            throw new InvalidDataException("A bundle file list is invalid.");
+        }
+
+        var paths = array.Select(path => String(path)).ToArray();
+        if (
+            paths.Any(path =>
+                string.IsNullOrEmpty(path)
+                || (prefix is not null && !path.StartsWith(prefix, StringComparison.Ordinal))
+            )
+            || paths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Length
+        )
+        {
+            throw new InvalidDataException(
+                "A bundle file list contains an invalid or duplicate path."
+            );
+        }
+
+        return paths.Cast<string>().ToArray();
+    }
+
+    internal static string? String(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    internal static T ReadJson<T>(string file)
+    {
+        using var stream = File.OpenRead(file);
+        if (stream.Length > 16 * 1024 * 1024)
+        {
+            throw new IOException("A project JSON file exceeds the 16 MiB viewer limit.");
+        }
+
+        return JsonSerializer.Deserialize<T>(stream, Json)
+            ?? throw new InvalidDataException("A project JSON file is empty.");
+    }
+
+    private static void CopyBundle(string source, string destination)
+    {
+        if (Path.Exists(EditorProjectPaths.Resolve(source, ".editor")))
+        {
+            throw new IOException("Open the existing editable project with project inspect.");
+        }
+
+        var bundle = OpenBundle(source, []);
+        foreach (var path in EnumerateBundleEntries(bundle).Distinct(StringComparer.Ordinal))
+        {
+            var target = ResolveBundleEntry(destination, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(ResolveBundleEntry(bundle.Root, path), target);
+        }
+    }
+
+    private static IEnumerable<string> EnumerateBundleEntries(EditorProject bundle)
+    {
+        yield return ManifestFile;
+        foreach (var path in ReferencedEntries(bundle))
+        {
+            yield return path;
+        }
+
+        // Retain accompanying data already supported by the bundle picker, such as downloaded scenarios.
+        foreach (
+            var top in new[]
+            {
+                "source",
+                "screens",
+                "reports",
+                "scenarios",
+                "faceplates",
+                "graphics",
+                "lists",
+            }
+        )
+        {
+            var directory = bundle.Resolve(top);
+            if (!Directory.Exists(directory))
+            {
+                continue;
+            }
+
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = false,
+            };
+            foreach (var file in Directory.EnumerateFiles(directory, "*", options))
+            {
+                yield return Path.GetRelativePath(bundle.Root, file).Replace('\\', '/');
+            }
+        }
+    }
+
+    private static IEnumerable<string> ReferencedEntries(EditorProject bundle)
+    {
+        var contents = bundle.Contents;
+        foreach (
+            var path in bundle
+                .Screens.Select(screen => screen.ViewPath)
+                .Concat(Paths(contents["sources"]))
+                .Concat(Paths(contents["scenarios"]))
+                .Concat(OptionalPaths(contents, "resources"))
+        )
+        {
+            yield return path;
+        }
+
+        if (contents["faceplates"] is not JsonArray faceplates)
+        {
+            throw new InvalidDataException("A bundle faceplate list is invalid.");
+        }
+
+        foreach (var faceplate in faceplates)
+        {
+            if (faceplate is not JsonObject definition)
+            {
+                throw new InvalidDataException("A bundle faceplate reference is invalid.");
+            }
+
+            yield return RequireReference(definition["path"]);
+            foreach (var companion in OptionalPaths(definition, "files"))
+            {
+                yield return companion;
+            }
+        }
+
+        foreach (var key in new[] { "inventory", "graphics", "lists" })
+        {
+            if (contents.ContainsKey(key))
+            {
+                yield return RequireReference(contents[key]);
+            }
+        }
+
+        if (contents.ContainsKey("graphics"))
+        {
+            var path = RequireReference(contents["graphics"]);
+            var index = ReadJson<JsonObject>(ResolveBundleEntry(bundle.Root, path));
+            if (index["graphics"] is not JsonArray graphics)
+            {
+                throw new InvalidDataException("The bundle graphics entry list is invalid.");
+            }
+
+            foreach (var graphic in graphics)
+            {
+                yield return RequireReference((graphic as JsonObject)?["file"]);
+            }
+        }
+    }
+
+    private static string RequireReference(JsonNode? node) =>
+        String(node) is { Length: > 0 } path
+            ? path
+            : throw new InvalidDataException("A bundle file reference is invalid.");
+
+    internal static IReadOnlyList<string> ViewPaths(string root)
+    {
+        var manifest = ReadJson<JsonObject>(ResolveBundleEntry(root, ManifestFile));
+        return Paths((manifest["contents"] as JsonObject)?["screens"]);
+    }
+
+    private static string ResolveBundleEntry(string root, string path)
+    {
+        if (
+            path.Equals(".editor", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(".editor/", StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            throw new InvalidDataException("A bundle file reference points to editor metadata.");
+        }
+
+        return EditorProjectPaths.Resolve(root, path);
+    }
+
+    private static void CreateEmptyBundle(string destination, string name)
+    {
+        Directory.CreateDirectory(destination);
+        File.WriteAllText(
+            Path.Combine(destination, ManifestFile),
+            ProtocolJson.Serialize(
+                new
+                {
+                    schemaVersion = "0.2",
+                    name,
+                    createdAt = DateTimeOffset.UtcNow,
+                    source = new
+                    {
+                        tiaVersion = "V21.1",
+                        project = (string?)null,
+                        hmiDevice = (string?)null,
+                        deviceType = (string?)null,
+                    },
+                    languages = Array.Empty<string>(),
+                    registry = (string?)null,
+                    contents = new
+                    {
+                        screens = Array.Empty<string>(),
+                        sources = Array.Empty<string>(),
+                        faceplates = Array.Empty<object>(),
+                        scenarios = Array.Empty<string>(),
+                    },
+                }
+            )
+        );
+    }
+
+    private sealed record Metadata(int Version, IReadOnlyList<EditorProjectBaseline> Baseline);
+}
+
+internal sealed class EditorProjectException(string code, string message) : IOException(message)
+{
+    public string Code { get; } = code;
+}

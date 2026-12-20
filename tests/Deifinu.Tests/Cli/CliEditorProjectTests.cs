@@ -1,0 +1,467 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Deifinu.Cli;
+using Deifinu.Core.Vci;
+using Deifinu.Tests.Core;
+using Xunit;
+
+namespace Deifinu.Tests.Cli;
+
+public sealed class CliEditorProjectTests : IDisposable
+{
+    private const string SourcePath = "Station/Panel/Screens/Test.screen.hmi.yml";
+    private const string Source = """
+        #Version: 2.0
+        Screens:
+          Test:
+            ObjectType: HmiScreen
+            Width: 320
+            Height: 240
+            Layers:
+              Layer_0:
+                ObjectType: HmiLayerPart
+                Layer: 0
+                Items:
+                  Start:
+                    ObjectType: HmiButton
+                    Left: 12 # Original position
+                    Top: 20
+                    Width: 100
+                    Height: 40
+                    Text: Start
+        """;
+    private const string Operations = """
+        {"screen":"Test","operations":[{"op":"moveItem","item":"Start","left":40}]}
+        """;
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory(
+        "deifinu-editor-project-"
+    );
+    private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
+
+    [Fact]
+    public async Task EditPersistsSourceAndViewerProjectionAndKeepsTheOriginal()
+    {
+        var (project, input, ops, view) = await CreateProject();
+        var source = Path.Combine(project, "source", SourcePath);
+        var baseline = Path.Combine(project, ".editor", "baseline", "source", SourcePath);
+        var originalView = File.ReadAllText(view);
+        var originalManifest = File.ReadAllBytes(Path.Combine(project, "bundle.json"));
+
+        using var inspected = await Run(
+            0,
+            "project inspect",
+            "project",
+            "inspect",
+            project,
+            "--screen",
+            "Test"
+        );
+        var screen = Assert.Single(
+            inspected.RootElement.GetProperty("data").GetProperty("screens").EnumerateArray()
+        );
+        var startingHash = screen.GetProperty("hash").GetString();
+        using var preview = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.Equal(Source, File.ReadAllText(source));
+        Assert.Equal(originalView, File.ReadAllText(view));
+
+        File.WriteAllText(
+            ops,
+            Operations.Replace(
+                "\"operations\":",
+                $"\"expectHash\":\"{startingHash}\",\"operations\":",
+                StringComparison.Ordinal
+            )
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal(
+            preview.RootElement.GetProperty("hash").GetString(),
+            applied.RootElement.GetProperty("hash").GetString()
+        );
+        Assert.Equal(
+            Source.Replace("Left: 12", "Left: 40", StringComparison.Ordinal),
+            File.ReadAllText(source)
+        );
+        Assert.Equal(Source, File.ReadAllText(input));
+        Assert.Equal(Source, File.ReadAllText(baseline));
+        Assert.Equal(originalManifest, File.ReadAllBytes(Path.Combine(project, "bundle.json")));
+        using var updatedView = JsonDocument.Parse(File.ReadAllText(view));
+        var layer = Assert.Single(
+            updatedView.RootElement.GetProperty("root").GetProperty("children").EnumerateArray()
+        );
+        var button = Assert.Single(layer.GetProperty("children").EnumerateArray());
+        Assert.Equal(40, button.GetProperty("geometry").GetProperty("x").GetDouble());
+
+        using var difference = await Run(0, "diff", "diff", project, "--screen", SourcePath);
+        var changed = Assert.Single(difference.RootElement.GetProperty("changed").EnumerateArray());
+        Assert.Equal("source/" + SourcePath, changed.GetString());
+        var change = Assert.Single(
+            difference.RootElement.GetProperty("data").GetProperty("files").EnumerateArray()
+        );
+        var newLine = Assert.Single(
+            change.GetProperty("lines").GetProperty("after").EnumerateArray()
+        );
+        Assert.Contains("Left: 40", newLine.GetString());
+        using var check = await Run(0, "check", "check", project);
+        Assert.Empty(check.RootElement.GetProperty("diagnostics").EnumerateArray());
+
+        using var stale = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("stale_hash", ErrorCode(stale));
+    }
+
+    [Fact]
+    public async Task BatchWithASecondInvalidEditDoesNotChangeTheProject()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        File.WriteAllText(
+            ops,
+            """
+            {"screen":"Test","operations":[
+              {"op":"moveItem","item":"Start","left":40},
+              {"op":"moveItem","item":"Missing","left":15}]}
+            """
+        );
+        var originalView = File.ReadAllText(view);
+
+        using var result = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+
+        Assert.Empty(result.RootElement.GetProperty("changed").EnumerateArray());
+        Assert.Equal(Source, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+        Assert.Equal(originalView, File.ReadAllText(view));
+    }
+
+    [Fact]
+    public async Task FailedReplaceRollsBackAnEarlierSourceWrite()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        var originalView = File.ReadAllText(view);
+        using (File.Open(view, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+            Assert.Empty(rejected.RootElement.GetProperty("changed").EnumerateArray());
+        }
+
+        Assert.Equal(Source, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+        Assert.Equal(originalView, File.ReadAllText(view));
+        using var reapplied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+    }
+
+    [Fact]
+    public async Task ASecondProjectWriterCannotOpenTheProjectLock()
+    {
+        var (project, _, ops, _) = await CreateProject();
+        using (
+            File.Open(
+                Path.Combine(project, ".editor", "write.lock"),
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None
+            )
+        )
+        {
+            using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+            Assert.Contains(
+                "in use",
+                rejected
+                    .RootElement.GetProperty("diagnostics")[0]
+                    .GetProperty("message")
+                    .GetString(),
+                StringComparison.OrdinalIgnoreCase
+            );
+        }
+
+        Assert.Equal(Source, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+    }
+
+    [Fact]
+    public async Task CreateAndInspectAnEmptyProject()
+    {
+        var project = Path.Combine(_root.FullName, "Empty.deifinu");
+        using var created = await Run(0, "project create", "project", "create", project);
+        using var inspected = await Run(0, "project inspect", "project", "inspect", project);
+        Assert.Empty(
+            inspected.RootElement.GetProperty("data").GetProperty("screens").EnumerateArray()
+        );
+        using var check = await Run(0, "check", "check", project);
+        Assert.Empty(check.RootElement.GetProperty("diagnostics").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task CheckReportsDamagedRawScreen()
+    {
+        var (project, _, _, _) = await CreateProject();
+        File.WriteAllText(Path.Combine(project, "source", SourcePath), "#Version: 2.0\nScreens: {");
+
+        using var result = await Run(1, "check", "check", project, "--screen", "Test");
+
+        Assert.Equal("invalid-yaml", ErrorCode(result));
+    }
+
+    [Fact]
+    public async Task CreateKeepsReferencedFilesOutsideTheProducersUsualDirectories()
+    {
+        var bundle = CreateFixtureBundle();
+        var manifestPath = Path.Combine(bundle, "bundle.json");
+        var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+        var contents = manifest["contents"]!.AsObject();
+        var oldView = contents["screens"]![0]!.GetValue<string>();
+        const string view = "payload/display.json";
+        const string inventory = "payload/metadata.json";
+        const string scenario = "scenario-files/test.json";
+        const string faceplate = "reusable/definition.json";
+        const string companion = "companion-files/detail.hmi.yml";
+        var references = new[] { view, inventory, scenario, faceplate, companion };
+        foreach (var path in references)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(bundle, path))!);
+        }
+
+        File.Move(Path.Combine(bundle, oldView), Path.Combine(bundle, view));
+        File.Move(
+            Path.Combine(bundle, contents["inventory"]!.GetValue<string>()),
+            Path.Combine(bundle, inventory)
+        );
+        File.WriteAllText(Path.Combine(bundle, scenario), """{"name":"Default", "values":{}}""");
+        File.WriteAllText(Path.Combine(bundle, faceplate), """{"name":"Test definition"}""");
+        File.WriteAllText(Path.Combine(bundle, companion), "#Version: 2.0");
+        contents["screens"] = new JsonArray(JsonValue.Create(view));
+        contents["inventory"] = inventory;
+        contents["scenarios"] = new JsonArray(JsonValue.Create(scenario));
+        contents["faceplates"] = JsonNode.Parse(
+            $$"""[{"type":"Test","version":"1.0","path":"{{faceplate}}","files":["{{companion}}"]}]"""
+        );
+        File.WriteAllText(manifestPath, manifest.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "copy.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        foreach (var path in references)
+        {
+            Assert.Equal(
+                File.ReadAllBytes(Path.Combine(bundle, path)),
+                File.ReadAllBytes(Path.Combine(project, path))
+            );
+        }
+
+        var batch = Path.Combine(_root.FullName, "move.json");
+        File.WriteAllText(batch, Operations);
+        using var edited = await Run(0, "edit apply", "edit", "apply", project, "--ops", batch);
+        Assert.NotEqual(
+            File.ReadAllText(Path.Combine(bundle, view)),
+            File.ReadAllText(Path.Combine(project, view))
+        );
+    }
+
+    [Theory]
+    [InlineData("missing/inventory.json")]
+    [InlineData("../inventory.json")]
+    [InlineData(".editor/inventory.json")]
+    public async Task CreateRejectsMissingOrUnsafeManifestReferences(string reference)
+    {
+        var bundle = CreateFixtureBundle();
+        var manifestPath = Path.Combine(bundle, "bundle.json");
+        var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+        manifest["contents"]!["inventory"] = reference;
+        File.WriteAllText(manifestPath, manifest.ToJsonString());
+        var project = Path.Combine(_root.FullName, "copy.deifinu");
+
+        using var result = await Run(
+            1,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+
+        Assert.False(Directory.Exists(project));
+    }
+
+    [Fact]
+    public async Task UnlistedTagFileCannotSupplyATagToTheEditor()
+    {
+        var bound = Source.Replace(
+            "Text: Start",
+            """
+            Text: Start
+                        Dynamics:
+                          Text:
+                            ObjectType: HmiTagDynamic
+                            Tag: ExistingTag
+                            Direction: Read
+                            Property: Text
+            """,
+            StringComparison.Ordinal
+        );
+        var bundle = CreateFixtureBundle(bound);
+        var project = Path.Combine(_root.FullName, "copy.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        var tags = Path.Combine(project, "source/Station/Panel/HMI tags");
+        Directory.CreateDirectory(tags);
+        File.WriteAllText(
+            Path.Combine(tags, "unlisted.tagtable.hmi.yml"),
+            """
+            #Version: 2.0
+            TagTables:
+              Unlisted:
+                ObjectType: HmiTagTable
+                SimpleTags:
+                  HiddenTag:
+                    ObjectType: HmiSimpleTag
+                    DataType: Bool
+            """
+        );
+        using var inventory = await Run(
+            0,
+            "project inspect",
+            "project",
+            "inspect",
+            project,
+            "--kind",
+            "tags"
+        );
+        Assert.Empty(
+            inventory.RootElement.GetProperty("data").GetProperty("tagTables").EnumerateArray()
+        );
+        var batch = Path.Combine(_root.FullName, "bind.json");
+        File.WriteAllText(
+            batch,
+            """
+            {"screen":"Test","operations":[
+              {"op":"bindTag","item":"Start","property":"Text","tag":"HiddenTag"}]}
+            """
+        );
+
+        using var edited = await Run(1, "edit apply", "edit", "apply", project, "--ops", batch);
+
+        Assert.Equal("tag_not_found", ErrorCode(edited));
+        Assert.Equal(bound, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+    }
+
+    [Fact]
+    public void StaleCompareOnlyInputPreventsAViewCommit()
+    {
+        const string guardPath = "source/Test.screen.TextLibrary.hmi.yml";
+        const string viewPath = "screens/Test.json";
+        byte[] external = Encoding.UTF8.GetBytes("external edit");
+        byte[] previous = Encoding.UTF8.GetBytes("previous projection");
+        byte[] next = Encoding.UTF8.GetBytes("new projection");
+        Directory.CreateDirectory(Path.Combine(_root.FullName, "source"));
+        Directory.CreateDirectory(Path.Combine(_root.FullName, "screens"));
+        var source = Path.Combine(_root.FullName, guardPath);
+        var view = Path.Combine(_root.FullName, viewPath);
+        File.WriteAllBytes(source, external);
+        File.WriteAllBytes(view, previous);
+
+        using var transaction = EditorProjectTransaction.Open(_root.FullName);
+        var change = new EditorProjectChange(viewPath, previous, next);
+        var error = Assert.Throws<IOException>(() =>
+            transaction.Commit([change], [new(guardPath, Encoding.UTF8.GetBytes("earlier read"))])
+        );
+
+        Assert.Contains("changed", error.Message);
+        Assert.Equal(previous, File.ReadAllBytes(view));
+        Assert.Equal(external, File.ReadAllBytes(source));
+        transaction.Commit([change], [new(guardPath, external)]);
+        Assert.Equal(next, File.ReadAllBytes(view));
+        Assert.Equal(external, File.ReadAllBytes(source));
+    }
+
+    private string CreateFixtureBundle(string source = Source)
+    {
+        var workspace = _root.CreateSubdirectory("export");
+        var input = Path.Combine(workspace.FullName, SourcePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(input)!);
+        File.WriteAllText(input, source);
+        var bundle = Path.Combine(_root.FullName, "input.deifinu");
+        var document = VciSessionDocument.Read(workspace.FullName);
+        document.Write(bundle, [SourcePath], []);
+        return bundle;
+    }
+
+    private async Task<(string Project, string Input, string Ops, string View)> CreateProject()
+    {
+        var workspace = _root.CreateSubdirectory("export");
+        var input = Path.Combine(workspace.FullName, SourcePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(input)!);
+        File.WriteAllText(input, Source);
+        var project = Path.Combine(_root.FullName, "Test.deifinu");
+        var ops = Path.Combine(_root.FullName, "batch.json");
+        File.WriteAllText(ops, Operations);
+        using var result = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            workspace.FullName
+        );
+        return (
+            project,
+            input,
+            ops,
+            Assert.Single(Directory.EnumerateFiles(Path.Combine(project, "screens")))
+        );
+    }
+
+    private async Task<JsonDocument> Run(
+        int expectedExitCode,
+        string command,
+        params string[] arguments
+    )
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var cli = new CliApp(() => throw new InvalidOperationException(), _workers, output, error);
+        var exitCode = await cli.RunAsync(arguments);
+        Assert.True(
+            exitCode == expectedExitCode,
+            $"Unexpected exit code {exitCode}: {output} {error}"
+        );
+        Assert.Empty(error.ToString());
+        Assert.Equal(0, _workers.Starts);
+        var report = JsonDocument.Parse(output.ToString());
+        Assert.Equal("1.0", report.RootElement.GetProperty("contract").GetString());
+        Assert.Equal(command, report.RootElement.GetProperty("command").GetString());
+        return report;
+    }
+
+    private static string? ErrorCode(JsonDocument report) =>
+        Assert
+            .Single(report.RootElement.GetProperty("diagnostics").EnumerateArray())
+            .GetProperty("code")
+            .GetString();
+
+    public void Dispose()
+    {
+        _workers.Dispose();
+        _root.Delete(recursive: true);
+    }
+}

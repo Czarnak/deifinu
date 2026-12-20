@@ -13,10 +13,10 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
 {
     private const string Command = "edit screen-file";
     internal const string ScreenSuffix = ".screen.hmi.yml";
-    private const string TextSuffix = ".screen.TextLibrary.hmi.yml";
+    internal const string TextSuffix = ".screen.TextLibrary.hmi.yml";
     private const int MaximumInputBytes = 32 * 1024 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
-    private static readonly JsonSerializerOptions BridgeJson = new(JsonSerializerDefaults.Web);
+    internal static readonly JsonSerializerOptions BridgeJson = new(JsonSerializerDefaults.Web);
 
     public int Run(ScreenFileOptions? options)
     {
@@ -66,14 +66,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            var request = JsonSerializer.Serialize(
-                new BridgeRequest(source.Text, library?.Text, batch.RootElement),
-                BridgeJson
-            );
-            var result = JsonSerializer.Deserialize<BridgeResult>(
-                EditorScriptHost.EditScreen(request),
-                BridgeJson
-            );
+            var result = Edit(new BridgeRequest(source.Text, library?.Text, batch.RootElement));
             if (result?.Source is null || result.Diagnostics is null)
             {
                 return Fail("editor_failed", "The CLI editor returned an invalid response.", hash);
@@ -126,7 +119,13 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         }
     }
 
-    private static bool IsValidBatch(JsonElement batch) =>
+    internal static BridgeResult Edit(BridgeRequest request) =>
+        JsonSerializer.Deserialize<BridgeResult>(
+            EditorScriptHost.EditScreen(JsonSerializer.Serialize(request, BridgeJson)),
+            BridgeJson
+        ) ?? throw new InvalidOperationException("The CLI editor returned an invalid response.");
+
+    internal static bool IsValidBatch(JsonElement batch) =>
         batch.ValueKind == JsonValueKind.Object
         && batch.TryGetProperty("screen", out var screen)
         && screen.ValueKind == JsonValueKind.String
@@ -189,7 +188,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
     }
 
     // Hash each stream separately to delimit the screen and its optional companion.
-    private static string Fingerprint(byte[] source, byte[]? library)
+    internal static string Fingerprint(byte[] source, byte[]? library)
     {
         var sourceHash = SHA256.HashData(source);
         return Convert.ToHexStringLower(
@@ -225,19 +224,19 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         return exitCode;
     }
 
-    private sealed record BridgeRequest(
+    internal sealed record BridgeRequest(
         string Source,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TextLibrary,
         JsonElement Batch
     );
 
-    private sealed record BridgeResult(
+    internal sealed record BridgeResult(
         string? Source,
         string? TextLibrary,
         EditorDiagnostic[]? Diagnostics
     );
 
-    private sealed record EditorDiagnostic(
+    internal sealed record EditorDiagnostic(
         string Severity,
         string Code,
         string Message,
@@ -248,7 +247,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         string? Suggestion = null
     );
 
-    private sealed record EditorFile(string Name, byte[] Bytes, string Text, bool HasBom)
+    internal sealed record EditorFile(string Name, byte[] Bytes, string Text, bool HasBom)
     {
         public static EditorFile? ReadIfPresent(string path)
         {
