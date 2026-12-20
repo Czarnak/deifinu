@@ -1,28 +1,25 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import type { OpenedBundle } from "../bundle";
-import type { ScreenView } from "../generated/types";
-import { createLiveResolver } from "../render/bindings";
-import { TagStore } from "../render/bindings/tagStore";
-import { normalizeBundle, type RenderPoint } from "../render/normalize";
+import type { RenderPoint } from "../render/normalize";
 import { ScreenScene } from "../render/view/ScreenScene";
-import { buildViewScene, prepareBundleTagAliases, type ViewNode, type ViewScene } from "../render/view/scene";
+import type { ViewNode, ViewScene } from "../render/view/scene";
 import {
-  canMoveCanvasItem, canResizeCanvasItem, canvasItemTarget, canvasMoveOperation, canvasNode, canvasOutline,
-  canvasPoint, canvasResizeOperation, snapCanvasPoint, type CanvasEditOperation, type CanvasOutline, type EditorItemTarget,
+  canMoveCanvasItem, canResizeCanvasItem, canvasItemTarget, canvasOutline, canvasPoint, canvasPointOperation,
+  canvasPointPositions, canvasResizeOperation, canvasSelection, canvasSelectionMove, snapCanvasPoint,
+  type CanvasEditOperation, type CanvasOutline, type EditorItemTarget,
 } from "./projectCanvasGeometry";
 import "./projectObjectCanvas.css";
 
 export type { EditorItemTarget } from "./projectCanvasGeometry";
 
 interface CanvasProps {
-  bundle: OpenedBundle;
-  target: ScreenView;
-  selected: EditorItemTarget | null;
-  select: (target: EditorItemTarget | null) => void;
+  scene: ViewScene;
+  selected: readonly EditorItemTarget[];
+  select: (target: EditorItemTarget | null, extend?: boolean) => void;
   edit: (operations: readonly CanvasEditOperation[]) => void;
   grid: number;
   snap: boolean;
   disabled: boolean;
+  editPoints?: boolean;
   place?: ((position: RenderPoint) => void) | undefined;
   cancelPlacement: () => void;
 }
@@ -33,10 +30,19 @@ interface DragStart {
   clientY: number;
 }
 
-type Drag = DragStart & (
-  | { kind: "pan"; scrollLeft: number; scrollTop: number }
-  | { kind: "move" | "resize"; node: ViewNode; sourcePath: string; scale: number }
+type SceneDrag = DragStart & { scene: ViewScene; scale: number } & (
+  | { kind: "move"; nodes: readonly ViewNode[]; picked: EditorItemTarget }
+  | { kind: "resize"; node: ViewNode }
+  | { kind: "point"; node: ViewNode; index: number }
 );
+
+type Drag = SceneDrag | (DragStart & { kind: "pan"; scrollLeft: number; scrollTop: number });
+
+interface CanvasPreview {
+  operations: CanvasEditOperation[];
+  outlines: CanvasOutline[];
+  positions?: RenderPoint[];
+}
 
 const arrows: Readonly<Record<string, RenderPoint>> = {
   ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 },
@@ -68,18 +74,28 @@ function outlineStyle(value: CanvasOutline, scale: number) {
   };
 }
 
-export function ProjectObjectCanvas({ bundle, target, selected, select, edit, grid, snap, disabled, place, cancelPlacement }: CanvasProps) {
-  const language = bundle.manifest.languages[0] ?? "";
-  const scene = useMemo(() => {
-    const model = normalizeBundle(bundle);
-    const screen = model.screens.find(({ sourcePath }) => sourcePath === target.sourcePath);
-    if (!screen) return undefined;
-    const resolver = createLiveResolver(new TagStore(bundle.tagTables, language), bundle.lists);
-    prepareBundleTagAliases(model, resolver);
-    return buildViewScene(screen, model, bundle.entries, undefined, { mode: "editor", visibility: new Map() }, {
-      resolver, scriptsRunning: false,
-    });
-  }, [bundle, language, target.sourcePath]);
+function handleStyle(point: RenderPoint, scale: number) {
+  return { left: point.x, top: point.y, width: 12 / scale, height: 12 / scale, borderWidth: 1 / scale };
+}
+
+function PointPreview({ positions, closed, scale }: { positions: readonly RenderPoint[]; closed: boolean; scale: number }) {
+  return positions.map((point, index) => {
+    const neighbor = positions[index + 1] ?? (closed ? positions[0] : undefined);
+    if (!neighbor) return null;
+    const dx = neighbor.x - point.x;
+    const dy = neighbor.y - point.y;
+    return (
+      <span className="project-canvas__point-guide" aria-hidden="true" key={index}
+        style={{ left: point.x, top: point.y, width: Math.hypot(dx, dy), height: 1 / scale,
+          transform: `rotate(${Math.atan2(dy, dx)}rad)` }} />
+    );
+  });
+}
+
+export function ProjectObjectCanvas({
+  scene, selected, select, edit, grid, snap, disabled, editPoints = false, place, cancelPlacement,
+}: CanvasProps) {
+  const language = scene.screen.languages[0] ?? "";
   const viewport = useRef<HTMLDivElement>(null);
   const pixels = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
@@ -87,13 +103,16 @@ export function ProjectObjectCanvas({ bundle, target, selected, select, edit, gr
   const [fitScale, setFitScale] = useState(1);
   const [zoom, setZoom] = useState<number | null>(null);
   const [pan, setPan] = useState(false);
-  const [ghost, setGhost] = useState<CanvasOutline | null>(null);
-  const width = scene?.screen.width ?? target.width;
-  const height = scene?.screen.height ?? target.height;
+  const [ghost, setGhost] = useState<CanvasPreview | null>(null);
+  const { width, height } = scene.screen;
   const scale = zoom ?? fitScale;
-  const node = useMemo(() => scene ? canvasNode(scene, selected) : undefined, [scene, selected]);
-  const selectedOutline = scene && node ? canvasOutline(scene, node) : undefined;
-  const handle = selectedOutline && node && canResizeCanvasItem(node.item) && (
+  const nodes = useMemo(() => canvasSelection(scene, selected), [scene, selected]);
+  const node = nodes.length === 1 ? nodes[0] : undefined;
+  const outlines = useMemo(() => nodes.flatMap((entry, index) => entry.visible
+    ? [{ id: entry.id, reference: index === 0, outline: canvasOutline(scene, entry) }] : []), [scene, nodes]);
+  const points = useMemo(() => node?.visible && editPoints ? canvasPointPositions(scene, node) : [], [scene, node, editPoints]);
+  const selectedOutline = outlines[0]?.outline;
+  const handle = selectedOutline && node && !points.length && canResizeCanvasItem(node.item) && (
     canvasPoint(selectedOutline, { x: selectedOutline.width, y: selectedOutline.height })
   );
   const gridStep = Number.isSafeInteger(grid) && grid > 0 ? grid : 1;
@@ -142,9 +161,6 @@ export function ProjectObjectCanvas({ bundle, target, selected, select, edit, gr
     element.scrollTop += origin.top + focus.position.y * scale - focus.client.y;
   }, [scale]);
 
-  if (!scene) return null;
-  const activeScene = scene;
-
   function placeAt(position: RenderPoint, altKey: boolean): void {
     const point = snapCanvasPoint(position, snap && !altKey ? gridStep : 1);
     place?.({ x: Math.max(0, Math.min(width - 1, point.x)), y: Math.max(0, Math.min(height - 1, point.y)) });
@@ -167,24 +183,55 @@ export function ProjectObjectCanvas({ bundle, target, selected, select, edit, gr
         return;
       }
       const resize = Boolean(targetElement?.closest("[data-canvas-resize]"));
-      const picked = resize ? node : pointerNode(activeScene, event.target);
-      select(picked ? canvasItemTarget(activeScene, picked) : null);
-      if (!picked || !(resize ? canResizeCanvasItem(picked.item) : canMoveCanvasItem(picked.item))) return;
-      drag.current = { ...start, kind: resize ? "resize" : "move", node: picked, sourcePath: target.sourcePath, scale };
+      const handleIndex = targetElement?.closest<HTMLElement>("[data-canvas-point]")?.dataset.canvasPoint;
+      const picked = resize || handleIndex !== undefined ? node : pointerNode(scene, event.target);
+      const item = picked ? canvasItemTarget(scene, picked) : null;
+      if (!picked || !item) {
+        if (!event.shiftKey) select(null);
+        return;
+      }
+      if (event.shiftKey && !resize && handleIndex === undefined) {
+        select(item, true);
+        return;
+      }
+      if (handleIndex !== undefined) {
+        drag.current = { ...start, kind: "point", node: picked, index: Number(handleIndex), scene, scale };
+      } else if (resize) {
+        drag.current = { ...start, kind: "resize", node: picked, scene, scale };
+      } else {
+        const inSelection = nodes.some(({ id }) => id === picked.id);
+        if (!inSelection) select(item);
+        const group = inSelection ? nodes : [picked];
+        if (!group.some((candidate) => canMoveCanvasItem(candidate.item))) {
+          if (inSelection && group.length > 1) select(item);
+          return;
+        }
+        drag.current = { ...start, kind: "move", nodes: group, picked: item, scene, scale };
+      }
     }
     event.preventDefault();
     element.setPointerCapture?.(event.pointerId);
   }
 
-  function draft(event: PointerEvent<HTMLDivElement>, start: Exclude<Drag, { kind: "pan" }>) {
+  function draft(event: PointerEvent<HTMLDivElement>, start: SceneDrag): CanvasPreview | null {
     const dx = event.clientX - start.clientX;
     const dy = event.clientY - start.clientY;
-    if (disabled || start.sourcePath !== target.sourcePath || Math.hypot(dx, dy) < 3) return null;
+    if (disabled || start.scene !== scene || Math.hypot(dx, dy) < 3) return null;
     const delta = { x: dx / start.scale, y: dy / start.scale };
     const gridSize = snap && !event.altKey ? gridStep : null;
-    return start.kind === "move"
-      ? canvasMoveOperation(activeScene, start.node, delta, gridSize)
-      : canvasResizeOperation(activeScene, start.node, delta, gridSize);
+    if (start.kind === "move") {
+      const moves = canvasSelectionMove(scene, start.nodes, delta, gridSize);
+      return moves.length ? {
+        operations: moves.map(({ operation }) => operation),
+        outlines: moves.flatMap(({ outline, visible }) => visible ? [outline] : []),
+      } : null;
+    }
+    if (start.kind === "point") {
+      const result = canvasPointOperation(scene, start.node, start.index, delta, gridSize);
+      return result ? { operations: result.operations, outlines: [result.outline], positions: result.positions } : null;
+    }
+    const result = canvasResizeOperation(scene, start.node, delta, gridSize);
+    return result ? { operations: [result.operation], outlines: [result.outline] } : null;
   }
 
   function pointerMove(event: PointerEvent<HTMLDivElement>): void {
@@ -195,7 +242,7 @@ export function ProjectObjectCanvas({ bundle, target, selected, select, edit, gr
       element.scrollLeft = start.scrollLeft - (event.clientX - start.clientX);
       element.scrollTop = start.scrollTop - (event.clientY - start.clientY);
     } else {
-      setGhost(draft(event, start)?.outline ?? null);
+      setGhost(draft(event, start));
     }
   }
 
@@ -210,7 +257,9 @@ export function ProjectObjectCanvas({ bundle, target, selected, select, edit, gr
     if (!start || start.pointer !== event.pointerId) return;
     const result = start.kind === "pan" ? null : draft(event, start);
     endDrag(event.currentTarget, event.pointerId);
-    if (result) edit([result.operation]);
+    if (result) edit(result.operations);
+    else if (!disabled && start.kind === "move" && start.nodes.length > 1 &&
+      Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 3) select(start.picked);
   }
 
   function pointerCancel(event: PointerEvent<HTMLDivElement>): void {
@@ -238,17 +287,21 @@ export function ProjectObjectCanvas({ bundle, target, selected, select, edit, gr
       return;
     }
     const direction = Object.hasOwn(arrows, event.key) ? arrows[event.key] : undefined;
-    if (!direction || !node || place || event.metaKey) return;
+    if (!direction || !nodes.length || place || event.metaKey) return;
     const step = event.shiftKey ? gridStep : 1;
     const delta = { x: direction.x * step, y: direction.y * step };
-    const result = event.ctrlKey
-      ? canvasResizeOperation(activeScene, node, delta, null)
-      : canvasMoveOperation(activeScene, node, delta, null);
     event.preventDefault();
-    if (result) edit([result.operation]);
+    if (event.ctrlKey) {
+      const result = node && !points.length ? canvasResizeOperation(scene, node, delta, null) : null;
+      if (result) edit([result.operation]);
+      return;
+    }
+    const operations = canvasSelectionMove(scene, nodes, delta, null).map(({ operation }) => operation);
+    if (operations.length) edit(operations);
   }
 
   const minimumZoom = Math.min(fitScale, 0.125);
+  const activePoints = ghost?.positions ?? points;
   return (
     <>
       <div className="project-canvas__toolbar" role="group" aria-label="Canvas zoom">
@@ -266,11 +319,22 @@ export function ProjectObjectCanvas({ bundle, target, selected, select, edit, gr
         onBlur={() => setPan(false)}>
         <div className="project-canvas__stage" style={{ width: width * scale, height: height * scale }}>
           <div className="project-canvas__pixels" ref={pixels} style={{ width, height, transform: `scale(${scale})` }}>
-            <ScreenScene scene={activeScene} language={language} selection={node?.id ?? null} selectItem={ignoreNodeClick} />
-            {ghost && <div className="project-canvas__ghost" aria-hidden="true" style={outlineStyle(ghost, scale)} />}
+            <ScreenScene scene={scene} language={language} selection={nodes[0]?.id ?? null} selectItem={ignoreNodeClick} />
+            {outlines.map(({ id, outline, reference }) => (
+              <div className="project-canvas__selection" data-reference={reference} key={id}
+                aria-hidden="true" style={outlineStyle(outline, reference ? scale / 2 : scale)} />
+            ))}
+            {ghost?.outlines.map((outline, index) => (
+              <div className="project-canvas__ghost" key={index} aria-hidden="true" style={outlineStyle(outline, scale)} />
+            ))}
+            {ghost?.positions && <PointPreview positions={ghost.positions} closed={node?.item.kind === "polygon"} scale={scale} />}
+            {!disabled && !place && activePoints.map((point, index) => (
+              <span className="project-canvas__point" key={index} aria-hidden="true" data-canvas-point={index}
+                title={`Point ${index + 1}`} style={handleStyle(point, scale)} />
+            ))}
             {handle && !ghost && !disabled && !place && (
               <span className="project-canvas__resize" aria-hidden="true" data-canvas-resize=""
-                style={{ left: handle.x, top: handle.y, width: 12 / scale, height: 12 / scale, borderWidth: 1 / scale }} />
+                style={handleStyle(handle, scale)} />
             )}
           </div>
         </div>

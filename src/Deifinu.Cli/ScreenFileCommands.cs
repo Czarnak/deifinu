@@ -78,13 +78,24 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
+            var editFont = batch
+                .RootElement.GetProperty("operations")
+                .EnumerateArray()
+                .Any(operation =>
+                    operation.ValueKind == JsonValueKind.Object
+                    && operation.TryGetProperty("op", out var name)
+                    && name.ValueKind == JsonValueKind.String
+                    && name.GetString() == "pasteItems"
+                );
+            var fontLibrary = editFont ? EditorFile.ReadIfPresent(stem + FontSuffix) : null;
             var result = Edit(
                 new BridgeRequest(
                     source.Text,
                     library?.Text,
                     batch.RootElement,
                     eventModule?.Text,
-                    Path.GetFileName(stem)
+                    Path.GetFileName(stem),
+                    fontLibrary?.Text
                 )
             );
             if (result?.Source is null || result.Diagnostics is null)
@@ -100,6 +111,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             if (
                 (library is not null && result.TextLibrary is null)
                 || (eventModule is not null && result.EventModule is null)
+                || (fontLibrary is not null && result.FontLibrary is null)
             )
             {
                 return Fail(
@@ -109,7 +121,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            var changes = new List<string>(3);
+            var changes = new List<string>(4);
             var sourceOutput = source.WithText(result.Source, changes);
             var libraryOutput = CompanionOutput(
                 stem + TextSuffix,
@@ -123,6 +135,12 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 result.EventModule,
                 changes
             );
+            var fontOutput = CompanionOutput(
+                stem + FontSuffix,
+                fontLibrary,
+                result.FontLibrary,
+                changes
+            );
             var newHash = Fingerprint(sourceOutput.Bytes, libraryOutput?.Bytes, eventOutput?.Bytes);
             if (options.OutputDirectory is { } destination)
             {
@@ -132,7 +150,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                         sourceOutput,
                         libraryOutput,
                         eventOutput,
-                        EditorFile.ReadIfPresent(stem + FontSuffix),
+                        editFont ? fontOutput : EditorFile.ReadIfPresent(stem + FontSuffix),
                         EditorFile.ReadIfPresent(stem + TriggerSuffix),
                     ]
                 );
@@ -294,15 +312,21 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             string? EventModule = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            string? SourceStem = null
+            string? SourceStem = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            string? FontLibrary = null
     );
 
     internal sealed record BridgeResult(
         string? Source,
         string? TextLibrary,
         EditorDiagnostic[]? Diagnostics,
-        string? EventModule = null
+        string? EventModule = null,
+        string? FontLibrary = null,
+        ClipboardTagReference[]? PastedTags = null
     );
+
+    internal sealed record ClipboardTagReference(string Item, string Tag, string? Property = null);
 
     internal sealed record EditorDiagnostic(
         string Severity,

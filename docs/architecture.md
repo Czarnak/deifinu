@@ -458,6 +458,12 @@ Some event signatures require an existing exported function.
 `dx` and `dy` to move its origin. The editor uses these operations for pointer and keyboard changes.
 Arrow keys move by one pixel, Shift with an arrow moves by one grid step, and Ctrl with an arrow resizes.
 
+`setItemPoints` replaces the local coordinates of a line, polyline or polygon. Its `points` array
+uses integer `x` and `y` values and leaves the object's origin in place. `pasteItems` takes a target
+`layer` and a clipboard payload with the source screen, its YAML, the selected objects, and any
+referenced text or font companions. Paste preserves tag bindings and remaps local library entries.
+The editor constrains paste to screens in the same project and HMI device.
+
 `project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]` creates a new editable
 folder. It keeps the viewer's bundle format and stores the original export under `.editor/baseline/`.
 `project inspect <project.deifinu>` returns the screen names, source paths and fingerprints. Use

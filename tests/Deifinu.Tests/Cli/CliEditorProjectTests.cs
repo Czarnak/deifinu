@@ -159,6 +159,231 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task PastingAnItemCommitsAndUndoesItsNewFontCompanion()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        const string clipboardSource = """
+            #Version: 2.0
+            Screens:
+              Clipboard:
+                ObjectType: HmiScreen
+                Layers:
+                  Layer_0:
+                    ObjectType: HmiLayerPart
+                    Layer: 0
+                    Items:
+                      Label:
+                        ObjectType: HmiTextItem
+                        Left: 15
+                        Top: 20
+                        Width: 120
+                        Height: 25
+                        Text: Label
+                        Font:
+                          ObjectType: HmiFontPart
+                          Description: FontLibrary.LabelFont
+            """;
+        const string clipboardFonts = """
+            #Version: 2.0
+            FontDescLibraries:
+              FontLibrary:
+                DefaultLanguage: en-US
+                Languages: [en-US]
+                Entries:
+                  LabelFont:
+                    ObjectType: HmiFont
+                    FontDescription: ["Siemens Sans, 15, 0, 0, 0, 0"]
+            """;
+        var source = Path.Combine(project, "source", SourcePath);
+        var relativeFontPath =
+            "source/" + SourcePath[..^".hmi.yml".Length] + ".FontLibrary.hmi.yml";
+        var fontPath = Path.Combine(project, relativeFontPath);
+        var manifest = Path.Combine(project, "bundle.json");
+        var originalManifest = File.ReadAllBytes(manifest);
+        var originalView = File.ReadAllBytes(view);
+        File.WriteAllText(
+            ops,
+            JsonSerializer.Serialize(
+                new
+                {
+                    screen = "Test",
+                    operations = new[]
+                    {
+                        new
+                        {
+                            op = "pasteItems",
+                            layer = "Layer_0",
+                            clipboard = new
+                            {
+                                screen = "Clipboard",
+                                source = clipboardSource,
+                                fontLibrary = clipboardFonts,
+                                items = new[] { new { layer = "Layer_0", item = "Label" } },
+                            },
+                        },
+                    },
+                }
+            )
+        );
+
+        using var preview = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.False(File.Exists(fontPath));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains(applied.RootElement.GetProperty("changed").EnumerateArray(), path =>
+            path.GetString() == relativeFontPath
+        );
+        Assert.Contains(relativeFontPath, File.ReadAllText(manifest));
+        Assert.Contains("Siemens Sans, 15, 0, 0, 0, 0", File.ReadAllText(fontPath));
+        Assert.Contains("FontLibrary.", File.ReadAllText(source));
+        Assert.Contains("FontLibrary.", File.ReadAllText(view));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.False(File.Exists(fontPath));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+        Assert.Equal(originalView, File.ReadAllBytes(view));
+        Assert.Equal(Source, File.ReadAllText(source));
+    }
+
+    [Theory]
+    [InlineData("CapturedTag", 0)]
+    [InlineData("OtherDeviceTag", 1)]
+    public async Task PastedTagBindingsRequireACaptureForTheDestinationDevice(
+        string tag,
+        int exitCode
+    )
+    {
+        var export = _root.CreateSubdirectory("capture").FullName;
+        Write(SourcePath, Source);
+        Write(
+            "Station/OtherPanel/Screens/Other.screen.hmi.yml",
+            Source.Replace("  Test:", "  Other:", StringComparison.Ordinal)
+        );
+        Write("Station/Panel/HMI tags/Values.hmi.yml", TagTable("CapturedTag"));
+        Write("Station/OtherPanel/HMI tags/Values.hmi.yml", TagTable("OtherDeviceTag"));
+        var project = Path.Combine(_root.FullName, "Tags.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            export
+        );
+        var otherDeviceTable = Path.Combine(
+            project,
+            "source/Station/OtherPanel/HMI tags/Values.hmi.yml"
+        );
+        Assert.True(File.Exists(otherDeviceTable));
+
+        var clipboardSource = $$"""
+            #Version: 2.0
+            Screens:
+              Clipboard:
+                ObjectType: HmiScreen
+                Layers:
+                  Layer_0:
+                    ObjectType: HmiLayerPart
+                    Layer: 0
+                    Items:
+                      Label:
+                        ObjectType: HmiTextItem
+                        Text: Label
+                        Dynamics:
+                          Text:
+                            ObjectType: HmiTagDynamic
+                            Tag: {{tag}}
+                            Direction: Read
+                            Property: Text
+                      NotSelected:
+                        ObjectType: HmiTextItem
+                        Text: Ignored
+                        Dynamics:
+                          Text:
+                            ObjectType: HmiTagDynamic
+                            Tag: UncapturedTag
+                            Direction: Read
+                            Property: Text
+            """;
+        var batch = Path.Combine(_root.FullName, "paste.json");
+        File.WriteAllText(
+            batch,
+            $$$"""
+            {"screen":"Test","operations":[{"op":"pasteItems","layer":"Layer_0","clipboard":{
+              "screen":"Clipboard","source":{{{JsonSerializer.Serialize(clipboardSource)}}},
+              "items":[{"layer":"Layer_0","item":"Label"}]}}]}
+            """
+        );
+        var target = Path.Combine(project, "source", SourcePath);
+        using var preview = await Run(
+            exitCode,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            batch,
+            "--dry-run"
+        );
+        Assert.Equal(Source, File.ReadAllText(target));
+
+        using var applied = await Run(
+            exitCode,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            batch
+        );
+        if (exitCode == 0)
+        {
+            Assert.Contains("Tag: CapturedTag", File.ReadAllText(target));
+            Assert.DoesNotContain("UncapturedTag", File.ReadAllText(target));
+        }
+        else
+        {
+            Assert.Equal("tag_not_found", ErrorCode(preview));
+            Assert.Equal("tag_not_found", ErrorCode(applied));
+            var diagnostic = Assert.Single(
+                applied.RootElement.GetProperty("diagnostics").EnumerateArray()
+            );
+            Assert.Equal(tag, diagnostic.GetProperty("value").GetString());
+            Assert.Equal("Label_Copy", diagnostic.GetProperty("item").GetString());
+            Assert.Equal(Source, File.ReadAllText(target));
+        }
+
+        void Write(string relative, string data)
+        {
+            var path = Path.Combine(export, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, data);
+        }
+
+        static string TagTable(string name) => $$"""
+            #Version: 2.0
+            TagTables:
+              Values:
+                ObjectType: HmiTagTable
+                SimpleTags:
+                  {{name}}:
+                    ObjectType: HmiSimpleTag
+                    DataType: WString
+            """;
+    }
+
+    [Fact]
     public async Task DraftPackageRenameAndDeleteKeepTheViewIdentityAndUndoCleanly()
     {
         var (project, _, ops, originalView) = await CreateProject();

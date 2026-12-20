@@ -1,8 +1,11 @@
+import type { OpenedBundle } from "../bundle";
 import { supportsItemGeometry } from "../editor/catalogue";
-import type { ItemGeometryOperation } from "../editor/itemGeometryEdits";
-import type { RenderBox, RenderItem, RenderPoint } from "../render/normalize";
+import { isGeometryInteger, readItemPoints, type ItemGeometryOperation } from "../editor/itemGeometryEdits";
+import { createLiveResolver } from "../render/bindings";
+import { TagStore } from "../render/bindings/tagStore";
+import { normalizeBundle, type RenderBox, type RenderItem, type RenderPoint } from "../render/normalize";
 import { numberValue, parsePivotPlacement } from "../render/normalize/values";
-import type { ViewNode, ViewScene } from "../render/view/scene";
+import { buildViewScene, prepareBundleTagAliases, viewLayerId, type ViewNode, type ViewScene } from "../render/view/scene";
 
 export interface EditorItemTarget {
   item: string;
@@ -23,13 +26,38 @@ export interface CanvasOutline extends Frame {
 interface CanvasTransform {
   operation: CanvasEditOperation;
   outline: CanvasOutline;
+  visible: boolean;
 }
+
+export type CanvasAlignment = "left" | "center-x" | "right" | "top" | "center-y" | "bottom";
+
+type PointTransform = {
+  operations: CanvasEditOperation[];
+  outline: CanvasOutline;
+  positions: RenderPoint[];
+};
 
 const centeredCircles = new Set(["circle", "circular-arc", "circular-segment"]);
 const centeredEllipses = new Set(["ellipse", "elliptical-arc", "elliptical-segment"]);
 const pointKinds = new Set(["line", "polygon", "polyline"]);
 const centerFields = ["CenterX", "CenterY", "Radius", "RadiusX", "RadiusY"];
 const coordinateMaximum = 2_147_483_647;
+
+export function projectCanvasScene(bundle: OpenedBundle, sourcePath: string): ViewScene | undefined {
+  const model = normalizeBundle(bundle);
+  const screen = model.screens.find((candidate) => candidate.sourcePath === sourcePath);
+  if (!screen) return undefined;
+  const language = screen.languages[0] ?? "";
+  const resolver = createLiveResolver(new TagStore(bundle.tagTables, language), bundle.lists);
+  prepareBundleTagAliases(model, resolver);
+  const visibility = new Map<string, boolean>();
+  for (const layer of screen.layers ?? []) {
+    if (!layer.visible) visibility.set(viewLayerId(screen.id, layer.id), false);
+  }
+  return buildViewScene(screen, model, bundle.entries, undefined, { mode: "editor", visibility }, {
+    resolver, scriptsRunning: false,
+  });
+}
 
 export function canvasItemTarget(scene: ViewScene, node: ViewNode): EditorItemTarget | null {
   if (node.item.sourcePath !== scene.screen.sourcePath) return null;
@@ -42,6 +70,13 @@ export function canvasNode(scene: ViewScene, target: EditorItemTarget | null): V
   return [...scene.byId.values()].find((node) => {
     const candidate = canvasItemTarget(scene, node);
     return candidate?.item === target.item && candidate.layer === target.layer;
+  });
+}
+
+export function canvasSelection(scene: ViewScene, selection: readonly EditorItemTarget[]): ViewNode[] {
+  return selection.flatMap((target) => {
+    const node = canvasNode(scene, target);
+    return node ? [node] : [];
   });
 }
 
@@ -138,7 +173,65 @@ export function canvasMoveOperation(
   return {
     operation: { op: "moveItemBy", ...target, dx, dy },
     outline: outline(parent, item, { ...box, x: box.x + dx, y: box.y + dy }),
+    visible: node.visible,
   };
+}
+
+function hasAncestor(scene: ViewScene, node: ViewNode, ancestors: ReadonlySet<string>): boolean {
+  let parentId = node.parentId;
+  while (parentId) {
+    if (ancestors.has(parentId)) return true;
+    parentId = scene.byId.get(parentId)?.parentId ?? null;
+  }
+  return false;
+}
+
+function independentNodes(scene: ViewScene, nodes: readonly ViewNode[]): ViewNode[] {
+  const selectedIds = new Set(nodes.map(({ id }) => id));
+  // Moving a group also moves its contents. Apply the displacement only once.
+  return nodes.filter((node) => !hasAncestor(scene, node, selectedIds));
+}
+
+export function canvasSelectionMove(
+  scene: ViewScene, nodes: readonly ViewNode[], delta: RenderPoint, snapGrid: number | null,
+): CanvasTransform[] {
+  const reference = nodes[0];
+  if (!reference) return [];
+  const movement = snapGrid ? snappedDelta(canvasOutline(scene, reference), delta, snapGrid) : delta;
+  return independentNodes(scene, nodes).flatMap((node) => {
+    const move = canvasMoveOperation(scene, node, movement, null);
+    return move ? [move] : [];
+  });
+}
+
+function alignmentGuides({ x, y, width, height, angle }: CanvasOutline): Record<CanvasAlignment, number> {
+  const frame = { x, y, angle };
+  const corners = [
+    canvasPoint(frame, { x: 0, y: 0 }), canvasPoint(frame, { x: width, y: 0 }),
+    canvasPoint(frame, { x: 0, y: height }), canvasPoint(frame, { x: width, y: height }),
+  ];
+  const left = Math.min(...corners.map((point) => point.x));
+  const right = Math.max(...corners.map((point) => point.x));
+  const top = Math.min(...corners.map((point) => point.y));
+  const bottom = Math.max(...corners.map((point) => point.y));
+  return { left, "center-x": (left + right) / 2, right, top, "center-y": (top + bottom) / 2, bottom };
+}
+
+export function canvasAlignmentOperations(
+  scene: ViewScene, selection: readonly EditorItemTarget[], alignment: CanvasAlignment,
+): CanvasEditOperation[] {
+  const nodes = canvasSelection(scene, selection);
+  const reference = nodes[0];
+  if (!reference) return [];
+  const guide = alignmentGuides(canvasOutline(scene, reference))[alignment];
+  const vertical = alignment === "top" || alignment === "center-y" || alignment === "bottom";
+  return independentNodes(scene, nodes).flatMap((node) => {
+    if (node.id === reference.id || hasAncestor(scene, reference, new Set([node.id]))) return [];
+    const offset = guide - alignmentGuides(canvasOutline(scene, node))[alignment];
+    const delta = vertical ? { x: 0, y: offset } : { x: offset, y: 0 };
+    const move = canvasMoveOperation(scene, node, delta, null);
+    return move ? [move.operation] : [];
+  });
 }
 
 function adjustedSize(old: number, delta: number, step: number, minimum = step): number {
@@ -185,5 +278,76 @@ export function canvasResizeOperation(
   return {
     operation: { op: "resizeItem", ...target, width, height, ...(dx && { dx }), ...(dy && { dy }) },
     outline: outline(parent, item, { ...size, x: size.x + dx, y: size.y + dy }),
+    visible: node.visible,
   };
+}
+
+export function canvasSourcePoints(node: ViewNode): RenderPoint[] | null {
+  return readItemPoints(node.item.objectType, node.item.raw);
+}
+
+function pointBounds(points: readonly RenderPoint[]): RenderBox {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const point of points) {
+    left = Math.min(left, point.x);
+    top = Math.min(top, point.y);
+    right = Math.max(right, point.x);
+    bottom = Math.max(bottom, point.y);
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+function pointPositions(frame: Frame, bounds: RenderBox, points: readonly RenderPoint[]): RenderPoint[] {
+  return points.map((point) => canvasPoint(frame, { x: point.x - bounds.x, y: point.y - bounds.y }));
+}
+
+export function canvasPointPositions(scene: ViewScene, node: ViewNode): RenderPoint[] {
+  const points = canvasSourcePoints(node);
+  return points?.length ? pointPositions(canvasOutline(scene, node), pointBounds(points), points) : [];
+}
+
+export function canvasPointOperation(
+  scene: ViewScene, node: ViewNode, index: number, delta: RenderPoint, snapGrid: number | null,
+): PointTransform | null {
+  const target = canvasItemTarget(scene, node);
+  const points = canvasSourcePoints(node);
+  const before = points?.[index];
+  if (!target || !points || !before) return null;
+
+  const { item } = node;
+  const parent = parentFrame(scene, node);
+  const frame = boxFrame(parent, item);
+  const bounds = pointBounds(points);
+  const handle = canvasPoint(frame, { x: before.x - bounds.x, y: before.y - bounds.y });
+  const movement = snapGrid ? snappedDelta(handle, delta, snapGrid) : delta;
+  const local = rotate(movement, -frame.angle);
+  const point = { x: before.x + Math.round(local.x), y: before.y + Math.round(local.y) };
+  if ((point.x === before.x && point.y === before.y) || !isGeometryInteger(point.x) || !isGeometryInteger(point.y)) return null;
+  points[index] = point;
+
+  const next = pointBounds(points);
+  const box = {
+    x: item.box.x + next.x - bounds.x, y: item.box.y + next.y - bounds.y,
+    width: next.width, height: next.height,
+  };
+  const operations: CanvasEditOperation[] = [{ op: "setItemPoints", ...target, points }];
+  const placement = parsePivotPlacement(item.effective.RotationCenterPlacement ?? item.raw.RotationCenterPlacement);
+  if (item.transform && placement !== "container") {
+    // Bounds changes can move a relative rotation center. Preserve the screen position of unedited points.
+    const oldOrigin = canvasPoint(frame, { x: -bounds.x, y: -bounds.y });
+    const newOrigin = canvasPoint(boxFrame(parent, item, box), { x: -next.x, y: -next.y });
+    const shift = rotate({ x: oldOrigin.x - newOrigin.x, y: oldOrigin.y - newOrigin.y }, -parent.angle);
+    const dx = Math.round(shift.x);
+    const dy = Math.round(shift.y);
+    if (dx || dy) {
+      operations.push({ op: "moveItemBy", ...target, dx, dy });
+      box.x += dx;
+      box.y += dy;
+    }
+  }
+  const updated = outline(parent, item, box);
+  return { operations, outline: updated, positions: pointPositions(updated, next, points) };
 }

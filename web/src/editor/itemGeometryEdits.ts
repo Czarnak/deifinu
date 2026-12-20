@@ -1,17 +1,19 @@
 import { isMap, isScalar, isSeq, type Scalar, type YAMLMap } from "yaml";
 import { supportsItemGeometry } from "./catalogue";
+import { writePointSequence, type SourcePointSequence } from "./pointSequence";
 import { decimal } from "./projection/yaml";
 import type { EditValue } from "./sourcePatches";
-import { mapAt, reject, scalarAt, type StructuralYaml } from "./structuralYaml";
+import { mapAt, reject, scalarAt, type Span, type StructuralYaml } from "./structuralYaml";
 
 type GeometryTarget = { item: string; layer?: string };
 
 export type ItemGeometryOperation = GeometryTarget & (
   | { op: "moveItemBy"; dx: number; dy: number }
   | { op: "resizeItem"; width: number; height: number; dx?: number; dy?: number }
+  | { op: "setItemPoints"; points: readonly ItemPoint[] }
 );
 
-type Point = { x: number; y: number };
+export type ItemPoint = { x: number; y: number };
 type Axis = "x" | "y";
 type PropertyUpdates = Record<string, number>;
 
@@ -23,6 +25,11 @@ const intMax = 2_147_483_647;
 
 export function isGeometryInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= -intMax - 1 && value <= intMax;
+}
+
+export function isItemPoint(value: unknown): value is ItemPoint {
+  return value !== null && typeof value === "object" && "x" in value && "y" in value &&
+    isGeometryInteger(value.x) && isGeometryInteger(value.y);
 }
 
 function isExtent(value: unknown): value is number {
@@ -78,30 +85,58 @@ function resizeCentered(
   }
 }
 
-function pointsFor(item: YAMLMap, minimum: number): { points: Point[]; nodes: Scalar[] } {
+function parsePoint(value: unknown): ItemPoint | null {
+  if (typeof value !== "string") return null;
+  const parts = value.split(",");
+  const x = decimal(parts[0]);
+  const y = decimal(parts[1]);
+  return parts.length === 2 && isGeometryInteger(x) && isGeometryInteger(y) ? { x, y } : null;
+}
+
+/** Source-local vertices from a projected VCI object's properties. */
+export function readItemPoints(type: string, raw: Readonly<Record<string, unknown>>): ItemPoint[] | null {
+  if (!pointTypes.has(type)) return null;
+  if (type === "HmiLine") {
+    const coordinate = (property: string): number | undefined =>
+      Object.hasOwn(raw, property) ? readNumber(raw[property]) : 0;
+    const points = [
+      { x: coordinate("X1"), y: coordinate("Y1") },
+      { x: coordinate("X2"), y: coordinate("Y2") },
+    ];
+    return points.every(isItemPoint) ? points : null;
+  }
+  if (!Array.isArray(raw.Points) || raw.Points.length < (type === "HmiPolygon" ? 3 : 2)) return null;
+  const points: ItemPoint[] = [];
+  for (const rawPoint of raw.Points as unknown[]) {
+    const point = parsePoint(rawPoint);
+    if (!point) return null;
+    points.push(point);
+  }
+  return points;
+}
+
+function pointsFor(item: YAMLMap, minimum: number): SourcePointSequence {
   const sequence = item.get("Points", true);
   if (!isSeq(sequence) || sequence.items.length < minimum) {
     return reject("invalid_geometry", "This shape has too few editable points.", "Points");
   }
-  const points: Point[] = [];
+  const points: ItemPoint[] = [];
   const nodes: Scalar[] = [];
-  for (const point of sequence.items) {
-    if (!isScalar(point) || typeof point.value !== "string") {
+  for (const node of sequence.items) {
+    if (!isScalar(node)) {
       return reject("invalid_geometry", "The source contains a malformed point.", "Points");
     }
-    const parts = point.value.split(",");
-    const x = decimal(parts[0]);
-    const y = decimal(parts[1]);
-    if (parts.length !== 2 || !isGeometryInteger(x) || !isGeometryInteger(y)) {
+    const point = parsePoint(node.value);
+    if (!point) {
       return reject("invalid_geometry", "A point does not contain two integer coordinates.", "Points");
     }
-    points.push({ x, y });
-    nodes.push(point);
+    points.push(point);
+    nodes.push(node);
   }
-  return { points, nodes };
+  return { sequence, points, nodes };
 }
 
-function resizeAxis(points: readonly Point[], axis: Axis, target: number, line: boolean): number[] {
+function resizeAxis(points: readonly ItemPoint[], axis: Axis, target: number, line: boolean): number[] {
   let low = Infinity;
   let high = -Infinity;
   for (const point of points) {
@@ -158,6 +193,7 @@ function requireStatic(item: YAMLMap, property: string): void {
 
 function applyCoordinates(
   yaml: StructuralYaml, item: YAMLMap, values: PropertyUpdates, points: [Scalar, EditValue][],
+  sequencePatch?: Span & { text: string },
 ): string {
   const scalars = [...points];
   const missing: PropertyUpdates = {};
@@ -178,6 +214,7 @@ function applyCoordinates(
     const span = { start, end };
     return { ...span, text: yaml.replaceScalars(span, [[node, value]]) };
   });
+  if (sequencePatch) patches.push(sequencePatch);
   if (Object.keys(missing).length) {
     if (!item.flow) patches.push(yaml.append(item, yaml.generate(missing, yaml.indent(item))));
     else {
@@ -195,10 +232,65 @@ function applyCoordinates(
   return yaml.patch(patches);
 }
 
+function replaceItemPoints(yaml: StructuralYaml, item: YAMLMap, type: string, points: readonly ItemPoint[]): string {
+  if (!pointTypes.has(type)) {
+    return reject("unsupported_item_geometry", `${type} does not have editable vertices.`);
+  }
+  const line = type === "HmiLine";
+  const minimum = type === "HmiPolygon" ? 3 : 2;
+  if (line ? points.length !== minimum : points.length < minimum) {
+    return reject("invalid_geometry", line ? "Supply exactly two line endpoints." : `Supply at least ${minimum} points.`, "Points");
+  }
+  let lowX = Infinity;
+  let highX = -Infinity;
+  let lowY = Infinity;
+  let highY = -Infinity;
+  for (const point of points) {
+    if (!isItemPoint(point)) {
+      return reject("invalid_geometry", "Supply integer point coordinates within the supported range.", "Points");
+    }
+    lowX = Math.min(lowX, point.x);
+    highX = Math.max(highX, point.x);
+    lowY = Math.min(lowY, point.y);
+    highY = Math.max(highY, point.y);
+  }
+  const width = highX - lowX;
+  const height = highY - lowY;
+  if (!isExtent(width) || !isExtent(height) || width + height === 0) {
+    return reject("invalid_geometry", "Point bounds exceed the supported coordinate range or collapse to one position.", "Points");
+  }
+  const values: PropertyUpdates = {};
+  if (item.has("Width")) values.Width = width;
+  if (item.has("Height")) values.Height = height;
+  if (line) {
+    const [first, second] = points as readonly [ItemPoint, ItemPoint];
+    for (const [property, value] of [["X1", first.x], ["Y1", first.y], ["X2", second.x], ["Y2", second.y]] as const) {
+      if (coordinate(item, property) !== value) values[property] = value;
+    }
+    return applyCoordinates(yaml, item, values, []);
+  }
+
+  const previous = pointsFor(item, minimum);
+  if (points.length !== previous.points.length) {
+    requireStatic(item, "Points");
+    return applyCoordinates(yaml, item, values, [], writePointSequence(yaml, previous, points));
+  }
+  const updates: [Scalar, EditValue][] = [];
+  for (const [index, { x, y }] of points.entries()) {
+    const prior = previous.points[index]!;
+    if (x !== prior.x || y !== prior.y) updates.push([previous.nodes[index]!, `${x},${y}`]);
+  }
+  if (updates.length) requireStatic(item, "Points");
+  return applyCoordinates(yaml, item, values, updates);
+}
+
 /** Update geometry in the item's source-parent coordinate system. */
 export function editItemGeometry(yaml: StructuralYaml, item: YAMLMap, type: string, operation: ItemGeometryOperation): string {
   if (!supportsItemGeometry(type)) {
     return reject("unsupported_item_geometry", `Geometry editing is unavailable for ${type}.`);
+  }
+  if (operation.op === "setItemPoints") {
+    return replaceItemPoints(yaml, item, type, operation.points);
   }
   const dx = operation.dx ?? 0;
   const dy = operation.dy ?? 0;

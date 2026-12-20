@@ -1,4 +1,5 @@
-import { isGeometryInteger, type ItemGeometryOperation } from "./itemGeometryEdits";
+import { isGeometryInteger, isItemPoint, type ItemGeometryOperation } from "./itemGeometryEdits";
+import type { ItemClipboard } from "./itemClipboard";
 import type { EditValue } from "./sourcePatches";
 
 interface ItemTarget {
@@ -18,6 +19,7 @@ export type ObjectEditOperation =
   | { op: "createLayer"; index: number }
   | { op: "setLayerVisibility"; layer: string; visible: boolean }
   | { op: "groupItems"; name: string; layer?: string; items: readonly string[] }
+  | { op: "pasteItems"; layer: string; clipboard: ItemClipboard }
   | (ItemTarget & (
     | { op: "copyItem" | "renameItem"; name: string }
     | { op: "deleteItem" | "ungroupItem" }
@@ -27,7 +29,8 @@ export type ObjectEditOperation =
   ));
 
 const operationNames = new Set([
-  "addItem", "createLayer", "setLayerVisibility", "groupItems", "copyItem", "renameItem",
+  "setItemPoints",
+  "addItem", "createLayer", "setLayerVisibility", "groupItems", "pasteItems", "copyItem", "renameItem",
   "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent", "moveItemBy", "resizeItem",
 ]);
 
@@ -75,11 +78,20 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
     case "setLayerVisibility": return isName(layer) && typeof operation.visible === "boolean";
     case "groupItems": return isName(name) && Array.isArray(items) && items.length >= 2 &&
       items.every(isName) && new Set(items).size === items.length;
+    case "pasteItems": {
+      const clipboard = operation.clipboard;
+      if (!isName(layer) || !isRecord(clipboard) || !isName(clipboard.screen) || typeof clipboard.source !== "string"
+        || (clipboard.textLibrary !== undefined && typeof clipboard.textLibrary !== "string")
+        || (clipboard.fontLibrary !== undefined && typeof clipboard.fontLibrary !== "string")) return false;
+      return Array.isArray(clipboard.items) && clipboard.items.length > 0
+        && clipboard.items.every((part) => isRecord(part) && isName(part.item) && isName(part.layer));
+    }
     case "moveItemBy": return isName(item) && isGeometryInteger(operation.dx) && isGeometryInteger(operation.dy);
     case "resizeItem": return isName(item) && isGeometryInteger(operation.width) && isGeometryInteger(operation.height) &&
       operation.width >= 0 && operation.height >= 0 &&
       (operation.dx === undefined || isGeometryInteger(operation.dx)) &&
       (operation.dy === undefined || isGeometryInteger(operation.dy));
+    case "setItemPoints": return isName(item) && Array.isArray(operation.points) && operation.points.every(isItemPoint);
     case "copyItem":
     case "renameItem": return isName(item) && isName(name);
     case "deleteItem":

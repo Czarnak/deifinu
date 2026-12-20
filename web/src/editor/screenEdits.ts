@@ -1,6 +1,7 @@
 import { isAlias, isMap, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
 import { parseColor } from "../render/normalize/values";
 import { isResourceReference, validResourceReference } from "./importDiagnostics";
+import type { ClipboardTagReference } from "./itemClipboard";
 import { applyObjectOperation, isObjectOperation, isObjectOperationName, type ObjectEditOperation } from "./objectEdits";
 import { SourcePatches, sourceDocument, type EditValue } from "./sourcePatches";
 import { reject, StructuralEditError, StructuralYaml } from "./structuralYaml";
@@ -22,6 +23,7 @@ export type ScreenEditOperation = ScalarOperation | ObjectEditOperation;
 export interface ScreenSourceFiles {
   source: string;
   textLibrary?: string;
+  fontLibrary?: string;
   eventModule?: string;
 }
 
@@ -43,6 +45,7 @@ export interface ScreenEditDiagnostic {
 
 export interface ScreenEditResult extends ScreenSourceFiles {
   diagnostics: ScreenEditDiagnostic[];
+  pastedTags?: ClipboardTagReference[];
 }
 
 type ScreenDocument = ReturnType<typeof sourceDocument>;
@@ -81,10 +84,12 @@ function scalarValue(map: YAMLMap | undefined, key: string): Scalar | undefined 
 /** Apply a validated operation batch to the original VCI text. Both files roll back on error. */
 export function editScreen({ batch, sourceStem, ...originals }: ScreenEditInput): ScreenEditResult {
   const diagnostics: ScreenEditDiagnostic[] = [];
+  const pastedTags: ClipboardTagReference[] = [];
   let current: ScreenSourceFiles = originals;
   let scalarOperations: ScalarOperation[] = [];
-  const accept = (result: ScreenEditResult): boolean => {
+  const accept = ({ pastedTags: tags, ...result }: ScreenEditResult): boolean => {
     diagnostics.push(...result.diagnostics);
+    if (tags) pastedTags.push(...tags);
     current = result;
     return !result.diagnostics.some((issue) => issue.severity === "error");
   };
@@ -107,7 +112,7 @@ export function editScreen({ batch, sourceStem, ...originals }: ScreenEditInput)
     if (!accept(applyObjectOperation(current, batch.screen, operation, sourceStem))) return { ...originals, diagnostics };
   }
   if (!accept(editScalars(current, batch.screen, scalarOperations))) return { ...originals, diagnostics };
-  return { ...current, diagnostics };
+  return { ...current, diagnostics, ...(pastedTags.length ? { pastedTags } : {}) };
 }
 
 function editScalars(files: ScreenSourceFiles, screenName: string, operations: readonly ScalarOperation[]): ScreenEditResult {

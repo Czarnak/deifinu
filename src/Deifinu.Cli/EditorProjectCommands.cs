@@ -199,11 +199,8 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                         "Create, copy, rename or delete one screen in its own batch."
                     );
 
-                var draft = EditorProjectDrafts.Plan(
-                    project,
-                    operations[0],
-                    expectation,
-                    input => ProjectView(project, input)
+                var draft = EditorProjectDrafts.Plan(project, operations[0], expectation, input =>
+                    ProjectView(project, input)
                 );
                 hash = draft.Hash;
                 if (draft.Diagnostics.Any(issue => issue.Severity == "error"))
@@ -241,7 +238,8 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 files.Library?.Text,
                 JsonSerializer.SerializeToElement(new { screen = target.View.Name, operations }),
                 files.EventModule?.Text,
-                Path.GetFileName(files.Stem)
+                Path.GetFileName(files.Stem),
+                FontLibrary: files.FontLibrary?.Text
             );
             var result = Edit(request);
             if (result.Diagnostics?.Any(diagnostic => diagnostic.Severity == "error") == true)
@@ -254,12 +252,19 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 || result.Diagnostics is null
                 || (files.Library is not null && result.TextLibrary is null)
                 || (files.EventModule is not null && result.EventModule is null)
+                || (files.FontLibrary is not null && result.FontLibrary is null)
             )
             {
                 return Fail("editor_failed", "The CLI editor returned an invalid response.");
             }
 
-            var missingReferences = CheckEditReferences(project, target, operations).ToArray();
+            var missingReferences = CheckEditReferences(
+                    project,
+                    target,
+                    operations,
+                    result.PastedTags ?? []
+                )
+                .ToArray();
             if (missingReferences.Length > 0)
             {
                 return Report(Failure, diagnostics: missingReferences);
@@ -284,15 +289,22 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 result.EventModule,
                 names
             );
+            var fontPath = files.FontLibrary is { } existingFont
+                ? files.Path[..(files.Path.LastIndexOf('/') + 1)] + existingFont.Name
+                : files.Stem + FontSuffix;
+            var fontLibrary = CompanionOutput(
+                fontPath,
+                files.FontLibrary,
+                result.FontLibrary,
+                names
+            );
             var staged = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             AddFile(files.Path, files.Source, source);
             AddFile(files.Stem + TextSuffix, files.Library, library);
             AddFile(files.Stem + EventSuffix, files.EventModule, eventModule);
-            foreach (var suffix in new[] { FontSuffix, TriggerSuffix })
-            {
-                files.Companions.TryGetValue(suffix, out var companion);
-                AddFile(files.Stem + suffix, companion, companion);
-            }
+            AddFile(fontPath, files.FontLibrary, fontLibrary);
+            files.Companions.TryGetValue(TriggerSuffix, out var trigger);
+            AddFile(files.Stem + TriggerSuffix, trigger, trigger);
 
             var changed = SourceChanges(changes);
             if (changes.Count > 0)
@@ -672,10 +684,12 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
     private static IEnumerable<EditorDiagnostic> CheckEditReferences(
         EditorProject project,
         EditorProjectScreen target,
-        JsonElement operations
+        JsonElement operations,
+        IReadOnlyList<ClipboardTagReference> pastedTags
     )
     {
         VciWorkspace? workspace = null;
+        string? device = null;
         foreach (var operation in operations.EnumerateArray())
         {
             var name = operation.GetProperty("op").GetString();
@@ -733,26 +747,45 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             if (name != "bindTag")
                 continue;
 
+            if (
+                CheckTagReference(
+                    operation.GetProperty("tag").GetString()!,
+                    operation.GetProperty("item").GetString(),
+                    operation.GetProperty("property").GetString()
+                ) is
+                { } missing
+            )
+            {
+                yield return missing;
+            }
+        }
+
+        foreach (var tag in pastedTags.Distinct())
+        {
+            if (CheckTagReference(tag.Tag, tag.Item, tag.Property ?? "Tag") is { } missing)
+                yield return missing;
+        }
+
+        EditorDiagnostic? CheckTagReference(string tag, string? item, string? property)
+        {
             workspace ??= project.ReadWorkspace();
-            var device = workspace
+            device ??= workspace
                 ?.Screens.FirstOrDefault(screen =>
                     screen.Screen.Path.Equals(target.SourcePath, StringComparison.OrdinalIgnoreCase)
                 )
                 ?.DevicePath;
-            var tag = operation.GetProperty("tag").GetString()!;
-            if (workspace is null || !EditorProjectInventory.HasTag(workspace, device, tag))
-            {
-                yield return new(
+            return workspace is not null && EditorProjectInventory.HasTag(workspace, device, tag)
+                ? null
+                : new(
                     "error",
                     "tag_not_found",
                     "This tag was not captured for the screen's device.",
                     target.View.Name,
-                    operation.GetProperty("item").GetString(),
-                    operation.GetProperty("property").GetString(),
-                    operation.GetProperty("tag"),
+                    item,
+                    property,
+                    JsonSerializer.SerializeToElement(tag),
                     "Choose a captured tag from project inspect --kind tags."
                 );
-            }
         }
 
         bool HasScreen(string value) =>
@@ -856,6 +889,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
     {
         public EditorFile? Library => Companions.GetValueOrDefault(TextSuffix);
         public EditorFile? EventModule => Companions.GetValueOrDefault(EventSuffix);
+        public EditorFile? FontLibrary => Companions.GetValueOrDefault(FontSuffix);
         public string Hash => Fingerprint(Source.Bytes, Library?.Bytes, EventModule?.Bytes);
     }
 

@@ -54,24 +54,51 @@
   transform-origin: top left;
 }
 
+.project-canvas__pixels .render-item--selected {
+  outline: none;
+}
+
+.project-canvas__selection,
 .project-canvas__ghost,
-.project-canvas__resize {
+.project-canvas__resize,
+.project-canvas__point,
+.project-canvas__point-guide {
   position: absolute;
   z-index: 1;
   box-sizing: border-box;
 }
 
+.project-canvas__selection,
 .project-canvas__ghost {
-  border-style: dashed;
+  border-style: solid;
   border-color: var(--accent);
   transform-origin: top left;
   pointer-events: none;
 }
 
-.project-canvas__resize {
+.project-canvas__ghost {
+  border-style: dashed;
+}
+
+.project-canvas__resize,
+.project-canvas__point {
   background: var(--surface);
   border-style: solid;
   border-color: var(--accent);
   transform: translate(-50%, -50%);
+}
+
+.project-canvas__resize {
   cursor: nwse-resize;
+}
+
+.project-canvas__point {
+  border-radius: 50%;
+  cursor: move;
+}
+
+.project-canvas__point-guide {
+  background-color: var(--accent);
+  transform-origin: left center;
+  pointer-events: none;
 }

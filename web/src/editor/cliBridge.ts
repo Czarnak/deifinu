@@ -24,12 +24,15 @@ export function editScreenJson(input: string): string {
   if (!isRecord(request) || typeof request.source !== "string") {
     return JSON.stringify(failure({ source: "" }, "invalid_edit_request", "An edit request must contain a source string."));
   }
-  const { source, textLibrary, eventModule, sourceStem, batch } = request;
+  const { source, textLibrary, fontLibrary, eventModule, sourceStem, batch } = request;
   if (textLibrary !== undefined && typeof textLibrary !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional text library must be a string."));
   }
   if (eventModule !== undefined && typeof eventModule !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional event module must be a string."));
+  }
+  if (fontLibrary !== undefined && typeof fontLibrary !== "string") {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional font library must be a string."));
   }
   if (sourceStem !== undefined && !isName(sourceStem)) {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional source stem must be a nonempty string."));
@@ -37,6 +40,7 @@ export function editScreenJson(input: string): string {
   const files = {
     source,
     ...(textLibrary === undefined ? {} : { textLibrary }),
+    ...(fontLibrary === undefined ? {} : { fontLibrary }),
     ...(eventModule === undefined ? {} : { eventModule }),
   };
   if (!isRecord(batch) || !isName(batch.screen) || !Array.isArray(batch.operations)) {

@@ -1,13 +1,21 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { OpenedBundle } from "../bundle";
-import { projectScreenRoots } from "../editor/projectScreenLifecycle";
+import { readItemPoints } from "../editor/itemGeometryEdits";
+import {
+  projectScreenRoots, projectSourcePrefix, screenFontSuffix, screenSuffix, screenTextSuffix,
+} from "../editor/projectScreenLifecycle";
 import type { ProjectScreenCommand } from "../editor/projectScreens";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenView } from "../generated/types";
 import type { RenderPoint } from "../render/normalize";
 import { parseColor } from "../render/normalize/values";
 import { ProjectObjectCanvas, type EditorItemTarget } from "./ProjectObjectCanvas";
-import { placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools, type Placement } from "./ProjectObjectTools";
+import { ProjectArrangeTools } from "./ProjectArrangeTools";
+import { ProjectItemPoints } from "./ProjectItemPoints";
+import {
+  canArrangeObject, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools, type Placement,
+} from "./ProjectObjectTools";
+import { canvasAlignmentOperations, projectCanvasScene, type CanvasAlignment } from "./projectCanvasGeometry";
 
 interface ScreenSelection {
   viewPath: string;
@@ -25,6 +33,40 @@ interface ScreenEditorProps {
 }
 
 type ScreenForm = "create" | "copy" | "rename";
+
+type ClipboardOperation = Extract<ScreenEditOperation, { op: "pasteItems" }>;
+
+interface ScreenClipboard {
+  device: string;
+  data: ClipboardOperation["clipboard"];
+}
+
+function sameItem(left: EditorItemTarget, right: EditorItemTarget): boolean {
+  return left.item === right.item && left.layer === right.layer;
+}
+
+function clipboardDevice(screen: ScreenView): string {
+  return projectScreenRoots([screen.sourcePath])[0]?.toLowerCase() ?? "";
+}
+
+async function copyScreenItems(bundle: OpenedBundle, screen: ScreenView, items: readonly EditorItemTarget[]): Promise<ScreenClipboard> {
+  const stem = projectSourcePrefix + screen.sourcePath.slice(0, -screenSuffix.length);
+  const source = bundle.entries.get(projectSourcePrefix + screen.sourcePath);
+  if (!source) throw new Error("The project is missing the selected screen's VCI source.");
+  const [document, textLibrary, fontLibrary] = await Promise.all([
+    source.read(),
+    bundle.entries.get(stem + screenTextSuffix)?.read(),
+    bundle.entries.get(stem + screenFontSuffix)?.read(),
+  ]);
+  return {
+    device: clipboardDevice(screen),
+    data: {
+      screen: screen.name, source: document, items,
+      ...(textLibrary !== undefined && { textLibrary }),
+      ...(fontLibrary !== undefined && { fontLibrary }),
+    },
+  };
+}
 
 function readName(form: HTMLFormElement): string {
   const value = new FormData(form).get("screenName");
@@ -67,22 +109,36 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
   const [form, setForm] = useState<ScreenForm | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
-  const [selection, setSelection] = useState<{ viewPath: string; object: EditorItemTarget } | null>(null);
+  const copyRequest = useRef(0);
+  const [selection, setSelection] = useState<{ viewPath: string; items: readonly EditorItemTarget[] } | null>(null);
   const [placement, setPlacement] = useState<{ viewPath: string; tool: Placement } | null>(null);
+  const [clipboard, setClipboard] = useState<ScreenClipboard | null>(null);
+  const [arrangeError, setArrangeError] = useState("");
+  const [pointMode, setPointMode] = useState<{ viewPath: string; item: EditorItemTarget } | null>(null);
   const [grid, setGrid] = useState(10);
   const [snap, setSnap] = useState(true);
-  const screens = bundle.screens.flatMap((screen, index): ScreenSelection[] => {
-    const viewPath = bundle.manifest.contents.screens[index];
-    return viewPath ? [{ screen, viewPath }] : [];
-  });
-  const target = screens.find(({ viewPath }) => viewPath === selected) ?? screens[0];
+  const { screens, target, scene } = useMemo(() => {
+    const screens = bundle.screens.flatMap((screen, index): ScreenSelection[] => {
+      const viewPath = bundle.manifest.contents.screens[index];
+      return viewPath ? [{ screen, viewPath }] : [];
+    });
+    const target = screens.find(({ viewPath }) => viewPath === selected) ?? screens[0];
+    return { screens, target, scene: target ? projectCanvasScene(bundle, target.screen.sourcePath) : undefined };
+  }, [bundle, selected]);
   const screenRoots = projectScreenRoots(screens.map(({ screen }) => screen.sourcePath));
   const draft = target ? draftViews.has(target.viewPath) : false;
   const objects = target ? projectObjects(target.screen) : [];
-  const object = selection && selection.viewPath === target?.viewPath
-    ? objects.find(({ target: item }) => item.item === selection.object.item && item.layer === selection.object.layer)
-    : undefined;
+  const selectedObjects = selection?.viewPath === target?.viewPath
+    ? (selection?.items ?? []).flatMap((item) => {
+      const object = objects.find((candidate) => sameItem(candidate.target, item));
+      return object ? [object] : [];
+    }) : [];
+  const object = selectedObjects.length === 1 ? selectedObjects[0] : undefined;
+  const selectedItems = selectedObjects.map(({ target }) => target);
   const tool = placement?.viewPath === target?.viewPath ? placement?.tool : undefined;
+  const pointEditing = pointMode && object && pointMode.viewPath === target?.viewPath && sameItem(pointMode.item, object.target);
+  const points = object ? readItemPoints(object.node.objectType, object.node.properties) : null;
+  const canPaste = Boolean(clipboard && target && clipboard.device === clipboardDevice(target.screen));
   const formHeading = form === "copy" ? "Copy screen" : form === "rename" ? "Rename screen" : "New screen";
 
   useEffect(() => {
@@ -107,8 +163,18 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
     }
   }
 
-  function selectObject(item: EditorItemTarget | null): void {
-    setSelection(item && target ? { viewPath: target.viewPath, object: item } : null);
+  function selectObject(item: EditorItemTarget | null, extend = false): void {
+    if (!target || !item) {
+      setSelection(null);
+      return;
+    }
+    setSelection((previous) => {
+      const existing = extend && previous?.viewPath === target.viewPath ? previous.items : [];
+      const items = existing.some((entry) => sameItem(entry, item))
+        ? existing.filter((entry) => !sameItem(entry, item))
+        : [...existing, item];
+      return { viewPath: target.viewPath, items };
+    });
   }
 
   function focusCanvas(): void {
@@ -126,8 +192,51 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
     });
   }
 
+  function align(alignment: CanvasAlignment): void {
+    if (!target || !scene) return;
+    setArrangeError("");
+    try {
+      const operations = canvasAlignmentOperations(scene, selectedItems, alignment);
+      if (operations.length) onEdit(target, operations);
+    } catch (error) {
+      setArrangeError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function copy(): void {
+    if (!target || !selectedItems.length || !selectedObjects.every(({ node }) => canArrangeObject(node))) return;
+    const request = ++copyRequest.current;
+    setArrangeError("");
+    void copyScreenItems(bundle, target.screen, selectedItems).then((content) => {
+      if (copyRequest.current === request) setClipboard(content);
+    }).catch((error: unknown) => {
+      if (copyRequest.current === request) setArrangeError(error instanceof Error ? error.message : String(error));
+    });
+  }
+
+  function paste(layer: string): void {
+    if (!canPaste || !target || !clipboard) return;
+    setArrangeError("");
+    onEdit(target, [{ op: "pasteItems", layer, clipboard: clipboard.data }]);
+  }
+
   return (
-    <div className="project-editor">
+    <div className="project-editor" onKeyDown={(event) => {
+      if (disabled || (!event.ctrlKey && !event.metaKey) ||
+          event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
+          event.target instanceof HTMLSelectElement) return;
+      if (event.key.toLowerCase() === "c" && selectedItems.length) {
+        event.preventDefault();
+        copy();
+      }
+      if (event.key.toLowerCase() === "v" && canPaste && target) {
+        const layer = selectedItems[0]?.layer ?? target.screen.root.children[0]?.name;
+        if (layer) {
+          event.preventDefault();
+          paste(layer);
+        }
+      }
+    }}>
       <section className="project-editor__panel" aria-labelledby="project-screen-list">
         <div className="project-editor__heading">
           <h3 id="project-screen-list">Screens</h3>
@@ -169,8 +278,8 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
             <ul className="project-editor__screens project-editor__objects" aria-labelledby="project-object-list">
               {objects.map(({ node, target: item, depth }) => (
                 <li key={node.id} style={{ marginInlineStart: `${depth * 0.65}rem` }}>
-                  <button type="button" disabled={disabled} aria-pressed={object?.node.id === node.id}
-                    title={`${item.layer} · ${node.objectType}`} onClick={() => { selectObject(item); focusCanvas(); }}>
+                  <button type="button" disabled={disabled} aria-pressed={selectedItems.some((entry) => sameItem(entry, item))}
+                    title={`${item.layer} · ${node.objectType}`} onClick={(event) => { selectObject(item, event.shiftKey); focusCanvas(); }}>
                     {item.item}
                   </button>
                 </li>
@@ -180,7 +289,7 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
         )}
       </section>
       <div className="project-editor__canvas" ref={canvas}>
-        {target ? <>
+        {target && scene ? <>
           <div className="project-editor__canvas-options">
             <label><input type="checkbox" checked={snap} onChange={(event) => setSnap(event.currentTarget.checked)} /> Snap</label>
             <label>Grid <input type="number" min={1} max={1000} step={1} value={grid}
@@ -190,10 +299,10 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
               }} /> px</label>
             {tool && <span role="status">Click the canvas or press Enter to place {tool.name}.</span>}
           </div>
-          <ProjectObjectCanvas key={target.viewPath} bundle={bundle} target={target.screen}
-            selected={object?.target ?? null} select={selectObject} edit={(operations) => onEdit(target, operations)}
+          <ProjectObjectCanvas key={target.viewPath} scene={scene}
+            selected={selectedItems} select={selectObject} edit={(operations) => onEdit(target, operations)}
             grid={grid} snap={snap} disabled={disabled} place={tool ? (point) => place(tool, point) : undefined}
-            cancelPlacement={() => setPlacement(null)} />
+            cancelPlacement={() => setPlacement(null)} editPoints={Boolean(pointEditing)} />
         </> : <p>No screens yet.</p>}
       </div>
       <section className="project-editor__panel" aria-labelledby="project-screen-settings">
@@ -217,10 +326,23 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
               setPlacement({ viewPath: target.viewPath, tool: nextTool });
               focusCanvas();
             }} onCancel={() => setPlacement(null)} />
+          <ProjectArrangeTools key={`${target.viewPath}-arrange`} screen={target.screen} objects={objects} selected={selectedObjects}
+            clipboardCount={clipboard?.data.items.length ?? 0} canPaste={canPaste} disabled={disabled}
+            onEdit={(operations, onDone) => onEdit(target, operations, onDone)}
+            onSelect={(items) => setSelection({ viewPath: target.viewPath, items })}
+            onAlign={align} onCopy={copy} onPaste={paste} />
+          {arrangeError && <p role="alert" className="alert">{arrangeError}</p>}
           {object && <>
             <h3>{object.node.name}</h3>
             <ProjectObjectSettings key={object.node.id} object={object} disabled={disabled}
               onEdit={(operation) => onEdit(target, [operation])} />
+            {points && (
+              <ProjectItemPoints key={JSON.stringify([object.node.id, points])} points={points}
+                minimum={object.node.objectType === "HmiPolygon" ? 3 : 2}
+                fixed={object.node.objectType === "HmiLine"} disabled={disabled} editing={Boolean(pointEditing)}
+                toggleEditing={(enabled) => setPointMode(enabled ? { viewPath: target.viewPath, item: object.target } : null)}
+                onApply={(next) => onEdit(target, [{ op: "setItemPoints", ...object.target, points: next }])} />
+            )}
           </>}
         </>}
       </section>

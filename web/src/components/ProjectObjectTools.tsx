@@ -19,16 +19,21 @@ export interface EditorObject {
   target: EditorItemTarget;
   node: ScreenNode;
   depth: number;
+  parent: string;
+}
+
+export function canArrangeObject(node: ScreenNode): boolean {
+  return supportsItemGeometry(node.objectType) && node.children.every(canArrangeObject);
 }
 
 export function projectObjects(screen: ScreenView): EditorObject[] {
   const objects: EditorObject[] = [];
-  function collect(node: ScreenNode, layer: string, depth: number): void {
-    objects.push({ node, target: { item: node.name, layer }, depth });
-    for (const child of node.children) collect(child, layer, depth + 1);
+  function collect(node: ScreenNode, layer: string, depth: number, parent: string): void {
+    objects.push({ node, target: { item: node.name, layer }, depth, parent });
+    for (const child of node.children) collect(child, layer, depth + 1, node.id);
   }
   for (const layer of screen.root.children) {
-    for (const node of layer.children) collect(node, layer.name, 0);
+    for (const node of layer.children) collect(node, layer.name, 0, layer.id);
   }
   return objects;
 }

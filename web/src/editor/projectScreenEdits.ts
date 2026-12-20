@@ -1,5 +1,5 @@
 import type { BundleEntry } from "../bundle";
-import type { ScreenView } from "../generated/types";
+import type { Bundle, ScreenView } from "../generated/types";
 import type { ProjectChange } from "./projectFiles";
 import {
   projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenSuffix, screenTextSuffix, screenTriggerSuffix,
@@ -37,6 +37,7 @@ export async function planProjectScreenEdits(
   const edit = editScreen({
     source: source.text,
     ...(text && { textLibrary: text.text }),
+    ...(font && { fontLibrary: font.text }),
     ...(event && { eventModule: event.text }),
     sourceStem,
     batch: { screen: screen.name, operations },
@@ -53,15 +54,24 @@ export async function planProjectScreenEdits(
   }
   record(sourcePath, source, edit.source);
   record(stem + screenTextSuffix, text, edit.textLibrary);
+  record(stem + screenFontSuffix, font, edit.fontLibrary);
   record(stem + screenEventSuffix, event, edit.eventModule);
   if (!changes.length) return changes;
+  const addedSources = changes.filter(({ path }) => !files.has(path)).map(({ path }) => path);
+  if (addedSources.length) {
+    const manifest = files.get("bundle.json");
+    if (!manifest) throw new Error("The project manifest is missing.");
+    const contents = JSON.parse(await manifest.read()) as Bundle;
+    contents.contents.sources = [...(contents.contents.sources ?? []), ...addedSources];
+    changes.push({ path: manifest.path, bytes: encoder.encode(JSON.stringify(contents, null, 2) + "\n") });
+  }
   const faceplates = faceplateLinks([screen]);
   const view = projectVciScreen({
     sourcePath: screen.sourcePath,
     source: edit.source,
     companions: {
       ...(edit.textLibrary !== undefined && { textLibrary: edit.textLibrary }),
-      ...(font && { fontLibrary: font.text }),
+      ...(edit.fontLibrary !== undefined && { fontLibrary: edit.fontLibrary }),
       eventModule: edit.eventModule !== undefined,
       triggerModule: files.has(stem + screenTriggerSuffix),
     },

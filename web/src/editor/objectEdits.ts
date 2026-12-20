@@ -1,25 +1,20 @@
 import { isMap, isPair, isScalar, parseDocument, visit, type Pair, type Scalar, type YAMLMap } from "yaml";
-import { getItemDescription, type ItemProperty } from "./catalogue";
+import { getItemDescription, supportsItemGeometry, type ItemProperty } from "./catalogue";
 import { pcRuntimeCreationValues } from "./catalogue/pcRuntimeDefaults";
 import { appendFlowProperty } from "./flowYaml";
 import { validResourceReference, validateTiaName } from "./importDiagnostics";
+import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } from "./itemClipboard";
 import { editItemGeometry } from "./itemGeometryEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
 import { writeItemEvent } from "./objectEvents";
 import { ObjectText } from "./objectText";
 import { localGeometry } from "./projection/geometry";
 import { decimal } from "./projection/yaml";
-import type { ScreenEditResult } from "./screenEdits";
+import type { ScreenEditResult, ScreenSourceFiles as ScreenFiles } from "./screenEdits";
 import { sourceDocument, type EditValue } from "./sourcePatches";
 import { entry, mapAt, reject, scalarAt, StructuralEditError, StructuralYaml } from "./structuralYaml";
 
 export { isObjectOperation, isObjectOperationName, parseObjectOperation, type ObjectEditOperation } from "./objectEditOperations";
-
-interface ScreenFiles {
-  source: string;
-  textLibrary?: string;
-  eventModule?: string;
-}
 
 interface LocatedItem {
   name: string;
@@ -81,7 +76,7 @@ function findItem(items: readonly LocatedItem[], name: string, layer?: string): 
       matches.length ? `Several items are named ${name}. Supply its layer.` : `No item named ${name} exists in this location.`);
   }
   const item = matches[0]!;
-  if (!getItemDescription(item.type) || item.groupDepth > 1) {
+  if (!supportsItemGeometry(item.type) || item.groupDepth > 1) {
     return reject("locked_item", `${name} uses an unsupported object type or an unsupported nested group.`);
   }
   return item;
@@ -109,8 +104,8 @@ function descendants(all: readonly LocatedItem[], location: LocatedItem): Locate
 }
 
 function requireEditableChildren(children: readonly LocatedItem[]): void {
-  if (children.some((child) => child.groupDepth > 1 || !getItemDescription(child.type) || child.type === "HmiGroup")) {
-    return reject("locked_item", "A group contains an unknown object or a nested group.");
+  if (children.some((child) => child.groupDepth > 1 || !supportsItemGeometry(child.type) || child.type === "HmiGroup")) {
+    return reject("locked_item", "A group contains an unsupported object or a nested group.");
   }
 }
 
@@ -279,11 +274,19 @@ export function applyObjectOperation(files: ScreenFiles, screenName: string, ope
     const layers = mapAt(screen, "Layers");
     if (!layers) return reject("invalid_screen_layers", "The screen does not have a Layers mapping.");
     const items = indexLayers(layers);
+    if (operation.op === "pasteItems") {
+      const result = pasteItems(files, yaml, layerAt(layers, operation.layer), items, operation.clipboard);
+      parseMapping(result.source);
+      if (result.textLibrary !== undefined && result.textLibrary !== files.textLibrary) parseMapping(result.textLibrary);
+      if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
+      return { ...result, diagnostics: [] };
+    }
     const texts = new ObjectText(files.textLibrary, files.source);
     const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation);
     parseMapping(updated.source);
     if (texts.source !== undefined && texts.source !== files.textLibrary) parseMapping(texts.source);
     return {
+      ...files,
       ...updated,
       ...(texts.source === undefined ? {} : { textLibrary: texts.source }),
       diagnostics: [],
@@ -305,7 +308,7 @@ export function applyObjectOperation(files: ScreenFiles, screenName: string, ope
 
 function edit(
   yaml: StructuralYaml, screen: YAMLMap, sourceStem: string, layers: YAMLMap, all: readonly LocatedItem[],
-  texts: ObjectText, eventModule: string | undefined, operation: ObjectEditOperation,
+  texts: ObjectText, eventModule: string | undefined, operation: Exclude<ObjectEditOperation, { op: "pasteItems" }>,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
   const names = all.map(({ name }) => name);
@@ -352,10 +355,11 @@ function edit(
     return output(group(yaml, screen, eventModule, selection, operation.name));
   }
   const location = findItem(all, operation.item, operation.layer);
-  if (operation.op === "moveItemBy" || operation.op === "resizeItem") {
+  const children = location.type === "HmiGroup" ? descendants(all, location) : [];
+  requireEditableChildren(children);
+  if (operation.op === "moveItemBy" || operation.op === "resizeItem" || operation.op === "setItemPoints") {
     return output(editItemGeometry(yaml, location.item, location.type, operation));
   }
-  const children = location.type === "HmiGroup" ? descendants(all, location) : [];
   const itemNames = [location.name, ...children.map(({ name }) => name)];
   switch (operation.op) {
     case "renameItem": {
@@ -366,11 +370,9 @@ function edit(
       return output(yaml.patch([{ ...span, text: yaml.replaceScalars(span, [[location.key, operation.name]]) }]));
     }
     case "deleteItem":
-      requireEditableChildren(children);
       requireUnreferenced(screen, itemNames, eventModule, location.item);
       return output(yaml.patch([deletePatch(yaml, location)]));
     case "copyItem": {
-      requireEditableChildren(children);
       requireNewName(operation.name, names);
       requireUnreferenced(location.item, itemNames, eventModule);
       const updates: [Scalar, string][] = [[location.key, operation.name]];
@@ -400,7 +402,6 @@ function edit(
     case "moveItemToLayer": {
       if (location.groupDepth) return reject("grouped_item", "Ungroup an item before moving it to another layer.");
       if (operation.toLayer === location.layer) return output(yaml.source);
-      requireEditableChildren(children);
       requireUnreferenced(screen, itemNames, eventModule);
       const layer = layerAt(layers, operation.toLayer);
       const text = yaml.shift(yaml.pairText(location.pair), yaml.childIndent(layer, "Items") - contentIndent(yaml, location));
@@ -410,7 +411,6 @@ function edit(
       if (location.type !== "HmiGroup" || location.groupDepth || !children.length) {
         return reject("invalid_group", "Select a nonempty top-level group.");
       }
-      requireEditableChildren(children);
       requireUnreferenced(screen, itemNames, eventModule);
       requireUnrotated(location);
       const supported = new Set([
@@ -431,6 +431,65 @@ function edit(
     case "setEvent":
       return writeItemEvent(yaml, screen, sourceStem, location.item, location.name, eventModule, operation.event, operation.action);
   }
+}
+
+function pasteItems(
+  files: ScreenFiles,
+  yaml: StructuralYaml,
+  target: YAMLMap,
+  all: readonly LocatedItem[],
+  clipboard: ItemClipboard,
+): ScreenFiles & { pastedTags: ClipboardTagReference[] } {
+  const source = mapAt(parseMapping(clipboard.source), "Screens");
+  const screen = source && mapAt(source, clipboard.screen);
+  const layers = screen && mapAt(screen, "Layers");
+  if (!screen || screen.get("ObjectType") !== "HmiScreen" || !layers) {
+    return reject("invalid_clipboard_screen", "The clipboard does not contain the named source screen.");
+  }
+  const original = new StructuralYaml(clipboard.source);
+  const candidates = indexLayers(layers);
+  const references = new ClipboardReferences(files, clipboard);
+  const occupied = new Set(all.map(({ name }) => nameKey(name)));
+  const selected = clipboard.items.map(({ item, layer }) => findItem(candidates, item, layer));
+  if (new Set(selected.map(({ item }) => item)).size !== selected.length) {
+    return reject("duplicate_clipboard_item", "Select an item only once.");
+  }
+  const pasteIndent = yaml.childIndent(target, "Items");
+  const blocks = selected.map((location) => {
+    if (location.groupDepth) {
+      return reject("grouped_clipboard_item", "Copy the group or ungroup the item before copying it.");
+    }
+    const children = location.type === "HmiGroup" ? descendants(candidates, location) : [];
+    requireEditableChildren(children);
+    const pastedName = freshClipboardName(location.name + "_Copy", occupied);
+    const updates: [Scalar, string][] = [[location.key, pastedName]];
+    const owners = new Map([[location.item, pastedName]]);
+    for (const child of children) {
+      const name = freshClipboardName(`${pastedName}_${child.name}`, occupied);
+      updates.push([child.key, name]);
+      owners.set(child.item, name);
+    }
+    updates.push(...references.rebase(location.item, owners));
+    const copied = original.replaceScalars(original.pairSpan(location.pair), updates);
+    return yaml.shift(copied.replace(/\r?\n/gu, yaml.newline), pasteIndent - original.indent(location.items));
+  });
+  return {
+    ...files,
+    source: yaml.patch([yaml.appendTo(target, "Items", blocks.map((block) => yaml.terminated(block)).join(""))]),
+    pastedTags: references.pastedTags,
+    ...(references.textLibrary === undefined ? {} : { textLibrary: references.textLibrary }),
+    ...(references.fontLibrary === undefined ? {} : { fontLibrary: references.fontLibrary }),
+  };
+}
+
+function freshClipboardName(primary: string, occupied: Set<string>): string {
+  const problem = validateTiaName(primary);
+  if (problem) return reject("invalid_tia_name", problem);
+  let suffix = 2;
+  let candidate = primary;
+  while (occupied.has(nameKey(candidate))) candidate = `${primary}${suffix++}`;
+  occupied.add(nameKey(candidate));
+  return candidate;
 }
 
 function translatedEntries(yaml: StructuralYaml, selection: readonly LocatedItem[], x: number, y: number): string {
