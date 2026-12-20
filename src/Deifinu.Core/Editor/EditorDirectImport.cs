@@ -124,6 +124,9 @@ internal static class EditorDirectImport
         new YamlStream(new YamlDocument(new YamlMappingNode { { "SimpleTags", rows } }))
             .Save(buffer, assignAnchors: false);
         var yaml = buffer.ToString();
-        return Encoding.UTF8.GetBytes(yaml.EndsWith("...\n", StringComparison.Ordinal) ? yaml[..^4] : yaml);
+        // YamlDotNet can use the platform line ending for its document terminator.
+        var terminatorLength = yaml.EndsWith("\n...\r\n", StringComparison.Ordinal) ? 5
+            : yaml.EndsWith("\n...\n", StringComparison.Ordinal) ? 4 : 0;
+        return Encoding.UTF8.GetBytes(yaml[..(yaml.Length - terminatorLength)]);
     }
 }

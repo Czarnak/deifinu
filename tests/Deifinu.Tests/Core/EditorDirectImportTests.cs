@@ -1,5 +1,6 @@
 using Deifinu.Core.Editor;
 using Deifinu.Core.Vci.ImportPlanning;
+using Deifinu.Worker.Dispatch;
 using Xunit;
 
 namespace Deifinu.Tests.Core;
@@ -66,6 +67,7 @@ public sealed class EditorDirectImportTests
             Assert.StartsWith("#Version: 2.0\n#DirectExport\n\nSimpleTags:", staged, StringComparison.Ordinal);
             Assert.Contains("StartValue: True", staged, StringComparison.Ordinal);
             Assert.DoesNotContain("TagTables:", staged, StringComparison.Ordinal);
+            DirectImportRequest.CheckSource(new DirectImportTarget { Kind = "tagTable", Name = "Local" }, input);
 
             File.AppendAllText(approved, "\n# A change after approval");
             Assert.Throws<InvalidDataException>(() => EditorDirectImport.StageInput(root, item, input));
