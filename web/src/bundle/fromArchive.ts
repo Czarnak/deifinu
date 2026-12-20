@@ -1,11 +1,12 @@
 import type { BundleEntry } from "./types";
+import { updateZipCrc } from "./zipCrc";
 
 const MIB = 1024 * 1024;
 export const MAX_ARCHIVE_BYTES = 128 * MIB;
 const MAX_TOTAL_BYTES = 128 * MIB;
-const MAX_FILE_BYTES = 32 * MIB;
-const MAX_DIRECTORY_BYTES = 16 * MIB;
-const MAX_ENTRIES = 8192;
+export const MAX_FILE_BYTES = 32 * MIB;
+export const MAX_DIRECTORY_BYTES = 16 * MIB;
+export const MAX_ENTRIES = 8192;
 
 // Classic ZIP record lengths and signatures, in little-endian order.
 const END_SIZE = 22;
@@ -199,14 +200,6 @@ async function locateFile(
   return { start, end };
 }
 
-const crcTable = Uint32Array.from({ length: 256 }, (_, byte) => {
-  let value = byte;
-  for (let bit = 0; bit < 8; bit++) {
-    value = (value >>> 1) ^ ((value & 1) === 0 ? 0 : 0xedb88320);
-  }
-  return value;
-});
-
 function zipStream(source: Blob): ReadableStream<Uint8Array<ArrayBuffer>> {
   let position = 0;
   return new ReadableStream({
@@ -246,9 +239,7 @@ async function readEntry(source: Blob, entry: ZipEntry): Promise<Uint8Array<Arra
       if (length + value.length > entry.size) throw invalidZip();
       bytes.set(value, length);
       length += value.length;
-      for (const byte of value) {
-        crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff]!;
-      }
+      crc = updateZipCrc(crc, value);
     }
   } catch {
     await reader.cancel().catch(() => undefined);

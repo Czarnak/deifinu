@@ -78,7 +78,13 @@ public partial class MainWindow : Window
             ),
             workspaces: _app.Workspaces,
             checkRdf2Xml: () => DoctorRunner.CreateDefault().CheckRdf2Xml(),
-            openOfflineHelp: OpenOfflineHelp
+            openOfflineHelp: OpenOfflineHelp,
+            editorOptions: new EditorDesktopOptions(
+                () => Dispatcher.Invoke(() => PickFolder(DesktopText.Get("OpenEditorProject"))),
+                () => Dispatcher.Invoke(() => PickDeifinuPath(DesktopText.Get("NewEditorProject"))),
+                () =>
+                    Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseEditorProjectInput")))
+            )
         );
         Loaded += OnLoaded;
         Loaded += CheckUpdatesAtStartup;
@@ -247,7 +253,9 @@ public partial class MainWindow : Window
         return dialog.ShowDialog(this) == true ? dialog.FolderName : null;
     }
 
-    private string? PickVciArchivePath()
+    private string? PickVciArchivePath() => PickDeifinuPath(DesktopText.Get("SaveDeifinuBundle"));
+
+    private string? PickDeifinuPath(string title)
     {
         if (_closed)
         {
@@ -255,7 +263,7 @@ public partial class MainWindow : Window
         }
         var dialog = new SaveFileDialog
         {
-            Title = DesktopText.Get("SaveDeifinuBundle"),
+            Title = title,
             Filter = DesktopText.Format("BundleFileDescription", "*.deifinu") + "|*.deifinu",
             DefaultExt = ".deifinu",
             AddExtension = true,

@@ -1,0 +1,62 @@
+import type { HostTransport } from "../transport";
+import type { ProjectSnapshot } from "./projectFiles";
+
+interface NativeProject {
+  sessionId: string;
+  recoveryKey: string;
+  name: string;
+  files: { path: string; version: string; size?: number }[];
+}
+
+interface NativeProjectResponse {
+  project: NativeProject | null;
+}
+
+function readBase64(encoded: string): Uint8Array<ArrayBuffer> {
+  const value = atob(encoded);
+  return Uint8Array.from(value, (character) => character.charCodeAt(0));
+}
+
+function writeBase64(bytes: Uint8Array<ArrayBuffer>): string {
+  const pieces: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += 24_576) {
+    pieces.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + 24_576))));
+  }
+  return pieces.join("");
+}
+
+function snapshot(transport: HostTransport, project: NativeProject): ProjectSnapshot {
+  const { sessionId, recoveryKey, name, files } = project;
+  return {
+    recoveryKey,
+    name,
+    files: files.map((file) => ({
+      ...file,
+      readBytes: async () => {
+        const { base64 } = await transport.request<{ base64: string }>("host.editor.read", {
+          sessionId, path: file.path, version: file.version,
+        });
+        return readBase64(base64);
+      },
+    })),
+    save: async (changes) => {
+      const { project: saved } = await transport.request<NativeProjectResponse>("host.editor.save", {
+        sessionId,
+        changes: changes.map(({ path, bytes }) => ({ path, base64: bytes === null ? null : writeBase64(bytes) })),
+      }, { timeoutMs: 120_000 });
+      if (!saved) throw new Error("The desktop app did not return the saved project.");
+      return snapshot(transport, saved);
+    },
+  };
+}
+
+export async function pickNativeProject(transport: HostTransport): Promise<ProjectSnapshot | null> {
+  const { project } = await transport.request<NativeProjectResponse>("host.editor.open", undefined, { timeoutMs: null });
+  return project && snapshot(transport, project);
+}
+
+export async function createNativeProject(transport: HostTransport, fromBundle = false): Promise<ProjectSnapshot | null> {
+  const { project } = await transport.request<NativeProjectResponse>("host.editor.create",
+    fromBundle ? { fromBundle } : undefined, { timeoutMs: null });
+  return project && snapshot(transport, project);
+}

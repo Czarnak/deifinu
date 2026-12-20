@@ -68,7 +68,8 @@ internal sealed class EditorProjectTransaction : IDisposable
 
     public void Commit(
         IReadOnlyList<EditorProjectChange> changes,
-        IReadOnlyList<EditorProjectGuard>? guards = null
+        IReadOnlyList<EditorProjectGuard>? guards = null,
+        IReadOnlyDictionary<string, string>? snapshotVersions = null
     )
     {
         if (changes.Count == 0)
@@ -97,6 +98,15 @@ internal sealed class EditorProjectTransaction : IDisposable
         var guarded = (guards ?? [])
             .Select(guard =>
                 (guard.Path, Target: ResolveTarget(guard.Path, views), Hash: Hash(guard.Expected))
+            )
+            .Concat(
+                (snapshotVersions ?? new Dictionary<string, string>()).Select(file =>
+                    (
+                        Path: file.Key,
+                        Target: EditorProjectPaths.Resolve(_root, file.Key),
+                        Hash: (string?)file.Value
+                    )
+                )
             )
             .ToArray();
         for (var index = 0; index < items.Length; index++)

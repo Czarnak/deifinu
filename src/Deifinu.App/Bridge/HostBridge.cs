@@ -32,7 +32,8 @@ public sealed class HostBridge(
     DiagnosticsBridge? diagnostics = null,
     TemporaryWorkspaceStore? workspaces = null,
     Func<DoctorCheck>? checkRdf2Xml = null,
-    Func<bool>? openOfflineHelp = null
+    Func<bool>? openOfflineHelp = null,
+    EditorDesktopOptions? editorOptions = null
 ) : IDisposable
 {
     internal const string CheckRdf2XmlMethod = "host.doctor.rdf2xml";
@@ -44,6 +45,10 @@ public sealed class HostBridge(
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
         ? null
         : new VciSessionBridge(pickVciWorkspace, vciOptions, workspaces);
+
+    private readonly EditorProjectBridge? _editor = editorOptions is null
+        ? null
+        : new EditorProjectBridge(editorOptions, workspaces ?? TemporaryWorkspaceStore.Default);
 
     private readonly object _workspaceGate = new();
     private readonly Queue<string> _pendingTiaCancellations = new();
@@ -172,7 +177,7 @@ public sealed class HostBridge(
 
         try
         {
-            if (changesWorkspace && !tiaRequest)
+            if (changesWorkspace && !tiaRequest && !EditorProjectBridge.Handles(request.Method))
             {
                 _tia?.RefreshStatus();
             }
@@ -196,6 +201,8 @@ public sealed class HostBridge(
                 _ when diagnostics is not null
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
+                _ when _editor is not null && EditorProjectBridge.Handles(request.Method) =>
+                    _editor.Handle(request),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
                 HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
                     _vci.PickCompiledGraphicsFolder(request),
@@ -516,7 +523,10 @@ public sealed class HostBridge(
                 or HostMethods.ChooseFaceplateContent
                 or HostMethods.TiaAttach
                 or HostMethods.TiaRead
-                or HostMethods.TiaDisconnect;
+                or HostMethods.TiaDisconnect
+                or EditorProjectBridge.OpenMethod
+                or EditorProjectBridge.CreateMethod
+                or EditorProjectBridge.SaveMethod;
 
     private HostInfoResult Info() =>
         new()

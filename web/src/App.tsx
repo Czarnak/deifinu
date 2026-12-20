@@ -4,6 +4,7 @@ import { prepareDesktopArchive } from "./scripts/archiveTrust";
 import { BundleView } from "./components/BundleView";
 import { OpenBundle } from "./components/OpenBundle";
 import { OpenVciWorkspace } from "./components/OpenVciWorkspace";
+import { ProjectWorkspace } from "./components/ProjectWorkspace";
 import { hasLivePrerequisiteIssue, SystemCheck, type SystemCheckFeature } from "./components/SystemCheck";
 import { ViewerLegalDocuments } from "./components/ViewerLegalDocuments";
 import { parseExampleFragment, type ExampleRoute } from "./examples/loadExample";
@@ -58,6 +59,7 @@ export function App({ transport }: { transport: HostTransport }) {
   const discardVciBundle = useAppStore((state) => state.discardVciBundle);
   const runSystemCheck = useAppStore((state) => state.runSystemCheck);
   const isDesktop = transport.mode === "desktop";
+  const [editing, setEditing] = useState(false);
   const cachedRdf2xml = lastDoctorChecks.find((check) => isDoctorCheck(check) && check.id === "rdf2xml");
   const [systemCheck, setSystemCheck] = useState<SystemCheckRequest | null>(() =>
     isDesktop && showFirstRun() ? { firstRun: true } : null);
@@ -139,6 +141,7 @@ export function App({ transport }: { transport: HostTransport }) {
           <span className="visually-hidden">{text.modeLabel}: </span>
           {text.mode[transport.mode]}
         </span>
+        {!editing && <button type="button" onClick={() => setEditing(true)}>Screen editor</button>}
         {isDesktop && (
           <nav className="desktop-menu" aria-label={strings.systemCheck.menu}>
             <button
@@ -153,39 +156,45 @@ export function App({ transport }: { transport: HostTransport }) {
         )}
       </header>
       <main>
-        <OpenBundle
-          welcome={bundle.status === "idle" && !exampleLoading}
-          onExample={() => navigateExample({ example: "demo" })}
-          onOpen={(entries) => {
-            clearExampleFragment();
-            void openBundle(entries);
-          }}
-          onArchive={isDesktop ? (file) => {
-            clearExampleFragment();
-            const prepared = prepareDesktopArchive(file);
-            void openBundle(prepared.then(({ archive }) => entriesFromArchive(archive)),
-              prepared.then(({ desktopProduced }) => desktopProduced));
-          } : undefined}
-        />
-        {isDesktop && (
-          <OpenVciWorkspace
-            transport={transport}
-            onOpen={(entries, desktopProduced) => {
-              clearExampleFragment();
-              return openVciBundle(entries, desktopProduced);
-            }}
-            onWorkspaceChange={discardVciBundle}
-            hasLiveCheckIssue={hasLivePrerequisiteIssue(lastDoctorChecks)}
-            cachedRdf2xml={cachedRdf2xml}
-            onShowSystemCheck={(feature, opener) => setSystemCheck({ firstRun: false, feature, opener })}
-          />
+        {editing ? (
+          <ProjectWorkspace transport={transport} onBack={() => setEditing(false)} />
+        ) : (
+          <>
+            <OpenBundle
+              welcome={bundle.status === "idle" && !exampleLoading}
+              onExample={() => navigateExample({ example: "demo" })}
+              onOpen={(entries) => {
+                clearExampleFragment();
+                void openBundle(entries);
+              }}
+              onArchive={isDesktop ? (file) => {
+                clearExampleFragment();
+                const prepared = prepareDesktopArchive(file);
+                void openBundle(prepared.then(({ archive }) => entriesFromArchive(archive)),
+                  prepared.then(({ desktopProduced }) => desktopProduced));
+              } : undefined}
+            />
+            {isDesktop && (
+              <OpenVciWorkspace
+                transport={transport}
+                onOpen={(entries, desktopProduced) => {
+                  clearExampleFragment();
+                  return openVciBundle(entries, desktopProduced);
+                }}
+                onWorkspaceChange={discardVciBundle}
+                hasLiveCheckIssue={hasLivePrerequisiteIssue(lastDoctorChecks)}
+                cachedRdf2xml={cachedRdf2xml}
+                onShowSystemCheck={(feature, opener) => setSystemCheck({ firstRun: false, feature, opener })}
+              />
+            )}
+            <BundleView
+              state={bundle.status === "idle" && exampleLoading ? { status: "loading" } : bundle}
+              desktopProduced={isDesktop && bundle.status === "ready" && bundle.desktopProduced === true}
+              persistScriptDecisions={isDesktop}
+              onExampleScreenChange={navigateExample}
+            />
+          </>
         )}
-        <BundleView
-          state={bundle.status === "idle" && exampleLoading ? { status: "loading" } : bundle}
-          desktopProduced={isDesktop && bundle.status === "ready" && bundle.desktopProduced === true}
-          persistScriptDecisions={isDesktop}
-          onExampleScreenChange={navigateExample}
-        />
       </main>
       {isDesktop && (
         <dialog

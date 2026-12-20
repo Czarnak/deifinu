@@ -1,0 +1,18 @@
+.project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+}
+
+.project-actions h2 {
+  margin-block: 0;
+  margin-inline-end: auto;
+}
+
+.project-recovery {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 0.25rem 0.75rem;
+}

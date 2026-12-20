@@ -166,12 +166,14 @@ internal sealed class EditorProject(
         };
     }
 
-    public static EditorProject Open(string root)
+    public static EditorProject Open(
+        string root,
+        IReadOnlyDictionary<string, byte[]?>? pending = null
+    )
     {
-        var metadata = ReadJson<Metadata>(
-            EditorProjectPaths.Resolve(root, MetadataFile),
-            out var bytes
-        );
+        var metadataPath = EditorProjectPaths.Resolve(root, MetadataFile);
+        var bytes = ReadProjectJsonVersion(MetadataFile, metadataPath, pending);
+        var metadata = ReadJsonContent<Metadata>(bytes);
         if (
             metadata.Version is not (1 or 2)
             || (metadata.Version == 1 && metadata.Drafts is { Count: > 0 })
@@ -205,7 +207,7 @@ internal sealed class EditorProject(
             );
         }
 
-        var project = OpenBundle(root, metadata.Baseline, metadata.Drafts, bytes);
+        var project = OpenBundle(root, metadata.Baseline, metadata.Drafts, bytes, pending);
         var screens = project
             .Screens.Select(screen => new EditorProjectDraft(screen.SourcePath, screen.ViewPath))
             .ToHashSet();
@@ -316,13 +318,16 @@ internal sealed class EditorProject(
         string root,
         IReadOnlyList<EditorProjectBaseline> baseline,
         IReadOnlyList<EditorProjectDraft>? drafts = null,
-        byte[]? metadata = null
+        byte[]? metadata = null,
+        IReadOnlyDictionary<string, byte[]?>? pending = null
     )
     {
-        var manifest = ReadJson<JsonObject>(
+        var manifestBytes = ReadProjectJsonVersion(
+            ManifestFile,
             EditorProjectPaths.Resolve(root, ManifestFile),
-            out var manifestBytes
+            pending
         );
+        var manifest = ReadJsonContent<JsonObject>(manifestBytes);
         if (
             String(manifest["schemaVersion"]) is not ("0.2" or "0.3" or "0.4" or "0.5")
             || manifest["source"] is not JsonObject source
@@ -342,10 +347,12 @@ internal sealed class EditorProject(
         var screens = new List<EditorProjectScreen>(views.Count);
         foreach (var viewPath in views)
         {
-            var view = ReadJson<VciScreenView>(
+            var viewBytes = ReadProjectJsonVersion(
+                viewPath,
                 ResolveBundleEntry(root, viewPath),
-                out var viewBytes
+                pending
             );
+            var view = ReadJsonContent<VciScreenView>(viewBytes);
             if (
                 view.Name is not { Length: > 0 }
                 || view.Root is null
@@ -448,13 +455,38 @@ internal sealed class EditorProject(
     internal static byte[] ReadProjectJsonBytes(string file)
     {
         using var stream = File.OpenRead(file);
-        if (stream.Length > 16 * 1024 * 1024)
-        {
-            throw new IOException("A project JSON file exceeds the 16 MiB viewer limit.");
-        }
+        CheckJsonSize(stream.Length);
         var bytes = new byte[stream.Length];
         stream.ReadExactly(bytes);
         return bytes;
+    }
+
+    private static byte[] ReadProjectJsonVersion(
+        string path,
+        string fullPath,
+        IReadOnlyDictionary<string, byte[]?>? pending
+    )
+    {
+        if (pending is null || !pending.TryGetValue(path, out var version))
+        {
+            return ReadProjectJsonBytes(fullPath);
+        }
+
+        if (version is null)
+        {
+            throw new InvalidDataException($"The edited project still refers to '{path}'.");
+        }
+
+        CheckJsonSize(version.Length);
+        return version;
+    }
+
+    private static void CheckJsonSize(long length)
+    {
+        if (length > 16 * 1024 * 1024)
+        {
+            throw new IOException("A project JSON file exceeds the 16 MiB viewer limit.");
+        }
     }
 
     private static void CopyBundle(string source, string destination)
@@ -530,7 +562,13 @@ internal sealed class EditorProject(
         }
     }
 
-    private static IEnumerable<string> ReferencedEntries(EditorProject bundle)
+    internal IEnumerable<string> SnapshotPaths() =>
+        EnumerateBundleEntries(this)
+            .Concat(Baseline.Select(entry => BaselineFolder + entry.Path))
+            .Append(MetadataFile)
+            .Distinct(StringComparer.Ordinal);
+
+    internal static IEnumerable<string> ReferencedEntries(EditorProject bundle)
     {
         var contents = bundle.Contents;
         foreach (

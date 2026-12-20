@@ -1,0 +1,243 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Editor;
+using Deifinu.Core.Hosting;
+
+namespace Deifinu.App.Bridge;
+
+public sealed record EditorDesktopOptions(
+    Func<string?> PickProject,
+    Func<string?> PickNewProject,
+    Func<string?> PickInput
+);
+
+/// <summary>Exposes only files in the native-picked editable project to the bundled viewer.</summary>
+internal sealed class EditorProjectBridge(
+    EditorDesktopOptions options,
+    TemporaryWorkspaceStore workspaces
+)
+{
+    public const string OpenMethod = "host.editor.open";
+    public const string CreateMethod = "host.editor.create";
+    public const string ReadMethod = "host.editor.read";
+    public const string SaveMethod = "host.editor.save";
+
+    private readonly object _gate = new();
+    private Session? _session;
+
+    public static bool Handles(string method) =>
+        method is OpenMethod or CreateMethod or ReadMethod or SaveMethod;
+
+    public RpcResponse Handle(RpcRequest request)
+    {
+        try
+        {
+            return RpcResponse.Success(
+                request.Id,
+                request.Method switch
+                {
+                    OpenMethod => new { Project = Open(request) },
+                    CreateMethod => new { Project = Create(request) },
+                    ReadMethod => Read(request),
+                    SaveMethod => new { Project = Save(request) },
+                    _ => throw new ProtocolException(
+                        ErrorCodes.UnknownMethod,
+                        "Unknown project method."
+                    ),
+                }
+            );
+        }
+        catch (ProtocolException exception)
+        {
+            return RpcResponse.Failure(request.Id, exception.Code, exception.Message);
+        }
+        catch (EditorProjectException exception)
+        {
+            return RpcResponse.Failure(request.Id, exception.Code, exception.Message);
+        }
+        catch (Exception exception) when (EditorProjectPaths.IsFileError(exception))
+        {
+            return RpcResponse.Failure(request.Id, "editor_project_error", exception.Message);
+        }
+    }
+
+    private object? Open(RpcRequest request)
+    {
+        if (request.Params is not null)
+        {
+            throw Invalid("Opening a project uses the native folder picker.");
+        }
+
+        var path = options.PickProject();
+        return path is null ? null : Publish(EditorProjectSnapshot.Open(path));
+    }
+
+    private object? Create(RpcRequest request)
+    {
+        string? input = null;
+        if (request.Params is not null)
+        {
+            var parameters = Parameters(request);
+            if (
+                !parameters.TryGetProperty("fromBundle", out var fromBundle)
+                || fromBundle.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            )
+            {
+                throw Invalid("Select whether to start from an existing bundle.");
+            }
+            if (fromBundle.GetBoolean())
+            {
+                input = options.PickInput();
+                if (input is null)
+                {
+                    return null;
+                }
+            }
+        }
+
+        var path = options.PickNewProject();
+        if (path is null)
+        {
+            return null;
+        }
+        if (workspaces.IsInternalDestination(path))
+        {
+            throw Invalid("Choose a project folder outside Deifinu's temporary workspace.");
+        }
+
+        EditorProject.Create(path, input);
+        return Publish(EditorProjectSnapshot.Open(path));
+    }
+
+    private object Read(RpcRequest request)
+    {
+        var parameters = Parameters(request);
+        var path = RequireString(parameters, "path");
+        var version = RequireString(parameters, "version");
+        Session session;
+        lock (_gate)
+        {
+            session = RequireSession(parameters);
+        }
+        return new { Base64 = Convert.ToBase64String(session.Snapshot.Read(path, version)) };
+    }
+
+    private object Save(RpcRequest request)
+    {
+        var parameters = Parameters(request);
+        var changes = ReadChanges(parameters);
+        lock (_gate)
+        {
+            var current = RequireSession(parameters);
+            var saved = current with
+            {
+                Id = Guid.NewGuid(),
+                Snapshot = current.Snapshot.Save(changes),
+            };
+            _session = saved;
+            return Describe(saved);
+        }
+    }
+
+    private static Dictionary<string, byte[]?> ReadChanges(JsonElement parameters)
+    {
+        if (
+            !parameters.TryGetProperty("changes", out var input)
+            || input.ValueKind != JsonValueKind.Array
+        )
+        {
+            throw Invalid("A save needs a list of changed project files.");
+        }
+
+        var files = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in input.EnumerateArray())
+        {
+            var path = RequireString(item, "path");
+            if (!paths.Add(path) || !item.TryGetProperty("base64", out var content))
+            {
+                throw Invalid(
+                    "Each changed file needs a distinct path and its replacement content."
+                );
+            }
+            if (content.ValueKind == JsonValueKind.Null)
+            {
+                files.Add(path, null);
+                continue;
+            }
+            const int maximumEncodedSize = (EditorProjectSnapshot.MaximumFileSize + 2) / 3 * 4;
+            if (
+                content.ValueKind != JsonValueKind.String
+                || content.GetString()!.Length > maximumEncodedSize
+                || !content.TryGetBytesFromBase64(out var bytes)
+            )
+            {
+                throw Invalid(
+                    $"'{path}' needs base64 file content within the 32 MiB editor limit."
+                );
+            }
+            files.Add(path, bytes);
+        }
+
+        return files;
+    }
+
+    private object Publish(EditorProjectSnapshot snapshot)
+    {
+        var key = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(snapshot.Root.ToUpperInvariant()))
+        );
+        var session = new Session(Guid.NewGuid(), key, snapshot);
+        lock (_gate)
+        {
+            _session = session;
+            return Describe(session);
+        }
+    }
+
+    private Session RequireSession(JsonElement parameters)
+    {
+        if (
+            _session is not { } session
+            || !Guid.TryParse(RequireString(parameters, "sessionId"), out var requested)
+            || requested != session.Id
+        )
+        {
+            throw new EditorProjectException(
+                "editor_session_unavailable",
+                "Open the project folder again to continue editing."
+            );
+        }
+        return session;
+    }
+
+    private static object Describe(Session session) =>
+        new
+        {
+            SessionId = session.Id,
+            session.RecoveryKey,
+            session.Snapshot.Name,
+            session.Snapshot.Files,
+        };
+
+    private static JsonElement Parameters(RpcRequest request) =>
+        request.Params is { ValueKind: JsonValueKind.Object } parameters
+            ? parameters
+            : throw Invalid("Expected project request parameters.");
+
+    private static string RequireString(JsonElement parameters, string key) =>
+        parameters.ValueKind == JsonValueKind.Object
+        && parameters.TryGetProperty(key, out var value)
+        && value.ValueKind == JsonValueKind.String
+        && value.GetString() is { Length: > 0 } text
+            ? text
+            : throw Invalid($"The project request needs '{key}'.");
+
+    private static ProtocolException Invalid(string message) =>
+        new(ErrorCodes.InvalidRequest, message);
+
+    private sealed record Session(Guid Id, string RecoveryKey, EditorProjectSnapshot Snapshot);
+}

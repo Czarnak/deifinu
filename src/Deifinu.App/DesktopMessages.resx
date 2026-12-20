@@ -116,6 +116,15 @@
   <data name="OpenVciWorkspace" xml:space="preserve">
     <value>Open WinCC Unified VCI workspace</value>
   </data>
+  <data name="OpenEditorProject" xml:space="preserve">
+    <value>Open editable Deifinu project folder</value>
+  </data>
+  <data name="NewEditorProject" xml:space="preserve">
+    <value>Name the new Deifinu project folder</value>
+  </data>
+  <data name="ChooseEditorProjectInput" xml:space="preserve">
+    <value>Choose a Deifinu bundle folder or WinCC Unified VCI export</value>
+  </data>
   <data name="PrivacyInformation" xml:space="preserve">
     <value>Privacy information</value>
   </data>

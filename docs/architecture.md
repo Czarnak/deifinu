@@ -482,9 +482,12 @@ the screen and text that does not fit its box. The command renders a project sna
 desktop viewer components in an isolated WebView2 window. The desktop application must be installed
 alongside the CLI.
 
-Project commands coordinate through a folder lock. An interrupted write is recovered when a project
-command next opens the folder. The existing viewer can read intermediate files if it opens the folder
-while a write is in progress.
+The desktop editor and CLI share a folder lock. The editor saves against the file versions it opened.
+An interrupted desktop or CLI write is recovered the next time either opens the project. The editor's
+unsaved recovery copy is stored in the viewer profile and can be restored against the same project
+revision. Deifinu Web can export an editable project ZIP. Chrome and Edge also support saving to a
+selected folder, with disk version checks before writing. Browser writes use the browser's file API,
+which provides file-level operations and coordinates browser tabs through Web Locks.
 
 `describe item-type HmiButton` returns the same element catalogue that the screen inspector uses.
 The catalogue targets WinCC Unified PC Runtime engineered in TIA Portal V21.1. It reports known
