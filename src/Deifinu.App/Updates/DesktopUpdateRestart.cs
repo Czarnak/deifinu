@@ -28,7 +28,9 @@ internal static class DesktopUpdateRestart
     internal static bool IsHelper(string[] args) => args is [HelperArgument, ..];
 
     internal static Guid? ReadResumeNonce(string[] args) =>
-        args is [ResumeArgument, var value] && Guid.TryParseExact(value, "N", out var nonce) ? nonce : null;
+        args is [ResumeArgument, var value] && Guid.TryParseExact(value, "N", out var nonce)
+            ? nonce
+            : null;
 
     internal static async Task<DesktopRestartResult> TryStartHandoffAsync(
         DesktopUpdateService updates,
@@ -36,7 +38,10 @@ internal static class DesktopUpdateRestart
         InstallationActivityGate? gate,
         InstallationHostLease? hostLease,
         IVelopackLocator? locator,
-        Func<CancellationToken, Task<(IDisposable? Reservation, HostRestartBlocker Blocker)>> reserveHost,
+        Func<
+            CancellationToken,
+            Task<(IDisposable? Reservation, HostRestartBlocker Blocker)>
+        > reserveHost,
         CancellationToken cancellationToken
     )
     {
@@ -66,11 +71,14 @@ internal static class DesktopUpdateRestart
                 return new(null, "UpdateRestartOtherProcess");
             }
 
-            await updates.VerifyReadyToApplyAsync(download, cancellationToken).ConfigureAwait(false);
+            await updates
+                .VerifyReadyToApplyAsync(download, cancellationToken)
+                .ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             var start = CreateHelperStart(download, handoff.Nonce);
             handoff.ArmLaunch();
-            using var helper = Process.Start(start) ?? throw new IOException("Could not start the update coordinator.");
+            using var helper = Process.Start(start)
+                ?? throw new IOException("Could not start the update coordinator.");
             handoff.RecordHelper(InstallationProcessIdentity.Capture(helper));
             restarting = true;
             return new(reservation, null);
@@ -79,7 +87,13 @@ internal static class DesktopUpdateRestart
         {
             return new(null, "UpdateRestartPackageInvalid");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
+        catch (Exception ex)
+            when (ex
+                    is IOException
+                        or UnauthorizedAccessException
+                        or InvalidOperationException
+                        or Win32Exception
+            )
         {
             return new(null, "UpdateRestartStartFailed");
         }
@@ -130,7 +144,10 @@ internal static class DesktopUpdateRestart
             );
             var watch = Stopwatch.StartNew();
             var claim = gate.TryClaimHandoff(nonce, out helper);
-            while (claim == InstallationBlockReason.ResumePending && watch.Elapsed < TimeSpan.FromSeconds(15))
+            while (
+                claim == InstallationBlockReason.ResumePending
+                && watch.Elapsed < TimeSpan.FromSeconds(15)
+            )
             {
                 Thread.Sleep(75);
                 claim = gate.TryClaimHandoff(nonce, out helper);
@@ -168,23 +185,35 @@ internal static class DesktopUpdateRestart
             VerifyWritableRoot(root);
             var package = DesktopUpdateService.DownloadPath(packages, asset, payloadSha256);
             DesktopUpdateService.VerifyLocalCache(packages, package);
-            DownloadedUpdatePackage.VerifyAsync(package, asset, channel, CancellationToken.None)
-                .GetAwaiter().GetResult();
+            DownloadedUpdatePackage
+                .VerifyAsync(package, asset, channel, CancellationToken.None)
+                .GetAwaiter()
+                .GetResult();
             var start = CreateUpdaterStart(updater, root, package, Environment.ProcessId, nonce);
             helper.ArmUpdater();
-            using var process = Process.Start(start) ?? throw new IOException("Could not start Update.exe.");
+            using var process = Process.Start(start)
+                ?? throw new IOException("Could not start Update.exe.");
             updaterStarted = true;
             helper.RecordUpdater(InstallationProcessIdentity.Capture(process));
             return DesktopUpdateHelperStatus.Started;
         }
-        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
+        catch (Exception ex)
+            when (ex
+                    is InvalidDataException
+                        or IOException
+                        or UnauthorizedAccessException
+                        or InvalidOperationException
+                        or Win32Exception
+            )
         {
             if (updaterStarted)
             {
                 return DesktopUpdateHelperStatus.Unconfirmed;
             }
 
-            return helper is null ? DesktopUpdateHelperStatus.Unclaimed : DesktopUpdateHelperStatus.Failed;
+            return helper is null
+                ? DesktopUpdateHelperStatus.Unclaimed
+                : DesktopUpdateHelperStatus.Failed;
         }
         finally
         {
@@ -196,16 +225,33 @@ internal static class DesktopUpdateRestart
     }
 
     internal static ProcessStartInfo CreateUpdaterStart(
-        string updater, string root, string package, int helperPid, Guid nonce
+        string updater,
+        string root,
+        string package,
+        int helperPid,
+        Guid nonce
     )
     {
         // The SDK silently falls back to another full package when the selected file is missing.
         // Passing an exact path keeps a disappearing package a failed update.
-        var start = new ProcessStartInfo(updater) { UseShellExecute = false, WorkingDirectory = root };
+        var start = new ProcessStartInfo(updater)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = root,
+        };
         string[] arguments =
         [
-            "apply", "--package", package, "--waitPid", helperPid.ToString(CultureInfo.InvariantCulture),
-            "--rootDir", root, "--packageDir", Path.GetDirectoryName(package)!, "--", ResumeArgument,
+            "apply",
+            "--package",
+            package,
+            "--waitPid",
+            helperPid.ToString(CultureInfo.InvariantCulture),
+            "--rootDir",
+            root,
+            "--packageDir",
+            Path.GetDirectoryName(package)!,
+            "--",
+            ResumeArgument,
             nonce.ToString("N"),
         ];
         foreach (var argument in arguments)
@@ -218,7 +264,8 @@ internal static class DesktopUpdateRestart
 
     private static ProcessStartInfo CreateHelperStart(DownloadedDesktopUpdate download, Guid nonce)
     {
-        var current = Environment.ProcessPath ?? throw new IOException("The desktop executable was not found.");
+        var current = Environment.ProcessPath
+            ?? throw new IOException("The desktop executable was not found.");
         var start = new ProcessStartInfo(current) { UseShellExecute = false };
         var asset = download.PreparedAsset;
         string[] arguments =
@@ -263,7 +310,8 @@ internal static class DesktopUpdateRestart
                     var payload,
                 ]
             || !Guid.TryParseExact(nonceText, "N", out nonce)
-            || channelText is not (UpdateFeedContract.StableChannel or UpdateFeedContract.BetaChannel)
+            || channelText
+                is not (UpdateFeedContract.StableChannel or UpdateFeedContract.BetaChannel)
             || !UpdateFeedContract.IsSha256(sha256)
             || (payload.Length != 0 && !UpdateFeedContract.IsSha256(payload))
             || !long.TryParse(
@@ -307,14 +355,25 @@ internal static class DesktopUpdateRestart
     {
         using var probe = new FileStream(
             Path.Combine(root, $".deifinu-update-{Guid.NewGuid():N}"),
-            FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose
+            FileMode.CreateNew,
+            FileAccess.Write,
+            FileShare.None,
+            1,
+            FileOptions.DeleteOnClose
         );
     }
 
     private static bool HasOtherInstallationProcess(string root, int currentPid)
     {
         // This also catches a worker or host left by an older build without an activity lease.
-        string[] names = ["Deifinu", "deifinu-cli", "Deifinu.Worker", "Deifinu.Worker.Dev", Path.GetFileNameWithoutExtension(NativeUpdater)];
+        string[] names =
+        [
+            "Deifinu",
+            "deifinu-cli",
+            "Deifinu.Worker",
+            "Deifinu.Worker.Dev",
+            Path.GetFileNameWithoutExtension(NativeUpdater),
+        ];
         var scope = Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar;
         foreach (var name in names)
         {
@@ -346,8 +405,10 @@ internal static class DesktopUpdateRestart
         try
         {
             return !process.HasExited
-                && (process.MainModule?.FileName is not { } image
-                    || image.StartsWith(root, StringComparison.OrdinalIgnoreCase));
+                && (
+                    process.MainModule?.FileName is not { } image
+                    || image.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+                );
         }
         catch (Win32Exception)
         {
@@ -365,24 +426,29 @@ internal static class DesktopUpdateRestart
         {
             cancel();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
+        catch (Exception ex)
+            when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
     }
 
-    private static string HostMessage(HostRestartBlocker blocker) => blocker switch
-    {
-        HostRestartBlocker.TiaAttached => "UpdateRestartDisconnectTia",
-        HostRestartBlocker.TiaOperation or HostRestartBlocker.HostOperation => "UpdateRestartOperationActive",
-        HostRestartBlocker.WorkerActive => "UpdateRestartOtherProcess",
-        HostRestartBlocker.RestartInProgress => "UpdateInProgress",
-        _ => "UpdateRestartUnavailable",
-    };
+    private static string HostMessage(HostRestartBlocker blocker) =>
+        blocker switch
+        {
+            HostRestartBlocker.TiaAttached => "UpdateRestartDisconnectTia",
+            HostRestartBlocker.TiaOperation or HostRestartBlocker.HostOperation =>
+                "UpdateRestartOperationActive",
+            HostRestartBlocker.EditorUnsaved => "UpdateRestartEditorUnsaved",
+            HostRestartBlocker.WorkerActive => "UpdateRestartOtherProcess",
+            HostRestartBlocker.RestartInProgress => "UpdateInProgress",
+            _ => "UpdateRestartUnavailable",
+        };
 
-    private static string InstallationMessage(InstallationBlockReason blocker) => blocker switch
-    {
-        InstallationBlockReason.CliActive => "UpdateRestartCliActive",
-        InstallationBlockReason.DesktopActive => "UpdateRestartDesktopActive",
-        InstallationBlockReason.CoordinationUnavailable => "UpdateCoordinationUnavailable",
-        InstallationBlockReason.LaunchStatusUnknown => "UpdateLaunchStatusUnknown",
-        _ => "UpdateInProgress",
-    };
+    private static string InstallationMessage(InstallationBlockReason blocker) =>
+        blocker switch
+        {
+            InstallationBlockReason.CliActive => "UpdateRestartCliActive",
+            InstallationBlockReason.DesktopActive => "UpdateRestartDesktopActive",
+            InstallationBlockReason.CoordinationUnavailable => "UpdateCoordinationUnavailable",
+            InstallationBlockReason.LaunchStatusUnknown => "UpdateLaunchStatusUnknown",
+            _ => "UpdateInProgress",
+        };
 }

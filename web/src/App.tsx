@@ -155,7 +155,7 @@ export function App({ transport }: { transport: HostTransport }) {
           </nav>
         )}
       </header>
-      <main>
+      <main className={editing ? "project-main" : undefined}>
         {editing ? (
           <ProjectWorkspace transport={transport} onBack={() => setEditing(false)} />
         ) : (

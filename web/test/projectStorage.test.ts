@@ -28,6 +28,38 @@ describe("editable project persistence", () => {
     }
   });
 
+  it("exports a rename to ZIP without writing or deleting anything in the open folder", async () => {
+    const oldPath = "source/Before.screen.hmi.yml";
+    const newPath = "source/After.screen.hmi.yml";
+    const blank = await createBrowserProject("Lab");
+    const project = await browserProjectFromEntries(projectEntries(blank, [{
+      path: oldPath, bytes: encode.encode("Name: Before"),
+    }]));
+    const rename = [
+      { path: newPath, bytes: encode.encode("Name: After") },
+      { path: oldPath, bytes: null },
+    ];
+    const directory = {
+      getDirectoryHandle: vi.fn(),
+      getFileHandle: vi.fn(),
+      removeEntry: vi.fn(),
+      entries: vi.fn(),
+    };
+
+    await expect(saveProjectDirectory(
+      directory as unknown as FileSystemDirectoryHandle, project.recoveryKey, project.files, rename,
+    )).rejects.toThrow("Download the project ZIP");
+    expect(directory.getDirectoryHandle).not.toHaveBeenCalled();
+    expect(directory.getFileHandle).not.toHaveBeenCalled();
+    expect(directory.removeEntry).not.toHaveBeenCalled();
+    expect(directory.entries).not.toHaveBeenCalled();
+
+    const archive = await createProjectZip(projectEntries(project, rename));
+    const exported = await entriesFromArchive(archive);
+    expect(exported.some(({ path }) => path === oldPath)).toBe(false);
+    expect(await exported.find(({ path }) => path === newPath)?.read()).toBe("Name: After");
+  });
+
   it("stops a directory save before writing if a CLI edit changed another file", async () => {
     const write = vi.fn();
     const onDisk = new Map([

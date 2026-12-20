@@ -1,9 +1,9 @@
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { entriesFromFileList, readBundle } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
 import { createNativeProject, pickNativeProject } from "../editor/nativeProject";
 import {
-  projectEntries, projectRecoveryState, projectVersions, type ProjectChange, type ProjectSnapshot,
+  invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, type ProjectChange, type ProjectSnapshot,
 } from "../editor/projectFiles";
 import {
   clearProjectRecovery, readProjectRecovery, writeProjectRecovery, type StoredProjectRecovery,
@@ -11,23 +11,55 @@ import {
 import {
   browserProjectFromEntries, canPickBrowserProject, createBrowserProject, downloadProjectZip, pickBrowserProject,
 } from "../editor/projectStorage";
+import { planProjectScreenChange, type ProjectScreenCommand } from "../editor/projectScreens";
+import { planProjectScreenEdits } from "../editor/projectScreenEdits";
+import type { ScreenEditOperation } from "../editor/screenEdits";
 import { errorMessage } from "../errorMessage";
+import type { ScreenView } from "../generated/types";
 import type { BundleState } from "../store";
 import type { HostTransport } from "../transport";
 import { BundleView } from "./BundleView";
+import { ProjectScreenEditor } from "./ProjectScreenEditor";
 import "./projectWorkspace.css";
+
+type ProjectPreview = BundleState & { draftViews?: ReadonlySet<string> };
+
+interface UndoEntry {
+  changes: readonly ProjectChange[];
+  selected: string | null;
+}
 
 interface OpenProject {
   snapshot: ProjectSnapshot;
   changes: readonly ProjectChange[];
   draftId: string | null;
-  preview: BundleState;
+  preview: ProjectPreview;
+  undo: readonly UndoEntry[];
+  selected: string | null;
   recovery: { state: "available" | "conflict"; draft: StoredProjectRecovery } | null;
 }
 
-async function preview(snapshot: ProjectSnapshot, changes?: readonly ProjectChange[]): Promise<BundleState> {
-  const result = await readBundle(projectEntries(snapshot, changes));
-  return result.ok ? { status: "ready", bundle: result.bundle } : { status: "error", errors: result.errors };
+async function preview(snapshot: ProjectSnapshot, changes?: readonly ProjectChange[]): Promise<ProjectPreview> {
+  const entries = projectEntries(snapshot, changes);
+  const result = await readBundle(entries);
+  if (!result.ok) return { status: "error", errors: result.errors };
+  const metadataFile = entries.find(({ path }) => path === ".editor/project.json");
+  if (!metadataFile) return { status: "error", errors: ["The editor needs .editor/project.json."] };
+  const metadata = JSON.parse(await metadataFile.read()) as { drafts?: { viewPath: string }[] };
+  return { status: "ready", bundle: result.bundle, draftViews: new Set(metadata.drafts?.map(({ viewPath }) => viewPath)) };
+}
+
+const editorWidth = "(min-width: 1280px)";
+const emptyDraftViews = new Set<string>();
+
+function isEditorWide(): boolean {
+  return window.matchMedia?.(editorWidth).matches ?? false;
+}
+
+function observeEditorWidth(listener: () => void): () => void {
+  const width = window.matchMedia?.(editorWidth);
+  width?.addEventListener("change", listener);
+  return () => width?.removeEventListener("change", listener);
 }
 
 export function ProjectWorkspace({ transport, onBack }: { transport: HostTransport; onBack: () => void }) {
@@ -37,8 +69,26 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const active = useRef(false);
   const [project, setProject] = useState<OpenProject | null>(null);
   const [busy, setBusy] = useState(false);
+  const [viewOnly, setViewOnly] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
+  const dirty = Boolean(project?.changes.length);
+  const zipRequired = !desktop && Boolean(project?.snapshot.save && project.changes.some(({ bytes }) => bytes === null));
+
+  useEffect(() => {
+    if (desktop || !dirty) return;
+    function beforeUnload(event: BeforeUnloadEvent): void {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => window.removeEventListener("beforeunload", beforeUnload);
+  }, [desktop, dirty]);
+
+  async function setNativeDirty(value: boolean): Promise<void> {
+    if (desktop) await transport.request("host.editor.dirty", { dirty: value });
+  }
 
   function run(action: () => Promise<void>): void {
     if (active.current) return;
@@ -57,7 +107,10 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       const snapshot = await choose();
       if (!snapshot) return;
       const rendered = await preview(snapshot);
-      const opened = { snapshot, changes: [], draftId: null, preview: rendered, recovery: null };
+      const opened: OpenProject = {
+        snapshot, changes: [], draftId: null, preview: rendered, recovery: null, selected: null, undo: [],
+      };
+      setViewOnly(false);
       setProject(opened);
       const draft = await readProjectRecovery(snapshot.recoveryKey);
       if (!draft) return;
@@ -73,6 +126,66 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     if (typeof name === "string") open(() => createBrowserProject(name));
   }
 
+  async function publishChanges(
+    current: OpenProject,
+    changes: readonly ProjectChange[],
+    selected: string | null,
+    undo: readonly UndoEntry[],
+  ): Promise<void> {
+    const rendered = await preview(current.snapshot, changes);
+    if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
+    let draftId: string | null = null;
+    if (changes.length > 0) {
+      const reserveCloseWarning = current.draftId === null;
+      if (reserveCloseWarning) await setNativeDirty(true);
+      try {
+        const draft = await writeProjectRecovery(current.snapshot.recoveryKey, {
+          versions: projectVersions(current.snapshot), changes,
+        }, current.draftId);
+        draftId = draft.id;
+      } catch (error) {
+        if (reserveCloseWarning) await setNativeDirty(false);
+        throw error;
+      }
+    } else if (current.draftId) {
+      await clearProjectRecovery(current.snapshot.recoveryKey, current.draftId);
+      await setNativeDirty(false);
+    }
+    setProject({ ...current, changes, draftId, preview: rendered, selected, undo });
+  }
+
+  async function applyEdit(current: OpenProject, edits: readonly ProjectChange[], selected = current.selected): Promise<void> {
+    if (!edits.length) return;
+    const changes = await mergeProjectChanges(current.snapshot, current.changes, edits);
+    const inverse = await invertProjectChanges(current.snapshot, current.changes, edits);
+    const undo = [...current.undo.slice(-49), { changes: inverse, selected: current.selected }];
+    await publishChanges(current, changes, selected, undo);
+  }
+
+  function undoLast(current: OpenProject): void {
+    const previous = current.undo.at(-1);
+    if (!previous) return;
+    run(async () => {
+      const changes = await mergeProjectChanges(current.snapshot, current.changes, previous.changes);
+      await publishChanges(current, changes, previous.selected, current.undo.slice(0, -1));
+    });
+  }
+
+  function changeScreen(current: OpenProject, command: ProjectScreenCommand, onDone?: () => void): void {
+    run(async () => {
+      const result = await planProjectScreenChange(projectEntries(current.snapshot, current.changes), command);
+      await applyEdit(current, result.changes, result.viewPath);
+      onDone?.();
+    });
+  }
+
+  function editScreen(current: OpenProject, screen: ScreenView, viewPath: string, operations: readonly ScreenEditOperation[]): void {
+    run(async () => {
+      const edits = await planProjectScreenEdits(projectEntries(current.snapshot, current.changes), screen, viewPath, operations);
+      await applyEdit(current, edits, viewPath);
+    });
+  }
+
   function setProjectName(event: FormEvent<HTMLFormElement>, current: OpenProject): void {
     event.preventDefault();
     const value = new FormData(event.currentTarget).get("name");
@@ -84,13 +197,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       if (!manifestFile) throw new Error("The project manifest is missing.");
       const manifest = JSON.parse(await manifestFile.read()) as Record<string, unknown>;
       const bytes = new TextEncoder().encode(JSON.stringify({ ...manifest, name }, null, 2) + "\n");
-      const changes = [...current.changes.filter(({ path }) => path !== "bundle.json"), { path: "bundle.json", bytes }];
-      const rendered = await preview(current.snapshot, changes);
-      if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
-      const draft = await writeProjectRecovery(current.snapshot.recoveryKey, {
-        versions: projectVersions(current.snapshot), changes,
-      }, current.draftId);
-      setProject({ ...current, changes, draftId: draft.id, preview: rendered });
+      await applyEdit(current, [{ path: "bundle.json", bytes }]);
       setMessage("Project name updated. Save the project to keep the change.");
     });
   }
@@ -101,6 +208,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     run(async () => {
       const rendered = await preview(current.snapshot, changes);
       if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
+      if (changes.length) await setNativeDirty(true);
       setProject({ ...current, changes, draftId: id, preview: rendered, recovery: null });
       setMessage("Draft recovered.");
     });
@@ -121,23 +229,34 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       const snapshot = await current.snapshot.save?.(current.changes);
       if (!snapshot) return;
       const rendered = await preview(snapshot);
-      setProject({ snapshot, changes: [], draftId: null, preview: rendered, recovery: null });
+      setProject({ ...current, snapshot, changes: [], draftId: null, preview: rendered, recovery: null });
       setMessage("Project saved.");
-      if (current.draftId) await clearProjectRecovery(snapshot.recoveryKey, current.draftId);
+      if (current.draftId) {
+        await setNativeDirty(false);
+        await clearProjectRecovery(snapshot.recoveryKey, current.draftId);
+      }
     });
   }
 
   function closeProject(action: () => void): void {
-    if (project?.changes.length && !window.confirm("Close this project with unsaved changes? The recovery copy will be kept.")) return;
-    setMessage("");
-    setError("");
-    action();
+    if (dirty && !window.confirm("Close this project with unsaved changes? The recovery copy will be kept.")) return;
+    run(async () => {
+      if (dirty) await setNativeDirty(false);
+      action();
+    });
   }
 
   const projectName = project?.preview.status === "ready" ? project.preview.bundle.manifest.name : project?.snapshot.name;
 
   return (
-    <section aria-labelledby="editor-heading" className="project-workspace">
+    <section aria-labelledby="editor-heading" className="project-workspace" onKeyDown={(event) => {
+      if (!project || busy || (!event.ctrlKey && !event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "z" ||
+          event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (project.undo.length) {
+        event.preventDefault();
+        undoLast(project);
+      }
+    }}>
       <div className="project-actions">
         <h2 id="editor-heading">Screen editor</h2>
         <button type="button" disabled={busy} onClick={() => closeProject(onBack)}>Back to viewer</button>
@@ -146,8 +265,17 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
         <>
           <div className="project-actions" aria-label="Project actions">
             <strong>{projectName}</strong>
+            {dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
+            {editorWide && (
+              <>
+                <button type="button" disabled={busy || Boolean(project.recovery)} onClick={() => setViewOnly((value) => !value)}>
+                  {viewOnly ? "Edit screens" : "Inspect and run"}
+                </button>
+                <button type="button" disabled={busy || !project.undo.length} onClick={() => undoLast(project)}>Undo</button>
+              </>
+            )}
             {project.snapshot.save && (
-              <button type="button" disabled={busy || Boolean(project.recovery)} onClick={() => save(project)}>Save project</button>
+              <button type="button" disabled={busy || zipRequired || Boolean(project.recovery)} onClick={() => save(project)}>Save project</button>
             )}
             {!desktop && (
               <button type="button" disabled={busy} onClick={() => run(() => downloadProjectZip({
@@ -157,11 +285,15 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             )}
             <button type="button" disabled={busy} onClick={() => closeProject(() => setProject(null))}>Close project</button>
           </div>
-          {project.preview.status === "ready" && !project.recovery && (
-            <form key={projectName} className="project-actions" onSubmit={(event) => setProjectName(event, project)}>
-              <label>Project name <input name="name" required maxLength={100} defaultValue={projectName} /></label>
-              <button type="submit" disabled={busy}>Apply name</button>
-            </form>
+          {zipRequired && <p role="status">Download the project ZIP to keep these renames or deletions.</p>}
+          {editorWide && !viewOnly && project.preview.status === "ready" && !project.recovery && (
+            <details className="project-name-settings">
+              <summary>Project settings</summary>
+              <form key={projectName} className="project-actions" onSubmit={(event) => setProjectName(event, project)}>
+                <label>Project name <input name="name" required maxLength={100} defaultValue={projectName} /></label>
+                <button type="submit" disabled={busy}>Apply name</button>
+              </form>
+            </details>
           )}
           {project.recovery && (
             <div className="project-recovery">
@@ -176,7 +308,15 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
               </div>
             </div>
           )}
-          <BundleView state={project.preview} />
+          {editorWide && !viewOnly && project.preview.status === "ready" && !project.recovery ? (
+            <ProjectScreenEditor bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
+              selected={project.selected} disabled={busy} onSelect={(selected) => setProject({ ...project, selected })}
+              onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
+              onEdit={({ screen, viewPath }, operations) => editScreen(project, screen, viewPath, operations)} />
+          ) : <>
+            {!editorWide && <p className="muted">Widen the window to edit screens.</p>}
+            <BundleView state={project.preview} />
+          </>}
         </>
       ) : desktop ? (
         <div className="project-actions">

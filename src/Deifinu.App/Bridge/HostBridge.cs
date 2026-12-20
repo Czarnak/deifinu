@@ -14,6 +14,7 @@ internal enum HostRestartBlocker
     HostClosed,
     RestartInProgress,
     HostOperation,
+    EditorUnsaved,
     TiaOperation,
     TiaAttached,
     WorkerActive,
@@ -40,6 +41,7 @@ public sealed class HostBridge(
     internal const string CheckTiaIntegrationMethod = "host.readiness.checkTia";
     internal const string CancelTiaIntegrationMethod = "host.readiness.cancelTia";
     internal const string OfflineHelpMethod = "host.help.offline";
+    internal const string EditorDirtyMethod = "host.editor.dirty";
     private const int PendingTiaCancellationsLimit = 16;
 
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
@@ -58,7 +60,19 @@ public sealed class HostBridge(
     private int _activeHostRequests;
     private int _activeTiaRequests;
     private bool _restartReserved;
+    private bool _editorDirty;
     private bool _disposed;
+
+    internal bool HasUnsavedEditorChanges
+    {
+        get
+        {
+            lock (_workspaceGate)
+            {
+                return _editorDirty;
+            }
+        }
+    }
 
     /// <summary>
     /// "Read from TIA" needs the worker and a VCI session to open the export in. Created on first use, so the
@@ -148,6 +162,24 @@ public sealed class HostBridge(
                     HostErrorCodes.WorkspaceBusy,
                     DesktopText.Get("DesktopRestartReserved")
                 );
+            }
+            if (request.Method == EditorDirtyMethod && _editor is not null)
+            {
+                if (
+                    request.Params is not { ValueKind: JsonValueKind.Object } parameters
+                    || !parameters.TryGetProperty("dirty", out var dirty)
+                    || dirty.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                )
+                {
+                    return RpcResponse.Failure(
+                        request.Id,
+                        ErrorCodes.InvalidRequest,
+                        DesktopText.Get("EditorDirtyParameters")
+                    );
+                }
+
+                _editorDirty = dirty.GetBoolean();
+                return RpcResponse.Success(request.Id, new { dirty = _editorDirty });
             }
             if (changesWorkspace && _workspaceBusy)
             {
@@ -439,6 +471,10 @@ public sealed class HostBridge(
             if (_activeHostRequests > 0)
             {
                 return (null, HostRestartBlocker.HostOperation);
+            }
+            if (_editorDirty)
+            {
+                return (null, HostRestartBlocker.EditorUnsaved);
             }
             _restartReserved = true;
             tia = _tia;

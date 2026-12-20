@@ -93,6 +93,20 @@ public partial class MainWindow : Window
             if (_restartRequestRunning)
             {
                 args.Cancel = true;
+                return;
+            }
+
+            if (_bridge.HasUnsavedEditorChanges)
+            {
+                args.Cancel =
+                    MessageBox.Show(
+                        this,
+                        DesktopText.Get("EditorCloseUnsaved"),
+                        Title,
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning,
+                        MessageBoxResult.No
+                    ) != MessageBoxResult.Yes;
             }
         };
         Closed += (_, _) =>

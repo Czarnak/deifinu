@@ -4,12 +4,13 @@ import { strings } from "../strings";
 
 const text = strings.inspector.render;
 
-export function RenderViewport({ width, height, overlay, foreground, children }: {
+export function RenderViewport({ width, height, overlay, foreground, children, compare = true }: {
   width: number;
   height: number;
   overlay: ReactNode;
   foreground?: ReactNode;
   children: ReactNode;
+  compare?: boolean;
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState<"fit" | "actual">("fit");
@@ -50,7 +51,7 @@ export function RenderViewport({ width, height, overlay, foreground, children }:
             {text.actual}
           </button>
         </div>
-        <label>
+        {compare && <label>
           {text.compare}
           <input
             type="file"
@@ -65,7 +66,7 @@ export function RenderViewport({ width, height, overlay, foreground, children }:
               event.currentTarget.value = "";
             }}
           />
-        </label>
+        </label>}
         {image && (
           <button type="button" onClick={() => setImage(null)}>{text.removeScreenshot}</button>
         )}

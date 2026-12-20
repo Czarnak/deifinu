@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { projectEntries, projectRecoveryState, projectVersion, projectVersions, type ProjectSnapshot } from "../src/editor/projectFiles";
+import {
+  invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersion, projectVersions,
+  type ProjectSnapshot,
+} from "../src/editor/projectFiles";
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const project: ProjectSnapshot = {
@@ -43,5 +46,36 @@ describe("editor project working files", () => {
       ...project.files.filter(({ path }) => path.startsWith(".editor/")),
     ] };
     expect(await projectRecoveryState(saved, { versions: projectVersions(project), changes })).toBe("saved");
+  });
+
+  it("drops file changes when an edit restores the opened revision", async () => {
+    const bytes = encode("opened");
+    const opened = { ...project, files: [
+      { path: "bundle.json", version: await projectVersion(bytes), readBytes: () => Promise.resolve(bytes) },
+    ] };
+    const earlier = [{ path: "bundle.json", bytes: encode("new") }, { path: "screens/new.json", bytes: encode("draft") }];
+    const edit = [{ path: "bundle.json", bytes }, { path: "screens/new.json", bytes: null }];
+    expect(await mergeProjectChanges(opened, earlier, edit)).toEqual([]);
+  });
+
+  it("can undo an edit after the project snapshot has advanced to the saved files", async () => {
+    const old = encode("opened from disk");
+    const edited = encode("first edit");
+    const saved = encode("second edit");
+    const oldScreen = { path: "screens/old.json", version: await projectVersion(old), readBytes: () => Promise.resolve(old) };
+    const opened = { ...project, files: [oldScreen] };
+    const first = [{ path: oldScreen.path, bytes: edited }];
+    const second = [{ path: oldScreen.path, bytes: saved }, { path: "screens/new.json", bytes: saved }];
+    const firstUndo = await invertProjectChanges(opened, [], first);
+    const secondUndo = await invertProjectChanges(opened, first, second);
+    const savedVersion = await projectVersion(saved);
+    const reopened = { ...project, files: second.map(({ path }) => ({
+      path, version: savedVersion, readBytes: () => Promise.resolve(saved),
+    })) };
+    const afterFirstUndo = await mergeProjectChanges(reopened, [], secondUndo);
+    expect(afterFirstUndo).toEqual([{ path: oldScreen.path, bytes: edited }, { path: "screens/new.json", bytes: null }]);
+    expect(await mergeProjectChanges(reopened, afterFirstUndo, firstUndo)).toEqual([
+      { path: oldScreen.path, bytes: old }, { path: "screens/new.json", bytes: null },
+    ]);
   });
 });

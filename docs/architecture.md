@@ -467,7 +467,9 @@ the existing bundle picker.
 Run each screen operation in its own batch. `createScreen` takes `name`, `width` and `height`.
 `copyScreen` takes a source `screen` and a new `name`. Both accept an optional relative `directory`
 under a device's `Screens` tree. Only screens created or copied in Deifinu accept `renameScreen`
-(`screen`, `name`) and `deleteScreen` (`screen`). A rename retains the viewer path. Use
+(`screen`, `name`) and `deleteScreen` (`screen`). A rename retains the viewer path. The
+`setScreenProperties` operation takes any combination of `width`, `height` and `background`.
+The editor and CLI use the same screen rules and generate a new view after each edit. Use
 `edit undo <project.deifinu>` to restore the previous batch. Undo checks the versions of changed and
 guarded files before writing. It retains up to 50 batches within a 64 MiB history.
 
@@ -488,6 +490,7 @@ unsaved recovery copy is stored in the viewer profile and can be restored agains
 revision. Deifinu Web can export an editable project ZIP. Chrome and Edge also support saving to a
 selected folder, with disk version checks before writing. Browser writes use the browser's file API,
 which provides file-level operations and coordinates browser tabs through Web Locks.
+Export a project ZIP from the browser when a rename or deletion removes an existing project file.
 
 `describe item-type HmiButton` returns the same element catalogue that the screen inspector uses.
 The catalogue targets WinCC Unified PC Runtime engineered in TIA Portal V21.1. It reports known

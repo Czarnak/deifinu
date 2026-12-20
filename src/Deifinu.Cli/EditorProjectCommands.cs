@@ -203,7 +203,6 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     project,
                     operations[0],
                     expectation,
-                    ChangeIdentity,
                     input => ProjectView(project, input)
                 );
                 hash = draft.Hash;

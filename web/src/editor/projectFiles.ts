@@ -73,3 +73,36 @@ export function projectEntries(project: ProjectSnapshot, changes: readonly Proje
   }
   return [...files.values()];
 }
+
+/** Repeated edits to a file collapse to one change relative to the version originally opened. */
+export async function mergeProjectChanges(
+  project: ProjectSnapshot,
+  previous: readonly ProjectChange[],
+  edits: readonly ProjectChange[],
+): Promise<ProjectChange[]> {
+  const versions = projectVersions(project);
+  const pending = new Map(previous.map((edit) => [edit.path, edit]));
+  for (const edit of edits) {
+    const before = Object.hasOwn(versions, edit.path) ? versions[edit.path] : undefined;
+    const after = edit.bytes === null ? undefined : await projectVersion(edit.bytes);
+    if (before === after) pending.delete(edit.path);
+    else pending.set(edit.path, edit);
+  }
+  return [...pending.values()];
+}
+
+/** Capture the bytes an edit replaces so undo can also restore them after a save. */
+export async function invertProjectChanges(
+  project: ProjectSnapshot,
+  previous: readonly ProjectChange[],
+  edits: readonly ProjectChange[],
+): Promise<ProjectChange[]> {
+  const pending = new Map(previous.map(({ path, bytes }) => [path, bytes]));
+  const files = new Map(project.files.map((file) => [file.path, file]));
+  const inverse: ProjectChange[] = [];
+  for (const { path } of edits) {
+    const bytes = pending.has(path) ? pending.get(path) : await files.get(path)?.readBytes();
+    inverse.push({ path, bytes: bytes ?? null });
+  }
+  return inverse;
+}

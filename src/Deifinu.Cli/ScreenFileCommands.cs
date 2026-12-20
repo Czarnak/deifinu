@@ -168,36 +168,6 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             BridgeJson
         ) ?? throw new InvalidOperationException("The CLI editor returned an invalid response.");
 
-    internal static BridgeResult ChangeIdentity(
-        string? oldName,
-        string newName,
-        EditorFile? source,
-        int width,
-        int height
-    ) =>
-        JsonSerializer.Deserialize<BridgeResult>(
-            EditorScriptHost.ChangeScreenIdentity(
-                JsonSerializer.Serialize(
-                    new
-                    {
-                        oldName,
-                        oldStem = source is null
-                            ? null
-                            : Path.GetFileName(source.Name[..^ScreenSuffix.Length]),
-                        newName,
-                        source = source?.Text,
-                        width,
-                        height,
-                    },
-                    BridgeJson
-                )
-            ),
-            BridgeJson
-        )
-        ?? throw new InvalidOperationException(
-            "The CLI editor returned an invalid screen identity."
-        );
-
     internal static EditorFile? CompanionOutput(
         string path,
         EditorFile? previous,

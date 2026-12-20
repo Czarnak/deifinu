@@ -2,7 +2,10 @@ import { catalogueTarget, getItemDescription } from "./catalogue";
 import { checkScreenImport, checkScriptImport, checkTagTableImport } from "./importDiagnostics";
 import { isObjectOperationName, parseObjectOperation } from "./objectEdits";
 import { editScreen, type ScreenEditDiagnostic, type ScreenEditOperation, type ScreenEditResult, type ScreenSourceFiles } from "./screenEdits";
-import { changeScreenIdentity, type ScreenIdentityRequest } from "./screenIdentity";
+import {
+  ProjectScreenError, completeProjectScreenChange, prepareProjectScreenChange,
+  type PreparedScreenChange, type ProjectScreenCommand, type ProjectScreenInventory,
+} from "./projectScreenLifecycle";
 import { verifyScreenImport, type ScreenVerificationFiles } from "./verifyScreenImport";
 
 export function describeItemTypeJson(type: string): string {
@@ -57,8 +60,22 @@ export function editScreenJson(input: string): string {
     batch: { screen: batch.screen, operations } }));
 }
 
-export function changeScreenIdentityJson(input: string): string {
-  return JSON.stringify(changeScreenIdentity(JSON.parse(input) as ScreenIdentityRequest));
+export function projectScreenLifecycleJson(input: string): string {
+  const { inventory, command, prepared, files } = JSON.parse(input) as {
+    inventory: ProjectScreenInventory;
+    command: ProjectScreenCommand;
+    prepared?: PreparedScreenChange;
+    files?: Record<string, string>;
+  };
+  try {
+    const result = prepared
+      ? completeProjectScreenChange(inventory, command, prepared, files ?? {})
+      : prepareProjectScreenChange(inventory, command);
+    return JSON.stringify({ result });
+  } catch (error) {
+    if (!(error instanceof ProjectScreenError)) throw error;
+    return JSON.stringify({ error: { code: error.code, message: error.message } });
+  }
 }
 
 export function checkImportJson(input: string): string {
@@ -93,6 +110,18 @@ function isPosition(value: unknown): value is number {
 
 function readOperation(value: unknown): ScreenEditOperation | undefined {
   if (!isRecord(value)) return undefined;
+  if (value.op === "setScreenProperties") {
+    const { width, height, background } = value;
+    if ((width !== undefined && !isPosition(width)) || (height !== undefined && !isPosition(height)) ||
+        (background !== undefined && typeof background !== "string") ||
+        (width === undefined && height === undefined && background === undefined)) return undefined;
+    return {
+      op: "setScreenProperties",
+      ...(width === undefined ? {} : { width }),
+      ...(height === undefined ? {} : { height }),
+      ...(background === undefined ? {} : { background }),
+    };
+  }
   if (isObjectOperationName(value.op)) return parseObjectOperation(value);
   if (!isName(value.item) || (value.layer !== undefined && !isName(value.layer))) return undefined;
   const target = { item: value.item, ...(value.layer === undefined ? {} : { layer: value.layer }) };

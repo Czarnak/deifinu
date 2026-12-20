@@ -30,15 +30,21 @@ function snapshot(transport: HostTransport, project: NativeProject): ProjectSnap
   return {
     recoveryKey,
     name,
-    files: files.map((file) => ({
-      ...file,
-      readBytes: async () => {
-        const { base64 } = await transport.request<{ base64: string }>("host.editor.read", {
-          sessionId, path: file.path, version: file.version,
-        });
-        return readBase64(base64);
-      },
-    })),
+    files: files.map((file) => {
+      let bytes: Promise<Uint8Array<ArrayBuffer>> | undefined;
+      return {
+        ...file,
+        readBytes: () => {
+          bytes ??= transport.request<{ base64: string }>("host.editor.read", {
+            sessionId, path: file.path, version: file.version,
+          }).then(({ base64 }) => readBase64(base64)).catch((error: unknown) => {
+            bytes = undefined;
+            throw error;
+          });
+          return bytes;
+        },
+      };
+    }),
     save: async (changes) => {
       const { project: saved } = await transport.request<NativeProjectResponse>("host.editor.save", {
         sessionId,

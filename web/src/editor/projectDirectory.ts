@@ -123,13 +123,17 @@ async function replaceFile(
 ): Promise<void> {
   await assertNativeLockReadable(root);
   await assertNoInterruptedTransaction(root);
-  if (await getCurrentVersion(root, path) !== expected) throw changedOnDisk(path);
   if (bytes === null) {
+    // Only rollback can remove a file here. Recheck the version immediately
+    // before removing the file the failed save had just created.
     const { directory, name } = await parentDirectory(root, path, false);
+    const file = await (await directory.getFileHandle(name)).getFile();
+    if (await projectVersion(new Uint8Array(await file.arrayBuffer())) !== expected) throw changedOnDisk(path);
     await directory.removeEntry(name);
     return;
   }
 
+  if (await getCurrentVersion(root, path) !== expected) throw changedOnDisk(path);
   const { directory, name } = await parentDirectory(root, path, true);
   const handle = await directory.getFileHandle(name, { create: expected === null });
   const newFileVersion = expected === null ? await projectVersion(new Uint8Array()) : expected;
@@ -169,7 +173,6 @@ function screenPaths(bytes: Uint8Array<ArrayBuffer>): string[] {
 }
 
 function changeOrder(change: ProjectChange): number {
-  if (change.bytes === null) return 3;
   if (change.path === manifestPath) return 2;
   if (change.path === metadataPath || change.path === projectHistoryPath) return 1;
   return 0;
@@ -181,6 +184,11 @@ export async function saveProjectDirectory(
   files: readonly ProjectFile[],
   changes: readonly ProjectChange[],
 ): Promise<ProjectFile[]> {
+  const writes = changes.filter((change): change is ProjectChange & { bytes: Uint8Array<ArrayBuffer> } => change.bytes !== null);
+  if (writes.length !== changes.length) {
+    throw new Error("Download the project ZIP to save changes that rename or delete files.");
+  }
+
   async function save(): Promise<ProjectFile[]> {
     const expected = new Map(files.map(({ path, version }) => [path, version]));
     const disk = await readProjectDirectory(root);
@@ -189,33 +197,31 @@ export async function saveProjectDirectory(
     const manifest = previous.get(manifestPath);
     if (!manifest) throw changedOnDisk(manifestPath);
     const views = new Set(screenPaths(await manifest.readBytes()));
-    const nextManifest = changes.find(({ path }) => path === manifestPath)?.bytes;
+    const nextManifest = writes.find(({ path }) => path === manifestPath)?.bytes;
     if (nextManifest) screenPaths(nextManifest).forEach((path) => views.add(path));
     const pending = new Set<string>();
     const names = new Map(disk.map(({ path }) => [path.toLowerCase(), path]));
-    for (const { path, bytes } of changes) {
+    for (const { path } of writes) {
       const key = path.toLowerCase();
       const writable = path === manifestPath || path === metadataPath || path === projectHistoryPath
         || /^source\/|^screens\/|^reports\//.test(path) || views.has(path);
       if (!isProjectPath(path) || isTransientProjectPath(path) || !writable
         || (key.startsWith(".editor/") && path !== metadataPath && path !== projectHistoryPath)
-        || (names.has(key) && names.get(key) !== path) || pending.has(key)
-        || (bytes === null && (!previous.has(path) || path === manifestPath || path === metadataPath))) {
+        || (names.has(key) && names.get(key) !== path) || pending.has(key)) {
         throw new Error(`The project file cannot be saved: ${path}.`);
       }
       pending.add(key);
     }
 
-    const applied: { path: string; version: string | null; before: Uint8Array<ArrayBuffer> | null }[] = [];
+    const applied: { path: string; version: string; before: Uint8Array<ArrayBuffer> | null }[] = [];
     try {
-      for (const { path, bytes } of changes.toSorted((left, right) => changeOrder(left) - changeOrder(right))) {
+      for (const { path, bytes } of writes.toSorted((left, right) => changeOrder(left) - changeOrder(right))) {
         const oldFile = previous.get(path);
         const before = oldFile ? await oldFile.readBytes() : null;
-        const version = bytes === null ? null : await projectVersion(bytes);
+        const version = await projectVersion(bytes);
         await replaceFile(root, path, oldFile?.version ?? null, bytes);
         applied.push({ path, version, before });
-        if (version === null) expected.delete(path);
-        else expected.set(path, version);
+        expected.set(path, version);
       }
       const saved = await readProjectDirectory(root);
       compareFiles(expected, saved);

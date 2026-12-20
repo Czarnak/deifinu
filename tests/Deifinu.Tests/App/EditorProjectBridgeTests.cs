@@ -3,8 +3,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Deifinu.App.Bridge;
+using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Editor;
+using Deifinu.Core.Vci;
 using Xunit;
 
 namespace Deifinu.Tests.App;
@@ -14,6 +16,36 @@ public sealed class EditorProjectBridgeTests : IDisposable
     private const string Source = "https://app.deifinu.local/index.html";
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-editor-host-");
     private string Project => Path.Combine(_root.FullName, "Draft.deifinu");
+
+    [Fact]
+    public async Task UnsavedEditBlocksUpdateRestartAndAnActiveRestartRejectsNewEdits()
+    {
+        using var host = Host();
+        const string method = "host.editor.dirty";
+        Assert.False(host.HasUnsavedEditorChanges);
+
+        var foreignRequest = ProtocolJson.SerializeLine(
+            RpcRequest.Create("editor", method, new { dirty = true })
+        );
+        Assert.Null(host.Handle("https://example.test", foreignRequest));
+        Assert.False(Call(host, method, new { dirty = "true" }).Ok);
+        Assert.False(host.HasUnsavedEditorChanges);
+
+        Assert.True(Call(host, method, new { dirty = true }).Ok);
+        Assert.True(host.HasUnsavedEditorChanges);
+        var blocked = await host.TryReserveRestartAsync(default);
+        Assert.Null(blocked.Reservation);
+        Assert.Equal(HostRestartBlocker.EditorUnsaved, blocked.Blocker);
+
+        Assert.True(Call(host, method, new { dirty = false }).Ok);
+        Assert.False(host.HasUnsavedEditorChanges);
+        var allowed = await host.TryReserveRestartAsync(default);
+        using var reservation = allowed.Reservation;
+        Assert.NotNull(reservation);
+        Assert.Equal(HostRestartBlocker.None, allowed.Blocker);
+        Assert.False(Call(host, method, new { dirty = true }).Ok);
+        Assert.False(host.HasUnsavedEditorChanges);
+    }
 
     [Fact]
     public void NativeCreateReadAndSaveReturnTheSelectedProjectAndExactVersion()
@@ -65,6 +97,115 @@ public sealed class EditorProjectBridgeTests : IDisposable
                 }
             ).Ok
         );
+    }
+
+    [Fact]
+    public void NativeSaveRenamesAndDeletesADraftScreenInPlace()
+    {
+        using var host = Host();
+        var created = Descriptor(Call(host, "host.editor.create"));
+        var added = SaveScreenChange(
+            created,
+            new
+            {
+                op = "createScreen",
+                name = "DraftScreen",
+                width = 320,
+                height = 240,
+            }
+        );
+        var project = EditorProject.Open(Project);
+        var original = Assert.Single(project.Screens);
+        var originalSourcePath = EditorProject.SourcePrefix + original.SourcePath;
+        var originalSourceFile = project.Resolve(originalSourcePath);
+        var viewFile = project.Resolve(original.ViewPath);
+        Assert.True(File.Exists(originalSourceFile));
+        Assert.True(File.Exists(viewFile));
+
+        var renamed = SaveScreenChange(
+            added,
+            new
+            {
+                op = "renameScreen",
+                screen = "DraftScreen",
+                name = "RenamedScreen",
+            }
+        );
+        var renamedProject = EditorProject.Open(Project);
+        var updated = Assert.Single(renamedProject.Screens);
+        var renamedSourcePath = EditorProject.SourcePrefix + updated.SourcePath;
+        var renamedSourceFile = renamedProject.Resolve(renamedSourcePath);
+        Assert.Equal("RenamedScreen", updated.View.Name);
+        Assert.Equal(original.ViewPath, updated.ViewPath);
+        Assert.EndsWith("/RenamedScreen.screen.hmi.yml", renamedSourcePath);
+        Assert.False(File.Exists(originalSourceFile));
+        Assert.Contains("RenamedScreen", File.ReadAllText(renamedSourceFile));
+        Assert.DoesNotContain("DraftScreen", File.ReadAllText(renamedSourceFile));
+        Assert.Equal(
+            Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(renamedSourceFile))),
+            FileVersion(renamed, renamedSourcePath)
+        );
+        Assert.DoesNotContain(originalSourcePath, FilePaths(renamed));
+        Assert.Contains("RenamedScreen.screen.hmi.yml", File.ReadAllText(viewFile));
+
+        var deleted = SaveScreenChange(
+            renamed,
+            new { op = "deleteScreen", screen = "RenamedScreen" }
+        );
+        Assert.False(File.Exists(renamedSourceFile));
+        Assert.False(File.Exists(viewFile));
+        Assert.Empty(EditorProject.Open(Project).Screens);
+        Assert.DoesNotContain(renamedSourcePath, FilePaths(deleted));
+        Assert.DoesNotContain(original.ViewPath, FilePaths(deleted));
+
+        static IEnumerable<string?> FilePaths(JsonElement descriptor) =>
+            descriptor
+                .GetProperty("files")
+                .EnumerateArray()
+                .Select(file => file.GetProperty("path").GetString());
+
+        JsonElement SaveScreenChange(JsonElement descriptor, object command)
+        {
+            var plan = EditorProjectDrafts.Plan(
+                EditorProject.Open(Project),
+                JsonSerializer.SerializeToElement(command, command.GetType()),
+                null,
+                ProjectView
+            );
+            Assert.DoesNotContain(plan.Diagnostics, item => item.Severity == "error");
+            return Descriptor(
+                Call(
+                    host,
+                    "host.editor.save",
+                    new
+                    {
+                        sessionId = descriptor.GetProperty("sessionId").GetString(),
+                        changes = plan.Changes.Select(change => new
+                        {
+                            path = change.Path,
+                            base64 = change.After is { } bytes
+                                ? Convert.ToBase64String(bytes)
+                                : null,
+                        }),
+                    }
+                )
+            );
+        }
+
+        byte[] ProjectView(ScreenDraftProjection input)
+        {
+            var projection = _root.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName;
+            foreach (var (path, bytes) in input.SourceFiles)
+            {
+                var target = Path.Combine(projection, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllBytes(target, bytes);
+            }
+            var screen = Assert.Single(VciWorkspaceReader.Read(projection).Screens);
+            return Encoding.UTF8.GetBytes(
+                ProtocolJson.Serialize(VciScreenProjector.Project(screen))
+            );
+        }
     }
 
     [Fact]
