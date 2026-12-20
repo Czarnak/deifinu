@@ -29,6 +29,7 @@ function snapshot(transport: HostTransport, project: NativeProject): ProjectSnap
   const { sessionId, recoveryKey, name, files } = project;
   return {
     recoveryKey,
+    nativeSessionId: sessionId,
     name,
     files: files.map((file) => {
       let bytes: Promise<Uint8Array<ArrayBuffer>> | undefined;

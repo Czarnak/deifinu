@@ -267,6 +267,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     target,
                     operations,
                     result.PastedTags ?? [],
+                    result.SeriesTags ?? [],
                     result.FaceplateBindings ?? []
                 )
                 .ToArray();
@@ -348,15 +349,19 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             }
 
             hash = Fingerprint(source.Bytes, library?.Bytes, eventModule?.Bytes);
+            var requiresScreenReplacement = changed.Length != 0 && !project.IsDraft(target);
             return Report(
                 Success,
                 changed,
                 result.Diagnostics,
-                new
-                {
-                    dryRun = options.DryRun,
-                    requiresScreenReplacement = changed.Length != 0 && !project.IsDraft(target),
-                }
+                result.SeriesPreview is { Length: > 0 } seriesPreview
+                    ? new
+                    {
+                        dryRun = options.DryRun,
+                        requiresScreenReplacement,
+                        seriesPreview,
+                    }
+                    : new { dryRun = options.DryRun, requiresScreenReplacement }
             );
 
             string CompanionPath(string suffix, EditorFile? companion) =>
@@ -739,6 +744,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
         EditorProjectScreen target,
         JsonElement operations,
         IReadOnlyList<ClipboardTagReference> pastedTags,
+        IReadOnlyList<ClipboardTagReference> seriesTags,
         IReadOnlyList<FaceplateInterfaceBinding> faceplateBindings
     )
     {
@@ -858,6 +864,34 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
         {
             if (CheckTagReference(tag.Tag, tag.Item, tag.Property ?? "Tag") is { } missing)
                 yield return missing;
+        }
+
+        foreach (var tag in seriesTags.Distinct())
+        {
+            var property = tag.Property ?? "Tag";
+            var captured = FindCapturedTag(tag.Tag);
+            if (captured is null || (captured.Name != tag.Tag && captured.ExportName != tag.Tag))
+            {
+                yield return ReferenceError(
+                    target,
+                    tag.Item,
+                    property,
+                    "tag_not_found",
+                    tag.Tag,
+                    "The screen's device needs a unique captured match for this exact tag name.",
+                    "Choose a captured tag from project inspect --kind tags."
+                );
+            }
+            else if (!IsDirectTagType(captured.DataType?.ToUpperInvariant(), property))
+            {
+                yield return TagTypeMismatch(
+                    target,
+                    tag.Item,
+                    property,
+                    tag.Tag,
+                    captured.DataType
+                );
+            }
         }
 
         foreach (var binding in faceplateBindings.Distinct())
@@ -995,8 +1029,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
 
         var compatible = kind switch
         {
-            "tag" when property is "Visible" or "Enabled" or "IsAlternateState" => bits == 1,
-            "tag" => IsScalarTagType(type),
+            "tag" => IsDirectTagType(type, property),
             "range" when binding.GetProperty("inputType").GetString() == "DInt" => type
                 is "SINT"
                     or "USINT"
@@ -1114,6 +1147,11 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
     private static bool IsScalarTagType(string? type) =>
         TagBits(type) > 0
         || type is "REAL" or "LREAL" or "CHAR" or "WCHAR" or "STRING" or "WSTRING" or "COLOR";
+
+    private static bool IsDirectTagType(string? type, string? property) =>
+        property is "Visible" or "Enabled" or "IsAlternateState"
+            ? type == "BOOL"
+            : IsScalarTagType(type);
 
     private static EditorDiagnostic TagNotFound(
         EditorProjectScreen screen,

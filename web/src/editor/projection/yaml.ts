@@ -1,22 +1,23 @@
 import { isAlias, isMap, isScalar, isSeq, parseDocument, Scalar, type YAMLMap } from "yaml";
 
-const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
+export const MAX_VCI_SOURCE_BYTES = 32 * 1024 * 1024;
 const MAX_COLLECTION_DEPTH = 100;
 const MAX_NODES = 2_000_000;
 const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const NAME_KEYS = new Set(["Tag", "ResourceList"]);
 
-function exceedsSourceLimit(source: string): boolean {
-  if (source.length > MAX_SOURCE_BYTES) return true;
+/** Count UTF-8 bytes up to the supplied budget, returning a larger value once exceeded. */
+export function vciSourceBytes(source: string, budget = MAX_VCI_SOURCE_BYTES): number {
+  if (source.length > budget) return budget + 1;
   // A surrogate pair becomes one four-byte code point. A lone surrogate becomes U+FFFD.
   // Count without allocating a second copy, and without the browser's TextEncoder in native V8.
   let bytes = 0;
   for (const point of source) {
     const first = point.charCodeAt(0);
     bytes += point.length === 2 ? 4 : first < 0x80 ? 1 : first < 0x800 ? 2 : 3;
-    if (bytes > MAX_SOURCE_BYTES) return true;
+    if (bytes > budget) break;
   }
-  return false;
+  return bytes;
 }
 
 function simaticVersion(source: string): string | undefined {
@@ -31,7 +32,7 @@ function simaticVersion(source: string): string | undefined {
 
 /** Read scalar spellings before interpreting the subset typed by the bundle producer. */
 export function parseSimaticMapping(source: string): YAMLMap {
-  if (exceedsSourceLimit(source)) {
+  if (vciSourceBytes(source) > MAX_VCI_SOURCE_BYTES) {
     throw new Error("SIMATIC SD source exceeds the 32 MiB file limit.");
   }
   if (simaticVersion(source) !== "2.0") throw new Error("Expected the SIMATIC SD header #Version: 2.0.");

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { OpenedBundle } from "../bundle";
 import { readItemPoints } from "../editor/itemGeometryEdits";
+import type { DuplicateSeriesOperation, SeriesPreviewRow } from "../editor/itemSeries";
 import {
   projectScreenRoots, projectSourcePrefix, screenFontSuffix, screenSuffix, screenTextSuffix,
 } from "../editor/projectScreenLifecycle";
@@ -16,6 +17,7 @@ import { ProjectFaceplateEditor } from "./ProjectFaceplateEditor";
 import { ProjectItemPoints } from "./ProjectItemPoints";
 import { ProjectPropertyEditor } from "./ProjectPropertyEditor";
 import { ProjectScriptEditor } from "./ProjectScriptEditor";
+import { ProjectSeriesEditor } from "./ProjectSeriesEditor";
 import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
 import {
   canArrangeObject, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools, type Placement,
@@ -36,6 +38,7 @@ interface ScreenEditorProps {
   onScreenCommand: (command: ProjectScreenCommand, onDone?: () => void) => void;
   onEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[], onDone?: () => void) => void;
   onScriptEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[]) => void;
+  onPreviewSeries: (target: ScreenSelection, operation: DuplicateSeriesOperation) => Promise<readonly SeriesPreviewRow[]>;
 }
 
 type ScreenForm = "create" | "copy" | "rename";
@@ -112,7 +115,7 @@ function ScreenSettings({ screen, disabled, onEdit }: {
 }
 
 export function ProjectScreenEditor({
-  bundle, draftViews, selected, disabled, onSelect, onScreenCommand, onEdit, onScriptEdit,
+  bundle, draftViews, selected, disabled, onSelect, onScreenCommand, onEdit, onScriptEdit, onPreviewSeries,
 }: ScreenEditorProps) {
   const [form, setForm] = useState<ScreenForm | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -135,6 +138,10 @@ export function ProjectScreenEditor({
   }, [bundle, selected]);
   const screenRoots = projectScreenRoots(screens.map(({ screen }) => screen.sourcePath));
   const draft = target ? draftViews.has(target.viewPath) : false;
+  const previewSeries = useCallback(async (operation: DuplicateSeriesOperation) => {
+    if (!target) throw new Error("Choose a screen before previewing a series.");
+    return onPreviewSeries(target, operation);
+  }, [target, onPreviewSeries]);
   const objects = target ? projectObjects(target.screen) : [];
   const selectedObjects = selection?.viewPath === target?.viewPath
     ? (selection?.items ?? []).flatMap((item) => {
@@ -348,6 +355,8 @@ export function ProjectScreenEditor({
               disabled={disabled} onEdit={(operations) => onEdit(target, operations)} />
             <ProjectScriptEditor key={`${object.node.id}-script`} bundle={bundle} screen={target.screen} object={object}
               disabled={disabled} onEdit={(operations) => onScriptEdit(target, operations)} />
+            <ProjectSeriesEditor object={object} disabled={disabled} onPreview={previewSeries}
+              onApply={(operation, onDone) => onEdit(target, [operation], onDone)} />
             {object.node.objectType === "HmiFaceplateContainer" && (
               <ProjectFaceplateEditor bundle={bundle} screen={target.screen} object={object} disabled={disabled}
                 onEdit={(operation) => onEdit(target, [operation])} />

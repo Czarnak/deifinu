@@ -181,6 +181,14 @@ public sealed class HostBridge(
                 _editorDirty = dirty.GetBoolean();
                 return RpcResponse.Success(request.Id, new { dirty = _editorDirty });
             }
+            if (_editorDirty && EditorProjectBridge.IsImportPlanMethod(request.Method))
+            {
+                return RpcResponse.Failure(
+                    request.Id,
+                    "editor_project_unsaved",
+                    "Save the editable project before exporting it to TIA Portal."
+                );
+            }
             if (changesWorkspace && _workspaceBusy)
             {
                 return RpcResponse.Failure(
@@ -562,7 +570,10 @@ public sealed class HostBridge(
                 or HostMethods.TiaDisconnect
                 or EditorProjectBridge.OpenMethod
                 or EditorProjectBridge.CreateMethod
-                or EditorProjectBridge.SaveMethod;
+                or EditorProjectBridge.SaveMethod
+                or EditorProjectBridge.PickImportTargetMethod
+                or EditorProjectBridge.ReviewImportMethod
+                or EditorProjectBridge.PickImportComparisonMethod;
 
     private HostInfoResult Info() =>
         new()

@@ -15,6 +15,7 @@ export interface ProjectChange {
 export interface ProjectSnapshot {
   name: string;
   recoveryKey: string;
+  nativeSessionId?: string;
   files: readonly ProjectFile[];
   save?(changes: readonly ProjectChange[]): Promise<ProjectSnapshot>;
 }

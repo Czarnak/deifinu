@@ -1,5 +1,6 @@
 import { isMap, isPair, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
 import { isResourceReference, validateTiaName } from "./importDiagnostics";
+import { bindingModes } from "./itemBindings";
 import { sourceDocument } from "./sourcePatches";
 import { entry, mapAt, reject, StructuralYaml } from "./structuralYaml";
 
@@ -31,6 +32,30 @@ const text: LibraryKind = {
 const font: LibraryKind = {
   container: "FontDescLibraries", library: "FontLibrary", field: "FontDescription", entryType: "HmiFont", key: "Font_",
 };
+const tagField = /^(Tag|TagName|ProcessTag)$/iu;
+
+function seriesBindingProperty(binding: YAMLMap, owner: YAMLMap, path: readonly unknown[]): string {
+  const indirect = binding.get("Indirect");
+  if (indirect !== undefined && indirect !== false && indirect !== 0
+    && (typeof indirect !== "string" || !/^(?:false|0)$/iu.test(indirect))) {
+    reject("unsupported_series_tag", "Duplicate as series cannot retarget indirect tag addressing.");
+  }
+  const property = binding.get("Property");
+  const explicit = typeof property === "string" ? property.replace(/^\./u, "") : "";
+  if (explicit.trim()) return explicit;
+
+  const dynamicEntry = path.at(-2);
+  const dynamics = path.at(-4);
+  const entryKey = isPair(dynamicEntry) && isScalar(dynamicEntry.key) && typeof dynamicEntry.key.value === "string"
+    ? dynamicEntry.key.value.replace(/^\./u, "") : "";
+  const type = owner.get("ObjectType");
+  if (!binding.has("Property") && entryKey
+    && isPair(dynamics) && isScalar(dynamics.key) && dynamics.key.value === "Dynamics" && path.at(-5) === owner
+    && typeof type === "string" && bindingModes(type, entryKey).includes("tag")) {
+    return entryKey;
+  }
+  return reject("unsupported_series_tag", "Duplicate as series needs an unambiguous supported property for each tag dynamic.");
+}
 
 function libraryDocument(source: string | undefined, kind: LibraryKind) {
   const document = source === undefined ? undefined : sourceDocument(source);
@@ -125,7 +150,7 @@ export class ClipboardReferences {
 
   constructor(
     { source, textLibrary, fontLibrary }: { source: string; textLibrary?: string; fontLibrary?: string },
-    clipboard: ItemClipboard,
+    clipboard: Pick<ItemClipboard, "textLibrary" | "fontLibrary">,
   ) {
     this.texts = new ClipboardLibrary(textLibrary, clipboard.textLibrary, text, source);
     this.fonts = new ClipboardLibrary(fontLibrary, clipboard.fontLibrary, font, source);
@@ -135,7 +160,9 @@ export class ClipboardReferences {
   get fontLibrary(): string | undefined { return this.fonts.target; }
   get pastedTags(): ClipboardTagReference[] { return [...this.tags.values()]; }
 
-  rebase(item: YAMLMap, owners: ReadonlyMap<YAMLMap, string>): [Scalar, string][] {
+  rebase(
+    item: YAMLMap, owners: ReadonlyMap<YAMLMap, string>, rewriteTag?: (sourceTag: string, copiedItem: string) => string,
+  ): [Scalar, string][] {
     const updates: [Scalar, string][] = [];
     visit(item, {
       Node: (_key, node) => {
@@ -159,14 +186,24 @@ export class ClipboardReferences {
         if (isResourceReference(key) && isScalar(pair.value) && typeof pair.value.value === "string" && pair.value.value) {
           reject("unsupported_clipboard_reference", `The ${key} asset must be assigned in the destination project.`, key);
         }
-        if (/^(Tag|TagName|ProcessTag)$/iu.test(key) && isScalar(pair.value)
-          && typeof pair.value.value === "string" && pair.value.value.trim()) {
+        if (tagField.test(key)) {
+          if (!isScalar(pair.value) || typeof pair.value.value !== "string" || !pair.value.value.trim()) {
+            if (rewriteTag && pair.value != null && (!isScalar(pair.value) || pair.value.value != null
+              && pair.value.value !== "")) {
+              reject("unsupported_series_tag", "Duplicate as series requires a direct captured tag name.", key);
+            }
+            return;
+          }
           const owner = path.findLast((node) => isMap(node) && owners.has(node));
           const itemName = isMap(owner) ? owners.get(owner) : undefined;
           const parent = path.at(-1);
-          const property = isMap(parent) ? parent.get("Property") : undefined;
           if (itemName) {
-            const tag = { item: itemName, tag: pair.value.value, ...(typeof property === "string" && property
+            const property = rewriteTag && isMap(owner) && isMap(parent) && parent.get("ObjectType") === "HmiTagDynamic"
+              ? seriesBindingProperty(parent, owner, path)
+              : isMap(parent) ? parent.get("Property") : undefined;
+            const tagName = rewriteTag?.(pair.value.value, itemName) ?? pair.value.value;
+            if (tagName !== pair.value.value) updates.push([pair.value, tagName]);
+            const tag = { item: itemName, tag: tagName, ...(typeof property === "string" && property
               ? { property } : {}) };
             this.tags.set(JSON.stringify(tag), tag);
           }
@@ -177,6 +214,8 @@ export class ClipboardReferences {
         if (typeof node.value !== "string" || key === "key") return;
         const value = node.value;
         const property = path.at(-1);
+        if (rewriteTag && isPair(property) && isScalar(property.key) && typeof property.key.value === "string"
+          && tagField.test(property.key.value)) return;
         if (/\b(?:Layers|Items)\./u.test(value) || (value && isPair(property)
           && isScalar(property.key) && property.key.value === "Source")
           || /^(?:GraphicCollection\.|@Default\.)/u.test(value)) {

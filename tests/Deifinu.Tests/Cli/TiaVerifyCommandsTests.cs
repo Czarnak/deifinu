@@ -1,7 +1,9 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Editor;
 using Deifinu.Core.Vci.ImportPlanning;
 using Xunit;
 
@@ -94,6 +96,65 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         Assert.NotEmpty(report.RootElement.GetProperty("diagnostics").EnumerateArray());
         Assert.Equal(Screen, File.ReadAllText(expected));
         Assert.Equal(changed, File.ReadAllText(actual));
+    }
+
+    [Fact]
+    public void PreparedComparisonDistinguishesAMissingScreenAndScopesReadsToApprovedRows()
+    {
+        var (handoff, fresh) = CreatePlan();
+        const string otherPath = Device + "/Screens/Other.screen.hmi.yml";
+        Write(fresh, otherPath, Screen.Replace("  Test:", "  Other:", StringComparison.Ordinal));
+
+        var comparison = EditorImportComparison.ReadHandoff(handoff, fresh);
+
+        Assert.Equal(SourcePath, Assert.Single(comparison.Screens).SourcePath);
+        Assert.Throws<InvalidDataException>(() => comparison.ReadScreen(otherPath));
+        var pair = comparison.ReadScreen(SourcePath);
+        Assert.True(pair.CanCompare);
+        Assert.Equal(Screen, pair.Expected?.Source);
+        Assert.Null(pair.Actual);
+        Assert.Empty(pair.Diagnostics);
+    }
+
+    [Fact]
+    public void CachedComparisonRejectsReplacedPlanAndPackageEvenWithTheSameDeclaredId()
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+        var path = Path.Combine(handoff, "plan.json");
+        var bytes = File.ReadAllBytes(path);
+        var originalDigest = VciImportFileHashes.Digest(bytes);
+        var original = EditorImportComparison.ReadHandoff(handoff, fresh, originalDigest);
+        Assert.Equal(Screen, original.ReadScreen(SourcePath).Expected?.Source);
+
+        var replacement = Screen.Replace("Width: 90", "Width: 95", StringComparison.Ordinal);
+        var plan = JsonNode.Parse(bytes)!;
+        plan["screens"]![0]!["edited"]!["files"]!["screen"] = VciImportFileHashes.Digest(
+            Encoding.UTF8.GetBytes(replacement)
+        );
+        File.WriteAllText(path, plan.ToJsonString());
+        Write(Path.Combine(handoff, "approved"), SourcePath, replacement);
+
+        var error = Assert.Throws<InvalidDataException>(() =>
+            EditorImportComparison.ReadHandoff(handoff, fresh, originalDigest)
+        );
+        Assert.Contains("The selected approved import plan has changed", error.Message);
+
+        var manuallySelected = EditorImportComparison.ReadHandoff(handoff, fresh);
+        Assert.Equal(original.PlanId, manuallySelected.PlanId);
+        Assert.Equal(replacement, manuallySelected.ReadScreen(SourcePath).Expected?.Source);
+    }
+
+    [Fact]
+    public void PreparedComparisonRejectsAChangedPackageWhenReadingASelectedScreen()
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+        var comparison = EditorImportComparison.ReadHandoff(handoff, fresh);
+        Write(Path.Combine(handoff, "approved"), SourcePath, Screen + "\n# changed");
+
+        var error = Assert.Throws<InvalidDataException>(() => comparison.ReadScreen(SourcePath));
+        Assert.Contains("The approved package changed", error.Message);
     }
 
     private (string Handoff, string Fresh) CreatePlan()

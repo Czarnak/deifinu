@@ -3,6 +3,7 @@ import { isFaceplateInterfaceOperation, type SetFaceplateInterfaceOperation } fr
 import { isGeometryInteger, isItemPoint, type ItemGeometryOperation } from "./itemGeometryEdits";
 import type { SetPropertyScriptOperation } from "./itemPropertyScripts";
 import type { ItemClipboard } from "./itemClipboard";
+import { isDuplicateSeriesOperation, type DuplicateSeriesOperation } from "./itemSeries";
 import { isLocalizedItemOperation, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { EditValue } from "./sourcePatches";
 import type { SetTypedPropertyOperation } from "./typedProperties";
@@ -20,6 +21,7 @@ export type EventAction =
 
 export type ObjectEditOperation =
   | ItemGeometryOperation
+  | DuplicateSeriesOperation
   | SetFaceplateInterfaceOperation
   | SetItemBindingOperation
   | SetPropertyScriptOperation
@@ -40,6 +42,7 @@ export type ObjectEditOperation =
   ));
 
 const operationNames = new Set([
+  "duplicateSeries",
   "setFaceplateInterface",
   "setItemTexts", "setItemFonts",
   "setItemPoints", "setTypedProperty", "setItemBinding", "setPropertyScript",
@@ -85,6 +88,7 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
   if (!isRecord(operation) || (operation.layer !== undefined && !isName(operation.layer))) return false;
   const { op, name, layer, item, index, set, text, items } = operation;
   switch (op) {
+    case "duplicateSeries": return isDuplicateSeriesOperation(operation);
     case "setFaceplateInterface": return isFaceplateInterfaceOperation(operation);
     case "addItem":
       return isName(name) && isName(operation.type) &&

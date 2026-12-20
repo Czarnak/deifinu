@@ -221,3 +221,11 @@
 .project-editor__font-style {
   text-transform: capitalize;
 }
+.project-import-comparison {
+  overflow: auto;
+}
+
+.project-import-comparison :is(td, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

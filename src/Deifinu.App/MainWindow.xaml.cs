@@ -83,7 +83,19 @@ public partial class MainWindow : Window
                 () => Dispatcher.Invoke(() => PickFolder(DesktopText.Get("OpenEditorProject"))),
                 () => Dispatcher.Invoke(() => PickDeifinuPath(DesktopText.Get("NewEditorProject"))),
                 () =>
-                    Dispatcher.Invoke(() => PickFolder(DesktopText.Get("ChooseEditorProjectInput")))
+                    Dispatcher.Invoke(() =>
+                        PickFolder(DesktopText.Get("ChooseEditorProjectInput"))
+                    ),
+                PickImportTarget: () =>
+                    Dispatcher.Invoke(() => PickFolder("Choose a fresh target VCI export")),
+                ShowImportReview: review =>
+                    Dispatcher.Invoke(() => OpenEditorImportApproval(review)),
+                PickApprovedHandoff: () =>
+                    Dispatcher.Invoke(() =>
+                        PickFolder("Choose an approved Deifinu handoff folder")
+                    ),
+                PickComparisonExport: () =>
+                    Dispatcher.Invoke(() => PickFolder("Choose the fresh VCI export after import"))
             )
         );
         Loaded += OnLoaded;

@@ -1,4 +1,5 @@
 using System.Windows;
+using Deifinu.App.Bridge;
 using Deifinu.App.ImportApproval;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Vci.ImportPlanning;
@@ -31,38 +32,11 @@ public partial class MainWindow
                     .Refresh(EditorImportPlanSession.ReadDocument(picker.FileName))
                     .Document
             );
-            var plan = reviewed.Review;
-            var preview = new ImportApprovalPreview(
-                plan.PlanId,
-                plan.ProjectIdentity,
-                $"{plan.DevicePath}\nFresh target export: {plan.TargetIdentity}",
-                plan.Screens.Select(Row).ToArray(),
-                plan.Diagnostics.Select(issue => issue.Message).ToArray()
+            ShowImportApproval(
+                new(reviewed.Review, (replacements, destination) =>
+                    EditorImportPlanSession.Approve(reviewed, replacements, destination)
+                )
             );
-            var dialog = new ImportApprovalWindow(preview, request =>
-                Task.Run(() =>
-                {
-                    if (request.PlanFingerprint != plan.PlanId)
-                        return new ImportApprovalResult(
-                            false,
-                            "The reviewed plan changed. Open the plan again."
-                        );
-
-                    EditorImportPlanSession.Approve(
-                        reviewed,
-                        request.Replacements,
-                        request.Destination
-                    );
-                    return new ImportApprovalResult(
-                        true,
-                        $"VCI handoff prepared in {request.Destination}. Follow instructions.txt to import it in TIA Portal."
-                    );
-                })
-            )
-            {
-                Owner = this,
-            };
-            dialog.ShowDialog();
         }
         catch (Exception exception)
             when (EditorProjectPaths.IsFileError(exception)
@@ -81,6 +55,57 @@ public partial class MainWindow
         {
             _openingImportPlan = false;
         }
+    }
+
+    private void OpenEditorImportApproval(EditorImportReview review)
+    {
+        if (_closed)
+            return;
+        if (_openingImportPlan)
+            throw new InvalidOperationException(
+                "Close the current import review before opening another."
+            );
+        _openingImportPlan = true;
+        try
+        {
+            ShowImportApproval(review);
+        }
+        finally
+        {
+            _openingImportPlan = false;
+        }
+    }
+
+    private void ShowImportApproval(EditorImportReview review)
+    {
+        var plan = review.Plan;
+        var preview = new ImportApprovalPreview(
+            plan.PlanId,
+            plan.ProjectIdentity,
+            $"{plan.DevicePath}\nFresh target export: {plan.TargetIdentity}",
+            plan.Screens.Select(Row).ToArray(),
+            plan.Diagnostics.Select(issue => issue.Message).ToArray()
+        );
+        var dialog = new ImportApprovalWindow(preview, request =>
+            Task.Run(() =>
+            {
+                if (request.PlanFingerprint != plan.PlanId)
+                    return new ImportApprovalResult(
+                        false,
+                        "The reviewed plan changed. Open the plan again."
+                    );
+
+                review.Approve(request.Replacements, request.Destination);
+                return new ImportApprovalResult(
+                    true,
+                    $"VCI handoff prepared in {request.Destination}. Follow instructions.txt to import it in TIA Portal."
+                );
+            })
+        )
+        {
+            Owner = this,
+        };
+        dialog.ShowDialog();
     }
 
     private static ImportApprovalScreen Row(VciImportScreenPlan screen)

@@ -8,6 +8,7 @@ import { validResourceReference, validateTiaName } from "./importDiagnostics";
 import { editItemBinding } from "./itemBindings";
 import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } from "./itemClipboard";
 import { editItemGeometry } from "./itemGeometryEdits";
+import { duplicateItemSeries, type DuplicateSeriesOperation } from "./itemSeries";
 import { editPropertyScript, type SetPropertyScriptOperation } from "./itemPropertyScripts";
 import { editLocalizedItem, readLocalizedLanguageProfile, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
@@ -295,6 +296,17 @@ export function applyObjectOperation(
       if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
       return { ...result, diagnostics: [] };
     }
+    if (operation.op === "duplicateSeries") {
+      const location = findItem(items, operation.item, operation.layer);
+      if (location.groupDepth) return reject("grouped_series_item", "Duplicate the whole group or choose a top-level screen item.");
+      const children = location.type === "HmiGroup" ? descendants(items, location) : [];
+      requireEditableChildren(children);
+      const result = duplicateItemSeries(files, yaml, location, children, items.map(({ name }) => name), operation);
+      parseMapping(result.source);
+      if (result.textLibrary !== undefined && result.textLibrary !== files.textLibrary) parseMapping(result.textLibrary);
+      if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
+      return { ...result, diagnostics: [] };
+    }
     if (operation.op === "setItemTexts" || operation.op === "setItemFonts") {
       const { item, type } = findItem(items, operation.item, operation.layer);
       const result = editLocalizedItem(yaml, item, type, files, operation, projectLanguages);
@@ -350,7 +362,7 @@ function edit(
   yaml: StructuralYaml, screen: YAMLMap, sourceStem: string, layers: YAMLMap, all: readonly LocatedItem[],
   texts: ObjectText, eventModule: string | undefined,
   operation: Exclude<ObjectEditOperation,
-    { op: "pasteItems" } | LocalizedItemOperation | SetFaceplateInterfaceOperation | SetPropertyScriptOperation>,
+    { op: "pasteItems" } | DuplicateSeriesOperation | LocalizedItemOperation | SetFaceplateInterfaceOperation | SetPropertyScriptOperation>,
   checkboxLanguages?: ControlLanguageProfile,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });

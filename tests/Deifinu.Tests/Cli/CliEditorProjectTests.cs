@@ -5,6 +5,7 @@ using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Vci;
+using Deifinu.Core.Vci.ImportPlanning;
 using Deifinu.Tests.Core;
 using Xunit;
 
@@ -386,6 +387,140 @@ public sealed class CliEditorProjectTests : IDisposable
                     ObjectType: HmiSimpleTag
                     DataType: WString
             """;
+    }
+
+    [Theory]
+    [InlineData("Motor{n}", null)]
+    [InlineData("motor{n}", "tag_not_found")]
+    [InlineData("Remote{n}", "tag_not_found")]
+    [InlineData("Duplicate{n}", "tag_not_found")]
+    [InlineData("Counter{n}", "tag_type_incompatible")]
+    public async Task SeriesRequiresExactUnambiguousCompatibleTagsOnTheScreenDevice(
+        string pattern,
+        string? expectedDiagnostic
+    )
+    {
+        const string binding = """
+                        Dynamics:
+                          Visible:
+                            ObjectType: HmiTagDynamic
+                            Tag: OriginalMotor
+                            Direction: Read
+                            Property: Visible
+            """;
+        var boundSource = Source + "\n" + binding;
+        var export = _root.CreateSubdirectory("series-export").FullName;
+        Write(SourcePath, boundSource);
+        Write(
+            "Station/Panel/HMI tags/Captured.hmi.yml",
+            TagTable(
+                "Captured",
+                ("Motor01", "Bool"),
+                ("Motor02", "Bool"),
+                ("Counter01", "Int"),
+                ("Duplicate01", "Bool")
+            )
+        );
+        Write(
+            "Station/Panel/HMI tags/Ambiguous.hmi.yml",
+            TagTable("Ambiguous", ("Duplicate01", "Bool"))
+        );
+        Write(
+            "Station/OtherPanel/Screens/Other.screen.hmi.yml",
+            Source.Replace("  Test:", "  Other:", StringComparison.Ordinal)
+        );
+        Write(
+            "Station/OtherPanel/HMI tags/Remote.hmi.yml",
+            TagTable("Remote", ("Remote01", "Bool"))
+        );
+        var project = Path.Combine(_root.FullName, "Series.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            export
+        );
+        var ops = Path.Combine(_root.FullName, "series.json");
+        var count = expectedDiagnostic is null ? 2 : 1;
+        File.WriteAllText(
+            ops,
+            $$"""
+            {"screen":"Test","operations":[{"op":"duplicateSeries","item":"Start","layer":"Layer_0",
+              "namePattern":"Start{n}","start":1,"count":{{count}},"padding":2,"dx":120,"dy":0,
+              "tagRules":[{"from":"OriginalMotor","pattern":{{JsonSerializer.Serialize(
+                pattern
+            )}}}]}]}
+            """
+        );
+        var source = Path.Combine(project, "source", SourcePath);
+        var expectedExit = expectedDiagnostic is null ? 0 : 1;
+        using var preview = await Run(
+            expectedExit,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.Equal(boundSource, File.ReadAllText(source));
+        using var applied = await Run(
+            expectedExit,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops
+        );
+        if (expectedDiagnostic is not null)
+        {
+            Assert.Equal(expectedDiagnostic, ErrorCode(preview));
+            Assert.Equal(expectedDiagnostic, ErrorCode(applied));
+            Assert.Equal(boundSource, File.ReadAllText(source));
+            return;
+        }
+
+        var rows = preview
+            .RootElement.GetProperty("data")
+            .GetProperty("seriesPreview")
+            .EnumerateArray();
+        Assert.Collection(
+            rows,
+            first => AssertRow(first, "Start01", "Motor01"),
+            second => AssertRow(second, "Start02", "Motor02")
+        );
+        var edited = File.ReadAllText(source);
+        Assert.Contains("Tag: OriginalMotor", edited);
+        Assert.Contains("Tag: Motor01", edited);
+        Assert.Contains("Tag: Motor02", edited);
+
+        void Write(string relative, string data)
+        {
+            var path = Path.Combine(export, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, data);
+        }
+
+        static string TagTable(string name, params (string Name, string Type)[] tags) =>
+            $"#Version: 2.0\nTagTables:\n  {name}:\n    ObjectType: HmiTagTable\n    SimpleTags:\n"
+            + string.Concat(
+                tags.Select(tag =>
+                    $"      {tag.Name}:\n        ObjectType: HmiSimpleTag\n        DataType: {tag.Type}\n"
+                )
+            );
+
+        static void AssertRow(JsonElement row, string itemName, string tagName)
+        {
+            Assert.Equal(itemName, row.GetProperty("name").GetString());
+            var tag = Assert.Single(row.GetProperty("tags").EnumerateArray());
+            Assert.Equal("OriginalMotor", tag.GetProperty("from").GetString());
+            Assert.Equal(tagName, tag.GetProperty("to").GetString());
+        }
     }
 
     [Fact]
@@ -1150,7 +1285,12 @@ public sealed class CliEditorProjectTests : IDisposable
         Assert.False(Directory.Exists(destination));
 
         File.WriteAllText(targetScreen, Source);
-        EditorImportPlanSession.Approve(review, choices, destination);
+        var receipt = EditorImportPlanSession.Approve(
+            review,
+            choices,
+            destination,
+            EditorProjectSnapshot.Open(project)
+        );
         Assert.Equal(Source, File.ReadAllText(Path.Combine(destination, "backup", SourcePath)));
         Assert.Equal(
             Source.Replace("Left: 12", "Left: 40", StringComparison.Ordinal),
@@ -1158,6 +1298,11 @@ public sealed class CliEditorProjectTests : IDisposable
         );
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(destination, "workspace")));
         Assert.True(File.Exists(Path.Combine(destination, "instructions.txt")));
+        var planBytes = File.ReadAllBytes(Path.Combine(destination, "plan.json"));
+        using var published = JsonDocument.Parse(planBytes);
+        Assert.Equal(published.RootElement.GetProperty("planId").GetString(), receipt.PlanId);
+        Assert.NotEqual(review.Review.PlanId, receipt.PlanId);
+        Assert.Equal(VciImportFileHashes.Digest(planBytes), receipt.PlanDigest);
         Assert.Throws<IOException>(() =>
             EditorImportPlanSession.Approve(review, choices, destination)
         );

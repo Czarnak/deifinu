@@ -63,7 +63,36 @@ For checkbox labels, pass the choice key such as `SelectionItems_0` as `selectio
 `["SelectionItems", "SelectionItems_0", "IsSelected"]`. A toggle can use `setItemBinding` on
 `IsAlternateState` with a captured Bool tag.
 
+Duplicate a motor template with a single `duplicateSeries` operation. The template shown here
+is `Motor01`, with an existing binding to `Motor01Ready`.
+
+```json
+{
+  "screen": "Motors",
+  "operations": [{
+    "op": "duplicateSeries",
+    "item": "Motor01",
+    "namePattern": "Motor{n}",
+    "start": 2,
+    "count": 9,
+    "padding": 2,
+    "dx": 80,
+    "dy": 0,
+    "tagRules": [{ "from": "Motor01Ready", "pattern": "Motor{n}Ready" }]
+  }]
+}
+```
+
+Use `--dry-run` to review `data.seriesPreview`. The preview shows each generated object name,
+offset and tag assignment. The new tag names must match unique captured tags on the screen's
+device. One `edit undo` restores the screen before the series.
+
 ## Prepare a TIA handoff
+
+In the desktop editor, open **Export to TIA** from a saved project, choose a fresh target
+export, select the HMI device, and open **Review import plan**. The same panel can compare a
+fresh export after import. The browser editor can compare its working project with a fresh
+export folder and download the editable ZIP for desktop approval.
 
 1. Export all screens on the intended TIA device to a fresh SIMATIC SD folder. The `--device` path is
    the folder prefix in that export, such as `PC station/DF_RT`.

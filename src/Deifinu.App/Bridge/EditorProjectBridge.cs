@@ -5,20 +5,27 @@ using System.Text.Json;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.Vci.ImportPlanning;
 
 namespace Deifinu.App.Bridge;
 
 public sealed record EditorDesktopOptions(
     Func<string?> PickProject,
     Func<string?> PickNewProject,
-    Func<string?> PickInput
+    Func<string?> PickInput,
+    Func<string?>? PickImportTarget = null,
+    Action<EditorImportReview>? ShowImportReview = null,
+    Func<string?>? PickApprovedHandoff = null,
+    Func<string?>? PickComparisonExport = null
+);
+
+public sealed record EditorImportReview(
+    VciImportPlan Plan,
+    Action<IReadOnlySet<string>, string> Approve
 );
 
 /// <summary>Exposes only files in the native-picked editable project to the bundled viewer.</summary>
-internal sealed class EditorProjectBridge(
-    EditorDesktopOptions options,
-    TemporaryWorkspaceStore workspaces
-)
+internal sealed partial class EditorProjectBridge
 {
     public const string OpenMethod = "host.editor.open";
     public const string CreateMethod = "host.editor.create";
@@ -28,8 +35,19 @@ internal sealed class EditorProjectBridge(
     private readonly object _gate = new();
     private Session? _session;
 
+    private readonly EditorDesktopOptions _options;
+    private readonly TemporaryWorkspaceStore _workspaces;
+
+    public EditorProjectBridge(EditorDesktopOptions options, TemporaryWorkspaceStore workspaces)
+    {
+        _options = options;
+        _workspaces = workspaces;
+    }
+
     public static bool Handles(string method) =>
-        method is OpenMethod or CreateMethod or ReadMethod or SaveMethod;
+        method is OpenMethod or CreateMethod or ReadMethod or SaveMethod
+        || IsImportPlanMethod(method)
+        || method is PickImportComparisonMethod or ReadImportComparisonMethod;
 
     public RpcResponse Handle(RpcRequest request)
     {
@@ -43,6 +61,13 @@ internal sealed class EditorProjectBridge(
                     CreateMethod => new { Project = Create(request) },
                     ReadMethod => Read(request),
                     SaveMethod => new { Project = Save(request) },
+                    PickImportTargetMethod => new { Target = PickImportTarget(request) },
+                    ReviewImportMethod => new { Handoff = ReviewImport(request) },
+                    PickImportComparisonMethod => new
+                    {
+                        Comparison = PickImportComparison(request),
+                    },
+                    ReadImportComparisonMethod => ReadImportComparison(request),
                     _ => throw new ProtocolException(
                         ErrorCodes.UnknownMethod,
                         "Unknown project method."
@@ -71,7 +96,7 @@ internal sealed class EditorProjectBridge(
             throw Invalid("Opening a project uses the native folder picker.");
         }
 
-        var path = options.PickProject();
+        var path = _options.PickProject();
         return path is null ? null : Publish(EditorProjectSnapshot.Open(path));
     }
 
@@ -90,7 +115,7 @@ internal sealed class EditorProjectBridge(
             }
             if (fromBundle.GetBoolean())
             {
-                input = options.PickInput();
+                input = _options.PickInput();
                 if (input is null)
                 {
                     return null;
@@ -98,12 +123,12 @@ internal sealed class EditorProjectBridge(
             }
         }
 
-        var path = options.PickNewProject();
+        var path = _options.PickNewProject();
         if (path is null)
         {
             return null;
         }
-        if (workspaces.IsInternalDestination(path))
+        if (_workspaces.IsInternalDestination(path))
         {
             throw Invalid("Choose a project folder outside Deifinu's temporary workspace.");
         }
@@ -138,6 +163,7 @@ internal sealed class EditorProjectBridge(
                 Snapshot = current.Snapshot.Save(changes),
             };
             _session = saved;
+            _importTarget = null;
             return Describe(saved);
         }
     }
@@ -194,6 +220,7 @@ internal sealed class EditorProjectBridge(
         lock (_gate)
         {
             _session = session;
+            _importTarget = null;
             return Describe(session);
         }
     }

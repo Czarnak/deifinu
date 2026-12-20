@@ -12,7 +12,7 @@ import {
   browserProjectFromEntries, canPickBrowserProject, createBrowserProject, downloadProjectZip, pickBrowserProject,
 } from "../editor/projectStorage";
 import { planProjectScreenChange, type ProjectScreenCommand } from "../editor/projectScreens";
-import { planProjectScreenEdits } from "../editor/projectScreenEdits";
+import { planProjectScreenEdits, previewProjectScreenSeries } from "../editor/projectScreenEdits";
 import { recordAuthoredProjectScript } from "../editor/projectScripts";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { errorMessage } from "../errorMessage";
@@ -20,6 +20,8 @@ import type { ScreenView } from "../generated/types";
 import type { BundleState } from "../store";
 import type { HostTransport } from "../transport";
 import { BundleView } from "./BundleView";
+import { ProjectImportPanel } from "./ProjectImportPanel";
+import { ProjectProblems } from "./ProjectProblems";
 import { ProjectScreenEditor } from "./ProjectScreenEditor";
 import "./projectWorkspace.css";
 
@@ -70,7 +72,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const active = useRef(false);
   const [project, setProject] = useState<OpenProject | null>(null);
   const [busy, setBusy] = useState(false);
-  const [viewOnly, setViewOnly] = useState(false);
+  const [panel, setPanel] = useState<"edit" | "run" | "problems" | "export">("edit");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
@@ -111,7 +113,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       const opened: OpenProject = {
         snapshot, changes: [], draftId: null, preview: rendered, recovery: null, selected: null, undo: [],
       };
-      setViewOnly(false);
+      setPanel("edit");
       setProject(opened);
       const draft = await readProjectRecovery(snapshot.recoveryKey);
       if (!draft) return;
@@ -170,6 +172,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     const previous = current.undo.at(-1);
     if (!previous) return;
     run(async () => {
+      if (panel === "export") setPanel("edit");
       const changes = await mergeProjectChanges(current.snapshot, current.changes, previous.changes);
       await publishChanges(current, changes, previous.selected, current.undo.slice(0, -1));
     });
@@ -243,6 +246,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       const snapshot = await current.snapshot.save?.(current.changes);
       if (!snapshot) return;
       const rendered = await preview(snapshot);
+      if (panel === "export") setPanel("edit");
       setProject({ ...current, snapshot, changes: [], draftId: null, preview: rendered, recovery: null });
       setMessage("Project saved.");
       if (current.draftId) {
@@ -282,12 +286,18 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             {dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
             {editorWide && (
               <>
-                <button type="button" disabled={busy || Boolean(project.recovery)} onClick={() => setViewOnly((value) => !value)}>
-                  {viewOnly ? "Edit screens" : "Inspect and run"}
+                <button type="button" disabled={busy || Boolean(project.recovery)} onClick={() => setPanel(panel === "edit" ? "run" : "edit")}>
+                  {panel === "edit" ? "Inspect and run" : "Edit screens"}
                 </button>
                 <button type="button" disabled={busy || !project.undo.length} onClick={() => undoLast(project)}>Undo</button>
               </>
             )}
+            {project.preview.status === "ready" && !project.recovery && <>
+              <button type="button" disabled={busy} aria-pressed={panel === "problems"}
+                onClick={() => setPanel(panel === "problems" ? "edit" : "problems")}>Problems</button>
+              <button type="button" disabled={busy} aria-pressed={panel === "export"}
+                onClick={() => setPanel(panel === "export" ? "edit" : "export")}>Export to TIA</button>
+            </>}
             {project.snapshot.save && (
               <button type="button" disabled={busy || zipRequired || Boolean(project.recovery)} onClick={() => save(project)}>Save project</button>
             )}
@@ -300,7 +310,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             <button type="button" disabled={busy} onClick={() => closeProject(() => setProject(null))}>Close project</button>
           </div>
           {zipRequired && <p role="status">Download the project ZIP to keep these renames or deletions.</p>}
-          {editorWide && !viewOnly && project.preview.status === "ready" && !project.recovery && (
+          {editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery && (
             <details className="project-name-settings">
               <summary>Project settings</summary>
               <form key={projectName} className="project-actions" onSubmit={(event) => setProjectName(event, project)}>
@@ -322,12 +332,20 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
               </div>
             </div>
           )}
-          {editorWide && !viewOnly && project.preview.status === "ready" && !project.recovery ? (
+          {panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
+            <ProjectProblems bundle={project.preview.bundle} />
+          ) : panel === "export" && project.preview.status === "ready" && !project.recovery ? (
+            <ProjectImportPanel transport={transport} bundle={project.preview.bundle} snapshot={project.snapshot}
+              unsaved={dirty} busy={busy} run={run} />
+          ) : editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectScreenEditor bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
               selected={project.selected} disabled={busy} onSelect={(selected) => setProject({ ...project, selected })}
               onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
               onEdit={({ screen, viewPath }, operations, onDone) => editScreen(project, screen, viewPath, operations, onDone)}
-              onScriptEdit={({ screen, viewPath }, operations) => editScreen(project, screen, viewPath, operations, undefined, true)} />
+              onScriptEdit={({ screen, viewPath }, operations) => editScreen(project, screen, viewPath, operations, undefined, true)}
+              onPreviewSeries={({ screen, viewPath }, operation) => previewProjectScreenSeries(
+                projectEntries(project.snapshot, project.changes), screen, viewPath, operation,
+                project.preview.status === "ready" ? project.preview.bundle : undefined)} />
           ) : <>
             {!editorWide && <p className="muted">Widen the window to edit screens.</p>}
             <BundleView state={project.preview} projectScriptKey={project.snapshot.recoveryKey} />

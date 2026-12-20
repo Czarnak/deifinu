@@ -90,7 +90,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 )
                 .ToArray();
             var readFont = operationNames.Any(name =>
-                name is "pasteItems" or "setItemTexts" or "setItemFonts"
+                name is "pasteItems" or "duplicateSeries" or "setItemTexts" or "setItemFonts"
             );
             var fontLibrary = readFont ? EditorFile.ReadIfPresent(stem + FontSuffix) : null;
             var readTrigger = operationNames.Contains("setPropertyScript");
@@ -114,6 +114,14 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             if (result.Diagnostics.Any(diagnostic => diagnostic.Severity == "error"))
             {
                 return Report(Failure, [], hash, result.Diagnostics);
+            }
+            if (result.SeriesTags is { Length: > 0 })
+            {
+                return Fail(
+                    "series_tags_require_project",
+                    "Duplicate tag-bound items with edit apply on an editable project so the destination tags can be checked.",
+                    hash
+                );
             }
             if (
                 result.FaceplateBindings?.Any(binding => binding.BindingKind == "structureTag")
@@ -184,7 +192,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            return Report(Success, changes, newHash, result.Diagnostics);
+            return Report(Success, changes, newHash, result.Diagnostics, result.SeriesPreview);
         }
         catch (JsonException)
         {
@@ -314,20 +322,21 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         int exitCode,
         IReadOnlyList<string> changed,
         string? hash,
-        IReadOnlyList<EditorDiagnostic> diagnostics
+        IReadOnlyList<EditorDiagnostic> diagnostics,
+        SeriesPreviewRow[]? seriesPreview = null
     )
     {
         output.WriteLine(
             ProtocolJson.Serialize(
-                new
-                {
-                    contract = "1.0",
-                    command = Command,
-                    ok = exitCode == Success,
+                new ScreenFileReport(
+                    "1.0",
+                    Command,
+                    exitCode == Success,
                     changed,
                     hash,
                     diagnostics,
-                }
+                    seriesPreview is { Length: > 0 } ? new(seriesPreview) : null
+                )
             )
         );
         return exitCode;
@@ -358,10 +367,37 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         ClipboardTagReference[]? PastedTags = null,
         IReadOnlyList<string>? LocalizedLanguages = null,
         IReadOnlyList<FaceplateInterfaceBinding>? FaceplateBindings = null,
-        string? TriggerModule = null
+        string? TriggerModule = null,
+        ClipboardTagReference[]? SeriesTags = null,
+        SeriesPreviewRow[]? SeriesPreview = null
     );
 
     internal sealed record ClipboardTagReference(string Item, string Tag, string? Property = null);
+
+    internal sealed record SeriesPreviewRow(
+        int Index,
+        string Name,
+        int Dx,
+        int Dy,
+        IReadOnlyList<SeriesPreviewTag> Tags,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            IReadOnlyList<string>? Children = null
+    );
+
+    internal sealed record SeriesPreviewTag(string Item, string From, string To);
+
+    private sealed record ScreenFileReportData(IReadOnlyList<SeriesPreviewRow> SeriesPreview);
+
+    private sealed record ScreenFileReport(
+        string Contract,
+        string Command,
+        bool Ok,
+        IReadOnlyList<string> Changed,
+        string? Hash,
+        IReadOnlyList<EditorDiagnostic> Diagnostics,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            ScreenFileReportData? Data
+    );
 
     internal sealed record FaceplateInterfaceBinding(
         string Item,

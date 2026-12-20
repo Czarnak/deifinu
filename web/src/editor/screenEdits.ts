@@ -3,6 +3,7 @@ import { parseColor } from "../render/normalize/values";
 import type { FaceplateInterfaceBinding } from "./faceplateInterfaceEdits";
 import { isResourceReference, validResourceReference } from "./importDiagnostics";
 import type { ClipboardTagReference } from "./itemClipboard";
+import type { SeriesPreviewRow } from "./itemSeries";
 import { applyObjectOperation, isObjectOperation, isObjectOperationName, type ObjectEditOperation } from "./objectEdits";
 import { SourcePatches, sourceDocument, type EditValue } from "./sourcePatches";
 import { reject, StructuralEditError, StructuralYaml } from "./structuralYaml";
@@ -51,6 +52,8 @@ export interface ScreenEditResult extends ScreenSourceFiles {
   pastedTags?: ClipboardTagReference[];
   localizedLanguages?: readonly string[];
   faceplateBindings?: FaceplateInterfaceBinding[];
+  seriesPreview?: SeriesPreviewRow[];
+  seriesTags?: ClipboardTagReference[];
 }
 
 type ScreenDocument = ReturnType<typeof sourceDocument>;
@@ -92,15 +95,20 @@ export function editScreen({ batch, sourceStem, projectLanguages, ...originals }
   const pastedTags: ClipboardTagReference[] = [];
   const localizedLanguages = new Set<string>();
   const faceplateBindings: FaceplateInterfaceBinding[] = [];
+  const seriesPreview: SeriesPreviewRow[] = [];
+  const seriesTags: ClipboardTagReference[] = [];
   let current: ScreenSourceFiles = originals;
   let scalarOperations: ScalarOperation[] = [];
   const accept = ({
-    pastedTags: tags, localizedLanguages: languages, faceplateBindings: bindings, ...result
+    pastedTags: tags, localizedLanguages: languages, faceplateBindings: bindings,
+    seriesPreview: copies, seriesTags: copiedTags, ...result
   }: ScreenEditResult): boolean => {
     diagnostics.push(...result.diagnostics);
     if (tags) pastedTags.push(...tags);
     for (const language of languages ?? []) localizedLanguages.add(language);
     if (bindings) faceplateBindings.push(...bindings);
+    if (copies) seriesPreview.push(...copies);
+    if (copiedTags) seriesTags.push(...copiedTags);
     current = result;
     return !result.diagnostics.some((issue) => issue.severity === "error");
   };
@@ -130,6 +138,8 @@ export function editScreen({ batch, sourceStem, projectLanguages, ...originals }
     ...(pastedTags.length ? { pastedTags } : {}),
     ...(localizedLanguages.size ? { localizedLanguages: [...localizedLanguages] } : {}),
     ...(faceplateBindings.length ? { faceplateBindings } : {}),
+    ...(seriesPreview.length ? { seriesPreview } : {}),
+    ...(seriesTags.length ? { seriesTags } : {}),
   };
 }
 

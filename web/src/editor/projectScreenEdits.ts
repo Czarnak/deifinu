@@ -1,8 +1,9 @@
 import type { BundleEntry, OpenedBundle } from "../bundle";
 import type { Bundle, ScreenView } from "../generated/types";
 import { validateGraphicsIndex } from "../schema/validate";
+import type { DuplicateSeriesOperation, SeriesPreviewRow } from "./itemSeries";
 import { bindingFaceplates, checkFaceplateAssignments } from "./projectBindingChecks";
-import { findProjectBindingTag, projectBindingTags } from "./projectBindingInventory";
+import { canUseProjectBindingTag, findProjectBindingTag, projectBindingTags } from "./projectBindingInventory";
 import type { ProjectChange } from "./projectFiles";
 import { capturedProjectGraphics } from "./projectGraphics";
 import {
@@ -29,6 +30,7 @@ export async function planProjectScreenEdits(
   viewPath: string,
   operations: readonly ScreenEditOperation[],
   bundle?: OpenedBundle,
+  onSeriesPreview?: (preview: readonly SeriesPreviewRow[]) => void,
 ): Promise<ProjectChange[]> {
   if (!screen.sourcePath.toLowerCase().endsWith(screenSuffix)) throw new Error("This screen has no editable VCI source.");
   const files = new Map(entries.map((entry) => [entry.path, entry]));
@@ -79,6 +81,18 @@ export async function planProjectScreenEdits(
     throw new Error(edit.diagnostics.map(({ message }) => message).join("\n"));
   }
   checkFaceplateAssignments(bundle, screen, capturedFaceplates, edit.faceplateBindings ?? []);
+  if (edit.seriesTags?.length) {
+    const inventory = bundle ? projectBindingTags(bundle, screen.sourcePath) : [];
+    for (const { item, tag, property = "Tag" } of edit.seriesTags) {
+      const captured = findProjectBindingTag(inventory, tag);
+      if (!captured || (captured.name !== tag && captured.exportName !== tag)) {
+        throw new Error(`The screen device has no unambiguous captured tag with the exact spelling '${tag}' for '${item}'.`);
+      }
+      if (!canUseProjectBindingTag(captured, "tag", property)) {
+        throw new Error(`Captured tag '${tag}' (${captured.dataType}) is incompatible with '${item}.${property}'.`);
+      }
+    }
+  }
 
   const changes: ProjectChange[] = [];
   function record(path: string, previous: Awaited<ReturnType<typeof sourceFile>>, next: string | undefined) {
@@ -115,5 +129,19 @@ export async function planProjectScreenEdits(
     },
   });
   changes.push({ path: viewPath, bytes: encoder.encode(JSON.stringify(view) + "\n") });
+  if (edit.seriesPreview) onSeriesPreview?.(edit.seriesPreview);
   return changes;
+}
+
+/** Validate a single series against the same snapshot used for an apply, without publishing any changes. */
+export async function previewProjectScreenSeries(
+  entries: readonly BundleEntry[],
+  screen: ScreenView,
+  viewPath: string,
+  operation: DuplicateSeriesOperation,
+  bundle?: OpenedBundle,
+): Promise<readonly SeriesPreviewRow[]> {
+  let preview: readonly SeriesPreviewRow[] = [];
+  await planProjectScreenEdits(entries, screen, viewPath, [operation], bundle, (rows) => { preview = rows; });
+  return preview;
 }

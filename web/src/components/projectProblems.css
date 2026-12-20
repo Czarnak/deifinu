@@ -1,0 +1,27 @@
+.project-problems {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.project-problems__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.project-problems__list li {
+  border-top: 1px solid var(--border);
+  padding-block: 0.6rem;
+}
+
+.project-problems__list p {
+  margin-block: 0.25rem;
+}
+
+.project-problems__error {
+  color: var(--error, #a02222);
+}
+
+.project-problems__warning {
+  color: var(--warn);
+}

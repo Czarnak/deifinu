@@ -1,0 +1,53 @@
+.project-series__rule {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+  padding: 0.5rem;
+  min-width: 0;
+  border: 1px solid var(--border);
+}
+
+.project-series__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.project-series__preview {
+  max-width: 100%;
+  overflow: auto;
+  margin-block: 0.6rem;
+}
+
+.project-series__preview table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.project-series__preview caption {
+  text-align: left;
+  font-weight: 600;
+}
+
+.project-series__preview :is(th, td) {
+  padding: 0.25rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.project-series__preview :is(th, td:not(:last-child), code) {
+  white-space: nowrap;
+}
+
+.project-series__preview ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.project-series__child {
+  display: block;
+  margin-inline-start: 0.5rem;
+  font-weight: normal;
+}

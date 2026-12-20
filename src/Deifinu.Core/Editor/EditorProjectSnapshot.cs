@@ -145,7 +145,18 @@ internal sealed class EditorProjectSnapshot(
         return files;
     }
 
-    private void CheckSnapshot()
+    // The calling operation already owns the editor transaction for this root.
+    internal void RequireImportVersion(string root)
+    {
+        if (!Root.Equals(root, StringComparison.OrdinalIgnoreCase))
+            throw new EditorProjectException(
+                "editor_session_unavailable",
+                "Open the project folder again before reviewing an import."
+            );
+        CheckSnapshot("reviewing an import");
+    }
+
+    private void CheckSnapshot(string operation = "saving")
     {
         Dictionary<string, EditorProjectSnapshotFile> current;
         try
@@ -157,7 +168,7 @@ internal sealed class EditorProjectSnapshot(
         {
             throw new EditorProjectException(
                 "project_changed",
-                "A project file is missing. Open the folder again before saving."
+                $"A project file is missing. Open the folder again before {operation}."
             );
         }
 
@@ -170,7 +181,7 @@ internal sealed class EditorProjectSnapshot(
         {
             throw new EditorProjectException(
                 "project_changed",
-                "The project changed on disk. Open the folder again before saving."
+                $"The project changed on disk. Open the folder again before {operation}."
             );
         }
     }
