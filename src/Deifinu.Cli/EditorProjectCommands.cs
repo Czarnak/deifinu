@@ -609,7 +609,15 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     operation.ValueKind == JsonValueKind.Object
                     && operation.TryGetProperty("op", out var name)
                     && name.ValueKind == JsonValueKind.String
-                    && name.GetString() is "setItemTexts" or "setItemFonts"
+                    && (
+                        name.GetString() is "setItemTexts" or "setItemFonts"
+                        || (
+                            name.GetString() == "addItem"
+                            && operation.TryGetProperty("type", out var type)
+                            && type.ValueKind == JsonValueKind.String
+                            && type.GetString() == "HmiCheckBoxGroup"
+                        )
+                    )
                 ) || project.CloneManifest()["languages"] is not JsonArray { Count: > 0 } languages
         )
         {

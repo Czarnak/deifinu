@@ -436,6 +436,46 @@ public sealed class CliEditorProjectTests : IDisposable
         Assert.False(File.Exists(Path.Combine(project, companionPath)));
     }
 
+    [Fact]
+    public async Task FirstCheckboxCompanionUsesEveryCapturedProjectLanguage()
+    {
+        var bundle = CreateFixtureBundle();
+        var manifest = Path.Combine(bundle, "bundle.json");
+        var contents = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
+        contents["languages"] = new JsonArray("en-US", "pl-PL");
+        File.WriteAllText(manifest, contents.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "BilingualControls.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        var batch = Path.Combine(_root.FullName, "create-checkbox.json");
+        File.WriteAllText(
+            batch,
+            """
+            {"screen":"Test","operations":[{"op":"addItem","type":"HmiCheckBoxGroup","name":"Choices"}]}
+            """
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", batch);
+        var companion = File.ReadAllText(
+            Path.Combine(
+                project,
+                "source",
+                SourcePath[..^".hmi.yml".Length] + ".TextLibrary.hmi.yml"
+            )
+        );
+        Assert.Contains("pl-PL", companion);
+        Assert.Contains("Tekst 1", companion);
+        Assert.Contains("Tekst 2", companion);
+        Assert.Contains("Tekst 3", companion);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
