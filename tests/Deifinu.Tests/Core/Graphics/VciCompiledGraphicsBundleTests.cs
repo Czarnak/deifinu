@@ -1,9 +1,9 @@
 using System.IO.Compression;
 using System.Text.Json;
 using Deifinu.App.Bridge;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Graphics;
+using Deifinu.Core.HostMessages;
 using Deifinu.Core.Vci;
 using Xunit;
 
@@ -551,7 +551,10 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
         {
             var contents = VciBundleAssertions.AssertProductManifest(manifest.RootElement);
             Assert.Equal(GraphicsIndex.RelativePath, contents.GetProperty("graphics").GetString());
-            Assert.Equal(ResourceListsIndex.RelativePath, contents.GetProperty("lists").GetString());
+            Assert.Equal(
+                ResourceListsIndex.RelativePath,
+                contents.GetProperty("lists").GetString()
+            );
         }
         Assert.NotNull(archive.GetEntry(GraphicsIndex.RelativePath));
         Assert.NotNull(archive.GetEntry(ResourceListsIndex.RelativePath));

@@ -1,9 +1,9 @@
 using System.IO.Compression;
 using System.Text.Json;
 using Deifinu.Cli;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Worker;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.HostMessages;
 using Deifinu.Core.Worker;
 using Deifinu.Tests.Core;
 using Deifinu.Worker.Dispatch;

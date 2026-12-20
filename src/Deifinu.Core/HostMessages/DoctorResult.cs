@@ -1,6 +1,4 @@
-using System.Collections.Generic;
-
-namespace Deifinu.Contracts.Host;
+namespace Deifinu.Core.HostMessages;
 
 public sealed class DoctorResult
 {

@@ -1,8 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
 using Deifinu.App.Bridge;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Core.HostMessages;
 using Deifinu.Tests.Core;
 using Xunit;
 

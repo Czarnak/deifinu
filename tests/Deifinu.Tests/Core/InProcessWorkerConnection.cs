@@ -73,7 +73,13 @@ internal sealed class InProcessWorkerConnection : IWorkerConnection
             return;
         }
 
-        _worker = Task.Run(() => RunWorker(behavior, lister, handlers));
+        // The loop blocks for the worker's whole life. On a pool thread it would starve the other tests.
+        _worker = Task.Factory.StartNew(
+            () => RunWorker(behavior, lister, handlers),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default
+        );
     }
 
     public TextWriter Input => InputOverride ?? _input;

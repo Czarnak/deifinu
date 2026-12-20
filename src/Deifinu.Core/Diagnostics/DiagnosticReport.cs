@@ -2,9 +2,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.HostMessages;
 
 namespace Deifinu.Core.Diagnostics;
 
@@ -180,7 +180,7 @@ public sealed class DiagnosticReport
                 or ErrorCodes.InvalidRequest
                 or ErrorCodes.OpennessUnavailable
                 or ErrorCodes.InternalError
-                or ErrorCodes.WorkspaceBusy
+                or HostErrorCodes.WorkspaceBusy
                 or ErrorCodes.Cancelled
                 or ErrorCodes.TargetNotFound
                 or ErrorCodes.SessionLost

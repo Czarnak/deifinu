@@ -1,9 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Diagnostics;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.HostMessages;
 using Xunit;
 
 namespace Deifinu.Tests.Core;

@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Deifinu.Contracts.Host;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.HostMessages;
 using Xunit;
 
 namespace Deifinu.Tests.Contracts;

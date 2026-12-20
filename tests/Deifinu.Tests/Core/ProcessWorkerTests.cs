@@ -76,7 +76,31 @@ public sealed class ProcessWorkerTests
         }
         finally
         {
-            temporary.Delete(recursive: true);
+            await DeleteOnceReleasedAsync(temporary);
+        }
+    }
+
+    /// <summary>
+    /// Windows can hold an executable for a moment after its process has ended. A folder that stays locked still
+    /// fails the test.
+    /// </summary>
+    private static async Task DeleteOnceReleasedAsync(DirectoryInfo folder)
+    {
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                folder.Delete(recursive: true);
+                return;
+            }
+            catch (Exception exception)
+                when (exception is IOException or UnauthorizedAccessException
+                    && waited.Elapsed < TimeSpan.FromSeconds(10)
+                )
+            {
+                await Task.Delay(50);
+            }
         }
     }
 
