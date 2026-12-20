@@ -5,6 +5,7 @@ import { appendFlowProperty } from "./flowYaml";
 import { validResourceReference, validateTiaName } from "./importDiagnostics";
 import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } from "./itemClipboard";
 import { editItemGeometry } from "./itemGeometryEdits";
+import { editLocalizedItem, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
 import { writeItemEvent } from "./objectEvents";
 import { ObjectText } from "./objectText";
@@ -13,6 +14,7 @@ import { decimal } from "./projection/yaml";
 import type { ScreenEditResult, ScreenSourceFiles as ScreenFiles } from "./screenEdits";
 import { sourceDocument, type EditValue } from "./sourcePatches";
 import { entry, mapAt, reject, scalarAt, StructuralEditError, StructuralYaml } from "./structuralYaml";
+import { editTypedProperty } from "./typedProperties";
 
 export { isObjectOperation, isObjectOperationName, parseObjectOperation, type ObjectEditOperation } from "./objectEditOperations";
 
@@ -262,7 +264,10 @@ function deletePatch(yaml: StructuralYaml, location: LocatedItem) {
 }
 
 /** Apply one structural operation without serializing unrelated VCI entries. */
-export function applyObjectOperation(files: ScreenFiles, screenName: string, operation: ObjectEditOperation, sourceStem = screenName): ScreenEditResult {
+export function applyObjectOperation(
+  files: ScreenFiles, screenName: string, operation: ObjectEditOperation, sourceStem = screenName,
+  projectLanguages?: readonly string[],
+): ScreenEditResult {
   try {
     const main = parseMapping(files.source);
     const screens = mapAt(main, "Screens");
@@ -276,6 +281,14 @@ export function applyObjectOperation(files: ScreenFiles, screenName: string, ope
     const items = indexLayers(layers);
     if (operation.op === "pasteItems") {
       const result = pasteItems(files, yaml, layerAt(layers, operation.layer), items, operation.clipboard);
+      parseMapping(result.source);
+      if (result.textLibrary !== undefined && result.textLibrary !== files.textLibrary) parseMapping(result.textLibrary);
+      if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
+      return { ...result, diagnostics: [] };
+    }
+    if (operation.op === "setItemTexts" || operation.op === "setItemFonts") {
+      const { item, type } = findItem(items, operation.item, operation.layer);
+      const result = editLocalizedItem(yaml, item, type, files, operation, projectLanguages);
       parseMapping(result.source);
       if (result.textLibrary !== undefined && result.textLibrary !== files.textLibrary) parseMapping(result.textLibrary);
       if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
@@ -308,7 +321,8 @@ export function applyObjectOperation(files: ScreenFiles, screenName: string, ope
 
 function edit(
   yaml: StructuralYaml, screen: YAMLMap, sourceStem: string, layers: YAMLMap, all: readonly LocatedItem[],
-  texts: ObjectText, eventModule: string | undefined, operation: Exclude<ObjectEditOperation, { op: "pasteItems" }>,
+  texts: ObjectText, eventModule: string | undefined,
+  operation: Exclude<ObjectEditOperation, { op: "pasteItems" } | LocalizedItemOperation>,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
   const names = all.map(({ name }) => name);
@@ -359,6 +373,9 @@ function edit(
   requireEditableChildren(children);
   if (operation.op === "moveItemBy" || operation.op === "resizeItem" || operation.op === "setItemPoints") {
     return output(editItemGeometry(yaml, location.item, location.type, operation));
+  }
+  if (operation.op === "setTypedProperty") {
+    return output(editTypedProperty(yaml, location.item, location.type, operation));
   }
   const itemNames = [location.name, ...children.map(({ name }) => name)];
   switch (operation.op) {

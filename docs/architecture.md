@@ -464,6 +464,12 @@ uses integer `x` and `y` values and leaves the object's origin in place. `pasteI
 referenced text or font companions. Paste preserves tag bindings and remaps local library entries.
 The editor constrains paste to screens in the same project and HMI device.
 
+`setTypedProperty` validates a catalogue property by its VCI `path` and scalar `value`. Graphic names
+must resolve to an unambiguous retained image in the project. `setItemTexts` and `setItemFonts` take a
+`values` map keyed by culture and preserve unedited translations. Fonts use the captured VCI fields
+for family, size, italic, underline, strikeout and weight. A first localized edit initializes the language
+list for a project that has no captured languages.
+
 `project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]` creates a new editable
 folder. It keeps the viewer's bundle format and stores the original export under `.editor/baseline/`.
 `project inspect <project.deifinu>` returns the screen names, source paths and fingerprints. Use

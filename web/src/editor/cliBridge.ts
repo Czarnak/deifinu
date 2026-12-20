@@ -24,7 +24,7 @@ export function editScreenJson(input: string): string {
   if (!isRecord(request) || typeof request.source !== "string") {
     return JSON.stringify(failure({ source: "" }, "invalid_edit_request", "An edit request must contain a source string."));
   }
-  const { source, textLibrary, fontLibrary, eventModule, sourceStem, batch } = request;
+  const { source, textLibrary, fontLibrary, eventModule, sourceStem, projectLanguages, batch } = request;
   if (textLibrary !== undefined && typeof textLibrary !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional text library must be a string."));
   }
@@ -43,6 +43,9 @@ export function editScreenJson(input: string): string {
     ...(fontLibrary === undefined ? {} : { fontLibrary }),
     ...(eventModule === undefined ? {} : { eventModule }),
   };
+  if (projectLanguages !== undefined && !isStringList(projectLanguages)) {
+    return JSON.stringify(failure(files, "invalid_edit_request", "The optional project languages must be an array of strings."));
+  }
   if (!isRecord(batch) || !isName(batch.screen) || !Array.isArray(batch.operations)) {
     return JSON.stringify(failure(files, "invalid_edit_batch", "An edit batch needs a screen name and an operations array."));
   }
@@ -61,6 +64,7 @@ export function editScreenJson(input: string): string {
     operations.push(operation);
   }
   return JSON.stringify(editScreen({ ...files, ...(sourceStem === undefined ? {} : { sourceStem }),
+    ...(projectLanguages === undefined ? {} : { projectLanguages }),
     batch: { screen: batch.screen, operations } }));
 }
 
@@ -106,6 +110,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isName(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+function isStringList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((part) => typeof part === "string");
 }
 
 function isPosition(value: unknown): value is number {

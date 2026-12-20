@@ -1,6 +1,8 @@
 import { isGeometryInteger, isItemPoint, type ItemGeometryOperation } from "./itemGeometryEdits";
 import type { ItemClipboard } from "./itemClipboard";
+import { isLocalizedItemOperation, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { EditValue } from "./sourcePatches";
+import type { SetTypedPropertyOperation } from "./typedProperties";
 
 interface ItemTarget {
   item: string;
@@ -14,6 +16,8 @@ export type EventAction =
 
 export type ObjectEditOperation =
   | ItemGeometryOperation
+  | LocalizedItemOperation
+  | SetTypedPropertyOperation
   | { op: "addItem"; type: string; name: string; layer?: string;
       set?: Record<string, EditValue | readonly string[]>; text?: Record<string, string> }
   | { op: "createLayer"; index: number }
@@ -29,7 +33,8 @@ export type ObjectEditOperation =
   ));
 
 const operationNames = new Set([
-  "setItemPoints",
+  "setItemTexts", "setItemFonts",
+  "setItemPoints", "setTypedProperty",
   "addItem", "createLayer", "setLayerVisibility", "groupItems", "pasteItems", "copyItem", "renameItem",
   "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent", "moveItemBy", "resizeItem",
 ]);
@@ -86,12 +91,17 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
       return Array.isArray(clipboard.items) && clipboard.items.length > 0
         && clipboard.items.every((part) => isRecord(part) && isName(part.item) && isName(part.layer));
     }
+    case "setItemTexts":
+    case "setItemFonts": return isLocalizedItemOperation(operation);
     case "moveItemBy": return isName(item) && isGeometryInteger(operation.dx) && isGeometryInteger(operation.dy);
     case "resizeItem": return isName(item) && isGeometryInteger(operation.width) && isGeometryInteger(operation.height) &&
       operation.width >= 0 && operation.height >= 0 &&
       (operation.dx === undefined || isGeometryInteger(operation.dx)) &&
       (operation.dy === undefined || isGeometryInteger(operation.dy));
     case "setItemPoints": return isName(item) && Array.isArray(operation.points) && operation.points.every(isItemPoint);
+    case "setTypedProperty":
+      return isName(item) && Array.isArray(operation.path) && operation.path.length > 0 && operation.path.every(isName) &&
+        isSetValue(operation.value) && !Array.isArray(operation.value);
     case "copyItem":
     case "renameItem": return isName(item) && isName(name);
     case "deleteItem":

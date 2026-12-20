@@ -78,16 +78,16 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            var editFont = batch
+            var readFont = batch
                 .RootElement.GetProperty("operations")
                 .EnumerateArray()
                 .Any(operation =>
                     operation.ValueKind == JsonValueKind.Object
                     && operation.TryGetProperty("op", out var name)
                     && name.ValueKind == JsonValueKind.String
-                    && name.GetString() == "pasteItems"
+                    && name.GetString() is "pasteItems" or "setItemTexts" or "setItemFonts"
                 );
-            var fontLibrary = editFont ? EditorFile.ReadIfPresent(stem + FontSuffix) : null;
+            var fontLibrary = readFont ? EditorFile.ReadIfPresent(stem + FontSuffix) : null;
             var result = Edit(
                 new BridgeRequest(
                     source.Text,
@@ -150,7 +150,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                         sourceOutput,
                         libraryOutput,
                         eventOutput,
-                        editFont ? fontOutput : EditorFile.ReadIfPresent(stem + FontSuffix),
+                        readFont ? fontOutput : EditorFile.ReadIfPresent(stem + FontSuffix),
                         EditorFile.ReadIfPresent(stem + TriggerSuffix),
                     ]
                 );
@@ -314,7 +314,9 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             string? SourceStem = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            string? FontLibrary = null
+            string? FontLibrary = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            IReadOnlyList<string>? ProjectLanguages = null
     );
 
     internal sealed record BridgeResult(
@@ -323,7 +325,8 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         EditorDiagnostic[]? Diagnostics,
         string? EventModule = null,
         string? FontLibrary = null,
-        ClipboardTagReference[]? PastedTags = null
+        ClipboardTagReference[]? PastedTags = null,
+        IReadOnlyList<string>? LocalizedLanguages = null
     );
 
     internal sealed record ClipboardTagReference(string Item, string Tag, string? Property = null);

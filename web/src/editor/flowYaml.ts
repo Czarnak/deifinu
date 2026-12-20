@@ -1,8 +1,9 @@
 import { isNode, type YAMLMap } from "yaml";
+import type { EditValue } from "./sourcePatches";
 import { reject, type StructuralYaml } from "./structuralYaml";
 
 /** Append a field to a flow mapping without reserializing any existing entries. */
-export function appendFlowProperty(yaml: StructuralYaml, map: YAMLMap, key: string, value: object): string {
+export function appendFlowProperty(yaml: StructuralYaml, map: YAMLMap, key: string, value: EditValue | object): string {
   const token = map.srcToken;
   const close = token?.type === "flow-collection" ? token.end.find(({ type }) => type === "flow-map-end") : undefined;
   if (token?.type !== "flow-collection" || close === undefined) {

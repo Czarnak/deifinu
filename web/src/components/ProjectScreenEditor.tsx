@@ -12,6 +12,8 @@ import { parseColor } from "../render/normalize/values";
 import { ProjectObjectCanvas, type EditorItemTarget } from "./ProjectObjectCanvas";
 import { ProjectArrangeTools } from "./ProjectArrangeTools";
 import { ProjectItemPoints } from "./ProjectItemPoints";
+import { ProjectPropertyEditor } from "./ProjectPropertyEditor";
+import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
 import {
   canArrangeObject, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools, type Placement,
 } from "./ProjectObjectTools";
@@ -344,8 +346,16 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
                 onApply={(next) => onEdit(target, [{ op: "setItemPoints", ...object.target, points: next }])} />
             )}
           </>}
+          {selectedObjects.length > 0 && (
+            <ProjectPropertyEditor bundle={bundle} selected={selectedObjects} disabled={disabled}
+              onEdit={(operations) => onEdit(target, operations)} />
+          )}
         </>}
       </section>
+      {target && selectedObjects.length > 0 && (
+        <ProjectTextFontEditor bundle={bundle} screen={target.screen} selected={selectedObjects} disabled={disabled}
+          onEdit={(operations) => onEdit(target, operations)} />
+      )}
     </div>
   );
 }

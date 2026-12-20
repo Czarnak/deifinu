@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
@@ -239,7 +240,8 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 JsonSerializer.SerializeToElement(new { screen = target.View.Name, operations }),
                 files.EventModule?.Text,
                 Path.GetFileName(files.Stem),
-                FontLibrary: files.FontLibrary?.Text
+                FontLibrary: files.FontLibrary?.Text,
+                ProjectLanguages: ReadProjectLanguages(project, operations)
             );
             var result = Edit(request);
             if (result.Diagnostics?.Any(diagnostic => diagnostic.Severity == "error") == true)
@@ -313,10 +315,17 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     .Where(change => change.Before is null)
                     .Select(change => change.Path)
                     .ToArray();
-                if (newFiles.Length == 0)
-                    guards.Add(new(EditorProject.ManifestFile, project.ManifestBytes));
+                if (
+                    EditorProjectDrafts.UpdateManifestForEdit(
+                        project,
+                        newFiles,
+                        result.LocalizedLanguages
+                    ) is
+                    { } updatedManifest
+                )
+                    changes.Add(updatedManifest);
                 else
-                    changes.Add(EditorProjectDrafts.AddSourceFiles(project, newFiles));
+                    guards.Add(new(EditorProject.ManifestFile, project.ManifestBytes));
 
                 changes.Add(
                     new(
@@ -579,6 +588,30 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             .Select(change => change.Path)
             .ToArray();
 
+    private static string[]? ReadProjectLanguages(EditorProject project, JsonElement operations)
+    {
+        if (
+            !operations
+                .EnumerateArray()
+                .Any(operation =>
+                    operation.ValueKind == JsonValueKind.Object
+                    && operation.TryGetProperty("op", out var name)
+                    && name.ValueKind == JsonValueKind.String
+                    && name.GetString() is "setItemTexts" or "setItemFonts"
+                ) || project.CloneManifest()["languages"] is not JsonArray { Count: > 0 } languages
+        )
+        {
+            return null;
+        }
+
+        return languages
+            .Select(language =>
+                EditorProject.String(language)
+                ?? throw new InvalidDataException("A project language is not a culture name.")
+            )
+            .ToArray();
+    }
+
     private static void CommitEdit(
         EditorProject project,
         EditorProjectTransaction transaction,
@@ -726,22 +759,40 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 continue;
             }
             if (
-                name == "setProperty"
+                name is "setProperty" or "setTypedProperty"
                 && ReadString(operation, "value") is { Length: > 0 } reference
             )
             {
+                var nameOfProperty =
+                    name == "setProperty"
+                        ? ReadString(operation, "property")
+                        : DirectTypedPath(operation);
                 var (property, kind) = Array.Find(ReferenceProperties, entry =>
-                    entry.Property == ReadString(operation, "property")
+                    entry.Property == nameOfProperty
                 );
-                if (
-                    kind is not null
-                    && !(
-                        kind == "screen"
-                            ? HasScreen(reference)
-                            : EditorProjectInventory.HasResource(project, kind, reference)
-                    )
-                )
-                    yield return Missing(kind, property, reference, ReadString(operation, "item"));
+                if (kind is null)
+                    continue;
+
+                var typedGraphic = kind == "graphic" && name == "setTypedProperty";
+                var captured = kind switch
+                {
+                    "graphic" when typedGraphic => EditorProjectInventory.HasRetainedGraphic(
+                        project,
+                        reference
+                    ),
+                    "screen" => HasScreen(reference),
+                    _ => EditorProjectInventory.HasResource(project, kind, reference),
+                };
+                if (!captured)
+                    yield return Missing(
+                        kind,
+                        property,
+                        reference,
+                        ReadString(operation, "item"),
+                        typedGraphic
+                            ? "This graphic has no unique retained image file in the project."
+                            : null
+                    );
                 continue;
             }
             if (name != "bindTag")
@@ -798,11 +849,17 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 )
             ) == 1;
 
-        EditorDiagnostic Missing(string kind, string property, string value, string? item) =>
+        EditorDiagnostic Missing(
+            string kind,
+            string property,
+            string value,
+            string? item,
+            string? message = null
+        ) =>
             new(
                 "error",
                 $"{kind}_not_found",
-                $"This {kind} was not captured for the project.",
+                message ?? $"This {kind} was not captured for the project.",
                 target.View.Name,
                 item,
                 property,
@@ -815,6 +872,14 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             && element.TryGetProperty(property, out var value)
             && value.ValueKind == JsonValueKind.String
                 ? value.GetString()
+                : null;
+
+        static string? DirectTypedPath(JsonElement operation) =>
+            operation.TryGetProperty("path", out var path)
+            && path.ValueKind == JsonValueKind.Array
+            && path.GetArrayLength() == 1
+            && path[0].ValueKind == JsonValueKind.String
+                ? path[0].GetString()
                 : null;
 
         static string ScreenDirectory(string path)

@@ -113,6 +113,23 @@ internal static class EditorProjectInventory
             _ => false,
         };
 
+    public static bool HasRetainedGraphic(EditorProject project, string reference)
+    {
+        const string prefix = "GraphicCollection.";
+        if (!reference.StartsWith(prefix, StringComparison.Ordinal))
+            return false;
+
+        var name = reference[prefix.Length..];
+        var paths = Graphics(project)
+            .OfType<JsonObject>()
+            .Where(graphic => EditorProject.String(graphic["name"]) == name)
+            .Select(graphic => EditorProject.String(graphic["file"]))
+            .Distinct(StringComparer.Ordinal)
+            .Take(2)
+            .ToArray();
+        return paths is [{ Length: > 0 } path] && File.Exists(project.Resolve(path));
+    }
+
     public static Dictionary<string, VciFaceplateLink> CapturedFaceplateLinks(
         EditorProject project
     ) =>

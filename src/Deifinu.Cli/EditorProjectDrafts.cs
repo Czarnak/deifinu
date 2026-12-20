@@ -33,12 +33,25 @@ internal static class EditorProjectDrafts
         && field.ValueKind == JsonValueKind.String
         && field.GetString() is "createScreen" or "copyScreen" or "renameScreen" or "deleteScreen";
 
-    public static EditorProjectChange AddSourceFiles(
+    public static EditorProjectChange? UpdateManifestForEdit(
         EditorProject project,
-        IReadOnlyList<string> paths
+        IReadOnlyList<string> paths,
+        IReadOnlyList<string>? localizedLanguages
     )
     {
+        if (paths.Count == 0 && localizedLanguages is not { Count: > 0 })
+            return null;
+
         var manifest = project.CloneManifest();
+        if (localizedLanguages is { Count: > 0 } && manifest["languages"] is JsonArray { Count: 0 })
+        {
+            manifest["languages"] = StringArray(localizedLanguages);
+            if (paths.Count == 0)
+                return ManifestChange(project, manifest);
+        }
+        else if (paths.Count == 0)
+            return null;
+
         var sources = (JsonArray)manifest["contents"]!["sources"]!;
         var occupied = project
             .SourceFiles.Concat(project.Baseline.Select(entry => entry.Path))

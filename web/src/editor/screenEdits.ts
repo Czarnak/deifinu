@@ -29,6 +29,7 @@ export interface ScreenSourceFiles {
 
 export interface ScreenEditInput extends ScreenSourceFiles {
   sourceStem?: string;
+  projectLanguages?: readonly string[];
   batch: { screen: string; operations: readonly ScreenEditOperation[] };
 }
 
@@ -46,6 +47,7 @@ export interface ScreenEditDiagnostic {
 export interface ScreenEditResult extends ScreenSourceFiles {
   diagnostics: ScreenEditDiagnostic[];
   pastedTags?: ClipboardTagReference[];
+  localizedLanguages?: readonly string[];
 }
 
 type ScreenDocument = ReturnType<typeof sourceDocument>;
@@ -82,14 +84,16 @@ function scalarValue(map: YAMLMap | undefined, key: string): Scalar | undefined 
 }
 
 /** Apply a validated operation batch to the original VCI text. Both files roll back on error. */
-export function editScreen({ batch, sourceStem, ...originals }: ScreenEditInput): ScreenEditResult {
+export function editScreen({ batch, sourceStem, projectLanguages, ...originals }: ScreenEditInput): ScreenEditResult {
   const diagnostics: ScreenEditDiagnostic[] = [];
   const pastedTags: ClipboardTagReference[] = [];
+  const localizedLanguages = new Set<string>();
   let current: ScreenSourceFiles = originals;
   let scalarOperations: ScalarOperation[] = [];
-  const accept = ({ pastedTags: tags, ...result }: ScreenEditResult): boolean => {
+  const accept = ({ pastedTags: tags, localizedLanguages: languages, ...result }: ScreenEditResult): boolean => {
     diagnostics.push(...result.diagnostics);
     if (tags) pastedTags.push(...tags);
+    for (const language of languages ?? []) localizedLanguages.add(language);
     current = result;
     return !result.diagnostics.some((issue) => issue.severity === "error");
   };
@@ -109,10 +113,16 @@ export function editScreen({ batch, sourceStem, ...originals }: ScreenEditInput)
       return { ...originals, diagnostics };
     }
     scalarOperations = [];
-    if (!accept(applyObjectOperation(current, batch.screen, operation, sourceStem))) return { ...originals, diagnostics };
+    if (!accept(applyObjectOperation(current, batch.screen, operation, sourceStem, projectLanguages))) {
+      return { ...originals, diagnostics };
+    }
   }
   if (!accept(editScalars(current, batch.screen, scalarOperations))) return { ...originals, diagnostics };
-  return { ...current, diagnostics, ...(pastedTags.length ? { pastedTags } : {}) };
+  return {
+    ...current, diagnostics,
+    ...(pastedTags.length ? { pastedTags } : {}),
+    ...(localizedLanguages.size ? { localizedLanguages: [...localizedLanguages] } : {}),
+  };
 }
 
 function editScalars(files: ScreenSourceFiles, screenName: string, operations: readonly ScalarOperation[]): ScreenEditResult {

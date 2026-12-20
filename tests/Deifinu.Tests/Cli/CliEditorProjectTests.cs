@@ -384,6 +384,185 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task LocalizedEditSeedsAnEmptyProjectManifestAndUndoRestoresIt()
+    {
+        var (project, _, ops, _) = await CreateProject();
+        var manifest = Path.Combine(project, "bundle.json");
+        var initialManifest = File.ReadAllBytes(manifest);
+        var companionPath = "source/" + SourcePath[..^".hmi.yml".Length] + ".TextLibrary.hmi.yml";
+        File.WriteAllText(
+            ops,
+            """
+            {"screen":"Test","operations":[{"op":"setItemTexts","item":"Start",
+              "languages":["pl-PL","en-US"],"defaultLanguage":"pl-PL",
+              "values":{"pl-PL":"Rozruch","en-US":"Start"}}]}
+            """
+        );
+        using var preview = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.Equal(initialManifest, File.ReadAllBytes(manifest));
+        Assert.False(File.Exists(Path.Combine(project, companionPath)));
+
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        using var saved = JsonDocument.Parse(File.ReadAllBytes(manifest));
+        Assert.Equal(
+            new[] { "pl-PL", "en-US" },
+            saved
+                .RootElement.GetProperty("languages")
+                .EnumerateArray()
+                .Select(value => value.GetString())
+        );
+        Assert.Contains(
+            saved.RootElement.GetProperty("contents").GetProperty("sources").EnumerateArray(),
+            value => value.GetString() == companionPath
+        );
+        Assert.Contains("Rozruch", File.ReadAllText(Path.Combine(project, companionPath)));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.Equal(initialManifest, File.ReadAllBytes(manifest));
+        Assert.False(File.Exists(Path.Combine(project, companionPath)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstLocalizedCompanionRejectsAnUncapturedProjectLanguage(bool seedLanguages)
+    {
+        var bundle = CreateFixtureBundle();
+        var manifest = Path.Combine(bundle, "bundle.json");
+        var contents = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
+        contents["languages"] = new JsonArray("en-US", "pl-PL");
+        File.WriteAllText(manifest, contents.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "Bilingual.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        var projectManifest = Path.Combine(project, "bundle.json");
+        var initialManifest = File.ReadAllBytes(projectManifest);
+        var operations = new Dictionary<string, object>
+        {
+            ["op"] = "setItemTexts",
+            ["item"] = "Start",
+            ["values"] = new Dictionary<string, string>
+            {
+                ["en-US"] = "Start",
+                ["de-DE"] = "Starten",
+            },
+        };
+        if (seedLanguages)
+        {
+            operations["languages"] = new[] { "en-US", "de-DE" };
+            operations["defaultLanguage"] = "en-US";
+        }
+
+        var batch = Path.Combine(_root.FullName, "uncaptured-language.json");
+        File.WriteAllText(
+            batch,
+            JsonSerializer.Serialize(new { screen = "Test", operations = new[] { operations } })
+        );
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", batch);
+        Assert.Equal("unknown_localized_language", ErrorCode(rejected));
+        Assert.Equal(initialManifest, File.ReadAllBytes(projectManifest));
+        Assert.Equal(Source, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+        var companionPath = "source/" + SourcePath[..^".hmi.yml".Length] + ".TextLibrary.hmi.yml";
+        Assert.False(File.Exists(Path.Combine(project, companionPath)));
+    }
+
+    [Theory]
+    [InlineData("Graphic")]
+    [InlineData("AlternateGraphic")]
+    public async Task TypedGraphicsRequireOneRetainedPathForTheCapturedName(string property)
+    {
+        var bundle = CreateFixtureBundle();
+        var graphics = Directory.CreateDirectory(Path.Combine(bundle, "graphics"));
+        File.WriteAllText(
+            Path.Combine(graphics.FullName, "index.json"),
+            """{"graphics":[{"name":"Pump","file":"graphics/pump.svg"}]}"""
+        );
+        File.WriteAllText(
+            Path.Combine(graphics.FullName, "pump.svg"),
+            """<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"""
+        );
+        var manifest = Path.Combine(bundle, "bundle.json");
+        var contents = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
+        contents["schemaVersion"] = "0.3";
+        contents["contents"]!["graphics"] = "graphics/index.json";
+        File.WriteAllText(manifest, contents.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "Graphics.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        var ops = Path.Combine(_root.FullName, "graphics.json");
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch("Missing");
+        using var missing = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("graphic_not_found", ErrorCode(missing));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch("Pump");
+        var index = Path.Combine(project, "graphics/index.json");
+        var asset = Path.Combine(project, "graphics/pump.svg");
+        var image = File.ReadAllText(asset);
+        File.Delete(asset);
+        using var removed = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("graphic_not_found", ErrorCode(removed));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        File.WriteAllText(asset, image);
+        File.WriteAllText(
+            index,
+            """
+            {"graphics":[{"name":"Pump","file":"graphics/pump.svg"},
+            {"name":"Pump","file":"graphics/another.svg"}]}
+            """
+        );
+        using var ambiguous = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("graphic_not_found", ErrorCode(ambiguous));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        File.WriteAllText(
+            index,
+            """
+            {"graphics":[{"name":"Pump","file":"graphics/pump.svg"},
+            {"name":"Pump","file":"graphics/pump.svg"}]}
+            """
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("GraphicCollection.Pump", File.ReadAllText(source));
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$"""
+                {"screen":"Test","operations":[{"op":"setTypedProperty","item":"Start",
+                  "path":["{{property}}"],"value":"GraphicCollection.{{name}}"}]}
+                """
+            );
+    }
+
+    [Fact]
     public async Task DraftPackageRenameAndDeleteKeepTheViewIdentityAndUndoCleanly()
     {
         var (project, _, ops, originalView) = await CreateProject();
