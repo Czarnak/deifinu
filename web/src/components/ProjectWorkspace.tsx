@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { entriesFromFileList, readBundle } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
 import { createNativeProject, pickNativeProject } from "../editor/nativeProject";
 import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
 import type { InternalTagOperation } from "../editor/internalTagEdits";
 import { planProjectGlobalScriptEdit, planProjectInternalTagEdit } from "../editor/projectContentEdits";
+import { rebaseProjectChanges } from "../editor/projectExternalChanges";
 import {
   invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, type ProjectChange, type ProjectSnapshot,
 } from "../editor/projectFiles";
@@ -37,6 +38,13 @@ interface UndoEntry {
   selected: string | null;
 }
 
+type ProjectRebase = Awaited<ReturnType<typeof rebaseProjectChanges>>;
+type ConflictChoices = ReadonlyMap<string, "local" | "external">;
+
+function hostErrorCode(cause: unknown): unknown {
+  return typeof cause === "object" && cause && "code" in cause ? cause.code : undefined;
+}
+
 interface OpenProject {
   snapshot: ProjectSnapshot;
   changes: readonly ProjectChange[];
@@ -45,6 +53,40 @@ interface OpenProject {
   undo: readonly UndoEntry[];
   selected: string | null;
   recovery: { state: "available" | "conflict"; draft: StoredProjectRecovery } | null;
+  external?: ProjectRebase;
+  review?: { snapshot: ProjectSnapshot; conflicts: ProjectRebase["conflicts"] } | undefined;
+}
+
+async function rebaseUndo(current: OpenProject, next: ProjectSnapshot, rebased: ProjectRebase, choices?: ConflictChoices) {
+  const history: UndoEntry[] = [];
+  const diskFiles = new Map(next.files.map((file) => [file.path, file]));
+  let before = current.changes;
+  let after = rebased.changes;
+  for (const entry of [...current.undo].reverse()) {
+    before = await mergeProjectChanges(current.snapshot, before, entry.changes);
+    let previous: ProjectRebase;
+    try {
+      previous = await rebaseProjectChanges(current.snapshot, next, before, choices);
+    } catch (cause) {
+      if (hostErrorCode(cause) === "project_changed" || hostErrorCode(cause) === "editor_file_unavailable") break;
+      throw cause;
+    }
+    if (previous.conflicts.length) break;
+    const restored = new Map(previous.changes.map(({ path, bytes }) => [path, bytes]));
+    const replaced = new Map(after.map(({ path, bytes }) => [path, bytes]));
+    const inverse: ProjectChange[] = [];
+    for (const path of new Set([...restored.keys(), ...replaced.keys()])) {
+      const disk = diskFiles.get(path);
+      const bytes = restored.has(path) ? restored.get(path)! : await disk?.readBytes() ?? null;
+      const currentBytes = replaced.has(path) ? replaced.get(path)! : await disk?.readBytes() ?? null;
+      if (bytes === currentBytes || (bytes && currentBytes && bytes.length === currentBytes.length
+        && bytes.every((value, index) => value === currentBytes[index]))) continue;
+      inverse.push({ path, bytes });
+    }
+    if (inverse.length) history.unshift({ changes: inverse, selected: entry.selected });
+    after = previous.changes;
+  }
+  return history;
 }
 
 async function preview(snapshot: ProjectSnapshot, changes?: readonly ProjectChange[]): Promise<ProjectPreview> {
@@ -75,6 +117,10 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const active = useRef(false);
+  const operationRevision = useRef(0);
+  const workspace = useRef<HTMLElement>(null);
+  const conflictHeading = useRef<HTMLHeadingElement>(null);
+  const canvasPointer = useRef<number | null>(null);
   const [project, setProject] = useState<OpenProject | null>(null);
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<"edit" | "run" | "scripts" | "tags" | "problems" | "export">("edit");
@@ -82,7 +128,11 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const [error, setError] = useState("");
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
   const dirty = Boolean(project?.changes.length);
+  const blocked = busy || Boolean(project?.review);
   const zipRequired = !desktop && Boolean(project?.snapshot.save && project.changes.some(({ bytes }) => bytes === null));
+
+  const review = project?.review;
+  useEffect(() => { if (review) conflictHeading.current?.focus(); }, [review]);
 
   useEffect(() => {
     if (desktop || !dirty) return;
@@ -94,6 +144,48 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, [desktop, dirty]);
 
+  useEffect(() => {
+    function releasePointer(event: PointerEvent): void {
+      if (canvasPointer.current === event.pointerId) canvasPointer.current = null;
+    }
+    window.addEventListener("pointerup", releasePointer);
+    window.addEventListener("pointercancel", releasePointer);
+    return () => {
+      window.removeEventListener("pointerup", releasePointer);
+      window.removeEventListener("pointercancel", releasePointer);
+    };
+  }, []);
+
+  function interacting(): boolean {
+    const focused = document.activeElement;
+    return canvasPointer.current !== null || Boolean(focused && workspace.current?.contains(focused)
+      && focused.matches("textarea, select, [contenteditable=true], input:not([type=button],[type=checkbox],[type=radio],[type=submit])"));
+  }
+
+  const refresh = useEffectEvent(async (cancelled: () => boolean) => {
+    if (!project?.snapshot.reload || project.recovery || project.review || active.current || interacting()) return;
+    const revision = operationRevision.current;
+    const next = await project.snapshot.reload();
+    if (!next || cancelled() || revision !== operationRevision.current || active.current || interacting()) return;
+    run(() => applyExternal(project, next));
+  });
+
+  useEffect(() => {
+    if (!project?.snapshot.reload || project.recovery || project.review) return;
+    let cancelled = false;
+    let pending = false;
+    const timer = window.setInterval(() => {
+      if (pending) return;
+      pending = true;
+      void refresh(() => cancelled).catch((cause: unknown) => {
+        if (cancelled || active.current) return;
+        const code = hostErrorCode(cause);
+        if (code !== "project_locked" && code !== "editor_session_unavailable") setError(errorMessage(cause));
+      }).finally(() => { pending = false; });
+    }, 750);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [project]);
+
   async function setNativeDirty(value: boolean): Promise<void> {
     if (desktop) await transport.request("host.editor.dirty", { dirty: value });
   }
@@ -101,6 +193,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   function run(action: () => Promise<void>): void {
     if (active.current) return;
     active.current = true;
+    operationRevision.current++;
     setBusy(true);
     setMessage("");
     setError("");
@@ -171,6 +264,69 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     const inverse = await invertProjectChanges(current.snapshot, current.changes, edits);
     const undo = [...current.undo.slice(-49), { changes: inverse, selected: current.selected }];
     await publishChanges(current, changes, selected, undo, onPublished);
+  }
+
+  async function applyExternal(current: OpenProject, next: ProjectSnapshot, choices?: ConflictChoices): Promise<void> {
+    const rebased = await rebaseProjectChanges(current.snapshot, next, current.changes, choices);
+    if (rebased.conflicts.length) {
+      setProject({ ...current, review: { snapshot: next, conflicts: rebased.conflicts } });
+      return;
+    }
+    const rendered = await preview(next, rebased.changes);
+    if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
+    const undo = await rebaseUndo(current, next, rebased, choices);
+    let draftId = current.draftId;
+    if (rebased.changes.length) {
+      const draft = await writeProjectRecovery(next.recoveryKey,
+        { versions: projectVersions(next), changes: rebased.changes }, draftId);
+      draftId = draft.id;
+    }
+    let snapshot: ProjectSnapshot;
+    try {
+      snapshot = await next.acceptReload?.() ?? next;
+    } catch (cause) {
+      if (draftId && draftId !== current.draftId) {
+        const draft = await writeProjectRecovery(current.snapshot.recoveryKey,
+          { versions: projectVersions(current.snapshot), changes: current.changes }, draftId);
+        draftId = draft.id;
+      }
+      setProject({ ...current, draftId, review: undefined });
+      const code = hostErrorCode(cause);
+      if (code !== "editor_reload_stale" && code !== "editor_session_unavailable") throw cause;
+      setMessage("The project changed again. Checking the latest disk version.");
+      return;
+    }
+    try {
+      if (!rebased.changes.length && draftId) {
+        await clearProjectRecovery(snapshot.recoveryKey, draftId);
+        draftId = null;
+        await setNativeDirty(false);
+      }
+    } finally {
+      // The desktop has accepted this version. Stay on that session even if recovery storage reports an error.
+      if (panel === "export") setPanel("edit");
+      setProject({ ...current, snapshot, changes: rebased.changes, draftId, preview: rendered, undo, external: rebased, review: undefined });
+    }
+    setMessage(undo.length < current.undo.length
+      ? "Agent changes loaded. Some earlier undo steps overlap the disk changes."
+      : "Agent changes loaded.");
+  }
+
+  function resolveExternal(event: FormEvent<HTMLFormElement>, current: OpenProject): void {
+    event.preventDefault();
+    if (!current.review) return;
+    const { conflicts, snapshot } = current.review;
+    const form = new FormData(event.currentTarget);
+    const choices = new Map<string, "local" | "external">();
+    for (const [index, conflict] of conflicts.entries()) {
+      const value = form.get(`conflict-${index}`);
+      if (value !== "local" && value !== "external") return;
+      choices.set(conflict.id, value);
+    }
+    run(async () => {
+      const latest = await current.snapshot.reload?.() ?? snapshot;
+      await applyExternal(current, latest, latest.nativeSessionId === snapshot.nativeSessionId ? choices : undefined);
+    });
   }
 
   function undoLast(current: OpenProject): void {
@@ -250,6 +406,8 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     if (current.recovery?.state !== "available") return;
     const { changes, id } = current.recovery.draft;
     run(async () => {
+      const paths = new Set(changes.map(({ path }) => path));
+      await Promise.all(current.snapshot.files.filter(({ path }) => paths.has(path)).map((file) => file.readBytes()));
       const rendered = await preview(current.snapshot, changes);
       if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
       if (changes.length) await setNativeDirty(true);
@@ -286,6 +444,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   function closeProject(action: () => void): void {
     if (dirty && !window.confirm("Close this project with unsaved changes? The recovery copy will be kept.")) return;
     run(async () => {
+      await project?.snapshot.close?.();
       if (dirty) await setNativeDirty(false);
       action();
     });
@@ -294,8 +453,10 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const projectName = project?.preview.status === "ready" ? project.preview.bundle.manifest.name : project?.snapshot.name;
 
   return (
-    <section aria-labelledby="editor-heading" className="project-workspace" onKeyDown={(event) => {
-      if (!project || busy || (!event.ctrlKey && !event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "z" ||
+    <section ref={workspace} aria-labelledby="editor-heading" className="project-workspace" onPointerDownCapture={(event) => {
+      if (event.target instanceof Element && event.target.closest(".project-canvas")) canvasPointer.current = event.pointerId;
+    }} onKeyDown={(event) => {
+      if (!project || blocked || (!event.ctrlKey && !event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "z" ||
           event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       if (project.undo.length) {
         event.preventDefault();
@@ -311,24 +472,24 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
           <div className="project-actions" aria-label="Project actions">
             <strong>{projectName}</strong>
             {dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
-            {editorWide && <button type="button" disabled={busy || Boolean(project.recovery)}
+            {editorWide && <button type="button" disabled={blocked || Boolean(project.recovery)}
               onClick={() => setPanel(panel === "run" ? "edit" : "run")}>
               {panel === "run" ? "Edit screens" : "Inspect and run"}
             </button>}
-            {(editorWide || panel === "scripts" || panel === "tags") && <button type="button" disabled={busy || !project.undo.length}
+            {(editorWide || panel === "scripts" || panel === "tags") && <button type="button" disabled={blocked || !project.undo.length}
               onClick={() => undoLast(project)}>Undo</button>}
             {project.preview.status === "ready" && !project.recovery && <>
-              <button type="button" disabled={busy} aria-pressed={panel === "scripts"}
+              <button type="button" disabled={blocked} aria-pressed={panel === "scripts"}
                 onClick={() => setPanel(panel === "scripts" ? "edit" : "scripts")}>Global scripts</button>
-              <button type="button" disabled={busy} aria-pressed={panel === "tags"}
+              <button type="button" disabled={blocked} aria-pressed={panel === "tags"}
                 onClick={() => setPanel(panel === "tags" ? "edit" : "tags")}>Internal tags</button>
-              <button type="button" disabled={busy} aria-pressed={panel === "problems"}
+              <button type="button" disabled={blocked} aria-pressed={panel === "problems"}
                 onClick={() => setPanel(panel === "problems" ? "edit" : "problems")}>Problems</button>
-              <button type="button" disabled={busy} aria-pressed={panel === "export"}
+              <button type="button" disabled={blocked} aria-pressed={panel === "export"}
                 onClick={() => setPanel(panel === "export" ? "edit" : "export")}>Export to TIA</button>
             </>}
             {project.snapshot.save && (
-              <button type="button" disabled={busy || zipRequired || Boolean(project.recovery)} onClick={() => save(project)}>Save project</button>
+              <button type="button" disabled={blocked || zipRequired || Boolean(project.recovery)} onClick={() => save(project)}>Save project</button>
             )}
             {!desktop && (
               <button type="button" disabled={busy} onClick={() => run(() => downloadProjectZip({
@@ -338,8 +499,29 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             )}
             <button type="button" disabled={busy} onClick={() => closeProject(() => setProject(null))}>Close project</button>
           </div>
+          {project.review && (
+            <form key={project.review.snapshot.nativeSessionId} className="project-recovery" aria-labelledby="agent-conflict-heading"
+              onSubmit={(event) => resolveExternal(event, project)}>
+              <h3 ref={conflictHeading} id="agent-conflict-heading" tabIndex={-1}>Resolve agent changes</h3>
+              <p>Choose which version to keep for each conflict.</p>
+              {project.review.conflicts.map(({ id, label }, index) => (
+                <fieldset key={id} disabled={busy}>
+                  <legend>{label}</legend>
+                  <label><input type="radio" required name={`conflict-${index}`} value="local" /> Keep my edit</label>{" "}
+                  <label><input type="radio" required name={`conflict-${index}`} value="external" /> Keep disk version</label>
+                </fieldset>
+              ))}
+              <div className="project-actions"><button type="submit" disabled={busy}>Apply choices</button></div>
+            </form>
+          )}
+          {Boolean(project.external?.external.length) && (
+            <details className="project-recovery">
+              <summary>Agent changes loaded from disk</summary>
+              <ul>{project.external?.externalPaths.map((path) => <li key={path}>{path}</li>)}</ul>
+            </details>
+          )}
           {zipRequired && <p role="status">Download the project ZIP to keep these renames or deletions.</p>}
-          {editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery && (
+          {editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery && !project.review && (
             <details className="project-name-settings">
               <summary>Project settings</summary>
               <form key={projectName} className="project-actions" onSubmit={(event) => setProjectName(event, project)}>
@@ -362,19 +544,20 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             </div>
           )}
           {panel === "scripts" && project.preview.status === "ready" && !project.recovery ? (
-            <ProjectGlobalScripts snapshot={project.snapshot} changes={project.changes} busy={busy}
+            <ProjectGlobalScripts snapshot={project.snapshot} changes={project.changes} busy={blocked}
               onApply={(operation, done) => editGlobalScript(project, operation, done)} />
           ) : panel === "tags" && project.preview.status === "ready" && !project.recovery ? (
-            <ProjectInternalTags snapshot={project.snapshot} changes={project.changes} busy={busy}
+            <ProjectInternalTags snapshot={project.snapshot} changes={project.changes} busy={blocked}
               onApply={(operation, done) => editInternalTags(project, operation, done)} />
           ) : panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectProblems bundle={project.preview.bundle} />
           ) : panel === "export" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectImportPanel transport={transport} bundle={project.preview.bundle} snapshot={project.snapshot}
-              unsaved={dirty} busy={busy} run={run} />
+              unsaved={dirty} busy={blocked} run={run} />
           ) : editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectScreenEditor bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
-              selected={project.selected} disabled={busy} onSelect={(selected) => setProject({ ...project, selected })}
+              selected={project.selected} disabled={blocked} external={project.external?.external}
+              onSelect={(selected) => setProject({ ...project, selected })}
               onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
               onEdit={({ screen, viewPath }, operations, onDone) => editScreen(project, screen, viewPath, operations, onDone)}
               onScriptEdit={({ screen, viewPath }, operations) => editScreen(project, screen, viewPath, operations, undefined, true)}

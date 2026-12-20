@@ -551,6 +551,7 @@ public sealed class HostBridge(
         }
         tia?.Dispose();
         _vci?.Dispose();
+        _editor?.Dispose();
     }
 
     private static bool ChangesWorkspace(string method) =>
@@ -571,6 +572,8 @@ public sealed class HostBridge(
                 or EditorProjectBridge.OpenMethod
                 or EditorProjectBridge.CreateMethod
                 or EditorProjectBridge.SaveMethod
+                or EditorProjectBridge.AcceptReloadMethod
+                or EditorProjectBridge.CloseMethod
                 or EditorProjectBridge.PickImportTargetMethod
                 or EditorProjectBridge.ReviewImportMethod
                 or EditorProjectBridge.PickImportComparisonMethod;

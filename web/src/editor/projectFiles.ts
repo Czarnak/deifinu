@@ -18,6 +18,9 @@ export interface ProjectSnapshot {
   nativeSessionId?: string;
   files: readonly ProjectFile[];
   save?(changes: readonly ProjectChange[]): Promise<ProjectSnapshot>;
+  reload?(): Promise<ProjectSnapshot | null>;
+  acceptReload?(): Promise<ProjectSnapshot>;
+  close?(): Promise<void>;
 }
 
 export interface ProjectRecovery {

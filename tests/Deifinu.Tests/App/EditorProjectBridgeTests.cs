@@ -234,6 +234,69 @@ public sealed class EditorProjectBridgeTests : IDisposable
     }
 
     [Fact]
+    public async Task DesktopWatchKeepsAcceptedSessionUntilCandidateIsPromoted()
+    {
+        using var host = Host();
+        var opened = Descriptor(Call(host, "host.editor.create"));
+        var openedId = opened.GetProperty("sessionId").GetString();
+        Assert.Equal(JsonValueKind.Null, Reload().ValueKind);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        ReplaceName("Agent revision");
+        var candidate = await WaitForCandidate();
+        var candidateId = candidate.GetProperty("sessionId").GetString();
+        Assert.NotEqual(openedId, candidateId);
+        Assert.Equal("Agent revision", candidate.GetProperty("name").GetString());
+        Assert.Equal("project_changed", SaveName(host, opened, "Stale edit").Error?.Code);
+        Assert.Equal("editor_session_unavailable", SaveName(host, candidate, "Premature edit").Error?.Code);
+        Assert.True(Call(
+            host,
+            "host.editor.read",
+            new
+            {
+                sessionId = candidateId,
+                path = "bundle.json",
+                version = FileVersion(candidate, "bundle.json"),
+            }
+        ).Ok);
+
+        ReplaceName("Second agent revision");
+        var stale = Call(host, "host.editor.acceptReload", new { sessionId = candidateId });
+        Assert.Equal("editor_reload_stale", stale.Error?.Code);
+
+        var latest = await WaitForCandidate(candidateId);
+        var latestId = latest.GetProperty("sessionId").GetString();
+        Assert.Equal("Second agent revision", latest.GetProperty("name").GetString());
+        var promoted = Descriptor(Call(host, "host.editor.acceptReload", new { sessionId = latestId }));
+        Assert.Equal(latestId, promoted.GetProperty("sessionId").GetString());
+        Assert.False(Call(host, "host.editor.close", new { sessionId = openedId }).Ok);
+        Assert.Equal("Saved after reload", Descriptor(SaveName(host, promoted, "Saved after reload"))
+            .GetProperty("name").GetString());
+
+        JsonElement Reload() => Descriptor(Call(host, "host.editor.reload", new { sessionId = openedId }));
+
+        async Task<JsonElement> WaitForCandidate(string? previousId = null)
+        {
+            while (true)
+            {
+                var project = Reload();
+                if (project.ValueKind != JsonValueKind.Null
+                    && project.GetProperty("sessionId").GetString() != previousId)
+                    return project;
+                await Task.Delay(50, deadline.Token);
+            }
+        }
+
+        void ReplaceName(string name)
+        {
+            var before = File.ReadAllBytes(Path.Combine(Project, "bundle.json"));
+            var after = Convert.FromBase64String(ManifestNamed(name));
+            using var competing = EditorProjectTransaction.Open(Project);
+            competing.Commit([new("bundle.json", before, after)]);
+        }
+    }
+
+    [Fact]
     public void AnUnexpectedWriteMakesTheWholeSaveFail()
     {
         using var host = Host();

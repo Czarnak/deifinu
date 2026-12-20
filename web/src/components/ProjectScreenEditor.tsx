@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import type { OpenedBundle } from "../bundle";
 import { readItemPoints } from "../editor/itemGeometryEdits";
 import type { DuplicateSeriesOperation, SeriesPreviewRow } from "../editor/itemSeries";
+import { externalProjectItemId } from "../editor/projectExternalChanges";
 import {
   projectScreenRoots, projectSourcePrefix, screenFontSuffix, screenSuffix, screenTextSuffix,
 } from "../editor/projectScreenLifecycle";
@@ -34,6 +35,7 @@ interface ScreenEditorProps {
   draftViews: ReadonlySet<string>;
   selected: string | null;
   disabled: boolean;
+  external?: readonly string[] | undefined;
   onSelect: (path: string) => void;
   onScreenCommand: (command: ProjectScreenCommand, onDone?: () => void) => void;
   onEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[], onDone?: () => void) => void;
@@ -115,7 +117,7 @@ function ScreenSettings({ screen, disabled, onEdit }: {
 }
 
 export function ProjectScreenEditor({
-  bundle, draftViews, selected, disabled, onSelect, onScreenCommand, onEdit, onScriptEdit, onPreviewSeries,
+  bundle, draftViews, selected, disabled, external, onSelect, onScreenCommand, onEdit, onScriptEdit, onPreviewSeries,
 }: ScreenEditorProps) {
   const [form, setForm] = useState<ScreenForm | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -143,6 +145,16 @@ export function ProjectScreenEditor({
     return onPreviewSeries(target, operation);
   }, [target, onPreviewSeries]);
   const objects = target ? projectObjects(target.screen) : [];
+  const updatedObjects = new Set<string>();
+  if (target && external?.length) {
+    const parents = new Map<string, readonly string[]>();
+    const edits = new Set(external);
+    for (const { node, target: item, parent } of objects) {
+      const path = [...(parents.get(parent) ?? [item.layer]), item.item];
+      parents.set(node.id, path);
+      if (edits.has(externalProjectItemId(target.screen.sourcePath, path))) updatedObjects.add(node.id);
+    }
+  }
   const selectedObjects = selection?.viewPath === target?.viewPath
     ? (selection?.items ?? []).flatMap((item) => {
       const object = objects.find((candidate) => sameItem(candidate.target, item));
@@ -264,6 +276,7 @@ export function ProjectScreenEditor({
                 <button type="button" disabled={disabled} aria-pressed={target?.viewPath === viewPath} title={screen.sourcePath}
                   onClick={() => { setForm(null); setPlacement(null); onSelect(viewPath); }}>
                   {screen.name}
+                  {external?.includes(projectSourcePrefix + screen.sourcePath) && <small className="project-agent-change">Agent edit</small>}
                 </button>
               </li>
             ))}
@@ -296,6 +309,7 @@ export function ProjectScreenEditor({
                   <button type="button" disabled={disabled} aria-pressed={selectedItems.some((entry) => sameItem(entry, item))}
                     title={`${item.layer} · ${node.objectType}`} onClick={(event) => { selectObject(item, event.shiftKey); focusCanvas(); }}>
                     {item.item}
+                    {updatedObjects.has(node.id) && <small className="project-agent-change">Agent edit</small>}
                   </button>
                 </li>
               ))}
