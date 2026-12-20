@@ -49,7 +49,50 @@ Apply object edits to that draft in a following batch. Use `addItem` to place an
 `copyItem`, `renameItem` or `deleteItem` to change the object list, and `setEvent` to bind a
 supported event. See `describe item-type` for an object’s allowed properties and event names.
 
+Use `setEvent` with an `action` such as `{"kind":"changeScreen","screen":"Overview"}` or
+`{"kind":"setTag","tag":"PumpEnabled","value":true}`. The tag must be captured on the screen's HMI
+device. A script action uses `{"kind":"script","script":"..."}` with the JavaScript handler body.
+`setPropertyScript` takes `item`, `property`, and `script`, with an optional `layer` for ambiguous
+item names. Its body returns the property's value using the `item` and `triggerDataSet` parameters.
+The first supported Automatic script properties are rectangle `BackColor` and `Visible`, and text
+item `Text`. Deifinu reviews CLI-authored scripts before running them in an editable project.
+
+Use `addItem` to place `HmiToggleSwitch`, `HmiBar`, `HmiSlider`, `HmiCheckBoxGroup`, or `HmiClock`.
+For checkbox labels, pass the choice key such as `SelectionItems_0` as `selectionItem` to
+`setItemTexts`. Set the initial check with `setTypedProperty` at
+`["SelectionItems", "SelectionItems_0", "IsSelected"]`. A toggle can use `setItemBinding` on
+`IsAlternateState` with a captured Bool tag.
+
+Duplicate a motor template with a single `duplicateSeries` operation. The template shown here
+is `Motor01`, with an existing binding to `Motor01Ready`.
+
+```json
+{
+  "screen": "Motors",
+  "operations": [{
+    "op": "duplicateSeries",
+    "item": "Motor01",
+    "namePattern": "Motor{n}",
+    "start": 2,
+    "count": 9,
+    "padding": 2,
+    "dx": 80,
+    "dy": 0,
+    "tagRules": [{ "from": "Motor01Ready", "pattern": "Motor{n}Ready" }]
+  }]
+}
+```
+
+Use `--dry-run` to review `data.seriesPreview`. The preview shows each generated object name,
+offset and tag assignment. The new tag names must match unique captured tags on the screen's
+device. One `edit undo` restores the screen before the series.
+
 ## Prepare a TIA handoff
+
+In the desktop editor, open **Export to TIA** from a saved project, choose a fresh target
+export, select the HMI device, and open **Review import plan**. The same panel can compare a
+fresh export after import. The browser editor can compare its working project with a fresh
+export folder and download the editable ZIP for desktop approval.
 
 1. Export all screens on the intended TIA device to a fresh SIMATIC SD folder. The `--device` path is
    the folder prefix in that export, such as `PC station/DF_RT`.

@@ -2,7 +2,10 @@ import { catalogueTarget, getItemDescription } from "./catalogue";
 import { checkScreenImport, checkScriptImport, checkTagTableImport } from "./importDiagnostics";
 import { isObjectOperationName, parseObjectOperation } from "./objectEdits";
 import { editScreen, type ScreenEditDiagnostic, type ScreenEditOperation, type ScreenEditResult, type ScreenSourceFiles } from "./screenEdits";
-import { changeScreenIdentity, type ScreenIdentityRequest } from "./screenIdentity";
+import {
+  ProjectScreenError, completeProjectScreenChange, prepareProjectScreenChange,
+  type PreparedScreenChange, type ProjectScreenCommand, type ProjectScreenInventory,
+} from "./projectScreenLifecycle";
 import { verifyScreenImport, type ScreenVerificationFiles } from "./verifyScreenImport";
 
 export function describeItemTypeJson(type: string): string {
@@ -21,12 +24,18 @@ export function editScreenJson(input: string): string {
   if (!isRecord(request) || typeof request.source !== "string") {
     return JSON.stringify(failure({ source: "" }, "invalid_edit_request", "An edit request must contain a source string."));
   }
-  const { source, textLibrary, eventModule, sourceStem, batch } = request;
+  const { source, textLibrary, fontLibrary, eventModule, triggerModule, sourceStem, projectLanguages, batch } = request;
   if (textLibrary !== undefined && typeof textLibrary !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional text library must be a string."));
   }
   if (eventModule !== undefined && typeof eventModule !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional event module must be a string."));
+  }
+  if (triggerModule !== undefined && typeof triggerModule !== "string") {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional trigger module must be a string."));
+  }
+  if (fontLibrary !== undefined && typeof fontLibrary !== "string") {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional font library must be a string."));
   }
   if (sourceStem !== undefined && !isName(sourceStem)) {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional source stem must be a nonempty string."));
@@ -34,8 +43,13 @@ export function editScreenJson(input: string): string {
   const files = {
     source,
     ...(textLibrary === undefined ? {} : { textLibrary }),
+    ...(fontLibrary === undefined ? {} : { fontLibrary }),
     ...(eventModule === undefined ? {} : { eventModule }),
+    ...(triggerModule === undefined ? {} : { triggerModule }),
   };
+  if (projectLanguages !== undefined && !isStringList(projectLanguages)) {
+    return JSON.stringify(failure(files, "invalid_edit_request", "The optional project languages must be an array of strings."));
+  }
   if (!isRecord(batch) || !isName(batch.screen) || !Array.isArray(batch.operations)) {
     return JSON.stringify(failure(files, "invalid_edit_batch", "An edit batch needs a screen name and an operations array."));
   }
@@ -54,11 +68,26 @@ export function editScreenJson(input: string): string {
     operations.push(operation);
   }
   return JSON.stringify(editScreen({ ...files, ...(sourceStem === undefined ? {} : { sourceStem }),
+    ...(projectLanguages === undefined ? {} : { projectLanguages }),
     batch: { screen: batch.screen, operations } }));
 }
 
-export function changeScreenIdentityJson(input: string): string {
-  return JSON.stringify(changeScreenIdentity(JSON.parse(input) as ScreenIdentityRequest));
+export function projectScreenLifecycleJson(input: string): string {
+  const { inventory, command, prepared, files } = JSON.parse(input) as {
+    inventory: ProjectScreenInventory;
+    command: ProjectScreenCommand;
+    prepared?: PreparedScreenChange;
+    files?: Record<string, string>;
+  };
+  try {
+    const result = prepared
+      ? completeProjectScreenChange(inventory, command, prepared, files ?? {})
+      : prepareProjectScreenChange(inventory, command);
+    return JSON.stringify({ result });
+  } catch (error) {
+    if (!(error instanceof ProjectScreenError)) throw error;
+    return JSON.stringify({ error: { code: error.code, message: error.message } });
+  }
 }
 
 export function checkImportJson(input: string): string {
@@ -87,12 +116,28 @@ function isName(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+function isStringList(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((part) => typeof part === "string");
+}
+
 function isPosition(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value);
 }
 
 function readOperation(value: unknown): ScreenEditOperation | undefined {
   if (!isRecord(value)) return undefined;
+  if (value.op === "setScreenProperties") {
+    const { width, height, background } = value;
+    if ((width !== undefined && !isPosition(width)) || (height !== undefined && !isPosition(height)) ||
+        (background !== undefined && typeof background !== "string") ||
+        (width === undefined && height === undefined && background === undefined)) return undefined;
+    return {
+      op: "setScreenProperties",
+      ...(width === undefined ? {} : { width }),
+      ...(height === undefined ? {} : { height }),
+      ...(background === undefined ? {} : { background }),
+    };
+  }
   if (isObjectOperationName(value.op)) return parseObjectOperation(value);
   if (!isName(value.item) || (value.layer !== undefined && !isName(value.layer))) return undefined;
   const target = { item: value.item, ...(value.layer === undefined ? {} : { layer: value.layer }) };

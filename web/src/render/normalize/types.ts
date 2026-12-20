@@ -22,6 +22,7 @@ export type RenderKind =
   | "elliptical-segment"
   | "text"
   | "button"
+  | "control"
   | "io"
   | "symbolic-io"
   | "graphic"
@@ -119,6 +120,7 @@ interface AtRestTag {
 
 export type RenderBindingResult = {
   tag?: AtRestTag;
+  writable?: true;
   reads?: readonly AtRestTag[];
   matched?: number | "default" | "first";
   flash?: BindingFlash;
@@ -155,6 +157,7 @@ export interface RenderItem {
   arc?: { startAngle: number; angleRange: number };
   text?: LocalizedText;
   alternateText?: LocalizedText;
+  controlTexts?: Readonly<Record<string, LocalizedText>>;
   fonts?: Readonly<Record<string, RenderFont>>;
   image?: RenderImage;
   alternateImage?: RenderImage;

@@ -3,7 +3,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Deifinu.Cli;
 using Deifinu.Core.Editor;
+using Deifinu.Core.Faceplates;
 using Deifinu.Core.Vci;
+using Deifinu.Core.Vci.ImportPlanning;
 using Deifinu.Tests.Core;
 using Xunit;
 
@@ -34,6 +36,10 @@ public sealed class CliEditorProjectTests : IDisposable
         """;
     private const string Operations = """
         {"screen":"Test","operations":[{"op":"moveItem","item":"Start","left":40}]}
+        """;
+    private const string PropertyScript = """
+        {"screen":"Test","operations":[{"op":"setPropertyScript","item":"Start","property":"BackColor",
+          "script":"return 0xFFAABBCC;"}]}
         """;
 
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory(
@@ -156,6 +162,904 @@ public sealed class CliEditorProjectTests : IDisposable
             File.WriteAllText(ops, batch);
             return await Run(exit, "edit apply", "edit", "apply", project, "--ops", ops);
         }
+    }
+
+    [Fact]
+    public async Task PastingAnItemCommitsAndUndoesItsNewFontCompanion()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        const string clipboardSource = """
+            #Version: 2.0
+            Screens:
+              Clipboard:
+                ObjectType: HmiScreen
+                Layers:
+                  Layer_0:
+                    ObjectType: HmiLayerPart
+                    Layer: 0
+                    Items:
+                      Label:
+                        ObjectType: HmiTextItem
+                        Left: 15
+                        Top: 20
+                        Width: 120
+                        Height: 25
+                        Text: Label
+                        Font:
+                          ObjectType: HmiFontPart
+                          Description: FontLibrary.LabelFont
+            """;
+        const string clipboardFonts = """
+            #Version: 2.0
+            FontDescLibraries:
+              FontLibrary:
+                DefaultLanguage: en-US
+                Languages: [en-US]
+                Entries:
+                  LabelFont:
+                    ObjectType: HmiFont
+                    FontDescription: ["Siemens Sans, 15, 0, 0, 0, 0"]
+            """;
+        var source = Path.Combine(project, "source", SourcePath);
+        var relativeFontPath =
+            "source/" + SourcePath[..^".hmi.yml".Length] + ".FontLibrary.hmi.yml";
+        var fontPath = Path.Combine(project, relativeFontPath);
+        var manifest = Path.Combine(project, "bundle.json");
+        var originalManifest = File.ReadAllBytes(manifest);
+        var originalView = File.ReadAllBytes(view);
+        File.WriteAllText(
+            ops,
+            JsonSerializer.Serialize(
+                new
+                {
+                    screen = "Test",
+                    operations = new[]
+                    {
+                        new
+                        {
+                            op = "pasteItems",
+                            layer = "Layer_0",
+                            clipboard = new
+                            {
+                                screen = "Clipboard",
+                                source = clipboardSource,
+                                fontLibrary = clipboardFonts,
+                                items = new[] { new { layer = "Layer_0", item = "Label" } },
+                            },
+                        },
+                    },
+                }
+            )
+        );
+
+        using var preview = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.False(File.Exists(fontPath));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains(applied.RootElement.GetProperty("changed").EnumerateArray(), path =>
+            path.GetString() == relativeFontPath
+        );
+        Assert.Contains(relativeFontPath, File.ReadAllText(manifest));
+        Assert.Contains("Siemens Sans, 15, 0, 0, 0, 0", File.ReadAllText(fontPath));
+        Assert.Contains("FontLibrary.", File.ReadAllText(source));
+        Assert.Contains("FontLibrary.", File.ReadAllText(view));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.False(File.Exists(fontPath));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+        Assert.Equal(originalView, File.ReadAllBytes(view));
+        Assert.Equal(Source, File.ReadAllText(source));
+    }
+
+    [Theory]
+    [InlineData("CapturedTag", 0)]
+    [InlineData("OtherDeviceTag", 1)]
+    public async Task PastedTagBindingsRequireACaptureForTheDestinationDevice(
+        string tag,
+        int exitCode
+    )
+    {
+        var export = _root.CreateSubdirectory("capture").FullName;
+        Write(SourcePath, Source);
+        Write(
+            "Station/OtherPanel/Screens/Other.screen.hmi.yml",
+            Source.Replace("  Test:", "  Other:", StringComparison.Ordinal)
+        );
+        Write("Station/Panel/HMI tags/Values.hmi.yml", TagTable("CapturedTag"));
+        Write("Station/OtherPanel/HMI tags/Values.hmi.yml", TagTable("OtherDeviceTag"));
+        var project = Path.Combine(_root.FullName, "Tags.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            export
+        );
+        var otherDeviceTable = Path.Combine(
+            project,
+            "source/Station/OtherPanel/HMI tags/Values.hmi.yml"
+        );
+        Assert.True(File.Exists(otherDeviceTable));
+
+        var clipboardSource = $$"""
+            #Version: 2.0
+            Screens:
+              Clipboard:
+                ObjectType: HmiScreen
+                Layers:
+                  Layer_0:
+                    ObjectType: HmiLayerPart
+                    Layer: 0
+                    Items:
+                      Label:
+                        ObjectType: HmiTextItem
+                        Text: Label
+                        Dynamics:
+                          Text:
+                            ObjectType: HmiTagDynamic
+                            Tag: {{tag}}
+                            Direction: Read
+                            Property: Text
+                      NotSelected:
+                        ObjectType: HmiTextItem
+                        Text: Ignored
+                        Dynamics:
+                          Text:
+                            ObjectType: HmiTagDynamic
+                            Tag: UncapturedTag
+                            Direction: Read
+                            Property: Text
+            """;
+        var batch = Path.Combine(_root.FullName, "paste.json");
+        File.WriteAllText(
+            batch,
+            $$$"""
+            {"screen":"Test","operations":[{"op":"pasteItems","layer":"Layer_0","clipboard":{
+              "screen":"Clipboard","source":{{{JsonSerializer.Serialize(clipboardSource)}}},
+              "items":[{"layer":"Layer_0","item":"Label"}]}}]}
+            """
+        );
+        var target = Path.Combine(project, "source", SourcePath);
+        using var preview = await Run(
+            exitCode,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            batch,
+            "--dry-run"
+        );
+        Assert.Equal(Source, File.ReadAllText(target));
+
+        using var applied = await Run(
+            exitCode,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            batch
+        );
+        if (exitCode == 0)
+        {
+            Assert.Contains("Tag: CapturedTag", File.ReadAllText(target));
+            Assert.DoesNotContain("UncapturedTag", File.ReadAllText(target));
+        }
+        else
+        {
+            Assert.Equal("tag_not_found", ErrorCode(preview));
+            Assert.Equal("tag_not_found", ErrorCode(applied));
+            var diagnostic = Assert.Single(
+                applied.RootElement.GetProperty("diagnostics").EnumerateArray()
+            );
+            Assert.Equal(tag, diagnostic.GetProperty("value").GetString());
+            Assert.Equal("Label_Copy", diagnostic.GetProperty("item").GetString());
+            Assert.Equal(Source, File.ReadAllText(target));
+        }
+
+        void Write(string relative, string data)
+        {
+            var path = Path.Combine(export, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, data);
+        }
+
+        static string TagTable(string name) => $$"""
+            #Version: 2.0
+            TagTables:
+              Values:
+                ObjectType: HmiTagTable
+                SimpleTags:
+                  {{name}}:
+                    ObjectType: HmiSimpleTag
+                    DataType: WString
+            """;
+    }
+
+    [Theory]
+    [InlineData("Motor{n}", null)]
+    [InlineData("motor{n}", "tag_not_found")]
+    [InlineData("Remote{n}", "tag_not_found")]
+    [InlineData("Duplicate{n}", "tag_not_found")]
+    [InlineData("Counter{n}", "tag_type_incompatible")]
+    public async Task SeriesRequiresExactUnambiguousCompatibleTagsOnTheScreenDevice(
+        string pattern,
+        string? expectedDiagnostic
+    )
+    {
+        const string binding = """
+                        Dynamics:
+                          Visible:
+                            ObjectType: HmiTagDynamic
+                            Tag: OriginalMotor
+                            Direction: Read
+                            Property: Visible
+            """;
+        var boundSource = Source + "\n" + binding;
+        var export = _root.CreateSubdirectory("series-export").FullName;
+        Write(SourcePath, boundSource);
+        Write(
+            "Station/Panel/HMI tags/Captured.hmi.yml",
+            TagTable(
+                "Captured",
+                ("Motor01", "Bool"),
+                ("Motor02", "Bool"),
+                ("Counter01", "Int"),
+                ("Duplicate01", "Bool")
+            )
+        );
+        Write(
+            "Station/Panel/HMI tags/Ambiguous.hmi.yml",
+            TagTable("Ambiguous", ("Duplicate01", "Bool"))
+        );
+        Write(
+            "Station/OtherPanel/Screens/Other.screen.hmi.yml",
+            Source.Replace("  Test:", "  Other:", StringComparison.Ordinal)
+        );
+        Write(
+            "Station/OtherPanel/HMI tags/Remote.hmi.yml",
+            TagTable("Remote", ("Remote01", "Bool"))
+        );
+        var project = Path.Combine(_root.FullName, "Series.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            export
+        );
+        var ops = Path.Combine(_root.FullName, "series.json");
+        var count = expectedDiagnostic is null ? 2 : 1;
+        File.WriteAllText(
+            ops,
+            $$"""
+            {"screen":"Test","operations":[{"op":"duplicateSeries","item":"Start","layer":"Layer_0",
+              "namePattern":"Start{n}","start":1,"count":{{count}},"padding":2,"dx":120,"dy":0,
+              "tagRules":[{"from":"OriginalMotor","pattern":{{JsonSerializer.Serialize(
+                pattern
+            )}}}]}]}
+            """
+        );
+        var source = Path.Combine(project, "source", SourcePath);
+        var expectedExit = expectedDiagnostic is null ? 0 : 1;
+        using var preview = await Run(
+            expectedExit,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.Equal(boundSource, File.ReadAllText(source));
+        using var applied = await Run(
+            expectedExit,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops
+        );
+        if (expectedDiagnostic is not null)
+        {
+            Assert.Equal(expectedDiagnostic, ErrorCode(preview));
+            Assert.Equal(expectedDiagnostic, ErrorCode(applied));
+            Assert.Equal(boundSource, File.ReadAllText(source));
+            return;
+        }
+
+        var rows = preview
+            .RootElement.GetProperty("data")
+            .GetProperty("seriesPreview")
+            .EnumerateArray();
+        Assert.Collection(
+            rows,
+            first => AssertRow(first, "Start01", "Motor01"),
+            second => AssertRow(second, "Start02", "Motor02")
+        );
+        var edited = File.ReadAllText(source);
+        Assert.Contains("Tag: OriginalMotor", edited);
+        Assert.Contains("Tag: Motor01", edited);
+        Assert.Contains("Tag: Motor02", edited);
+
+        void Write(string relative, string data)
+        {
+            var path = Path.Combine(export, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, data);
+        }
+
+        static string TagTable(string name, params (string Name, string Type)[] tags) =>
+            $"#Version: 2.0\nTagTables:\n  {name}:\n    ObjectType: HmiTagTable\n    SimpleTags:\n"
+            + string.Concat(
+                tags.Select(tag =>
+                    $"      {tag.Name}:\n        ObjectType: HmiSimpleTag\n        DataType: {tag.Type}\n"
+                )
+            );
+
+        static void AssertRow(JsonElement row, string itemName, string tagName)
+        {
+            Assert.Equal(itemName, row.GetProperty("name").GetString());
+            var tag = Assert.Single(row.GetProperty("tags").EnumerateArray());
+            Assert.Equal("OriginalMotor", tag.GetProperty("from").GetString());
+            Assert.Equal(tagName, tag.GetProperty("to").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task LocalizedEditSeedsAnEmptyProjectManifestAndUndoRestoresIt()
+    {
+        var (project, _, ops, _) = await CreateProject();
+        var manifest = Path.Combine(project, "bundle.json");
+        var initialManifest = File.ReadAllBytes(manifest);
+        var companionPath = "source/" + SourcePath[..^".hmi.yml".Length] + ".TextLibrary.hmi.yml";
+        File.WriteAllText(
+            ops,
+            """
+            {"screen":"Test","operations":[{"op":"setItemTexts","item":"Start",
+              "languages":["pl-PL","en-US"],"defaultLanguage":"pl-PL",
+              "values":{"pl-PL":"Rozruch","en-US":"Start"}}]}
+            """
+        );
+        using var preview = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.Equal(initialManifest, File.ReadAllBytes(manifest));
+        Assert.False(File.Exists(Path.Combine(project, companionPath)));
+
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        using var saved = JsonDocument.Parse(File.ReadAllBytes(manifest));
+        Assert.Equal(
+            new[] { "pl-PL", "en-US" },
+            saved
+                .RootElement.GetProperty("languages")
+                .EnumerateArray()
+                .Select(value => value.GetString())
+        );
+        Assert.Contains(
+            saved.RootElement.GetProperty("contents").GetProperty("sources").EnumerateArray(),
+            value => value.GetString() == companionPath
+        );
+        Assert.Contains("Rozruch", File.ReadAllText(Path.Combine(project, companionPath)));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.Equal(initialManifest, File.ReadAllBytes(manifest));
+        Assert.False(File.Exists(Path.Combine(project, companionPath)));
+    }
+
+    [Fact]
+    public async Task FirstCheckboxCompanionUsesEveryCapturedProjectLanguage()
+    {
+        var bundle = CreateFixtureBundle();
+        var manifest = Path.Combine(bundle, "bundle.json");
+        var contents = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
+        contents["languages"] = new JsonArray("en-US", "pl-PL");
+        File.WriteAllText(manifest, contents.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "BilingualControls.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        var batch = Path.Combine(_root.FullName, "create-checkbox.json");
+        File.WriteAllText(
+            batch,
+            """
+            {"screen":"Test","operations":[{"op":"addItem","type":"HmiCheckBoxGroup","name":"Choices"}]}
+            """
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", batch);
+        var companion = File.ReadAllText(
+            Path.Combine(
+                project,
+                "source",
+                SourcePath[..^".hmi.yml".Length] + ".TextLibrary.hmi.yml"
+            )
+        );
+        Assert.Contains("pl-PL", companion);
+        Assert.Contains("Tekst 1", companion);
+        Assert.Contains("Tekst 2", companion);
+        Assert.Contains("Tekst 3", companion);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FirstLocalizedCompanionRejectsAnUncapturedProjectLanguage(bool seedLanguages)
+    {
+        var bundle = CreateFixtureBundle();
+        var manifest = Path.Combine(bundle, "bundle.json");
+        var contents = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
+        contents["languages"] = new JsonArray("en-US", "pl-PL");
+        File.WriteAllText(manifest, contents.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "Bilingual.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        var projectManifest = Path.Combine(project, "bundle.json");
+        var initialManifest = File.ReadAllBytes(projectManifest);
+        var operations = new Dictionary<string, object>
+        {
+            ["op"] = "setItemTexts",
+            ["item"] = "Start",
+            ["values"] = new Dictionary<string, string>
+            {
+                ["en-US"] = "Start",
+                ["de-DE"] = "Starten",
+            },
+        };
+        if (seedLanguages)
+        {
+            operations["languages"] = new[] { "en-US", "de-DE" };
+            operations["defaultLanguage"] = "en-US";
+        }
+
+        var batch = Path.Combine(_root.FullName, "uncaptured-language.json");
+        File.WriteAllText(
+            batch,
+            JsonSerializer.Serialize(new { screen = "Test", operations = new[] { operations } })
+        );
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", batch);
+        Assert.Equal("unknown_localized_language", ErrorCode(rejected));
+        Assert.Equal(initialManifest, File.ReadAllBytes(projectManifest));
+        Assert.Equal(Source, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+        var companionPath = "source/" + SourcePath[..^".hmi.yml".Length] + ".TextLibrary.hmi.yml";
+        Assert.False(File.Exists(Path.Combine(project, companionPath)));
+    }
+
+    [Theory]
+    [InlineData("Graphic")]
+    [InlineData("AlternateGraphic")]
+    public async Task TypedGraphicsRequireOneRetainedPathForTheCapturedName(string property)
+    {
+        var bundle = CreateFixtureBundle();
+        var graphics = Directory.CreateDirectory(Path.Combine(bundle, "graphics"));
+        File.WriteAllText(
+            Path.Combine(graphics.FullName, "index.json"),
+            """{"graphics":[{"name":"Pump","file":"graphics/pump.svg"}]}"""
+        );
+        File.WriteAllText(
+            Path.Combine(graphics.FullName, "pump.svg"),
+            """<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"""
+        );
+        var manifest = Path.Combine(bundle, "bundle.json");
+        var contents = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
+        contents["schemaVersion"] = "0.3";
+        contents["contents"]!["graphics"] = "graphics/index.json";
+        File.WriteAllText(manifest, contents.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "Graphics.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        var ops = Path.Combine(_root.FullName, "graphics.json");
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch("Missing");
+        using var missing = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("graphic_not_found", ErrorCode(missing));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch("Pump");
+        var index = Path.Combine(project, "graphics/index.json");
+        var asset = Path.Combine(project, "graphics/pump.svg");
+        var image = File.ReadAllText(asset);
+        File.Delete(asset);
+        using var removed = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("graphic_not_found", ErrorCode(removed));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        File.WriteAllText(asset, image);
+        File.WriteAllText(
+            index,
+            """
+            {"graphics":[{"name":"Pump","file":"graphics/pump.svg"},
+            {"name":"Pump","file":"graphics/another.svg"}]}
+            """
+        );
+        using var ambiguous = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("graphic_not_found", ErrorCode(ambiguous));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        File.WriteAllText(
+            index,
+            """
+            {"graphics":[{"name":"Pump","file":"graphics/pump.svg"},
+            {"name":"Pump","file":"graphics/pump.svg"}]}
+            """
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("GraphicCollection.Pump", File.ReadAllText(source));
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$"""
+                {"screen":"Test","operations":[{"op":"setTypedProperty","item":"Start",
+                  "path":["{{property}}"],"value":"GraphicCollection.{{name}}"}]}
+                """
+            );
+    }
+
+    [Fact]
+    public async Task SingleBitBindingUsesTheCapturedTagWidth()
+    {
+        var (project, ops, _) = await CreateBindingProject(Source);
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch(16);
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_type_incompatible", ErrorCode(rejected));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch(15);
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("ConditionType: SingleBit", File.ReadAllText(source));
+
+        void WriteBatch(int bit) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[{"op":"setItemBinding","item":"Start","property":"Visible",
+                  "binding":{"kind":"bit","tag":"Flags","bit":{{{bit}}},"off":false,"on":true,"fallback":false}}]}
+                """
+            );
+    }
+
+    [Theory]
+    [InlineData("Unsigned32", "DInt", 1)]
+    [InlineData("Unsigned32", "LReal", 0)]
+    [InlineData("Signed64", "LReal", 1)]
+    public async Task RangeBindingChecksTheCapturedTagDomain(
+        string tag,
+        string inputType,
+        int exitCode
+    )
+    {
+        var (project, ops, _) = await CreateBindingProject(Source);
+        File.WriteAllText(
+            ops,
+            $$$"""
+            {"screen":"Test","operations":[{"op":"setItemBinding","item":"Start","property":"BackColor",
+              "binding":{"kind":"range","tag":"{{{tag}}}","inputType":"{{{inputType}}}",
+              "rows":[{"from":1,"to":5,"value":"0xFF00AA00"}],"fallback":"0xFF808080"}}]}
+            """
+        );
+        using var result = await Run(
+            exitCode,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops
+        );
+        var source = File.ReadAllText(Path.Combine(project, "source", SourcePath));
+        if (exitCode == 0)
+        {
+            Assert.Contains("ConditionType: Range", source);
+            Assert.Contains("From AS LReal", source);
+        }
+        else
+        {
+            Assert.Equal("tag_type_incompatible", ErrorCode(result));
+            Assert.Equal(Source, source);
+        }
+    }
+
+    [Fact]
+    public async Task ToggleStateBindingRequiresACapturedBool()
+    {
+        var toggleSource = Source
+            .Replace("HmiButton", "HmiToggleSwitch", StringComparison.Ordinal)
+            .Replace("Text: Start", "IsAlternateState: False", StringComparison.Ordinal);
+        var (project, ops, _) = await CreateBindingProject(toggleSource);
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch("Counter");
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_type_incompatible", ErrorCode(rejected));
+        Assert.Equal(toggleSource, File.ReadAllText(source));
+
+        WriteBatch("SwitchState");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("Tag: SwitchState", File.ReadAllText(source));
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[{"op":"setItemBinding","item":"Start","property":"IsAlternateState",
+                  "binding":{"kind":"tag","tag":"{{{name}}}"}}]}
+                """
+            );
+    }
+
+    [Fact]
+    public async Task RetargetingAnExistingToggleStateBindingAlsoRequiresACapturedBool()
+    {
+        const string existing =
+            "IsAlternateState: False\n"
+            + "            Dynamics:\n"
+            + "              IsAlternateState:\n"
+            + "                ObjectType: HmiTagDynamic\n"
+            + "                Tag: InitialSwitchState\n"
+            + "                Direction: biDirectional\n"
+            + "                Property: IsAlternateState";
+        var toggleSource = Source
+            .Replace("HmiButton", "HmiToggleSwitch", StringComparison.Ordinal)
+            .Replace("Text: Start", existing, StringComparison.Ordinal);
+        var (project, ops, _) = await CreateBindingProject(toggleSource);
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch("Counter");
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_type_incompatible", ErrorCode(rejected));
+        Assert.Equal(toggleSource, File.ReadAllText(source));
+
+        WriteBatch("SwitchState");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("Tag: SwitchState", File.ReadAllText(source));
+        Assert.DoesNotContain("InitialSwitchState", File.ReadAllText(source));
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$"""
+                {"screen":"Test","operations":[{"op":"bindTag","item":"Start",
+                  "property":"IsAlternateState","tag":"{{name}}"}]}
+                """
+            );
+    }
+
+    [Fact]
+    public async Task GraphicListBindingRequiresACapturedEngineeringNameOfTheRightKind()
+    {
+        var graphicSource = Source
+            .Replace(
+                "ObjectType: HmiButton",
+                "ObjectType: HmiGraphicView",
+                StringComparison.Ordinal
+            )
+            .Replace("Text: Start", "Graphic: GraphicCollection.Initial", StringComparison.Ordinal);
+        var (project, ops, _) = await CreateBindingProject(graphicSource);
+        var source = Path.Combine(project, "source", SourcePath);
+        foreach (var name in new[] { "Messages", "list-27", "list-5-27" })
+        {
+            WriteBatch(name);
+            using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+            Assert.Equal("list_not_found", ErrorCode(rejected));
+            Assert.Equal(graphicSource, File.ReadAllText(source));
+        }
+
+        WriteBatch("Icons");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("@Default.Icons", File.ReadAllText(source));
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[{"op":"setItemBinding","item":"Start","property":"Graphic",
+                  "binding":{"kind":"graphicList","tag":"Flags","list":"@Default.{{{name}}}"}}]}
+                """
+            );
+    }
+
+    [Fact]
+    public async Task NewFaceplateBindingUsesTheActualDefinitionAndTheExactCapturedTagType()
+    {
+        var (project, ops, view) = await CreateBindingProject(Source);
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch("Speed", "Flags");
+        using var wrongType = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_type_incompatible", ErrorCode(wrongType));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch("Absent", "Counter");
+        using var wrongPort = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("faceplate_interface_not_found", ErrorCode(wrongPort));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch("Speed", "Counter");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("Tag: Counter", File.ReadAllText(source));
+        Assert.Contains("faceplates/Motor/definition.json", File.ReadAllText(view));
+
+        void WriteBatch(string port, string tag) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[
+                  {"op":"addItem","type":"HmiFaceplateContainer","name":"Placed",
+                    "set":{"ContainedType":"Motor_V_1_0","Width":160,"Height":100}},
+                  {"op":"setFaceplateInterface","item":"Placed","interfaceName":"{{{port}}}",
+                    "assignment":{"kind":"simple","dataType":"Int","value":2,"tag":"{{{tag}}}"}}]}
+                """
+            );
+    }
+
+    [Fact]
+    public async Task PropertyScriptCompanionIsPublishedWithTheViewAndRemovedByUndo()
+    {
+        var rectangle = Source
+            .Replace("HmiButton", "HmiRectangle", StringComparison.Ordinal)
+            .Replace("Text: Start", "BackColor: Gray", StringComparison.Ordinal);
+        var (project, _, ops, view) = await CreateProject(rectangle);
+        var manifest = Path.Combine(project, "bundle.json");
+        var source = Path.Combine(project, "source", SourcePath);
+        var module = "source/" + SourcePath[..^".hmi.yml".Length] + ".VirtualTriggerModule.hmi.js";
+        var originalManifest = File.ReadAllBytes(manifest);
+        var originalView = File.ReadAllBytes(view);
+        File.WriteAllText(ops, PropertyScript);
+
+        using var preview = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.False(File.Exists(Path.Combine(project, module)));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains(applied.RootElement.GetProperty("changed").EnumerateArray(), path =>
+            path.GetString() == module
+        );
+        Assert.Contains(module, File.ReadAllText(manifest));
+        Assert.Contains("return 0xFFAABBCC;", File.ReadAllText(Path.Combine(project, module)));
+        Assert.Contains("Test.screen.VirtualTriggerModule.hmi.js", File.ReadAllText(source));
+        Assert.Contains("HmiScriptDynamic", File.ReadAllText(view));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.False(File.Exists(Path.Combine(project, module)));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+        Assert.Equal(originalView, File.ReadAllBytes(view));
+        Assert.Equal(rectangle, File.ReadAllText(source));
+    }
+
+    [Fact]
+    public async Task StandalonePropertyScriptKeepsTheCapturedTriggerBomAndExistingExports()
+    {
+        var source = Path.Combine(_root.FullName, "Captured.screen.hmi.yml");
+        const string moduleName = "Captured.screen.VirtualTriggerModule.hmi.js";
+        var module = Path.Combine(_root.FullName, moduleName);
+        var output = Path.Combine(_root.FullName, "out");
+        var ops = Path.Combine(_root.FullName, "property.json");
+        const string declaration =
+            "    ScriptModules:\n"
+            + "      VirtualTriggerModule:\n"
+            + "        ObjectType: HmiScriptModule\n"
+            + "        ScriptFile: "
+            + moduleName
+            + "\n";
+        File.WriteAllText(
+            source,
+            Source
+                .Replace("HmiButton", "HmiRectangle", StringComparison.Ordinal)
+                .Replace("Text: Start", "BackColor: Gray", StringComparison.Ordinal)
+                .Replace("    Layers:", declaration + "    Layers:", StringComparison.Ordinal)
+        );
+        byte[] existingModule =
+        [
+            .. Encoding.UTF8.Preamble,
+            .. Encoding.UTF8.GetBytes(
+                "export function Existing(item, triggerDataSet) { return true; }\r\n"
+            ),
+        ];
+        File.WriteAllBytes(module, existingModule);
+        File.WriteAllText(ops, PropertyScript);
+
+        using var applied = await Run(
+            0,
+            "edit screen-file",
+            "edit",
+            "screen-file",
+            source,
+            "--ops",
+            ops,
+            "--out",
+            output
+        );
+        Assert.Equal(existingModule, File.ReadAllBytes(module));
+        var authored = File.ReadAllBytes(Path.Combine(output, moduleName));
+        Assert.True(authored.AsSpan().StartsWith(existingModule));
+        Assert.Contains("return 0xFFAABBCC;", Encoding.UTF8.GetString(authored));
+        Assert.Contains(
+            "Captured.screen.VirtualTriggerModule.hmi.js",
+            File.ReadAllText(Path.Combine(output, Path.GetFileName(source)))
+        );
+    }
+
+    [Fact]
+    public async Task ReadyTagActionRequiresAnUnambiguousCapturedTagOnTheScreenDevice()
+    {
+        var (project, ops, _) = await CreateBindingProject(Source);
+        var source = Path.Combine(project, "source", SourcePath);
+        var module = source[..^".hmi.yml".Length] + ".VirtualEventModule.hmi.js";
+        WriteBatch("Uncaptured");
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_not_found", ErrorCode(rejected));
+        Assert.False(File.Exists(module));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch("Counter");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains(
+            """HMIRuntime.Tags.SysFct.SetTagValue("Counter", 4);""",
+            File.ReadAllText(module)
+        );
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[{"op":"setEvent","item":"Start","event":"Tapped",
+                  "action":{"kind":"setTag","tag":"{{{name}}}","value":4}}]}
+                """
+            );
     }
 
     [Fact]
@@ -381,7 +1285,12 @@ public sealed class CliEditorProjectTests : IDisposable
         Assert.False(Directory.Exists(destination));
 
         File.WriteAllText(targetScreen, Source);
-        EditorImportPlanSession.Approve(review, choices, destination);
+        var receipt = EditorImportPlanSession.Approve(
+            review,
+            choices,
+            destination,
+            EditorProjectSnapshot.Open(project)
+        );
         Assert.Equal(Source, File.ReadAllText(Path.Combine(destination, "backup", SourcePath)));
         Assert.Equal(
             Source.Replace("Left: 12", "Left: 40", StringComparison.Ordinal),
@@ -389,6 +1298,11 @@ public sealed class CliEditorProjectTests : IDisposable
         );
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(destination, "workspace")));
         Assert.True(File.Exists(Path.Combine(destination, "instructions.txt")));
+        var planBytes = File.ReadAllBytes(Path.Combine(destination, "plan.json"));
+        using var published = JsonDocument.Parse(planBytes);
+        Assert.Equal(published.RootElement.GetProperty("planId").GetString(), receipt.PlanId);
+        Assert.NotEqual(review.Review.PlanId, receipt.PlanId);
+        Assert.Equal(VciImportFileHashes.Digest(planBytes), receipt.PlanDigest);
         Assert.Throws<IOException>(() =>
             EditorImportPlanSession.Approve(review, choices, destination)
         );
@@ -680,12 +1594,120 @@ public sealed class CliEditorProjectTests : IDisposable
         return bundle;
     }
 
-    private async Task<(string Project, string Input, string Ops, string View)> CreateProject()
+    private async Task<(string Project, string Ops, string View)> CreateBindingProject(
+        string source
+    )
+    {
+        var bundle = CreateFixtureBundle(source);
+        const string tags = "source/Station/Panel/HMI tags/Captured.hmi.yml";
+        const string faceplatePath = "faceplates/Motor/definition.json";
+        Write(
+            tags,
+            """
+            #Version: 2.0
+            TagTables:
+              Captured:
+                ObjectType: HmiTagTable
+                SimpleTags:
+                  Flags:
+                    ObjectType: HmiSimpleTag
+                    DataType: Word
+                  Counter:
+                    ObjectType: HmiSimpleTag
+                    DataType: Int
+                  InitialSwitchState:
+                    ObjectType: HmiSimpleTag
+                    DataType: Bool
+                  SwitchState:
+                    ObjectType: HmiSimpleTag
+                    DataType: Bool
+                  Unsigned32:
+                    ObjectType: HmiSimpleTag
+                    DataType: UDInt
+                  Signed64:
+                    ObjectType: HmiSimpleTag
+                    DataType: LInt
+            """
+        );
+        Write(
+            faceplatePath,
+            """
+            {"type":"Motor","version":"1.0","compiledName":"Motor_V_1_0",
+            "interface":[{"$type":"VCS20FaceplateProperty","name":"Speed","dataType":"Int"}]}
+            """
+        );
+        Write("graphics/index.json", """{"graphics":[]}""");
+        Write(
+            "lists/index.json",
+            """
+            {"schemaVersion":"0.4","textLists":{"Messages":{"mode":"value","entries":[]}},
+              "graphicLists":{"Icons":{"mode":"bit","entries":[]},
+                "list-27":{"id":27,"mode":"bit","entries":[]},
+                "list-5-27":{"id":27,"objectId":5,"mode":"bit","entries":[]}}}
+            """
+        );
+        var definition = Path.Combine(bundle, faceplatePath);
+        var digest = FaceplatePackage
+            .Read(
+                new FaceplateFileReader(),
+                Path.GetDirectoryName(definition)!,
+                File.ReadAllBytes(definition),
+                null,
+                null,
+                requireViewerDefinition: true
+            )
+            .ContentHash;
+        var manifestPath = Path.Combine(bundle, "bundle.json");
+        var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+        manifest["schemaVersion"] = "0.4";
+        var contents = manifest["contents"]!.AsObject();
+        contents["resources"] = new JsonArray(tags);
+        contents["graphics"] = "graphics/index.json";
+        contents["lists"] = "lists/index.json";
+        contents["faceplates"] = new JsonArray(
+            new JsonObject
+            {
+                ["type"] = "Motor",
+                ["version"] = "1.0",
+                ["containedType"] = "Motor_V_1_0",
+                ["path"] = faceplatePath,
+                ["contentHash"] = digest,
+            }
+        );
+        File.WriteAllText(manifestPath, manifest.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "Bindings.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        return (
+            project,
+            Path.Combine(_root.FullName, "binding.json"),
+            Assert.Single(Directory.EnumerateFiles(Path.Combine(project, "screens")))
+        );
+
+        void Write(string relative, string data)
+        {
+            var path = Path.Combine(bundle, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, data);
+        }
+    }
+
+    private async Task<(string Project, string Input, string Ops, string View)> CreateProject(
+        string source = Source
+    )
     {
         var workspace = _root.CreateSubdirectory("export");
         var input = Path.Combine(workspace.FullName, SourcePath);
         Directory.CreateDirectory(Path.GetDirectoryName(input)!);
-        File.WriteAllText(input, Source);
+        File.WriteAllText(input, source);
         var project = Path.Combine(_root.FullName, "Test.deifinu");
         var ops = Path.Combine(_root.FullName, "batch.json");
         File.WriteAllText(ops, Operations);

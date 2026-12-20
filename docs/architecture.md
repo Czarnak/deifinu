@@ -449,9 +449,40 @@ Object operations include `addItem` (`type`, `name`, optional `layer`, `set` and
 `copyItem` and `renameItem` (`item`, `name`), `deleteItem` (`item`), `orderItem` (`item`, zero-based `index`
 from back to front), `createLayer` (`index`), `setLayerVisibility` (`layer`, `visible`), `moveItemToLayer`
 (`item`, `toLayer`), `groupItems` (`items`, `name`) and `ungroupItem` (`item`). A target can specify its
-`layer` when a name is ambiguous. `setEvent` takes an `item`, an `event`, and an `action` for screen
-navigation, a handler body or an existing exported function. Use a null action to remove a binding.
-Some event signatures require an existing exported function.
+`layer` when a name is ambiguous. `setEvent` can bind a screen navigation or tag action, a JavaScript
+body, or an existing exported function. Use a null action to remove a binding. `setPropertyScript`
+stores an Automatic property handler in the screen's virtual trigger companion. Both companion
+writers preserve existing exports.
+
+Editable projects keep script approvals in the local profile, scoped to the project and the exact
+reviewed sources and bindings. Run can isolate a handler authored in the app when it has no module
+dependencies. The isolated session loads only the exact authored declarations and their matching
+bindings. Running other project scripts requires review when the project has no approval for the
+current sources and bindings.
+
+`moveItemBy` translates an object by integer `dx` and `dy` in its parent coordinate system.
+`resizeItem` takes `width` and `height` in the object's unrotated coordinate system, with optional
+`dx` and `dy` to move its origin. The editor uses these operations for pointer and keyboard changes.
+Arrow keys move by one pixel, Shift with an arrow moves by one grid step, and Ctrl with an arrow resizes.
+
+`setItemPoints` replaces the local coordinates of a line, polyline or polygon. Its `points` array
+uses integer `x` and `y` values and leaves the object's origin in place. `pasteItems` takes a target
+`layer` and a clipboard payload with the source screen, its YAML, the selected objects, and any
+referenced text or font companions. Paste preserves tag bindings and remaps local library entries.
+The editor constrains paste to screens in the same project and HMI device.
+
+`setTypedProperty` validates a catalogue property by its VCI `path` and scalar `value`. Graphic names
+must resolve to an unambiguous retained image in the project. `setItemTexts` and `setItemFonts` take a
+`values` map keyed by culture and preserve unedited translations. Fonts use the captured VCI fields
+for family, size, italic, underline, strikeout and weight. A first localized edit initializes the language
+list for a project that has no captured languages.
+
+`setItemBinding` attaches a captured tag to an object property. Its `binding.kind` selects
+a direct tag, finite range, single bit, text list, or graphic list. Range rows use integer or real
+bounds and color values. Single-bit rows use colors or Boolean values and take an explicit fallback.
+Project edits check the tag on the destination HMI device and resolve lists by kind.
+Place a captured faceplate with `addItem` and its `ContainedType`, then use `setFaceplateInterface`
+to set a supported scalar value or bind a compatible captured tag.
 
 `project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]` creates a new editable
 folder. It keeps the viewer's bundle format and stores the original export under `.editor/baseline/`.
@@ -467,7 +498,9 @@ the existing bundle picker.
 Run each screen operation in its own batch. `createScreen` takes `name`, `width` and `height`.
 `copyScreen` takes a source `screen` and a new `name`. Both accept an optional relative `directory`
 under a device's `Screens` tree. Only screens created or copied in Deifinu accept `renameScreen`
-(`screen`, `name`) and `deleteScreen` (`screen`). A rename retains the viewer path. Use
+(`screen`, `name`) and `deleteScreen` (`screen`). A rename retains the viewer path. The
+`setScreenProperties` operation takes any combination of `width`, `height` and `background`.
+The editor and CLI use the same screen rules and generate a new view after each edit. Use
 `edit undo <project.deifinu>` to restore the previous batch. Undo checks the versions of changed and
 guarded files before writing. It retains up to 50 batches within a 64 MiB history.
 
@@ -482,9 +515,13 @@ the screen and text that does not fit its box. The command renders a project sna
 desktop viewer components in an isolated WebView2 window. The desktop application must be installed
 alongside the CLI.
 
-Project commands coordinate through a folder lock. An interrupted write is recovered when a project
-command next opens the folder. The existing viewer can read intermediate files if it opens the folder
-while a write is in progress.
+The desktop editor and CLI share a folder lock. The editor saves against the file versions it opened.
+An interrupted desktop or CLI write is recovered the next time either opens the project. The editor's
+unsaved recovery copy is stored in the viewer profile and can be restored against the same project
+revision. Deifinu Web can export an editable project ZIP. Chrome and Edge also support saving to a
+selected folder, with disk version checks before writing. Browser writes use the browser's file API,
+which provides file-level operations and coordinates browser tabs through Web Locks.
+Export a project ZIP from the browser when a rename or deletion removes an existing project file.
 
 `describe item-type HmiButton` returns the same element catalogue that the screen inspector uses.
 The catalogue targets WinCC Unified PC Runtime engineered in TIA Portal V21.1. It reports known

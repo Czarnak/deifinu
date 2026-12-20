@@ -107,6 +107,57 @@ public sealed class CliScreenFileTests : IDisposable
         Assert.Equal("invalid_arguments", ErrorCode(report));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StandaloneSeriesPreviewsUnboundItemsAndRejectsTagChanges(bool tagged)
+    {
+        var rules = tagged ? """[{"from":"OriginalMotor","pattern":"Motor{n}"}]""" : "[]";
+        var (input, _, ops, destination) = Prepare(
+            $$"""
+            {"screen":"Test","operations":[{"op":"duplicateSeries","item":"Button","layer":"Layer_0",
+              "namePattern":"Button{n}","start":1,"count":2,"padding":2,"dx":20,"dy":0,"tagRules":{{rules}}}]}
+            """
+        );
+        if (tagged)
+        {
+            const string binding = """
+                            Dynamics:
+                              Visible:
+                                ObjectType: HmiTagDynamic
+                                Tag: OriginalMotor
+                                Direction: Read
+                                Property: Visible
+                """;
+            File.WriteAllBytes(input, Utf8WithBom(Source + "\n" + binding));
+            using var refused = await Run(1, input, "--ops", ops, "--out", destination);
+            Assert.Equal("series_tags_require_project", ErrorCode(refused));
+            Assert.False(Directory.Exists(destination));
+            Assert.Equal(Utf8WithBom(Source + "\n" + binding), File.ReadAllBytes(input));
+            return;
+        }
+
+        using var preview = await Run(0, input, "--ops", ops, "--dry-run");
+        var rows = preview
+            .RootElement.GetProperty("data")
+            .GetProperty("seriesPreview")
+            .EnumerateArray();
+        Assert.Collection(
+            rows,
+            first =>
+            {
+                Assert.Equal("Button01", first.GetProperty("name").GetString());
+                Assert.Equal(20, first.GetProperty("dx").GetInt32());
+            },
+            second =>
+            {
+                Assert.Equal("Button02", second.GetProperty("name").GetString());
+                Assert.Equal(40, second.GetProperty("dx").GetInt32());
+            }
+        );
+        Assert.Equal(Utf8WithBom(Source), File.ReadAllBytes(input));
+    }
+
     private (string Input, string Library, string Ops, string Destination) Prepare(string batch)
     {
         var input = Path.Combine(_root.FullName, ScreenFile);

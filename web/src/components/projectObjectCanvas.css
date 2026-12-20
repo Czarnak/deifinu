@@ -1,0 +1,104 @@
+.project-canvas__toolbar {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  margin-bottom: 0.6rem;
+}
+
+.project-canvas__toolbar output {
+  min-width: 3.75rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.project-canvas__toolbar button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--accent-soft);
+  outline: 1px solid var(--accent);
+}
+
+.project-canvas__frame {
+  position: relative;
+  display: flex;
+  flex: 1 1 25rem;
+  min-height: 25rem;
+  max-height: 65vh;
+  overflow: auto;
+  padding: 12px;
+  background: var(--surface-muted, #f1f5f9);
+  border: 1px solid var(--border);
+  touch-action: none;
+  user-select: none;
+}
+
+.project-canvas__frame[data-pan="true"] {
+  cursor: grab;
+}
+
+.project-canvas__frame[data-pan="true"]:active {
+  cursor: grabbing;
+}
+
+.project-canvas__frame[data-place="true"] .project-canvas__pixels {
+  cursor: crosshair;
+}
+
+.project-canvas__stage {
+  position: relative;
+  flex: none;
+  margin: auto;
+}
+
+.project-canvas__pixels {
+  position: relative;
+  transform-origin: top left;
+}
+
+.project-canvas__pixels .render-item--selected {
+  outline: none;
+}
+
+.project-canvas__selection,
+.project-canvas__ghost,
+.project-canvas__resize,
+.project-canvas__point,
+.project-canvas__point-guide {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+}
+
+.project-canvas__selection,
+.project-canvas__ghost {
+  border-style: solid;
+  border-color: var(--accent);
+  transform-origin: top left;
+  pointer-events: none;
+}
+
+.project-canvas__ghost {
+  border-style: dashed;
+}
+
+.project-canvas__resize,
+.project-canvas__point {
+  background: var(--surface);
+  border-style: solid;
+  border-color: var(--accent);
+  transform: translate(-50%, -50%);
+}
+
+.project-canvas__resize {
+  cursor: nwse-resize;
+}
+
+.project-canvas__point {
+  border-radius: 50%;
+  cursor: move;
+}
+
+.project-canvas__point-guide {
+  background-color: var(--accent);
+  transform-origin: left center;
+  pointer-events: none;
+}

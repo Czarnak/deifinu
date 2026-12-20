@@ -81,6 +81,45 @@ const body = `export async function Start_OnTapped(item) {
 const withCompanions = { source: authored, textLibrary: text, fontLibrary: font, eventModule: body };
 
 describe("semantic SIMATIC SD import verification", () => {
+  it("equates measured case and color spelling changes in basic control readback", () => {
+    const source = screen(`    Layers:
+      Layer_0:
+        ObjectType: HmiLayerPart
+        Items:
+          Switch:
+            ObjectType: HmiToggleSwitch
+            IsAlternateState: true
+            AlternateBackColor: '#2e8b57'
+          Bar:
+            ObjectType: HmiBar
+            ScaleForeColor: '#191970'
+            Thresholds:
+              Maximum_1:
+                ObjectType: HmiThresholdPart
+                Enable: false
+          Slider:
+            ObjectType: HmiSlider
+            ShowValue: true
+            ThumbBackColor: '#4682b4'
+          Options:
+            ObjectType: HmiCheckBoxGroup
+            SelectionItems:
+              SelectionItems_0:
+                ObjectType: HmiSelectionItemPart
+                IsSelected: true
+          Clock:
+            ObjectType: HmiClock
+            ShowDate: true
+            ShowSeconds: false
+            DialBackColor: '#f5f5dc'
+`);
+    const actual = source.replaceAll(": true", ": True").replaceAll(": false", ": False")
+      .replace("'#2e8b57'", "SeaGreen").replace("'#191970'", "MidnightBlue")
+      .replace("'#4682b4'", "SteelBlue").replace("'#f5f5dc'", "Beige");
+    expect(verifyScreenImport({ source }, { source: actual }).equal).toBe(true);
+    expect(verifyScreenImport({ source }, { source: actual.replace("IsSelected: True", "IsSelected: False") }).equal).toBe(false);
+  });
+
   it("ignores mapping ordering, measured equivalent colour spellings and new empty layers", () => {
     const reexport = screen(`    Layers:
       Layer_5:

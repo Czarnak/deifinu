@@ -14,6 +14,7 @@ internal enum HostRestartBlocker
     HostClosed,
     RestartInProgress,
     HostOperation,
+    EditorUnsaved,
     TiaOperation,
     TiaAttached,
     WorkerActive,
@@ -32,18 +33,24 @@ public sealed class HostBridge(
     DiagnosticsBridge? diagnostics = null,
     TemporaryWorkspaceStore? workspaces = null,
     Func<DoctorCheck>? checkRdf2Xml = null,
-    Func<bool>? openOfflineHelp = null
+    Func<bool>? openOfflineHelp = null,
+    EditorDesktopOptions? editorOptions = null
 ) : IDisposable
 {
     internal const string CheckRdf2XmlMethod = "host.doctor.rdf2xml";
     internal const string CheckTiaIntegrationMethod = "host.readiness.checkTia";
     internal const string CancelTiaIntegrationMethod = "host.readiness.cancelTia";
     internal const string OfflineHelpMethod = "host.help.offline";
+    internal const string EditorDirtyMethod = "host.editor.dirty";
     private const int PendingTiaCancellationsLimit = 16;
 
     private readonly VciSessionBridge? _vci = pickVciWorkspace is null
         ? null
         : new VciSessionBridge(pickVciWorkspace, vciOptions, workspaces);
+
+    private readonly EditorProjectBridge? _editor = editorOptions is null
+        ? null
+        : new EditorProjectBridge(editorOptions, workspaces ?? TemporaryWorkspaceStore.Default);
 
     private readonly object _workspaceGate = new();
     private readonly Queue<string> _pendingTiaCancellations = new();
@@ -53,7 +60,19 @@ public sealed class HostBridge(
     private int _activeHostRequests;
     private int _activeTiaRequests;
     private bool _restartReserved;
+    private bool _editorDirty;
     private bool _disposed;
+
+    internal bool HasUnsavedEditorChanges
+    {
+        get
+        {
+            lock (_workspaceGate)
+            {
+                return _editorDirty;
+            }
+        }
+    }
 
     /// <summary>
     /// "Read from TIA" needs the worker and a VCI session to open the export in. Created on first use, so the
@@ -144,6 +163,32 @@ public sealed class HostBridge(
                     DesktopText.Get("DesktopRestartReserved")
                 );
             }
+            if (request.Method == EditorDirtyMethod && _editor is not null)
+            {
+                if (
+                    request.Params is not { ValueKind: JsonValueKind.Object } parameters
+                    || !parameters.TryGetProperty("dirty", out var dirty)
+                    || dirty.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                )
+                {
+                    return RpcResponse.Failure(
+                        request.Id,
+                        ErrorCodes.InvalidRequest,
+                        DesktopText.Get("EditorDirtyParameters")
+                    );
+                }
+
+                _editorDirty = dirty.GetBoolean();
+                return RpcResponse.Success(request.Id, new { dirty = _editorDirty });
+            }
+            if (_editorDirty && EditorProjectBridge.IsImportPlanMethod(request.Method))
+            {
+                return RpcResponse.Failure(
+                    request.Id,
+                    "editor_project_unsaved",
+                    "Save the editable project before exporting it to TIA Portal."
+                );
+            }
             if (changesWorkspace && _workspaceBusy)
             {
                 return RpcResponse.Failure(
@@ -172,7 +217,7 @@ public sealed class HostBridge(
 
         try
         {
-            if (changesWorkspace && !tiaRequest)
+            if (changesWorkspace && !tiaRequest && !EditorProjectBridge.Handles(request.Method))
             {
                 _tia?.RefreshStatus();
             }
@@ -196,6 +241,8 @@ public sealed class HostBridge(
                 _ when diagnostics is not null
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
+                _ when _editor is not null && EditorProjectBridge.Handles(request.Method) =>
+                    _editor.Handle(request),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
                 HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
                     _vci.PickCompiledGraphicsFolder(request),
@@ -433,6 +480,10 @@ public sealed class HostBridge(
             {
                 return (null, HostRestartBlocker.HostOperation);
             }
+            if (_editorDirty)
+            {
+                return (null, HostRestartBlocker.EditorUnsaved);
+            }
             _restartReserved = true;
             tia = _tia;
         }
@@ -516,7 +567,13 @@ public sealed class HostBridge(
                 or HostMethods.ChooseFaceplateContent
                 or HostMethods.TiaAttach
                 or HostMethods.TiaRead
-                or HostMethods.TiaDisconnect;
+                or HostMethods.TiaDisconnect
+                or EditorProjectBridge.OpenMethod
+                or EditorProjectBridge.CreateMethod
+                or EditorProjectBridge.SaveMethod
+                or EditorProjectBridge.PickImportTargetMethod
+                or EditorProjectBridge.ReviewImportMethod
+                or EditorProjectBridge.PickImportComparisonMethod;
 
     private HostInfoResult Info() =>
         new()

@@ -1,23 +1,27 @@
 import { isMap, isPair, isScalar, parseDocument, visit, type Pair, type Scalar, type YAMLMap } from "yaml";
-import { getItemDescription, type ItemProperty } from "./catalogue";
+import { getItemDescription, supportsItemCreation, supportsItemGeometry, type ItemProperty } from "./catalogue";
 import { pcRuntimeCreationValues } from "./catalogue/pcRuntimeDefaults";
+import { defaultCheckboxSelections, defaultThresholdParts, hasNumericControlValue, numericControlValue, type ControlLanguageProfile } from "./controlParts";
+import { editFaceplateInterface, type SetFaceplateInterfaceOperation } from "./faceplateInterfaceEdits";
+import { appendFlowProperty } from "./flowYaml";
 import { validResourceReference, validateTiaName } from "./importDiagnostics";
+import { editItemBinding } from "./itemBindings";
+import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } from "./itemClipboard";
+import { editItemGeometry } from "./itemGeometryEdits";
+import { duplicateItemSeries, type DuplicateSeriesOperation } from "./itemSeries";
+import { editPropertyScript, type SetPropertyScriptOperation } from "./itemPropertyScripts";
+import { editLocalizedItem, readLocalizedLanguageProfile, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
 import { writeItemEvent } from "./objectEvents";
 import { ObjectText } from "./objectText";
 import { localGeometry } from "./projection/geometry";
 import { decimal } from "./projection/yaml";
-import type { ScreenEditResult } from "./screenEdits";
+import type { ScreenEditResult, ScreenSourceFiles as ScreenFiles } from "./screenEdits";
 import { sourceDocument, type EditValue } from "./sourcePatches";
 import { entry, mapAt, reject, scalarAt, StructuralEditError, StructuralYaml } from "./structuralYaml";
+import { editTypedProperty, normalizeTypedFlags, normalizeVciColor } from "./typedProperties";
 
 export { isObjectOperation, isObjectOperationName, parseObjectOperation, type ObjectEditOperation } from "./objectEditOperations";
-
-interface ScreenFiles {
-  source: string;
-  textLibrary?: string;
-  eventModule?: string;
-}
 
 interface LocatedItem {
   name: string;
@@ -35,11 +39,6 @@ const centered = new Set([
   "HmiCircle", "HmiEllipse", "HmiCircularArc", "HmiEllipticalArc", "HmiCircleSegment", "HmiEllipseSegment",
 ]);
 const measuredCreation: Readonly<Record<string, Record<string, number>>> = pcRuntimeCreationValues;
-const thresholdColors = {
-  Maximum: "0xFFD01200", Upper: "0xFFFFBC00", Normal: "0xFF249196",
-  Lower: "0xFF00A3F7", Minimum: "0xFF264D70",
-};
-
 function parseMapping(source: string): YAMLMap {
   const document = sourceDocument(source);
   if (document.errors.length || !isMap(document.contents)) return reject("invalid_screen_file", "The screen has invalid YAML.");
@@ -79,7 +78,7 @@ function findItem(items: readonly LocatedItem[], name: string, layer?: string): 
       matches.length ? `Several items are named ${name}. Supply its layer.` : `No item named ${name} exists in this location.`);
   }
   const item = matches[0]!;
-  if (!getItemDescription(item.type) || item.groupDepth > 1) {
+  if (!supportsItemGeometry(item.type) || item.groupDepth > 1) {
     return reject("locked_item", `${name} uses an unsupported object type or an unsupported nested group.`);
   }
   return item;
@@ -107,8 +106,8 @@ function descendants(all: readonly LocatedItem[], location: LocatedItem): Locate
 }
 
 function requireEditableChildren(children: readonly LocatedItem[]): void {
-  if (children.some((child) => child.groupDepth > 1 || !getItemDescription(child.type) || child.type === "HmiGroup")) {
-    return reject("locked_item", "A group contains an unknown object or a nested group.");
+  if (children.some((child) => child.groupDepth > 1 || !supportsItemGeometry(child.type) || child.type === "HmiGroup")) {
+    return reject("locked_item", "A group contains an unsupported object or a nested group.");
   }
 }
 
@@ -158,10 +157,12 @@ function valueMatches(property: ItemProperty, value: EditValue | readonly string
   }
 }
 
-function newItemFields(operation: Extract<ObjectEditOperation, { op: "addItem" }>, texts: ObjectText): object {
+function newItemFields(
+  operation: Extract<ObjectEditOperation, { op: "addItem" }>, texts: ObjectText, checkboxLanguages?: ControlLanguageProfile,
+): object {
   const { type } = operation;
   const description = getItemDescription(type);
-  if (!description || description.group !== "base" || type === "HmiGroup") {
+  if (!description || !supportsItemCreation(type)) {
     return reject("unsupported_item_creation", type === "HmiGroup" ?
       "Use groupItems to create a group containing at least two items." : `Creation is not available for ${type}.`);
   }
@@ -171,20 +172,28 @@ function newItemFields(operation: Extract<ObjectEditOperation, { op: "addItem" }
   };
   if (type === "HmiPolyline" || type === "HmiPolygon") fields.Points = ["0,0", "96,0", "96,48"];
   if (type === "HmiFaceplateContainer") fields.Adaption = "ScreenToWindow";
-  if (type === "HmiIOField") {
-    fields.Thresholds = Object.fromEntries(Object.entries(thresholdColors).map(([mode, Color]) => [
-      `${mode}_1`, { ObjectType: "HmiThresholdPart", Color, Enable: false, ThresholdMode: mode },
-    ]));
+  if (type === "HmiIOField" || hasNumericControlValue(type)) fields.Thresholds = defaultThresholdParts();
+  if (type === "HmiCheckBoxGroup") {
+    if (!checkboxLanguages) return reject("invalid_text_language", "The checkbox requires a language for its choices.", "SelectionItems");
+    fields.SelectionItems = defaultCheckboxSelections(texts, checkboxLanguages);
   }
   for (const [name, value] of Object.entries(operation.set ?? {})) {
     const property = description.properties.find((candidate) => candidate.vciPath.length === 1 && candidate.vciPath[0] === name);
-    if (!property || name === "Text" || name === "AlternateText" || !valueMatches(property, value)) {
+    if (!property || name === "Text" || name === "AlternateText") {
       return reject("invalid_item_property", `${name} cannot be set to that value when creating ${type}.`, name);
     }
-    if (["Width", "Height", "Radius", "RadiusX", "RadiusY"].includes(name) && Number(value) <= 0) {
+    let next: EditValue | readonly string[] | undefined;
+    if (hasNumericControlValue(type) && name === "ProcessValue") next = numericControlValue(value);
+    else if (description.group === "additional-control" && property.kind === "color") next = normalizeVciColor(value);
+    else if (property.kind === "flags" && typeof value === "string") next = normalizeTypedFlags(property.choices?.values ?? [], value);
+    else if (valueMatches(property, value)) next = value;
+    if (next === undefined) {
+      return reject("invalid_item_property", `${name} cannot be set to that value when creating ${type}.`, name);
+    }
+    if (["Width", "Height", "Radius", "RadiusX", "RadiusY"].includes(name) && Number(next) <= 0) {
       return reject("invalid_item_property", `${name} must be positive.`, name);
     }
-    fields[name] = value;
+    fields[name] = next;
   }
   if (type === "HmiFaceplateContainer" && !fields.ContainedType) {
     return reject("required_item_property", "Select an existing faceplate type.", "ContainedType");
@@ -265,7 +274,10 @@ function deletePatch(yaml: StructuralYaml, location: LocatedItem) {
 }
 
 /** Apply one structural operation without serializing unrelated VCI entries. */
-export function applyObjectOperation(files: ScreenFiles, screenName: string, operation: ObjectEditOperation, sourceStem = screenName): ScreenEditResult {
+export function applyObjectOperation(
+  files: ScreenFiles, screenName: string, operation: ObjectEditOperation, sourceStem = screenName,
+  projectLanguages?: readonly string[],
+): ScreenEditResult {
   try {
     const main = parseMapping(files.source);
     const screens = mapAt(main, "Screens");
@@ -277,13 +289,58 @@ export function applyObjectOperation(files: ScreenFiles, screenName: string, ope
     const layers = mapAt(screen, "Layers");
     if (!layers) return reject("invalid_screen_layers", "The screen does not have a Layers mapping.");
     const items = indexLayers(layers);
+    if (operation.op === "pasteItems") {
+      const result = pasteItems(files, yaml, layerAt(layers, operation.layer), items, operation.clipboard);
+      parseMapping(result.source);
+      if (result.textLibrary !== undefined && result.textLibrary !== files.textLibrary) parseMapping(result.textLibrary);
+      if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
+      return { ...result, diagnostics: [] };
+    }
+    if (operation.op === "duplicateSeries") {
+      const location = findItem(items, operation.item, operation.layer);
+      if (location.groupDepth) return reject("grouped_series_item", "Duplicate the whole group or choose a top-level screen item.");
+      const children = location.type === "HmiGroup" ? descendants(items, location) : [];
+      requireEditableChildren(children);
+      const result = duplicateItemSeries(files, yaml, location, children, items.map(({ name }) => name), operation);
+      parseMapping(result.source);
+      if (result.textLibrary !== undefined && result.textLibrary !== files.textLibrary) parseMapping(result.textLibrary);
+      if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
+      return { ...result, diagnostics: [] };
+    }
+    if (operation.op === "setItemTexts" || operation.op === "setItemFonts") {
+      const { item, type } = findItem(items, operation.item, operation.layer);
+      const result = editLocalizedItem(yaml, item, type, files, operation, projectLanguages);
+      parseMapping(result.source);
+      if (result.textLibrary !== undefined && result.textLibrary !== files.textLibrary) parseMapping(result.textLibrary);
+      if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
+      return { ...result, diagnostics: [] };
+    }
+    if (operation.op === "setFaceplateInterface") {
+      const { item, name, layer } = findItem(items, operation.item, operation.layer);
+      const result = editFaceplateInterface(yaml, item, name, layer, operation);
+      parseMapping(result.source);
+      return { ...files, source: result.source, faceplateBindings: [result.binding], diagnostics: [] };
+    }
+    if (operation.op === "setPropertyScript") {
+      const { item, type } = findItem(items, operation.item, operation.layer);
+      const result = editPropertyScript(yaml, screen, item, type, sourceStem, files.triggerModule, operation);
+      parseMapping(result.source);
+      return { ...files, ...result, diagnostics: [] };
+    }
     const texts = new ObjectText(files.textLibrary, files.source);
-    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation);
+    const seedLanguages = projectLanguages?.length ? projectLanguages : ["en-US"];
+    const checkboxLanguages = operation.op === "addItem" && operation.type === "HmiCheckBoxGroup"
+      ? readLocalizedLanguageProfile(files.textLibrary, "text") ?? readLocalizedLanguageProfile(files.fontLibrary, "font") ??
+        { languages: seedLanguages, defaultLanguage: seedLanguages[0]! }
+      : undefined;
+    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation, checkboxLanguages);
     parseMapping(updated.source);
     if (texts.source !== undefined && texts.source !== files.textLibrary) parseMapping(texts.source);
     return {
+      ...files,
       ...updated,
       ...(texts.source === undefined ? {} : { textLibrary: texts.source }),
+      ...(checkboxLanguages ? { localizedLanguages: checkboxLanguages.languages } : {}),
       diagnostics: [],
     };
   } catch (error) {
@@ -303,14 +360,24 @@ export function applyObjectOperation(files: ScreenFiles, screenName: string, ope
 
 function edit(
   yaml: StructuralYaml, screen: YAMLMap, sourceStem: string, layers: YAMLMap, all: readonly LocatedItem[],
-  texts: ObjectText, eventModule: string | undefined, operation: ObjectEditOperation,
+  texts: ObjectText, eventModule: string | undefined,
+  operation: Exclude<ObjectEditOperation,
+    { op: "pasteItems" } | DuplicateSeriesOperation | LocalizedItemOperation | SetFaceplateInterfaceOperation | SetPropertyScriptOperation>,
+  checkboxLanguages?: ControlLanguageProfile,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
   const names = all.map(({ name }) => name);
   if (operation.op === "addItem") {
     requireNewName(operation.name, names);
     const layer = layerAt(layers, operation.layer ?? "Layer_0");
-    const newFields = newItemFields(operation, texts);
+    const newFields = newItemFields(operation, texts, checkboxLanguages);
+    const items = mapAt(layer, "Items");
+    if (layer.flow || items?.flow) {
+      if (!items && layer.has("Items")) return reject("unsupported_yaml_layout", "The Items entry is not a mapping.");
+      return output(items
+        ? appendFlowProperty(yaml, items, operation.name, newFields)
+        : appendFlowProperty(yaml, layer, "Items", { [operation.name]: newFields }));
+    }
     const text = yaml.generate({ [operation.name]: newFields }, yaml.childIndent(layer, "Items"));
     return output(yaml.patch([yaml.appendTo(layer, "Items", text)]));
   }
@@ -344,6 +411,16 @@ function edit(
   }
   const location = findItem(all, operation.item, operation.layer);
   const children = location.type === "HmiGroup" ? descendants(all, location) : [];
+  requireEditableChildren(children);
+  if (operation.op === "moveItemBy" || operation.op === "resizeItem" || operation.op === "setItemPoints") {
+    return output(editItemGeometry(yaml, location.item, location.type, operation));
+  }
+  if (operation.op === "setTypedProperty") {
+    return output(editTypedProperty(yaml, location.item, location.type, operation));
+  }
+  if (operation.op === "setItemBinding") {
+    return output(editItemBinding(yaml, screen, location.item, location.type, operation));
+  }
   const itemNames = [location.name, ...children.map(({ name }) => name)];
   switch (operation.op) {
     case "renameItem": {
@@ -354,11 +431,9 @@ function edit(
       return output(yaml.patch([{ ...span, text: yaml.replaceScalars(span, [[location.key, operation.name]]) }]));
     }
     case "deleteItem":
-      requireEditableChildren(children);
       requireUnreferenced(screen, itemNames, eventModule, location.item);
       return output(yaml.patch([deletePatch(yaml, location)]));
     case "copyItem": {
-      requireEditableChildren(children);
       requireNewName(operation.name, names);
       requireUnreferenced(location.item, itemNames, eventModule);
       const updates: [Scalar, string][] = [[location.key, operation.name]];
@@ -388,7 +463,6 @@ function edit(
     case "moveItemToLayer": {
       if (location.groupDepth) return reject("grouped_item", "Ungroup an item before moving it to another layer.");
       if (operation.toLayer === location.layer) return output(yaml.source);
-      requireEditableChildren(children);
       requireUnreferenced(screen, itemNames, eventModule);
       const layer = layerAt(layers, operation.toLayer);
       const text = yaml.shift(yaml.pairText(location.pair), yaml.childIndent(layer, "Items") - contentIndent(yaml, location));
@@ -398,7 +472,6 @@ function edit(
       if (location.type !== "HmiGroup" || location.groupDepth || !children.length) {
         return reject("invalid_group", "Select a nonempty top-level group.");
       }
-      requireEditableChildren(children);
       requireUnreferenced(screen, itemNames, eventModule);
       requireUnrotated(location);
       const supported = new Set([
@@ -419,6 +492,65 @@ function edit(
     case "setEvent":
       return writeItemEvent(yaml, screen, sourceStem, location.item, location.name, eventModule, operation.event, operation.action);
   }
+}
+
+function pasteItems(
+  files: ScreenFiles,
+  yaml: StructuralYaml,
+  target: YAMLMap,
+  all: readonly LocatedItem[],
+  clipboard: ItemClipboard,
+): ScreenFiles & { pastedTags: ClipboardTagReference[] } {
+  const source = mapAt(parseMapping(clipboard.source), "Screens");
+  const screen = source && mapAt(source, clipboard.screen);
+  const layers = screen && mapAt(screen, "Layers");
+  if (!screen || screen.get("ObjectType") !== "HmiScreen" || !layers) {
+    return reject("invalid_clipboard_screen", "The clipboard does not contain the named source screen.");
+  }
+  const original = new StructuralYaml(clipboard.source);
+  const candidates = indexLayers(layers);
+  const references = new ClipboardReferences(files, clipboard);
+  const occupied = new Set(all.map(({ name }) => nameKey(name)));
+  const selected = clipboard.items.map(({ item, layer }) => findItem(candidates, item, layer));
+  if (new Set(selected.map(({ item }) => item)).size !== selected.length) {
+    return reject("duplicate_clipboard_item", "Select an item only once.");
+  }
+  const pasteIndent = yaml.childIndent(target, "Items");
+  const blocks = selected.map((location) => {
+    if (location.groupDepth) {
+      return reject("grouped_clipboard_item", "Copy the group or ungroup the item before copying it.");
+    }
+    const children = location.type === "HmiGroup" ? descendants(candidates, location) : [];
+    requireEditableChildren(children);
+    const pastedName = freshClipboardName(location.name + "_Copy", occupied);
+    const updates: [Scalar, string][] = [[location.key, pastedName]];
+    const owners = new Map([[location.item, pastedName]]);
+    for (const child of children) {
+      const name = freshClipboardName(`${pastedName}_${child.name}`, occupied);
+      updates.push([child.key, name]);
+      owners.set(child.item, name);
+    }
+    updates.push(...references.rebase(location.item, owners));
+    const copied = original.replaceScalars(original.pairSpan(location.pair), updates);
+    return yaml.shift(copied.replace(/\r?\n/gu, yaml.newline), pasteIndent - original.indent(location.items));
+  });
+  return {
+    ...files,
+    source: yaml.patch([yaml.appendTo(target, "Items", blocks.map((block) => yaml.terminated(block)).join(""))]),
+    pastedTags: references.pastedTags,
+    ...(references.textLibrary === undefined ? {} : { textLibrary: references.textLibrary }),
+    ...(references.fontLibrary === undefined ? {} : { fontLibrary: references.fontLibrary }),
+  };
+}
+
+function freshClipboardName(primary: string, occupied: Set<string>): string {
+  const problem = validateTiaName(primary);
+  if (problem) return reject("invalid_tia_name", problem);
+  let suffix = 2;
+  let candidate = primary;
+  while (occupied.has(nameKey(candidate))) candidate = `${primary}${suffix++}`;
+  occupied.add(nameKey(candidate));
+  return candidate;
 }
 
 function translatedEntries(yaml: StructuralYaml, selection: readonly LocatedItem[], x: number, y: number): string {

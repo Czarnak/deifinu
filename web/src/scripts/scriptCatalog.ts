@@ -28,6 +28,7 @@ export interface ScriptModule {
 interface ScriptTarget {
   itemId: string;
   itemPath: readonly string[];
+  itemType?: string;
   functionName: string;
   moduleId?: string;
   source?: string;
@@ -187,7 +188,7 @@ function screenScripts(screen: ScreenView, eventModule: ScriptModule | undefined
           const handler = record(rawHandler);
           if (!handler || (handler.ObjectType !== "HmiScriptEventHandler" && typeof handler.Script !== "string")) continue;
           const module = scriptBindingModule(handler.Script, eventModule, eventModule, triggerModule);
-          events.push({ event: cleanProperty(stringValue(handler.EventName) ?? name),
+          events.push({ event: cleanProperty(stringValue(handler.EventName) ?? name), itemType: node.objectType,
             ...target(screen.sourcePath, node.id, itemPath, handler.Script, module, diagnostics) });
         }
       } else if (key === "Dynamics") {
@@ -196,7 +197,7 @@ function screenScripts(screen: ScreenView, eventModule: ScriptModule | undefined
           if (binding?.ObjectType !== "HmiScriptDynamic") continue;
           const property = cleanProperty(stringValue(binding.Property) ?? name);
           const module = scriptBindingModule(binding.Script, triggerModule, eventModule, triggerModule);
-          dynamizations.push({ property, propertyPath: [...prefix, property], trigger: triggerOf(binding),
+          dynamizations.push({ property, propertyPath: [...prefix, property], trigger: triggerOf(binding), itemType: node.objectType,
             ...target(screen.sourcePath, node.id, itemPath, binding.Script, module, diagnostics) });
         }
       } else {

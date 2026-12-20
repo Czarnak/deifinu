@@ -1,0 +1,147 @@
+import type { BundleEntry, OpenedBundle } from "../bundle";
+import type { Bundle, ScreenView } from "../generated/types";
+import { validateGraphicsIndex } from "../schema/validate";
+import type { DuplicateSeriesOperation, SeriesPreviewRow } from "./itemSeries";
+import { bindingFaceplates, checkFaceplateAssignments } from "./projectBindingChecks";
+import { canUseProjectBindingTag, findProjectBindingTag, projectBindingTags } from "./projectBindingInventory";
+import type { ProjectChange } from "./projectFiles";
+import { capturedProjectGraphics } from "./projectGraphics";
+import {
+  projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenSuffix, screenTextSuffix, screenTriggerSuffix,
+} from "./projectScreenLifecycle";
+import { entryBytes, faceplateLinks, withOriginalEncoding } from "./projectScreens";
+import { projectVciScreen } from "./projection";
+import { editScreen, type ScreenEditOperation } from "./screenEdits";
+import { isGraphicPropertyPath } from "./typedProperties";
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+async function sourceFile(entry: BundleEntry | undefined) {
+  if (!entry) return undefined;
+  const bytes = await entryBytes(entry);
+  return { text: decoder.decode(bytes), bytes };
+}
+
+/** Rebuild the viewer projection and retain only changes to the edited export package. */
+export async function planProjectScreenEdits(
+  entries: readonly BundleEntry[],
+  screen: ScreenView,
+  viewPath: string,
+  operations: readonly ScreenEditOperation[],
+  bundle?: OpenedBundle,
+  onSeriesPreview?: (preview: readonly SeriesPreviewRow[]) => void,
+): Promise<ProjectChange[]> {
+  if (!screen.sourcePath.toLowerCase().endsWith(screenSuffix)) throw new Error("This screen has no editable VCI source.");
+  const files = new Map(entries.map((entry) => [entry.path, entry]));
+  const manifestFile = files.get("bundle.json");
+  if (!manifestFile) throw new Error("The project manifest is missing.");
+  const manifest = JSON.parse(await manifestFile.read()) as Bundle;
+  const capturedFaceplates = bindingFaceplates(bundle, screen, operations);
+  for (const operation of operations) {
+    if (operation.op !== "setEvent" || operation.action?.kind !== "setTag") continue;
+    const tag = bundle && findProjectBindingTag(projectBindingTags(bundle, screen.sourcePath), operation.action.tag);
+    if (!tag || tag.structured) throw new Error(`The screen device has no unambiguous captured tag named '${operation.action.tag}'.`);
+  }
+  const graphicPrefix = "GraphicCollection.";
+  const graphicReferences = operations.flatMap((operation) =>
+    operation.op === "setTypedProperty" && isGraphicPropertyPath(operation.path) &&
+      typeof operation.value === "string" && operation.value.startsWith(graphicPrefix)
+      ? [operation.value] : []);
+  if (graphicReferences.length) {
+    const index = manifest.contents.graphics && files.get(manifest.contents.graphics);
+    const graphics = index ? validateGraphicsIndex(JSON.parse(await index.read())) : undefined;
+    const choices = capturedProjectGraphics(graphics?.ok ? graphics.value.graphics : [], (file) => files.has(file));
+    for (const reference of graphicReferences) {
+      if (!choices.has(reference)) {
+        throw new Error(`The project has no unambiguous captured image for '${reference.slice(graphicPrefix.length)}'.`);
+      }
+    }
+  }
+  const stem = projectSourcePrefix + screen.sourcePath.slice(0, -screenSuffix.length);
+  const sourcePath = projectSourcePrefix + screen.sourcePath;
+  const [source, text, font, event, trigger] = await Promise.all([
+    sourceFile(files.get(sourcePath)), sourceFile(files.get(stem + screenTextSuffix)),
+    sourceFile(files.get(stem + screenFontSuffix)), sourceFile(files.get(stem + screenEventSuffix)),
+    sourceFile(files.get(stem + screenTriggerSuffix)),
+  ]);
+  if (!source) throw new Error(`The project is missing ${sourcePath}.`);
+  const sourceStem = stem.slice(stem.lastIndexOf("/") + 1);
+  const edit = editScreen({
+    source: source.text,
+    ...(text && { textLibrary: text.text }),
+    ...(font && { fontLibrary: font.text }),
+    ...(event && { eventModule: event.text }),
+    ...(trigger && { triggerModule: trigger.text }),
+    ...(manifest.languages?.length && { projectLanguages: manifest.languages }),
+    sourceStem,
+    batch: { screen: screen.name, operations },
+  });
+  if (edit.diagnostics.some(({ severity }) => severity === "error")) {
+    throw new Error(edit.diagnostics.map(({ message }) => message).join("\n"));
+  }
+  checkFaceplateAssignments(bundle, screen, capturedFaceplates, edit.faceplateBindings ?? []);
+  if (edit.seriesTags?.length) {
+    const inventory = bundle ? projectBindingTags(bundle, screen.sourcePath) : [];
+    for (const { item, tag, property = "Tag" } of edit.seriesTags) {
+      const captured = findProjectBindingTag(inventory, tag);
+      if (!captured || (captured.name !== tag && captured.exportName !== tag)) {
+        throw new Error(`The screen device has no unambiguous captured tag with the exact spelling '${tag}' for '${item}'.`);
+      }
+      if (!canUseProjectBindingTag(captured, "tag", property)) {
+        throw new Error(`Captured tag '${tag}' (${captured.dataType}) is incompatible with '${item}.${property}'.`);
+      }
+    }
+  }
+
+  const changes: ProjectChange[] = [];
+  function record(path: string, previous: Awaited<ReturnType<typeof sourceFile>>, next: string | undefined) {
+    if (next === previous?.text) return;
+    if (next === undefined) throw new Error(`The edit would remove ${path}.`);
+    changes.push({ path, bytes: withOriginalEncoding(next, previous?.bytes) });
+  }
+  record(sourcePath, source, edit.source);
+  record(stem + screenTextSuffix, text, edit.textLibrary);
+  record(stem + screenFontSuffix, font, edit.fontLibrary);
+  record(stem + screenEventSuffix, event, edit.eventModule);
+  record(stem + screenTriggerSuffix, trigger, edit.triggerModule);
+  if (!changes.length) return changes;
+  const addedSources = changes.filter(({ path }) => !files.has(path)).map(({ path }) => path);
+  const languages = manifest.languages?.length ? undefined : edit.localizedLanguages;
+  if (addedSources.length || languages?.length) {
+    if (addedSources.length) manifest.contents.sources = [...(manifest.contents.sources ?? []), ...addedSources];
+    if (languages?.length) manifest.languages = [...languages];
+    changes.push({ path: manifestFile.path, bytes: encoder.encode(JSON.stringify(manifest, null, 2) + "\n") });
+  }
+  const faceplates = faceplateLinks([screen]);
+  const view = projectVciScreen({
+    sourcePath: screen.sourcePath,
+    source: edit.source,
+    companions: {
+      ...(edit.textLibrary !== undefined && { textLibrary: edit.textLibrary }),
+      ...(edit.fontLibrary !== undefined && { fontLibrary: edit.fontLibrary }),
+      eventModule: edit.eventModule !== undefined,
+      triggerModule: edit.triggerModule !== undefined,
+    },
+    resolveFaceplate: (token) => {
+      const captured = capturedFaceplates.get(token);
+      return captured ? { status: "resolved", path: captured.path, contentHash: captured.contentHash } : faceplates.get(token);
+    },
+  });
+  changes.push({ path: viewPath, bytes: encoder.encode(JSON.stringify(view) + "\n") });
+  if (edit.seriesPreview) onSeriesPreview?.(edit.seriesPreview);
+  return changes;
+}
+
+/** Validate a single series against the same snapshot used for an apply, without publishing any changes. */
+export async function previewProjectScreenSeries(
+  entries: readonly BundleEntry[],
+  screen: ScreenView,
+  viewPath: string,
+  operation: DuplicateSeriesOperation,
+  bundle?: OpenedBundle,
+): Promise<readonly SeriesPreviewRow[]> {
+  let preview: readonly SeriesPreviewRow[] = [];
+  await planProjectScreenEdits(entries, screen, viewPath, [operation], bundle, (rows) => { preview = rows; });
+  return preview;
+}

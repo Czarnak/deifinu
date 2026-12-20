@@ -1,29 +1,38 @@
 import { isAlias, isMap, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
+import { parseColor } from "../render/normalize/values";
+import type { FaceplateInterfaceBinding } from "./faceplateInterfaceEdits";
 import { isResourceReference, validResourceReference } from "./importDiagnostics";
-import { applyObjectOperation, isObjectOperation, type ObjectEditOperation } from "./objectEdits";
+import type { ClipboardTagReference } from "./itemClipboard";
+import type { SeriesPreviewRow } from "./itemSeries";
+import { applyObjectOperation, isObjectOperation, isObjectOperationName, type ObjectEditOperation } from "./objectEdits";
 import { SourcePatches, sourceDocument, type EditValue } from "./sourcePatches";
+import { reject, StructuralEditError, StructuralYaml } from "./structuralYaml";
 
 interface ItemTarget {
   item: string;
   layer?: string;
 }
 
-type ScalarOperation = ItemTarget & (
+type SetScreenProperties = { op: "setScreenProperties"; width?: number; height?: number; background?: string };
+type ScalarOperation = SetScreenProperties | (ItemTarget & (
   | { op: "moveItem"; left?: number; top?: number }
   | { op: "setProperty"; property: string; value: EditValue }
   | { op: "setText"; property?: "Text"; language?: string; text: string }
   | { op: "bindTag"; property: string; tag: string }
-);
+));
 export type ScreenEditOperation = ScalarOperation | ObjectEditOperation;
 
 export interface ScreenSourceFiles {
   source: string;
   textLibrary?: string;
+  fontLibrary?: string;
   eventModule?: string;
+  triggerModule?: string;
 }
 
 export interface ScreenEditInput extends ScreenSourceFiles {
   sourceStem?: string;
+  projectLanguages?: readonly string[];
   batch: { screen: string; operations: readonly ScreenEditOperation[] };
 }
 
@@ -40,10 +49,16 @@ export interface ScreenEditDiagnostic {
 
 export interface ScreenEditResult extends ScreenSourceFiles {
   diagnostics: ScreenEditDiagnostic[];
+  pastedTags?: ClipboardTagReference[];
+  localizedLanguages?: readonly string[];
+  faceplateBindings?: FaceplateInterfaceBinding[];
+  seriesPreview?: SeriesPreviewRow[];
+  seriesTags?: ClipboardTagReference[];
 }
 
 type ScreenDocument = ReturnType<typeof sourceDocument>;
 type EditError = Omit<ScreenEditDiagnostic, "severity" | "screen" | "item">;
+type AddedScreenProperties = Partial<Record<"Width" | "Height" | "BackColor", EditValue>>;
 
 const editableTypes = new Set([
   "HmiRectangle", "HmiCircle", "HmiEllipse", "HmiLine", "HmiPolyline", "HmiPolygon",
@@ -75,17 +90,37 @@ function scalarValue(map: YAMLMap | undefined, key: string): Scalar | undefined 
 }
 
 /** Apply a validated operation batch to the original VCI text. Both files roll back on error. */
-export function editScreen({ batch, sourceStem, ...originals }: ScreenEditInput): ScreenEditResult {
+export function editScreen({ batch, sourceStem, projectLanguages, ...originals }: ScreenEditInput): ScreenEditResult {
   const diagnostics: ScreenEditDiagnostic[] = [];
+  const pastedTags: ClipboardTagReference[] = [];
+  const localizedLanguages = new Set<string>();
+  const faceplateBindings: FaceplateInterfaceBinding[] = [];
+  const seriesPreview: SeriesPreviewRow[] = [];
+  const seriesTags: ClipboardTagReference[] = [];
   let current: ScreenSourceFiles = originals;
   let scalarOperations: ScalarOperation[] = [];
-  const accept = (result: ScreenEditResult): boolean => {
+  const accept = ({
+    pastedTags: tags, localizedLanguages: languages, faceplateBindings: bindings,
+    seriesPreview: copies, seriesTags: copiedTags, ...result
+  }: ScreenEditResult): boolean => {
     diagnostics.push(...result.diagnostics);
+    if (tags) pastedTags.push(...tags);
+    for (const language of languages ?? []) localizedLanguages.add(language);
+    if (bindings) faceplateBindings.push(...bindings);
+    if (copies) seriesPreview.push(...copies);
+    if (copiedTags) seriesTags.push(...copiedTags);
     current = result;
     return !result.diagnostics.some((issue) => issue.severity === "error");
   };
   for (const operation of batch.operations) {
     if (!isObjectOperation(operation)) {
+      if (isObjectOperationName(operation.op)) {
+        return { ...originals, diagnostics: [{
+          severity: "error", code: "invalid_operation", screen: batch.screen,
+          ...("item" in operation && { item: operation.item }),
+          message: "The object operation has invalid parameters.",
+        }] };
+      }
       scalarOperations.push(operation);
       continue;
     }
@@ -93,10 +128,19 @@ export function editScreen({ batch, sourceStem, ...originals }: ScreenEditInput)
       return { ...originals, diagnostics };
     }
     scalarOperations = [];
-    if (!accept(applyObjectOperation(current, batch.screen, operation, sourceStem))) return { ...originals, diagnostics };
+    if (!accept(applyObjectOperation(current, batch.screen, operation, sourceStem, projectLanguages))) {
+      return { ...originals, diagnostics };
+    }
   }
   if (!accept(editScalars(current, batch.screen, scalarOperations))) return { ...originals, diagnostics };
-  return { ...current, diagnostics };
+  return {
+    ...current, diagnostics,
+    ...(pastedTags.length ? { pastedTags } : {}),
+    ...(localizedLanguages.size ? { localizedLanguages: [...localizedLanguages] } : {}),
+    ...(faceplateBindings.length ? { faceplateBindings } : {}),
+    ...(seriesPreview.length ? { seriesPreview } : {}),
+    ...(seriesTags.length ? { seriesTags } : {}),
+  };
 }
 
 function editScalars(files: ScreenSourceFiles, screenName: string, operations: readonly ScalarOperation[]): ScreenEditResult {
@@ -120,8 +164,15 @@ function editScalars(files: ScreenSourceFiles, screenName: string, operations: r
   const edits = new SourcePatches(source);
   const textDocument = textLibrary === undefined ? undefined : parseSource(textLibrary);
   const textEdits = textLibrary === undefined ? undefined : new SourcePatches(textLibrary);
-  const items = indexItems(screen);
+  const addedScreenProperties: AddedScreenProperties = {};
+  let items: ReturnType<typeof indexItems> | undefined;
   for (const operation of operations) {
+    if (operation.op === "setScreenProperties") {
+      const error = setScreenProperties(edits, screen, operation, addedScreenProperties);
+      if (error) return fail(error);
+      continue;
+    }
+    items ??= indexItems(screen);
     const matching = (items.get(operation.item) ?? []).filter(({ layer }) =>
       operation.layer === undefined || layer === operation.layer);
     if (matching.length !== 1) {
@@ -131,7 +182,9 @@ function editScalars(files: ScreenSourceFiles, screenName: string, operations: r
       return fail(error, operation.item);
     }
     const item = matching[0]!.item;
-    if (!editableTypes.has(String(item.get("ObjectType")))) {
+    const type = String(item.get("ObjectType"));
+    const toggleBinding = operation.op === "bindTag" && type === "HmiToggleSwitch" && operation.property === "IsAlternateState";
+    if (!editableTypes.has(type) && !toggleBinding) {
       return fail({ code: "locked_item", message: "This object type is read-only in the editor." }, operation.item);
     }
 
@@ -154,7 +207,17 @@ function editScalars(files: ScreenSourceFiles, screenName: string, operations: r
     if (error) return fail(error, operation.item);
   }
 
-  const updated = edits.finish();
+  let updated = edits.finish();
+  if (Object.keys(addedScreenProperties).length) {
+    const updatedScreen = mapValue(parseSource(updated)?.getIn(["Screens", screenName], true));
+    if (!updatedScreen) return fail({ code: "invalid_edited_source", message: "The edited screen could not be read." });
+    try {
+      updated = addScreenProperties(updated, updatedScreen, addedScreenProperties);
+    } catch (error) {
+      if (!(error instanceof StructuralEditError)) throw error;
+      return fail({ code: error.code, message: error.message });
+    }
+  }
   const updatedTexts = textEdits?.finish();
   if ((updated !== source && !parseSource(updated)) || (
     updatedTexts !== undefined && updatedTexts !== textLibrary && !parseSource(updatedTexts)
@@ -162,6 +225,52 @@ function editScalars(files: ScreenSourceFiles, screenName: string, operations: r
     return fail({ code: "invalid_edited_source", message: "The edited files would not be valid YAML." });
   }
   return { ...files, source: updated, ...(updatedTexts === undefined ? {} : { textLibrary: updatedTexts }), diagnostics: [] };
+}
+
+function setScreenProperties(
+  edits: SourcePatches, screen: YAMLMap, { width, height, background }: SetScreenProperties, additions: AddedScreenProperties,
+): EditError | undefined {
+  if (width === undefined && height === undefined && background === undefined) {
+    return { code: "invalid_screen_properties", message: "Supply a screen width, height or background." };
+  }
+  let backColor: EditValue | undefined;
+  if (background !== undefined) {
+    const color = typeof background === "string" ? parseColor(background) : undefined;
+    if (color === undefined) {
+      return { code: "invalid_screen_background", property: "BackColor", message: "Supply a valid WinCC color or a CSS hexadecimal color." };
+    }
+    const original = scalarValue(screen, "BackColor")?.value;
+    const originalMatches = (typeof original === "string" || typeof original === "number") && parseColor(original) === color;
+    backColor = originalMatches ? original : "0x" + ((color.slice(7) || "ff") + color.slice(1, 7)).toUpperCase();
+  }
+  const values = [["Width", width], ["Height", height], ["BackColor", backColor]] as const;
+  for (const [property, value] of values) {
+    if (value === undefined) continue;
+    if (property !== "BackColor" && (!Number.isInteger(value) || value <= 0 || value > 2_147_483_647)) {
+      return { code: "invalid_screen_size", property, message: "Supply a positive integer dimension in pixels." };
+    }
+    if (!screen.has(property)) additions[property] = value;
+    else {
+      const node = scalarValue(screen, property);
+      if (!node || !edits.replace(node, value)) {
+        return { code: "property_not_editable", property, message: "This screen property's YAML form cannot be edited in place." };
+      }
+    }
+  }
+}
+
+function addScreenProperties(source: string, screen: YAMLMap, additions: AddedScreenProperties): string {
+  const layout = new StructuralYaml(source);
+  if (!screen.flow) return layout.patch([layout.append(screen, layout.generate(additions, layout.indent(screen)))]);
+
+  // Insert before the first key so any comments and trailing comma retain their original position.
+  const firstKey = screen.items[0]?.key;
+  if (!isScalar(firstKey) || !firstKey.range) return reject("unsupported_yaml_layout", "The screen has no editable flow mapping.");
+  const token = screen.srcToken?.type === "flow-collection" ? screen.srcToken.items.find(({ key }) => key) : undefined;
+  const keyPrefix = token?.start.find(({ type }) => type === "explicit-key-ind" || type === "anchor" || type === "tag");
+  const offset = keyPrefix?.offset ?? firstKey.range[0];
+  const fields = Object.entries(additions).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join(", ");
+  return layout.patch([{ start: offset, end: offset, text: fields + ", " }]);
 }
 
 function indexItems(screen: YAMLMap): Map<string, { layer: string; item: YAMLMap }[]> {

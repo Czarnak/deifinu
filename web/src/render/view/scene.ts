@@ -296,6 +296,10 @@ export function imageMime(path: string): string | undefined {
   return Object.hasOwn(imageTypes, extension) ? imageTypes[extension] : undefined;
 }
 
+export function viewLayerId(screenId: string, layerId: string, instancePath: readonly string[] = []): string {
+  return `layer:${JSON.stringify([screenId, ...instancePath, layerId])}`;
+}
+
 export function buildViewScene(
   screen: RenderScreen,
   model: RenderModel,
@@ -348,7 +352,7 @@ export function buildViewScene(
     const gate = { ...parent, visible: parent.visible && (editor || current.rootVisible !== false) };
     const instanceLayers = new Map<string, ViewLayer>();
     for (const layer of current.layers ?? []) {
-      const id = `layer:${JSON.stringify([screen.id, ...path, layer.id])}`;
+      const id = viewLayerId(screen.id, layer.id, path);
       // Normalized layers are ordered with each parent before its descendants.
       const parentLayer = layer.parentLayerId === undefined ? undefined : instanceLayers.get(layer.parentLayerId);
       const { own, visible, hiddenByOverride } = resolveVisibility(id, layer.visible, parentLayer ?? gate);

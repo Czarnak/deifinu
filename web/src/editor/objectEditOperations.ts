@@ -1,4 +1,12 @@
+import { isItemBinding, type SetItemBindingOperation } from "./itemBindings";
+import { isFaceplateInterfaceOperation, type SetFaceplateInterfaceOperation } from "./faceplateInterfaceEdits";
+import { isGeometryInteger, isItemPoint, type ItemGeometryOperation } from "./itemGeometryEdits";
+import type { SetPropertyScriptOperation } from "./itemPropertyScripts";
+import type { ItemClipboard } from "./itemClipboard";
+import { isDuplicateSeriesOperation, type DuplicateSeriesOperation } from "./itemSeries";
+import { isLocalizedItemOperation, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { EditValue } from "./sourcePatches";
+import type { SetTypedPropertyOperation } from "./typedProperties";
 
 interface ItemTarget {
   item: string;
@@ -8,14 +16,23 @@ interface ItemTarget {
 export type EventAction =
   | { kind: "script"; script: string }
   | { kind: "changeScreen"; screen: string }
+  | { kind: "setTag"; tag: string; value: EditValue }
   | { kind: "existing"; functionName: string };
 
 export type ObjectEditOperation =
+  | ItemGeometryOperation
+  | DuplicateSeriesOperation
+  | SetFaceplateInterfaceOperation
+  | SetItemBindingOperation
+  | SetPropertyScriptOperation
+  | LocalizedItemOperation
+  | SetTypedPropertyOperation
   | { op: "addItem"; type: string; name: string; layer?: string;
       set?: Record<string, EditValue | readonly string[]>; text?: Record<string, string> }
   | { op: "createLayer"; index: number }
   | { op: "setLayerVisibility"; layer: string; visible: boolean }
   | { op: "groupItems"; name: string; layer?: string; items: readonly string[] }
+  | { op: "pasteItems"; layer: string; clipboard: ItemClipboard }
   | (ItemTarget & (
     | { op: "copyItem" | "renameItem"; name: string }
     | { op: "deleteItem" | "ungroupItem" }
@@ -25,8 +42,12 @@ export type ObjectEditOperation =
   ));
 
 const operationNames = new Set([
-  "addItem", "createLayer", "setLayerVisibility", "groupItems", "copyItem", "renameItem",
-  "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent",
+  "duplicateSeries",
+  "setFaceplateInterface",
+  "setItemTexts", "setItemFonts",
+  "setItemPoints", "setTypedProperty", "setItemBinding", "setPropertyScript",
+  "addItem", "createLayer", "setLayerVisibility", "groupItems", "pasteItems", "copyItem", "renameItem",
+  "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent", "moveItemBy", "resizeItem",
 ]);
 
 export function isObjectOperationName(op: unknown): boolean {
@@ -55,6 +76,8 @@ function isEventAction(value: unknown): value is EventAction {
   if (!isRecord(value)) return false;
   switch (value.kind) {
     case "changeScreen": return isName(value.screen);
+    case "setTag": return isName(value.tag) && (typeof value.value === "string" || typeof value.value === "boolean"
+      || (typeof value.value === "number" && Number.isFinite(value.value)));
     case "script": return typeof value.script === "string";
     case "existing": return isName(value.functionName);
     default: return false;
@@ -65,6 +88,8 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
   if (!isRecord(operation) || (operation.layer !== undefined && !isName(operation.layer))) return false;
   const { op, name, layer, item, index, set, text, items } = operation;
   switch (op) {
+    case "duplicateSeries": return isDuplicateSeriesOperation(operation);
+    case "setFaceplateInterface": return isFaceplateInterfaceOperation(operation);
     case "addItem":
       return isName(name) && isName(operation.type) &&
         (set === undefined || (isRecord(set) && Object.values(set).every(isSetValue))) &&
@@ -73,6 +98,27 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
     case "setLayerVisibility": return isName(layer) && typeof operation.visible === "boolean";
     case "groupItems": return isName(name) && Array.isArray(items) && items.length >= 2 &&
       items.every(isName) && new Set(items).size === items.length;
+    case "pasteItems": {
+      const clipboard = operation.clipboard;
+      if (!isName(layer) || !isRecord(clipboard) || !isName(clipboard.screen) || typeof clipboard.source !== "string"
+        || (clipboard.textLibrary !== undefined && typeof clipboard.textLibrary !== "string")
+        || (clipboard.fontLibrary !== undefined && typeof clipboard.fontLibrary !== "string")) return false;
+      return Array.isArray(clipboard.items) && clipboard.items.length > 0
+        && clipboard.items.every((part) => isRecord(part) && isName(part.item) && isName(part.layer));
+    }
+    case "setItemTexts":
+    case "setItemFonts": return isLocalizedItemOperation(operation);
+    case "moveItemBy": return isName(item) && isGeometryInteger(operation.dx) && isGeometryInteger(operation.dy);
+    case "resizeItem": return isName(item) && isGeometryInteger(operation.width) && isGeometryInteger(operation.height) &&
+      operation.width >= 0 && operation.height >= 0 &&
+      (operation.dx === undefined || isGeometryInteger(operation.dx)) &&
+      (operation.dy === undefined || isGeometryInteger(operation.dy));
+    case "setItemPoints": return isName(item) && Array.isArray(operation.points) && operation.points.every(isItemPoint);
+    case "setTypedProperty":
+      return isName(item) && Array.isArray(operation.path) && operation.path.length > 0 && operation.path.every(isName) &&
+        isSetValue(operation.value) && !Array.isArray(operation.value);
+    case "setItemBinding": return isName(item) && isName(operation.property) && isItemBinding(operation.binding);
+    case "setPropertyScript": return isName(item) && isName(operation.property) && typeof operation.script === "string";
     case "copyItem":
     case "renameItem": return isName(item) && isName(name);
     case "deleteItem":

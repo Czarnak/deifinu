@@ -78,13 +78,32 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
+            var operationNames = batch
+                .RootElement.GetProperty("operations")
+                .EnumerateArray()
+                .Where(operation => operation.ValueKind == JsonValueKind.Object)
+                .Select(operation =>
+                    operation.TryGetProperty("op", out var name)
+                    && name.ValueKind == JsonValueKind.String
+                        ? name.GetString()
+                        : null
+                )
+                .ToArray();
+            var readFont = operationNames.Any(name =>
+                name is "pasteItems" or "duplicateSeries" or "setItemTexts" or "setItemFonts"
+            );
+            var fontLibrary = readFont ? EditorFile.ReadIfPresent(stem + FontSuffix) : null;
+            var readTrigger = operationNames.Contains("setPropertyScript");
+            var triggerModule = readTrigger ? EditorFile.ReadIfPresent(stem + TriggerSuffix) : null;
             var result = Edit(
                 new BridgeRequest(
                     source.Text,
                     library?.Text,
                     batch.RootElement,
                     eventModule?.Text,
-                    Path.GetFileName(stem)
+                    Path.GetFileName(stem),
+                    fontLibrary?.Text,
+                    TriggerModule: triggerModule?.Text
                 )
             );
             if (result?.Source is null || result.Diagnostics is null)
@@ -96,10 +115,31 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             {
                 return Report(Failure, [], hash, result.Diagnostics);
             }
+            if (result.SeriesTags is { Length: > 0 })
+            {
+                return Fail(
+                    "series_tags_require_project",
+                    "Duplicate tag-bound items with edit apply on an editable project so the destination tags can be checked.",
+                    hash
+                );
+            }
+            if (
+                result.FaceplateBindings?.Any(binding => binding.BindingKind == "structureTag")
+                == true
+            )
+            {
+                return Fail(
+                    "faceplate_structure_requires_project",
+                    "Bind faceplate structure tags with edit apply on an editable project so the interface and tag types can be checked.",
+                    hash
+                );
+            }
 
             if (
                 (library is not null && result.TextLibrary is null)
                 || (eventModule is not null && result.EventModule is null)
+                || (fontLibrary is not null && result.FontLibrary is null)
+                || (triggerModule is not null && result.TriggerModule is null)
             )
             {
                 return Fail(
@@ -109,7 +149,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            var changes = new List<string>(3);
+            var changes = new List<string>(4);
             var sourceOutput = source.WithText(result.Source, changes);
             var libraryOutput = CompanionOutput(
                 stem + TextSuffix,
@@ -123,6 +163,18 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 result.EventModule,
                 changes
             );
+            var fontOutput = CompanionOutput(
+                stem + FontSuffix,
+                fontLibrary,
+                result.FontLibrary,
+                changes
+            );
+            var triggerOutput = CompanionOutput(
+                stem + TriggerSuffix,
+                triggerModule,
+                result.TriggerModule,
+                changes
+            );
             var newHash = Fingerprint(sourceOutput.Bytes, libraryOutput?.Bytes, eventOutput?.Bytes);
             if (options.OutputDirectory is { } destination)
             {
@@ -132,13 +184,15 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                         sourceOutput,
                         libraryOutput,
                         eventOutput,
-                        EditorFile.ReadIfPresent(stem + FontSuffix),
-                        EditorFile.ReadIfPresent(stem + TriggerSuffix),
+                        readFont ? fontOutput : EditorFile.ReadIfPresent(stem + FontSuffix),
+                        readTrigger
+                            ? triggerOutput
+                            : EditorFile.ReadIfPresent(stem + TriggerSuffix),
                     ]
                 );
             }
 
-            return Report(Success, changes, newHash, result.Diagnostics);
+            return Report(Success, changes, newHash, result.Diagnostics, result.SeriesPreview);
         }
         catch (JsonException)
         {
@@ -167,36 +221,6 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             EditorScriptHost.EditScreen(JsonSerializer.Serialize(request, BridgeJson)),
             BridgeJson
         ) ?? throw new InvalidOperationException("The CLI editor returned an invalid response.");
-
-    internal static BridgeResult ChangeIdentity(
-        string? oldName,
-        string newName,
-        EditorFile? source,
-        int width,
-        int height
-    ) =>
-        JsonSerializer.Deserialize<BridgeResult>(
-            EditorScriptHost.ChangeScreenIdentity(
-                JsonSerializer.Serialize(
-                    new
-                    {
-                        oldName,
-                        oldStem = source is null
-                            ? null
-                            : Path.GetFileName(source.Name[..^ScreenSuffix.Length]),
-                        newName,
-                        source = source?.Text,
-                        width,
-                        height,
-                    },
-                    BridgeJson
-                )
-            ),
-            BridgeJson
-        )
-        ?? throw new InvalidOperationException(
-            "The CLI editor returned an invalid screen identity."
-        );
 
     internal static EditorFile? CompanionOutput(
         string path,
@@ -298,20 +322,21 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         int exitCode,
         IReadOnlyList<string> changed,
         string? hash,
-        IReadOnlyList<EditorDiagnostic> diagnostics
+        IReadOnlyList<EditorDiagnostic> diagnostics,
+        SeriesPreviewRow[]? seriesPreview = null
     )
     {
         output.WriteLine(
             ProtocolJson.Serialize(
-                new
-                {
-                    contract = "1.0",
-                    command = Command,
-                    ok = exitCode == Success,
+                new ScreenFileReport(
+                    "1.0",
+                    Command,
+                    exitCode == Success,
                     changed,
                     hash,
                     diagnostics,
-                }
+                    seriesPreview is { Length: > 0 } ? new(seriesPreview) : null
+                )
             )
         );
         return exitCode;
@@ -324,14 +349,64 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             string? EventModule = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            string? SourceStem = null
+            string? SourceStem = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            string? FontLibrary = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            IReadOnlyList<string>? ProjectLanguages = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            string? TriggerModule = null
     );
 
     internal sealed record BridgeResult(
         string? Source,
         string? TextLibrary,
         EditorDiagnostic[]? Diagnostics,
-        string? EventModule = null
+        string? EventModule = null,
+        string? FontLibrary = null,
+        ClipboardTagReference[]? PastedTags = null,
+        IReadOnlyList<string>? LocalizedLanguages = null,
+        IReadOnlyList<FaceplateInterfaceBinding>? FaceplateBindings = null,
+        string? TriggerModule = null,
+        ClipboardTagReference[]? SeriesTags = null,
+        SeriesPreviewRow[]? SeriesPreview = null
+    );
+
+    internal sealed record ClipboardTagReference(string Item, string Tag, string? Property = null);
+
+    internal sealed record SeriesPreviewRow(
+        int Index,
+        string Name,
+        int Dx,
+        int Dy,
+        IReadOnlyList<SeriesPreviewTag> Tags,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            IReadOnlyList<string>? Children = null
+    );
+
+    internal sealed record SeriesPreviewTag(string Item, string From, string To);
+
+    private sealed record ScreenFileReportData(IReadOnlyList<SeriesPreviewRow> SeriesPreview);
+
+    private sealed record ScreenFileReport(
+        string Contract,
+        string Command,
+        bool Ok,
+        IReadOnlyList<string> Changed,
+        string? Hash,
+        IReadOnlyList<EditorDiagnostic> Diagnostics,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            ScreenFileReportData? Data
+    );
+
+    internal sealed record FaceplateInterfaceBinding(
+        string Item,
+        string Layer,
+        string FaceplateType,
+        string InterfaceName,
+        string BindingKind,
+        string? Tag = null,
+        string? DataType = null
     );
 
     internal sealed record EditorDiagnostic(

@@ -140,6 +140,54 @@ describe("lossless VCI screen edits", () => {
     expect(result).toEqual({ source, textLibrary, diagnostics: [] });
   });
 
+  it("adds omitted screen properties without rewriting the retained export", () => {
+    const result = apply([
+      { op: "setScreenProperties", width: 900, height: 600, background: "#123456" },
+      { op: "setScreenProperties", width: 901 },
+    ]);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.source).toBe(source + '    Width: 901\r\n    Height: 600\r\n    BackColor: "0xFF123456"\r\n');
+    expect(result.textLibrary).toBe(textLibrary);
+  });
+
+  it("updates only root fields in a flow screen and accepts the CLI batch shape", () => {
+    const result: unknown = JSON.parse(editScreenJson(JSON.stringify({
+      source: overview,
+      batch: { screen: "Overview", operations: [
+        { op: "setScreenProperties", width: 644, background: "#AABBCC33" },
+      ] },
+    })));
+    expect(result).toMatchObject({
+      source: overview.replace(/"Width": "\d+"/u, '"Width": "644"')
+        .replace(/"BackColor": "[^"]+"/u, '"BackColor": "0x33AABBCC"'),
+      diagnostics: [],
+    });
+  });
+
+  it.each([
+    "ObjectType: HmiScreen", "? ObjectType : HmiScreen", "&Type ObjectType: HmiScreen",
+  ])("adds a missing field to a flow screen without rewriting its keys (%s)", (type) => {
+    const flow = `#Version: 2.0\nScreens: { Sample: { ${type}, Unknown: value } }\n`;
+    const result = editScreen({ source: flow, batch: { screen: "Sample", operations: [
+      { op: "setScreenProperties", height: 240 },
+    ] } });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.source).toBe(flow.replace(type, `Height: 240, ${type}`));
+  });
+
+  it.each([
+    [{ width: 0 }, "invalid_screen_size"],
+    [{ height: 2_147_483_648 }, "invalid_screen_size"],
+    [{ background: "unknown-color" }, "invalid_screen_background"],
+    [{}, "invalid_screen_properties"],
+  ] as const)("rolls back earlier edits when screen properties are invalid (%s)", (fields, code) => {
+    const result = apply([
+      { op: "moveItem", item: "Button", left: 123 },
+      { op: "setScreenProperties", ...fields },
+    ]);
+    expect(result).toMatchObject({ source, textLibrary, diagnostics: [{ code, screen: "Sample" }] });
+  });
+
   it("moves centered shapes by their full bounding box and respects a previous edit of the radius", () => {
     const circle = source.replace("ObjectType: HmiButton\r\n            Left: 0 # preserve comment\r\n            Top: 7", [
       "ObjectType: HmiCircle",

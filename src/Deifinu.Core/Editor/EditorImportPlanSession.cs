@@ -19,6 +19,8 @@ internal sealed record EditorImportPlanDocument(
     VciImportPlan Review
 );
 
+internal sealed record EditorImportApprovalReceipt(string PlanId, string PlanDigest);
+
 /// <summary>Reads exact source packages and publishes the local VCI handoff after desktop approval.</summary>
 internal sealed class EditorImportPlanSession
 {
@@ -70,7 +72,12 @@ internal sealed class EditorImportPlanSession
     }
 
     public static EditorImportPlanSession Read(EditorImportSource request) =>
-        Read(request, null, null, null);
+        Read(request, null, null, null).Session;
+
+    public static EditorImportPlanSession Read(
+        EditorImportSource request,
+        EditorProjectSnapshot snapshot
+    ) => Read(request, null, null, null, snapshot).Session;
 
     public static void Approve(
         EditorImportPlanDocument reviewed,
@@ -78,19 +85,35 @@ internal sealed class EditorImportPlanSession
         string destination
     ) => Read(reviewed.Source, replacements, reviewed.Review.PlanId, destination);
 
-    private static EditorImportPlanSession Read(
-        EditorImportSource request,
-        IReadOnlySet<string>? replacements,
-        string? reviewId,
-        string? approvedDestination
-    )
+    public static EditorImportApprovalReceipt Approve(
+        EditorImportPlanDocument reviewed,
+        IReadOnlySet<string> replacements,
+        string destination,
+        EditorProjectSnapshot snapshot
+    ) =>
+        Read(reviewed.Source, replacements, reviewed.Review.PlanId, destination, snapshot).Receipt
+        ?? throw new InvalidOperationException("The import handoff was not published.");
+
+    public static string RequireSeparateTargetFolder(string projectRoot, string requestedExport)
     {
-        var root = EditorProject.RequireProjectRoot(request.Project);
-        var export = EditorProjectPaths.FullPath(request.Export);
-        if (SameOrInside(root, export) || SameOrInside(export, root))
+        var export = EditorProjectPaths.FullPath(requestedExport);
+        if (SameOrInside(projectRoot, export) || SameOrInside(export, projectRoot))
             throw new InvalidDataException(
                 "Use a separate, complete, fresh VCI export for the target device."
             );
+        return export;
+    }
+
+    private static (EditorImportPlanSession Session, EditorImportApprovalReceipt? Receipt) Read(
+        EditorImportSource request,
+        IReadOnlySet<string>? replacements,
+        string? reviewId,
+        string? approvedDestination,
+        EditorProjectSnapshot? snapshot = null
+    )
+    {
+        var root = EditorProject.RequireProjectRoot(request.Project);
+        var export = RequireSeparateTargetFolder(root, request.Export);
 
         var device = request.Device.Replace('\\', '/');
         if (device != ".")
@@ -98,6 +121,7 @@ internal sealed class EditorImportPlanSession
 
         // Keep the editable capture coherent with its manifest, provenance and baseline.
         using var transaction = EditorProjectTransaction.Open(root);
+        snapshot?.RequireImportVersion(root);
         var project = EditorProject.Open(root);
         var workspace = project.ReadWorkspace()
             ?? throw new InvalidDataException(
@@ -221,9 +245,7 @@ internal sealed class EditorImportPlanSession
             packages,
             targetPackages
         );
-        if (approvedDestination is not null)
-            session.Publish(approvedDestination);
-        return session;
+        return (session, approvedDestination is null ? null : session.Publish(approvedDestination));
     }
 
     public static EditorImportPlanSession Refresh(EditorImportPlanDocument requested)
@@ -255,7 +277,7 @@ internal sealed class EditorImportPlanSession
         JsonSerializer.Serialize(stream, Document, Json);
     }
 
-    private void Publish(string requestedDestination)
+    private EditorImportApprovalReceipt Publish(string requestedDestination)
     {
         var plan = Document.Review;
         if (!plan.CanApprove)
@@ -287,6 +309,11 @@ internal sealed class EditorImportPlanSession
             }
         }
 
+        var planBytes = Encoding.UTF8.GetBytes(ProtocolJson.Serialize(plan));
+        var receipt = new EditorImportApprovalReceipt(
+            plan.PlanId,
+            VciImportFileHashes.Digest(planBytes)
+        );
         var stage = EditorProjectPaths.Resolve(parent, $".deifinu-import-{Guid.NewGuid():N}");
         Directory.CreateDirectory(stage);
         try
@@ -302,10 +329,7 @@ internal sealed class EditorImportPlanSession
                 EditorProjectPaths.Resolve(stage, "instructions.txt"),
                 Instructions(plan)
             );
-            File.WriteAllText(
-                EditorProjectPaths.Resolve(stage, "plan.json"),
-                ProtocolJson.Serialize(plan)
-            );
+            File.WriteAllBytes(EditorProjectPaths.Resolve(stage, "plan.json"), planBytes);
             Directory.Move(stage, destination);
         }
         finally
@@ -313,6 +337,7 @@ internal sealed class EditorImportPlanSession
             if (Directory.Exists(stage))
                 Directory.Delete(EditorProjectPaths.FullPath(stage), recursive: true);
         }
+        return receipt;
     }
 
     private void RequireOutsideInputs(string path)

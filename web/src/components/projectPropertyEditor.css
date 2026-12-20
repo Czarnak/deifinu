@@ -1,0 +1,59 @@
+.project-properties {
+  margin-block: 0.75rem;
+}
+
+.project-properties__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.4rem;
+  margin-block: 0.65rem;
+}
+
+.project-properties__field {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-properties__field input,
+.project-properties__field select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+}
+
+.project-properties__color fieldset {
+  display: grid;
+  min-width: 0;
+  border: 1px solid var(--border);
+  margin: 0.65rem 0;
+  gap: 0.4rem;
+  padding: 0.4rem;
+}
+
+.project-properties__color button {
+  justify-self: end;
+}
+
+.project-properties__rgb {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.project-properties__graphic {
+  grid-column: 1 / -1;
+  max-width: 100%;
+  max-height: 7rem;
+  object-fit: contain;
+}
+
+.project-properties__unavailable {
+  color: var(--warn);
+  margin-block: 0.5rem;
+  font-size: 0.875rem;
+}

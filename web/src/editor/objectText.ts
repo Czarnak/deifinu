@@ -1,4 +1,5 @@
 import { isAlias, isMap, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
+import { appendFlowProperty } from "./flowYaml";
 import { sourceDocument } from "./sourcePatches";
 import { entry, mapAt, reject, StructuralYaml } from "./structuralYaml";
 
@@ -25,7 +26,7 @@ export class ObjectText {
     return `Text_${number}`;
   }
 
-  add(translations: Record<string, string>): string {
+  add(translations: Record<string, string>, preferredDefault?: string): string {
     const name = "TextLibrary";
     if (!this.source) {
       const languages = Object.keys(translations);
@@ -34,11 +35,15 @@ export class ObjectText {
       }
       const key = this.nextName(name, undefined);
       const yaml = new StructuralYaml(this.screenSource);
+      const defaultLanguage = preferredDefault ?? (languages.includes("en-US") ? "en-US" : languages[0]!);
+      if (!languages.includes(defaultLanguage)) {
+        return reject("invalid_text_language", "The default language is not present in the translations.", "Text");
+      }
       this.source = libraryHeader.replaceAll("\n", yaml.newline) + yaml.generate({
         TextLibraries: {
           [name]: {
             ObjectType: "HmiTextLibrary", Type: "Text", Languages: languages,
-            DefaultLanguage: languages.includes("en-US") ? "en-US" : languages[0],
+            DefaultLanguage: defaultLanguage,
             Entries: { [key]: { ObjectType: "HmiText", Text: languages.map((language) => translations[language]) } },
           },
         },
@@ -57,12 +62,20 @@ export class ObjectText {
     if (!Object.hasOwn(translations, defaultLanguage) || Object.keys(translations).some((language) => !languages.includes(language))) {
       return reject("invalid_text_language", "Supply the default translation and use the text library's captured languages.", "Text");
     }
-    const key = this.nextName(name, mapAt(library, "Entries"));
+    const entries = mapAt(library, "Entries");
+    const key = this.nextName(name, entries);
     const yaml = new StructuralYaml(this.source);
     const text = languages.map((language) => Object.hasOwn(translations, language) ? translations[language] : "");
-    this.source = yaml.patch([yaml.appendTo(library, "Entries", yaml.generate({
-      [key]: { ObjectType: "HmiText", Text: text },
-    }, yaml.childIndent(library, "Entries")))]);
+    const definition = { ObjectType: "HmiText", Text: text };
+    if (library.flow || entries?.flow) {
+      if (!entries && library.has("Entries")) return reject("invalid_text_library", "The text library Entries field is not a mapping.", "Text");
+      this.source = entries ? appendFlowProperty(yaml, entries, key, definition)
+        : appendFlowProperty(yaml, library, "Entries", { [key]: definition });
+    } else {
+      this.source = yaml.patch([yaml.appendTo(library, "Entries", yaml.generate({
+        [key]: definition,
+      }, yaml.childIndent(library, "Entries")))]);
+    }
     return `${name}.${key}`;
   }
 

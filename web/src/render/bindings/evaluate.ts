@@ -61,6 +61,7 @@ export interface InterfaceValue {
 
 type BindingTrace = {
   tag?: TagSample;
+  writable?: true;
   reads?: readonly TagSample[];
   matched?: number | "default" | "first";
   flash?: BindingFlash;

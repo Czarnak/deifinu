@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
@@ -199,12 +200,8 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                         "Create, copy, rename or delete one screen in its own batch."
                     );
 
-                var draft = EditorProjectDrafts.Plan(
-                    project,
-                    operations[0],
-                    expectation,
-                    ChangeIdentity,
-                    input => ProjectView(project, input)
+                var draft = EditorProjectDrafts.Plan(project, operations[0], expectation, input =>
+                    ProjectView(project, input)
                 );
                 hash = draft.Hash;
                 if (draft.Diagnostics.Any(issue => issue.Severity == "error"))
@@ -242,7 +239,10 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 files.Library?.Text,
                 JsonSerializer.SerializeToElement(new { screen = target.View.Name, operations }),
                 files.EventModule?.Text,
-                Path.GetFileName(files.Stem)
+                Path.GetFileName(files.Stem),
+                FontLibrary: files.FontLibrary?.Text,
+                ProjectLanguages: ReadProjectLanguages(project, operations),
+                TriggerModule: files.TriggerModule?.Text
             );
             var result = Edit(request);
             if (result.Diagnostics?.Any(diagnostic => diagnostic.Severity == "error") == true)
@@ -255,12 +255,22 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 || result.Diagnostics is null
                 || (files.Library is not null && result.TextLibrary is null)
                 || (files.EventModule is not null && result.EventModule is null)
+                || (files.FontLibrary is not null && result.FontLibrary is null)
+                || (files.TriggerModule is not null && result.TriggerModule is null)
             )
             {
                 return Fail("editor_failed", "The CLI editor returned an invalid response.");
             }
 
-            var missingReferences = CheckEditReferences(project, target, operations).ToArray();
+            var missingReferences = CheckEditReferences(
+                    project,
+                    target,
+                    operations,
+                    result.PastedTags ?? [],
+                    result.SeriesTags ?? [],
+                    result.FaceplateBindings ?? []
+                )
+                .ToArray();
             if (missingReferences.Length > 0)
             {
                 return Report(Failure, diagnostics: missingReferences);
@@ -285,15 +295,26 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 result.EventModule,
                 names
             );
+            var fontPath = CompanionPath(FontSuffix, files.FontLibrary);
+            var fontLibrary = CompanionOutput(
+                fontPath,
+                files.FontLibrary,
+                result.FontLibrary,
+                names
+            );
+            var triggerPath = CompanionPath(TriggerSuffix, files.TriggerModule);
+            var triggerModule = CompanionOutput(
+                triggerPath,
+                files.TriggerModule,
+                result.TriggerModule,
+                names
+            );
             var staged = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             AddFile(files.Path, files.Source, source);
             AddFile(files.Stem + TextSuffix, files.Library, library);
             AddFile(files.Stem + EventSuffix, files.EventModule, eventModule);
-            foreach (var suffix in new[] { FontSuffix, TriggerSuffix })
-            {
-                files.Companions.TryGetValue(suffix, out var companion);
-                AddFile(files.Stem + suffix, companion, companion);
-            }
+            AddFile(fontPath, files.FontLibrary, fontLibrary);
+            AddFile(triggerPath, files.TriggerModule, triggerModule);
 
             var changed = SourceChanges(changes);
             if (changes.Count > 0)
@@ -302,10 +323,17 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     .Where(change => change.Before is null)
                     .Select(change => change.Path)
                     .ToArray();
-                if (newFiles.Length == 0)
-                    guards.Add(new(EditorProject.ManifestFile, project.ManifestBytes));
+                if (
+                    EditorProjectDrafts.UpdateManifestForEdit(
+                        project,
+                        newFiles,
+                        result.LocalizedLanguages
+                    ) is
+                    { } updatedManifest
+                )
+                    changes.Add(updatedManifest);
                 else
-                    changes.Add(EditorProjectDrafts.AddSourceFiles(project, newFiles));
+                    guards.Add(new(EditorProject.ManifestFile, project.ManifestBytes));
 
                 changes.Add(
                     new(
@@ -321,16 +349,25 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             }
 
             hash = Fingerprint(source.Bytes, library?.Bytes, eventModule?.Bytes);
+            var requiresScreenReplacement = changed.Length != 0 && !project.IsDraft(target);
             return Report(
                 Success,
                 changed,
                 result.Diagnostics,
-                new
-                {
-                    dryRun = options.DryRun,
-                    requiresScreenReplacement = changed.Length != 0 && !project.IsDraft(target),
-                }
+                result.SeriesPreview is { Length: > 0 } seriesPreview
+                    ? new
+                    {
+                        dryRun = options.DryRun,
+                        requiresScreenReplacement,
+                        seriesPreview,
+                    }
+                    : new { dryRun = options.DryRun, requiresScreenReplacement }
             );
+
+            string CompanionPath(string suffix, EditorFile? companion) =>
+                companion is null
+                    ? files.Stem + suffix
+                    : files.Path[..(files.Path.LastIndexOf('/') + 1)] + companion.Name;
 
             void AddFile(string path, EditorFile? before, EditorFile? after)
             {
@@ -568,6 +605,38 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             .Select(change => change.Path)
             .ToArray();
 
+    private static string[]? ReadProjectLanguages(EditorProject project, JsonElement operations)
+    {
+        if (
+            !operations
+                .EnumerateArray()
+                .Any(operation =>
+                    operation.ValueKind == JsonValueKind.Object
+                    && operation.TryGetProperty("op", out var name)
+                    && name.ValueKind == JsonValueKind.String
+                    && (
+                        name.GetString() is "setItemTexts" or "setItemFonts"
+                        || (
+                            name.GetString() == "addItem"
+                            && operation.TryGetProperty("type", out var type)
+                            && type.ValueKind == JsonValueKind.String
+                            && type.GetString() == "HmiCheckBoxGroup"
+                        )
+                    )
+                ) || project.CloneManifest()["languages"] is not JsonArray { Count: > 0 } languages
+        )
+        {
+            return null;
+        }
+
+        return languages
+            .Select(language =>
+                EditorProject.String(language)
+                ?? throw new InvalidDataException("A project language is not a culture name.")
+            )
+            .ToArray();
+    }
+
     private static void CommitEdit(
         EditorProject project,
         EditorProjectTransaction transaction,
@@ -673,10 +742,14 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
     private static IEnumerable<EditorDiagnostic> CheckEditReferences(
         EditorProject project,
         EditorProjectScreen target,
-        JsonElement operations
+        JsonElement operations,
+        IReadOnlyList<ClipboardTagReference> pastedTags,
+        IReadOnlyList<ClipboardTagReference> seriesTags,
+        IReadOnlyList<FaceplateInterfaceBinding> faceplateBindings
     )
     {
         VciWorkspace? workspace = null;
+        string? device = null;
         foreach (var operation in operations.EnumerateArray())
         {
             var name = operation.GetProperty("op").GetString();
@@ -684,17 +757,26 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 name == "setEvent"
                 && operation.TryGetProperty("action", out var action)
                 && action.ValueKind == JsonValueKind.Object
-                && ReadString(action, "kind") == "changeScreen"
-                && ReadString(action, "screen") is { } destination
-                && !HasScreen(destination)
             )
             {
-                yield return Missing(
-                    "screen",
-                    "screen",
-                    destination,
-                    ReadString(operation, "item")
-                );
+                var actionKind = ReadString(action, "kind");
+                var item = ReadString(operation, "item");
+                if (
+                    actionKind == "changeScreen"
+                    && ReadString(action, "screen") is { } destination
+                    && !HasScreen(destination)
+                )
+                {
+                    yield return Missing("screen", "screen", destination, item);
+                }
+                else if (
+                    actionKind == "setTag"
+                    && ReadString(action, "tag") is { } tag
+                    && FindCapturedTag(tag) is null
+                )
+                {
+                    yield return TagNotFound(target, item, "tag", tag);
+                }
                 continue;
             }
             if (name == "addItem" && operation.TryGetProperty("set", out var properties))
@@ -703,57 +785,155 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 {
                     if (ReadString(properties, property) is not { Length: > 0 } value)
                         continue;
-                    var captured =
-                        kind == "screen"
-                            ? HasScreen(value)
-                            : EditorProjectInventory.HasResource(project, kind, value);
+                    var captured = kind switch
+                    {
+                        "screen" => HasScreen(value),
+                        "faceplate" => EditorProjectInventory.ReadFaceplateDefinition(
+                            project,
+                            value
+                        )
+                            is not null,
+                        _ => EditorProjectInventory.HasResource(project, kind, value),
+                    };
                     if (!captured)
                         yield return Missing(kind, property, value, ReadString(operation, "name"));
                 }
                 continue;
             }
             if (
-                name == "setProperty"
+                name is "setProperty" or "setTypedProperty"
                 && ReadString(operation, "value") is { Length: > 0 } reference
             )
             {
+                var nameOfProperty =
+                    name == "setProperty"
+                        ? ReadString(operation, "property")
+                        : DirectTypedPath(operation);
                 var (property, kind) = Array.Find(ReferenceProperties, entry =>
-                    entry.Property == ReadString(operation, "property")
+                    entry.Property == nameOfProperty
                 );
-                if (
-                    kind is not null
-                    && !(
-                        kind == "screen"
-                            ? HasScreen(reference)
-                            : EditorProjectInventory.HasResource(project, kind, reference)
-                    )
-                )
-                    yield return Missing(kind, property, reference, ReadString(operation, "item"));
+                if (kind is null)
+                    continue;
+
+                var typedGraphic = kind == "graphic" && name == "setTypedProperty";
+                var captured = kind switch
+                {
+                    "graphic" when typedGraphic => EditorProjectInventory.HasRetainedGraphic(
+                        project,
+                        reference
+                    ),
+                    "screen" => HasScreen(reference),
+                    _ => EditorProjectInventory.HasResource(project, kind, reference),
+                };
+                if (!captured)
+                    yield return Missing(
+                        kind,
+                        property,
+                        reference,
+                        ReadString(operation, "item"),
+                        typedGraphic
+                            ? "This graphic has no unique retained image file in the project."
+                            : null
+                    );
                 continue;
             }
+            if (name == "setItemBinding")
+            {
+                if (CheckItemBinding(project, target, operation, FindCapturedTag) is { } problem)
+                    yield return problem;
+                continue;
+            }
+
             if (name != "bindTag")
                 continue;
 
+            if (
+                CheckTagReference(
+                    operation.GetProperty("tag").GetString()!,
+                    operation.GetProperty("item").GetString(),
+                    operation.GetProperty("property").GetString()
+                ) is
+                { } missing
+            )
+            {
+                yield return missing;
+            }
+        }
+
+        foreach (var tag in pastedTags.Distinct())
+        {
+            if (CheckTagReference(tag.Tag, tag.Item, tag.Property ?? "Tag") is { } missing)
+                yield return missing;
+        }
+
+        foreach (var tag in seriesTags.Distinct())
+        {
+            var property = tag.Property ?? "Tag";
+            var captured = FindCapturedTag(tag.Tag);
+            if (captured is null || (captured.Name != tag.Tag && captured.ExportName != tag.Tag))
+            {
+                yield return ReferenceError(
+                    target,
+                    tag.Item,
+                    property,
+                    "tag_not_found",
+                    tag.Tag,
+                    "The screen's device needs a unique captured match for this exact tag name.",
+                    "Choose a captured tag from project inspect --kind tags."
+                );
+            }
+            else if (!IsDirectTagType(captured.DataType?.ToUpperInvariant(), property))
+            {
+                yield return TagTypeMismatch(
+                    target,
+                    tag.Item,
+                    property,
+                    tag.Tag,
+                    captured.DataType
+                );
+            }
+        }
+
+        foreach (var binding in faceplateBindings.Distinct())
+        {
+            if (CheckFaceplateBinding(project, target, binding, FindCapturedTag) is { } problem)
+                yield return problem;
+        }
+
+        void LoadWorkspace()
+        {
             workspace ??= project.ReadWorkspace();
-            var device = workspace
+            device ??= workspace
                 ?.Screens.FirstOrDefault(screen =>
                     screen.Screen.Path.Equals(target.SourcePath, StringComparison.OrdinalIgnoreCase)
                 )
                 ?.DevicePath;
-            var tag = operation.GetProperty("tag").GetString()!;
-            if (workspace is null || !EditorProjectInventory.HasTag(workspace, device, tag))
+        }
+
+        EditorProjectInventory.Tag? FindCapturedTag(string tag)
+        {
+            LoadWorkspace();
+            return workspace is null
+                ? null
+                : EditorProjectInventory.FindTag(workspace, device, tag);
+        }
+
+        EditorDiagnostic? CheckTagReference(string tag, string? item, string? property)
+        {
+            if (property == "IsAlternateState")
             {
-                yield return new(
-                    "error",
-                    "tag_not_found",
-                    "This tag was not captured for the screen's device.",
-                    target.View.Name,
-                    operation.GetProperty("item").GetString(),
-                    operation.GetProperty("property").GetString(),
-                    operation.GetProperty("tag"),
-                    "Choose a captured tag from project inspect --kind tags."
-                );
+                var captured = FindCapturedTag(tag);
+                if (captured is null)
+                    return TagNotFound(target, item, property, tag);
+                return string.Equals(captured.DataType, "Bool", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : TagTypeMismatch(target, item, property, tag, captured.DataType);
             }
+
+            LoadWorkspace();
+            return workspace is not null && EditorProjectInventory.HasTag(workspace, device, tag)
+                ? null
+                : TagNotFound(target, item, property, tag);
         }
 
         bool HasScreen(string value) =>
@@ -766,11 +946,17 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 )
             ) == 1;
 
-        EditorDiagnostic Missing(string kind, string property, string value, string? item) =>
+        EditorDiagnostic Missing(
+            string kind,
+            string property,
+            string value,
+            string? item,
+            string? message = null
+        ) =>
             new(
                 "error",
                 $"{kind}_not_found",
-                $"This {kind} was not captured for the project.",
+                message ?? $"This {kind} was not captured for the project.",
                 target.View.Name,
                 item,
                 property,
@@ -785,12 +971,242 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 ? value.GetString()
                 : null;
 
+        static string? DirectTypedPath(JsonElement operation) =>
+            operation.TryGetProperty("path", out var path)
+            && path.ValueKind == JsonValueKind.Array
+            && path.GetArrayLength() == 1
+            && path[0].ValueKind == JsonValueKind.String
+                ? path[0].GetString()
+                : null;
+
         static string ScreenDirectory(string path)
         {
             var marker = ("/" + path).IndexOf("/Screens/", StringComparison.OrdinalIgnoreCase);
             return marker <= 0 ? "" : path[..marker];
         }
     }
+
+    private static EditorDiagnostic? CheckItemBinding(
+        EditorProject project,
+        EditorProjectScreen screen,
+        JsonElement operation,
+        Func<string, EditorProjectInventory.Tag?> findTag
+    )
+    {
+        var binding = operation.GetProperty("binding");
+        var kind = binding.GetProperty("kind").GetString()!;
+        var tag = binding.GetProperty("tag").GetString()!;
+        var property = operation.GetProperty("property").GetString();
+        var item = operation.GetProperty("item").GetString();
+        var captured = findTag(tag);
+        if (captured is null)
+            return TagNotFound(screen, item, property, tag);
+
+        var type = captured.DataType?.ToUpperInvariant();
+        var bits = TagBits(type);
+        var numeric = bits > 1 || type is "REAL" or "LREAL";
+        string? listMode = null;
+        if (kind is "graphicList" or "textList")
+        {
+            var list = binding.GetProperty("list").GetString()!;
+            var index = kind == "graphicList" ? "graphicLists" : "textLists";
+            listMode = EditorProjectInventory.ReadListMode(project, list, index);
+            if (listMode is not ("value" or "bit" or "bit-number"))
+            {
+                return ReferenceError(
+                    screen,
+                    item,
+                    property,
+                    "list_not_found",
+                    list,
+                    kind == "graphicList"
+                        ? "This graphic list was not captured for the project."
+                        : "This text list was not captured for the project.",
+                    "Choose a captured list from project inspect --kind lists."
+                );
+            }
+        }
+
+        var compatible = kind switch
+        {
+            "tag" => IsDirectTagType(type, property),
+            "range" when binding.GetProperty("inputType").GetString() == "DInt" => type
+                is "SINT"
+                    or "USINT"
+                    or "BYTE"
+                    or "INT"
+                    or "UINT"
+                    or "WORD"
+                    or "DINT",
+            "range" => (bits is > 1 and <= 32) || type is "REAL" or "LREAL",
+            "bit" => binding.GetProperty("bit").GetInt32() < bits,
+            "graphicList" or "textList" when listMode == "value" => numeric || bits == 1,
+            "graphicList" or "textList" => bits > 0,
+            _ => false,
+        };
+        return compatible ? null : TagTypeMismatch(screen, item, property, tag, captured.DataType);
+    }
+
+    private static EditorDiagnostic? CheckFaceplateBinding(
+        EditorProject project,
+        EditorProjectScreen screen,
+        FaceplateInterfaceBinding binding,
+        Func<string, EditorProjectInventory.Tag?> findTag
+    )
+    {
+        if (binding.BindingKind == "structureTag")
+        {
+            return ReferenceError(
+                screen,
+                binding.Item,
+                binding.InterfaceName,
+                "faceplate_structure_unverified",
+                binding.InterfaceName,
+                "The captured definition does not establish a matching structured tag type.",
+                "Connect this structured interface in TIA Portal."
+            );
+        }
+
+        var definition = EditorProjectInventory.ReadFaceplateDefinition(
+            project,
+            binding.FaceplateType
+        );
+        if (definition is null)
+        {
+            return ReferenceError(
+                screen,
+                binding.Item,
+                binding.InterfaceName,
+                "faceplate_not_found",
+                binding.FaceplateType,
+                "This faceplate has no unique captured definition with a matching type.",
+                "Choose a captured faceplate from project inspect --kind faceplates."
+            );
+        }
+
+        var port = EditorProjectInventory.FindFaceplatePort(definition, binding.InterfaceName);
+        if (port is null)
+        {
+            return ReferenceError(
+                screen,
+                binding.Item,
+                binding.InterfaceName,
+                "faceplate_interface_not_found",
+                binding.InterfaceName,
+                "This interface is missing or ambiguous in the captured faceplate definition.",
+                "Choose a named interface from the captured definition."
+            );
+        }
+
+        var expectedType = port.DataType?.ToUpperInvariant();
+        if (
+            port.Kind != binding.BindingKind
+            || !IsScalarTagType(expectedType)
+            || (
+                port.Kind == "simple"
+                && !string.Equals(
+                    binding.DataType,
+                    port.DataType,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+        )
+        {
+            return ReferenceError(
+                screen,
+                binding.Item,
+                binding.InterfaceName,
+                "faceplate_interface_incompatible",
+                binding.InterfaceName,
+                "The assignment does not match the captured interface kind or scalar type.",
+                "Use the captured interface's scalar type or connect it in TIA Portal."
+            );
+        }
+
+        if (binding.Tag is not { } tag)
+            return null;
+        var captured = findTag(tag);
+        if (captured is null)
+            return TagNotFound(screen, binding.Item, binding.InterfaceName, tag);
+        return string.Equals(captured.DataType, port.DataType, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : TagTypeMismatch(screen, binding.Item, binding.InterfaceName, tag, captured.DataType);
+    }
+
+    private static int TagBits(string? type) =>
+        type switch
+        {
+            "BOOL" => 1,
+            "BYTE" or "SINT" or "USINT" => 8,
+            "WORD" or "INT" or "UINT" => 16,
+            "DWORD" or "DINT" or "UDINT" => 32,
+            "LWORD" or "LINT" or "ULINT" => 64,
+            _ => 0,
+        };
+
+    private static bool IsScalarTagType(string? type) =>
+        TagBits(type) > 0
+        || type is "REAL" or "LREAL" or "CHAR" or "WCHAR" or "STRING" or "WSTRING" or "COLOR";
+
+    private static bool IsDirectTagType(string? type, string? property) =>
+        property is "Visible" or "Enabled" or "IsAlternateState"
+            ? type == "BOOL"
+            : IsScalarTagType(type);
+
+    private static EditorDiagnostic TagNotFound(
+        EditorProjectScreen screen,
+        string? item,
+        string? property,
+        string tag
+    ) =>
+        ReferenceError(
+            screen,
+            item,
+            property,
+            "tag_not_found",
+            tag,
+            "This tag was not captured for the screen's device.",
+            "Choose a captured tag from project inspect --kind tags."
+        );
+
+    private static EditorDiagnostic TagTypeMismatch(
+        EditorProjectScreen screen,
+        string? item,
+        string? property,
+        string tag,
+        string? type
+    ) =>
+        ReferenceError(
+            screen,
+            item,
+            property,
+            "tag_type_incompatible",
+            tag,
+            type is null
+                ? "The captured tag has no type information for this binding."
+                : $"The captured {type} tag is incompatible with this binding.",
+            "Choose a captured tag whose type matches the binding."
+        );
+
+    private static EditorDiagnostic ReferenceError(
+        EditorProjectScreen screen,
+        string? item,
+        string? property,
+        string code,
+        string value,
+        string message,
+        string suggestion
+    ) =>
+        new(
+            "error",
+            code,
+            message,
+            screen.View.Name,
+            item,
+            property,
+            JsonSerializer.SerializeToElement(value),
+            suggestion
+        );
 
     private static readonly (string Property, string Kind)[] ReferenceProperties =
     [
@@ -857,6 +1273,8 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
     {
         public EditorFile? Library => Companions.GetValueOrDefault(TextSuffix);
         public EditorFile? EventModule => Companions.GetValueOrDefault(EventSuffix);
+        public EditorFile? FontLibrary => Companions.GetValueOrDefault(FontSuffix);
+        public EditorFile? TriggerModule => Companions.GetValueOrDefault(TriggerSuffix);
         public string Hash => Fingerprint(Source.Bytes, Library?.Bytes, EventModule?.Bytes);
     }
 

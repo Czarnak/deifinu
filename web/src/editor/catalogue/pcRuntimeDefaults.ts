@@ -45,11 +45,11 @@ export const pcRuntimeDefaults = {
   },
   HmiBar: {
     BackColor: "0x00FFFFFF", BorderColor: "0x00000000", BorderWidth: 1, Visible: true, Enabled: true,
-    BarMode: "Unicolor", ScaleForeColor: "0xFF64646A",
+    BarMode: "Unicolor", ScaleForeColor: "0xFF64646A", ProcessValue: "",
   },
   HmiSlider: {
     BackColor: "0x00FFFFFF", BorderColor: "0x00000000", BorderWidth: 1, Visible: true, Enabled: true,
-    BarMode: "Unicolor", ShowValue: false, ThumbBackColor: "0xFFC0C0C0", ValuePosition: "LeftOrTop",
+    BarMode: "Unicolor", ShowValue: false, ThumbBackColor: "0xFFC0C0C0", ValuePosition: "LeftOrTop", ProcessValue: "",
   },
   HmiCheckBoxGroup: {
     BackColor: "0xFFF2F4FF", BorderColor: "0xFF64646A", BorderWidth: 1, Visible: true, Enabled: true,

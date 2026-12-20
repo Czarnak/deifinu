@@ -1,0 +1,231 @@
+.project-main {
+  max-width: none;
+}
+
+.project-workspace {
+  max-width: 100rem;
+  margin-inline: auto;
+}
+
+.project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block: 0.75rem;
+}
+
+.project-actions h2 {
+  margin-block: 0;
+  margin-inline-end: auto;
+}
+
+.project-recovery {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  padding: 0.25rem 0.75rem;
+}
+
+.project-unsaved {
+  color: var(--warn);
+  font-size: 0.875rem;
+}
+
+.project-name-settings {
+  margin-block: 0.5rem;
+}
+
+.project-editor {
+  display: grid;
+  grid-template-columns: minmax(12rem, 0.9fr) minmax(0, 3.2fr) minmax(14rem, 1fr);
+  gap: 0.75rem;
+  margin-block-start: 1rem;
+  min-height: min(36rem, 68vh);
+}
+
+.project-editor__panel,
+.project-editor__canvas {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  padding: 0.75rem;
+}
+
+.project-editor__panel h3 {
+  margin: 0;
+}
+
+.project-editor__heading,
+.project-editor__screen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.project-editor__heading h3 {
+  margin-inline-end: auto;
+}
+
+.project-editor__screen-actions {
+  margin-block: 0.75rem;
+}
+
+.project-editor button {
+  padding: 0.3rem 0.55rem;
+}
+
+.project-editor__screens {
+  list-style: none;
+  max-height: 48vh;
+  overflow: auto;
+  padding: 0.25rem;
+  margin-inline: -0.25rem;
+}
+
+.project-editor__secondary,
+.project-editor__screens button {
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.project-editor__screens button {
+  display: block;
+  text-align: start;
+  width: 100%;
+  margin-block: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.project-editor__screens button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.project-editor__fields {
+  display: grid;
+  align-items: start;
+  gap: 0.6rem;
+  margin-block: 0.75rem;
+}
+
+.project-editor__fields label {
+  display: grid;
+  grid-template-columns: minmax(4rem, 1fr) minmax(0, 1.15fr);
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.project-editor__fields input,
+.project-editor__fields select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 0.3rem;
+  font: inherit;
+}
+
+.project-editor__fields input[type="color"] {
+  height: 2rem;
+  padding: 0.1rem;
+}
+
+.project-editor__canvas {
+  display: flex;
+  flex-direction: column;
+}
+
+.project-editor__canvas-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.6rem;
+}
+
+.project-editor__canvas-options input[type="number"] {
+  width: 4.25rem;
+  font: inherit;
+}
+
+.project-editor__objects {
+  max-height: 32vh;
+}
+
+.project-editor__arrange {
+  border-top: 1px solid var(--border);
+  margin-block: 0.75rem;
+  padding-block-start: 0.5rem;
+}
+
+.project-editor__points {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.project-editor__point {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.project-editor__point input {
+  min-width: 0;
+  width: 4.25rem;
+  font: inherit;
+}
+
+.project-editor__language-panel {
+  grid-column: 1 / -1;
+  padding: 0.65rem 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+}
+
+.project-editor__localized {
+  margin-block: 0.75rem;
+}
+
+.project-editor__locales {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.75rem;
+  margin-block-end: 0.5rem;
+}
+
+.project-editor__locales label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.project-editor__locales textarea,
+.project-editor__locales input {
+  box-sizing: border-box;
+  font: inherit;
+}
+
+.project-editor__locales textarea {
+  min-width: 0;
+  resize: vertical;
+}
+
+.project-editor__locales fieldset {
+  min-width: 0;
+  border: 1px solid var(--border);
+}
+
+.project-editor__font-style {
+  text-transform: capitalize;
+}
+.project-import-comparison {
+  overflow: auto;
+}
+
+.project-import-comparison :is(td, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

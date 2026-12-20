@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import type { BundleEntry } from "../src/bundle";
+import { planProjectScreenEdits } from "../src/editor/projectScreenEdits";
+import { projectVciScreen } from "../src/editor/projection";
+
+const sourcePath = "Screens/Demo.screen.hmi.yml";
+const viewPath = "screens/screen-001.json";
+const graphicPath = "graphics/badge.png";
+const source = `#Version: 2.0
+Screens:
+  Demo:
+    ObjectType: HmiScreen
+    Width: 320
+    Height: 240
+    Layers:
+      Layer_0:
+        ObjectType: HmiLayerPart
+        Items:
+          Label:
+            ObjectType: HmiTextItem
+            Width: 96
+            Height: 48
+          Badge:
+            ObjectType: HmiGraphicView
+            Width: 96
+            Height: 48
+`;
+const view = projectVciScreen({ sourcePath, source });
+
+function project(languages: readonly string[], includeGraphic = false): BundleEntry[] {
+  const index = {
+    source: { kind: "openness", device: "Demo", compiledAt: null, tool: null },
+    graphics: [{ name: "Pump badge", id: 100, file: graphicPath, format: "png",
+      width: 96, height: 48, bytes: 42, sha256: "a".repeat(64) }],
+  };
+  const files = {
+    "bundle.json": JSON.stringify({ languages, contents: {
+      screens: [viewPath], sources: ["source/" + sourcePath], graphics: "graphics/index.json",
+    } }),
+    ["source/" + sourcePath]: source,
+    "graphics/index.json": JSON.stringify(index),
+    ...(includeGraphic ? { [graphicPath]: "captured graphic fixture" } : {}),
+  };
+  return Object.entries(files).map(([path, text]) => ({ path, read: () => Promise.resolve(text) }));
+}
+
+describe("editor project property changes", () => {
+  it("uses the project's captured languages when creating a first companion", async () => {
+    await expect(planProjectScreenEdits(project(["en-US", "pl-PL"]), view, viewPath, [
+      { op: "setItemTexts", item: "Label", values: { "fr-FR": "Bonjour" } },
+    ])).rejects.toThrow(/fr-FR/);
+    const changes = await planProjectScreenEdits(project([]), view, viewPath, [
+      { op: "setItemTexts", item: "Label", values: { "en-US": "Hello", "pl-PL": "Witaj" } },
+    ]);
+    const manifest = new TextDecoder().decode(changes.find(({ path }) => path === "bundle.json")?.bytes ?? undefined);
+    expect(JSON.parse(manifest)).toMatchObject({
+      languages: ["en-US", "pl-PL"],
+      contents: { sources: ["source/" + sourcePath, "source/Screens/Demo.screen.TextLibrary.hmi.yml"] },
+    });
+  });
+
+  it("requires a retained file for the graphic selected from the captured index", async () => {
+    const operation = { op: "setTypedProperty" as const, item: "Badge", path: ["Graphic"], value: "GraphicCollection.Pump badge" };
+    await expect(planProjectScreenEdits(project([], false), view, viewPath, [operation])).rejects.toThrow(/Pump badge/);
+    const changes = await planProjectScreenEdits(project([], true), view, viewPath, [operation]);
+    const updated = new TextDecoder().decode(changes.find(({ path }) => path === "source/" + sourcePath)?.bytes ?? undefined);
+    expect(updated).toContain("GraphicCollection.Pump badge");
+  });
+
+  it("publishes a first automatic property script companion and projects its binding", async () => {
+    const changes = await planProjectScreenEdits(project([]), view, viewPath, [
+      { op: "setPropertyScript", item: "Label", property: "Text", script: 'return "Running";' },
+    ]);
+    const triggerPath = "source/Screens/Demo.screen.VirtualTriggerModule.hmi.js";
+    const file = (path: string) => new TextDecoder().decode(changes.find((change) => change.path === path)?.bytes ?? undefined);
+    expect(file(triggerPath)).toMatch(/export function Deifinu_Text_Trigger_\d+\(item, triggerDataSet\)/u);
+    expect(file(triggerPath)).toContain('return "Running";');
+    expect(JSON.parse(file("bundle.json"))).toMatchObject({
+      contents: { sources: ["source/" + sourcePath, triggerPath] },
+    });
+    expect(file(viewPath)).toMatch(/VirtualTriggerModule\.Deifinu_Text_Trigger_\d+/u);
+  });
+});

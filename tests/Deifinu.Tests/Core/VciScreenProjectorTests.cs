@@ -50,6 +50,72 @@ public sealed class VciScreenProjectorTests
     }
 
     [Fact]
+    public void ProjectRecognizesTheFiveControlsAsBoxesAndRetainsCheckboxSelections()
+    {
+        var view = Project(
+            """
+            Screens:
+              Controls:
+                ObjectType: HmiScreen
+                Width: 700
+                Height: 580
+                Layers:
+                  Layer_0:
+                    ObjectType: HmiLayerPart
+                    Items:
+                      Switch:
+                        ObjectType: HmiToggleSwitch
+                        Left: 32
+                        Top: 32
+                        Width: 80
+                        Height: 40
+                      Bar:
+                        ObjectType: HmiBar
+                        Left: 252
+                        Top: 32
+                        Width: 80
+                        Height: 320
+                      Slider:
+                        ObjectType: HmiSlider
+                        Left: 472
+                        Top: 32
+                        Width: 120
+                        Height: 320
+                      Checkbox:
+                        ObjectType: HmiCheckBoxGroup
+                        Left: 32
+                        Top: 242
+                        Width: 160
+                        Height: 150
+                        SelectionItems:
+                          SelectionItems_0:
+                            ObjectType: HmiSelectionItemPart
+                            IsSelected: True
+                            Text: TextLibrary.Text_1
+                      Clock:
+                        ObjectType: HmiClock
+                        Left: 252
+                        Top: 242
+                        Width: 320
+                        Height: 320
+            """
+        );
+
+        var items = Assert.Single(view.Root.Children).Children;
+        Assert.Equal(
+            ["HmiToggleSwitch", "HmiBar", "HmiSlider", "HmiCheckBoxGroup", "HmiClock"],
+            items.Select(item => item.ObjectType)
+        );
+        Assert.All(items, item => Assert.Equal("box", item.Geometry?.Kind));
+        Assert.Equal(new VciScreenGeometry("box", 32, 32, 80, 40, null), items[0].Geometry);
+        Assert.Equal(new VciScreenGeometry("box", 252, 32, 80, 320, null), items[1].Geometry);
+        var row = Map(Map(items[3].Properties["SelectionItems"])["SelectionItems_0"]);
+        Assert.Equal(true, row["IsSelected"]);
+        Assert.Equal("TextLibrary.Text_1", row["Text"]);
+        Assert.Empty(view.Diagnostics);
+    }
+
+    [Fact]
     public void ProjectKeepsHiddenGroupAndAppliesParentOffsetsToFaceplate()
     {
         var view = Project(

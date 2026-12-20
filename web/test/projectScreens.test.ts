@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import type { BundleEntry } from "../src/bundle";
+import { planProjectScreenChange } from "../src/editor/projectScreens";
+import type { ProjectChange } from "../src/editor/projectFiles";
+
+const utf8 = new TextEncoder();
+const decoder = new TextDecoder();
+const original = "PC/Runtime/Screens/Original.screen.hmi.yml";
+const companion = "PC/Runtime/Screens/Original.screen.TextLibrary.hmi.yml";
+const source = [
+  "#Version: 2.0", "Screens:", "  Original:", "    ObjectType: HmiScreen",
+  "    Height: 240", "    Width: 320", "    Layers:",
+  "      Layer_0:", "        ObjectType: HmiLayerPart", "",
+].join("\r\n");
+const library = utf8.encode("\uFEFF#Version: 2.0\r\nTextLibraries: {}\r\n");
+
+function entry(path: string, value: string | Uint8Array<ArrayBuffer>): BundleEntry {
+  const bytes = typeof value === "string" ? utf8.encode(value) : value;
+  return { path, read: () => Promise.resolve(decoder.decode(bytes)), readBytes: () => Promise.resolve(bytes) };
+}
+
+function fixture(extra: BundleEntry[] = []): BundleEntry[] {
+  const sources = [`source/${original}`, `source/${companion}`, ...extra.map(({ path }) => path)];
+  return [
+    entry("bundle.json", JSON.stringify({ contents: { screens: ["screens/0001.json"], sources } })),
+    entry(".editor/project.json", JSON.stringify({ version: 1, baseline: [{ path: `source/${original}`, hash: "test" }] })),
+    entry("screens/0001.json", JSON.stringify({ name: "Original", sourcePath: original, root: { children: [] }, diagnostics: [] })),
+    entry(`source/${original}`, "\uFEFF" + source),
+    entry(`source/${companion}`, library),
+    ...extra,
+  ];
+}
+
+function apply(entries: BundleEntry[], changes: readonly ProjectChange[]): BundleEntry[] {
+  const result = new Map(entries.map((file) => [file.path, file]));
+  for (const { path, bytes } of changes) {
+    if (bytes === null) result.delete(path);
+    else result.set(path, entry(path, bytes));
+  }
+  return [...result.values()];
+}
+
+describe("editable project screen lifecycle", () => {
+  it("copies exact companion bytes and retains view allocation through a rename and delete", async () => {
+    const files = fixture();
+    const copy = await planProjectScreenChange(files, { op: "copyScreen", screen: original, name: "Copy" });
+    expect(copy.viewPath).toBe("screens/0002.json");
+    const projectSource = "source/PC/Runtime/Screens/";
+    expect(copy.changes.find(({ path }) => path === projectSource + "Copy.screen.TextLibrary.hmi.yml")?.bytes)
+      .toEqual(library);
+    const copiedSource = copy.changes.find(({ path }) => path === projectSource + "Copy.screen.hmi.yml")?.bytes;
+    if (!copiedSource) throw new Error("Missing copied screen source.");
+    expect(Array.from(copiedSource.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    expect(decoder.decode(copiedSource)).toContain("  Copy:\r\n");
+
+    const copied = apply(files, copy.changes);
+    const rename = await planProjectScreenChange(copied, { op: "renameScreen", screen: "Copy", name: "Draft" });
+    expect(rename.viewPath).toBe(copy.viewPath);
+    expect(rename.changes.find(({ path }) => path === projectSource + "Copy.screen.hmi.yml")).toMatchObject({ bytes: null });
+    const removal = await planProjectScreenChange(apply(copied, rename.changes), { op: "deleteScreen", screen: "Draft" });
+    expect(removal.viewPath).toBeNull();
+    expect(removal.changes).toContainEqual({ path: "screens/0002.json", bytes: null });
+    expect(removal.changes).not.toContainEqual({ path: `source/${original}`, bytes: null });
+  });
+
+  it("protects the captured screen and screens referenced from same-device scripts", async () => {
+    const files = fixture([entry("source/PC/Runtime/Scripts/Main.hmi.js", 'const target = "Draft";')]);
+    await expect(planProjectScreenChange(files, { op: "deleteScreen", screen: "Original" }))
+      .rejects.toMatchObject({ code: "protected_screen" });
+    const create = await planProjectScreenChange(files, { op: "createScreen", name: "Draft", width: 640, height: 480 });
+    await expect(planProjectScreenChange(apply(files, create.changes), { op: "renameScreen", screen: "Draft", name: "New" }))
+      .rejects.toMatchObject({ code: "screen_referenced" });
+  });
+});

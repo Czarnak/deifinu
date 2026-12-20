@@ -1,0 +1,245 @@
+import { projectVersion, type ProjectChange, type ProjectFile } from "./projectFiles";
+
+const manifestPath = "bundle.json";
+const metadataPath = ".editor/project.json";
+export const projectHistoryPath = ".editor/history.json";
+const lockPath = ".editor/write.lock";
+const exclusiveWrite: FileSystemCreateWritableOptions & { mode: "exclusive" } = { mode: "exclusive" };
+
+export function isProjectPath(path: string): boolean {
+  return path.split("/").every((segment) => segment.length > 0
+    && !/[<>:"\\|?*]/.test(segment)
+    && !/[.\s]$/u.test(segment)
+    && [...segment].every((character) => character.charCodeAt(0) >= 32));
+}
+
+export function isTransientProjectPath(path: string): boolean {
+  const key = path.toLowerCase();
+  return key === lockPath || key === ".editor/transaction" || key.startsWith(".editor/transaction/");
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "NotFoundError";
+}
+
+async function assertNoInterruptedTransaction(root: FileSystemDirectoryHandle): Promise<void> {
+  try {
+    const editor = await root.getDirectoryHandle(".editor");
+    await editor.getDirectoryHandle("transaction");
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw error;
+  }
+  throw new Error("A desktop or CLI save is in progress or needs recovery. Open the project in Deifinu or the CLI before saving here.");
+}
+
+async function assertNativeLockReadable(root: FileSystemDirectoryHandle): Promise<void> {
+  try {
+    const editor = await root.getDirectoryHandle(".editor");
+    const lock = await editor.getFileHandle("write.lock");
+    // On Windows a running desktop or CLI transaction holds this file exclusively.
+    await (await lock.getFile()).arrayBuffer();
+  } catch (error) {
+    if (isMissing(error)) return;
+    throw new Error("The desktop or CLI is using the project. Open it again after the other operation finishes.", { cause: error });
+  }
+}
+
+/** Snapshot all project files so a later compare includes resources as well as edited source. */
+export async function readProjectDirectory(root: FileSystemDirectoryHandle): Promise<ProjectFile[]> {
+  await assertNativeLockReadable(root);
+  await assertNoInterruptedTransaction(root);
+  const files: ProjectFile[] = [];
+  const names = new Set<string>();
+  async function visit(directory: FileSystemDirectoryHandle, prefix: string): Promise<void> {
+    for await (const [name, handle] of directory.entries()) {
+      const path = prefix + name;
+      if (isTransientProjectPath(path)) continue;
+      const key = path.toLowerCase();
+      if (!isProjectPath(path) || names.has(key)) {
+        throw new Error(`The project folder contains an invalid or duplicate path: ${path}.`);
+      }
+      names.add(key);
+      if (handle.kind === "directory") {
+        await visit(handle, `${path}/`);
+      } else {
+        const file = await handle.getFile();
+        const readBytes = async () => new Uint8Array(await file.arrayBuffer());
+        files.push({ path, version: await projectVersion(await readBytes()), size: file.size, readBytes });
+      }
+    }
+  }
+  await visit(root, "");
+  await assertNoInterruptedTransaction(root);
+  await assertNativeLockReadable(root);
+  return files;
+}
+
+function changedOnDisk(path: string): Error {
+  return new Error(`${path} changed on disk. Reopen the project before saving.`);
+}
+
+function compareFiles(expected: ReadonlyMap<string, string>, current: readonly ProjectFile[]): void {
+  for (const file of current) {
+    if (file.version !== expected.get(file.path)) throw changedOnDisk(file.path);
+  }
+  if (expected.size !== current.length) {
+    const present = new Set(current.map(({ path }) => path));
+    const missing = [...expected.keys()].find((path) => !present.has(path));
+    throw changedOnDisk(missing ?? "The project");
+  }
+}
+
+async function parentDirectory(root: FileSystemDirectoryHandle, path: string, create: boolean) {
+  const parts = path.split("/");
+  const name = parts.pop()!;
+  let directory = root;
+  for (const part of parts) {
+    directory = await directory.getDirectoryHandle(part, { create });
+  }
+  return { directory, name };
+}
+
+async function getProjectFile(root: FileSystemDirectoryHandle, path: string): Promise<File | null> {
+  try {
+    const { directory, name } = await parentDirectory(root, path, false);
+    return await (await directory.getFileHandle(name)).getFile();
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
+}
+
+async function getCurrentVersion(root: FileSystemDirectoryHandle, path: string): Promise<string | null> {
+  const file = await getProjectFile(root, path);
+  return file === null ? null : projectVersion(new Uint8Array(await file.arrayBuffer()));
+}
+
+async function replaceFile(
+  root: FileSystemDirectoryHandle,
+  path: string,
+  expected: string | null,
+  bytes: Uint8Array<ArrayBuffer> | null,
+): Promise<void> {
+  await assertNativeLockReadable(root);
+  await assertNoInterruptedTransaction(root);
+  if (bytes === null) {
+    // Only rollback can remove a file here. Recheck the version immediately
+    // before removing the file the failed save had just created.
+    const { directory, name } = await parentDirectory(root, path, false);
+    const file = await (await directory.getFileHandle(name)).getFile();
+    if (await projectVersion(new Uint8Array(await file.arrayBuffer())) !== expected) throw changedOnDisk(path);
+    await directory.removeEntry(name);
+    return;
+  }
+
+  if (await getCurrentVersion(root, path) !== expected) throw changedOnDisk(path);
+  const { directory, name } = await parentDirectory(root, path, true);
+  const handle = await directory.getFileHandle(name, { create: expected === null });
+  const newFileVersion = expected === null ? await projectVersion(new Uint8Array()) : expected;
+  try {
+    const writable = await handle.createWritable(exclusiveWrite);
+    try {
+      await writable.write(bytes);
+      if (await getCurrentVersion(root, path) !== newFileVersion) throw changedOnDisk(path);
+      await assertNativeLockReadable(root);
+      await assertNoInterruptedTransaction(root);
+      await writable.close();
+    } catch (error) {
+      await writable.abort().catch(() => undefined);
+      throw error;
+    }
+  } catch (error) {
+    // getFileHandle creates an empty file before the writable stream is committed.
+    // Remove it only when its handle and content still match the file we created.
+    if (expected === null) {
+      try {
+        const current = await directory.getFileHandle(name);
+        if (await current.isSameEntry(handle) && await getCurrentVersion(root, path) === newFileVersion) {
+          await directory.removeEntry(name);
+        }
+      } catch {
+        // The original save error takes precedence.
+      }
+    }
+    throw error;
+  }
+}
+
+function screenPaths(bytes: Uint8Array<ArrayBuffer>): string[] {
+  const manifest = JSON.parse(new TextDecoder().decode(bytes)) as { contents?: { screens?: unknown } };
+  const screens = manifest.contents?.screens;
+  return Array.isArray(screens) ? screens.filter((path): path is string => typeof path === "string") : [];
+}
+
+function changeOrder(change: ProjectChange): number {
+  if (change.path === manifestPath) return 2;
+  if (change.path === metadataPath || change.path === projectHistoryPath) return 1;
+  return 0;
+}
+
+export async function saveProjectDirectory(
+  root: FileSystemDirectoryHandle,
+  recoveryKey: string,
+  files: readonly ProjectFile[],
+  changes: readonly ProjectChange[],
+): Promise<ProjectFile[]> {
+  const writes = changes.filter((change): change is ProjectChange & { bytes: Uint8Array<ArrayBuffer> } => change.bytes !== null);
+  if (writes.length !== changes.length) {
+    throw new Error("Download the project ZIP to save changes that rename or delete files.");
+  }
+
+  async function save(): Promise<ProjectFile[]> {
+    const expected = new Map(files.map(({ path, version }) => [path, version]));
+    const disk = await readProjectDirectory(root);
+    compareFiles(expected, disk);
+    const previous = new Map(disk.map((file) => [file.path, file]));
+    const manifest = previous.get(manifestPath);
+    if (!manifest) throw changedOnDisk(manifestPath);
+    const views = new Set(screenPaths(await manifest.readBytes()));
+    const nextManifest = writes.find(({ path }) => path === manifestPath)?.bytes;
+    if (nextManifest) screenPaths(nextManifest).forEach((path) => views.add(path));
+    const pending = new Set<string>();
+    const names = new Map(disk.map(({ path }) => [path.toLowerCase(), path]));
+    for (const { path } of writes) {
+      const key = path.toLowerCase();
+      const writable = path === manifestPath || path === metadataPath || path === projectHistoryPath
+        || /^source\/|^screens\/|^reports\//.test(path) || views.has(path);
+      if (!isProjectPath(path) || isTransientProjectPath(path) || !writable
+        || (key.startsWith(".editor/") && path !== metadataPath && path !== projectHistoryPath)
+        || (names.has(key) && names.get(key) !== path) || pending.has(key)) {
+        throw new Error(`The project file cannot be saved: ${path}.`);
+      }
+      pending.add(key);
+    }
+
+    const applied: { path: string; version: string; before: Uint8Array<ArrayBuffer> | null }[] = [];
+    try {
+      for (const { path, bytes } of writes.toSorted((left, right) => changeOrder(left) - changeOrder(right))) {
+        const oldFile = previous.get(path);
+        const before = oldFile ? await oldFile.readBytes() : null;
+        const version = await projectVersion(bytes);
+        await replaceFile(root, path, oldFile?.version ?? null, bytes);
+        applied.push({ path, version, before });
+        expected.set(path, version);
+      }
+      const saved = await readProjectDirectory(root);
+      compareFiles(expected, saved);
+      return saved;
+    } catch (error) {
+      const failures: string[] = [];
+      for (const { path, version, before } of applied.reverse()) {
+        try {
+          await replaceFile(root, path, version, before);
+        } catch {
+          failures.push(path);
+        }
+      }
+      if (failures.length) {
+        throw new Error(`The save was interrupted. Reopen the project and check these files: ${failures.join(", ")}.`, { cause: error });
+      }
+      throw error;
+    }
+  }
+  return navigator.locks ? navigator.locks.request(`deifinu-editor-write:${recoveryKey}`, save) : save();
+}

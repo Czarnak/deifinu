@@ -14,8 +14,8 @@ internal static class EditorScriptHost
     public static string DescribeItemType(string type) =>
         Invoke("DeifinuEditor.describeItemTypeJson", type);
 
-    public static string ChangeScreenIdentity(string requestJson) =>
-        Invoke("DeifinuEditor.changeScreenIdentityJson", requestJson);
+    public static string ProjectScreenLifecycle(string requestJson) =>
+        Invoke("DeifinuEditor.projectScreenLifecycleJson", requestJson);
 
     public static string CheckImport(string requestJson) =>
         Invoke("DeifinuEditor.checkImportJson", requestJson);

@@ -111,7 +111,7 @@ const definitions = {
   HmiSlider: control("Slider", [...box, ...area, ...visibility, ...operation, ...processValue, scaleMode,
     ...properties("boolean", "ShowValue"), ...properties("color", "ThumbBackColor"),
     choice("ValuePosition", "LeftOrTop", "RightOrBottom")]),
-  HmiCheckBoxGroup: control("Checkbox", [...box, ...area, ...visibility, ...operation, ...processValue,
+  HmiCheckBoxGroup: control("Checkbox", [...box, ...area, ...visibility, ...operation,
     ...properties("structured", "SelectionItems"), ...properties("integer", "SelectionItemHeight"),
     choice("SelectorPosition", "Left", "Center", "Right", "Stretch")]),
   HmiClock: control("Clock", [...box, ...area, ...visibility, ...operation,
@@ -142,4 +142,14 @@ export const itemCatalogue: Readonly<Record<string, ItemDescription>> = Object.f
 
 export function getItemDescription(type: string): ItemDescription | undefined {
   return Object.hasOwn(itemCatalogue, type) ? itemCatalogue[type] : undefined;
+}
+
+export function supportsItemGeometry(type: string): boolean {
+  const description = getItemDescription(type);
+  return description?.group === "base" ||
+    (description?.group === "additional-control" && Object.hasOwn(measuredCreation, type));
+}
+
+export function supportsItemCreation(type: string): boolean {
+  return type !== "HmiGroup" && supportsItemGeometry(type);
 }

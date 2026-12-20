@@ -116,6 +116,21 @@
   <data name="OpenVciWorkspace" xml:space="preserve">
     <value>Open WinCC Unified VCI workspace</value>
   </data>
+  <data name="OpenEditorProject" xml:space="preserve">
+    <value>Open editable Deifinu project folder</value>
+  </data>
+  <data name="NewEditorProject" xml:space="preserve">
+    <value>Name the new Deifinu project folder</value>
+  </data>
+  <data name="ChooseEditorProjectInput" xml:space="preserve">
+    <value>Choose a Deifinu bundle folder or WinCC Unified VCI export</value>
+  </data>
+  <data name="EditorDirtyParameters" xml:space="preserve">
+    <value>The editor's dirty state must be a Boolean.</value>
+  </data>
+  <data name="EditorCloseUnsaved" xml:space="preserve">
+    <value>Close Deifinu with unsaved editor changes? You can restore the recovery copy when you reopen the project.</value>
+  </data>
   <data name="PrivacyInformation" xml:space="preserve">
     <value>Privacy information</value>
   </data>
@@ -286,6 +301,9 @@
   </data>
   <data name="UpdateRestartOperationActive" xml:space="preserve">
     <value>Wait for the current desktop operation to finish, then try restarting again.</value>
+  </data>
+  <data name="UpdateRestartEditorUnsaved" xml:space="preserve">
+    <value>Save the open editor project before restarting to update.</value>
   </data>
   <data name="UpdateRestartOtherProcess" xml:space="preserve">
     <value>Deifinu could not confirm that this installation is idle. Close any other Deifinu sessions or wait for their commands to finish before restarting.</value>

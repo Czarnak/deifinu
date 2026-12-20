@@ -64,7 +64,10 @@ const numbers = new Set([
   "RotationAngle", "RotationCenterX", "RotationCenterY", "BorderWidth", "LineWidth", "Opacity", "Layer", "ZOrder",
   "Minimum", "Maximum", "MinimumValue", "MaximumValue", "CheckRangeHigh", "CheckRangeLow",
 ]);
-const booleans = new Set(["Visible", "Enabled", "Indirect", "ShowFocusVisual", "UseDesign", "IsActive"]);
+const booleans = new Set([
+  "Visible", "Enabled", "Indirect", "ShowFocusVisual", "UseDesign", "IsActive",
+  "Enable", "IsSelected", "IsAlternateState", "ShowDate", "ShowSeconds", "ShowValue",
+]);
 const identifierFields = new Set([
   "Name", "Tag", "Source", "Property", "Screen", "ContainedType", "Graphic", "AlternateGraphic", "ResourceList", "ScriptFile",
 ]);

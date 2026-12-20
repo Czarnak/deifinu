@@ -3,10 +3,10 @@ import type { ScreenGeometry, ScreenPoint } from "../../generated/types";
 import { decimal, numericAt, scalar, scalarAt } from "./yaml";
 
 const BOX_TYPES = new Set([
-  "HmiAlarmControl", "HmiButton", "HmiCheckBox", "HmiCheckBoxGroup", "HmiClock",
+  "HmiAlarmControl", "HmiBar", "HmiButton", "HmiCheckBox", "HmiCheckBoxGroup", "HmiClock",
   "HmiFaceplateContainer", "HmiGraphicView", "HmiGroup", "HmiIOField", "HmiListBox",
   "HmiRadioButtonGroup", "HmiRectangle", "HmiRoundedRectangle", "HmiScreenWindow",
-  "HmiSlider", "HmiSymbolicIOField", "HmiSwitch", "HmiTextBox", "HmiTextItem", "HmiTrendControl",
+  "HmiSlider", "HmiSymbolicIOField", "HmiSwitch", "HmiTextBox", "HmiTextItem", "HmiToggleSwitch", "HmiTrendControl",
 ]);
 
 const shapeKinds: ReadonlyMap<string, ScreenGeometry["kind"]> = new Map([

@@ -23,6 +23,20 @@ function node(id: string, values: Partial<ScreenNode> = {}): ScreenNode {
 }
 
 describe("live scene dependency updates", () => {
+  it("recognizes an aliased bidirectional toggle state as a writable Bool tag", () => {
+    const sourcePath = "source/Station/Panel/Screens/Test.screen.hmi.yml";
+    const store = new TagStore([{ path: "source/Station/Panel/TagTables/Globals.tagtable.hmi.yml", name: "Globals",
+      tags: [{ name: "Enabled", dataType: "Bool", startValue: "True", members: [] }] }], "en-US");
+    const dynamics = { ObjectType: "HmiTagDynamic", Property: "IsAlternateState", Tag: "Enabled",
+      "Direction AS HmiDynamicDirection": "BiDirectional" };
+    const result = createLiveResolver(store).resolve({
+      sourcePath, dialect: "screen", converters: {}, bindings: [],
+      raw: { ObjectType: "HmiToggleSwitch", Dynamics: { MeasuredAlias: dynamics } },
+    }, undefined, () => undefined);
+
+    expect(result.results?.IsAlternateState).toMatchObject({ status: "resolved", value: true, writable: true });
+    expect(result.diagnostics).toEqual([]);
+  });
   it("keeps flashing graphics eligible and resolves both static and bound button images", () => {
     const sourcePath = "Station/Panel/Screens/Test.screen.hmi.yml";
     const primary = "art/primary.png";
@@ -99,7 +113,7 @@ describe("live scene dependency updates", () => {
     expect(initial.byId.get("child")?.visible).toBe(true);
     expect(initial.issues).toContainEqual({
       code: "read-only-binding", property: "Visible", selectionId: "group",
-      message: "Only I/O field process values write to tags.",
+      message: "This bidirectional binding is read-only in the simulator.",
     });
 
     expect(store.write({ scope: store.screenScope(sourcePath), path: "Enabled" }, false)).toEqual({ ok: true });
