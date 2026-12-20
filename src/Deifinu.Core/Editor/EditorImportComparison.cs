@@ -267,7 +267,8 @@ internal sealed class EditorImportComparison
                 if (!VciSourceReader.Mapping(approved[0].Document, "ScriptModules")!.Equals(
                         VciSourceReader.Mapping(actual.Sources[0].Document, "ScriptModules")))
                     Add("fresh_script_metadata_changed", $"The metadata for script '{stamp.Name}' differs.");
-                if (EditorImportAssets.ScriptText(requested.Sources[1]) != EditorImportAssets.ScriptText(actual.Sources[1]))
+                if (EditorImportAssets.ScriptReadbackText(requested.Sources[1])
+                    != EditorImportAssets.ScriptReadbackText(actual.Sources[1]))
                     Add("fresh_script_source_changed", $"The JavaScript for '{stamp.Name}' differs.", stamp.Files[1].Path);
             }
             catch (Exception exception) when (exception is InvalidDataException or DecoderFallbackException)
