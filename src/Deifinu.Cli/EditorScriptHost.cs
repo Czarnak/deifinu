@@ -20,6 +20,9 @@ internal static class EditorScriptHost
     public static string CheckImport(string requestJson) =>
         Invoke("DeifinuEditor.checkImportJson", requestJson);
 
+    public static string VerifyScreen(string requestJson) =>
+        Invoke("DeifinuEditor.verifyScreenJson", requestJson);
+
     private static string Invoke(string entryPoint, string parameter)
     {
         try

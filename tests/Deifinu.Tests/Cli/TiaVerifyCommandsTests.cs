@@ -1,0 +1,136 @@
+using System.Text;
+using System.Text.Json;
+using Deifinu.Cli;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Core.Vci.ImportPlanning;
+using Xunit;
+
+namespace Deifinu.Tests.Cli;
+
+public sealed class TiaVerifyCommandsTests : IDisposable
+{
+    private const string SourcePath = "PC station/DF_RT/Screens/Test.screen.hmi.yml";
+    private const string Device = "PC station/DF_RT";
+    private const string Screen = """
+        #Version: 2.0
+        Screens:
+          Test:
+            ObjectType: HmiScreen
+            Width: 320
+            Height: 240
+            Layers:
+              Layer_0:
+                ObjectType: HmiLayerPart
+                Items:
+                  Button:
+                    ObjectType: HmiButton
+                    Width: 90
+                    Height: 30
+        """;
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-tia-verify-");
+
+    [Fact]
+    public void ApprovedPackageAcceptsASeparateIdenticalFreshExport()
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+
+        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 0);
+
+        Assert.True(
+            report
+                .RootElement.GetProperty("data")
+                .GetProperty("screens")[0]
+                .GetProperty("equal")
+                .GetBoolean()
+        );
+    }
+
+    [Fact]
+    public void ACompanionAddedToAnApprovedPackageInvalidatesTheComparison()
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+        var extra =
+            SourcePath[..^VciImportScreenStamp.ScreenSuffix.Length]
+            + VciImportScreenStamp.EventSuffix;
+        Write(Path.Combine(handoff, "approved"), extra, "export function Handler() {}\n");
+
+        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+
+        var diagnostic = Assert.Single(
+            report.RootElement.GetProperty("diagnostics").EnumerateArray()
+        );
+        Assert.Equal("tia_verify_failed", diagnostic.GetProperty("code").GetString());
+        Assert.Contains(extra, diagnostic.GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public void DuplicateFreshScreenNamesCannotSatisfyAnExactPath()
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+        Write(fresh, Device + "/Screens/Other/Test.screen.hmi.yml", Screen);
+
+        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+
+        var diagnostic = Assert.Single(
+            report.RootElement.GetProperty("diagnostics").EnumerateArray()
+        );
+        Assert.Equal("fresh_screen_ambiguous", diagnostic.GetProperty("code").GetString());
+        Assert.Equal(SourcePath, diagnostic.GetProperty("sourcePath").GetString());
+    }
+
+    [Fact]
+    public void DirectVerificationReportsDifferencesFromAReadOnlyPair()
+    {
+        var expected = Write(_root.FullName, "expected/Test.screen.hmi.yml", Screen);
+        var changed = Screen.Replace("Width: 90", "Width: 95", StringComparison.Ordinal);
+        var actual = Write(_root.FullName, "actual/Test.screen.hmi.yml", changed);
+
+        using var report = Run(new(expected, Actual: actual), expectedExit: 1);
+
+        Assert.NotEmpty(report.RootElement.GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal(Screen, File.ReadAllText(expected));
+        Assert.Equal(changed, File.ReadAllText(actual));
+    }
+
+    private (string Handoff, string Fresh) CreatePlan()
+    {
+        var handoff = _root.CreateSubdirectory("handoff").FullName;
+        var fresh = _root.CreateSubdirectory("fresh").FullName;
+        var stamp = new VciImportScreenStamp(
+            "Test",
+            SourcePath,
+            new(VciImportFileHashes.Digest(Encoding.UTF8.GetBytes(Screen)))
+        );
+        var plan = VciImportPlanner.Plan(
+            "test-project",
+            [new(stamp)],
+            new("test-target", Device, [])
+        );
+        Assert.True(plan.CanApprove);
+        Write(handoff, "plan.json", ProtocolJson.Serialize(plan));
+        Write(Path.Combine(handoff, "approved"), SourcePath, Screen);
+        return (handoff, fresh);
+    }
+
+    private static string Write(string root, string relative, string data)
+    {
+        var path = Path.Combine(root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, data);
+        return path;
+    }
+
+    private static JsonDocument Run(TiaVerifyOptions options, int expectedExit)
+    {
+        using var output = new StringWriter();
+        var exit = new TiaVerifyCommands(output).Run(options);
+        Assert.True(exit == expectedExit, output.ToString());
+        return JsonDocument.Parse(output.ToString());
+    }
+
+    public void Dispose() => _root.Delete(recursive: true);
+}

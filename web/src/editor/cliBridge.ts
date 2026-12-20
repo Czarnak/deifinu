@@ -3,6 +3,7 @@ import { checkScreenImport, checkScriptImport, checkTagTableImport } from "./imp
 import { isObjectOperationName, parseObjectOperation } from "./objectEdits";
 import { editScreen, type ScreenEditDiagnostic, type ScreenEditOperation, type ScreenEditResult, type ScreenSourceFiles } from "./screenEdits";
 import { changeScreenIdentity, type ScreenIdentityRequest } from "./screenIdentity";
+import { verifyScreenImport, type ScreenVerificationFiles } from "./verifyScreenImport";
 
 export function describeItemTypeJson(type: string): string {
   const item = getItemDescription(type);
@@ -69,6 +70,13 @@ export function checkImportJson(input: string): string {
     if (kind === "script") return checkScriptImport(files.source, options.retainedFiles);
     return checkTagTableImport(files.source);
   }));
+}
+
+export function verifyScreenJson(input: string): string {
+  const { expected, actual } = JSON.parse(input) as {
+    expected: ScreenVerificationFiles; actual: ScreenVerificationFiles | null;
+  };
+  return JSON.stringify(verifyScreenImport(expected, actual));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

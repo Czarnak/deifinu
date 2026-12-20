@@ -530,6 +530,12 @@ empty `workspace/` and `instructions.txt`. The backup stores the exact target pa
 reviewed export. For a replacement, export the current screen into the new workspace to map the
 exact TIA row, then follow the instructions to copy the approved package and import that row.
 
+After import, `tia verify <approved-handoff-folder> --target-export <fresh-folder>` compares the
+approved packages with a fresh SIMATIC SD export from the same device. The result names missing
+or changed objects, text, bindings and events. It resolves generated references and tolerates
+formatting changes while checking the stacking order of overlapping siblings. The comparison covers
+data represented in SIMATIC SD. See the [CLI guide](guide/screen-editor-cli.md) for the full loop.
+
 **Getting files into TIA Portal.** The app writes a new, empty VCI folder that the user imports by hand. Direct import
 through Openness follows for the kinds of object that pass a live test. Deifinu never saves the TIA Portal project after
 an import.

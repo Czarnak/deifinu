@@ -24,6 +24,7 @@ public enum CliCommandKind
     ProjectCheck,
     RenderScreen,
     TiaPlan,
+    TiaVerify,
     DescribeItemType,
     Help,
     Invalid,
@@ -41,7 +42,8 @@ public sealed record CliCommand(
     EditorProjectOptions? ProjectOptions = null,
     string? ItemType = null,
     RenderScreenOptions? RenderOptions = null,
-    TiaPlanOptions? TiaPlanOptions = null
+    TiaPlanOptions? TiaPlanOptions = null,
+    TiaVerifyOptions? TiaVerifyOptions = null
 );
 
 public sealed record ScreenFileOptions(
@@ -172,6 +174,10 @@ public static class CliParser
             ["tia", "plan", .. var options] => new(
                 CliCommandKind.TiaPlan,
                 TiaPlanOptions: TiaPlanOptions.Parse(options)
+            ),
+            ["tia", "verify", .. var options] => new(
+                CliCommandKind.TiaVerify,
+                TiaVerifyOptions: TiaVerifyOptions.Parse(options)
             ),
             ["describe", "item-type", var type] when IsPathArgument(type) => new(
                 CliCommandKind.DescribeItemType,

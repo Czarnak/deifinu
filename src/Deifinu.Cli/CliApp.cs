@@ -42,6 +42,8 @@ public sealed class CliApp
           deifinu-cli render <project.deifinu> --screen <name-or-source-path> --out <new-image.png>
           deifinu-cli tia plan <project.deifinu> --target-export <folder> --device <path>
               --out <new-plan.json> [--screen <name-or-source-path>]
+          deifinu-cli tia verify <approved-handoff-folder> --target-export <fresh-folder>
+          deifinu-cli tia verify <expected.screen.hmi.yml> --actual <fresh.screen.hmi.yml>
           deifinu-cli describe item-type <VCI-object-type>
               List the catalogue properties and events for a WinCC Unified item type.
           deifinu-cli live devices --pid <process-id> [--project <path>] [--json]
@@ -82,6 +84,7 @@ public sealed class CliApp
     private readonly EditorProjectCommands _editorProjects;
     private readonly RenderScreenCommands _renderer;
     private readonly TiaPlanCommands _tiaPlan;
+    private readonly TiaVerifyCommands _tiaVerify;
 
     public CliApp(
         Func<DoctorResult> runDoctor,
@@ -105,6 +108,7 @@ public sealed class CliApp
         _editorProjects = new(output, store);
         _renderer = new(output, store);
         _tiaPlan = new(output, store);
+        _tiaVerify = new(output);
     }
 
     public async Task<int> RunAsync(IReadOnlyList<string> args)
@@ -168,6 +172,8 @@ public sealed class CliApp
                 return await _renderer.RunAsync(command.RenderOptions);
             case CliCommandKind.TiaPlan:
                 return _tiaPlan.Run(command.TiaPlanOptions);
+            case CliCommandKind.TiaVerify:
+                return _tiaVerify.Run(command.TiaVerifyOptions);
             case CliCommandKind.DescribeItemType:
                 return DescribeItemType(command.ItemType);
             case CliCommandKind.Help:
