@@ -340,6 +340,7 @@ public static class LiveVciExport
                     Screens = screens,
                     AllScreens = all,
                     Tags = initial is null,
+                    IncludeEmptyTagTables = options.DirectCaptureFolder is not null,
                     Scripts = initial is null,
                     WorkFolder = folder.FullName,
                 },

@@ -103,7 +103,14 @@ internal static class OpennessHmiExport
             var written = HmiExportPlan.NewFiles(folder, before);
             if (written.Count == 0)
             {
-                result.Warnings.Add($"Tag table '{table.Name}' exported no files.");
+                if (parameters.IncludeEmptyTagTables && table.Tags.Count == 0)
+                {
+                    WriteEmptyTagTable(folder, table.Name);
+                }
+                else
+                {
+                    result.Warnings.Add($"Tag table '{table.Name}' exported no files.");
+                }
             }
 
             foreach (var file in written)
@@ -127,6 +134,18 @@ internal static class OpennessHmiExport
         }
 
         context.Report(done, total);
+    }
+
+    private static void WriteEmptyTagTable(DirectoryInfo folder, string name)
+    {
+        if (!DirectImportRequest.ValidSegment(name))
+        {
+            throw DirectImportRequest.Invalid($"Tag table '{name}' cannot be represented by a file name.");
+        }
+
+        using var output = new FileStream(Path.Combine(folder.FullName, name + ".hmi.yml"), FileMode.CreateNew);
+        using var writer = new StreamWriter(output, Utf8);
+        writer.Write(VciTagTableText.ToVciForm("#Version: 2.0\n", name));
     }
 
     internal static IEnumerable<(string Group, HmiScreen Screen)> Screens(HmiSoftware software) =>

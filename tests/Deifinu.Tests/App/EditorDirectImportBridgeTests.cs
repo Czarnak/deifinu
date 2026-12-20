@@ -63,6 +63,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         {
             calls.Enqueue("capture");
             var parameters = ProtocolJson.ReadParams<HmiExportParams>(request);
+            Assert.True(parameters.IncludeEmptyTagTables);
             var capture = ++captureCount == 2 && drift
                 ? Original.Replace("Width: 800", "Width: 900", StringComparison.Ordinal)
                 : Original;

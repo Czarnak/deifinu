@@ -19,6 +19,11 @@ namespace Siemens.Engineering.HmiUnified.HmiTags
 
     public abstract class HmiTagComposition
     {
+        public int Count
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+
         public global::System.Collections.Generic.IEnumerable<global::System.IO.FileInfo> Export(
             global::System.IO.DirectoryInfo destinationLocation
         ) => throw new global::System.NotSupportedException();
