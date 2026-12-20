@@ -24,12 +24,15 @@ export function editScreenJson(input: string): string {
   if (!isRecord(request) || typeof request.source !== "string") {
     return JSON.stringify(failure({ source: "" }, "invalid_edit_request", "An edit request must contain a source string."));
   }
-  const { source, textLibrary, fontLibrary, eventModule, sourceStem, projectLanguages, batch } = request;
+  const { source, textLibrary, fontLibrary, eventModule, triggerModule, sourceStem, projectLanguages, batch } = request;
   if (textLibrary !== undefined && typeof textLibrary !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional text library must be a string."));
   }
   if (eventModule !== undefined && typeof eventModule !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional event module must be a string."));
+  }
+  if (triggerModule !== undefined && typeof triggerModule !== "string") {
+    return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional trigger module must be a string."));
   }
   if (fontLibrary !== undefined && typeof fontLibrary !== "string") {
     return JSON.stringify(failure({ source }, "invalid_edit_request", "The optional font library must be a string."));
@@ -42,6 +45,7 @@ export function editScreenJson(input: string): string {
     ...(textLibrary === undefined ? {} : { textLibrary }),
     ...(fontLibrary === undefined ? {} : { fontLibrary }),
     ...(eventModule === undefined ? {} : { eventModule }),
+    ...(triggerModule === undefined ? {} : { triggerModule }),
   };
   if (projectLanguages !== undefined && !isStringList(projectLanguages)) {
     return JSON.stringify(failure(files, "invalid_edit_request", "The optional project languages must be an array of strings."));

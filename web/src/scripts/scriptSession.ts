@@ -101,6 +101,7 @@ interface SessionOptions {
   readonly store: TagStore;
   readonly tables: readonly BundleTagTable[];
   readonly desktopProduced?: boolean;
+  readonly approvedIsolatedHandlers?: boolean;
   readonly hasProductionPolicy?: () => boolean;
   readonly trustStore?: ScriptTrustStore;
   readonly hash?: typeof hashScriptModules;
@@ -452,6 +453,7 @@ export class ScriptSession {
   }
 
   async #checkTrust(): Promise<ScriptTrustDecision | undefined> {
+    if (this.#options.approvedIsolatedHandlers) return "allow";
     this.#digest ??= (this.#options.hash ?? hashScriptModules)(this.#options.catalog.modules.values());
     this.#hash = await this.#digest;
     if (this.#hash === undefined || !this.#unsubscribe) return undefined;

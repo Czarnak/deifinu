@@ -15,6 +15,7 @@ import { ProjectBindingEditor } from "./ProjectBindingEditor";
 import { ProjectFaceplateEditor } from "./ProjectFaceplateEditor";
 import { ProjectItemPoints } from "./ProjectItemPoints";
 import { ProjectPropertyEditor } from "./ProjectPropertyEditor";
+import { ProjectScriptEditor } from "./ProjectScriptEditor";
 import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
 import {
   canArrangeObject, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools, type Placement,
@@ -34,6 +35,7 @@ interface ScreenEditorProps {
   onSelect: (path: string) => void;
   onScreenCommand: (command: ProjectScreenCommand, onDone?: () => void) => void;
   onEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[], onDone?: () => void) => void;
+  onScriptEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[]) => void;
 }
 
 type ScreenForm = "create" | "copy" | "rename";
@@ -109,7 +111,9 @@ function ScreenSettings({ screen, disabled, onEdit }: {
   );
 }
 
-export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, onSelect, onScreenCommand, onEdit }: ScreenEditorProps) {
+export function ProjectScreenEditor({
+  bundle, draftViews, selected, disabled, onSelect, onScreenCommand, onEdit, onScriptEdit,
+}: ScreenEditorProps) {
   const [form, setForm] = useState<ScreenForm | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -342,6 +346,8 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
               onEdit={(operation) => onEdit(target, [operation])} />
             <ProjectBindingEditor key={`${object.node.id}-binding`} bundle={bundle} screen={target.screen} object={object}
               disabled={disabled} onEdit={(operations) => onEdit(target, operations)} />
+            <ProjectScriptEditor key={`${object.node.id}-script`} bundle={bundle} screen={target.screen} object={object}
+              disabled={disabled} onEdit={(operations) => onScriptEdit(target, operations)} />
             {object.node.objectType === "HmiFaceplateContainer" && (
               <ProjectFaceplateEditor bundle={bundle} screen={target.screen} object={object} disabled={disabled}
                 onEdit={(operation) => onEdit(target, [operation])} />

@@ -66,4 +66,18 @@ describe("editor project property changes", () => {
     const updated = new TextDecoder().decode(changes.find(({ path }) => path === "source/" + sourcePath)?.bytes ?? undefined);
     expect(updated).toContain("GraphicCollection.Pump badge");
   });
+
+  it("publishes a first automatic property script companion and projects its binding", async () => {
+    const changes = await planProjectScreenEdits(project([]), view, viewPath, [
+      { op: "setPropertyScript", item: "Label", property: "Text", script: 'return "Running";' },
+    ]);
+    const triggerPath = "source/Screens/Demo.screen.VirtualTriggerModule.hmi.js";
+    const file = (path: string) => new TextDecoder().decode(changes.find((change) => change.path === path)?.bytes ?? undefined);
+    expect(file(triggerPath)).toMatch(/export function Deifinu_Text_Trigger_\d+\(item, triggerDataSet\)/u);
+    expect(file(triggerPath)).toContain('return "Running";');
+    expect(JSON.parse(file("bundle.json"))).toMatchObject({
+      contents: { sources: ["source/" + sourcePath, triggerPath] },
+    });
+    expect(file(viewPath)).toMatch(/VirtualTriggerModule\.Deifinu_Text_Trigger_\d+/u);
+  });
 });

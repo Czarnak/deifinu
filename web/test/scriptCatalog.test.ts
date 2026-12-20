@@ -55,10 +55,10 @@ describe("readScriptCatalog", () => {
 
     expect(catalog.diagnostics).toEqual([]);
     const scripts = catalog.screens.get(screenPath);
-    expect(scripts?.events).toEqual([{ itemId: "switch", itemPath: ["Example", "Switch"], event: "Down",
+    expect(scripts?.events).toEqual([{ itemId: "switch", itemPath: ["Example", "Switch"], itemType: "HmiButton", event: "Down",
       functionName: "Example_OnDown", moduleId: eventPath, source: handler }]);
     expect(scripts?.dynamizations).toMatchObject([
-      { propertyPath: ["Visible"], trigger: { kind: "cyclic", cycle: "T1s" }, functionName: "Blink" },
+      { propertyPath: ["Visible"], trigger: { kind: "cyclic", cycle: "T1s" }, functionName: "Blink", itemType: "HmiButton" },
       { propertyPath: ["Caption", "Text"], trigger: { kind: "automatic" }, functionName: "Caption" },
     ]);
     expect(catalog.globals.get("SharedHelpers")?.functions.has("validate")).toBe(true);

@@ -1,6 +1,7 @@
 import { isItemBinding, type SetItemBindingOperation } from "./itemBindings";
 import { isFaceplateInterfaceOperation, type SetFaceplateInterfaceOperation } from "./faceplateInterfaceEdits";
 import { isGeometryInteger, isItemPoint, type ItemGeometryOperation } from "./itemGeometryEdits";
+import type { SetPropertyScriptOperation } from "./itemPropertyScripts";
 import type { ItemClipboard } from "./itemClipboard";
 import { isLocalizedItemOperation, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { EditValue } from "./sourcePatches";
@@ -14,12 +15,14 @@ interface ItemTarget {
 export type EventAction =
   | { kind: "script"; script: string }
   | { kind: "changeScreen"; screen: string }
+  | { kind: "setTag"; tag: string; value: EditValue }
   | { kind: "existing"; functionName: string };
 
 export type ObjectEditOperation =
   | ItemGeometryOperation
   | SetFaceplateInterfaceOperation
   | SetItemBindingOperation
+  | SetPropertyScriptOperation
   | LocalizedItemOperation
   | SetTypedPropertyOperation
   | { op: "addItem"; type: string; name: string; layer?: string;
@@ -39,7 +42,7 @@ export type ObjectEditOperation =
 const operationNames = new Set([
   "setFaceplateInterface",
   "setItemTexts", "setItemFonts",
-  "setItemPoints", "setTypedProperty", "setItemBinding",
+  "setItemPoints", "setTypedProperty", "setItemBinding", "setPropertyScript",
   "addItem", "createLayer", "setLayerVisibility", "groupItems", "pasteItems", "copyItem", "renameItem",
   "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent", "moveItemBy", "resizeItem",
 ]);
@@ -70,6 +73,8 @@ function isEventAction(value: unknown): value is EventAction {
   if (!isRecord(value)) return false;
   switch (value.kind) {
     case "changeScreen": return isName(value.screen);
+    case "setTag": return isName(value.tag) && (typeof value.value === "string" || typeof value.value === "boolean"
+      || (typeof value.value === "number" && Number.isFinite(value.value)));
     case "script": return typeof value.script === "string";
     case "existing": return isName(value.functionName);
     default: return false;
@@ -109,6 +114,7 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
       return isName(item) && Array.isArray(operation.path) && operation.path.length > 0 && operation.path.every(isName) &&
         isSetValue(operation.value) && !Array.isArray(operation.value);
     case "setItemBinding": return isName(item) && isName(operation.property) && isItemBinding(operation.binding);
+    case "setPropertyScript": return isName(item) && isName(operation.property) && typeof operation.script === "string";
     case "copyItem":
     case "renameItem": return isName(item) && isName(name);
     case "deleteItem":

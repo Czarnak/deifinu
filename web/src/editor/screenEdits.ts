@@ -26,6 +26,7 @@ export interface ScreenSourceFiles {
   textLibrary?: string;
   fontLibrary?: string;
   eventModule?: string;
+  triggerModule?: string;
 }
 
 export interface ScreenEditInput extends ScreenSourceFiles {

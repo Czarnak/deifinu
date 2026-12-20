@@ -15,6 +15,7 @@ import type {
   BundleTagTable,
 } from "../bundle";
 import type { CatalogueSourceProfile } from "../editor/catalogue";
+import { authorizeProjectScripts } from "../editor/projectScripts";
 import type { Bundle, ScreenView } from "../generated/types";
 import type { LiveResolver } from "../render/bindings";
 import type {
@@ -27,6 +28,7 @@ import type { ViewPreviewMode } from "../render/view";
 import type { ScenarioReplay } from "../render/view/scenarioReplay";
 import type { ScriptApiTarget } from "../scripts/scriptApiInventory";
 import type { ScriptCatalog } from "../scripts/scriptCatalog";
+import { projectScriptTrustHash, projectScriptTrustStore, readProjectScriptReview, saveProjectScriptReview } from "../scripts/projectScriptReview";
 import { ScriptSession } from "../scripts/scriptSession";
 import {
   desktopScriptTrustStore,
@@ -83,6 +85,7 @@ export function ScreenInspector({
   scriptCatalog,
   desktopProduced = false,
   persistScriptDecisions = false,
+  projectScriptKey,
   resolveProperties,
   live,
   tagTables = noTagTables,
@@ -101,6 +104,7 @@ export function ScreenInspector({
   scriptCatalog?: ScriptCatalog;
   desktopProduced?: boolean;
   persistScriptDecisions?: boolean;
+  projectScriptKey?: string | undefined;
   resolveProperties?: ResolveRenderProperties;
   live?: LiveResolver;
   tagTables?: readonly BundleTagTable[];
@@ -177,25 +181,33 @@ export function ScreenInspector({
     );
     setPopups(currentPopups.current);
   }, []);
-  const scriptSession = useMemo(
-    () =>
-      live && scriptCatalog?.modules.size
-        ? new ScriptSession({
-            catalog: scriptCatalog,
-            store: live.store,
-            tables: tagTables,
-            desktopProduced,
-            trustStore: persistScriptDecisions
-              ? desktopScriptTrustStore
-              : pageScriptTrustStore,
-          })
-        : undefined,
-    [live, scriptCatalog, tagTables, desktopProduced, persistScriptDecisions],
-  );
+  const projectScripts = useMemo(() => scriptCatalog && projectScriptKey !== undefined
+    ? authorizeProjectScripts(scriptCatalog, projectScriptKey) : undefined, [scriptCatalog, projectScriptKey]);
+  const [scope, setScope] = useState<{ catalog: ScriptCatalog; kind: "isolated" | "full" }>();
+  const selectedScope = scope?.catalog === scriptCatalog ? scope?.kind : undefined;
+  const hasIsolated = Boolean(projectScripts?.catalog.modules.size);
+  const useIsolated = hasIsolated && selectedScope !== "full";
+  const scriptSession = useMemo(() => {
+    if (!live || !scriptCatalog?.modules.size) return undefined;
+    return new ScriptSession({
+      catalog: useIsolated && projectScripts ? projectScripts.catalog : scriptCatalog,
+      store: live.store,
+      tables: tagTables,
+      ...(projectScriptKey !== undefined ? {
+        approvedIsolatedHandlers: useIsolated,
+        trustStore: projectScriptTrustStore(projectScriptKey),
+        hash: () => projectScriptTrustHash(scriptCatalog),
+      } : {
+        desktopProduced,
+        trustStore: persistScriptDecisions ? desktopScriptTrustStore : pageScriptTrustStore,
+      }),
+    });
+  }, [live, scriptCatalog, tagTables, desktopProduced, persistScriptDecisions, projectScripts, projectScriptKey, useIsolated]);
   useEffect(() => {
     scriptSession?.connect();
+    if (selectedScope) void scriptSession?.requestRun();
     return () => scriptSession?.disconnect();
-  }, [scriptSession]);
+  }, [scriptSession, selectedScope]);
   const scriptState = useSyncExternalStore<
     ReturnType<ScriptSession["getSnapshot"]> | undefined
   >(
@@ -358,6 +370,15 @@ export function ScreenInspector({
           session={scriptSession}
           state={scriptState}
           persistDecision={persistScriptDecisions}
+          projectReview={projectScriptKey !== undefined && scriptCatalog && !useIsolated && scriptState.trust === "prompt" ? {
+            differences: readProjectScriptReview(projectScriptKey, scriptCatalog),
+            onAllow: () => saveProjectScriptReview(projectScriptKey, scriptCatalog),
+          } : undefined}
+          scopeChange={hasIsolated && projectScripts?.hasUnapproved && scriptCatalog ? {
+            label: useIsolated ? "Run all project scripts" : "Run my isolated scripts",
+            action: () => setScope({ catalog: scriptCatalog, kind: useIsolated ? "full" : "isolated" }),
+            isolated: useIsolated,
+          } : undefined}
         />
       )}
       <ScreenDocument

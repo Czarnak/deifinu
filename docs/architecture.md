@@ -449,9 +449,16 @@ Object operations include `addItem` (`type`, `name`, optional `layer`, `set` and
 `copyItem` and `renameItem` (`item`, `name`), `deleteItem` (`item`), `orderItem` (`item`, zero-based `index`
 from back to front), `createLayer` (`index`), `setLayerVisibility` (`layer`, `visible`), `moveItemToLayer`
 (`item`, `toLayer`), `groupItems` (`items`, `name`) and `ungroupItem` (`item`). A target can specify its
-`layer` when a name is ambiguous. `setEvent` takes an `item`, an `event`, and an `action` for screen
-navigation, a handler body or an existing exported function. Use a null action to remove a binding.
-Some event signatures require an existing exported function.
+`layer` when a name is ambiguous. `setEvent` can bind a screen navigation or tag action, a JavaScript
+body, or an existing exported function. Use a null action to remove a binding. `setPropertyScript`
+stores an Automatic property handler in the screen's virtual trigger companion. Both companion
+writers preserve existing exports.
+
+Editable projects keep script approvals in the local profile, scoped to the project and the exact
+reviewed sources and bindings. Run can isolate a handler authored in the app when it has no module
+dependencies. The isolated session loads only the exact authored declarations and their matching
+bindings. Running other project scripts requires review when the project has no approval for the
+current sources and bindings.
 
 `moveItemBy` translates an object by integer `dx` and `dy` in its parent coordinate system.
 `resizeItem` takes `width` and `height` in the object's unrotated coordinate system, with optional

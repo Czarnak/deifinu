@@ -241,7 +241,8 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 files.EventModule?.Text,
                 Path.GetFileName(files.Stem),
                 FontLibrary: files.FontLibrary?.Text,
-                ProjectLanguages: ReadProjectLanguages(project, operations)
+                ProjectLanguages: ReadProjectLanguages(project, operations),
+                TriggerModule: files.TriggerModule?.Text
             );
             var result = Edit(request);
             if (result.Diagnostics?.Any(diagnostic => diagnostic.Severity == "error") == true)
@@ -255,6 +256,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 || (files.Library is not null && result.TextLibrary is null)
                 || (files.EventModule is not null && result.EventModule is null)
                 || (files.FontLibrary is not null && result.FontLibrary is null)
+                || (files.TriggerModule is not null && result.TriggerModule is null)
             )
             {
                 return Fail("editor_failed", "The CLI editor returned an invalid response.");
@@ -292,13 +294,18 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 result.EventModule,
                 names
             );
-            var fontPath = files.FontLibrary is { } existingFont
-                ? files.Path[..(files.Path.LastIndexOf('/') + 1)] + existingFont.Name
-                : files.Stem + FontSuffix;
+            var fontPath = CompanionPath(FontSuffix, files.FontLibrary);
             var fontLibrary = CompanionOutput(
                 fontPath,
                 files.FontLibrary,
                 result.FontLibrary,
+                names
+            );
+            var triggerPath = CompanionPath(TriggerSuffix, files.TriggerModule);
+            var triggerModule = CompanionOutput(
+                triggerPath,
+                files.TriggerModule,
+                result.TriggerModule,
                 names
             );
             var staged = new Dictionary<string, byte[]>(StringComparer.Ordinal);
@@ -306,8 +313,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             AddFile(files.Stem + TextSuffix, files.Library, library);
             AddFile(files.Stem + EventSuffix, files.EventModule, eventModule);
             AddFile(fontPath, files.FontLibrary, fontLibrary);
-            files.Companions.TryGetValue(TriggerSuffix, out var trigger);
-            AddFile(files.Stem + TriggerSuffix, trigger, trigger);
+            AddFile(triggerPath, files.TriggerModule, triggerModule);
 
             var changed = SourceChanges(changes);
             if (changes.Count > 0)
@@ -352,6 +358,11 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     requiresScreenReplacement = changed.Length != 0 && !project.IsDraft(target),
                 }
             );
+
+            string CompanionPath(string suffix, EditorFile? companion) =>
+                companion is null
+                    ? files.Stem + suffix
+                    : files.Path[..(files.Path.LastIndexOf('/') + 1)] + companion.Name;
 
             void AddFile(string path, EditorFile? before, EditorFile? after)
             {
@@ -732,17 +743,26 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 name == "setEvent"
                 && operation.TryGetProperty("action", out var action)
                 && action.ValueKind == JsonValueKind.Object
-                && ReadString(action, "kind") == "changeScreen"
-                && ReadString(action, "screen") is { } destination
-                && !HasScreen(destination)
             )
             {
-                yield return Missing(
-                    "screen",
-                    "screen",
-                    destination,
-                    ReadString(operation, "item")
-                );
+                var actionKind = ReadString(action, "kind");
+                var item = ReadString(operation, "item");
+                if (
+                    actionKind == "changeScreen"
+                    && ReadString(action, "screen") is { } destination
+                    && !HasScreen(destination)
+                )
+                {
+                    yield return Missing("screen", "screen", destination, item);
+                }
+                else if (
+                    actionKind == "setTag"
+                    && ReadString(action, "tag") is { } tag
+                    && FindCapturedTag(tag) is null
+                )
+                {
+                    yield return TagNotFound(target, item, "tag", tag);
+                }
                 continue;
             }
             if (name == "addItem" && operation.TryGetProperty("set", out var properties))
@@ -1198,6 +1218,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
         public EditorFile? Library => Companions.GetValueOrDefault(TextSuffix);
         public EditorFile? EventModule => Companions.GetValueOrDefault(EventSuffix);
         public EditorFile? FontLibrary => Companions.GetValueOrDefault(FontSuffix);
+        public EditorFile? TriggerModule => Companions.GetValueOrDefault(TriggerSuffix);
         public string Hash => Fingerprint(Source.Bytes, Library?.Bytes, EventModule?.Bytes);
     }
 

@@ -7,6 +7,7 @@ import { validResourceReference, validateTiaName } from "./importDiagnostics";
 import { editItemBinding } from "./itemBindings";
 import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } from "./itemClipboard";
 import { editItemGeometry } from "./itemGeometryEdits";
+import { editPropertyScript, type SetPropertyScriptOperation } from "./itemPropertyScripts";
 import { editLocalizedItem, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
 import { writeItemEvent } from "./objectEvents";
@@ -302,6 +303,12 @@ export function applyObjectOperation(
       parseMapping(result.source);
       return { ...files, source: result.source, faceplateBindings: [result.binding], diagnostics: [] };
     }
+    if (operation.op === "setPropertyScript") {
+      const { item, type } = findItem(items, operation.item, operation.layer);
+      const result = editPropertyScript(yaml, screen, item, type, sourceStem, files.triggerModule, operation);
+      parseMapping(result.source);
+      return { ...files, ...result, diagnostics: [] };
+    }
     const texts = new ObjectText(files.textLibrary, files.source);
     const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation);
     parseMapping(updated.source);
@@ -330,7 +337,8 @@ export function applyObjectOperation(
 function edit(
   yaml: StructuralYaml, screen: YAMLMap, sourceStem: string, layers: YAMLMap, all: readonly LocatedItem[],
   texts: ObjectText, eventModule: string | undefined,
-  operation: Exclude<ObjectEditOperation, { op: "pasteItems" } | LocalizedItemOperation | SetFaceplateInterfaceOperation>,
+  operation: Exclude<ObjectEditOperation,
+    { op: "pasteItems" } | LocalizedItemOperation | SetFaceplateInterfaceOperation | SetPropertyScriptOperation>,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
   const names = all.map(({ name }) => name);

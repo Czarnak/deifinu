@@ -29,10 +29,11 @@ export function graphicsSourceIssues(
     .map(({ message }) => ({ path: "graphics/index.json", message }));
 }
 
-function BundleInspector({ bundle, desktopProduced, persistScriptDecisions, example, onExampleScreenChange }: {
+function BundleInspector({ bundle, desktopProduced, persistScriptDecisions, projectScriptKey, example, onExampleScreenChange }: {
   bundle: OpenedBundle;
   desktopProduced: boolean;
   persistScriptDecisions: boolean;
+  projectScriptKey: string | undefined;
   example: Extract<BundleState, { status: "ready" }>["example"];
   onExampleScreenChange: ((route: ExampleRoute) => void) | undefined;
 }) {
@@ -59,6 +60,7 @@ function BundleInspector({ bundle, desktopProduced, persistScriptDecisions, exam
       scriptCatalog={bundle.scriptCatalog}
       desktopProduced={desktopProduced}
       persistScriptDecisions={persistScriptDecisions}
+      projectScriptKey={projectScriptKey}
       model={model}
       entries={bundle.entries}
       sourceIssues={sourceIssues}
@@ -159,10 +161,11 @@ function statusMessage(state: BundleState): string {
 }
 
 /** What came out of the last selection: progress, the errors, or the opened bundle. */
-export function BundleView({ state, desktopProduced = false, persistScriptDecisions = false, onExampleScreenChange }: {
+export function BundleView({ state, desktopProduced = false, persistScriptDecisions = false, projectScriptKey, onExampleScreenChange }: {
   state: BundleState;
   desktopProduced?: boolean;
   persistScriptDecisions?: boolean;
+  projectScriptKey?: string;
   onExampleScreenChange?: (route: ExampleRoute) => void;
 }) {
   return (
@@ -186,7 +189,7 @@ export function BundleView({ state, desktopProduced = false, persistScriptDecisi
           <BundleSummary bundle={state.bundle} />
           {state.bundle.screens.length > 0 ? (
             <BundleInspector key={state.openId} bundle={state.bundle} desktopProduced={desktopProduced}
-              persistScriptDecisions={persistScriptDecisions} example={state.example}
+              persistScriptDecisions={persistScriptDecisions} projectScriptKey={projectScriptKey} example={state.example}
               onExampleScreenChange={onExampleScreenChange} />
           ) : (state.bundle.scriptCatalog.modules.size > 0 || state.bundle.scriptCatalog.diagnostics.length > 0) && (
             <ScriptInventoryPanel key={state.openId} inventory={state.bundle.scriptCatalog.apiInventory}

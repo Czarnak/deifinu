@@ -13,6 +13,7 @@ import {
 } from "../editor/projectStorage";
 import { planProjectScreenChange, type ProjectScreenCommand } from "../editor/projectScreens";
 import { planProjectScreenEdits } from "../editor/projectScreenEdits";
+import { recordAuthoredProjectScript } from "../editor/projectScripts";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { errorMessage } from "../errorMessage";
 import type { ScreenView } from "../generated/types";
@@ -131,6 +132,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     changes: readonly ProjectChange[],
     selected: string | null,
     undo: readonly UndoEntry[],
+    onPublished?: (preview: ProjectPreview) => void,
   ): Promise<void> {
     const rendered = await preview(current.snapshot, changes);
     if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
@@ -151,15 +153,17 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       await clearProjectRecovery(current.snapshot.recoveryKey, current.draftId);
       await setNativeDirty(false);
     }
+    onPublished?.(rendered);
     setProject({ ...current, changes, draftId, preview: rendered, selected, undo });
   }
 
-  async function applyEdit(current: OpenProject, edits: readonly ProjectChange[], selected = current.selected): Promise<void> {
+  async function applyEdit(current: OpenProject, edits: readonly ProjectChange[], selected = current.selected,
+    onPublished?: (preview: ProjectPreview) => void): Promise<void> {
     if (!edits.length) return;
     const changes = await mergeProjectChanges(current.snapshot, current.changes, edits);
     const inverse = await invertProjectChanges(current.snapshot, current.changes, edits);
     const undo = [...current.undo.slice(-49), { changes: inverse, selected: current.selected }];
-    await publishChanges(current, changes, selected, undo);
+    await publishChanges(current, changes, selected, undo, onPublished);
   }
 
   function undoLast(current: OpenProject): void {
@@ -180,12 +184,18 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   }
 
   function editScreen(
-    current: OpenProject, screen: ScreenView, viewPath: string, operations: readonly ScreenEditOperation[], onDone?: () => void,
+    current: OpenProject, screen: ScreenView, viewPath: string, operations: readonly ScreenEditOperation[],
+    onDone?: () => void, authoredInPanel = false,
   ): void {
     run(async () => {
       const bundle = current.preview.status === "ready" ? current.preview.bundle : undefined;
       const edits = await planProjectScreenEdits(projectEntries(current.snapshot, current.changes), screen, viewPath, operations, bundle);
-      await applyEdit(current, edits, viewPath);
+      await applyEdit(current, edits, viewPath, (rendered) => {
+        if (authoredInPanel && bundle && rendered.status === "ready" && operations.length === 1) {
+          recordAuthoredProjectScript(current.snapshot.recoveryKey, screen.sourcePath, operations[0]!,
+            bundle.scriptCatalog, rendered.bundle.scriptCatalog);
+        }
+      });
       onDone?.();
     });
   }
@@ -316,10 +326,11 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             <ProjectScreenEditor bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
               selected={project.selected} disabled={busy} onSelect={(selected) => setProject({ ...project, selected })}
               onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
-              onEdit={({ screen, viewPath }, operations, onDone) => editScreen(project, screen, viewPath, operations, onDone)} />
+              onEdit={({ screen, viewPath }, operations, onDone) => editScreen(project, screen, viewPath, operations, onDone)}
+              onScriptEdit={({ screen, viewPath }, operations) => editScreen(project, screen, viewPath, operations, undefined, true)} />
           ) : <>
             {!editorWide && <p className="muted">Widen the window to edit screens.</p>}
-            <BundleView state={project.preview} />
+            <BundleView state={project.preview} projectScriptKey={project.snapshot.recoveryKey} />
           </>}
         </>
       ) : desktop ? (

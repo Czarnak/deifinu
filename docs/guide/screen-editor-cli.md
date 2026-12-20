@@ -49,6 +49,14 @@ Apply object edits to that draft in a following batch. Use `addItem` to place an
 `copyItem`, `renameItem` or `deleteItem` to change the object list, and `setEvent` to bind a
 supported event. See `describe item-type` for an object’s allowed properties and event names.
 
+Use `setEvent` with an `action` such as `{"kind":"changeScreen","screen":"Overview"}` or
+`{"kind":"setTag","tag":"PumpEnabled","value":true}`. The tag must be captured on the screen's HMI
+device. A script action uses `{"kind":"script","script":"..."}` with the JavaScript handler body.
+`setPropertyScript` takes `item`, `property`, and `script`, with an optional `layer` for ambiguous
+item names. Its body returns the property's value using the `item` and `triggerDataSet` parameters.
+The first supported Automatic script properties are rectangle `BackColor` and `Visible`, and text
+item `Text`. Deifinu reviews CLI-authored scripts before running them in an editable project.
+
 ## Prepare a TIA handoff
 
 1. Export all screens on the intended TIA device to a fresh SIMATIC SD folder. The `--device` path is

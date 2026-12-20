@@ -2,6 +2,7 @@ import type { BundleEntry, OpenedBundle } from "../bundle";
 import type { Bundle, ScreenView } from "../generated/types";
 import { validateGraphicsIndex } from "../schema/validate";
 import { bindingFaceplates, checkFaceplateAssignments } from "./projectBindingChecks";
+import { findProjectBindingTag, projectBindingTags } from "./projectBindingInventory";
 import type { ProjectChange } from "./projectFiles";
 import { capturedProjectGraphics } from "./projectGraphics";
 import {
@@ -35,6 +36,11 @@ export async function planProjectScreenEdits(
   if (!manifestFile) throw new Error("The project manifest is missing.");
   const manifest = JSON.parse(await manifestFile.read()) as Bundle;
   const capturedFaceplates = bindingFaceplates(bundle, screen, operations);
+  for (const operation of operations) {
+    if (operation.op !== "setEvent" || operation.action?.kind !== "setTag") continue;
+    const tag = bundle && findProjectBindingTag(projectBindingTags(bundle, screen.sourcePath), operation.action.tag);
+    if (!tag || tag.structured) throw new Error(`The screen device has no unambiguous captured tag named '${operation.action.tag}'.`);
+  }
   const graphicPrefix = "GraphicCollection.";
   const graphicReferences = operations.flatMap((operation) =>
     operation.op === "setTypedProperty" && isGraphicPropertyPath(operation.path) &&
@@ -52,9 +58,10 @@ export async function planProjectScreenEdits(
   }
   const stem = projectSourcePrefix + screen.sourcePath.slice(0, -screenSuffix.length);
   const sourcePath = projectSourcePrefix + screen.sourcePath;
-  const [source, text, font, event] = await Promise.all([
+  const [source, text, font, event, trigger] = await Promise.all([
     sourceFile(files.get(sourcePath)), sourceFile(files.get(stem + screenTextSuffix)),
     sourceFile(files.get(stem + screenFontSuffix)), sourceFile(files.get(stem + screenEventSuffix)),
+    sourceFile(files.get(stem + screenTriggerSuffix)),
   ]);
   if (!source) throw new Error(`The project is missing ${sourcePath}.`);
   const sourceStem = stem.slice(stem.lastIndexOf("/") + 1);
@@ -63,6 +70,7 @@ export async function planProjectScreenEdits(
     ...(text && { textLibrary: text.text }),
     ...(font && { fontLibrary: font.text }),
     ...(event && { eventModule: event.text }),
+    ...(trigger && { triggerModule: trigger.text }),
     ...(manifest.languages?.length && { projectLanguages: manifest.languages }),
     sourceStem,
     batch: { screen: screen.name, operations },
@@ -82,6 +90,7 @@ export async function planProjectScreenEdits(
   record(stem + screenTextSuffix, text, edit.textLibrary);
   record(stem + screenFontSuffix, font, edit.fontLibrary);
   record(stem + screenEventSuffix, event, edit.eventModule);
+  record(stem + screenTriggerSuffix, trigger, edit.triggerModule);
   if (!changes.length) return changes;
   const addedSources = changes.filter(({ path }) => !files.has(path)).map(({ path }) => path);
   const languages = manifest.languages?.length ? undefined : edit.localizedLanguages;
@@ -98,7 +107,7 @@ export async function planProjectScreenEdits(
       ...(edit.textLibrary !== undefined && { textLibrary: edit.textLibrary }),
       ...(edit.fontLibrary !== undefined && { fontLibrary: edit.fontLibrary }),
       eventModule: edit.eventModule !== undefined,
-      triggerModule: files.has(stem + screenTriggerSuffix),
+      triggerModule: edit.triggerModule !== undefined,
     },
     resolveFaceplate: (token) => {
       const captured = capturedFaceplates.get(token);

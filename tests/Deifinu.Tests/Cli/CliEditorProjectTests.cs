@@ -36,6 +36,10 @@ public sealed class CliEditorProjectTests : IDisposable
     private const string Operations = """
         {"screen":"Test","operations":[{"op":"moveItem","item":"Start","left":40}]}
         """;
+    private const string PropertyScript = """
+        {"screen":"Test","operations":[{"op":"setPropertyScript","item":"Start","property":"BackColor",
+          "script":"return 0xFFAABBCC;"}]}
+        """;
 
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory(
         "deifinu-editor-project-"
@@ -696,6 +700,131 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task PropertyScriptCompanionIsPublishedWithTheViewAndRemovedByUndo()
+    {
+        var rectangle = Source
+            .Replace("HmiButton", "HmiRectangle", StringComparison.Ordinal)
+            .Replace("Text: Start", "BackColor: Gray", StringComparison.Ordinal);
+        var (project, _, ops, view) = await CreateProject(rectangle);
+        var manifest = Path.Combine(project, "bundle.json");
+        var source = Path.Combine(project, "source", SourcePath);
+        var module = "source/" + SourcePath[..^".hmi.yml".Length] + ".VirtualTriggerModule.hmi.js";
+        var originalManifest = File.ReadAllBytes(manifest);
+        var originalView = File.ReadAllBytes(view);
+        File.WriteAllText(ops, PropertyScript);
+
+        using var preview = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--dry-run"
+        );
+        Assert.False(File.Exists(Path.Combine(project, module)));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains(applied.RootElement.GetProperty("changed").EnumerateArray(), path =>
+            path.GetString() == module
+        );
+        Assert.Contains(module, File.ReadAllText(manifest));
+        Assert.Contains("return 0xFFAABBCC;", File.ReadAllText(Path.Combine(project, module)));
+        Assert.Contains("Test.screen.VirtualTriggerModule.hmi.js", File.ReadAllText(source));
+        Assert.Contains("HmiScriptDynamic", File.ReadAllText(view));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.False(File.Exists(Path.Combine(project, module)));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+        Assert.Equal(originalView, File.ReadAllBytes(view));
+        Assert.Equal(rectangle, File.ReadAllText(source));
+    }
+
+    [Fact]
+    public async Task StandalonePropertyScriptKeepsTheCapturedTriggerBomAndExistingExports()
+    {
+        var source = Path.Combine(_root.FullName, "Captured.screen.hmi.yml");
+        const string moduleName = "Captured.screen.VirtualTriggerModule.hmi.js";
+        var module = Path.Combine(_root.FullName, moduleName);
+        var output = Path.Combine(_root.FullName, "out");
+        var ops = Path.Combine(_root.FullName, "property.json");
+        const string declaration =
+            "    ScriptModules:\n"
+            + "      VirtualTriggerModule:\n"
+            + "        ObjectType: HmiScriptModule\n"
+            + "        ScriptFile: "
+            + moduleName
+            + "\n";
+        File.WriteAllText(
+            source,
+            Source
+                .Replace("HmiButton", "HmiRectangle", StringComparison.Ordinal)
+                .Replace("Text: Start", "BackColor: Gray", StringComparison.Ordinal)
+                .Replace("    Layers:", declaration + "    Layers:", StringComparison.Ordinal)
+        );
+        byte[] existingModule =
+        [
+            .. Encoding.UTF8.Preamble,
+            .. Encoding.UTF8.GetBytes(
+                "export function Existing(item, triggerDataSet) { return true; }\r\n"
+            ),
+        ];
+        File.WriteAllBytes(module, existingModule);
+        File.WriteAllText(ops, PropertyScript);
+
+        using var applied = await Run(
+            0,
+            "edit screen-file",
+            "edit",
+            "screen-file",
+            source,
+            "--ops",
+            ops,
+            "--out",
+            output
+        );
+        Assert.Equal(existingModule, File.ReadAllBytes(module));
+        var authored = File.ReadAllBytes(Path.Combine(output, moduleName));
+        Assert.True(authored.AsSpan().StartsWith(existingModule));
+        Assert.Contains("return 0xFFAABBCC;", Encoding.UTF8.GetString(authored));
+        Assert.Contains(
+            "Captured.screen.VirtualTriggerModule.hmi.js",
+            File.ReadAllText(Path.Combine(output, Path.GetFileName(source)))
+        );
+    }
+
+    [Fact]
+    public async Task ReadyTagActionRequiresAnUnambiguousCapturedTagOnTheScreenDevice()
+    {
+        var (project, ops, _) = await CreateBindingProject(Source);
+        var source = Path.Combine(project, "source", SourcePath);
+        var module = source[..^".hmi.yml".Length] + ".VirtualEventModule.hmi.js";
+        WriteBatch("Uncaptured");
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_not_found", ErrorCode(rejected));
+        Assert.False(File.Exists(module));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch("Counter");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains(
+            """HMIRuntime.Tags.SysFct.SetTagValue("Counter", 4);""",
+            File.ReadAllText(module)
+        );
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[{"op":"setEvent","item":"Start","event":"Tapped",
+                  "action":{"kind":"setTag","tag":"{{{name}}}","value":4}}]}
+                """
+            );
+    }
+
+    [Fact]
     public async Task DraftPackageRenameAndDeleteKeepTheViewIdentityAndUndoCleanly()
     {
         var (project, _, ops, originalView) = await CreateProject();
@@ -1317,12 +1446,14 @@ public sealed class CliEditorProjectTests : IDisposable
         }
     }
 
-    private async Task<(string Project, string Input, string Ops, string View)> CreateProject()
+    private async Task<(string Project, string Input, string Ops, string View)> CreateProject(
+        string source = Source
+    )
     {
         var workspace = _root.CreateSubdirectory("export");
         var input = Path.Combine(workspace.FullName, SourcePath);
         Directory.CreateDirectory(Path.GetDirectoryName(input)!);
-        File.WriteAllText(input, Source);
+        File.WriteAllText(input, source);
         var project = Path.Combine(_root.FullName, "Test.deifinu");
         var ops = Path.Combine(_root.FullName, "batch.json");
         File.WriteAllText(ops, Operations);
