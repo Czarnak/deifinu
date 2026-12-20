@@ -43,7 +43,7 @@ function patternBindings(pattern: Pattern, visit: (identifier: Identifier) => vo
   }
 }
 
-function scopes(program: Program) {
+export function scopes(program: Program) {
   const namesByScope = new Map<AnyNode, Set<string>>();
   const declarationIdentifiers = new WeakSet<Identifier>();
 
@@ -88,14 +88,20 @@ function scopes(program: Program) {
   return { namesByScope, declarationIdentifiers };
 }
 
-function scopeApplies(owner: AnyNode, child: AnyNode | undefined): boolean {
+export function scopeApplies(owner: AnyNode, child: AnyNode | undefined): boolean {
   if (owner.type === "SwitchStatement") return owner.discriminant !== child;
   if (owner.type === "ForInStatement" || owner.type === "ForOfStatement") return owner.right !== child;
   return true;
 }
 
+interface IsolationImports {
+  byHandler: ReadonlyMap<string, ReadonlySet<string>>;
+  resolve: (specifier: string) => string | undefined;
+}
+
 /** Keep only exact named exports whose free references are safe in the resulting isolated module. */
-export function isolatableScriptHandlers(module: ScriptModule, approved: ReadonlySet<string>): ReadonlySet<string> {
+export function isolatableScriptHandlers(module: ScriptModule, approved: ReadonlySet<string>,
+  imports?: IsolationImports): ReadonlySet<string> {
   try {
     const original = parse(module.source, { ecmaVersion: "latest", sourceType: "module" });
     const originalNames = scopes(original).namesByScope.get(original);
@@ -110,7 +116,10 @@ export function isolatableScriptHandlers(module: ScriptModule, approved: Readonl
 
     const dependencies = new Map<string, Set<string>>();
     for (const [name, candidate] of candidates) {
-      const isolated: Program = { ...original, body: [candidate] };
+      const allowed = imports?.byHandler.get(name);
+      const declarations = original.body.filter((statement) => statement.type === "ImportDeclaration" &&
+        allowed?.has(module.source.slice(statement.start, statement.end)));
+      const isolated: Program = { ...original, body: [...declarations, candidate] };
       const { namesByScope, declarationIdentifiers } = scopes(isolated);
       const peers = new Set<string>();
       let independent = true;
@@ -129,9 +138,9 @@ export function isolatableScriptHandlers(module: ScriptModule, approved: Readonl
       if (!independent) continue;
 
       try {
-        const source = module.source.slice(candidate.start, candidate.end);
-        const compiled = compileScriptModule(source, undefined, { instrumentAwait: true });
-        if (compiled.dependencies.length || compiled.dynamicDependencies.length) continue;
+        const source = isolated.body.map(({ start, end }) => module.source.slice(start, end)).join("\n");
+        const compiled = compileScriptModule(source, imports?.resolve, { instrumentAwait: true });
+        if (compiled.dynamicDependencies.length) continue;
         parse(compiled.source, { ecmaVersion: "latest", sourceType: "module" });
         dependencies.set(name, peers);
       } catch {

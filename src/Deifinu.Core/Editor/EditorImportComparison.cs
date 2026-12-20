@@ -8,6 +8,8 @@ namespace Deifinu.Core.Editor;
 
 internal sealed record EditorImportComparisonScreen(string Name, string SourcePath);
 
+internal sealed record EditorImportComparisonAsset(string Name, string SourcePath, string Kind);
+
 internal sealed record EditorImportComparisonPair(
     EditorImportVerificationFiles? Expected,
     EditorImportVerificationFiles? Actual,
@@ -72,6 +74,8 @@ internal sealed class EditorImportComparison
 
     private readonly string _approved;
     private readonly Dictionary<string, VciImportScreenStamp> _stamps;
+    private readonly Dictionary<string, VciImportAssetPlan> _assets;
+    private readonly string _device;
     private readonly VciWorkspace _fresh;
     private readonly ILookup<string, VciScreenPackage> _byPath;
     private readonly ILookup<string, VciScreenPackage> _byName;
@@ -80,7 +84,12 @@ internal sealed class EditorImportComparison
     {
         _approved = approved;
         _fresh = fresh;
+        _device = plan.DevicePath;
         PlanId = plan.PlanId;
+        _assets = (plan.Assets ?? []).ToDictionary(row => row.Edited.SourcePath, StringComparer.Ordinal);
+        Assets = _assets.Values.Select(row =>
+            new EditorImportComparisonAsset(row.Edited.Name, row.Edited.SourcePath, row.Edited.Kind)
+        ).ToArray();
         Screens = plan
             .Screens.Select(row => new EditorImportComparisonScreen(
                 row.Edited.Name,
@@ -111,6 +120,7 @@ internal sealed class EditorImportComparison
     public string PlanId { get; }
 
     public IReadOnlyList<EditorImportComparisonScreen> Screens { get; }
+    public IReadOnlyList<EditorImportComparisonAsset> Assets { get; }
 
     public static EditorImportComparison ReadHandoff(
         string path,
@@ -209,6 +219,86 @@ internal sealed class EditorImportComparison
             );
     }
 
+    public bool IsAsset(string sourcePath) => _assets.ContainsKey(sourcePath);
+
+    public IReadOnlyList<EditorImportVerificationDiagnostic> ReadAsset(string sourcePath)
+    {
+        if (!_assets.TryGetValue(sourcePath, out var plan))
+            throw new InvalidDataException("Choose a script or tag table from the approved plan.");
+        var stamp = plan.Edited;
+        var approved = ReadAssetFiles(_approved, stamp);
+        if (stamp.Kind == EditorTagImport.Kind)
+        {
+            var backup = plan.Target is null
+                ? null
+                : ReadAssetFiles(EditorProjectPaths.Resolve(Path.GetDirectoryName(_approved)!, "backup"), plan.Target)[0];
+            return EditorTagImport.CompareFresh(plan, approved[0], backup, _fresh, _device);
+        }
+
+        var diagnostics = new List<EditorImportVerificationDiagnostic>();
+        var requested = EditorImportAssets.ReadScript(new(approved[0], approved[1]));
+        if (!EditorImportAssets.SameIdentity(requested.Stamp, stamp))
+            throw new InvalidDataException($"The approved package does not match script '{stamp.Name}'.");
+
+        foreach (var issue in _fresh.Diagnostics.Where(issue =>
+            stamp.Files.Any(file => file.Path.Equals(issue.Path, StringComparison.OrdinalIgnoreCase))))
+            diagnostics.Add(new("fresh_" + issue.Code.Replace('-', '_'), issue.Message, SourcePath: issue.Path));
+
+        var expectedName = EditorImportAssets.CollisionKey(stamp.Name);
+        var matching = _fresh.GlobalScripts.Where(package =>
+            EditorImportAssets.UnderDevice(stamp.Kind, package.Metadata.Path, _device)
+            && expectedName.Equals(
+                EditorImportAssets.CollisionKey(Path.GetFileNameWithoutExtension(
+                    Path.GetFileNameWithoutExtension(package.Metadata.Path))),
+                StringComparison.OrdinalIgnoreCase
+            )
+        ).ToArray();
+        if (matching.Length == 0)
+            Add("fresh_script_missing", $"The fresh export is missing script '{stamp.Name}'.");
+        else if (matching.Length > 1)
+            Add("fresh_script_ambiguous", $"The fresh export has several scripts named '{stamp.Name}'.");
+        else if (matching[0].Metadata.Path != stamp.SourcePath)
+            Add("fresh_script_path_changed", $"The fresh export has this script at '{matching[0].Metadata.Path}'.");
+        else
+        {
+            try
+            {
+                var actual = EditorImportAssets.ReadScript(matching[0]);
+                if (!VciSourceReader.Mapping(approved[0].Document, "ScriptModules")!.Equals(
+                        VciSourceReader.Mapping(actual.Sources[0].Document, "ScriptModules")))
+                    Add("fresh_script_metadata_changed", $"The metadata for script '{stamp.Name}' differs.");
+                if (EditorImportAssets.ScriptReadbackText(requested.Sources[1])
+                    != EditorImportAssets.ScriptReadbackText(actual.Sources[1]))
+                    Add("fresh_script_source_changed", $"The JavaScript for '{stamp.Name}' differs.", stamp.Files[1].Path);
+            }
+            catch (Exception exception) when (exception is InvalidDataException or DecoderFallbackException)
+            {
+                Add("fresh_script_invalid", exception.Message);
+            }
+        }
+        return diagnostics;
+
+        void Add(string code, string message, string? path = null) =>
+            diagnostics.Add(new(code, message, SourcePath: path ?? sourcePath));
+    }
+
+    private static VciSource[] ReadAssetFiles(string root, VciImportAssetStamp stamp)
+    {
+        var sources = new VciSourceReader();
+        var diagnostics = new List<VciDiagnostic>();
+        var result = stamp.Files.Select(file =>
+        {
+            var source = sources.Read(EditorProjectPaths.Resolve(root, file.Path), file.Path, diagnostics);
+            if (!string.Equals(
+                    VciImportFileHashes.Digest(source.Content.Span), file.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"The handoff package changed or is incomplete at '{file.Path}'.");
+            return source;
+        }).ToArray();
+        if (diagnostics.Count != 0)
+            throw new InvalidDataException($"The handoff package for '{stamp.Name}' has SIMATIC SD diagnostics.");
+        return result;
+    }
+
     private static VciImportPlan ReadPlan(string path, string? approvedPlanDigest)
     {
         using var stream = File.OpenRead(path);
@@ -234,7 +324,8 @@ internal sealed class EditorImportComparison
             json = json[Encoding.UTF8.Preamble.Length..];
         var plan = JsonSerializer.Deserialize<VciImportPlan>(json, PlanJson);
         if (
-            plan is not { Version: PlanVersion, Diagnostics.Count: 0, Screens.Count: > 0 }
+            plan is not { Version: PlanVersion, Diagnostics.Count: 0, Screens: not null }
+            || !plan.CanApprove
             || !IsHash(plan.PlanId)
             || string.IsNullOrWhiteSpace(plan.DevicePath)
         )
@@ -276,6 +367,34 @@ internal sealed class EditorImportComparison
                 throw new InvalidDataException(
                     "The plan is missing a valid approval decision for a screen."
                 );
+        }
+        var assetNames = new HashSet<(string Kind, string Name)>();
+        foreach (var row in plan.Assets ?? [])
+        {
+            if (
+                row is not { Edited: not null, Diagnostics.Count: 0, Changes: not null }
+                || !EditorImportAssets.ValidStamp(row.Edited, plan.DevicePath)
+                || !paths.Add(row.Edited.SourcePath)
+                || !assetNames.Add((row.Edited.Kind, CollisionKey(row.Edited.Name).ToUpperInvariant()))
+            )
+                throw new InvalidDataException("The approved plan contains an invalid or duplicate asset.");
+            var validAction = row.Action switch
+            {
+                VciImportScreenAction.Create => !row.ReplaceRequested
+                    && row.Target is null && row.Baseline is null,
+                VciImportScreenAction.Replace => row.ReplaceRequested
+                    && row.Target is not null && row.Baseline is not null
+                    && EditorImportAssets.ValidStamp(row.Target, plan.DevicePath)
+                    && EditorImportAssets.ValidStamp(row.Baseline, plan.DevicePath)
+                    && EditorImportAssets.SameIdentity(row.Edited, row.Target)
+                    && (row.Edited.Kind == EditorTagImport.Kind
+                        ? EditorTagImport.SameCapturedIdentity(row.Edited, row.Baseline)
+                        : EditorImportAssets.SameIdentity(row.Edited, row.Baseline)
+                            && EditorImportAssets.SameFiles(row.Target, row.Baseline)),
+                _ => false,
+            };
+            if (!validAction)
+                throw new InvalidDataException("The plan is missing a valid approval decision for an asset.");
         }
         return plan;
 

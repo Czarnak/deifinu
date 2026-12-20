@@ -22,7 +22,13 @@ public static class VciWorkspaceReader
         new("VirtualTriggerModule", ".screen.VirtualTriggerModule.hmi.js"),
     ];
 
-    public static VciWorkspace Read(string workspacePath)
+    public static VciWorkspace Read(string workspacePath) => Read(workspacePath, null);
+
+    // Pending paths are validated and normalized by the editor before becoming workspace inputs.
+    internal static VciWorkspace Read(
+        string workspacePath,
+        IReadOnlyDictionary<string, byte[]?>? pending
+    )
     {
         var root = Path.GetFullPath(workspacePath);
         var diagnostics = new List<VciDiagnostic>();
@@ -35,21 +41,29 @@ public static class VciWorkspaceReader
             AttributesToSkip = FileAttributes.ReparsePoint,
             IgnoreInaccessible = false,
         };
-        var files = Directory
-            .EnumerateFiles(root, "*", options)
-            .Select(file =>
-                (
-                    FullPath: file,
-                    Path: Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/')
-                )
+        var filesOnDisk =
+            pending is null || Directory.Exists(root)
+                ? Directory.EnumerateFiles(root, "*", options)
+                : [];
+        var inputs = filesOnDisk.Select(file =>
+            new SourceFile(
+                Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/'),
+                file,
+                null
             )
-            .Where(file =>
-                IsSimaticSd(file.Path)
-                || HasSuffix(file.Path, ".libinfo")
-                || HasSuffix(file.Path, ".libint")
-                || file.Path.Equals(LanguagePath, StringComparison.OrdinalIgnoreCase)
-                || file.Path.Equals(ExportFormatsPath, StringComparison.OrdinalIgnoreCase)
-            )
+        );
+        if (pending is not null)
+        {
+            inputs = inputs
+                .Where(file => !pending.ContainsKey(file.Path))
+                .Concat(
+                    pending
+                        .Where(entry => entry.Value is not null)
+                        .Select(entry => new SourceFile(entry.Key, null, entry.Value))
+                );
+        }
+        var files = inputs
+            .Where(file => IsWorkspaceSource(file.Path))
             .Take(MaximumSourceFiles + 1)
             .OrderBy(file => file.Path, StringComparer.Ordinal)
             .ToArray();
@@ -59,7 +73,7 @@ public static class VciWorkspaceReader
                 $"SIMATIC SD workspace exceeds the {MaximumSourceFiles} file limit."
             );
         }
-        foreach (var (file, path) in files)
+        foreach (var (path, file, bytes) in files)
         {
             if (sources.ContainsKey(path))
             {
@@ -72,7 +86,9 @@ public static class VciWorkspaceReader
                 );
                 continue;
             }
-            var source = sourceReader.Read(file, path, diagnostics);
+            var source = bytes is null
+                ? sourceReader.Read(file!, path, diagnostics)
+                : sourceReader.Read(bytes, path, diagnostics);
             sources.Add(path, source);
             if (path.Equals(LanguagePath, StringComparison.OrdinalIgnoreCase))
             {
@@ -320,8 +336,17 @@ public static class VciWorkspaceReader
     private static bool IsSimaticSd(string path) =>
         HasSuffix(path, YamlSuffix) || HasSuffix(path, JavaScriptSuffix);
 
+    private static bool IsWorkspaceSource(string path) =>
+        IsSimaticSd(path)
+        || HasSuffix(path, ".libinfo")
+        || HasSuffix(path, ".libint")
+        || path.Equals(LanguagePath, StringComparison.OrdinalIgnoreCase)
+        || path.Equals(ExportFormatsPath, StringComparison.OrdinalIgnoreCase);
+
     private static bool HasSuffix(string path, string suffix) =>
         path.EndsWith(suffix, StringComparison.OrdinalIgnoreCase);
+
+    private readonly record struct SourceFile(string Path, string? FullPath, byte[]? Bytes);
 
     private sealed record Companion(string Name, string Suffix, string? Root = null);
 }

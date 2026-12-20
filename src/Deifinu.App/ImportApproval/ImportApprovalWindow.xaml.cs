@@ -11,6 +11,7 @@ internal enum ImportApprovalOperation
 {
     Create,
     Replace,
+    Merge,
 }
 
 internal sealed record ImportApprovalScreen(
@@ -19,7 +20,8 @@ internal sealed record ImportApprovalScreen(
     string SourcePath,
     ImportApprovalOperation Operation,
     string Details,
-    IReadOnlyList<string>? Blockers = null
+    IReadOnlyList<string>? Blockers = null,
+    string Kind = "screen"
 );
 
 internal sealed record ImportApprovalPreview(
@@ -61,14 +63,14 @@ internal partial class ImportApprovalWindow : Window
             .Screens.Select(screen => new ScreenRow(screen, UpdateApproval))
             .ToArray();
         if (_screens.Length == 0)
-            blockers.Add("This plan contains no screen changes to export.");
+            blockers.Add("This plan contains no changes to export.");
         if (
             string.IsNullOrWhiteSpace(_fingerprint)
             || _screens.Any(row => !row.HasIdentity)
             || _screens.Select(row => row.Id).Distinct(StringComparer.Ordinal).Count()
                 != _screens.Length
         )
-            blockers.Add("The plan does not identify each screen uniquely.");
+            blockers.Add("The plan does not identify each item uniquely.");
         _hasBlockers = blockers.Count != 0 || _screens.Any(row => row.Blocked);
 
         InitializeComponent();
@@ -149,7 +151,7 @@ internal partial class ImportApprovalWindow : Window
         ApprovalStatus.Text =
             _hasBlockers ? "Resolve the issues shown above before exporting."
             : !exportConfirmed ? "Confirm the complete, fresh target export."
-            : missingChoices ? "Select Replace for every existing screen in this plan."
+            : missingChoices ? "Confirm every replacement or merge in this plan."
             : "";
         Approve.IsEnabled = !_hasBlockers && exportConfirmed && !missingChoices && validDestination;
     }
@@ -213,18 +215,23 @@ internal partial class ImportApprovalWindow : Window
         public bool HasIdentity =>
             !string.IsNullOrWhiteSpace(Id) && Enum.IsDefined(screen.Operation);
         public bool Blocked => screen.Blockers is { Count: > 0 };
-        public bool NeedsReplacement => screen.Operation == ImportApprovalOperation.Replace;
+        public bool NeedsReplacement => screen.Operation is ImportApprovalOperation.Replace or ImportApprovalOperation.Merge;
         public bool CanReplace => NeedsReplacement && !Blocked;
         public string Status =>
             Blocked ? "Blocked"
-            : NeedsReplacement ? "Existing screen"
-            : "New screen";
+            : NeedsReplacement ? $"Existing {screen.Kind}"
+            : $"New {screen.Kind}";
         public string Details =>
             string.Join(
                 Environment.NewLine,
                 new[] { screen.Details }.Concat(screen.Blockers ?? [])
             );
-        public string ReplaceLabel => $"Replace screen {Name} ({SourcePath})";
+        public string ReplaceCaption => screen.Operation == ImportApprovalOperation.Merge
+            ? "Merge these tag rows"
+            : $"Replace this {screen.Kind}";
+        public string ReplaceLabel => screen.Operation == ImportApprovalOperation.Merge
+            ? $"Merge tags into {Name} ({SourcePath})"
+            : $"Replace {screen.Kind} {Name} ({SourcePath})";
         public Visibility ReplaceVisibility =>
             NeedsReplacement ? Visibility.Visible : Visibility.Collapsed;
 

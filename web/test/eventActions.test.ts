@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { editScreenJson } from "../src/editor/cliBridge";
-import { eventActionBody, itemEventParameters, readEventExport } from "../src/editor/objectEvents";
+import { eventActionBody, itemEventParameters, proposeEventScriptImport, readEventExport } from "../src/editor/objectEvents";
 import { editScreen, type ScreenEditResult } from "../src/editor/screenEdits";
 
 const source = `#Version: 2.0
@@ -23,6 +23,33 @@ const handlerReference = "VirtualEventModule.Button_OnTapped";
 function module(body: string, parameters = "item, x, y, modifiers, trigger"): string {
   return `${marker}\nexport async function Button_OnTapped(${parameters}) {\n${body}\n}\n`;
 }
+
+describe("global script imports on an event", () => {
+  const action = { kind: "script", script: "helpers.notify();", imports: [{ module: "Helpers", alias: "helpers" }] } as const;
+
+  it("puts the static import before the Siemens definition marker and reuses it across handlers", () => {
+    const result = JSON.parse(editScreenJson(JSON.stringify({ source, batch: { screen: "Pump", operations: [
+      { op: "setEvent", item: "Main", event: "Tapped", action },
+      { op: "setEvent", item: "Main", event: "Down", action },
+    ] } }))) as ScreenEditResult;
+    expect(result.diagnostics).toEqual([]);
+    expect(result.eventModule).toMatch(/^import \* as helpers from "Helpers";\n/u);
+    expect(result.eventModule?.match(/\bimport \* as helpers\b/gu)).toHaveLength(1);
+    expect(result.eventModule?.indexOf("End of Global definition area")).toBeLessThan(result.eventModule!.indexOf("helpers.notify()"));
+  });
+
+  it("rejects an alias that would capture a reference in the retained companion", () => {
+    const previous = editScreen({ source, batch: { screen: "Pump", operations: [
+      { op: "setEvent", item: "Main", event: "Down", action: { kind: "script", script: "helpers.notify();" } },
+    ] } });
+    const edited = editScreen({ source: previous.source, ...(previous.eventModule && { eventModule: previous.eventModule }),
+      batch: { screen: "Pump", operations: [{ op: "setEvent", item: "Main", event: "Tapped", action }] } });
+    expect(edited.diagnostics).toMatchObject([{ code: "event_import_alias_conflict" }]);
+    expect(edited.eventModule).toBe(previous.eventModule);
+    expect(proposeEventScriptImport("Helpers", 'import * as module_Helpers from "Other";', "", []))
+      .toEqual({ module: "Helpers", alias: "module_Helpers_2" });
+  });
+});
 
 describe("ready-made Set tag event", () => {
   it("writes the observed FunctionList declaration and an escaped literal call", () => {

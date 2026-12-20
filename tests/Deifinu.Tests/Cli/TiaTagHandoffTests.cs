@@ -1,0 +1,138 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Deifinu.Cli;
+using Deifinu.Core.Editor;
+using Deifinu.Core.Vci.ImportPlanning;
+using Xunit;
+
+namespace Deifinu.Tests.Cli;
+
+public sealed class TiaTagHandoffTests : IDisposable
+{
+    private const string Device = "PC station/DF_RT";
+    private const string TablePath = Device + "/HMI tags/Probe.hmi.yml";
+    private const string ScreenPath = Device + "/Screens/Test.screen.hmi.yml";
+    private const string Screen = """
+        #Version: 2.0
+        Screens:
+          Test:
+            ObjectType: HmiScreen
+            Width: 320
+            Height: 240
+        """;
+    private const string Table = """
+        #Version: 2.0
+        #DirectExport
+
+        TagTables:
+          Probe:
+            ObjectType: TagTable
+            SimpleTags:
+              Keep:
+                ObjectType: HmiSimpleTag
+                DataType: DInt
+                InitialValue: 17
+              Omit:
+                ObjectType: HmiSimpleTag
+                DataType: Bool
+                InitialValue: True
+        """;
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-tia-tags-");
+
+    [Fact]
+    public void HandoffMergesOnlyChangedInternalRowsAndVerifiesOmittedRows()
+    {
+        var export = _root.CreateSubdirectory("export").FullName;
+        var readback = _root.CreateSubdirectory("readback").FullName;
+        Write(export, TablePath, Table);
+        var project = CreateProject(export);
+        var edited = Table.Replace("InitialValue: 17", "InitialValue: 23");
+        Write(Path.Combine(project, "source"), TablePath, edited);
+
+        // An unrelated TIA edit is preserved by the partial-row import.
+        var fresh = Table.Replace("InitialValue: True", "InitialValue: False");
+        Write(export, TablePath, fresh);
+        var review = EditorImportPlanSession.Read(new(project, export, Device, [])).Document;
+        var tag = Assert.Single(review.Review.Assets!);
+        Assert.False(review.Review.CanApprove);
+        Assert.Equal("asset_replace_required", Assert.Single(tag.Diagnostics).Code);
+        Assert.Equal("Update Keep", Assert.Single(tag.Changes));
+        var handoff = Path.Combine(_root.FullName, "handoff");
+        EditorImportPlanSession.Approve(review, new HashSet<string> { TablePath }, handoff);
+
+        var payload = File.ReadAllText(Path.Combine(handoff, "approved", TablePath));
+        Assert.Contains("Keep:", payload);
+        Assert.DoesNotContain("Omit:", payload);
+        Assert.Equal(fresh, File.ReadAllText(Path.Combine(handoff, "backup", TablePath)));
+        Write(readback, TablePath, edited.Replace("InitialValue: True", "InitialValue: False"));
+        using var success = RunVerify(handoff, readback, 0);
+        Assert.True(success.RootElement.GetProperty("data").GetProperty("assets")[0].GetProperty("equal").GetBoolean());
+        Write(readback, TablePath, edited);
+        using var failure = RunVerify(handoff, readback, 1);
+        Assert.Equal("fresh_omitted_tag_changed",
+            Assert.Single(failure.RootElement.GetProperty("diagnostics").EnumerateArray()).GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public void ExistingTagChangeMustAgreeWithFreshTargetAndCannotClearAnInitialValue()
+    {
+        var export = _root.CreateSubdirectory("export").FullName;
+        Write(export, TablePath, Table);
+        var project = CreateProject(export);
+        var source = Path.Combine(project, "source");
+        Write(source, TablePath, Table.Replace("InitialValue: 17", "InitialValue: 23"));
+        Write(export, TablePath, Table.Replace("InitialValue: 17", "InitialValue: 21"));
+        var stale = EditorImportPlanSession.Read(new(project, export, Device, [])).Document;
+        Assert.Equal("target_tag_changed", Assert.Single(Assert.Single(stale.Review.Assets!).Diagnostics).Code);
+
+        Write(source, TablePath, Table.Replace("        InitialValue: 17", ""));
+        var clear = EditorImportPlanSession.Read(new(project, export, Device, [])).Document;
+        Assert.Equal("unsupported_tag_change", Assert.Single(Assert.Single(clear.Review.Assets!).Diagnostics).Code);
+    }
+
+    [Fact]
+    public void NewTableHandoffContainsAllAuthoredRows()
+    {
+        var export = _root.CreateSubdirectory("export").FullName;
+        var project = CreateProject(export);
+        Write(Path.Combine(project, "source"), TablePath, Table);
+        var path = Path.Combine(project, "bundle.json");
+        var manifest = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        ((JsonArray)manifest["contents"]!["resources"]!).Add("source/" + TablePath);
+        File.WriteAllText(path, manifest.ToJsonString());
+
+        var review = EditorImportPlanSession.Read(new(project, export, Device, [])).Document;
+        Assert.True(review.Review.CanApprove);
+        Assert.Equal(VciImportScreenAction.Create, Assert.Single(review.Review.Assets!).Action);
+        var handoff = Path.Combine(_root.FullName, "handoff");
+        EditorImportPlanSession.Approve(review, new HashSet<string>(), handoff);
+        var payload = File.ReadAllText(Path.Combine(handoff, "approved", TablePath));
+        Assert.Contains("Keep:", payload);
+        Assert.Contains("Omit:", payload);
+        Assert.False(Directory.Exists(Path.Combine(handoff, "backup")));
+    }
+
+    private string CreateProject(string export)
+    {
+        Write(export, ScreenPath, Screen);
+        var project = Path.Combine(_root.FullName, "editor.deifinu");
+        _ = EditorProject.Create(project, export);
+        return project;
+    }
+
+    private static void Write(string root, string relative, string data)
+    {
+        var path = Path.Combine(root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, data);
+    }
+
+    private static JsonDocument RunVerify(string handoff, string fresh, int exitCode)
+    {
+        using var output = new StringWriter();
+        Assert.True(new TiaVerifyCommands(output).Run(new(handoff, TargetExport: fresh)) == exitCode, output.ToString());
+        return JsonDocument.Parse(output.ToString());
+    }
+
+    public void Dispose() => _root.Delete(recursive: true);
+}

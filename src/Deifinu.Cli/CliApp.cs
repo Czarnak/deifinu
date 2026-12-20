@@ -34,8 +34,9 @@ public sealed class CliApp
           deifinu-cli project inspect <project.deifinu> [--screen <name-or-source-path>]
               [--kind screens|objects|tags|faceplates|scripts|lists|graphics]
           deifinu-cli edit apply <project.deifinu> --ops <batch.json> [--dry-run]
+              Apply screen, global script or internal tag operations. Use project inspect to find source paths.
           deifinu-cli edit undo <project.deifinu>
-              Apply a batch to one screen. Use project inspect to get the screen name, source path and hash.
+              Undo the previous edit batch.
           deifinu-cli diff <project.deifinu> [--screen <name-or-source-path>]
           deifinu-cli check <project.deifinu> [--screen <name-or-source-path>]
           deifinu-cli check <source.screen.hmi.yml>

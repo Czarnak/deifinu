@@ -127,6 +127,88 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task ScriptAndButtonBatchCommitTogetherAndUndoRestoresTheProject()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        const string scriptPath = "source/Station/Panel/Scripts/RenamedProbe.hmi.js";
+        const string metadataPath = "source/Station/Panel/Scripts/RenamedProbe.hmi.yml";
+        const string eventPath = "source/Station/Panel/Screens/Test.screen.VirtualEventModule.hmi.js";
+        const string batch = """
+            {"screen":"Test","operations":[
+              {"op":"createGlobalScript","directory":"source/Station/Panel/Scripts","name":"Probe",
+               "source":"export function readProbe() { return 19; }"},
+              {"op":"setEvent","item":"Start","event":"Tapped",
+               "action":{"kind":"script","script":"return probe.readProbe();",
+                         "imports":[{"module":"Probe","alias":"probe"}]}},
+              {"op":"renameGlobalScript","path":"source/Station/Panel/Scripts/Probe.hmi.yml",
+               "name":"RenamedProbe"}
+            ]}
+            """;
+        var manifest = Path.Combine(project, "bundle.json");
+        var originalManifest = File.ReadAllBytes(manifest);
+        var originalView = File.ReadAllBytes(view);
+
+        File.WriteAllText(ops, batch.Replace("export function readProbe()", "export function readProbe(", StringComparison.Ordinal));
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.False(File.Exists(Path.Combine(project, eventPath)));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+
+        File.WriteAllText(ops, batch);
+        using var preview = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops, "--dry-run");
+        Assert.False(File.Exists(Path.Combine(project, scriptPath)));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("export function readProbe()", File.ReadAllText(Path.Combine(project, scriptPath)));
+        Assert.Contains("RenamedProbe.hmi.js", File.ReadAllText(Path.Combine(project, metadataPath)));
+        Assert.Contains("import * as probe from \"RenamedProbe\";", File.ReadAllText(Path.Combine(project, eventPath)));
+        Assert.Contains("probe.readProbe()", File.ReadAllText(Path.Combine(project, eventPath)));
+        Assert.Contains(scriptPath, File.ReadAllText(manifest));
+        Assert.Contains(metadataPath, File.ReadAllText(manifest));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.False(File.Exists(Path.Combine(project, scriptPath)));
+        Assert.False(File.Exists(Path.Combine(project, metadataPath)));
+        Assert.False(File.Exists(Path.Combine(project, eventPath)));
+        Assert.Equal(originalManifest, File.ReadAllBytes(manifest));
+        Assert.Equal(originalView, File.ReadAllBytes(view));
+    }
+
+    [Fact]
+    public async Task InternalTagCanBeCreatedAndBoundInOneAtomicBatch()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        const string relativeTable = "source/Station/Panel/HMI tags/TestTags.hmi.yml";
+        const string batch = """
+            {"screen":"Test","operations":[
+              {"op":"createTagTable","path":"source/Station/Panel/HMI tags/TestTags.hmi.yml"},
+              {"op":"upsertInternalTags","path":"source/Station/Panel/HMI tags/TestTags.hmi.yml",
+               "rows":[{"name":"TestCount","dataType":"DInt","initialValue":"301"}]},
+              {"op":"addItem","type":"HmiIOField","name":"Indicator","set":{"IOFieldType":"Output"}},
+              {"op":"setItemBinding","item":"Indicator","property":"ProcessValue",
+               "binding":{"kind":"tag","tag":"TestCount"}}
+            ]}
+            """;
+        var table = Path.Combine(project, relativeTable);
+        var originalView = File.ReadAllText(view);
+        File.WriteAllText(ops, batch.Replace("\"301\"", "\"not-an-integer\"", StringComparison.Ordinal));
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.False(File.Exists(table));
+        Assert.Equal(originalView, File.ReadAllText(view));
+
+        File.WriteAllText(ops, batch);
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("TestCount", File.ReadAllText(table));
+        Assert.Contains("301", File.ReadAllText(table));
+        Assert.Contains("TestCount", File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+        Assert.Contains(relativeTable, File.ReadAllText(Path.Combine(project, "bundle.json")));
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.False(File.Exists(table));
+        Assert.Equal(originalView, File.ReadAllText(view));
+    }
+
+    [Fact]
     public async Task CapturedScreenIdentityIsProtectedButItsObjectsCanChangeAndBeUndone()
     {
         var (project, _, ops, view) = await CreateProject();

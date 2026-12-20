@@ -363,6 +363,11 @@ internal static class EditorProjectInventory
         }
     }
 
+    internal static bool HasScript(VciWorkspace workspace, string? device, string name) =>
+        Scripts(workspace, device, sameDeviceOnly: true).Count(script =>
+            script.Name == name && script.ModulePath is not null
+        ) == 1;
+
     private static IEnumerable<ScriptModule> Scripts(
         VciWorkspace? workspace,
         string? device,

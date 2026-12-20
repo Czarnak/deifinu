@@ -3,8 +3,8 @@ import { useMemo, useState, type FormEvent } from "react";
 import type { OpenedBundle } from "../bundle";
 import { getItemDescription } from "../editor/catalogue";
 import { supportsPropertyScript } from "../editor/itemPropertyScripts";
-import type { EventAction } from "../editor/objectEditOperations";
-import { eventActionBody, itemEventParameters, readEventExport, type ReadyEventAction } from "../editor/objectEvents";
+import type { EventAction, EventScriptImport } from "../editor/objectEditOperations";
+import { eventActionBody, itemEventParameters, proposeEventScriptImport, readEventExport, type ReadyEventAction } from "../editor/objectEvents";
 import { findProjectBindingTag, projectBindingTags, type ProjectBindingTag } from "../editor/projectBindingInventory";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { isTypedPropertyDynamic } from "../editor/typedProperties";
@@ -12,7 +12,7 @@ import type { ScreenView } from "../generated/types";
 import { integerWidth, isRealType, isTextType, scalarType } from "../render/bindings/scalarValues";
 import { deviceScope } from "../render/bindings/tagValues";
 import { numberValue, record, stringValue } from "../render/normalize/values";
-import type { ScreenScripts, ScriptDynamization } from "../scripts/scriptCatalog";
+import type { ScreenScripts, ScriptDynamization, ScriptModule } from "../scripts/scriptCatalog";
 import type { EditorObject } from "./ProjectObjectTools";
 import "./projectScriptEditor.css";
 
@@ -143,11 +143,13 @@ function CodeBody({ label, body, setBody, parameters, disabled, error }: {
   );
 }
 
-function EventForm({ event, existing, screens, tags, object, onEdit, disabled }: {
+function EventForm({ event, existing, screens, tags, globals, moduleSource, object, onEdit, disabled }: {
   event: string;
   existing: ReturnType<typeof capturedEvent>;
   screens: readonly string[];
   tags: readonly ProjectBindingTag[];
+  globals: ReadonlyMap<string, ScriptModule>;
+  moduleSource: string;
   object: EditorObject;
   onEdit: ScriptEditorProps["onEdit"];
   disabled: boolean;
@@ -157,6 +159,7 @@ function EventForm({ event, existing, screens, tags, object, onEdit, disabled }:
   const parameters = inputEnabled ? itemEventParameters(event) : undefined;
   const [mode, setMode] = useState<EventMode>(parameters ? existing?.action?.kind ?? "script" : "script");
   const [body, setBody] = useState(existing?.body ?? "");
+  const [imports, setImports] = useState<readonly EventScriptImport[]>([]);
   const [screenName, setScreenName] = useState(existing?.action?.kind === "changeScreen" ? existing.action.screen : "");
   const [tagName, setTagName] = useState(existing?.action?.kind === "setTag" ? existing.action.tag : "");
   const [value, setValue] = useState(existing?.action?.kind === "setTag" ? String(existing.action.value) : "");
@@ -168,8 +171,8 @@ function EventForm({ event, existing, screens, tags, object, onEdit, disabled }:
   const error = useMemo(() => mode === "script" && parameters !== undefined && body.trim() ? syntaxError(body, parameters, true) : null,
     [body, mode, parameters]);
   const action: EventAction | undefined = mode === "script" && parameters !== undefined && body.trim() && !error
-    ? { kind: "script", script: body } : ready;
-  const same = action?.kind === "script" ? !existing?.action && action.script === existing?.body :
+    ? { kind: "script", script: body, ...(imports.length > 0 && { imports }) } : ready;
+  const same = action?.kind === "script" ? !existing?.action && action.script === existing?.body && imports.length === 0 :
     JSON.stringify(action) === JSON.stringify(existing?.action);
   const canApply = !disabled && parameters !== undefined && action !== undefined && !same;
   const bool = selectedTag && scalarType(selectedTag.dataType) === "bool";
@@ -184,6 +187,11 @@ function EventForm({ event, existing, screens, tags, object, onEdit, disabled }:
     if (value !== "script" && value !== "changeScreen" && value !== "setTag") return;
     if (value === "script" && ready) setBody(eventActionBody(ready));
     setMode(value);
+  }
+
+  function addImport(name: string): void {
+    if (!globals.has(name) || imports.some(({ module }) => module === name)) return;
+    setImports([...imports, proposeEventScriptImport(name, moduleSource, body, imports)]);
   }
 
   return (
@@ -208,6 +216,27 @@ function EventForm({ event, existing, screens, tags, object, onEdit, disabled }:
             <p className="muted project-script-editor__feedback">The captured handler used parameters · <code>{existing.parameters}</code></p>}
           <CodeBody label="Event JavaScript" body={body} setBody={setBody} disabled={disabled || parameters === undefined}
             parameters={parameters} error={error} />
+          {parameters !== undefined && globals.size > 0 && (
+            <label className="project-script-editor__field">
+              <span>Import global script</span>
+              <select value="" disabled={disabled} onChange={(change) => addImport(change.currentTarget.value)}>
+                <option value="">Select a script module</option>
+                {[...globals.keys()].filter((name) => !imports.some(({ module }) => module === name)).sort().map((name) =>
+                  <option value={name} key={name}>{name}</option>)}
+              </select>
+            </label>
+          )}
+          {imports.length > 0 && (
+            <ul aria-label="Selected global script imports">
+              {imports.map(({ module, alias }) => (
+                <li key={module}>
+                  <code>{alias}</code> from {module}
+                  <button type="button" disabled={disabled} aria-label={`Remove ${module} import`}
+                    onClick={() => setImports(imports.filter((entry) => entry.module !== module))}>Remove</button>
+                </li>
+              ))}
+            </ul>
+          )}
         </>
       )}
       {mode === "changeScreen" && (
@@ -303,6 +332,11 @@ export function ProjectScriptEditor({ bundle, screen, object, disabled, onEdit }
   const programs = bundle.scriptCatalog.screens.get(screen.sourcePath);
   const tags = useMemo(() => projectBindingTags(bundle, screen.sourcePath).filter(writableTag), [bundle, screen.sourcePath]);
   const screens = useMemo(() => knownScreens(bundle, screen), [bundle, screen]);
+  const globals = useMemo(() => {
+    const device = deviceScope(screen.sourcePath, "screens");
+    return new Map([...bundle.scriptCatalog.globals].filter(([, module]) =>
+      deviceScope(module.path.replace(/^source\//iu, ""), "scripts") === device));
+  }, [bundle, screen.sourcePath]);
   const description = getItemDescription(object.node.objectType);
   const events = description?.group === "base" ? (description.events ?? []).map(({ name }) => name) : [];
   const activeEvent = events.includes(event) ? event : events.find((entry) => itemEventParameters(entry)) ?? events[0];
@@ -326,7 +360,8 @@ export function ProjectScriptEditor({ bundle, screen, object, disabled, onEdit }
             </select>
           </label>
           <EventForm key={JSON.stringify([...identity, activeEvent, existing?.name])} event={activeEvent}
-            existing={existing} screens={screens} tags={tags} object={object} onEdit={onEdit} disabled={disabled} />
+            existing={existing} screens={screens} tags={tags} globals={globals} moduleSource={programs?.eventModule?.source ?? ""}
+            object={object} onEdit={onEdit} disabled={disabled} />
         </>
       )}
       {activeProperty && (
