@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.HostMessages;
 using Deifinu.Core.Worker;
@@ -35,6 +37,8 @@ public sealed class CliApp
               Apply a batch to one screen. Use project inspect to get the screen name, source path and hash.
           deifinu-cli diff <project.deifinu> [--screen <name-or-source-path>]
           deifinu-cli check <project.deifinu> [--screen <name-or-source-path>]
+          deifinu-cli describe item-type <VCI-object-type>
+              List the catalogue properties and events for a WinCC Unified item type.
           deifinu-cli live devices --pid <process-id> [--project <path>] [--json]
               Attach to a running TIA Portal (read only) and list its WinCC Unified devices.
           deifinu-cli live probe-defaults --pid <process-id> [--project <path>] --device <name>
@@ -150,12 +154,92 @@ public sealed class CliApp
             or CliCommandKind.ProjectDiff
             or CliCommandKind.ProjectCheck:
                 return _editorProjects.Run(command.Kind, command.ProjectOptions);
+            case CliCommandKind.DescribeItemType:
+                return DescribeItemType(command.ItemType);
             case CliCommandKind.Help:
                 _output.WriteLine(Usage);
                 return Success;
             default:
                 _error.WriteLine(Usage);
                 return UsageError;
+        }
+    }
+
+    private int DescribeItemType(string? itemType)
+    {
+        if (itemType is null)
+        {
+            return Report(
+                UsageError,
+                diagnostic: new(
+                    "error",
+                    "invalid_arguments",
+                    "Use describe item-type <VCI-object-type>."
+                )
+            );
+        }
+
+        try
+        {
+            using var description = JsonDocument.Parse(EditorScriptHost.DescribeItemType(itemType));
+            return description.RootElement.ValueKind switch
+            {
+                JsonValueKind.Object => Report(Success, description.RootElement),
+                JsonValueKind.Null => Report(
+                    Failure,
+                    diagnostic: new(
+                        "error",
+                        "unknown_item_type",
+                        "Choose a VCI object type from the catalogue, such as HmiButton."
+                    )
+                ),
+                _ => Report(
+                    Failure,
+                    diagnostic: new(
+                        "error",
+                        "editor_failed",
+                        "The CLI editor returned an invalid item description."
+                    )
+                ),
+            };
+        }
+        catch (InvalidOperationException exception)
+        {
+            return Report(Failure, diagnostic: new("error", "editor_failed", exception.Message));
+        }
+        catch (JsonException)
+        {
+            return Report(
+                Failure,
+                diagnostic: new(
+                    "error",
+                    "editor_failed",
+                    "The CLI editor returned an invalid item description."
+                )
+            );
+        }
+
+        int Report(
+            int exitCode,
+            JsonElement? data = null,
+            ScreenFileCommands.EditorDiagnostic? diagnostic = null
+        )
+        {
+            _output.WriteLine(
+                ProtocolJson.Serialize(
+                    new
+                    {
+                        contract = "1.0",
+                        command = "describe item-type",
+                        ok = exitCode == Success,
+                        changed = Array.Empty<string>(),
+                        hash = (string?)null,
+                        diagnostics = diagnostic is null ? [] : new[] { diagnostic },
+                        data,
+                    }
+                )
+            );
+            return exitCode;
         }
     }
 }

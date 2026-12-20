@@ -461,6 +461,13 @@ Project commands coordinate through a folder lock. An interrupted write is recov
 command next opens the folder. The existing viewer can read intermediate files if it opens the folder
 while a write is in progress.
 
+`describe item-type HmiButton` returns the same element catalogue that the screen inspector uses.
+The catalogue targets WinCC Unified PC Runtime engineered in TIA Portal V21.1. It reports known
+property paths, choices and events with their evidence sources. A measured default is marked
+`omission` when the export leaves the field out and `creation` when TIA emits the initial value.
+The inspector warns when the bundle's device type or TIA version falls outside the measured profile
+or is unknown. Unmeasured fields appear without a default or a range.
+
 **Scope of the first public version:** screens with their elements, scripts and internal tags. Text and graphic lists,
 PLC tags, graphics, user data types and faceplate types must already exist in the TIA Portal project. Screens can use
 them. Editing them comes later.

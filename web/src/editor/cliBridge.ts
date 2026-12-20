@@ -1,4 +1,10 @@
+import { catalogueTarget, getItemDescription } from "./catalogue";
 import { editScreen, type ScreenEditDiagnostic, type ScreenEditOperation, type ScreenEditResult } from "./screenEdits";
+
+export function describeItemTypeJson(type: string): string {
+  const item = getItemDescription(type);
+  return JSON.stringify(item ? { type, target: catalogueTarget, ...item } : null);
+}
 
 /** Plain JSON bridge for the .NET host. The editing core itself has no host dependencies. */
 export function editScreenJson(input: string): string {

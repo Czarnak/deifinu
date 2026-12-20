@@ -3,20 +3,26 @@ using Microsoft.ClearScript.V8;
 
 namespace Deifinu.Cli;
 
-/// <summary>Runs the bundled editor with only a JSON string crossing into JavaScript.</summary>
+/// <summary>Runs the bundled editor with only a string crossing into JavaScript.</summary>
 internal static class EditorScriptHost
 {
     private static readonly Lazy<string> EditorScript = new(ReadEditorScript);
 
-    public static string EditScreen(string requestJson)
+    public static string EditScreen(string requestJson) =>
+        Invoke("DeifinuEditor.editScreenJson", requestJson);
+
+    public static string DescribeItemType(string type) =>
+        Invoke("DeifinuEditor.describeItemTypeJson", type);
+
+    private static string Invoke(string entryPoint, string parameter)
     {
         try
         {
             using var engine = new V8ScriptEngine();
             engine.Execute("editor-cli.js", EditorScript.Value);
             if (
-                engine.Evaluate("DeifinuEditor.editScreenJson") is ScriptObject edit
-                && edit.Invoke(false, requestJson) is string result
+                engine.Evaluate(entryPoint) is ScriptObject entry
+                && entry.Invoke(false, parameter) is string result
             )
                 return result;
 
@@ -41,7 +47,7 @@ internal static class EditorScriptHost
         catch (ScriptEngineException)
         {
             throw new InvalidOperationException(
-                "The CLI editor encountered an unexpected error while processing the edit."
+                "The CLI editor encountered an unexpected error while processing the request."
             );
         }
     }

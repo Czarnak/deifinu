@@ -21,6 +21,7 @@ public enum CliCommandKind
     ProjectApply,
     ProjectDiff,
     ProjectCheck,
+    DescribeItemType,
     Help,
     Invalid,
 }
@@ -34,7 +35,8 @@ public sealed record CliCommand(
     string? CompiledPath = null,
     LiveOptions? LiveOptions = null,
     ScreenFileOptions? ScreenFileOptions = null,
-    EditorProjectOptions? ProjectOptions = null
+    EditorProjectOptions? ProjectOptions = null,
+    string? ItemType = null
 );
 
 public sealed record ScreenFileOptions(
@@ -157,6 +159,11 @@ public static class CliParser
             ["edit", "apply", .. var options] => ParseProject(CliCommandKind.ProjectApply, options),
             ["diff", .. var options] => ParseProject(CliCommandKind.ProjectDiff, options),
             ["check", .. var options] => ParseProject(CliCommandKind.ProjectCheck, options),
+            ["describe", "item-type", var type] when IsPathArgument(type) => new(
+                CliCommandKind.DescribeItemType,
+                ItemType: type
+            ),
+            ["describe", "item-type", ..] => new(CliCommandKind.DescribeItemType),
             ["--help" or "-h" or "help"] => new(CliCommandKind.Help),
             _ => new(CliCommandKind.Invalid),
         };

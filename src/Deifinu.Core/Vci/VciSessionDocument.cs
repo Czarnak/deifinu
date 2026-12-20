@@ -55,18 +55,21 @@ public sealed class VciSessionDocument
     private readonly Dictionary<string, VciScreenPackage> _packages;
     private readonly string? _liveProjectFolder;
     private readonly IReadOnlyList<string> _liveScreenNames;
+    private readonly string? _deviceType;
 
     private VciSessionDocument(
         string workspacePath,
         VciWorkspace workspace,
         string? liveProjectFolder = null,
-        IReadOnlyList<string>? liveScreenNames = null
+        IReadOnlyList<string>? liveScreenNames = null,
+        string? deviceType = null
     )
     {
         _workspacePath = workspacePath;
         _workspace = workspace;
         _liveProjectFolder = liveProjectFolder;
         _liveScreenNames = liveScreenNames ?? [];
+        _deviceType = deviceType;
         Screens = VciScreenDependencyResolver.Resolve(workspace.Screens);
         _catalog = Screens.ToDictionary(screen => screen.Path, PathComparer);
         _packages = workspace.Screens.ToDictionary(package => package.Screen.Path, PathComparer);
@@ -78,7 +81,8 @@ public sealed class VciSessionDocument
     public bool IsLive => _liveProjectFolder is not null;
 
     /// <summary>Keeps the exported content while dropping access to its live project.</summary>
-    public VciSessionDocument AsOffline() => IsLive ? new(_workspacePath, _workspace) : this;
+    public VciSessionDocument AsOffline() =>
+        IsLive ? new(_workspacePath, _workspace, deviceType: _deviceType) : this;
 
     public static VciDiagnostic LiveCompiledDeviceUnconfirmed { get; } =
         new(
@@ -104,6 +108,13 @@ public sealed class VciSessionDocument
         string workspacePath,
         string projectPath,
         IReadOnlyList<string> screenNames
+    ) => ReadLive(workspacePath, projectPath, screenNames, liveDeviceTypeIdentifier: null);
+
+    public static VciSessionDocument ReadLive(
+        string workspacePath,
+        string projectPath,
+        IReadOnlyList<string> screenNames,
+        string? liveDeviceTypeIdentifier
     )
     {
         var fullPath = Path.GetFullPath(workspacePath);
@@ -113,8 +124,25 @@ public sealed class VciSessionDocument
             fullPath,
             VciWorkspaceReader.Read(fullPath),
             ResolveDirectoryLinks(projectFolder),
-            screenNames.ToArray()
+            screenNames.ToArray(),
+            LiveDeviceType(liveDeviceTypeIdentifier)
         );
+    }
+
+    private static string? LiveDeviceType(string? typeIdentifier)
+    {
+        const string pcStation = "System:Device.PC";
+        // Siemens uses this exact article code for the configured Unified PC Runtime.
+        const string pcRuntimeOrderNumber = "OrderNumber:6AV2 155-xxxxx-xxxx";
+        if (typeIdentifier is pcStation or pcRuntimeOrderNumber)
+        {
+            return "PcRuntime";
+        }
+        return
+            typeIdentifier?.StartsWith(pcRuntimeOrderNumber + "/", StringComparison.Ordinal) == true
+            && Version.TryParse(typeIdentifier[(pcRuntimeOrderNumber.Length + 1)..], out _)
+            ? "PcRuntime"
+            : null;
     }
 
     /// <summary>Resolves an explicit user choice. Catalog overlap is a sanity check, never device identity.</summary>
@@ -472,7 +500,7 @@ public sealed class VciSessionDocument
                     HmiDevice = devices.Count == 1 && devices.Single() != "."
                         ? devices.Single().Split('/')[^1]
                         : null,
-                    DeviceType = (string?)null,
+                    DeviceType = _deviceType,
                 },
                 Languages = languages,
                 Registry = registry?.Name,

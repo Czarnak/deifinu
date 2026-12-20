@@ -14,6 +14,7 @@ import type {
   BundleScenario,
   BundleTagTable,
 } from "../bundle";
+import type { CatalogueSourceProfile } from "../editor/catalogue";
 import type { Bundle, ScreenView } from "../generated/types";
 import type { LiveResolver } from "../render/bindings";
 import type {
@@ -88,6 +89,7 @@ export function ScreenInspector({
   scenarios = noScenarios,
   scenarioReplay,
   schemaVersion = "0.1",
+  catalogueSource = null,
   example,
   onExampleScreenChange,
 }: {
@@ -105,6 +107,7 @@ export function ScreenInspector({
   scenarios?: readonly BundleScenario[];
   scenarioReplay?: ScenarioReplay | undefined;
   schemaVersion?: Bundle["schemaVersion"];
+  catalogueSource?: CatalogueSourceProfile | null;
   example?: ExampleScreenSelection | undefined;
   onExampleScreenChange?: ((screen: string) => void) | undefined;
 }) {
@@ -390,6 +393,7 @@ export function ScreenInspector({
         scenarios={scenarios}
         scenarioReplay={scenarioReplay}
         schemaVersion={schemaVersion}
+        catalogueSource={catalogueSource}
         requestedItem={navigation?.item}
         navigate={(use) => navigateToItem(use.screenPath, use.id)}
         setPreviewMode={setPreviewMode}
