@@ -5,8 +5,9 @@ import { projectVciScreen } from "./projection";
 import {
   completeProjectScreenChange, prepareProjectScreenChange, projectManifestPath, projectMetadataPath,
   projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenSuffix, screenTextSuffix, screenTriggerSuffix,
-  type ProjectScreenCommand, type ProjectScreenInventory,
+  ProjectScreenError, type ProjectScreenCommand, type ProjectScreenInventory,
 } from "./projectScreenLifecycle";
+import type { ScreenEditDiagnostic } from "./screenEdits";
 
 export type { ProjectScreenCommand } from "./projectScreenLifecycle";
 
@@ -55,7 +56,7 @@ export function faceplateLinks(views: readonly ScreenView[]): ReadonlyMap<string
 
 export async function planProjectScreenChange(
   entries: readonly BundleEntry[], command: ProjectScreenCommand,
-): Promise<{ changes: readonly ProjectChange[]; viewPath: string | null }> {
+): Promise<{ changes: readonly ProjectChange[]; viewPath: string | null; sourcePath: string | null; diagnostics: ScreenEditDiagnostic[] }> {
   const indexed = new Map(entries.map((entry) => [entry.path, entry]));
   const manifest = JSON.parse(await requiredEntry(indexed, projectManifestPath).read()) as Bundle;
   const metadata = JSON.parse(await requiredEntry(indexed, projectMetadataPath).read()) as ProjectMetadata;
@@ -88,8 +89,9 @@ export async function planProjectScreenChange(
   }
   const plan = completeProjectScreenChange(inventory, command, prepared, Object.fromEntries(texts));
   const issue = plan.diagnostics.find(({ severity }) => severity === "error");
-  if (issue) throw new Error(issue.message);
-  if (!plan.edits.length) return { changes: [], viewPath: plan.viewPath };
+  if (issue) throw new ProjectScreenError(issue.code, issue.message);
+  const result = { viewPath: plan.viewPath, sourcePath: plan.sourcePath, diagnostics: plan.diagnostics };
+  if (!plan.edits.length) return { changes: [], ...result };
 
   const changes = plan.edits.map(({ path, copyFrom, text }): ProjectChange => {
     const bytes = copyFrom === undefined ? undefined : binary.get(copyFrom);
@@ -128,5 +130,5 @@ export async function planProjectScreenChange(
     ...manifest, contents: { ...manifest.contents, screens: plan.views, sources: plan.sources },
   }) });
   changes.push({ path: projectMetadataPath, bytes: jsonFile({ ...metadata, version: 2, drafts: plan.drafts }) });
-  return { changes, viewPath: plan.viewPath };
+  return { changes, ...result };
 }

@@ -6,6 +6,7 @@ import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
 import type { InternalTagOperation } from "../editor/internalTagEdits";
 import { planProjectGlobalScriptEdit, planProjectInternalTagEdit } from "../editor/projectContentEdits";
 import { rebaseProjectChanges } from "../editor/projectExternalChanges";
+import { planLiveProjectEdit } from "../editor/projectLiveEdits";
 import {
   invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, type ProjectChange, type ProjectSnapshot,
 } from "../editor/projectFiles";
@@ -40,6 +41,23 @@ interface UndoEntry {
 
 type ProjectRebase = Awaited<ReturnType<typeof rebaseProjectChanges>>;
 type ConflictChoices = ReadonlyMap<string, "local" | "external">;
+type LiveLinkState = "off" | "on" | "paused";
+
+interface LiveBatch {
+  id: string;
+  sessionId: string;
+  dryRun: boolean;
+  batch: unknown;
+  expiresAt: number;
+}
+
+function readLiveBatch(value: unknown): LiveBatch | undefined {
+  if (!value || typeof value !== "object" || !("id" in value) || typeof value.id !== "string"
+    || !("sessionId" in value) || typeof value.sessionId !== "string" || !("batch" in value)
+    || !("dryRun" in value) || typeof value.dryRun !== "boolean"
+    || !("expiresAt" in value) || typeof value.expiresAt !== "number") return undefined;
+  return { id: value.id, sessionId: value.sessionId, dryRun: value.dryRun, batch: value.batch, expiresAt: value.expiresAt };
+}
 
 function hostErrorCode(cause: unknown): unknown {
   return typeof cause === "object" && cause && "code" in cause ? cause.code : undefined;
@@ -126,6 +144,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const [panel, setPanel] = useState<"edit" | "run" | "scripts" | "tags" | "problems" | "export">("edit");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [liveLink, setLiveLink] = useState<LiveLinkState>("off");
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
   const dirty = Boolean(project?.changes.length);
   const blocked = busy || Boolean(project?.review);
@@ -170,6 +189,54 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     run(() => applyExternal(project, next));
   });
 
+  const receiveLiveBatch = useEffectEvent((value: unknown) => {
+    const request = readLiveBatch(value);
+    if (!request) return;
+    const { id, sessionId, dryRun, batch, expiresAt } = request;
+    const reply = (result: object) => transport.request("host.editor.liveLinkResult", { id, sessionId, result });
+    const fail = (code: string, message: string) => reply({
+      ok: false, changed: [], hash: null, diagnostics: [{ severity: "error", code, message }],
+    });
+    if (liveLink !== "on" || !project || project.snapshot.nativeSessionId !== sessionId || active.current
+      || project.recovery || project.review || panel === "export" || interacting() || project.preview.status !== "ready") {
+      void fail("editor_busy", "The editor is busy or the project changed. Check the app before sending another batch.")
+        .catch((cause: unknown) => setError(errorMessage(cause)));
+      return;
+    }
+    const { snapshot, preview: { bundle } } = project;
+    run(async () => {
+      let result: object;
+      try {
+        if (await snapshot.reload?.()) {
+          await fail("project_changed", "Wait for the editor to reload the changes on disk.");
+          return;
+        }
+        const plan = await planLiveProjectEdit(snapshot, project.changes, bundle, batch);
+        const ok = !plan.diagnostics.some(({ severity }) => severity === "error");
+        if (Date.now() >= expiresAt) {
+          await fail("live_request_expired", "The editor did not finish planning this edit in time.");
+          return;
+        }
+        if (ok && !dryRun && plan.edits.length) {
+          const selected = plan.selected === undefined ? project.selected : plan.selected;
+          await applyEdit(project, plan.edits, selected);
+          setMessage("Agent batch applied. Use Undo to undo the batch.");
+        }
+        result = { ok, hash: plan.hash, diagnostics: plan.diagnostics,
+          changed: ok ? plan.edits.map(({ path }) => path).filter((path) => path.startsWith("source/")) : [],
+          ...(ok && { data: { ...plan.data, dryRun } }),
+        };
+      } catch (cause) {
+        const code = hostErrorCode(cause);
+        await fail(typeof code === "string" ? code : "editor_failed", errorMessage(cause));
+        return;
+      }
+      await reply(result);
+    });
+  });
+
+  useEffect(() => transport.subscribe?.("host.editor.liveBatch", (value) => receiveLiveBatch(value)), [transport]);
+
   useEffect(() => {
     if (!project?.snapshot.reload || project.recovery || project.review) return;
     let cancelled = false;
@@ -212,6 +279,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
         snapshot, changes: [], draftId: null, preview: rendered, recovery: null, selected: null, undo: [],
       };
       setPanel("edit");
+      setLiveLink("off");
       setProject(opened);
       const draft = await readProjectRecovery(snapshot.recoveryKey);
       if (!draft) return;
@@ -445,8 +513,17 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     if (dirty && !window.confirm("Close this project with unsaved changes? The recovery copy will be kept.")) return;
     run(async () => {
       await project?.snapshot.close?.();
+      setLiveLink("off");
       if (dirty) await setNativeDirty(false);
       action();
+    });
+  }
+
+  function changeLiveLink(state: LiveLinkState): void {
+    run(async () => {
+      const { state: updated } = await transport.request<{ state: LiveLinkState }>("host.editor.setLiveLink",
+        { sessionId: project?.snapshot.nativeSessionId, state });
+      setLiveLink(updated);
     });
   }
 
@@ -491,6 +568,16 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             {project.snapshot.save && (
               <button type="button" disabled={blocked || zipRequired || Boolean(project.recovery)} onClick={() => save(project)}>Save project</button>
             )}
+            {desktop && project.snapshot.nativeSessionId && (liveLink === "off" ? (
+              <button type="button" disabled={blocked || Boolean(project.recovery)} onClick={() => changeLiveLink("on")}>
+                Enable live link
+              </button>
+            ) : <>
+              <button type="button" disabled={busy} onClick={() => changeLiveLink(liveLink === "on" ? "paused" : "on")}>
+                {liveLink === "on" ? "Pause live link" : "Resume live link"}
+              </button>
+              <button type="button" disabled={busy} onClick={() => changeLiveLink("off")}>Disable live link</button>
+            </>)}
             {!desktop && (
               <button type="button" disabled={busy} onClick={() => run(() => downloadProjectZip({
                 ...project.snapshot,

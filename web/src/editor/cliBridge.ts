@@ -105,10 +105,15 @@ export function checkImportJson(input: string): string {
 }
 
 export function editProjectContentJson(input: string): string {
-  const request = JSON.parse(input) as Parameters<typeof editGlobalScripts>[0] & {
-    eventPath?: string;
-    tagBaseline: Record<string, string>;
-  };
+  return JSON.stringify(editProjectContent(JSON.parse(input) as ProjectContentRequest));
+}
+
+type ProjectContentRequest = Parameters<typeof editGlobalScripts>[0] & {
+  eventPath?: string;
+  tagBaseline: Record<string, string>;
+};
+
+export function editProjectContent(request: ProjectContentRequest) {
   const isTagOperation = (operation: unknown) => isRecord(operation) &&
     (operation.op === "createTagTable" || operation.op === "upsertInternalTags" ||
       operation.op === "renameInternalTag" || operation.op === "deleteInternalTag");
@@ -140,7 +145,7 @@ export function editProjectContentJson(input: string): string {
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
-  return JSON.stringify({ changes, diagnostics, eventImports: Object.fromEntries(eventImports) });
+  return { changes, diagnostics, eventImports: Object.fromEntries(eventImports) };
 }
 
 export function verifyScreenJson(input: string): string {
@@ -166,7 +171,7 @@ function isPosition(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value);
 }
 
-function readOperation(value: unknown): ScreenEditOperation | undefined {
+export function readOperation(value: unknown): ScreenEditOperation | undefined {
   if (!isRecord(value)) return undefined;
   if (value.op === "setScreenProperties") {
     const { width, height, background } = value;

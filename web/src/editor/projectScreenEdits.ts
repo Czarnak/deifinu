@@ -11,7 +11,7 @@ import {
 } from "./projectScreenLifecycle";
 import { entryBytes, faceplateLinks, withOriginalEncoding } from "./projectScreens";
 import { projectVciScreen } from "./projection";
-import { editScreen, type ScreenEditOperation } from "./screenEdits";
+import { editScreen, type ScreenEditOperation, type ScreenEditResult } from "./screenEdits";
 import { isGraphicPropertyPath } from "./typedProperties";
 
 const encoder = new TextEncoder();
@@ -32,6 +32,18 @@ export async function planProjectScreenEdits(
   bundle?: OpenedBundle,
   onSeriesPreview?: (preview: readonly SeriesPreviewRow[]) => void,
 ): Promise<ProjectChange[]> {
+  const { changes, result } = await planProjectScreenEditBatch(entries, screen, viewPath, operations, bundle);
+  if (result.diagnostics.some(({ severity }) => severity === "error")) {
+    throw new Error(result.diagnostics.map(({ message }) => message).join("\n"));
+  }
+  if (changes.length && result.seriesPreview) onSeriesPreview?.(result.seriesPreview);
+  return changes;
+}
+
+export async function planProjectScreenEditBatch(
+  entries: readonly BundleEntry[], screen: ScreenView, viewPath: string,
+  operations: readonly ScreenEditOperation[], bundle?: OpenedBundle,
+): Promise<{ changes: ProjectChange[]; result: ScreenEditResult }> {
   if (!screen.sourcePath.toLowerCase().endsWith(screenSuffix)) throw new Error("This screen has no editable VCI source.");
   const files = new Map(entries.map((entry) => [entry.path, entry]));
   const manifestFile = files.get("bundle.json");
@@ -60,10 +72,13 @@ export async function planProjectScreenEdits(
   }
   const stem = projectSourcePrefix + screen.sourcePath.slice(0, -screenSuffix.length);
   const sourcePath = projectSourcePrefix + screen.sourcePath;
+  const companionPaths = new Map((manifest.contents.sources ?? []).map((path) => [path.toLowerCase(), path]));
+  const companion = (suffix: string) => companionPaths.get((stem + suffix).toLowerCase()) ?? stem + suffix;
+  const paths = { text: companion(screenTextSuffix), font: companion(screenFontSuffix),
+    event: companion(screenEventSuffix), trigger: companion(screenTriggerSuffix) };
   const [source, text, font, event, trigger] = await Promise.all([
-    sourceFile(files.get(sourcePath)), sourceFile(files.get(stem + screenTextSuffix)),
-    sourceFile(files.get(stem + screenFontSuffix)), sourceFile(files.get(stem + screenEventSuffix)),
-    sourceFile(files.get(stem + screenTriggerSuffix)),
+    sourceFile(files.get(sourcePath)), sourceFile(files.get(paths.text)),
+    sourceFile(files.get(paths.font)), sourceFile(files.get(paths.event)), sourceFile(files.get(paths.trigger)),
   ]);
   if (!source) throw new Error(`The project is missing ${sourcePath}.`);
   const sourceStem = stem.slice(stem.lastIndexOf("/") + 1);
@@ -78,7 +93,7 @@ export async function planProjectScreenEdits(
     batch: { screen: screen.name, operations },
   });
   if (edit.diagnostics.some(({ severity }) => severity === "error")) {
-    throw new Error(edit.diagnostics.map(({ message }) => message).join("\n"));
+    return { changes: [], result: edit };
   }
   checkFaceplateAssignments(bundle, screen, capturedFaceplates, edit.faceplateBindings ?? []);
   if (edit.seriesTags?.length) {
@@ -101,11 +116,11 @@ export async function planProjectScreenEdits(
     changes.push({ path, bytes: withOriginalEncoding(next, previous?.bytes) });
   }
   record(sourcePath, source, edit.source);
-  record(stem + screenTextSuffix, text, edit.textLibrary);
-  record(stem + screenFontSuffix, font, edit.fontLibrary);
-  record(stem + screenEventSuffix, event, edit.eventModule);
-  record(stem + screenTriggerSuffix, trigger, edit.triggerModule);
-  if (!changes.length) return changes;
+  record(paths.text, text, edit.textLibrary);
+  record(paths.font, font, edit.fontLibrary);
+  record(paths.event, event, edit.eventModule);
+  record(paths.trigger, trigger, edit.triggerModule);
+  if (!changes.length) return { changes, result: edit };
   const addedSources = changes.filter(({ path }) => !files.has(path)).map(({ path }) => path);
   const languages = manifest.languages?.length ? undefined : edit.localizedLanguages;
   if (addedSources.length || languages?.length) {
@@ -129,8 +144,7 @@ export async function planProjectScreenEdits(
     },
   });
   changes.push({ path: viewPath, bytes: encoder.encode(JSON.stringify(view) + "\n") });
-  if (edit.seriesPreview) onSeriesPreview?.(edit.seriesPreview);
-  return changes;
+  return { changes, result: edit };
 }
 
 /** Validate a single series against the same snapshot used for an apply, without publishing any changes. */

@@ -38,15 +38,17 @@ internal sealed partial class EditorProjectBridge : IDisposable
     private readonly EditorDesktopOptions _options;
     private readonly TemporaryWorkspaceStore _workspaces;
 
-    public EditorProjectBridge(EditorDesktopOptions options, TemporaryWorkspaceStore workspaces)
+    public EditorProjectBridge(EditorDesktopOptions options, TemporaryWorkspaceStore workspaces, Action<string>? postLive = null)
     {
         _options = options;
         _workspaces = workspaces;
+        _postLive = postLive;
     }
 
     public static bool Handles(string method) =>
         method is OpenMethod or CreateMethod or ReadMethod or SaveMethod
         || method is ReloadMethod or AcceptReloadMethod or CloseMethod
+        || method is SetLiveLinkMethod or LiveLinkResultMethod
         || IsImportPlanMethod(method)
         || method is PickImportComparisonMethod or ReadImportComparisonMethod;
 
@@ -65,6 +67,8 @@ internal sealed partial class EditorProjectBridge : IDisposable
                     ReloadMethod => new { Project = Reload(request) },
                     AcceptReloadMethod => new { Project = AcceptReload(request) },
                     CloseMethod => Close(request),
+                    SetLiveLinkMethod => SetLiveLink(request),
+                    LiveLinkResultMethod => CompleteLiveBatch(request),
                     PickImportTargetMethod => new { Target = PickImportTarget(request) },
                     ReviewImportMethod => new { Handoff = ReviewImport(request) },
                     PickImportComparisonMethod => new
@@ -226,6 +230,7 @@ internal sealed partial class EditorProjectBridge : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             var watch = new ProjectWatch(snapshot.Root);
+            StopLiveLink();
             _watch?.Dispose();
             _watch = watch;
             // Check once after installing the watch to cover writes between capture and setup.

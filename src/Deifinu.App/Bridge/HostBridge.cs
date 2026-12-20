@@ -50,7 +50,7 @@ public sealed class HostBridge(
 
     private readonly EditorProjectBridge? _editor = editorOptions is null
         ? null
-        : new EditorProjectBridge(editorOptions, workspaces ?? TemporaryWorkspaceStore.Default);
+        : new EditorProjectBridge(editorOptions, workspaces ?? TemporaryWorkspaceStore.Default, post);
 
     private readonly object _workspaceGate = new();
     private readonly Queue<string> _pendingTiaCancellations = new();

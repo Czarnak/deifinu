@@ -321,6 +321,40 @@ public sealed class EditorProjectBridgeTests : IDisposable
         Assert.Equal("Draft", EditorProject.Open(Project).Name);
     }
 
+    [Fact]
+    public async Task LiveLinkDispatchesOnlyForTheCurrentOptedInEditor()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var notices = new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true, SingleWriter = true };
+        var notifications = System.Threading.Channels.Channel.CreateUnbounded<string>(notices);
+        using var host = new HostBridge("1.2.3", () => new(),
+            post: json => notifications.Writer.TryWrite(json),
+            editorOptions: new(() => Project, () => Project, () => null));
+        var opened = Descriptor(Call(host, "host.editor.create"));
+        var sessionId = opened.GetProperty("sessionId").GetString();
+        var request = new EditorLiveLinkRequest(JsonSerializer.SerializeToElement(new { operations = Array.Empty<object>() }), true);
+        Assert.Equal("live_link_unavailable", Assert.Single((await EditorLiveLinkClient.SendAsync(Project, request)).Diagnostics).Code);
+
+        Assert.True(Call(host, "host.editor.setLiveLink", new { sessionId, state = "on" }).Ok);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var sending = EditorLiveLinkClient.SendAsync(Project, request, deadline.Token);
+        using var notice = JsonDocument.Parse(await notifications.Reader.ReadAsync(deadline.Token));
+        Assert.Equal("host.editor.liveBatch", notice.RootElement.GetProperty("method").GetString());
+        var payload = notice.RootElement.GetProperty("params");
+        Assert.Equal(sessionId, payload.GetProperty("sessionId").GetString());
+        Assert.True(payload.GetProperty("dryRun").GetBoolean());
+        var id = payload.GetProperty("id").GetString();
+        Assert.True(Call(host, "host.editor.liveLinkResult", new { id, sessionId, result = new EditorLiveLinkResult(true, [], null, []) }).Ok);
+        Assert.True((await sending).Ok);
+
+        Assert.True(Call(host, "host.editor.setLiveLink", new { sessionId, state = "paused" }).Ok);
+        Assert.Equal("live_link_paused", Assert.Single((await EditorLiveLinkClient.SendAsync(Project, request)).Diagnostics).Code);
+        Assert.False(notifications.Reader.TryRead(out _));
+        Assert.True(Call(host, "host.editor.close", new { sessionId }).Ok);
+        Assert.Equal("live_link_unavailable", Assert.Single((await EditorLiveLinkClient.SendAsync(Project, request)).Diagnostics).Code);
+    }
+
     private RpcResponse SaveName(HostBridge host, JsonElement project, string name) =>
         Call(
             host,
