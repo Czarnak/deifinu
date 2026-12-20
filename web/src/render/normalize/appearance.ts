@@ -195,25 +195,27 @@ export function normalizeAppearance(
   }
 
   shapeStyle(props, style, kind);
-  if (textObjects.has(kind)) {
+  const switchControl = context.objectType === "HmiToggleSwitch";
+  if (textObjects.has(kind) || switchControl) {
     const fonts = textStyle(props, style, context);
     if (fonts) output.fonts = fonts;
   }
 
   const language = context.languages[0];
   const text = (value: unknown) => localizedText(value, context.resources, language);
-  if (kind === "text" || kind === "button" || kind === "symbolic-io") {
+  if (kind === "text" || kind === "button" || kind === "symbolic-io" || switchControl) {
     const raw = props.raw.Text;
     const label = typeof raw === "string" && /^TextLibrary\./i.test(raw) ? { [language ?? ""]: `[${raw}]` } : undefined;
     const value = props.take("Text", text, label, raw);
     if (value) output.text = value;
-    if (kind === "button" && (Object.hasOwn(props.raw, "AlternateText") || Object.hasOwn(props.overrides, "AlternateText"))) {
+    if ((kind === "button" || switchControl) &&
+        (Object.hasOwn(props.raw, "AlternateText") || Object.hasOwn(props.overrides, "AlternateText"))) {
       const alternate = props.take("AlternateText", text, undefined);
       if (alternate) output.alternateText = alternate;
     }
   }
 
-  if (kind === "graphic" || kind === "button") {
+  if (kind === "graphic" || kind === "button" || switchControl) {
     function image(property: "Graphic" | "AlternateGraphic", prior?: RenderImage, required = false): RenderImage | undefined {
       if (!required && !Object.hasOwn(props.raw, property) && !Object.hasOwn(props.overrides, property) && !prior) {
         return undefined;
@@ -225,7 +227,7 @@ export function normalizeAppearance(
       return { name, stretch, ...(path !== undefined ? { path } : {}) };
     }
     const primary = image("Graphic", previous?.image, kind === "graphic");
-    const alternate = kind === "button" ? image("AlternateGraphic", previous?.alternateImage) : undefined;
+    const alternate = kind === "button" || switchControl ? image("AlternateGraphic", previous?.alternateImage) : undefined;
     if (primary) output.image = primary;
     if (alternate) output.alternateImage = alternate;
   }

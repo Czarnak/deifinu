@@ -49,6 +49,7 @@ public static class VciScreenProjector
     private static readonly HashSet<string> BoxTypes = new(StringComparer.Ordinal)
     {
         "HmiAlarmControl",
+        "HmiBar",
         "HmiButton",
         "HmiCheckBox",
         "HmiCheckBoxGroup",
@@ -67,6 +68,7 @@ public static class VciScreenProjector
         "HmiSwitch",
         "HmiTextBox",
         "HmiTextItem",
+        "HmiToggleSwitch",
         "HmiTrendControl",
     };
 

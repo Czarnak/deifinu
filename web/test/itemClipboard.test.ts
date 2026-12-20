@@ -177,10 +177,10 @@ describe("screen item clipboard", () => {
   });
 
   it.each(["HmiTextItem", "HmiButton"])("rejects an unsupported control replacing %s", (type) => {
-    const withSlider = { ...clipboard, source: source.replace(`ObjectType: ${type}`, "ObjectType: HmiSlider") };
+    const withTrend = { ...clipboard, source: source.replace(`ObjectType: ${type}`, "ObjectType: HmiTrendControl") };
     const result = editScreen({
       source: destination, textLibrary: targetText,
-      batch: { screen: "Destination", operations: [{ op: "pasteItems", layer: "Layer_0", clipboard: withSlider }] },
+      batch: { screen: "Destination", operations: [{ op: "pasteItems", layer: "Layer_0", clipboard: withTrend }] },
     });
     expect(result).toMatchObject({ source: destination, diagnostics: [{ code: "locked_item" }] });
   });

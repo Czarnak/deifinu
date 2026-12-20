@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { OpenedBundle } from "../bundle";
-import { getItemDescription, itemCatalogue, supportsItemGeometry } from "../editor/catalogue";
+import { getItemDescription, itemCatalogue, supportsItemCreation, supportsItemGeometry } from "../editor/catalogue";
 import { projectFaceplateChoices, type CapturedFaceplateChoice } from "../editor/projectFaceplates";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenNode, ScreenView } from "../generated/types";
@@ -8,8 +8,7 @@ import type { RenderPoint } from "../render/normalize";
 import type { EditorItemTarget } from "./projectCanvasGeometry";
 
 const coordinateMaximum = 2_147_483_647;
-const objectTypes = Object.entries(itemCatalogue).filter(([type, description]) =>
-  description.group === "base" && type !== "HmiGroup" && type !== "HmiFaceplateContainer");
+const objectTypes = Object.entries(itemCatalogue).filter(([type]) => supportsItemCreation(type) && type !== "HmiFaceplateContainer");
 
 export interface Placement {
   type: string;

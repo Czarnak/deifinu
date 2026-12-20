@@ -633,6 +633,69 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task ToggleStateBindingRequiresACapturedBool()
+    {
+        var toggleSource = Source
+            .Replace("HmiButton", "HmiToggleSwitch", StringComparison.Ordinal)
+            .Replace("Text: Start", "IsAlternateState: False", StringComparison.Ordinal);
+        var (project, ops, _) = await CreateBindingProject(toggleSource);
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch("Counter");
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_type_incompatible", ErrorCode(rejected));
+        Assert.Equal(toggleSource, File.ReadAllText(source));
+
+        WriteBatch("SwitchState");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("Tag: SwitchState", File.ReadAllText(source));
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[{"op":"setItemBinding","item":"Start","property":"IsAlternateState",
+                  "binding":{"kind":"tag","tag":"{{{name}}}"}}]}
+                """
+            );
+    }
+
+    [Fact]
+    public async Task RetargetingAnExistingToggleStateBindingAlsoRequiresACapturedBool()
+    {
+        const string existing =
+            "IsAlternateState: False\n"
+            + "            Dynamics:\n"
+            + "              IsAlternateState:\n"
+            + "                ObjectType: HmiTagDynamic\n"
+            + "                Tag: InitialSwitchState\n"
+            + "                Direction: biDirectional\n"
+            + "                Property: IsAlternateState";
+        var toggleSource = Source
+            .Replace("HmiButton", "HmiToggleSwitch", StringComparison.Ordinal)
+            .Replace("Text: Start", existing, StringComparison.Ordinal);
+        var (project, ops, _) = await CreateBindingProject(toggleSource);
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch("Counter");
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_type_incompatible", ErrorCode(rejected));
+        Assert.Equal(toggleSource, File.ReadAllText(source));
+
+        WriteBatch("SwitchState");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("Tag: SwitchState", File.ReadAllText(source));
+        Assert.DoesNotContain("InitialSwitchState", File.ReadAllText(source));
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$"""
+                {"screen":"Test","operations":[{"op":"bindTag","item":"Start",
+                  "property":"IsAlternateState","tag":"{{name}}"}]}
+                """
+            );
+    }
+
+    [Fact]
     public async Task GraphicListBindingRequiresACapturedEngineeringNameOfTheRightKind()
     {
         var graphicSource = Source
@@ -1367,6 +1430,12 @@ public sealed class CliEditorProjectTests : IDisposable
                   Counter:
                     ObjectType: HmiSimpleTag
                     DataType: Int
+                  InitialSwitchState:
+                    ObjectType: HmiSimpleTag
+                    DataType: Bool
+                  SwitchState:
+                    ObjectType: HmiSimpleTag
+                    DataType: Bool
                   Unsigned32:
                     ObjectType: HmiSimpleTag
                     DataType: UDInt

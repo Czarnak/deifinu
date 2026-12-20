@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import type { OpenedBundle } from "../bundle";
-import { catalogueTarget, getItemDescription, type ItemProperty } from "../editor/catalogue";
+import { catalogueTarget, getItemDescription, supportsItemGeometry, type ItemProperty } from "../editor/catalogue";
+import { hasNumericControlValue } from "../editor/controlParts";
 import { capturedProjectGraphics } from "../editor/projectGraphics";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { isTypedPropertyDynamic, isTypedPropertyEditable } from "../editor/typedProperties";
@@ -93,7 +94,7 @@ function projectedValue(control: Control, value: unknown, choices: readonly stri
 function fieldsFor(bundle: OpenedBundle, selected: readonly EditorObject[], graphics: ReadonlyMap<string, string>): Field[] {
   const catalogue = selected.map(({ node }) => getItemDescription(node.objectType));
   const first = catalogue[0];
-  if (!first || catalogue.some((description) => description?.group !== "base")) return [];
+  if (!first || selected.some(({ node }) => !supportsItemGeometry(node.objectType))) return [];
   const capturedProfile = bundle.manifest.source;
   const knownDefaults = capturedProfile.tiaVersion === catalogueTarget.tiaVersion &&
     capturedProfile.deviceType === catalogueTarget.deviceType;
@@ -114,7 +115,8 @@ function fieldsFor(bundle: OpenedBundle, selected: readonly EditorObject[], grap
       const measured = matches[index]?.default;
       return value === undefined && knownDefaults && measured?.kind === "omission" ? measured.value : value;
     });
-    const control = controlFor(matches, raw);
+    const control = label === "ProcessValue" && selected.every(({ node }) => hasNumericControlValue(node.objectType))
+      ? "number" : controlFor(matches, raw);
     if (!control) continue;
     const choices = control === "graphic" ? [...graphics.keys()] : (property.choices?.values ?? []).filter((choice) =>
       matches.every((entry) => entry.choices?.values.includes(choice)));

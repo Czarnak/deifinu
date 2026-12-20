@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import type { OpenedBundle } from "../bundle";
-import { getItemDescription } from "../editor/catalogue";
+import { getItemDescription, supportsItemGeometry } from "../editor/catalogue";
 import { bindingModes, type ItemBinding, type SetItemBindingOperation } from "../editor/itemBindings";
 import {
   canUseProjectBindingList, canUseProjectBindingTag, findProjectBindingTag, projectBindingBitCount, projectBindingLists, projectBindingRangeInput,
@@ -25,7 +25,7 @@ const dintMinimum = -2_147_483_648;
 const dintMaximum = 2_147_483_647;
 
 function booleanProperty(property: string): boolean {
-  return property === "Visible" || property === "Enabled";
+  return property === "Visible" || property === "Enabled" || property === "IsAlternateState";
 }
 
 function currentTag(object: EditorObject, property: string): string | undefined {
@@ -257,7 +257,7 @@ export function ProjectBindingEditor({ bundle, screen, object, disabled, onEdit 
   const sourcePath = screen.sourcePath;
   const tags = useMemo(() => projectBindingTags(bundle, sourcePath), [bundle, sourcePath]);
   const description = getItemDescription(object.node.objectType);
-  if (description?.group !== "base") return null;
+  if (!description || !supportsItemGeometry(object.node.objectType)) return null;
   const fields = description.properties.flatMap(({ vciPath }) => {
     const name = vciPath.length === 1 ? vciPath[0] : undefined;
     const modes = name ? bindingModes(object.node.objectType, name) : [];

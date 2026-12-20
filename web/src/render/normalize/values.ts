@@ -33,6 +33,7 @@ const namedColors: Readonly<Record<string, string>> = {
   yellow: "#ffff00", magenta: "#ff00ff", fuchsia: "#ff00ff", cyan: "#00ffff", aqua: "#00ffff",
   lime: "#00ff00", orange: "#ffa500", gray: "#808080", grey: "#808080", silver: "#c0c0c0",
   maroon: "#800000", olive: "#808000", purple: "#800080", teal: "#008080", navy: "#000080",
+  seagreen: "#2e8b57", midnightblue: "#191970", steelblue: "#4682b4", beige: "#f5f5dc",
   transparent: "#ffffff00",
 };
 

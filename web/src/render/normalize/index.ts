@@ -58,6 +58,11 @@ const kinds: Readonly<Record<string, RenderKind>> = {
   HmiTextItem: "text",
   HmiTextBox: "text",
   HmiButton: "button",
+  HmiToggleSwitch: "control",
+  HmiBar: "control",
+  HmiSlider: "control",
+  HmiCheckBoxGroup: "control",
+  HmiClock: "control",
   HmiIOField: "io",
   HmiSymbolicIOField: "symbolic-io",
   HmiGraphicView: "graphic",
@@ -335,6 +340,12 @@ function normalizeItem(
     });
   }
   if (kind === "window") item.window = normalizeWindow(props);
+  if (objectType === "HmiCheckBoxGroup") {
+    item.controlTexts = Object.fromEntries(Object.entries(record(raw.SelectionItems) ?? {}).flatMap(([key, part]) => {
+      const text = localizedText(record(part)?.Text, context.resources, context.languages[0]);
+      return text ? [[key, text] as const] : [];
+    }));
+  }
   itemContexts.set(item, context);
   return item;
 }

@@ -1,5 +1,6 @@
 import { isMap, isScalar, isSeq, visit, type Pair, type Scalar, type YAMLMap } from "yaml";
 import { getItemDescription } from "./catalogue";
+import { checkboxSelection } from "./controlParts";
 import { appendFlowProperty } from "./flowYaml";
 import type { ScreenSourceFiles } from "./screenEdits";
 import { SourcePatches, sourceDocument } from "./sourcePatches";
@@ -21,7 +22,7 @@ export interface ItemFontEdit {
 }
 
 export type LocalizedItemOperation = LocaleSeed & { item: string; layer?: string } & (
-  | { op: "setItemTexts"; property?: "Text" | "AlternateText"; values: Readonly<Record<string, string>> }
+  | { op: "setItemTexts"; property?: "Text" | "AlternateText"; selectionItem?: string; values: Readonly<Record<string, string>> }
   | { op: "setItemFonts"; values: Readonly<Record<string, ItemFontEdit>> }
 );
 
@@ -72,6 +73,8 @@ export function isLocalizedItemOperation(value: Record<string, unknown>): value 
   if (op === "setItemFonts") return Object.values(values).every(isFontEdit);
   return op === "setItemTexts"
     && (value.property === undefined || value.property === "Text" || value.property === "AlternateText")
+    && (value.selectionItem === undefined || (typeof value.selectionItem === "string" && value.selectionItem.trim().length > 0 &&
+      (value.property === undefined || value.property === "Text")))
     && Object.values(values).every((text) => typeof text === "string");
 }
 
@@ -205,12 +208,14 @@ export function editLocalizedItem(
 ): ScreenSourceFiles & { localizedLanguages: readonly string[] } {
   const kind = operation.op === "setItemTexts" ? "text" : "font";
   const property = operation.op === "setItemTexts" ? operation.property ?? "Text" : "Font";
+  const choice = operation.op === "setItemTexts" ? operation.selectionItem : undefined;
   const spec = kinds[kind];
-  if (!getItemDescription(type)?.properties.some((entry) => entry.kind === kind && entry.vciPath.length === 1
+  if (choice === undefined && !getItemDescription(type)?.properties.some((entry) => entry.kind === kind && entry.vciPath.length === 1
     && entry.vciPath[0] === property)) {
     return reject("invalid_item_property", `${type} does not support editing ${property}.`, property);
   }
-  const path = kind === "font" ? ["Font", "Description"] : [property];
+  const path = choice !== undefined ? ["SelectionItems", choice, "Text"]
+    : kind === "font" ? ["Font", "Description"] : [property];
   requireStaticProperty(item, path, path.join("."));
   const font = kind === "font" ? mapAt(item, "Font") : undefined;
   const legacyFont = kind === "font" && !font ? scalarAt(item, "Font") : undefined;
@@ -218,7 +223,7 @@ export function editLocalizedItem(
     : item.has("Font") && typeof legacyFont?.value !== "string")) {
     return reject("invalid_font_part", "The item's font is not an editable font description or HmiFontPart.", property);
   }
-  const referenceParent = font ?? item;
+  const referenceParent = choice !== undefined ? checkboxSelection(item, choice) : font ?? item;
   const referenceKey = font ? "Description" : property;
   const existingValue = referenceParent.get(referenceKey);
   if (existingValue !== undefined && typeof existingValue !== "string") {
@@ -272,15 +277,29 @@ export function editLocalizedItem(
   let newCompanion: string;
   if (source !== undefined && companion) {
     const companionYaml = new StructuralYaml(source);
-    const newEntry = previous
-      ? companionYaml.replaceScalars(companionYaml.pairSpan(previous.pair), [
-        [previous.key, key], ...previous.values.flatMap((node, index): [Scalar, string][] =>
-          node.value === after[index] ? [] : [[node, after[index]!]]),
-      ])
-      : companionYaml.generate({
-        [key]: { ObjectType: spec.item, [spec.field]: after },
-      }, companionYaml.childIndent(companion.library, "Entries"));
-    newCompanion = companionYaml.patch([companionYaml.appendTo(companion.library, "Entries", newEntry)]);
+    const entries = mapAt(companion.library, "Entries");
+    if (companion.library.flow || entries?.flow) {
+      if (!entries && companion.library.has("Entries")) {
+        return reject("invalid_localized_library", "The companion Entries field is not a mapping.", property);
+      }
+      const oldPart = previous?.pair.value;
+      const definition = {
+        ...(isMap(oldPart) ? oldPart.toJSON() as Record<string, unknown> : { ObjectType: spec.item }),
+        [spec.field]: after,
+      };
+      newCompanion = entries ? appendFlowProperty(companionYaml, entries, key, definition)
+        : appendFlowProperty(companionYaml, companion.library, "Entries", { [key]: definition });
+    } else {
+      const newEntry = previous
+        ? companionYaml.replaceScalars(companionYaml.pairSpan(previous.pair), [
+          [previous.key, key], ...previous.values.flatMap((node, index): [Scalar, string][] =>
+            node.value === after[index] ? [] : [[node, after[index]!]]),
+        ])
+        : companionYaml.generate({
+          [key]: { ObjectType: spec.item, [spec.field]: after },
+        }, companionYaml.childIndent(companion.library, "Entries"));
+      newCompanion = companionYaml.patch([companionYaml.appendTo(companion.library, "Entries", newEntry)]);
+    }
   } else {
     newCompanion = ["#Version: 2.0", "#DirectExport", "", ""].join(yaml.newline) + yaml.generate({
       [spec.root]: { [spec.name]: {

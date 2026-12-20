@@ -57,6 +57,12 @@ item names. Its body returns the property's value using the `item` and `triggerD
 The first supported Automatic script properties are rectangle `BackColor` and `Visible`, and text
 item `Text`. Deifinu reviews CLI-authored scripts before running them in an editable project.
 
+Use `addItem` to place `HmiToggleSwitch`, `HmiBar`, `HmiSlider`, `HmiCheckBoxGroup`, or `HmiClock`.
+For checkbox labels, pass the choice key such as `SelectionItems_0` as `selectionItem` to
+`setItemTexts`. Set the initial check with `setTypedProperty` at
+`["SelectionItems", "SelectionItems_0", "IsSelected"]`. A toggle can use `setItemBinding` on
+`IsAlternateState` with a captured Bool tag.
+
 ## Prepare a TIA handoff
 
 1. Export all screens on the intended TIA device to a fresh SIMATIC SD folder. The `--device` path is

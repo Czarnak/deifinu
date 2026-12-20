@@ -69,7 +69,7 @@ export function canUseProjectBindingTag(tag: ProjectBindingTag, kind: ItemBindin
   if (kind === "bit") return projectBindingBitCount(tag) > 0;
   if (kind === "graphicList" || kind === "textList") return canUseProjectBindingList(tag, "value");
   const bool = scalarType(tag.dataType) === "bool";
-  return property === "Visible" || property === "Enabled"
+  return property === "Visible" || property === "Enabled" || property === "IsAlternateState"
     ? bool
     : bool || integerWidth(tag.dataType) !== undefined || isRealType(tag.dataType) || isTextType(tag.dataType);
 }

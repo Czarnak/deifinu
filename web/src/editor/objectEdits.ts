@@ -1,6 +1,7 @@
 import { isMap, isPair, isScalar, parseDocument, visit, type Pair, type Scalar, type YAMLMap } from "yaml";
-import { getItemDescription, supportsItemGeometry, type ItemProperty } from "./catalogue";
+import { getItemDescription, supportsItemCreation, supportsItemGeometry, type ItemProperty } from "./catalogue";
 import { pcRuntimeCreationValues } from "./catalogue/pcRuntimeDefaults";
+import { defaultCheckboxSelections, defaultThresholdParts, hasNumericControlValue, numericControlValue, type ControlLanguageProfile } from "./controlParts";
 import { editFaceplateInterface, type SetFaceplateInterfaceOperation } from "./faceplateInterfaceEdits";
 import { appendFlowProperty } from "./flowYaml";
 import { validResourceReference, validateTiaName } from "./importDiagnostics";
@@ -8,7 +9,7 @@ import { editItemBinding } from "./itemBindings";
 import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } from "./itemClipboard";
 import { editItemGeometry } from "./itemGeometryEdits";
 import { editPropertyScript, type SetPropertyScriptOperation } from "./itemPropertyScripts";
-import { editLocalizedItem, type LocalizedItemOperation } from "./localizedItemEdits";
+import { editLocalizedItem, readLocalizedLanguageProfile, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
 import { writeItemEvent } from "./objectEvents";
 import { ObjectText } from "./objectText";
@@ -17,7 +18,7 @@ import { decimal } from "./projection/yaml";
 import type { ScreenEditResult, ScreenSourceFiles as ScreenFiles } from "./screenEdits";
 import { sourceDocument, type EditValue } from "./sourcePatches";
 import { entry, mapAt, reject, scalarAt, StructuralEditError, StructuralYaml } from "./structuralYaml";
-import { editTypedProperty } from "./typedProperties";
+import { editTypedProperty, normalizeTypedFlags, normalizeVciColor } from "./typedProperties";
 
 export { isObjectOperation, isObjectOperationName, parseObjectOperation, type ObjectEditOperation } from "./objectEditOperations";
 
@@ -37,11 +38,6 @@ const centered = new Set([
   "HmiCircle", "HmiEllipse", "HmiCircularArc", "HmiEllipticalArc", "HmiCircleSegment", "HmiEllipseSegment",
 ]);
 const measuredCreation: Readonly<Record<string, Record<string, number>>> = pcRuntimeCreationValues;
-const thresholdColors = {
-  Maximum: "0xFFD01200", Upper: "0xFFFFBC00", Normal: "0xFF249196",
-  Lower: "0xFF00A3F7", Minimum: "0xFF264D70",
-};
-
 function parseMapping(source: string): YAMLMap {
   const document = sourceDocument(source);
   if (document.errors.length || !isMap(document.contents)) return reject("invalid_screen_file", "The screen has invalid YAML.");
@@ -160,10 +156,12 @@ function valueMatches(property: ItemProperty, value: EditValue | readonly string
   }
 }
 
-function newItemFields(operation: Extract<ObjectEditOperation, { op: "addItem" }>, texts: ObjectText): object {
+function newItemFields(
+  operation: Extract<ObjectEditOperation, { op: "addItem" }>, texts: ObjectText, checkboxLanguages?: ControlLanguageProfile,
+): object {
   const { type } = operation;
   const description = getItemDescription(type);
-  if (!description || description.group !== "base" || type === "HmiGroup") {
+  if (!description || !supportsItemCreation(type)) {
     return reject("unsupported_item_creation", type === "HmiGroup" ?
       "Use groupItems to create a group containing at least two items." : `Creation is not available for ${type}.`);
   }
@@ -173,20 +171,28 @@ function newItemFields(operation: Extract<ObjectEditOperation, { op: "addItem" }
   };
   if (type === "HmiPolyline" || type === "HmiPolygon") fields.Points = ["0,0", "96,0", "96,48"];
   if (type === "HmiFaceplateContainer") fields.Adaption = "ScreenToWindow";
-  if (type === "HmiIOField") {
-    fields.Thresholds = Object.fromEntries(Object.entries(thresholdColors).map(([mode, Color]) => [
-      `${mode}_1`, { ObjectType: "HmiThresholdPart", Color, Enable: false, ThresholdMode: mode },
-    ]));
+  if (type === "HmiIOField" || hasNumericControlValue(type)) fields.Thresholds = defaultThresholdParts();
+  if (type === "HmiCheckBoxGroup") {
+    if (!checkboxLanguages) return reject("invalid_text_language", "The checkbox requires a language for its choices.", "SelectionItems");
+    fields.SelectionItems = defaultCheckboxSelections(texts, checkboxLanguages);
   }
   for (const [name, value] of Object.entries(operation.set ?? {})) {
     const property = description.properties.find((candidate) => candidate.vciPath.length === 1 && candidate.vciPath[0] === name);
-    if (!property || name === "Text" || name === "AlternateText" || !valueMatches(property, value)) {
+    if (!property || name === "Text" || name === "AlternateText") {
       return reject("invalid_item_property", `${name} cannot be set to that value when creating ${type}.`, name);
     }
-    if (["Width", "Height", "Radius", "RadiusX", "RadiusY"].includes(name) && Number(value) <= 0) {
+    let next: EditValue | readonly string[] | undefined;
+    if (hasNumericControlValue(type) && name === "ProcessValue") next = numericControlValue(value);
+    else if (description.group === "additional-control" && property.kind === "color") next = normalizeVciColor(value);
+    else if (property.kind === "flags" && typeof value === "string") next = normalizeTypedFlags(property.choices?.values ?? [], value);
+    else if (valueMatches(property, value)) next = value;
+    if (next === undefined) {
+      return reject("invalid_item_property", `${name} cannot be set to that value when creating ${type}.`, name);
+    }
+    if (["Width", "Height", "Radius", "RadiusX", "RadiusY"].includes(name) && Number(next) <= 0) {
       return reject("invalid_item_property", `${name} must be positive.`, name);
     }
-    fields[name] = value;
+    fields[name] = next;
   }
   if (type === "HmiFaceplateContainer" && !fields.ContainedType) {
     return reject("required_item_property", "Select an existing faceplate type.", "ContainedType");
@@ -310,13 +316,19 @@ export function applyObjectOperation(
       return { ...files, ...result, diagnostics: [] };
     }
     const texts = new ObjectText(files.textLibrary, files.source);
-    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation);
+    const seedLanguages = projectLanguages?.length ? projectLanguages : ["en-US"];
+    const checkboxLanguages = operation.op === "addItem" && operation.type === "HmiCheckBoxGroup"
+      ? readLocalizedLanguageProfile(files.textLibrary, "text") ?? readLocalizedLanguageProfile(files.fontLibrary, "font") ??
+        { languages: seedLanguages, defaultLanguage: seedLanguages[0]! }
+      : undefined;
+    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation, checkboxLanguages);
     parseMapping(updated.source);
     if (texts.source !== undefined && texts.source !== files.textLibrary) parseMapping(texts.source);
     return {
       ...files,
       ...updated,
       ...(texts.source === undefined ? {} : { textLibrary: texts.source }),
+      ...(checkboxLanguages ? { localizedLanguages: checkboxLanguages.languages } : {}),
       diagnostics: [],
     };
   } catch (error) {
@@ -339,13 +351,14 @@ function edit(
   texts: ObjectText, eventModule: string | undefined,
   operation: Exclude<ObjectEditOperation,
     { op: "pasteItems" } | LocalizedItemOperation | SetFaceplateInterfaceOperation | SetPropertyScriptOperation>,
+  checkboxLanguages?: ControlLanguageProfile,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
   const names = all.map(({ name }) => name);
   if (operation.op === "addItem") {
     requireNewName(operation.name, names);
     const layer = layerAt(layers, operation.layer ?? "Layer_0");
-    const newFields = newItemFields(operation, texts);
+    const newFields = newItemFields(operation, texts, checkboxLanguages);
     const items = mapAt(layer, "Items");
     if (layer.flow || items?.flow) {
       if (!items && layer.has("Items")) return reject("unsupported_yaml_layout", "The Items entry is not a mapping.");

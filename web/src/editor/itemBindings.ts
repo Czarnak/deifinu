@@ -41,6 +41,7 @@ export function bindingModes(type: string, property: string): readonly BindingKi
   if (type === "HmiGraphicView" && property === "Graphic") return ["graphicList"];
   if (type === "HmiSymbolicIOField" && property === "ProcessValue") return ["tag", "textList"];
   if (type === "HmiIOField" && property === "ProcessValue") return ["tag"];
+  if (type === "HmiToggleSwitch" && property === "IsAlternateState") return ["tag"];
   if (known.kind === "boolean" && (property === "Visible" || property === "Enabled")) return ["tag", "bit"];
   if (known.kind === "color") return ["range", "bit"];
   return [];
@@ -237,7 +238,7 @@ export function editItemBinding(
       return reject("unsupported_binding", "The binding has an unsupported direction.", property);
     }
     fields.Indirect = false;
-    fields.Direction = direction ?? (property === "ProcessValue" ? "biDirectional" : "toTag");
+    fields.Direction = direction ?? (property === "ProcessValue" || property === "IsAlternateState" ? "biDirectional" : "toTag");
     if (reference !== undefined) fields.ValueConverter = reference;
   }
   if (current) for (const [key, value] of Object.entries(fields)) write(current, key, value);

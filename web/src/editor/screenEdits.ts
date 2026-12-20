@@ -172,7 +172,9 @@ function editScalars(files: ScreenSourceFiles, screenName: string, operations: r
       return fail(error, operation.item);
     }
     const item = matching[0]!.item;
-    if (!editableTypes.has(String(item.get("ObjectType")))) {
+    const type = String(item.get("ObjectType"));
+    const toggleBinding = operation.op === "bindTag" && type === "HmiToggleSwitch" && operation.property === "IsAlternateState";
+    if (!editableTypes.has(type) && !toggleBinding) {
       return fail({ code: "locked_item", message: "This object type is read-only in the editor." }, operation.item);
     }
 

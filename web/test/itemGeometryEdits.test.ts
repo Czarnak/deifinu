@@ -68,8 +68,8 @@ describe("VCI item geometry", () => {
   });
 
   it("keeps a placeholder control's source coordinates unchanged", () => {
-    const source = "ObjectType: HmiSlider\nLeft: 20\nTop: 30\n";
-    expect(() => edit(source, { op: "moveItemBy", item: "Slider", dx: 1, dy: 0 })).toThrow(/unavailable/);
+    const source = "ObjectType: HmiTrendControl\nLeft: 20\nTop: 30\n";
+    expect(() => edit(source, { op: "moveItemBy", item: "Trend", dx: 1, dy: 0 })).toThrow(/unavailable/);
   });
 
   it("places new items above existing items in a flow-form screen while retaining VCI comments", () => {

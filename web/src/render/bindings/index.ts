@@ -39,6 +39,7 @@ export type ReadScriptResult = (property: string) => ScriptResult | undefined;
 interface CompiledProperty {
   property: string;
   binding: Binding | ResourceListBinding;
+  writableToggle?: true;
   diagnostic?: RenderDiagnostic;
 }
 
@@ -79,10 +80,13 @@ function compileProperties({ raw, dialect, converters, localTags }: RenderBindin
     const property = name || key;
     const ioProcessValue = property === "ProcessValue"
       && (raw.ObjectType === "HmiIOField" || raw.ObjectType === "HmiSymbolicIOField");
-    const diagnostic = live && !ioProcessValue && stringValue(definition.Direction)?.toLowerCase() === "bidirectional"
-      ? { code: "read-only-binding", property, message: "Only I/O field process values write to tags." }
+    const bidirectional = live && stringValue(field(definition, "Direction"))?.toLowerCase() === "bidirectional";
+    const writableToggle = bidirectional && !compiled && raw.ObjectType === "HmiToggleSwitch" && property === "IsAlternateState"
+      && binding.kind === "tag" && !binding.converter;
+    const diagnostic = bidirectional && !ioProcessValue && !writableToggle
+      ? { code: "read-only-binding", property, message: "This bidirectional binding is read-only in the simulator." }
       : undefined;
-    return [{ property, binding, ...(diagnostic && { diagnostic }) }];
+    return [{ property, binding, ...(writableToggle && { writableToggle: true as const }), ...(diagnostic && { diagnostic }) }];
   });
   if (fontItalicDynamization(raw, dialect) && !properties.some(({ property }) => property === "Font.Italic")) {
     properties.push({ property: "Font.Italic", binding: { kind: "script" } });
@@ -118,7 +122,7 @@ function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLooku
   const overrides = new Map<string, unknown>();
   const results = new Map<string, BindingEvaluation>();
   const diagnostics: RenderDiagnostic[] = [];
-  for (const { property, binding, diagnostic } of properties) {
+  for (const { property, binding, diagnostic, writableToggle } of properties) {
     if (diagnostic) diagnostics.push(diagnostic);
     const fallbackForScript = binding.kind === "resource-list" && binding.fallbackForScript;
     if (fallbackForScript && overrides.has(property)) continue;
@@ -126,7 +130,11 @@ function resolveCompiled(properties: readonly CompiledProperty[], tags: TagLooku
       ? evaluateList(binding, property, tags, results.get("ProcessValue"), lists)
       : evaluateBinding(binding, tags, live, readInterface, phases,
         binding.kind === "script" ? readScriptResult?.(property) : undefined);
-    if (!fallbackForScript) results.set(property, result);
+    if (!fallbackForScript) {
+      const writable = writableToggle && result.status === "resolved" && result.strategy === "direct" &&
+        typeof result.value === "boolean" && result.tag?.ref;
+      results.set(property, writable ? { ...result, writable: true } : result);
+    }
     if (result.status === "resolved") {
       overrides.set(property, result.strategy === "script" ? scriptItemRenderValue(property, result.value) : result.value);
     } else if (result.status === "pending" && scriptsRunning && (property === "Text" || property === "AlternateText")) {

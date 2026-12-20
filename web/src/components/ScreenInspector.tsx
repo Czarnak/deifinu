@@ -53,6 +53,10 @@ const noFaceplates: ReadonlyMap<string, BundleFaceplate> = new Map();
 const noEntries: ReadonlyMap<string, BundleEntry> = new Map();
 const noTagTables: readonly BundleTagTable[] = [];
 const noScenarios: readonly BundleScenario[] = [];
+
+function hasBasicControls(items: RenderScreen["items"]): boolean {
+  return items.some((item) => item.kind === "control" || hasBasicControls(item.children));
+}
 const noSourceIssues: readonly { path: string; message: string }[] = [];
 const text = strings.inspector;
 const absentScriptState = () => undefined;
@@ -125,6 +129,7 @@ export function ScreenInspector({
     navigation?.path ?? example?.screenPath ?? screens[0]?.sourcePath;
   const [previewMode, setPreviewMode] = useState<ViewPreviewMode>("editor");
   const [paused, setPaused] = useState(false);
+  const [controlsRunning, setControlsRunning] = useState(false);
   const active =
     screens.find((screen) => screen.sourcePath === activePath) ?? screens[0];
   const screenRootIds = useMemo(
@@ -215,7 +220,9 @@ export function ScreenInspector({
     scriptSession?.getSnapshot ?? absentScriptState,
     scriptSession?.getSnapshot ?? absentScriptState,
   );
-  const scriptRunning = scriptState?.mode === "run";
+  const controlsOnly = useMemo(() => !scriptSession && model !== undefined &&
+    [...model.screens, ...model.faceplates.values()].some(({ items }) => hasBasicControls(items)), [scriptSession, model]);
+  const scriptRunning = scriptState?.mode === "run" || (controlsOnly && controlsRunning);
   const staticProblems = useMemo((): ScriptProblemRow[] => {
     if (!scriptCatalog) return [];
     const sourceProblems: ScriptProblemRow[] = scriptCatalog.diagnostics.map(
@@ -381,6 +388,10 @@ export function ScreenInspector({
           } : undefined}
         />
       )}
+      {controlsOnly && <div className="screen-inspector__property-choices" role="group" aria-label={text.scripts.execution}>
+        <button type="button" aria-pressed={!controlsRunning} onClick={() => setControlsRunning(false)}>{text.scripts.inspect}</button>
+        <button type="button" aria-pressed={controlsRunning} onClick={() => setControlsRunning(true)}>{text.scripts.run}</button>
+      </div>}
       <ScreenDocument
         screen={active}
         session={rootSession}

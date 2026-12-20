@@ -4,6 +4,7 @@ import {
 } from "react";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
+import { BasicControls } from "./BasicControls";
 import { formatIoOutput, parseIoInput } from "./formatIo";
 import type { ViewIssue, ViewNode, ViewScene } from "./scene";
 import { scriptItemEnabled, scriptNodeOperable, viewIssueText } from "./scene";
@@ -277,12 +278,21 @@ function EmbeddedScreen({ embed, item, hidden = false }: {
 
 const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
   const { item } = node;
+  const { onScriptEvent, onWriteTag } = useContext(SceneInteraction);
+  const language = useContext(Language);
   if (node.placeholder && !(item.kind === "symbolic-io" && inputTag(item))) {
     return <Placeholder issue={node.placeholder} />;
   }
   if (node.embed) return <EmbeddedScreen embed={node.embed} item={item} />;
 
   switch (item.kind) {
+    case "control": {
+      const state = item.bindingResults?.IsAlternateState;
+      const ref = item.objectType === "HmiToggleSwitch" && state?.writable ? state.tag?.ref : undefined;
+      return <BasicControls item={item} language={language} running={onScriptEvent !== undefined}
+        renderToggleGraphic={(image) => <ScreenGraphic image={image} selectionId={node.id} />}
+        {...(ref && onWriteTag && { writeToggle: (value: boolean) => onWriteTag(ref, String(value)).ok })} />;
+    }
     case "text":
     case "io":
     case "symbolic-io":

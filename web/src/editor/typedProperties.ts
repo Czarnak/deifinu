@@ -1,6 +1,7 @@
 import { isMap, isScalar, type YAMLMap } from "yaml";
 import { parseColor, record } from "../render/normalize/values";
 import { getItemDescription, type ItemProperty } from "./catalogue";
+import { checkboxSelection, hasNumericControlValue, numericControlValue } from "./controlParts";
 import { appendFlowProperty } from "./flowYaml";
 import { validResourceReference } from "./importDiagnostics";
 import { isGeometryInteger } from "./itemGeometryEdits";
@@ -79,7 +80,7 @@ function measuredNumber(type: string, property: ItemProperty, value: EditValue):
   return true;
 }
 
-function validFlags(choices: readonly string[], value: EditValue): string | undefined {
+export function normalizeTypedFlags(choices: readonly string[], value: EditValue): string | undefined {
   if (typeof value !== "string") return undefined;
   const members = value.split(",").map((part) => part.trim());
   const selected = new Set(members);
@@ -94,13 +95,14 @@ export function normalizeVciColor(value: unknown): string | undefined {
 }
 
 function normalizedValue(type: string, property: ItemProperty, value: EditValue, before: unknown): EditValue | undefined {
+  if (property.name === "ProcessValue" && hasNumericControlValue(type)) return numericControlValue(value);
   switch (property.kind) {
     case "integer":
     case "number": return measuredNumber(type, property, value) ? value : undefined;
     case "boolean": return typeof value === "boolean" ? value : undefined;
     case "choice":
       return typeof value === "string" && property.choices?.values.includes(value) ? value : undefined;
-    case "flags": return validFlags(property.choices?.values ?? [], value);
+    case "flags": return normalizeTypedFlags(property.choices?.values ?? [], value);
     case "color": {
       const color = normalizeVciColor(value);
       if (!color) return undefined;
@@ -123,16 +125,22 @@ export function editTypedProperty(
   yaml: StructuralYaml, item: YAMLMap, type: string, { path, value }: SetTypedPropertyOperation,
 ): string {
   const label = path.join(".");
-  const property = getItemDescription(type)?.properties.find(({ vciPath }) =>
-    vciPath.length === path.length && vciPath.every((part, index) => part === path[index]));
+  const choice = type === "HmiCheckBoxGroup" && path.length === 3 && path[0] === "SelectionItems" && path[2] === "IsSelected"
+    ? path[1] : undefined;
+  const property: ItemProperty | undefined = choice !== undefined
+    ? { name: "IsSelected", kind: "boolean", vciPath: path, choices: null, range: null, default: null }
+    : getItemDescription(type)?.properties.find(({ vciPath }) =>
+      vciPath.length === path.length && vciPath.every((part, index) => part === path[index]));
   if (!property || !isTypedPropertyEditable(property)) {
     return reject("unsupported_typed_property", `${label} is not an editable catalogue property on ${type}.`, label);
   }
   requireStaticProperty(item, path, label);
   const key = path.at(-1)!;
   const nested = path.length === 2 && path[0] === "Content";
-  if (!nested && path.length !== 1) return reject("unsupported_typed_property", `${label} has an unsupported structure.`, label);
-  const owner = nested ? mapAt(item, "Content") : item;
+  if (!nested && choice === undefined && path.length !== 1) {
+    return reject("unsupported_typed_property", `${label} has an unsupported structure.`, label);
+  }
+  const owner = choice !== undefined ? checkboxSelection(item, choice) : nested ? mapAt(item, "Content") : item;
   if (nested && item.has("Content") && owner?.get("ObjectType") !== contentType) {
     return reject("invalid_property_structure", "Content does not contain a valid HmiContentPart mapping.", label);
   }

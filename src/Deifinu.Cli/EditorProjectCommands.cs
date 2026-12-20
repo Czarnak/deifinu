@@ -878,6 +878,16 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
 
         EditorDiagnostic? CheckTagReference(string tag, string? item, string? property)
         {
+            if (property == "IsAlternateState")
+            {
+                var captured = FindCapturedTag(tag);
+                if (captured is null)
+                    return TagNotFound(target, item, property, tag);
+                return string.Equals(captured.DataType, "Bool", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : TagTypeMismatch(target, item, property, tag, captured.DataType);
+            }
+
             LoadWorkspace();
             return workspace is not null && EditorProjectInventory.HasTag(workspace, device, tag)
                 ? null
@@ -977,7 +987,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
 
         var compatible = kind switch
         {
-            "tag" when property is "Visible" or "Enabled" => bits == 1,
+            "tag" when property is "Visible" or "Enabled" or "IsAlternateState" => bits == 1,
             "tag" => IsScalarTagType(type),
             "range" when binding.GetProperty("inputType").GetString() == "DInt" => type
                 is "SINT"

@@ -5,6 +5,7 @@ import { readItemFont } from "../editor/localizedItemEdits";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { isTypedPropertyDynamic } from "../editor/typedProperties";
 import type { ScreenView } from "../generated/types";
+import { booleanValue, record } from "../render/normalize/values";
 import type { EditorObject } from "./ProjectObjectTools";
 
 type TextProperty = "Text" | "AlternateText";
@@ -24,8 +25,10 @@ function commonValue<T>(values: readonly (T | undefined)[]): T | undefined {
   return values.every((value) => value === first) ? first : undefined;
 }
 
-function textValue(bundle: OpenedBundle, screen: ScreenView, object: EditorObject, property: TextProperty, language: string) {
-  const raw = object.node.properties[property];
+function textValue(bundle: OpenedBundle, screen: ScreenView, object: EditorObject, property: TextProperty, language: string,
+  selectionItem?: string) {
+  const raw = selectionItem === undefined ? object.node.properties[property] :
+    record(record(object.node.properties.SelectionItems)?.[selectionItem])?.Text;
   if (typeof raw !== "string") return undefined;
   if (!raw.startsWith("TextLibrary.")) return raw;
   return bundle.screenLibraries.get(screen.sourcePath)?.texts.get(raw)?.[language];
@@ -49,21 +52,24 @@ function measuredFont(bundle: OpenedBundle, object: EditorObject) {
   return fallback?.kind === "omission" && typeof fallback.value === "string" ? readItemFont(fallback.value) : undefined;
 }
 
-function LocalizedTextFields({ bundle, screen, selected, disabled, onEdit, property, languages }: LocalizedProps & {
+function LocalizedTextFields({ bundle, screen, selected, disabled, onEdit, property, languages, choice }: LocalizedProps & {
   property: TextProperty;
   languages: readonly string[];
+  choice?: { key: string; label: string };
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
-  const label = property === "Text" ? "Text" : "Alternate text";
+  const label = choice?.label ?? (property === "Text" ? "Text" : "Alternate text");
   return (
     <form className="project-editor__localized" aria-label={label} onSubmit={(event) => {
       event.preventDefault();
       if (!Object.keys(values).length) return;
-      onEdit(selected.map(({ target }) => ({ op: "setItemTexts", ...target, property, values, languages })));
+      onEdit(selected.map(({ target }) => ({ op: "setItemTexts", ...target, property, values, languages,
+        ...(choice && { selectionItem: choice.key }),
+      })));
     }}>
       <div className="project-editor__locales">
         {languages.map((language) => {
-          const current = commonValue(selected.map((item) => textValue(bundle, screen, item, property, language)));
+          const current = commonValue(selected.map((item) => textValue(bundle, screen, item, property, language, choice?.key)));
           return (
             <label key={language}>{label} · {language}
               <textarea rows={2} value={values[language] ?? current ?? ""} placeholder={current === undefined ? "Unset or mixed" : undefined}
@@ -163,7 +169,12 @@ export function ProjectTextFontEditor(props: LocalizedProps) {
       vciPath.length === 1 && vciPath[0] === name) && !isTypedPropertyDynamic(node.properties, [name])));
   const font = selected.every(({ node }) => getItemDescription(node.objectType)?.properties.some(({ kind }) => kind === "font") &&
     !isTypedPropertyDynamic(node.properties, ["Font", "Description"]));
-  if (!selected.length || (!properties.length && !font)) return null;
+  const checkbox = selected.length === 1 && selected[0]?.node.objectType === "HmiCheckBoxGroup" ? selected[0] : undefined;
+  const choices = Object.entries(record(checkbox?.node.properties.SelectionItems) ?? {}).flatMap(([key, value]) => {
+    const part = record(value);
+    return part?.ObjectType === "HmiSelectionItemPart" ? [{ key, part }] : [];
+  });
+  if (!selected.length || (!properties.length && !font && !choices.length)) return null;
   const libraries = bundle.screenLibraries.get(screen.sourcePath);
   const textLanguages = libraryLocales(libraries?.texts, bundle.manifest.languages);
   const fontLanguages = libraryLocales(libraries?.fonts, bundle.manifest.languages);
@@ -182,6 +193,18 @@ export function ProjectTextFontEditor(props: LocalizedProps) {
         <LocalizedTextFields key={textKey(property)} {...props} property={property} languages={textLanguages} />
       ))}
       {font && <LocalizedFontFields key={fontKey} {...props} languages={fontLanguages} />}
+      {checkbox && choices.map(({ key, part }, index) => {
+        const label = `Choice ${index + 1}`;
+        const choiceKey = JSON.stringify([key, textLanguages.map((language) => textValue(bundle, screen, checkbox, "Text", language, key))]);
+        return <div key={key}>
+          <label><input type="checkbox" disabled={props.disabled} checked={booleanValue(part.IsSelected) ?? false}
+            onChange={(event) => props.onEdit([{ op: "setTypedProperty", ...checkbox.target,
+              path: ["SelectionItems", key, "IsSelected"], value: event.currentTarget.checked,
+            }])} /> {label} initially selected</label>
+          <LocalizedTextFields key={choiceKey} {...props} property="Text" languages={textLanguages}
+            choice={{ key, label: `${label} text` }} />
+        </div>;
+      })}
     </details>
   );
 }
