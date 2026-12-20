@@ -28,9 +28,10 @@ under the local ignored `priv/acceptance/m6-s1/` folder.
 
 If the workspace has no device folders yet, export one existing DF_ screen into it to establish the layout.
 Copy one case's package into the matching device folder of the disposable VCI workspace. Keep companion files
-together and use the exact paths TIA Portal assigned. In the workspace pane show unlinked files, assign the new
-package to the correct HMI folder and import it. For a replacement, import the package into the same HMI folder
-and apply the incoming version of that one object. Process each case individually and capture any import warnings.
+together and use the exact path TIA Portal assigned. For a new object, drag the primary package file from the
+workspace pane onto the matching collection in the project pane. For a replacement, update the files at the
+existing mapping and use **Import from workspace** on that one mapped project row. Process each case individually
+and capture any import warnings.
 See the [Siemens VCI import steps](https://docs.tia.siemens.cloud/r/en-us/v21/using-tia-portal-version-control-interface/synchronization-of-the-workspace-with-the-project/exporting-and-importing-objects)
 and [V21.1 Unified format support](https://docs.tia.siemens.cloud/r/en-us/v21.1/what-s-new-in-tia-portal/what-s-new-in-tia-portal-v21.1/simatic-wincc-unified/efficient-configuration?contentId=lT6yp9LuYbcjjfxn~O4wVg).
 
