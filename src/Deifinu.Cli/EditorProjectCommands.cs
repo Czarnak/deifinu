@@ -264,7 +264,8 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     project,
                     target,
                     operations,
-                    result.PastedTags ?? []
+                    result.PastedTags ?? [],
+                    result.FaceplateBindings ?? []
                 )
                 .ToArray();
             if (missingReferences.Length > 0)
@@ -718,7 +719,8 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
         EditorProject project,
         EditorProjectScreen target,
         JsonElement operations,
-        IReadOnlyList<ClipboardTagReference> pastedTags
+        IReadOnlyList<ClipboardTagReference> pastedTags,
+        IReadOnlyList<FaceplateInterfaceBinding> faceplateBindings
     )
     {
         VciWorkspace? workspace = null;
@@ -749,10 +751,16 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 {
                     if (ReadString(properties, property) is not { Length: > 0 } value)
                         continue;
-                    var captured =
-                        kind == "screen"
-                            ? HasScreen(value)
-                            : EditorProjectInventory.HasResource(project, kind, value);
+                    var captured = kind switch
+                    {
+                        "screen" => HasScreen(value),
+                        "faceplate" => EditorProjectInventory.ReadFaceplateDefinition(
+                            project,
+                            value
+                        )
+                            is not null,
+                        _ => EditorProjectInventory.HasResource(project, kind, value),
+                    };
                     if (!captured)
                         yield return Missing(kind, property, value, ReadString(operation, "name"));
                 }
@@ -795,6 +803,13 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     );
                 continue;
             }
+            if (name == "setItemBinding")
+            {
+                if (CheckItemBinding(project, target, operation, FindCapturedTag) is { } problem)
+                    yield return problem;
+                continue;
+            }
+
             if (name != "bindTag")
                 continue;
 
@@ -817,7 +832,13 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 yield return missing;
         }
 
-        EditorDiagnostic? CheckTagReference(string tag, string? item, string? property)
+        foreach (var binding in faceplateBindings.Distinct())
+        {
+            if (CheckFaceplateBinding(project, target, binding, FindCapturedTag) is { } problem)
+                yield return problem;
+        }
+
+        void LoadWorkspace()
         {
             workspace ??= project.ReadWorkspace();
             device ??= workspace
@@ -825,18 +846,22 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                     screen.Screen.Path.Equals(target.SourcePath, StringComparison.OrdinalIgnoreCase)
                 )
                 ?.DevicePath;
+        }
+
+        EditorProjectInventory.Tag? FindCapturedTag(string tag)
+        {
+            LoadWorkspace();
+            return workspace is null
+                ? null
+                : EditorProjectInventory.FindTag(workspace, device, tag);
+        }
+
+        EditorDiagnostic? CheckTagReference(string tag, string? item, string? property)
+        {
+            LoadWorkspace();
             return workspace is not null && EditorProjectInventory.HasTag(workspace, device, tag)
                 ? null
-                : new(
-                    "error",
-                    "tag_not_found",
-                    "This tag was not captured for the screen's device.",
-                    target.View.Name,
-                    item,
-                    property,
-                    JsonSerializer.SerializeToElement(tag),
-                    "Choose a captured tag from project inspect --kind tags."
-                );
+                : TagNotFound(target, item, property, tag);
         }
 
         bool HasScreen(string value) =>
@@ -888,6 +913,224 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             return marker <= 0 ? "" : path[..marker];
         }
     }
+
+    private static EditorDiagnostic? CheckItemBinding(
+        EditorProject project,
+        EditorProjectScreen screen,
+        JsonElement operation,
+        Func<string, EditorProjectInventory.Tag?> findTag
+    )
+    {
+        var binding = operation.GetProperty("binding");
+        var kind = binding.GetProperty("kind").GetString()!;
+        var tag = binding.GetProperty("tag").GetString()!;
+        var property = operation.GetProperty("property").GetString();
+        var item = operation.GetProperty("item").GetString();
+        var captured = findTag(tag);
+        if (captured is null)
+            return TagNotFound(screen, item, property, tag);
+
+        var type = captured.DataType?.ToUpperInvariant();
+        var bits = TagBits(type);
+        var numeric = bits > 1 || type is "REAL" or "LREAL";
+        string? listMode = null;
+        if (kind is "graphicList" or "textList")
+        {
+            var list = binding.GetProperty("list").GetString()!;
+            var index = kind == "graphicList" ? "graphicLists" : "textLists";
+            listMode = EditorProjectInventory.ReadListMode(project, list, index);
+            if (listMode is not ("value" or "bit" or "bit-number"))
+            {
+                return ReferenceError(
+                    screen,
+                    item,
+                    property,
+                    "list_not_found",
+                    list,
+                    kind == "graphicList"
+                        ? "This graphic list was not captured for the project."
+                        : "This text list was not captured for the project.",
+                    "Choose a captured list from project inspect --kind lists."
+                );
+            }
+        }
+
+        var compatible = kind switch
+        {
+            "tag" when property is "Visible" or "Enabled" => bits == 1,
+            "tag" => IsScalarTagType(type),
+            "range" when binding.GetProperty("inputType").GetString() == "DInt" => type
+                is "SINT"
+                    or "USINT"
+                    or "BYTE"
+                    or "INT"
+                    or "UINT"
+                    or "WORD"
+                    or "DINT",
+            "range" => (bits is > 1 and <= 32) || type is "REAL" or "LREAL",
+            "bit" => binding.GetProperty("bit").GetInt32() < bits,
+            "graphicList" or "textList" when listMode == "value" => numeric || bits == 1,
+            "graphicList" or "textList" => bits > 0,
+            _ => false,
+        };
+        return compatible ? null : TagTypeMismatch(screen, item, property, tag, captured.DataType);
+    }
+
+    private static EditorDiagnostic? CheckFaceplateBinding(
+        EditorProject project,
+        EditorProjectScreen screen,
+        FaceplateInterfaceBinding binding,
+        Func<string, EditorProjectInventory.Tag?> findTag
+    )
+    {
+        if (binding.BindingKind == "structureTag")
+        {
+            return ReferenceError(
+                screen,
+                binding.Item,
+                binding.InterfaceName,
+                "faceplate_structure_unverified",
+                binding.InterfaceName,
+                "The captured definition does not establish a matching structured tag type.",
+                "Connect this structured interface in TIA Portal."
+            );
+        }
+
+        var definition = EditorProjectInventory.ReadFaceplateDefinition(
+            project,
+            binding.FaceplateType
+        );
+        if (definition is null)
+        {
+            return ReferenceError(
+                screen,
+                binding.Item,
+                binding.InterfaceName,
+                "faceplate_not_found",
+                binding.FaceplateType,
+                "This faceplate has no unique captured definition with a matching type.",
+                "Choose a captured faceplate from project inspect --kind faceplates."
+            );
+        }
+
+        var port = EditorProjectInventory.FindFaceplatePort(definition, binding.InterfaceName);
+        if (port is null)
+        {
+            return ReferenceError(
+                screen,
+                binding.Item,
+                binding.InterfaceName,
+                "faceplate_interface_not_found",
+                binding.InterfaceName,
+                "This interface is missing or ambiguous in the captured faceplate definition.",
+                "Choose a named interface from the captured definition."
+            );
+        }
+
+        var expectedType = port.DataType?.ToUpperInvariant();
+        if (
+            port.Kind != binding.BindingKind
+            || !IsScalarTagType(expectedType)
+            || (
+                port.Kind == "simple"
+                && !string.Equals(
+                    binding.DataType,
+                    port.DataType,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
+        )
+        {
+            return ReferenceError(
+                screen,
+                binding.Item,
+                binding.InterfaceName,
+                "faceplate_interface_incompatible",
+                binding.InterfaceName,
+                "The assignment does not match the captured interface kind or scalar type.",
+                "Use the captured interface's scalar type or connect it in TIA Portal."
+            );
+        }
+
+        if (binding.Tag is not { } tag)
+            return null;
+        var captured = findTag(tag);
+        if (captured is null)
+            return TagNotFound(screen, binding.Item, binding.InterfaceName, tag);
+        return string.Equals(captured.DataType, port.DataType, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : TagTypeMismatch(screen, binding.Item, binding.InterfaceName, tag, captured.DataType);
+    }
+
+    private static int TagBits(string? type) =>
+        type switch
+        {
+            "BOOL" => 1,
+            "BYTE" or "SINT" or "USINT" => 8,
+            "WORD" or "INT" or "UINT" => 16,
+            "DWORD" or "DINT" or "UDINT" => 32,
+            "LWORD" or "LINT" or "ULINT" => 64,
+            _ => 0,
+        };
+
+    private static bool IsScalarTagType(string? type) =>
+        TagBits(type) > 0
+        || type is "REAL" or "LREAL" or "CHAR" or "WCHAR" or "STRING" or "WSTRING" or "COLOR";
+
+    private static EditorDiagnostic TagNotFound(
+        EditorProjectScreen screen,
+        string? item,
+        string? property,
+        string tag
+    ) =>
+        ReferenceError(
+            screen,
+            item,
+            property,
+            "tag_not_found",
+            tag,
+            "This tag was not captured for the screen's device.",
+            "Choose a captured tag from project inspect --kind tags."
+        );
+
+    private static EditorDiagnostic TagTypeMismatch(
+        EditorProjectScreen screen,
+        string? item,
+        string? property,
+        string tag,
+        string? type
+    ) =>
+        ReferenceError(
+            screen,
+            item,
+            property,
+            "tag_type_incompatible",
+            tag,
+            type is null
+                ? "The captured tag has no type information for this binding."
+                : $"The captured {type} tag is incompatible with this binding.",
+            "Choose a captured tag whose type matches the binding."
+        );
+
+    private static EditorDiagnostic ReferenceError(
+        EditorProjectScreen screen,
+        string? item,
+        string? property,
+        string code,
+        string value,
+        string message,
+        string suggestion
+    ) =>
+        new(
+            "error",
+            code,
+            message,
+            screen.View.Name,
+            item,
+            property,
+            JsonSerializer.SerializeToElement(value),
+            suggestion
+        );
 
     private static readonly (string Property, string Kind)[] ReferenceProperties =
     [

@@ -470,6 +470,13 @@ must resolve to an unambiguous retained image in the project. `setItemTexts` and
 for family, size, italic, underline, strikeout and weight. A first localized edit initializes the language
 list for a project that has no captured languages.
 
+`setItemBinding` attaches a captured tag to an object property. Its `binding.kind` selects
+a direct tag, finite range, single bit, text list, or graphic list. Range rows use integer or real
+bounds and color values. Single-bit rows use colors or Boolean values and take an explicit fallback.
+Project edits check the tag on the destination HMI device and resolve lists by kind.
+Place a captured faceplate with `addItem` and its `ContainedType`, then use `setFaceplateInterface`
+to set a supported scalar value or bind a compatible captured tag.
+
 `project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]` creates a new editable
 folder. It keeps the viewer's bundle format and stores the original export under `.editor/baseline/`.
 `project inspect <project.deifinu>` returns the screen names, source paths and fingerprints. Use

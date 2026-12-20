@@ -92,9 +92,19 @@ internal static class EditorProjectInventory
     }
 
     public static bool HasTag(VciWorkspace workspace, string? devicePath, string tagName) =>
+        MatchingTags(workspace, devicePath, tagName).Any();
+
+    public static Tag? FindTag(VciWorkspace workspace, string? devicePath, string tagName) =>
+        MatchingTags(workspace, devicePath, tagName).Take(2).ToArray() is [var tag] ? tag : null;
+
+    private static IEnumerable<Tag> MatchingTags(
+        VciWorkspace workspace,
+        string? devicePath,
+        string tagName
+    ) =>
         TagTables(workspace, devicePath, sameDeviceOnly: true)
             .SelectMany(table => table.Tags)
-            .Any(tag =>
+            .Where(tag =>
                 tag.Name.Equals(tagName, StringComparison.OrdinalIgnoreCase)
                 || tag.ExportName.Equals(tagName, StringComparison.OrdinalIgnoreCase)
             );
@@ -151,15 +161,103 @@ internal static class EditorProjectInventory
                 StringComparer.Ordinal
             );
 
+    public static JsonObject? ReadFaceplateDefinition(EditorProject project, string token)
+    {
+        if (
+            !CapturedFaceplateLinks(project).TryGetValue(token, out var link)
+            || link.Path is not { } path
+            || !File.Exists(project.Resolve(path))
+        )
+        {
+            return null;
+        }
+
+        var definition = EditorProject.ReadJson<JsonObject>(project.Resolve(path));
+        return EditorProject.String(definition["compiledName"]) == token ? definition : null;
+    }
+
+    public static FaceplatePort? FindFaceplatePort(JsonObject definition, string interfaceName)
+    {
+        if (
+            definition["interface"] is not JsonArray members
+            || members
+                .OfType<JsonObject>()
+                .Where(entry => EditorProject.String(entry["name"]) == interfaceName)
+                .Take(2)
+                .ToArray()
+                is not [var member]
+        )
+        {
+            return null;
+        }
+
+        if (
+            member["isArray"] is { } array
+            && (
+                array is not JsonValue value || !value.TryGetValue<bool>(out var isArray) || isArray
+            )
+        )
+            return new("array", null);
+
+        var encodedKind = EditorProject.String(member["tagPropertyType"]);
+        if (encodedKind == "ComplexTag")
+            return new("structureTag", null);
+        if (encodedKind is not null && encodedKind != "SimpleTag")
+            return new("unsupported", null);
+
+        var definitionType = EditorProject.String(member["$type"]);
+        var kind = (definitionType, encodedKind) switch
+        {
+            ("VCS20FaceplateProperty", null) => "simple",
+            ("VCS20FaceplateTagProperty", _) or (null, "SimpleTag") => "tag",
+            (null, null) when EditorProject.String(member["localTagName"]) is { Length: > 0 } =>
+                "tag",
+            (null, null) => "simple",
+            _ => "unsupported",
+        };
+        var type = EditorProject.String(member["tagType"])
+            ?? EditorProject.String(member["dataType"])
+            ?? EditorProject.String(member["typeSpecifier"]);
+        var normalized = type?.Split(',', 2)[0].Trim();
+        const string compiledTypePrefix = "ChromDataType_";
+        if (normalized?.StartsWith(compiledTypePrefix, StringComparison.Ordinal) == true)
+            normalized = normalized[compiledTypePrefix.Length..];
+        return new(kind, normalized);
+    }
+
+    public static string? ReadListMode(EditorProject project, string value, string kind)
+    {
+        var name = ListName(value);
+        var entry = (ReadIndex(project, "lists")?[kind] as JsonObject)?[name] as JsonObject;
+        if (
+            entry?["id"] is JsonValue idValue
+            && idValue.TryGetValue<int>(out var id)
+            && (
+                name == FormattableString.Invariant($"list-{id}")
+                || (
+                    entry["objectId"] is JsonValue objectIdValue
+                    && objectIdValue.TryGetValue<int>(out var objectId)
+                    && name == FormattableString.Invariant($"list-{objectId}-{id}")
+                )
+            )
+        )
+        {
+            return null;
+        }
+
+        return EditorProject.String(entry?["mode"]);
+    }
+
     private static bool HasResourceList(EditorProject project, string value)
     {
         var index = ReadIndex(project, "lists");
-        var withoutDefault = value.StartsWith("@Default.", StringComparison.Ordinal)
-            ? value[9..]
-            : value;
+        var withoutDefault = ListName(value);
         return (index?["textLists"] as JsonObject)?.ContainsKey(withoutDefault) == true
             || (index?["graphicLists"] as JsonObject)?.ContainsKey(withoutDefault) == true;
     }
+
+    private static string ListName(string value) =>
+        value.StartsWith("@Default.", StringComparison.Ordinal) ? value[9..] : value;
 
     private static IEnumerable<object> Objects(
         EditorProjectScreen screen,
@@ -405,7 +503,7 @@ internal static class EditorProjectInventory
         IReadOnlyList<Tag> Tags
     );
 
-    private sealed record Tag(
+    internal sealed record Tag(
         string Name,
         string ExportName,
         string? ObjectType,
@@ -416,6 +514,8 @@ internal static class EditorProjectInventory
         string? PlcTag,
         string? Connection
     );
+
+    internal sealed record FaceplatePort(string Kind, string? DataType);
 
     private sealed record ScriptModule(
         string Name,

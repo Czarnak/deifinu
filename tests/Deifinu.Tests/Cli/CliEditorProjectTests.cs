@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Deifinu.Cli;
 using Deifinu.Core.Editor;
+using Deifinu.Core.Faceplates;
 using Deifinu.Core.Vci;
 using Deifinu.Tests.Core;
 using Xunit;
@@ -563,6 +564,138 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task SingleBitBindingUsesTheCapturedTagWidth()
+    {
+        var (project, ops, _) = await CreateBindingProject(Source);
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch(16);
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_type_incompatible", ErrorCode(rejected));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch(15);
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("ConditionType: SingleBit", File.ReadAllText(source));
+
+        void WriteBatch(int bit) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[{"op":"setItemBinding","item":"Start","property":"Visible",
+                  "binding":{"kind":"bit","tag":"Flags","bit":{{{bit}}},"off":false,"on":true,"fallback":false}}]}
+                """
+            );
+    }
+
+    [Theory]
+    [InlineData("Unsigned32", "DInt", 1)]
+    [InlineData("Unsigned32", "LReal", 0)]
+    [InlineData("Signed64", "LReal", 1)]
+    public async Task RangeBindingChecksTheCapturedTagDomain(
+        string tag,
+        string inputType,
+        int exitCode
+    )
+    {
+        var (project, ops, _) = await CreateBindingProject(Source);
+        File.WriteAllText(
+            ops,
+            $$$"""
+            {"screen":"Test","operations":[{"op":"setItemBinding","item":"Start","property":"BackColor",
+              "binding":{"kind":"range","tag":"{{{tag}}}","inputType":"{{{inputType}}}",
+              "rows":[{"from":1,"to":5,"value":"0xFF00AA00"}],"fallback":"0xFF808080"}}]}
+            """
+        );
+        using var result = await Run(
+            exitCode,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops
+        );
+        var source = File.ReadAllText(Path.Combine(project, "source", SourcePath));
+        if (exitCode == 0)
+        {
+            Assert.Contains("ConditionType: Range", source);
+            Assert.Contains("From AS LReal", source);
+        }
+        else
+        {
+            Assert.Equal("tag_type_incompatible", ErrorCode(result));
+            Assert.Equal(Source, source);
+        }
+    }
+
+    [Fact]
+    public async Task GraphicListBindingRequiresACapturedEngineeringNameOfTheRightKind()
+    {
+        var graphicSource = Source
+            .Replace(
+                "ObjectType: HmiButton",
+                "ObjectType: HmiGraphicView",
+                StringComparison.Ordinal
+            )
+            .Replace("Text: Start", "Graphic: GraphicCollection.Initial", StringComparison.Ordinal);
+        var (project, ops, _) = await CreateBindingProject(graphicSource);
+        var source = Path.Combine(project, "source", SourcePath);
+        foreach (var name in new[] { "Messages", "list-27", "list-5-27" })
+        {
+            WriteBatch(name);
+            using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+            Assert.Equal("list_not_found", ErrorCode(rejected));
+            Assert.Equal(graphicSource, File.ReadAllText(source));
+        }
+
+        WriteBatch("Icons");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("@Default.Icons", File.ReadAllText(source));
+
+        void WriteBatch(string name) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[{"op":"setItemBinding","item":"Start","property":"Graphic",
+                  "binding":{"kind":"graphicList","tag":"Flags","list":"@Default.{{{name}}}"}}]}
+                """
+            );
+    }
+
+    [Fact]
+    public async Task NewFaceplateBindingUsesTheActualDefinitionAndTheExactCapturedTagType()
+    {
+        var (project, ops, view) = await CreateBindingProject(Source);
+        var source = Path.Combine(project, "source", SourcePath);
+        WriteBatch("Speed", "Flags");
+        using var wrongType = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("tag_type_incompatible", ErrorCode(wrongType));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch("Absent", "Counter");
+        using var wrongPort = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("faceplate_interface_not_found", ErrorCode(wrongPort));
+        Assert.Equal(Source, File.ReadAllText(source));
+
+        WriteBatch("Speed", "Counter");
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("Tag: Counter", File.ReadAllText(source));
+        Assert.Contains("faceplates/Motor/definition.json", File.ReadAllText(view));
+
+        void WriteBatch(string port, string tag) =>
+            File.WriteAllText(
+                ops,
+                $$$"""
+                {"screen":"Test","operations":[
+                  {"op":"addItem","type":"HmiFaceplateContainer","name":"Placed",
+                    "set":{"ContainedType":"Motor_V_1_0","Width":160,"Height":100}},
+                  {"op":"setFaceplateInterface","item":"Placed","interfaceName":"{{{port}}}",
+                    "assignment":{"kind":"simple","dataType":"Int","value":2,"tag":"{{{tag}}}"}}]}
+                """
+            );
+    }
+
+    [Fact]
     public async Task DraftPackageRenameAndDeleteKeepTheViewIdentityAndUndoCleanly()
     {
         var (project, _, ops, originalView) = await CreateProject();
@@ -1082,6 +1215,106 @@ public sealed class CliEditorProjectTests : IDisposable
         var document = VciSessionDocument.Read(workspace.FullName);
         document.Write(bundle, [SourcePath], []);
         return bundle;
+    }
+
+    private async Task<(string Project, string Ops, string View)> CreateBindingProject(
+        string source
+    )
+    {
+        var bundle = CreateFixtureBundle(source);
+        const string tags = "source/Station/Panel/HMI tags/Captured.hmi.yml";
+        const string faceplatePath = "faceplates/Motor/definition.json";
+        Write(
+            tags,
+            """
+            #Version: 2.0
+            TagTables:
+              Captured:
+                ObjectType: HmiTagTable
+                SimpleTags:
+                  Flags:
+                    ObjectType: HmiSimpleTag
+                    DataType: Word
+                  Counter:
+                    ObjectType: HmiSimpleTag
+                    DataType: Int
+                  Unsigned32:
+                    ObjectType: HmiSimpleTag
+                    DataType: UDInt
+                  Signed64:
+                    ObjectType: HmiSimpleTag
+                    DataType: LInt
+            """
+        );
+        Write(
+            faceplatePath,
+            """
+            {"type":"Motor","version":"1.0","compiledName":"Motor_V_1_0",
+            "interface":[{"$type":"VCS20FaceplateProperty","name":"Speed","dataType":"Int"}]}
+            """
+        );
+        Write("graphics/index.json", """{"graphics":[]}""");
+        Write(
+            "lists/index.json",
+            """
+            {"schemaVersion":"0.4","textLists":{"Messages":{"mode":"value","entries":[]}},
+              "graphicLists":{"Icons":{"mode":"bit","entries":[]},
+                "list-27":{"id":27,"mode":"bit","entries":[]},
+                "list-5-27":{"id":27,"objectId":5,"mode":"bit","entries":[]}}}
+            """
+        );
+        var definition = Path.Combine(bundle, faceplatePath);
+        var digest = FaceplatePackage
+            .Read(
+                new FaceplateFileReader(),
+                Path.GetDirectoryName(definition)!,
+                File.ReadAllBytes(definition),
+                null,
+                null,
+                requireViewerDefinition: true
+            )
+            .ContentHash;
+        var manifestPath = Path.Combine(bundle, "bundle.json");
+        var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+        manifest["schemaVersion"] = "0.4";
+        var contents = manifest["contents"]!.AsObject();
+        contents["resources"] = new JsonArray(tags);
+        contents["graphics"] = "graphics/index.json";
+        contents["lists"] = "lists/index.json";
+        contents["faceplates"] = new JsonArray(
+            new JsonObject
+            {
+                ["type"] = "Motor",
+                ["version"] = "1.0",
+                ["containedType"] = "Motor_V_1_0",
+                ["path"] = faceplatePath,
+                ["contentHash"] = digest,
+            }
+        );
+        File.WriteAllText(manifestPath, manifest.ToJsonString());
+
+        var project = Path.Combine(_root.FullName, "Bindings.deifinu");
+        using var created = await Run(
+            0,
+            "project create",
+            "project",
+            "create",
+            project,
+            "--from",
+            bundle
+        );
+        return (
+            project,
+            Path.Combine(_root.FullName, "binding.json"),
+            Assert.Single(Directory.EnumerateFiles(Path.Combine(project, "screens")))
+        );
+
+        void Write(string relative, string data)
+        {
+            var path = Path.Combine(bundle, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, data);
+        }
     }
 
     private async Task<(string Project, string Input, string Ops, string View)> CreateProject()

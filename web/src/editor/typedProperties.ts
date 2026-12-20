@@ -88,6 +88,11 @@ function validFlags(choices: readonly string[], value: EditValue): string | unde
   return choices.filter((part) => selected.has(part)).join(", ");
 }
 
+export function normalizeVciColor(value: unknown): string | undefined {
+  const parsed = parseColor(value);
+  return parsed ? "0x" + ((parsed.slice(7) || "ff") + parsed.slice(1, 7)).toUpperCase() : undefined;
+}
+
 function normalizedValue(type: string, property: ItemProperty, value: EditValue, before: unknown): EditValue | undefined {
   switch (property.kind) {
     case "integer":
@@ -97,10 +102,10 @@ function normalizedValue(type: string, property: ItemProperty, value: EditValue,
       return typeof value === "string" && property.choices?.values.includes(value) ? value : undefined;
     case "flags": return validFlags(property.choices?.values ?? [], value);
     case "color": {
-      const parsed = parseColor(value);
-      if (!parsed) return undefined;
-      if ((typeof before === "number" || typeof before === "string") && parseColor(before) === parsed) return before;
-      return "0x" + ((parsed.slice(7) || "ff") + parsed.slice(1, 7)).toUpperCase();
+      const color = normalizeVciColor(value);
+      if (!color) return undefined;
+      if ((typeof before === "number" || typeof before === "string") && normalizeVciColor(before) === color) return before;
+      return color;
     }
     case "reference": return typeof value === "string" && validResourceReference(property.name, value) ? value : undefined;
     case "text": return typeof value === "string" ? value : undefined;

@@ -11,6 +11,8 @@ import type { RenderPoint } from "../render/normalize";
 import { parseColor } from "../render/normalize/values";
 import { ProjectObjectCanvas, type EditorItemTarget } from "./ProjectObjectCanvas";
 import { ProjectArrangeTools } from "./ProjectArrangeTools";
+import { ProjectBindingEditor } from "./ProjectBindingEditor";
+import { ProjectFaceplateEditor } from "./ProjectFaceplateEditor";
 import { ProjectItemPoints } from "./ProjectItemPoints";
 import { ProjectPropertyEditor } from "./ProjectPropertyEditor";
 import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
@@ -323,7 +325,7 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
           <ScreenSettings key={JSON.stringify([target.viewPath, target.screen.width, target.screen.height, target.screen.root.properties.BackColor])}
             screen={target.screen} disabled={disabled} onEdit={(operation) => onEdit(target, [operation])} />
           <h3>Place object</h3>
-          <ProjectObjectTools key={target.viewPath} screen={target.screen} objects={objects} disabled={disabled} placing={Boolean(tool)}
+          <ProjectObjectTools key={target.viewPath} bundle={bundle} screen={target.screen} objects={objects} disabled={disabled} placing={Boolean(tool)}
             onPlace={place} onArm={(nextTool) => {
               setPlacement({ viewPath: target.viewPath, tool: nextTool });
               focusCanvas();
@@ -338,6 +340,12 @@ export function ProjectScreenEditor({ bundle, draftViews, selected, disabled, on
             <h3>{object.node.name}</h3>
             <ProjectObjectSettings key={object.node.id} object={object} disabled={disabled}
               onEdit={(operation) => onEdit(target, [operation])} />
+            <ProjectBindingEditor key={`${object.node.id}-binding`} bundle={bundle} screen={target.screen} object={object}
+              disabled={disabled} onEdit={(operations) => onEdit(target, operations)} />
+            {object.node.objectType === "HmiFaceplateContainer" && (
+              <ProjectFaceplateEditor bundle={bundle} screen={target.screen} object={object} disabled={disabled}
+                onEdit={(operation) => onEdit(target, [operation])} />
+            )}
             {points && (
               <ProjectItemPoints key={JSON.stringify([object.node.id, points])} points={points}
                 minimum={object.node.objectType === "HmiPolygon" ? 3 : 2}

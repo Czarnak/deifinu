@@ -1,6 +1,7 @@
-import type { BundleEntry } from "../bundle";
+import type { BundleEntry, OpenedBundle } from "../bundle";
 import type { Bundle, ScreenView } from "../generated/types";
 import { validateGraphicsIndex } from "../schema/validate";
+import { bindingFaceplates, checkFaceplateAssignments } from "./projectBindingChecks";
 import type { ProjectChange } from "./projectFiles";
 import { capturedProjectGraphics } from "./projectGraphics";
 import {
@@ -26,12 +27,14 @@ export async function planProjectScreenEdits(
   screen: ScreenView,
   viewPath: string,
   operations: readonly ScreenEditOperation[],
+  bundle?: OpenedBundle,
 ): Promise<ProjectChange[]> {
   if (!screen.sourcePath.toLowerCase().endsWith(screenSuffix)) throw new Error("This screen has no editable VCI source.");
   const files = new Map(entries.map((entry) => [entry.path, entry]));
   const manifestFile = files.get("bundle.json");
   if (!manifestFile) throw new Error("The project manifest is missing.");
   const manifest = JSON.parse(await manifestFile.read()) as Bundle;
+  const capturedFaceplates = bindingFaceplates(bundle, screen, operations);
   const graphicPrefix = "GraphicCollection.";
   const graphicReferences = operations.flatMap((operation) =>
     operation.op === "setTypedProperty" && isGraphicPropertyPath(operation.path) &&
@@ -67,6 +70,7 @@ export async function planProjectScreenEdits(
   if (edit.diagnostics.some(({ severity }) => severity === "error")) {
     throw new Error(edit.diagnostics.map(({ message }) => message).join("\n"));
   }
+  checkFaceplateAssignments(bundle, screen, capturedFaceplates, edit.faceplateBindings ?? []);
 
   const changes: ProjectChange[] = [];
   function record(path: string, previous: Awaited<ReturnType<typeof sourceFile>>, next: string | undefined) {
@@ -96,7 +100,10 @@ export async function planProjectScreenEdits(
       eventModule: edit.eventModule !== undefined,
       triggerModule: files.has(stem + screenTriggerSuffix),
     },
-    resolveFaceplate: (token) => faceplates.get(token),
+    resolveFaceplate: (token) => {
+      const captured = capturedFaceplates.get(token);
+      return captured ? { status: "resolved", path: captured.path, contentHash: captured.contentHash } : faceplates.get(token);
+    },
   });
   changes.push({ path: viewPath, bytes: encoder.encode(JSON.stringify(view) + "\n") });
   return changes;

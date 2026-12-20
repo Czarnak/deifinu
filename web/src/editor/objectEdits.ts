@@ -1,8 +1,10 @@
 import { isMap, isPair, isScalar, parseDocument, visit, type Pair, type Scalar, type YAMLMap } from "yaml";
 import { getItemDescription, supportsItemGeometry, type ItemProperty } from "./catalogue";
 import { pcRuntimeCreationValues } from "./catalogue/pcRuntimeDefaults";
+import { editFaceplateInterface, type SetFaceplateInterfaceOperation } from "./faceplateInterfaceEdits";
 import { appendFlowProperty } from "./flowYaml";
 import { validResourceReference, validateTiaName } from "./importDiagnostics";
+import { editItemBinding } from "./itemBindings";
 import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } from "./itemClipboard";
 import { editItemGeometry } from "./itemGeometryEdits";
 import { editLocalizedItem, type LocalizedItemOperation } from "./localizedItemEdits";
@@ -294,6 +296,12 @@ export function applyObjectOperation(
       if (result.fontLibrary !== undefined && result.fontLibrary !== files.fontLibrary) parseMapping(result.fontLibrary);
       return { ...result, diagnostics: [] };
     }
+    if (operation.op === "setFaceplateInterface") {
+      const { item, name, layer } = findItem(items, operation.item, operation.layer);
+      const result = editFaceplateInterface(yaml, item, name, layer, operation);
+      parseMapping(result.source);
+      return { ...files, source: result.source, faceplateBindings: [result.binding], diagnostics: [] };
+    }
     const texts = new ObjectText(files.textLibrary, files.source);
     const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation);
     parseMapping(updated.source);
@@ -322,7 +330,7 @@ export function applyObjectOperation(
 function edit(
   yaml: StructuralYaml, screen: YAMLMap, sourceStem: string, layers: YAMLMap, all: readonly LocatedItem[],
   texts: ObjectText, eventModule: string | undefined,
-  operation: Exclude<ObjectEditOperation, { op: "pasteItems" } | LocalizedItemOperation>,
+  operation: Exclude<ObjectEditOperation, { op: "pasteItems" } | LocalizedItemOperation | SetFaceplateInterfaceOperation>,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
   const names = all.map(({ name }) => name);
@@ -376,6 +384,9 @@ function edit(
   }
   if (operation.op === "setTypedProperty") {
     return output(editTypedProperty(yaml, location.item, location.type, operation));
+  }
+  if (operation.op === "setItemBinding") {
+    return output(editItemBinding(yaml, screen, location.item, location.type, operation));
   }
   const itemNames = [location.name, ...children.map(({ name }) => name)];
   switch (operation.op) {

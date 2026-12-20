@@ -183,7 +183,8 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     current: OpenProject, screen: ScreenView, viewPath: string, operations: readonly ScreenEditOperation[], onDone?: () => void,
   ): void {
     run(async () => {
-      const edits = await planProjectScreenEdits(projectEntries(current.snapshot, current.changes), screen, viewPath, operations);
+      const bundle = current.preview.status === "ready" ? current.preview.bundle : undefined;
+      const edits = await planProjectScreenEdits(projectEntries(current.snapshot, current.changes), screen, viewPath, operations, bundle);
       await applyEdit(current, edits, viewPath);
       onDone?.();
     });

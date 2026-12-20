@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from "react";
+import type { OpenedBundle } from "../bundle";
 import { getItemDescription, itemCatalogue, supportsItemGeometry } from "../editor/catalogue";
+import { projectFaceplateChoices, type CapturedFaceplateChoice } from "../editor/projectFaceplates";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenNode, ScreenView } from "../generated/types";
 import type { RenderPoint } from "../render/normalize";
@@ -13,6 +15,7 @@ export interface Placement {
   type: string;
   layer: string;
   name: string;
+  faceplate?: CapturedFaceplateChoice;
 }
 
 export interface EditorObject {
@@ -51,16 +54,19 @@ function centeredItem(type: string): boolean {
 }
 
 export function placeObject(placement: Placement, point: RenderPoint): ScreenEditOperation {
-  const { type, layer, name } = placement;
+  const { type, layer, name, faceplate } = placement;
   const x = Math.round(point.x);
   const y = Math.round(point.y);
   return {
     op: "addItem", type, name, ...(layer && { layer }),
-    set: centeredItem(type) ? { CenterX: x, CenterY: y } : { Left: x, Top: y },
+    set: faceplate ? {
+      Left: x, Top: y, Width: faceplate.width, Height: faceplate.height, ContainedType: faceplate.token,
+    } : centeredItem(type) ? { CenterX: x, CenterY: y } : { Left: x, Top: y },
   };
 }
 
-export function ProjectObjectTools({ screen, objects, disabled, placing, onPlace, onArm, onCancel }: {
+export function ProjectObjectTools({ bundle, screen, objects, disabled, placing, onPlace, onArm, onCancel }: {
+  bundle: OpenedBundle;
   screen: ScreenView;
   objects: readonly EditorObject[];
   disabled: boolean;
@@ -71,13 +77,21 @@ export function ProjectObjectTools({ screen, objects, disabled, placing, onPlace
 }) {
   const [type, setType] = useState("HmiRectangle");
   const layers = screen.root.children;
+  const faceplates = projectFaceplateChoices(bundle);
+  const faceplate = faceplates.find(({ token }) => type === `faceplate:${token}`);
   const centered = centeredItem(type);
 
   function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const layer = form.get("layer");
-    const placement = { type, layer: typeof layer === "string" ? layer : "", name: nextName(type, objects) };
+    const itemType = faceplate ? "HmiFaceplateContainer" : type;
+    const placement = {
+      type: itemType,
+      layer: typeof layer === "string" ? layer : "",
+      name: nextName(itemType, objects),
+      ...(faceplate && { faceplate }),
+    };
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     if (submitter instanceof HTMLButtonElement && submitter.value === "canvas") {
       onArm(placement);
@@ -90,6 +104,11 @@ export function ProjectObjectTools({ screen, objects, disabled, placing, onPlace
     <form className="project-editor__fields" onSubmit={submit} aria-label="Place object">
       <label>Object type <select value={type} onChange={(event) => setType(event.currentTarget.value)} disabled={disabled || placing}>
         {objectTypes.map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
+        {faceplates.length > 0 && (
+          <optgroup label="Captured faceplates">
+            {faceplates.map(({ token, label }) => <option key={token} value={`faceplate:${token}`}>{label}</option>)}
+          </optgroup>
+        )}
       </select></label>
       {layers.length > 0 && (
         <label>Layer <select name="layer" disabled={disabled || placing}>

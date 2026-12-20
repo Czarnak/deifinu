@@ -1,5 +1,6 @@
 import { isAlias, isMap, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
 import { parseColor } from "../render/normalize/values";
+import type { FaceplateInterfaceBinding } from "./faceplateInterfaceEdits";
 import { isResourceReference, validResourceReference } from "./importDiagnostics";
 import type { ClipboardTagReference } from "./itemClipboard";
 import { applyObjectOperation, isObjectOperation, isObjectOperationName, type ObjectEditOperation } from "./objectEdits";
@@ -48,6 +49,7 @@ export interface ScreenEditResult extends ScreenSourceFiles {
   diagnostics: ScreenEditDiagnostic[];
   pastedTags?: ClipboardTagReference[];
   localizedLanguages?: readonly string[];
+  faceplateBindings?: FaceplateInterfaceBinding[];
 }
 
 type ScreenDocument = ReturnType<typeof sourceDocument>;
@@ -88,12 +90,16 @@ export function editScreen({ batch, sourceStem, projectLanguages, ...originals }
   const diagnostics: ScreenEditDiagnostic[] = [];
   const pastedTags: ClipboardTagReference[] = [];
   const localizedLanguages = new Set<string>();
+  const faceplateBindings: FaceplateInterfaceBinding[] = [];
   let current: ScreenSourceFiles = originals;
   let scalarOperations: ScalarOperation[] = [];
-  const accept = ({ pastedTags: tags, localizedLanguages: languages, ...result }: ScreenEditResult): boolean => {
+  const accept = ({
+    pastedTags: tags, localizedLanguages: languages, faceplateBindings: bindings, ...result
+  }: ScreenEditResult): boolean => {
     diagnostics.push(...result.diagnostics);
     if (tags) pastedTags.push(...tags);
     for (const language of languages ?? []) localizedLanguages.add(language);
+    if (bindings) faceplateBindings.push(...bindings);
     current = result;
     return !result.diagnostics.some((issue) => issue.severity === "error");
   };
@@ -122,6 +128,7 @@ export function editScreen({ batch, sourceStem, projectLanguages, ...originals }
     ...current, diagnostics,
     ...(pastedTags.length ? { pastedTags } : {}),
     ...(localizedLanguages.size ? { localizedLanguages: [...localizedLanguages] } : {}),
+    ...(faceplateBindings.length ? { faceplateBindings } : {}),
   };
 }
 

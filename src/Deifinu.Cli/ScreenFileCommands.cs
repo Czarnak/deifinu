@@ -107,6 +107,17 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             {
                 return Report(Failure, [], hash, result.Diagnostics);
             }
+            if (
+                result.FaceplateBindings?.Any(binding => binding.BindingKind == "structureTag")
+                == true
+            )
+            {
+                return Fail(
+                    "faceplate_structure_requires_project",
+                    "Bind faceplate structure tags with edit apply on an editable project so the interface and tag types can be checked.",
+                    hash
+                );
+            }
 
             if (
                 (library is not null && result.TextLibrary is null)
@@ -326,10 +337,21 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         string? EventModule = null,
         string? FontLibrary = null,
         ClipboardTagReference[]? PastedTags = null,
-        IReadOnlyList<string>? LocalizedLanguages = null
+        IReadOnlyList<string>? LocalizedLanguages = null,
+        IReadOnlyList<FaceplateInterfaceBinding>? FaceplateBindings = null
     );
 
     internal sealed record ClipboardTagReference(string Item, string Tag, string? Property = null);
+
+    internal sealed record FaceplateInterfaceBinding(
+        string Item,
+        string Layer,
+        string FaceplateType,
+        string InterfaceName,
+        string BindingKind,
+        string? Tag = null,
+        string? DataType = null
+    );
 
     internal sealed record EditorDiagnostic(
         string Severity,

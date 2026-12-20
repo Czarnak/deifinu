@@ -1,3 +1,5 @@
+import { isItemBinding, type SetItemBindingOperation } from "./itemBindings";
+import { isFaceplateInterfaceOperation, type SetFaceplateInterfaceOperation } from "./faceplateInterfaceEdits";
 import { isGeometryInteger, isItemPoint, type ItemGeometryOperation } from "./itemGeometryEdits";
 import type { ItemClipboard } from "./itemClipboard";
 import { isLocalizedItemOperation, type LocalizedItemOperation } from "./localizedItemEdits";
@@ -16,6 +18,8 @@ export type EventAction =
 
 export type ObjectEditOperation =
   | ItemGeometryOperation
+  | SetFaceplateInterfaceOperation
+  | SetItemBindingOperation
   | LocalizedItemOperation
   | SetTypedPropertyOperation
   | { op: "addItem"; type: string; name: string; layer?: string;
@@ -33,8 +37,9 @@ export type ObjectEditOperation =
   ));
 
 const operationNames = new Set([
+  "setFaceplateInterface",
   "setItemTexts", "setItemFonts",
-  "setItemPoints", "setTypedProperty",
+  "setItemPoints", "setTypedProperty", "setItemBinding",
   "addItem", "createLayer", "setLayerVisibility", "groupItems", "pasteItems", "copyItem", "renameItem",
   "deleteItem", "ungroupItem", "orderItem", "moveItemToLayer", "setEvent", "moveItemBy", "resizeItem",
 ]);
@@ -75,6 +80,7 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
   if (!isRecord(operation) || (operation.layer !== undefined && !isName(operation.layer))) return false;
   const { op, name, layer, item, index, set, text, items } = operation;
   switch (op) {
+    case "setFaceplateInterface": return isFaceplateInterfaceOperation(operation);
     case "addItem":
       return isName(name) && isName(operation.type) &&
         (set === undefined || (isRecord(set) && Object.values(set).every(isSetValue))) &&
@@ -102,6 +108,7 @@ export function isObjectOperation(operation: unknown): operation is ObjectEditOp
     case "setTypedProperty":
       return isName(item) && Array.isArray(operation.path) && operation.path.length > 0 && operation.path.every(isName) &&
         isSetValue(operation.value) && !Array.isArray(operation.value);
+    case "setItemBinding": return isName(item) && isName(operation.property) && isItemBinding(operation.binding);
     case "copyItem":
     case "renameItem": return isName(item) && isName(name);
     case "deleteItem":
