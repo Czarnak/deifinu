@@ -131,6 +131,32 @@ public sealed class CliParserTests
         );
     }
 
+    [Fact]
+    public void RenderRequiresOneExplicitScreenAndNewOutputArgument()
+    {
+        var good = CliParser.Parse([
+            "render",
+            "test.deifinu",
+            "--out",
+            "screen.png",
+            "--screen",
+            "Display",
+        ]);
+        Assert.Equal(CliCommandKind.RenderScreen, good.Kind);
+        Assert.Equal(
+            new RenderScreenOptions("test.deifinu", "Display", "screen.png"),
+            good.RenderOptions
+        );
+        Assert.Null(
+            CliParser
+                .Parse(["render", "test.deifinu", "--screen", "Display", "--screen", "Other"])
+                .RenderOptions
+        );
+        Assert.Null(
+            CliParser.Parse(["render", "test.deifinu", "--out", "screen.png"]).RenderOptions
+        );
+    }
+
     [Theory]
     [InlineData]
     [InlineData("")]

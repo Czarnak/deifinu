@@ -476,6 +476,12 @@ the retained resources and dependencies. `check <source.screen.hmi.yml>` runs sc
 against an export and its adjacent files. Destination faceplate availability requires a complete
 library inventory for the target device.
 
+`render <project.deifinu> --screen <name-or-source-path> --out <new-image.png>` writes a PNG and a
+matching `.layout.json` file. The report lists overlapping objects in the same scene, objects outside
+the screen and text that does not fit its box. The command renders a project snapshot using the
+desktop viewer components in an isolated WebView2 window. The desktop application must be installed
+alongside the CLI.
+
 Project commands coordinate through a folder lock. An interrupted write is recovered when a project
 command next opens the folder. The existing viewer can read intermediate files if it opens the folder
 while a write is in progress.

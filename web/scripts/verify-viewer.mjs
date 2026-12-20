@@ -3,10 +3,11 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, writeFileSync } fro
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JSDOM } from "jsdom";
+import { capturePolicy } from "../src/capture/capturePolicy.ts";
 import { scriptPolicy } from "../src/scripts/scriptPolicy.ts";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
-const rootFiles = new Set(["index.html", "LICENSE", "THIRD-PARTY-NOTICES.txt"]);
+const rootFiles = new Set(["index.html", "render.html", "LICENSE", "THIRD-PARTY-NOTICES.txt"]);
 const hashedAsset = /^assets\/[A-Za-z0-9._-]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$/;
 
 function assert(condition, message) {
@@ -71,7 +72,7 @@ function verifyReference(element, attribute, paths) {
   return path;
 }
 
-function verifyHtml(html, paths, version) {
+function verifyHtml(html, paths, version, policy) {
   const { window } = new JSDOM(html);
   try {
     const { document, Node } = window;
@@ -79,7 +80,7 @@ function verifyHtml(html, paths, version) {
       meta => meta.httpEquiv.trim().toLowerCase() === "content-security-policy",
     );
     assert(
-      csp.length === 1 && csp[0].parentElement === document.head && csp[0].content === scriptPolicy,
+      csp.length === 1 && csp[0].parentElement === document.head && csp[0].content === policy,
       "Viewer HTML does not declare the exact production content security policy.",
     );
     const versions = document.querySelectorAll('meta[name="deifinu-version" i]');
@@ -137,7 +138,9 @@ function verifyNotices(dist) {
 export function verifyViewer(dist) {
   const paths = viewerPaths(dist);
   const version = readVersion();
-  verifyHtml(readFileSync(join(dist, "index.html"), "utf8"), new Set(paths), version);
+  const allowedPaths = new Set(paths);
+  verifyHtml(readFileSync(join(dist, "index.html"), "utf8"), allowedPaths, version, scriptPolicy);
+  verifyHtml(readFileSync(join(dist, "render.html"), "utf8"), allowedPaths, version, capturePolicy);
   verifyNotices(dist);
   return { paths, version };
 }

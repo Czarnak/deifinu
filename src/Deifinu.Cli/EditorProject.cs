@@ -475,6 +475,22 @@ internal sealed class EditorProject(
         }
     }
 
+    internal void CopyRenderBundle(string destination)
+    {
+        var views = Screens.ToDictionary(screen => screen.ViewPath, StringComparer.Ordinal);
+        foreach (var path in EnumerateBundleEntries(this).Distinct(StringComparer.Ordinal))
+        {
+            var target = ResolveBundleEntry(destination, path);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (path == ManifestFile)
+                File.WriteAllBytes(target, ManifestBytes);
+            else if (views.TryGetValue(path, out var view))
+                File.WriteAllBytes(target, view.ReadViewVersion(this));
+            else
+                File.Copy(ResolveBundleEntry(Root, path), target);
+        }
+    }
+
     private static IEnumerable<string> EnumerateBundleEntries(EditorProject bundle)
     {
         yield return ManifestFile;

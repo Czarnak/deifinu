@@ -22,6 +22,7 @@ public enum CliCommandKind
     ProjectUndo,
     ProjectDiff,
     ProjectCheck,
+    RenderScreen,
     DescribeItemType,
     Help,
     Invalid,
@@ -37,7 +38,8 @@ public sealed record CliCommand(
     LiveOptions? LiveOptions = null,
     ScreenFileOptions? ScreenFileOptions = null,
     EditorProjectOptions? ProjectOptions = null,
-    string? ItemType = null
+    string? ItemType = null,
+    RenderScreenOptions? RenderOptions = null
 );
 
 public sealed record ScreenFileOptions(
@@ -161,6 +163,10 @@ public static class CliParser
             ["edit", "undo", .. var options] => ParseProject(CliCommandKind.ProjectUndo, options),
             ["diff", .. var options] => ParseProject(CliCommandKind.ProjectDiff, options),
             ["check", .. var options] => ParseProject(CliCommandKind.ProjectCheck, options),
+            ["render", .. var options] => new(
+                CliCommandKind.RenderScreen,
+                RenderOptions: RenderScreenOptions.Parse(options)
+            ),
             ["describe", "item-type", var type] when IsPathArgument(type) => new(
                 CliCommandKind.DescribeItemType,
                 ItemType: type
