@@ -16,12 +16,15 @@ public sealed record EditorDesktopOptions(
     Func<string?>? PickImportTarget = null,
     Action<EditorImportReview>? ShowImportReview = null,
     Func<string?>? PickApprovedHandoff = null,
-    Func<string?>? PickComparisonExport = null
+    Func<string?>? PickComparisonExport = null,
+    Func<string?, Task<string?>>? VerifyDirectImportScreen = null
 );
 
 public sealed record EditorImportReview(
     VciImportPlan Plan,
-    Action<IReadOnlySet<string>, string> Approve
+    Action<IReadOnlySet<string>, string> Approve,
+    string? LiveTarget = null,
+    Func<IReadOnlySet<string>, string, Task<string>>? ImportDirectly = null
 );
 
 /// <summary>Exposes only files in the native-picked editable project to the bundled viewer.</summary>
@@ -52,7 +55,7 @@ internal sealed partial class EditorProjectBridge : IDisposable
         || IsImportPlanMethod(method)
         || method is PickImportComparisonMethod or ReadImportComparisonMethod;
 
-    public RpcResponse Handle(RpcRequest request)
+    public RpcResponse Handle(RpcRequest request, TiaLiveBridge? tia = null)
     {
         try
         {
@@ -71,6 +74,8 @@ internal sealed partial class EditorProjectBridge : IDisposable
                     LiveLinkResultMethod => CompleteLiveBatch(request),
                     PickImportTargetMethod => new { Target = PickImportTarget(request) },
                     ReviewImportMethod => new { Handoff = ReviewImport(request) },
+                    PickDirectImportTargetMethod => new { Target = PickDirectImportTarget(request, tia) },
+                    ReviewDirectImportMethod => new { Direct = ReviewDirectImport(request, tia) },
                     PickImportComparisonMethod => new
                     {
                         Comparison = PickImportComparison(request),

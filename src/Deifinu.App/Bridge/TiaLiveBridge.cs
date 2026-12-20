@@ -14,7 +14,7 @@ namespace Deifinu.App.Bridge;
 /// the chosen ones into a host-owned VCI workspace that opens like a picked folder; it can also compile a device.
 /// The UI never passes a path: the project comes from the attach, the workspace folder from the host.
 /// </summary>
-internal sealed class TiaLiveBridge(
+internal sealed partial class TiaLiveBridge(
     IWorkerConnectionFactory workers,
     VciSessionBridge vci,
     Action<string>? post,

@@ -43,6 +43,12 @@ internal static class Program
                     ProtocolJson.ReadParams<HmiDefaultsProbeParams>(request),
                     context
                 ),
+            ["hmi.import.begin"] = (request, context) =>
+                session.BeginDirectImport(ProtocolJson.ReadParams<DirectImportBeginParams>(request), context),
+            ["hmi.import.item"] = (request, context) =>
+                session.ImportItem(ProtocolJson.ReadParams<DirectImportItemParams>(request), context),
+            ["hmi.import.end"] = (request, _) =>
+                session.EndDirectImport(ProtocolJson.ReadParams<DirectImportEndParams>(request)),
         };
         WorkerLoop.Run(input, output, new WorkerDispatcher(new OpennessPortalLister(), handlers));
     }

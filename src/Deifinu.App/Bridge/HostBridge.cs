@@ -242,7 +242,7 @@ public sealed class HostBridge(
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
                 _ when _editor is not null && EditorProjectBridge.Handles(request.Method) =>
-                    _editor.Handle(request),
+                    _editor.Handle(request, EditorProjectBridge.IsDirectImportMethod(request.Method) ? Tia : null),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
                 HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
                     _vci.PickCompiledGraphicsFolder(request),
@@ -574,9 +574,8 @@ public sealed class HostBridge(
                 or EditorProjectBridge.SaveMethod
                 or EditorProjectBridge.AcceptReloadMethod
                 or EditorProjectBridge.CloseMethod
-                or EditorProjectBridge.PickImportTargetMethod
-                or EditorProjectBridge.ReviewImportMethod
-                or EditorProjectBridge.PickImportComparisonMethod;
+                or EditorProjectBridge.PickImportComparisonMethod
+            || EditorProjectBridge.IsImportPlanMethod(method);
 
     private HostInfoResult Info() =>
         new()

@@ -129,7 +129,7 @@ internal static class OpennessHmiExport
         context.Report(done, total);
     }
 
-    private static IEnumerable<(string Group, HmiScreen Screen)> Screens(HmiSoftware software) =>
+    internal static IEnumerable<(string Group, HmiScreen Screen)> Screens(HmiSoftware software) =>
         software
             .Screens.Select(screen => (string.Empty, screen))
             .Concat(software.ScreenGroups.SelectMany(group => Screens(group, group.Name)));
@@ -142,7 +142,7 @@ internal static class OpennessHmiExport
             .Screens.Select(screen => (path, screen))
             .Concat(group.Groups.SelectMany(child => Screens(child, path + "/" + child.Name)));
 
-    private static IEnumerable<(string Group, HmiTagTable Table)> TagTables(HmiSoftware software) =>
+    internal static IEnumerable<(string Group, HmiTagTable Table)> TagTables(HmiSoftware software) =>
         software
             .TagTables.Select(table => (string.Empty, table))
             .Concat(software.TagTableGroups.SelectMany(group => TagTables(group, group.Name)));

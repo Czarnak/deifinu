@@ -24,18 +24,20 @@ namespace Deifinu.Worker.Openness;
 /// with save chosen, and only a project that had no unsaved changes before. Every call checks first that the
 /// process, project and path are still the ones attached to.
 /// </summary>
-internal sealed class OpennessLiveSession : IDisposable
+internal sealed partial class OpennessLiveSession : IDisposable
 {
     private Attachment? _attachment;
 
     public SessionAttachResult Attach(SessionAttachParams parameters, RequestContext context)
     {
+        RequireNoDirectImport();
         var projectPath = LiveSessionRules.Validate(parameters);
         return Guard(() => AttachAndList(parameters.ProcessId, projectPath, context));
     }
 
     public SessionDetachResult Detach(SessionDetachParams parameters)
     {
+        RequireNoDirectImport();
         if (parameters.WorkerAttachmentId == Guid.Empty && _attachment is null)
         {
             return new SessionDetachResult { Confirmed = true };
@@ -209,6 +211,7 @@ internal sealed class OpennessLiveSession : IDisposable
         RequestContext context
     )
     {
+        CheckDirectImportExport(parameters, projectPath, workFolder);
         var attachment = Ensure(parameters.ProcessId, projectPath);
         var wasModified = attachment.Project.IsModified;
         var warnings = new List<string>();
@@ -233,6 +236,7 @@ internal sealed class OpennessLiveSession : IDisposable
         }
 
         result.Manifest = WorkFolderManifest.Describe(workFolder);
+        ConfirmDirectImportExport(attachment, result);
         return result;
     }
 
@@ -245,6 +249,7 @@ internal sealed class OpennessLiveSession : IDisposable
         RequestContext context
     )
     {
+        RequireNoDirectImport();
         DefaultsProbePlan.RequireAllowed(parameters);
         var projectPath = LiveSessionRules.Validate(
             new SessionAttachParams
@@ -287,6 +292,7 @@ internal sealed class OpennessLiveSession : IDisposable
     /// </summary>
     public HmiCompileResult Compile(HmiCompileParams parameters, RequestContext context)
     {
+        RequireNoDirectImport();
         CompilePlan.RequireAllowed(parameters);
         var projectPath = LiveSessionRules.Validate(
             new SessionAttachParams
@@ -484,7 +490,14 @@ internal sealed class OpennessLiveSession : IDisposable
     {
         var attachment = _attachment;
         _attachment = null;
-        attachment?.Portal.Dispose();
+        try
+        {
+            CloseDirectImport();
+        }
+        finally
+        {
+            attachment?.Portal.Dispose();
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -517,6 +530,7 @@ internal sealed class OpennessLiveSession : IDisposable
                     DeviceName = device.Name,
                     SoftwareName = software.Name,
                     TypeIdentifier = TypeIdentifier(device, host, warnings),
+                    IsPcStation = DeviceType(device) == HmiExportPlan.PcStation,
                     ScreenCount = CountScreens(software),
                 };
             }

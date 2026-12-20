@@ -1,13 +1,13 @@
 {
-  "workerVersion": "0.1.2",
+  "workerVersion": "0.1.3",
   "files": [
     {
       "path": "Deifinu.Contracts.dll",
-      "sha256": "01e1dd286689fb64b16438130b093ba95c6d6436300cb97b633acb2f5585a467"
+      "sha256": "b1a97e2568b5ee6faeebf7cf010f07421420838d7274603133018ee5ddcd99bf"
     },
     {
       "path": "Deifinu.Worker.exe",
-      "sha256": "6c63958fcdb2b8ff91bfd424ab803fb569c8410b44b1aabac89a3467b2128b35"
+      "sha256": "ebc4f3011ee3fc6d50dd0b5e91df1a62592d6f159fa2c88cdecc0e10c9c36798"
     },
     {
       "path": "Deifinu.Worker.exe.config",

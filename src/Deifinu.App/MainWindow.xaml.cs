@@ -95,7 +95,8 @@ public partial class MainWindow : Window
                         PickFolder("Choose an approved Deifinu handoff folder")
                     ),
                 PickComparisonExport: () =>
-                    Dispatcher.Invoke(() => PickFolder("Choose the fresh VCI export after import"))
+                    Dispatcher.Invoke(() => PickFolder("Choose the fresh VCI export after import")),
+                VerifyDirectImportScreen: VerifyDirectImportScreen
             )
         );
         Loaded += OnLoaded;

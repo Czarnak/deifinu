@@ -22,6 +22,16 @@ namespace Siemens.Engineering
             get => throw new global::System.NotSupportedException();
         }
 
+        public global::Siemens.Engineering.ExclusiveAccess ExclusiveAccess(string text) =>
+            throw new global::System.NotSupportedException();
+
+        public void Dispose() => throw new global::System.NotSupportedException();
+    }
+
+    public sealed class ExclusiveAccess : global::System.IDisposable
+    {
+        private ExclusiveAccess() { }
+
         public void Dispose() => throw new global::System.NotSupportedException();
     }
 
@@ -90,6 +100,10 @@ namespace Siemens.Engineering
             get => throw new global::System.NotSupportedException();
         }
         public bool IsModified
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+        public bool IsPrimary
         {
             get => throw new global::System.NotSupportedException();
         }
