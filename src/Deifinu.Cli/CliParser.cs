@@ -23,6 +23,7 @@ public enum CliCommandKind
     ProjectDiff,
     ProjectCheck,
     RenderScreen,
+    TiaPlan,
     DescribeItemType,
     Help,
     Invalid,
@@ -39,7 +40,8 @@ public sealed record CliCommand(
     ScreenFileOptions? ScreenFileOptions = null,
     EditorProjectOptions? ProjectOptions = null,
     string? ItemType = null,
-    RenderScreenOptions? RenderOptions = null
+    RenderScreenOptions? RenderOptions = null,
+    TiaPlanOptions? TiaPlanOptions = null
 );
 
 public sealed record ScreenFileOptions(
@@ -166,6 +168,10 @@ public static class CliParser
             ["render", .. var options] => new(
                 CliCommandKind.RenderScreen,
                 RenderOptions: RenderScreenOptions.Parse(options)
+            ),
+            ["tia", "plan", .. var options] => new(
+                CliCommandKind.TiaPlan,
+                TiaPlanOptions: TiaPlanOptions.Parse(options)
             ),
             ["describe", "item-type", var type] when IsPathArgument(type) => new(
                 CliCommandKind.DescribeItemType,

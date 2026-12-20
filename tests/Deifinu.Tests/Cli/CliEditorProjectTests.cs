@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Deifinu.Cli;
+using Deifinu.Core.Editor;
 using Deifinu.Core.Vci;
 using Deifinu.Tests.Core;
 using Xunit;
@@ -335,6 +336,61 @@ public sealed class CliEditorProjectTests : IDisposable
             "check",
             "check",
             Path.Combine(output, "Copy.screen.hmi.yml")
+        );
+    }
+
+    [Fact]
+    public async Task ImportHandoffRequiresExactReplacementChoiceAndRechecksTheFreshExport()
+    {
+        var (project, targetScreen, ops, _) = await CreateProject();
+        var target = Path.Combine(_root.FullName, "export");
+        var planPath = Path.Combine(_root.FullName, "tia-plan.json");
+        var destination = Path.Combine(_root.FullName, "handoff");
+        using var edit = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        using var planned = await Run(
+            0,
+            "tia plan",
+            "tia",
+            "plan",
+            project,
+            "--target-export",
+            target,
+            "--device",
+            "Station/Panel",
+            "--screen",
+            "Test",
+            "--out",
+            planPath
+        );
+        Assert.Equal("screen_replace_required", ErrorCode(planned));
+        Assert.False(Directory.Exists(destination));
+
+        var review = EditorImportPlanSession
+            .Refresh(EditorImportPlanSession.ReadDocument(planPath))
+            .Document;
+        Assert.Throws<InvalidDataException>(() =>
+            EditorImportPlanSession.Approve(review, new HashSet<string>(), destination)
+        );
+        Assert.False(Directory.Exists(destination));
+
+        var choices = new HashSet<string>(StringComparer.Ordinal) { SourcePath };
+        File.AppendAllText(targetScreen, "\n# External TIA edit\n");
+        Assert.Throws<InvalidDataException>(() =>
+            EditorImportPlanSession.Approve(review, choices, destination)
+        );
+        Assert.False(Directory.Exists(destination));
+
+        File.WriteAllText(targetScreen, Source);
+        EditorImportPlanSession.Approve(review, choices, destination);
+        Assert.Equal(Source, File.ReadAllText(Path.Combine(destination, "backup", SourcePath)));
+        Assert.Equal(
+            Source.Replace("Left: 12", "Left: 40", StringComparison.Ordinal),
+            File.ReadAllText(Path.Combine(destination, "approved", SourcePath))
+        );
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(destination, "workspace")));
+        Assert.True(File.Exists(Path.Combine(destination, "instructions.txt")));
+        Assert.Throws<IOException>(() =>
+            EditorImportPlanSession.Approve(review, choices, destination)
         );
     }
 

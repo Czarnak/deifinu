@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 
-namespace Deifinu.Cli;
+namespace Deifinu.Core.Editor;
 
 internal sealed record EditorProjectUndo(
     IReadOnlyList<EditorProjectChange> Changes,

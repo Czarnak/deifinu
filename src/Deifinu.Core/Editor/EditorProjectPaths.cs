@@ -1,7 +1,16 @@
-namespace Deifinu.Cli;
+namespace Deifinu.Core.Editor;
 
 internal static class EditorProjectPaths
 {
+    public static bool IsFileError(Exception exception) =>
+        exception
+            is IOException
+                or UnauthorizedAccessException
+                or ArgumentException
+                or NotSupportedException
+                or InvalidDataException
+                or System.Text.Json.JsonException;
+
     public static string FullPath(string path)
     {
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));

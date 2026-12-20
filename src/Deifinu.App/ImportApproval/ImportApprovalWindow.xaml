@@ -1,0 +1,174 @@
+<Window
+  x:Class="Deifinu.App.ImportApproval.ImportApprovalWindow"
+  x:ClassModifier="internal"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  Title="Review export to TIA Portal"
+  Width="760"
+  Height="660"
+  MinWidth="500"
+  MinHeight="440"
+  ShowInTaskbar="False"
+  WindowStartupLocation="CenterOwner"
+  Closing="StopClosingDuringPublication"
+>
+  <Grid Margin="18">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <StackPanel Margin="0,0,0,12">
+      <TextBlock FontSize="20" FontWeight="SemiBold" Text="Review export to TIA Portal" />
+      <TextBlock
+        Margin="0,6,0,8"
+        TextWrapping="Wrap"
+        Text="Confirm each existing screen the import will replace. After approval, Deifinu writes the packages for you to import manually in TIA Portal."
+      />
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <TextBlock Margin="0,0,12,4" FontWeight="SemiBold" Text="Project folder" />
+        <TextBlock x:Name="ProjectPath" Grid.Column="1" Margin="0,0,0,4" TextWrapping="Wrap" />
+        <TextBlock Grid.Row="1" Margin="0,0,12,0" FontWeight="SemiBold" Text="TIA target" />
+        <TextBlock x:Name="TargetIdentity" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" />
+      </Grid>
+    </StackPanel>
+
+    <Grid Grid.Row="1" x:Name="ReviewPanel">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="*" />
+        <RowDefinition Height="Auto" />
+      </Grid.RowDefinitions>
+      <TextBox
+        x:Name="Blockers"
+        Margin="0,0,0,8"
+        Padding="6"
+        MaxHeight="110"
+        TextWrapping="Wrap"
+        IsReadOnly="True"
+        Visibility="Collapsed"
+        VerticalScrollBarVisibility="Auto"
+        AutomationProperties.Name="Issues that block approval"
+      />
+      <ListBox
+        x:Name="ScreenList"
+        Grid.Row="1"
+        Margin="0,0,0,12"
+        AutomationProperties.Name="Screens in this plan"
+        HorizontalContentAlignment="Stretch"
+        ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+        VirtualizingStackPanel.VirtualizationMode="Recycling"
+      >
+        <ListBox.ItemTemplate>
+          <DataTemplate>
+            <StackPanel Margin="6,6,6,8">
+              <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextWrapping="Wrap" />
+              <TextBlock Margin="0,3,0,0" Text="{Binding SourcePath}" TextWrapping="Wrap" />
+              <TextBlock
+                Margin="0,6,0,0"
+                FontWeight="SemiBold"
+                Text="{Binding Status}"
+                TextWrapping="Wrap"
+              />
+              <TextBlock Margin="0,3,0,0" Text="{Binding Details}" TextWrapping="Wrap" />
+              <CheckBox
+                Margin="0,8,0,0"
+                Content="Replace this screen"
+                Visibility="{Binding ReplaceVisibility}"
+                AutomationProperties.Name="{Binding ReplaceLabel}"
+                IsEnabled="{Binding CanReplace}"
+                IsChecked="{Binding Replace, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+              />
+            </StackPanel>
+          </DataTemplate>
+        </ListBox.ItemTemplate>
+      </ListBox>
+      <Grid Grid.Row="2" Margin="0,0,0,12">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <CheckBox
+          x:Name="CompleteExport"
+          Grid.ColumnSpan="2"
+          Margin="0,0,0,8"
+          Checked="CompleteExportChanged"
+          Unchecked="CompleteExportChanged"
+        >
+          <TextBlock
+            TextWrapping="Wrap"
+            Text="I verified that this is a complete, fresh export of the selected TIA device."
+          />
+        </CheckBox>
+        <Label
+          Grid.Row="1"
+          Padding="0,0,0,4"
+          Content="New export folder"
+          Target="{Binding ElementName=Destination}"
+        />
+        <TextBox
+          x:Name="Destination"
+          Padding="4"
+          Grid.Row="2"
+          TextChanged="DestinationChanged"
+          AutomationProperties.Name="New export folder"
+        />
+        <Button
+          Grid.Row="2"
+          Grid.Column="1"
+          Margin="8,0,0,0"
+          Padding="10,4"
+          Click="BrowseParent"
+          Content="Choose parent folder…"
+        />
+        <TextBlock
+          x:Name="DestinationStatus"
+          Grid.Row="3"
+          Grid.ColumnSpan="2"
+          Margin="0,4,0,0"
+          TextWrapping="Wrap"
+        />
+      </Grid>
+    </Grid>
+
+    <Grid Grid.Row="2">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <TextBlock
+        x:Name="ApprovalStatus"
+        VerticalAlignment="Center"
+        Margin="0,0,12,0"
+        TextWrapping="Wrap"
+        AutomationProperties.LiveSetting="Polite"
+      />
+      <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button x:Name="CloseReview" Padding="12,4" IsCancel="True" Content="Cancel" />
+        <Button
+          x:Name="Approve"
+          Margin="8,0,0,0"
+          Padding="12,4"
+          IsEnabled="False"
+          Click="ApproveClick"
+          Content="Approve export"
+        />
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>

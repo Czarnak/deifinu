@@ -1,9 +1,9 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using static Deifinu.Cli.CliFiles;
+using static Deifinu.Core.Editor.EditorProjectPaths;
 
-namespace Deifinu.Cli;
+namespace Deifinu.Core.Editor;
 
 // Null represents an absent file. An empty array is an existing zero-byte file.
 internal sealed record EditorProjectChange(string Path, byte[]? Before, byte[]? After);

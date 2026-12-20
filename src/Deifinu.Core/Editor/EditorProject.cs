@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Vci;
 
-namespace Deifinu.Cli;
+namespace Deifinu.Core.Editor;
 
 internal sealed record EditorProjectScreen(
     string ViewPath,
@@ -48,6 +48,7 @@ internal sealed class EditorProject(
     internal const string ManifestFile = "bundle.json";
     internal const string MetadataFile = ".editor/project.json";
     internal const string SourcePrefix = "source/";
+    private const string ScreenSuffix = ".screen.hmi.yml";
     private const string BaselineFolder = ".editor/baseline/";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -350,10 +351,7 @@ internal sealed class EditorProject(
                 || view.Root is null
                 || view.Diagnostics is null
                 || view.SourcePath is not { } path
-                || !path.EndsWith(
-                    ScreenFileCommands.ScreenSuffix,
-                    StringComparison.OrdinalIgnoreCase
-                )
+                || !path.EndsWith(ScreenSuffix, StringComparison.OrdinalIgnoreCase)
                 || !sourceFiles.Contains(SourcePrefix + path, StringComparer.Ordinal)
             )
             {

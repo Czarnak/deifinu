@@ -516,6 +516,20 @@ for one plan and one run, and is never stored in a file. The CLI has no command 
 import, and the live link cannot do it either. This does not stop an agent that controls the mouse or runs its own Openness
 program. Do not give such an agent access to a PC with a real project open.
 
+`tia plan <project.deifinu> --target-export <folder> --device <path> --out <new-plan.json>` compares the
+editable project with a complete, fresh SIMATIC SD export of the selected device. Repeat `--screen`
+to restrict the plan to particular screens. Run `check` on the editable project first for source preflight.
+The command writes a review file. Open it with **Review
+import plan** in the desktop app. The app reads the input files again at approval and requires a
+confirmation that the export is complete and fresh, plus a separate replacement choice for each
+existing screen. A detected responsive grid blocks replacement
+because its layout does not survive the export.
+
+After approval, the app creates a new handoff folder with `approved/`, any required `backup/`, an
+empty `workspace/` and `instructions.txt`. The backup stores the exact target packages from the
+reviewed export. For a replacement, export the current screen into the new workspace to map the
+exact TIA row, then follow the instructions to copy the approved package and import that row.
+
 **Getting files into TIA Portal.** The app writes a new, empty VCI folder that the user imports by hand. Direct import
 through Openness follows for the kinds of object that pass a live test. Deifinu never saves the TIA Portal project after
 an import.

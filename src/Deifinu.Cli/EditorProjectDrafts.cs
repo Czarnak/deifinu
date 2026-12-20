@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Deifinu.Contracts.Protocol;
-using static Deifinu.Cli.EditorProject;
+using static Deifinu.Core.Editor.EditorProject;
 using static Deifinu.Cli.ScreenFileCommands;
 
 namespace Deifinu.Cli;

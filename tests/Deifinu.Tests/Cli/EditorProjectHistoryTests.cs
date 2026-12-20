@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
-using Deifinu.Cli;
+using Deifinu.Core.Editor;
 using Xunit;
 
 namespace Deifinu.Tests.Cli;
