@@ -10,7 +10,7 @@ using static Deifinu.Cli.ScreenFileCommands;
 
 namespace Deifinu.Cli;
 
-internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspaceStore workspaces)
+internal sealed partial class EditorProjectCommands(TextWriter output, TemporaryWorkspaceStore workspaces)
 {
     private const string SourcePrefix = "source/";
     private const int MaximumDiffLines = 100;
@@ -216,8 +216,26 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 );
             }
 
+            var contentOperations = operations.EnumerateArray().Where(IsContentOperation).ToArray();
+            if (contentOperations.Length > 0 && contentOperations.Length == operations.GetArrayLength())
+            {
+                if (expectation is not null)
+                    return Fail("invalid_batch", "ExpectHash requires a screen batch.");
+
+                var content = PlanContent(project, contentOperations, []);
+                if (content.Diagnostics.Any(issue => issue.Severity == "error"))
+                    return Report(Failure, diagnostics: content.Diagnostics);
+                var contentChanges = content.Changes.ToList();
+                UpdateContentManifest(project, content, contentChanges);
+                CommitEdit(project, transaction, contentChanges, content.Guards, options.DryRun);
+                return Report(Success, SourceChanges(contentChanges), content.Diagnostics, new { dryRun = options.DryRun });
+            }
+
             if (!IsValidBatch(batch))
                 return Fail("invalid_batch", "Supply a screen name for the object edit batch.");
+
+            if (contentOperations.Length > 0)
+                operations = JsonSerializer.SerializeToElement(operations.EnumerateArray().Where(operation => !IsContentOperation(operation)));
 
             var selected = batch.GetProperty("screen").GetString()!;
             var target = project.FindScreen(selected);
@@ -262,20 +280,6 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 return Fail("editor_failed", "The CLI editor returned an invalid response.");
             }
 
-            var missingReferences = CheckEditReferences(
-                    project,
-                    target,
-                    operations,
-                    result.PastedTags ?? [],
-                    result.SeriesTags ?? [],
-                    result.FaceplateBindings ?? []
-                )
-                .ToArray();
-            if (missingReferences.Length > 0)
-            {
-                return Report(Failure, diagnostics: missingReferences);
-            }
-
             var changes = new List<EditorProjectChange>();
             var guards = new List<EditorProjectGuard>
             {
@@ -316,7 +320,16 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
             AddFile(fontPath, files.FontLibrary, fontLibrary);
             AddFile(triggerPath, files.TriggerModule, triggerModule);
 
-            var changed = SourceChanges(changes);
+            var diagnostics = result.Diagnostics;
+            ContentPlan? contentPlan = null;
+            if (contentOperations.Length > 0)
+            {
+                contentPlan = PlanContent(project, contentOperations, changes, files.Stem + EventSuffix);
+                diagnostics = [.. diagnostics, .. contentPlan.Diagnostics];
+                if (diagnostics.Any(issue => issue.Severity == "error"))
+                    return Report(Failure, diagnostics: diagnostics);
+            }
+
             if (changes.Count > 0)
             {
                 var newFiles = changes
@@ -345,15 +358,46 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                         )
                     )
                 );
-                CommitEdit(project, transaction, changes, guards, options.DryRun);
             }
 
-            hash = Fingerprint(source.Bytes, library?.Bytes, eventModule?.Bytes);
-            var requiresScreenReplacement = changed.Length != 0 && !project.IsDraft(target);
+            if (contentPlan is not null)
+            {
+                UpdateContentManifest(project, contentPlan, changes);
+                MergeContentChanges(changes, contentPlan.Changes);
+                guards.AddRange(contentPlan.Guards.Where(guard =>
+                    !guards.Any(existing => existing.Path == guard.Path)
+                    && !changes.Any(change => change.Path == guard.Path)));
+            }
+
+            var pending = contentPlan?.Changes.Count > 0
+                ? changes.ToDictionary(change => change.Path, change => change.After, StringComparer.Ordinal)
+                : null;
+            var referenceProject = pending is null ? project : EditorProject.Open(project.Root, pending);
+            var missingReferences = CheckEditReferences(
+                    referenceProject,
+                    target,
+                    operations,
+                    result.PastedTags ?? [],
+                    result.SeriesTags ?? [],
+                    result.FaceplateBindings ?? [],
+                    pending,
+                    contentPlan?.EventImports
+                )
+                .ToArray();
+            if (missingReferences.Length > 0)
+                return Report(Failure, diagnostics: [.. diagnostics, .. missingReferences]);
+
+            CommitEdit(project, transaction, changes, guards, options.DryRun);
+
+            var changed = SourceChanges(changes);
+            var eventPath = files.Stem + EventSuffix;
+            var finalEvent = changes.FirstOrDefault(change => change.Path == eventPath);
+            hash = Fingerprint(source.Bytes, library?.Bytes, finalEvent is null ? eventModule?.Bytes : finalEvent.After);
+            var requiresScreenReplacement = changed.Any(path => IsScreenFile(target, path)) && !project.IsDraft(target);
             return Report(
                 Success,
                 changed,
-                result.Diagnostics,
+                diagnostics,
                 result.SeriesPreview is { Length: > 0 } seriesPreview
                     ? new
                     {
@@ -648,9 +692,11 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
         if (changes.Count == 0 || dryRun)
             return;
 
+        var written = changes.Select(change => change.Path).ToHashSet(StringComparer.Ordinal);
+        var unchanged = guards.Where(guard => !written.Contains(guard.Path)).ToArray();
         transaction.Commit(
-            [.. changes, EditorProjectHistory.Record(project, changes, guards)],
-            guards
+            [.. changes, EditorProjectHistory.Record(project, changes, unchanged)],
+            unchanged
         );
     }
 
@@ -745,7 +791,9 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
         JsonElement operations,
         IReadOnlyList<ClipboardTagReference> pastedTags,
         IReadOnlyList<ClipboardTagReference> seriesTags,
-        IReadOnlyList<FaceplateInterfaceBinding> faceplateBindings
+        IReadOnlyList<FaceplateInterfaceBinding> faceplateBindings,
+        IReadOnlyDictionary<string, byte[]?>? pending,
+        IReadOnlyDictionary<string, string>? eventImports
     )
     {
         VciWorkspace? workspace = null;
@@ -776,6 +824,22 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
                 )
                 {
                     yield return TagNotFound(target, item, "tag", tag);
+                }
+                else if (actionKind == "script"
+                    && action.TryGetProperty("imports", out var imports)
+                    && imports.ValueKind == JsonValueKind.Array)
+                {
+                    LoadWorkspace();
+                    foreach (var import in imports.EnumerateArray())
+                    {
+                        var alias = ReadString(import, "alias");
+                        var module = (alias is null ? null : eventImports?.GetValueOrDefault(alias))
+                            ?? ReadString(import, "module");
+                        if (module is not null
+                            && (workspace is null || !EditorProjectInventory.HasScript(workspace, device, module)))
+                            yield return Missing("script", "imports", module, item,
+                                $"Choose a unique global script named '{module}' on the screen's device.");
+                    }
                 }
                 continue;
             }
@@ -902,7 +966,7 @@ internal sealed class EditorProjectCommands(TextWriter output, TemporaryWorkspac
 
         void LoadWorkspace()
         {
-            workspace ??= project.ReadWorkspace();
+            workspace ??= project.ReadWorkspace(pending);
             device ??= workspace
                 ?.Screens.FirstOrDefault(screen =>
                     screen.Screen.Path.Equals(target.SourcePath, StringComparison.OrdinalIgnoreCase)

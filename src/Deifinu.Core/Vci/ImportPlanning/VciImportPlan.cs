@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using YamlDotNet.RepresentationModel;
 
 namespace Deifinu.Core.Vci.ImportPlanning;
@@ -199,6 +200,23 @@ public sealed record VciImportScreenPlan(
     IReadOnlyList<string> ChangedTargetFiles
 );
 
+public sealed record VciImportAssetStamp(
+    string Kind,
+    string Name,
+    string SourcePath,
+    IReadOnlyList<VciImportFileVersion> Files
+);
+
+public sealed record VciImportAssetPlan(
+    VciImportAssetStamp Edited,
+    VciImportAssetStamp? Baseline,
+    VciImportAssetStamp? Target,
+    bool ReplaceRequested,
+    VciImportScreenAction Action,
+    IReadOnlyList<VciImportDiagnostic> Diagnostics,
+    IReadOnlyList<string> Changes
+);
+
 /// <summary>A read-only proposal. Its identity does not authorize an export or import.</summary>
 public sealed record VciImportPlan(
     int Version,
@@ -207,13 +225,18 @@ public sealed record VciImportPlan(
     string TargetIdentity,
     string DevicePath,
     IReadOnlyList<VciImportScreenPlan> Screens,
-    IReadOnlyList<VciImportDiagnostic> Diagnostics
+    IReadOnlyList<VciImportDiagnostic> Diagnostics,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        IReadOnlyList<VciImportAssetPlan>? Assets = null
 )
 {
     public bool CanApprove =>
         Diagnostics.Count == 0
-        && Screens.Count > 0
+        && (Screens.Count > 0 || Assets is { Count: > 0 })
         && Screens.All(screen =>
             screen.Action is VciImportScreenAction.Create or VciImportScreenAction.Replace
-        );
+        )
+        && (Assets?.All(asset =>
+                asset.Action is VciImportScreenAction.Create or VciImportScreenAction.Replace
+            ) ?? true);
 }

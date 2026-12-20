@@ -87,6 +87,33 @@ Use `--dry-run` to review `data.seriesPreview`. The preview shows each generated
 offset and tag assignment. The new tag names must match unique captured tags on the screen's
 device. One `edit undo` restores the screen before the series.
 
+## Edit global scripts
+
+Use `project inspect Lab.deifinu --kind scripts` to find script metadata paths. A new
+module is created as paired SIMATIC SD YAML and JavaScript files under the selected
+device's `Scripts` folder. This batch creates a module and calls it from a button
+on the same device.
+
+```json
+{
+  "screen": "Pumps",
+  "operations": [
+    { "op": "createGlobalScript", "directory": "source/PC station/DF_RT/Scripts",
+      "name": "PumpActions", "source": "export function readMode() { return 1; }" },
+    { "op": "setEvent", "item": "Start", "event": "Tapped",
+      "action": { "kind": "script", "script": "pumpActions.readMode();",
+        "imports": [{ "module": "PumpActions", "alias": "pumpActions" }] } }
+  ]
+}
+```
+
+Use `setGlobalScript` with `path` and `source` to edit the module.
+Use `renameGlobalFunction` with `path`, `from`, and `to` to update statically resolved
+references. Review the warnings for references that need a manual edit. A script-only batch
+can omit `screen`. Use `renameGlobalScript` with `path` and `name`, or `deleteGlobalScript`
+with `path`, for scripts that were created locally and are still absent from TIA.
+Open a fresh TIA capture before making further file-level edits after a manual import.
+
 ## Prepare a TIA handoff
 
 In the desktop editor, open **Export to TIA** from a saved project, choose a fresh target
@@ -94,7 +121,7 @@ export, select the HMI device, and open **Review import plan**. The same panel c
 fresh export after import. The browser editor can compare its working project with a fresh
 export folder and download the editable ZIP for desktop approval.
 
-1. Export all screens on the intended TIA device to a fresh SIMATIC SD folder. The `--device` path is
+1. Export the intended TIA device's complete SIMATIC SD source to a fresh folder. The `--device` path is
    the folder prefix in that export, such as `PC station/DF_RT`.
 2. Run the preflight and write a review file.
 
@@ -105,10 +132,10 @@ export folder and download the editable ZIP for desktop approval.
    ```
 
 3. Give the operator the plan file and the intended change. The operator opens **Review import
-   plan** in Deifinu, confirms the fresh export, and explicitly chooses any existing screens to
+   plan** in Deifinu, confirms the fresh export, and explicitly chooses existing items to
    replace. Only approval in the desktop app creates the handoff folder.
 4. The operator follows `instructions.txt` in the handoff to transfer the approved files and import
-   them in TIA Portal. Export those screens again from the same device for verification.
+   them in TIA Portal. Export the imported items again from the same device for verification.
 
    ```powershell
    deifinu-cli tia verify .\approved-handoff --target-export .\fresh-after-import
@@ -116,3 +143,4 @@ export folder and download the editable ZIP for desktop approval.
 
 Inspect verification differences before the operator saves the TIA project. For a direct comparison
 of two retained files, use `tia verify <expected.screen.hmi.yml> --actual <fresh.screen.hmi.yml>`.
+Omit `--screen` from the plan to include changed global scripts.

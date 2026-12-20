@@ -97,7 +97,11 @@ internal sealed class EditorProjectTransaction : IDisposable
         var paths = ResolveTargets(items, views);
         var guarded = (guards ?? [])
             .Select(guard =>
-                (guard.Path, Target: ResolveTarget(guard.Path, views), Hash: Hash(guard.Expected))
+                (guard.Path,
+                    Target: EditorProject.IsFaceplateDefinitionPath(guard.Path)
+                        ? EditorProjectPaths.Resolve(_root, guard.Path)
+                        : ResolveTarget(guard.Path, views),
+                    Hash: Hash(guard.Expected))
             )
             .Concat(
                 (snapshotVersions ?? new Dictionary<string, string>()).Select(file =>

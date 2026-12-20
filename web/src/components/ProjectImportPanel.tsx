@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { entriesFromFileList, type OpenedBundle } from "../bundle";
-import { compareProjectScreen } from "../editor/projectImportComparison";
+import { compareProjectScreen, compareProjectScript, projectScriptsForComparison } from "../editor/projectImportComparison";
 import type { ProjectSnapshot } from "../editor/projectFiles";
 import { screenSuffix } from "../editor/projectScreenLifecycle";
 import { verifyScreenImport, type ScreenVerificationDifference, type ScreenVerificationFiles } from "../editor/verifyScreenImport";
@@ -8,13 +8,16 @@ import type { HostTransport } from "../transport";
 
 interface ImportTarget { targetId: string; devices: readonly string[] }
 interface Handoff { handoffId: string; name: string }
+interface ComparisonItem { sourcePath: string; name: string }
+interface ComparisonAsset extends ComparisonItem { kind: "script" | "tags" }
 interface Comparison {
   comparisonId: string;
-  screens: readonly { sourcePath: string; name: string }[];
+  screens: readonly ComparisonItem[];
+  assets?: readonly ComparisonAsset[];
 }
-interface ScreenPair {
-  expected: ScreenVerificationFiles | null;
-  actual: ScreenVerificationFiles | null;
+interface ComparisonPair {
+  expected?: ScreenVerificationFiles | null;
+  actual?: ScreenVerificationFiles | null;
   diagnostics: readonly ComparisonIssue[];
   canCompare: boolean;
 }
@@ -39,12 +42,14 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
   const [device, setDevice] = useState("");
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const [comparison, setComparison] = useState<Comparison | null>(null);
-  const [comparisonScreen, setComparisonScreen] = useState("");
-  const [workingScreen, setWorkingScreen] = useState("");
+  const [comparisonItem, setComparisonItem] = useState("");
+  const [workingItem, setWorkingItem] = useState("");
   const [result, setResult] = useState<ComparisonResult | null>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const workingScreens = bundle.screens.filter(({ sourcePath }) => sourcePath.toLowerCase().endsWith(screenSuffix));
-  const workingPath = workingScreen || workingScreens[0]?.sourcePath || "";
+  const workingScripts = nativeSessionId ? [] : projectScriptsForComparison(bundle.entries);
+  const workingPath = [...workingScreens, ...workingScripts].some(({ sourcePath }) => sourcePath === workingItem)
+    ? workingItem : workingScreens[0]?.sourcePath ?? workingScripts[0]?.sourcePath ?? "";
 
   function chooseTarget(sessionId: string) {
     run(async () => {
@@ -70,16 +75,17 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
   }
 
   async function readComparison(selection: Comparison, sourcePath: string) {
-    setComparisonScreen(sourcePath);
+    setComparisonItem(sourcePath);
     setResult(null);
     if (!sourcePath) return;
-    const pair = await transport.request<ScreenPair>("host.editor.readImportComparison", {
+    const pair = await transport.request<ComparisonPair>("host.editor.readImportComparison", {
       comparisonId: selection.comparisonId, sourcePath,
     });
     const differences = [...pair.diagnostics];
-    const verified = pair.canCompare && pair.expected ? verifyScreenImport(pair.expected, pair.actual) : undefined;
+    const verified = pair.canCompare && pair.expected ? verifyScreenImport(pair.expected, pair.actual ?? null) : undefined;
+    const isAsset = selection.assets?.some((asset) => asset.sourcePath === sourcePath) === true;
     if (verified) differences.push(...verified.differences);
-    setResult({ equal: verified?.equal === true && !differences.length, differences });
+    setResult({ equal: pair.canCompare && (isAsset || verified?.equal === true) && differences.length === 0, differences });
   }
 
   function chooseComparison() {
@@ -88,7 +94,7 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
         "host.editor.pickImportComparison", handoff ? { handoffId: handoff.handoffId } : undefined, pickerTimeout);
       if (!picked) return;
       setComparison(picked);
-      await readComparison(picked, picked.screens[0]?.sourcePath ?? "");
+      await readComparison(picked, picked.screens[0]?.sourcePath ?? picked.assets?.[0]?.sourcePath ?? "");
     });
   }
 
@@ -111,20 +117,20 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
         {handoff && <p role="status">Approved handoff saved to {handoff.name}. Follow its import instructions in TIA.</p>}
         <div className="project-actions">
           <button type="button" disabled={busy} onClick={chooseComparison}>Compare fresh export after import</button>
-          {comparison && <label>Approved screen <select disabled={busy} value={comparisonScreen}
+          {comparison && <label>Approved item <select disabled={busy} value={comparisonItem}
             onChange={(event) => {
               const path = event.currentTarget.value;
               run(() => readComparison(comparison, path));
             }}>
-            {comparison.screens.map(({ sourcePath, name }) => <option key={sourcePath} value={sourcePath}>{name}</option>)}
+            <ComparisonOptions screens={comparison.screens} assets={comparison.assets ?? []} />
           </select></label>}
         </div>
       </> : <>
         <p>Download the project ZIP to open its import review in the desktop app.</p>
         <div className="project-actions">
-          <label>Project screen <select value={workingPath} disabled={busy || !workingScreens.length}
-            onChange={(event) => { setWorkingScreen(event.currentTarget.value); setResult(null); }}>
-            {workingScreens.map(({ sourcePath, name }) => <option key={sourcePath} value={sourcePath}>{name}</option>)}
+          <label>Project item <select value={workingPath} disabled={busy || !workingPath}
+            onChange={(event) => { setWorkingItem(event.currentTarget.value); setResult(null); }}>
+            <ComparisonOptions screens={workingScreens} assets={workingScripts} />
           </select></label>
           <button type="button" disabled={busy || !workingPath} onClick={() => folderInput.current?.click()}>
             Compare with fresh export folder
@@ -135,7 +141,8 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
             event.currentTarget.value = "";
             if (entries) run(async () => {
               setResult(null);
-              setResult(await compareProjectScreen(bundle, workingPath, entries));
+              const isScript = workingScripts.some(({ sourcePath }) => sourcePath === workingPath);
+              setResult(await (isScript ? compareProjectScript : compareProjectScreen)(bundle, workingPath, entries));
             });
           }} />
         </div>
@@ -155,4 +162,19 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
       </section>}
     </section>
   );
+}
+
+function ComparisonOptions({ screens, assets }: {
+  screens: readonly ComparisonItem[];
+  assets: readonly ComparisonAsset[];
+}) {
+  const options = (items: readonly ComparisonItem[]) => items.map(({ sourcePath, name }) =>
+    <option title={sourcePath} key={sourcePath} value={sourcePath}>{name}</option>);
+  const scripts = assets.filter(({ kind }) => kind === "script");
+  const tags = assets.filter(({ kind }) => kind === "tags");
+  return <>
+    {screens.length > 0 && <optgroup label="Screens">{options(screens)}</optgroup>}
+    {scripts.length > 0 && <optgroup label="Global scripts">{options(scripts)}</optgroup>}
+    {tags.length > 0 && <optgroup label="Internal tag tables">{options(tags)}</optgroup>}
+  </>;
 }

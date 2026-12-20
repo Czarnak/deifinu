@@ -24,7 +24,7 @@
       <TextBlock
         Margin="0,6,0,8"
         TextWrapping="Wrap"
-        Text="Confirm each existing screen the import will replace. After approval, Deifinu writes the packages for you to import manually in TIA Portal."
+        Text="Confirm each replacement. After approval, Deifinu writes the packages for you to import manually in TIA Portal."
       />
       <Grid>
         <Grid.ColumnDefinitions>
@@ -63,7 +63,7 @@
         x:Name="ScreenList"
         Grid.Row="1"
         Margin="0,0,0,12"
-        AutomationProperties.Name="Screens in this plan"
+        AutomationProperties.Name="Items in this plan"
         HorizontalContentAlignment="Stretch"
         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
         VirtualizingStackPanel.VirtualizationMode="Recycling"
@@ -82,7 +82,7 @@
               <TextBlock Margin="0,3,0,0" Text="{Binding Details}" TextWrapping="Wrap" />
               <CheckBox
                 Margin="0,8,0,0"
-                Content="Replace this screen"
+                Content="{Binding ReplaceCaption}"
                 Visibility="{Binding ReplaceVisibility}"
                 AutomationProperties.Name="{Binding ReplaceLabel}"
                 IsEnabled="{Binding CanReplace}"

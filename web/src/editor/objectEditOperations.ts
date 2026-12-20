@@ -13,8 +13,13 @@ interface ItemTarget {
   layer?: string;
 }
 
+export interface EventScriptImport {
+  module: string;
+  alias: string;
+}
+
 export type EventAction =
-  | { kind: "script"; script: string }
+  | { kind: "script"; script: string; imports?: readonly EventScriptImport[] }
   | { kind: "changeScreen"; screen: string }
   | { kind: "setTag"; tag: string; value: EditValue }
   | { kind: "existing"; functionName: string };
@@ -72,13 +77,20 @@ function isSetValue(value: unknown): value is EditValue | readonly string[] {
     (Array.isArray(value) && value.every((part) => typeof part === "string"));
 }
 
+function isEventScriptImport(value: unknown): value is EventScriptImport {
+  return isRecord(value) && isName(value.module) && !/[\p{Cc}]/u.test(value.module) && typeof value.alias === "string" &&
+    /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u.test(value.alias);
+}
+
 function isEventAction(value: unknown): value is EventAction {
   if (!isRecord(value)) return false;
   switch (value.kind) {
     case "changeScreen": return isName(value.screen);
     case "setTag": return isName(value.tag) && (typeof value.value === "string" || typeof value.value === "boolean"
       || (typeof value.value === "number" && Number.isFinite(value.value)));
-    case "script": return typeof value.script === "string";
+    case "script": return typeof value.script === "string" && (value.imports === undefined ||
+      (Array.isArray(value.imports) && value.imports.every(isEventScriptImport) &&
+        new Set(value.imports.map(({ alias }) => alias)).size === value.imports.length));
     case "existing": return isName(value.functionName);
     default: return false;
   }

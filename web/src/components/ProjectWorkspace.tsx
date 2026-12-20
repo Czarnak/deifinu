@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } fro
 import { entriesFromFileList, readBundle } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
 import { createNativeProject, pickNativeProject } from "../editor/nativeProject";
+import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
+import { planProjectGlobalScriptEdit } from "../editor/projectContentEdits";
 import {
   invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, type ProjectChange, type ProjectSnapshot,
 } from "../editor/projectFiles";
@@ -13,13 +15,14 @@ import {
 } from "../editor/projectStorage";
 import { planProjectScreenChange, type ProjectScreenCommand } from "../editor/projectScreens";
 import { planProjectScreenEdits, previewProjectScreenSeries } from "../editor/projectScreenEdits";
-import { recordAuthoredProjectScript } from "../editor/projectScripts";
+import { recordAuthoredGlobalScript, recordAuthoredProjectScript } from "../editor/projectScripts";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { errorMessage } from "../errorMessage";
 import type { ScreenView } from "../generated/types";
 import type { BundleState } from "../store";
 import type { HostTransport } from "../transport";
 import { BundleView } from "./BundleView";
+import { ProjectGlobalScripts } from "./ProjectGlobalScripts";
 import { ProjectImportPanel } from "./ProjectImportPanel";
 import { ProjectProblems } from "./ProjectProblems";
 import { ProjectScreenEditor } from "./ProjectScreenEditor";
@@ -72,7 +75,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const active = useRef(false);
   const [project, setProject] = useState<OpenProject | null>(null);
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<"edit" | "run" | "problems" | "export">("edit");
+  const [panel, setPanel] = useState<"edit" | "run" | "scripts" | "problems" | "export">("edit");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
@@ -202,6 +205,21 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       onDone?.();
     });
   }
+  function editGlobalScript(
+    current: OpenProject, operation: GlobalScriptOperation,
+    done: (notices: readonly { message: string; path?: string }[]) => void,
+  ): void {
+    run(async () => {
+      const before = current.preview.status === "ready" ? current.preview.bundle.scriptCatalog : undefined;
+      const result = await planProjectGlobalScriptEdit(projectEntries(current.snapshot, current.changes), operation);
+      await applyEdit(current, result.edits, current.selected, (rendered) => {
+        if (before && rendered.status === "ready" && operation.op !== "deleteGlobalScript") {
+          recordAuthoredGlobalScript(current.snapshot.recoveryKey, result.sources, before, rendered.bundle.scriptCatalog, operation);
+        }
+      });
+      done(result.diagnostics);
+    });
+  }
 
   function setProjectName(event: FormEvent<HTMLFormElement>, current: OpenProject): void {
     event.preventDefault();
@@ -284,15 +302,15 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
           <div className="project-actions" aria-label="Project actions">
             <strong>{projectName}</strong>
             {dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
-            {editorWide && (
-              <>
-                <button type="button" disabled={busy || Boolean(project.recovery)} onClick={() => setPanel(panel === "edit" ? "run" : "edit")}>
-                  {panel === "edit" ? "Inspect and run" : "Edit screens"}
-                </button>
-                <button type="button" disabled={busy || !project.undo.length} onClick={() => undoLast(project)}>Undo</button>
-              </>
-            )}
+            {editorWide && <button type="button" disabled={busy || Boolean(project.recovery)}
+              onClick={() => setPanel(panel === "run" ? "edit" : "run")}>
+              {panel === "run" ? "Edit screens" : "Inspect and run"}
+            </button>}
+            {(editorWide || panel === "scripts") && <button type="button" disabled={busy || !project.undo.length}
+              onClick={() => undoLast(project)}>Undo</button>}
             {project.preview.status === "ready" && !project.recovery && <>
+              <button type="button" disabled={busy} aria-pressed={panel === "scripts"}
+                onClick={() => setPanel(panel === "scripts" ? "edit" : "scripts")}>Global scripts</button>
               <button type="button" disabled={busy} aria-pressed={panel === "problems"}
                 onClick={() => setPanel(panel === "problems" ? "edit" : "problems")}>Problems</button>
               <button type="button" disabled={busy} aria-pressed={panel === "export"}
@@ -332,7 +350,10 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
               </div>
             </div>
           )}
-          {panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
+          {panel === "scripts" && project.preview.status === "ready" && !project.recovery ? (
+            <ProjectGlobalScripts snapshot={project.snapshot} changes={project.changes} busy={busy}
+              onApply={(operation, done) => editGlobalScript(project, operation, done)} />
+          ) : panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectProblems bundle={project.preview.bundle} />
           ) : panel === "export" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectImportPanel transport={transport} bundle={project.preview.bundle} snapshot={project.snapshot}

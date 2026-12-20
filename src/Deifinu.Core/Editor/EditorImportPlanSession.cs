@@ -34,16 +34,19 @@ internal sealed class EditorImportPlanSession
 
     private readonly Dictionary<string, VciScreenPackage> _edited;
     private readonly Dictionary<string, VciScreenPackage> _targets;
+    private readonly EditorImportAssetSet _assets;
 
     private EditorImportPlanSession(
         EditorImportPlanDocument document,
         Dictionary<string, VciScreenPackage> edited,
-        Dictionary<string, VciScreenPackage> targets
+        Dictionary<string, VciScreenPackage> targets,
+        EditorImportAssetSet assets
     )
     {
         Document = document;
         _edited = edited;
         _targets = targets;
+        _assets = assets;
     }
 
     public EditorImportPlanDocument Document { get; }
@@ -125,7 +128,7 @@ internal sealed class EditorImportPlanSession
         var project = EditorProject.Open(root);
         var workspace = project.ReadWorkspace()
             ?? throw new InvalidDataException(
-                "The editable project has no retained VCI screen files."
+                "The editable project has no retained VCI source files."
             );
         var target = VciWorkspaceReader.Read(export);
         if (!target.DevicePaths.Contains(device, StringComparer.Ordinal))
@@ -232,21 +235,45 @@ internal sealed class EditorImportPlanSession
             device,
             targetPackages.Values.Select(VciImportScreenStamp.FromExport).ToArray()
         );
-        var initial = VciImportPlanner.Plan(root, candidates, targetStamp);
+        var assets = request.Screens.Length == 0
+            ? EditorImportAssets.Plan(project, workspace, baseline, target, device, null)
+            : EditorImportAssetSet.Empty;
+        var initial = WithAssets(VciImportPlanner.Plan(root, candidates, targetStamp), assets);
         if (reviewId is not null && initial.PlanId != reviewId)
             throw new InvalidDataException(
                 "The edited project or target export changed. Prepare a new import plan."
             );
-        var plan = replacements is null
-            ? initial
-            : VciImportPlanner.Plan(root, candidates, targetStamp, replacements);
+        var plan = initial;
+        if (replacements is not null)
+        {
+            if (assets.Rows.Count != 0)
+                assets = EditorImportAssets.Plan(project, workspace, baseline, target, device, replacements);
+            plan = WithAssets(
+                VciImportPlanner.Plan(root, candidates, targetStamp,
+                    replacements.Where(path => !assets.Selects(path)).ToArray()),
+                assets
+            );
+        }
         var session = new EditorImportPlanSession(
             new(Version, normalized, plan),
             packages,
-            targetPackages
+            targetPackages,
+            assets
         );
         return (session, approvedDestination is null ? null : session.Publish(approvedDestination));
     }
+
+    private static VciImportPlan WithAssets(VciImportPlan plan, EditorImportAssetSet assets) =>
+        assets.Rows.Count == 0
+            ? plan
+            : plan with
+            {
+                PlanId = VciImportFileHashes.Digest(
+                    JsonSerializer.SerializeToUtf8Bytes(new { plan.PlanId, assets.Rows }, Json)
+                ),
+                Diagnostics = plan.Diagnostics.Where(issue => issue.Code != "no_screens_to_import").ToArray(),
+                Assets = assets.Rows,
+            };
 
     public static EditorImportPlanSession Refresh(EditorImportPlanDocument requested)
     {
@@ -282,7 +309,7 @@ internal sealed class EditorImportPlanSession
         var plan = Document.Review;
         if (!plan.CanApprove)
             throw new InvalidDataException(
-                "Resolve all blockers and approve each screen that will be replaced."
+                "Resolve all blockers and approve each item that will be replaced."
             );
         var destination = EditorProjectPaths.FullPath(requestedDestination);
         RequireOutsideInputs(destination);
@@ -295,18 +322,15 @@ internal sealed class EditorImportPlanSession
                 "The parent of the VCI handoff folder must already exist."
             );
 
-        foreach (var screen in plan.Screens)
+        foreach (var file in plan.Screens.SelectMany(screen => screen.Edited.PackageFiles())
+            .Concat((plan.Assets ?? []).SelectMany(asset => asset.Edited.Files))
+            .Where(file => file.Sha256 is not null))
         {
-            foreach (
-                var file in screen.Edited.PackageFiles().Where(file => file.Sha256 is not null)
-            )
-            {
-                var final = EditorProjectPaths.Resolve(destination, "workspace/" + file.Path);
-                if (final.Length >= 256)
-                    throw new IOException(
-                        "The destination would exceed TIA’s VCI path limit. Choose a shorter location."
-                    );
-            }
+            var final = EditorProjectPaths.Resolve(destination, "workspace/" + file.Path);
+            if (final.Length >= 256)
+                throw new IOException(
+                    "The destination would exceed TIA’s VCI path limit. Choose a shorter location."
+                );
         }
 
         var planBytes = Encoding.UTF8.GetBytes(ProtocolJson.Serialize(plan));
@@ -324,6 +348,12 @@ internal sealed class EditorImportPlanSession
                 WritePackage(stage, "approved", screen.Edited, _edited[screen.Edited.SourcePath]);
                 if (screen.Target is { } target)
                     WritePackage(stage, "backup", target, _targets[target.SourcePath]);
+            }
+            foreach (var asset in plan.Assets ?? [])
+            {
+                _assets.Edited[asset.Edited.SourcePath].Write(stage, "approved");
+                if (asset.Target is { } target)
+                    _assets.Targets[target.SourcePath].Write(stage, "backup");
             }
             File.WriteAllText(
                 EditorProjectPaths.Resolve(stage, "instructions.txt"),
@@ -472,16 +502,16 @@ internal sealed class EditorImportPlanSession
             "2. Check that the open project and device still match the approved target before importing. If any target changed, prepare a new plan."
         );
         text.AppendLine(
-            "3. For each replacement, export the exact existing screen into this new workspace to establish a mapping. If its package differs from backup, stop and prepare a new plan."
+            "3. For each replacement, export the exact existing item into this new workspace to establish a mapping. If its package differs from backup, stop and prepare a new plan."
         );
         text.AppendLine(
             "4. Copy the complete approved package into the matching path under workspace. Remove only an omitted companion of the exact approved replacement from this new workspace."
         );
         text.AppendLine(
-            "5. For a replacement, select the exact mapped row and choose Import from workspace. For a new screen, drag its exact workspace leaf into the matching TIA screen collection."
+            "5. Import scripts before screens that use them. For a replacement, select the exact mapped row and choose Import from workspace. For a new item, drag its exact workspace leaf into the matching TIA collection."
         );
         text.AppendLine(
-            "6. Review TIA’s import messages and read the screens back before saving the project."
+            "6. Review TIA’s import messages and read the imported items back before saving the project."
         );
         text.AppendLine();
         foreach (var screen in plan.Screens)
@@ -503,6 +533,14 @@ internal sealed class EditorImportPlanSession
                 )
                     text.AppendLine($"  Omit workspace/{omitted.Second.Path}");
             }
+        }
+        foreach (var asset in plan.Assets ?? [])
+        {
+            text.AppendLine($"{asset.Action} {asset.Edited.SourcePath}");
+            foreach (var file in asset.Edited.Files)
+                text.AppendLine($"  approved/{file.Path}");
+            foreach (var file in asset.Target?.Files ?? [])
+                text.AppendLine($"  backup/{file.Path}");
         }
         return text.ToString();
     }

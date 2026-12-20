@@ -1,8 +1,9 @@
-import { parse } from "acorn";
+import { parse, type Program } from "acorn";
+import { full } from "acorn-walk";
 import { isMap, isScalar, type YAMLMap } from "yaml";
 import { getItemDescription } from "./catalogue";
 import { eventActionBody, functionListMarker } from "./eventActions";
-import type { EventAction } from "./objectEditOperations";
+import type { EventAction, EventScriptImport } from "./objectEditOperations";
 import { entry, mapAt, reject, scalarAt, StructuralYaml } from "./structuralYaml";
 
 export { eventActionBody, readEventExport, type ReadyEventAction } from "./eventActions";
@@ -29,9 +30,71 @@ function readModule(source: string) {
   try {
     return parse(source, { ecmaVersion: "latest", sourceType: "module" });
   } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
+    if (!(error instanceof SyntaxError) && !(error instanceof RangeError)) throw error;
     return reject("invalid_event_script", "The event module would contain invalid JavaScript.", "Script");
   }
+}
+
+function namespaceImports(program: Program): EventScriptImport[] {
+  const imports: EventScriptImport[] = [];
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration" || typeof statement.source.value !== "string") continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier.type === "ImportNamespaceSpecifier") imports.push({ module: statement.source.value, alias: specifier.local.name });
+    }
+  }
+  return imports;
+}
+
+function usedIdentifiers(program: Program): Set<string> {
+  const identifiers = new Set<string>();
+  full(program, (node) => {
+    if (node.type === "Identifier") identifiers.add(node.name);
+    if (node.type === "ImportDeclaration") {
+      for (const specifier of node.specifiers) identifiers.add(specifier.local.name);
+    }
+  });
+  return identifiers;
+}
+
+export function proposeEventScriptImport(
+  module: string, moduleSource: string, body: string, pending: readonly EventScriptImport[],
+): EventScriptImport {
+  const base = `module_${module.replace(/[^\p{ID_Continue}$]/gu, "_")}`;
+  const used = new Set(pending.map(({ alias }) => alias));
+  try {
+    const program = parse(moduleSource, { ecmaVersion: "latest", sourceType: "module" });
+    const retained = namespaceImports(program).find((candidate) => candidate.module === module);
+    if (retained) return retained;
+    for (const identifier of usedIdentifiers(program)) used.add(identifier);
+  } catch { /* The edit checks the exact source before applying. */ }
+  try {
+    const draft = parse(`async function eventBody(item, x, y, modifiers, trigger) {\n${body}\n}`,
+      { ecmaVersion: "latest", sourceType: "module" });
+    for (const identifier of usedIdentifiers(draft)) used.add(identifier);
+  } catch { /* The draft can be incomplete while choosing imports. */ }
+  let alias = base;
+  for (let index = 2; used.has(alias); index++) alias = `${base}_${index}`;
+  return { module, alias };
+}
+
+function addEventImports(source: string, imports: readonly EventScriptImport[], newline: string): string {
+  if (!imports.length) return source;
+  const program = readModule(source);
+  const retained = namespaceImports(program);
+  const used = usedIdentifiers(program);
+  const additions: string[] = [];
+  for (const { module, alias } of imports) {
+    if (retained.some((entry) => entry.module === module && entry.alias === alias)) continue;
+    if (used.has(alias)) return reject("event_import_alias_conflict", `The event module already uses '${alias}'.`, "Script");
+    const quotedModule = JSON.stringify(module).replace(/[\u2028\u2029]/gu,
+      (character) => `\\u${character.charCodeAt(0).toString(16)}`);
+    additions.push(`import * as ${alias} from ${quotedModule};`);
+    used.add(alias);
+  }
+  if (!additions.length) return source;
+  const offset = source.startsWith("\ufeff") ? 1 : 0;
+  return source.slice(0, offset) + additions.join(newline) + newline + source.slice(offset);
 }
 
 export function writeItemEvent(
@@ -101,6 +164,7 @@ export function writeItemEvent(
         declaration.declaration?.type !== "FunctionDeclaration" || declaration.declaration.id?.name !== functionName) {
       return reject("invalid_event_script", "Supply the JavaScript statements for a single handler body.", "Script");
     }
+    if (action.kind === "script" && action.imports) script = addEventImports(script, action.imports, yaml.newline);
     script = yaml.terminated(script) + authored;
     readModule(script);
   }

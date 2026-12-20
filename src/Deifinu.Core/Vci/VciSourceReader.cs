@@ -17,18 +17,24 @@ internal sealed class VciSourceReader
     {
         using var input = File.OpenRead(file);
         var length = input.Length;
-        if (length > MaximumFileBytes || length > _remainingBytes)
-        {
-            throw new IOException(
-                "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
-            );
-        }
+        CheckSize(length);
         var bytes = new byte[(int)length];
         input.ReadExactly(bytes);
         if (input.ReadByte() != -1)
         {
             throw new IOException("A SIMATIC SD source file grew during ingestion.");
         }
+        return Parse(bytes, path, diagnostics);
+    }
+
+    public VciSource Read(byte[] bytes, string path, List<VciDiagnostic> diagnostics)
+    {
+        CheckSize(bytes.Length);
+        return Parse(bytes, path, diagnostics);
+    }
+
+    private VciSource Parse(byte[] bytes, string path, List<VciDiagnostic> diagnostics)
+    {
         _remainingBytes -= bytes.Length;
 
         var libraryMetadata =
@@ -92,6 +98,16 @@ internal sealed class VciSourceReader
         }
 
         return new VciSource(path, bytes, version, directExport, document);
+    }
+
+    private void CheckSize(long length)
+    {
+        if (length > MaximumFileBytes || length > _remainingBytes)
+        {
+            throw new IOException(
+                "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
+            );
+        }
     }
 
     public static YamlNode? Property(YamlMappingNode? mapping, string name) =>

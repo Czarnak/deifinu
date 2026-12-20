@@ -17,6 +17,9 @@ internal static class EditorScriptHost
     public static string ProjectScreenLifecycle(string requestJson) =>
         Invoke("DeifinuEditor.projectScreenLifecycleJson", requestJson);
 
+    public static string EditProjectContent(string requestJson) =>
+        Invoke("DeifinuEditor.editProjectContentJson", requestJson);
+
     public static string CheckImport(string requestJson) =>
         Invoke("DeifinuEditor.checkImportJson", requestJson);
 

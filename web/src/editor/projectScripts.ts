@@ -1,8 +1,10 @@
 import { parse, type FunctionDeclaration, type Program } from "acorn";
 import { analyzeScriptApi, buildScriptApiInventory } from "../scripts/scriptApiInventory";
 import type { ScreenScripts, ScriptCatalog, ScriptDynamization, ScriptEvent, ScriptModule } from "../scripts/scriptCatalog";
+import { compileScriptModule } from "../scripts/compileScriptFactory";
 import { isolatableScriptHandlers } from "../scripts/scriptIsolation";
 import { eventActionBody } from "./eventActions";
+import type { GlobalScriptOperation } from "./globalScriptEdits";
 import type { ScreenEditOperation } from "./screenEdits";
 
 type Binding = ScriptEvent | ScriptDynamization;
@@ -15,13 +17,21 @@ interface AuthoredBinding {
   moduleKind: "event" | "trigger";
   functionName: string;
   source: string;
+  imports?: readonly AuthoredImport[];
+}
+
+interface AuthoredImport {
+  alias: string;
+  module: string;
+  source: string;
 }
 
 interface AuthoredRevision {
   moduleId: string;
   modulePath: string;
-  moduleKind: "event" | "trigger";
+  moduleKind: "event" | "trigger" | "global";
   source: string;
+  moduleName?: string;
 }
 
 interface Authorship {
@@ -42,11 +52,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isRevision(value: unknown): value is AuthoredRevision & Record<string, unknown> {
   return isRecord(value) && typeof value.moduleId === "string" && typeof value.modulePath === "string"
-    && (value.moduleKind === "event" || value.moduleKind === "trigger") && typeof value.source === "string";
+    && (value.moduleKind === "event" || value.moduleKind === "trigger" ||
+      (value.moduleKind === "global" && typeof value.moduleName === "string")) && typeof value.source === "string";
 }
 
 function isBinding(value: unknown): value is AuthoredBinding {
-  return isRevision(value) && typeof value.attachment === "string" && typeof value.functionName === "string";
+  return isRevision(value) && value.moduleKind !== "global" && typeof value.attachment === "string" &&
+    typeof value.functionName === "string" && (value.imports === undefined || Array.isArray(value.imports) &&
+      value.imports.every((item: unknown) => isRecord(item) && typeof item.alias === "string" &&
+        typeof item.module === "string" && typeof item.source === "string"));
 }
 
 function load(key: string): Authorship {
@@ -106,9 +120,9 @@ function bindingModule(catalog: ScriptCatalog, scripts: ScreenScripts, binding: 
     && binding.source === module.functions.get(binding.functionName) ? module : undefined;
 }
 
-function matchesRevision(record: AuthoredRevision, module: ScriptModule): boolean {
+function matchesRevision(record: AuthoredRevision, module: ScriptModule, moduleName?: string): boolean {
   return record.moduleId === module.id && record.modulePath === module.path
-    && record.moduleKind === module.kind && record.source === module.source;
+    && record.moduleKind === module.kind && record.source === module.source && record.moduleName === moduleName;
 }
 
 function parsedModule(source: string): Program | undefined {
@@ -127,6 +141,46 @@ function exactExport(source: string, name: string): FunctionDeclaration | undefi
   const statement = body[0]!;
   const declaration = exportedFunction(statement);
   return statement.start === 0 && statement.end === source.length && declaration?.id?.name === name ? declaration : undefined;
+}
+
+type ScriptImport = Omit<AuthoredImport, "source">;
+
+function namespaceImports(program: Program, source: string): ReadonlyMap<string, AuthoredImport> {
+  const imports = new Map<string, AuthoredImport>();
+  for (const statement of program.body) {
+    if (statement.type !== "ImportDeclaration" || statement.attributes?.length || statement.specifiers.length !== 1) continue;
+    const specifier = statement.specifiers[0];
+    if (specifier?.type === "ImportNamespaceSpecifier" && typeof statement.source.value === "string") {
+      const alias = specifier.local.name;
+      imports.set(alias, { alias, module: statement.source.value, source: source.slice(statement.start, statement.end) });
+    }
+  }
+  return imports;
+}
+
+function claimImports(available: ReadonlyMap<string, AuthoredImport>, claims: readonly ScriptImport[]): AuthoredImport[] | undefined {
+  const exact: AuthoredImport[] = [];
+  for (const { module, alias } of claims) {
+    const statement = available.get(alias);
+    if (statement?.module !== module) return undefined;
+    exact.push(statement);
+  }
+  return exact;
+}
+
+function extendsAuthoredModule(prior: ScriptModule | undefined, next: ScriptModule, program: Program,
+  functionName: string, addedImports: readonly AuthoredImport[]): boolean {
+  if (!prior || next.source.startsWith(prior.source)) return true;
+  const previous = parsedModule(prior.source);
+  if (!previous) return false;
+  const existing = new Set(previous.body.map(({ start, end }) => prior.source.slice(start, end)));
+  const additions = new Set(addedImports.map(({ source }) => source).filter((source) => !existing.has(source)));
+  const base = program.body.filter((statement) => exportedFunction(statement)?.id?.name !== functionName &&
+    !additions.has(next.source.slice(statement.start, statement.end)));
+  return base.length === previous.body.length && base.every(({ start, end }, index) => {
+    const old = previous.body[index]!;
+    return next.source.slice(start, end) === prior.source.slice(old.start, old.end);
+  });
 }
 
 function submittedBody(operation: ScreenEditOperation): string | undefined {
@@ -167,21 +221,127 @@ export function recordAuthoredProjectScript(
   if (!declaration) return;
   const savedBody = binding.source.slice(declaration.body.start + 1, declaration.body.end - 1);
   if (!["\n", "\r\n", "\r"].some((newline) => savedBody === newline + body + newline)) return;
+  const program = parsedModule(module.source);
+  if (!program) return;
+  const claims = operation.op === "setEvent" && operation.action?.kind === "script" ? operation.action.imports ?? [] : [];
+  const imports = claimImports(namespaceImports(program, module.source), claims);
+  if (!imports) return;
 
   const authored = load(recoveryKey);
   const record: AuthoredBinding = {
     attachment: attachment(screenSourcePath, binding), moduleId: module.id, modulePath: module.path,
     moduleKind: "event" in binding ? "event" : "trigger", functionName: binding.functionName, source: binding.source,
+    ...(imports.length > 0 && { imports }),
   };
   const fresh = !prior || authored.revisions.some((version) => matchesRevision(version, prior));
   const revisions = authored.revisions.filter((version) => !matchesRevision(version, module));
-  if (fresh && module.source.length <= maxChars && module.source.startsWith(prior?.source ?? "")) {
+  if (fresh && module.source.length <= maxChars && extendsAuthoredModule(prior, module, program, binding.functionName, imports)) {
     revisions.push({ moduleId: module.id, modulePath: module.path, moduleKind: record.moduleKind, source: module.source });
   }
   store(recoveryKey, {
-    bindings: [...authored.bindings.filter((saved) => !sameBinding(saved, record)), record].slice(-maxBindings),
+    bindings: [...authored.bindings.filter((saved) => !sameBinding(saved, record) ||
+      JSON.stringify(saved.imports) !== JSON.stringify(record.imports)), record].slice(-maxBindings),
     revisions: revisions.slice(-maxRevisions),
   });
+}
+
+/** Record an explicit app create, edit, or rename whose exact resulting JavaScript is in the preview. */
+export function recordAuthoredGlobalScript(recoveryKey: string, claimedSources: Readonly<Record<string, string | null>>,
+  before: ScriptCatalog, after: ScriptCatalog, operation?: GlobalScriptOperation): void {
+  if (!recoveryKey) return;
+  const authored = load(recoveryKey);
+  const revisions = [...authored.revisions];
+  const bindings = [...authored.bindings];
+  const renaming = operation?.op === "renameGlobalFunction" || operation?.op === "renameGlobalScript";
+  const targetPath = operation?.op === "renameGlobalScript" ? operation.path.slice(0, -".hmi.yml".length) + ".hmi.js" : undefined;
+  const oldModule = [...before.globals].find(([, module]) => module.path === targetPath && claimedSources[module.path] === null);
+  for (const [moduleName, module] of after.globals) {
+    if (module.kind !== "global" || after.modules.get(module.id) !== module || !Object.hasOwn(claimedSources, module.path) ||
+      claimedSources[module.path] !== module.source || module.source.length > maxChars || !parsedModule(module.source)) continue;
+    const moved = operation?.op === "renameGlobalScript" && moduleName === operation.name && oldModule &&
+      module.path === operation.path.slice(0, operation.path.lastIndexOf("/") + 1) + `${operation.name}.hmi.js` ? oldModule : undefined;
+    const prior = moved?.[1] ?? before.modules.get(module.id);
+    if ((!moved && prior?.source === module.source) || (!prior && renaming) ||
+      (prior && !authored.revisions.some((record) => matchesRevision(record, prior, moved?.[0] ?? moduleName)))) continue;
+    if (!revisions.some((record) => matchesRevision(record, module, moduleName))) {
+      revisions.push({ moduleId: module.id, modulePath: module.path, moduleKind: "global", moduleName, source: module.source });
+    }
+  }
+  if (renaming) retainRenamedHandlers(before, after, claimedSources, authored, { bindings, revisions },
+    operation.op === "renameGlobalScript" && oldModule ? [oldModule[0], operation.name] : undefined);
+  if (revisions.length !== authored.revisions.length || bindings.length !== authored.bindings.length) {
+    store(recoveryKey, { bindings: bindings.slice(-maxBindings), revisions: revisions.slice(-maxRevisions) });
+  }
+}
+
+function retainRenamedHandlers(before: ScriptCatalog, after: ScriptCatalog,
+  claimedSources: Readonly<Record<string, string | null>>, authored: Authorship, updated: Authorship,
+  renamedModule?: readonly [string, string]): void {
+  for (const [screenPath, scripts] of after.screens) {
+    const prior = before.screens.get(screenPath);
+    if (!prior) continue;
+    for (const module of [scripts.eventModule, scripts.triggerModule]) {
+      if (!module || (module.kind !== "event" && module.kind !== "trigger") ||
+        module.source.length > maxChars || !Object.hasOwn(claimedSources, module.path) ||
+        claimedSources[module.path] !== module.source) continue;
+      const previous = before.modules.get(module.id);
+      if (!previous || !authored.revisions.some((record) => matchesRevision(record, previous))) continue;
+      const program = parsedModule(module.source);
+      const oldProgram = parsedModule(previous.source);
+      if (!program || !oldProgram) continue;
+      const available = namespaceImports(program, module.source);
+      const oldAvailable = namespaceImports(oldProgram, previous.source);
+      for (const record of authored.bindings) {
+        if (record.moduleId !== module.id || record.modulePath !== module.path || record.moduleKind !== module.kind) continue;
+        const find = (catalog: ScriptCatalog, input: ScreenScripts, expected: ScriptModule) =>
+          [...input.events, ...input.dynamizations].filter((binding) => attachment(screenPath, binding) === record.attachment &&
+            binding.functionName === record.functionName && bindingModule(catalog, input, binding) === expected);
+        const old = find(before, prior, previous);
+        const next = find(after, scripts, module);
+        const source = next[0]?.source;
+        if (old.length !== 1 || old[0]?.source !== record.source || next.length !== 1 || !source ||
+          !exactExport(source, record.functionName) || !(record.imports ?? []).every((claim) =>
+            oldAvailable.get(claim.alias)?.source === claim.source && oldAvailable.get(claim.alias)?.module === claim.module)) continue;
+        const imports = claimImports(available, (record.imports ?? []).map(({ alias, module: specifier }) => ({
+          alias, module: renamedModule && specifier === renamedModule[0] ? renamedModule[1] : specifier,
+        })));
+        if (!imports) continue;
+        const replacement = { ...record, source, ...(imports.length > 0 && { imports }) };
+        if (!updated.bindings.some((binding) => sameBinding(binding, replacement) &&
+          JSON.stringify(binding.imports) === JSON.stringify(replacement.imports))) updated.bindings.push(replacement);
+      }
+      if (!updated.revisions.some((record) => matchesRevision(record, module))) {
+        updated.revisions.push({ moduleId: module.id, modulePath: module.path,
+          moduleKind: module.kind, source: module.source });
+      }
+    }
+  }
+}
+
+function authorizeGlobals(catalog: ScriptCatalog, authored: Authorship): Map<string, ScriptModule> {
+  const globals = new Map([...catalog.globals].filter(([name, module]) => module.kind === "global" &&
+    catalog.modules.get(module.id) === module && authored.revisions.some((record) => matchesRevision(record, module, name))));
+  const requirements = new Map<string, readonly string[]>();
+  const resolve = (specifier: string) => globals.get(specifier)?.id;
+  for (const [name, module] of globals) {
+    try {
+      const compiled = compileScriptModule(module.source, resolve, { instrumentAwait: true });
+      if (compiled.dynamicDependencies.length > 0) continue;
+      parse(compiled.source, { ecmaVersion: "latest", sourceType: "module" });
+      requirements.set(name, compiled.dependencies);
+    } catch { /* An unsupported module cannot authorize its callers. */ }
+  }
+  for (;;) {
+    const available = new Set([...globals.values()].map(({ id }) => id));
+    let pruned = false;
+    for (const name of globals.keys()) {
+      if (!requirements.get(name)?.every((id) => available.has(id))) {
+        globals.delete(name);
+        pruned = true;
+      }
+    }
+    if (!pruned) return globals;
+  }
 }
 
 function sameBinding(left: AuthoredBinding, right: AuthoredBinding): boolean {
@@ -193,7 +353,10 @@ export function authorizeProjectScripts(
   catalog: ScriptCatalog, recoveryKey: string,
 ): { catalog: ScriptCatalog; hasUnapproved: boolean } {
   const authored = recoveryKey ? load(recoveryKey) : empty();
-  const candidates = new Map<string, Map<string, string>>();
+  const globals = authorizeGlobals(catalog, authored);
+  const modules = new Map([...globals.values()].map((module) => [module.id, module]));
+  const trustedGlobalPaths = new Set([...globals.values()].map(({ path }) => path));
+  const candidates = new Map<string, Map<string, AuthoredBinding[]>>();
   const retained = new Map<string, { events: ScriptEvent[]; dynamizations: ScriptDynamization[] }>();
   const approvals = new Map<string, AuthoredBinding[]>();
   for (const record of authored.bindings) {
@@ -201,7 +364,8 @@ export function authorizeProjectScripts(
     matches.push(record);
     approvals.set(record.attachment, matches);
   }
-  let hasUnapproved = catalog.diagnostics.length > 0 || catalog.globals.size > 0 ||
+  let hasUnapproved = catalog.diagnostics.some(({ code, path }) => code !== "orphan-script-module" || !trustedGlobalPaths.has(path)) ||
+    catalog.globals.size !== globals.size ||
     [...catalog.faceplates.values()].some((faceplate) => faceplate.module || faceplate.events.length || faceplate.dynamizations?.length);
 
   for (const [screen, scripts] of catalog.screens) {
@@ -218,10 +382,10 @@ export function authorizeProjectScripts(
         attachment: key, moduleId: module.id, modulePath: module.path,
         moduleKind: "event" in binding ? "event" : "trigger", functionName: binding.functionName, source: binding.source,
       };
-      if (!approvals.get(key)?.some((record) => sameBinding(record, expected))
-        || !exactExport(binding.source, binding.functionName)) return false;
-      const functions = candidates.get(module.id) ?? new Map<string, string>();
-      functions.set(binding.functionName, binding.source);
+      const claims = approvals.get(key)?.filter((record) => sameBinding(record, expected));
+      if (!claims?.length || !exactExport(binding.source, binding.functionName)) return false;
+      const functions = candidates.get(module.id) ?? new Map<string, AuthoredBinding[]>();
+      functions.set(binding.functionName, claims);
       candidates.set(module.id, functions);
       return true;
     }
@@ -231,25 +395,51 @@ export function authorizeProjectScripts(
     if (events.length || dynamizations.length) retained.set(screen, { events, dynamizations });
   }
 
-  const modules = new Map<string, ScriptModule>();
   const roles = new Set<string>();
+  for (const module of globals.values()) for (const report of module.api) for (const role of report.roleNames ?? []) roles.add(role);
   for (const [id, module] of catalog.modules) {
+    if (modules.has(id)) continue;
     const claimed = candidates.get(id);
     if (!claimed?.size) {
       hasUnapproved = true;
       continue;
     }
-    const surviving = isolatableScriptHandlers(module, new Set(claimed.keys()));
-    const functions = new Map([...claimed].filter(([name]) => surviving.has(name)));
+    const program = parsedModule(module.source);
+    if (!program) {
+      hasUnapproved = true;
+      continue;
+    }
+    const available = namespaceImports(program, module.source);
+    const bindings = new Map<string, AuthoredBinding>();
+    const byHandler = new Map<string, ReadonlySet<string>>();
+    for (const [name, claims] of claimed) {
+      const verified = claims.find((record) => (record.imports ?? []).every(({ module: specifier, alias, source }) =>
+        globals.has(specifier) && available.get(alias)?.source === source && available.get(alias)?.module === specifier));
+      if (!verified) continue;
+      bindings.set(name, verified);
+      byHandler.set(name, new Set(verified.imports?.map(({ source }) => source)));
+    }
+    const surviving = isolatableScriptHandlers(module, new Set(bindings.keys()), { byHandler, resolve: (name) => globals.get(name)?.id });
+    const functions = new Map([...bindings].filter(([name]) => surviving.has(name)).map(([name, { source }]) => [name, source]));
     if (functions.size !== claimed.size) hasUnapproved = true;
     if (functions.size === 0) continue;
-    const program = parsedModule(module.source);
-    if (!authored.revisions.some((record) => matchesRevision(record, module)) || !program
-      || program.body.length !== functions.size || program.body.some((statement) => {
+    const imports = new Map<string, string>();
+    for (const name of functions.keys()) for (const statement of bindings.get(name)?.imports ?? []) {
+      imports.set(statement.source, statement.module);
+    }
+    if (!authored.revisions.some((record) => matchesRevision(record, module)) ||
+      program.body.length !== functions.size + imports.size || program.body.some((statement) => {
+        const exact = module.source.slice(statement.start, statement.end);
+        if (statement.type === "ImportDeclaration") return !imports.has(exact);
         const name = exportedFunction(statement)?.id?.name;
-        return name === undefined || functions.get(name) !== module.source.slice(statement.start, statement.end);
+        return name === undefined || functions.get(name) !== exact;
       })) hasUnapproved = true;
-    const source = [...functions.values()].join("\n");
+    // Keep the relative order of imports, since imported global modules can perform initialization.
+    const retainedImports = program.body.flatMap((statement) => {
+      const exact = module.source.slice(statement.start, statement.end);
+      return imports.has(exact) ? [exact] : [];
+    });
+    const source = [...retainedImports, ...functions.values()].join("\n");
     const safeProgram = parsedModule(source);
     if (!safeProgram) {
       hasUnapproved = true;
@@ -257,7 +447,7 @@ export function authorizeProjectScripts(
     }
     const api = analyzeScriptApi(safeProgram, "screen");
     for (const report of api) for (const role of report.roleNames ?? []) roles.add(role);
-    modules.set(id, { ...module, source, functions, imports: [], api });
+    modules.set(id, { ...module, source, functions, imports: [...new Set(retainedImports.map((text) => imports.get(text)!))], api });
   }
   const screens = new Map<string, ScreenScripts>();
   const includesBinding = ({ moduleId, functionName }: Binding) =>
@@ -271,7 +461,7 @@ export function authorizeProjectScripts(
     screens.set(path, { events, dynamizations, ...(eventModule && { eventModule }), ...(triggerModule && { triggerModule }) });
   }
   const authorized: Pick<ScriptCatalog, "screens" | "modules" | "faceplates" | "globals"> = {
-    screens, modules, faceplates: new Map(), globals: new Map(),
+    screens, modules, faceplates: new Map(), globals,
   };
   return {
     catalog: { ...authorized, diagnostics: [], roleNames: [...roles].sort(), apiInventory: buildScriptApiInventory(authorized) },

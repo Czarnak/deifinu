@@ -92,6 +92,7 @@ internal sealed class TiaVerifyCommands(TextWriter output)
         var comparison = EditorImportComparison.ReadHandoff(path, exportPath);
         var diagnostics = new List<EditorImportVerificationDiagnostic>();
         var screens = new List<ScreenSummary>();
+        var assets = new List<AssetSummary>();
         foreach (var screen in comparison.Screens)
         {
             var pair = comparison.ReadScreen(screen.SourcePath);
@@ -104,12 +105,19 @@ internal sealed class TiaVerifyCommands(TextWriter output)
             }
             screens.Add(new(screen.Name, screen.SourcePath, diagnostics.Count == before));
         }
+        foreach (var asset in comparison.Assets)
+        {
+            var issues = comparison.ReadAsset(asset.SourcePath);
+            diagnostics.AddRange(issues);
+            assets.Add(new(asset.Name, asset.SourcePath, asset.Kind, issues.Count == 0));
+        }
 
         return Report(
             diagnostics.Count == 0 ? Success : Failure,
             diagnostics,
             screens,
-            comparison.PlanId
+            comparison.PlanId,
+            assets.Count == 0 ? null : assets
         );
     }
 
@@ -163,7 +171,8 @@ internal sealed class TiaVerifyCommands(TextWriter output)
         int exitCode,
         IReadOnlyList<EditorImportVerificationDiagnostic> diagnostics,
         IReadOnlyList<ScreenSummary>? screens = null,
-        string? planId = null
+        string? planId = null,
+        IReadOnlyList<AssetSummary>? assets = null
     )
     {
         output.WriteLine(
@@ -176,7 +185,8 @@ internal sealed class TiaVerifyCommands(TextWriter output)
                     changed = Array.Empty<string>(),
                     hash = planId,
                     diagnostics,
-                    data = screens is null ? null : new { screens },
+                    data = assets is not null ? (object)new { screens, assets }
+                        : screens is null ? null : new { screens },
                 }
             )
         );
@@ -195,4 +205,5 @@ internal sealed class TiaVerifyCommands(TextWriter output)
     );
 
     private sealed record ScreenSummary(string? Name, string SourcePath, bool Equal);
+    private sealed record AssetSummary(string Name, string SourcePath, string Kind, bool Equal);
 }

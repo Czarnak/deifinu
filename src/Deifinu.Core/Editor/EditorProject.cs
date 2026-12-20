@@ -89,15 +89,31 @@ internal sealed class EditorProject(
 
     public string ResolveBaseline(string path) => Resolve(BaselineFolder + path);
 
-    public VciWorkspace? ReadWorkspace()
+    public VciWorkspace? ReadWorkspace(IReadOnlyDictionary<string, byte[]?>? pending = null)
     {
         var source = Resolve("source");
-        if (!Directory.Exists(source))
+        Dictionary<string, byte[]?>? pendingSources = null;
+        if (pending is not null)
+        {
+            pendingSources = new(StringComparer.Ordinal);
+            foreach (var (path, bytes) in pending)
+            {
+                if (!path.StartsWith(SourcePrefix, StringComparison.Ordinal))
+                    continue;
+
+                _ = Resolve(path);
+                pendingSources.Add(path[SourcePrefix.Length..], bytes);
+            }
+        }
+        if (
+            !Directory.Exists(source)
+            && pendingSources?.Values.Any(bytes => bytes is not null) != true
+        )
         {
             return null;
         }
 
-        var workspace = VciWorkspaceReader.Read(source);
+        var workspace = VciWorkspaceReader.Read(source, pendingSources);
         var sources = SourceFiles.ToHashSet(StringComparer.Ordinal);
         var resources = OptionalPaths(Contents, "resources").ToHashSet(StringComparer.Ordinal);
         return workspace with
@@ -561,6 +577,10 @@ internal sealed class EditorProject(
             }
         }
     }
+
+    internal static bool IsFaceplateDefinitionPath(string path) =>
+        path.StartsWith("faceplates/", StringComparison.OrdinalIgnoreCase)
+        && path.EndsWith("/definition.json", StringComparison.OrdinalIgnoreCase);
 
     internal IEnumerable<string> SnapshotPaths() =>
         EnumerateBundleEntries(this)

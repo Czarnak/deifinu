@@ -83,10 +83,11 @@ internal sealed class TiaPlanCommands(TextWriter output, TemporaryWorkspaceStore
             var plan = session.Document.Review;
             var diagnostics = plan
                 .Diagnostics.Concat(plan.Screens.SelectMany(screen => screen.Diagnostics))
+                .Concat((plan.Assets ?? []).SelectMany(asset => asset.Diagnostics))
                 .ToArray();
             session.WritePlanFile(options.Output);
             return Report(
-                diagnostics.Any(issue => issue.Code != "screen_replace_required")
+                diagnostics.Any(issue => !NeedsApproval(issue))
                     ? Failure
                     : Success,
                 diagnostics,
@@ -122,7 +123,7 @@ internal sealed class TiaPlanCommands(TextWriter output, TemporaryWorkspaceStore
                     hash = plan?.PlanId,
                     diagnostics = diagnostics.Select(issue => new
                     {
-                        severity = issue.Code == "screen_replace_required" ? "warning" : "error",
+                        severity = NeedsApproval(issue) ? "warning" : "error",
                         issue.Code,
                         issue.Message,
                         issue.SourcePath,
@@ -133,4 +134,7 @@ internal sealed class TiaPlanCommands(TextWriter output, TemporaryWorkspaceStore
         );
         return exitCode;
     }
+
+    private static bool NeedsApproval(VciImportDiagnostic issue) =>
+        issue.Code == "screen_replace_required" || EditorImportAssets.NeedsApproval(issue);
 }

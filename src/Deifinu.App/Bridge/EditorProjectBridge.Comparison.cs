@@ -47,6 +47,7 @@ internal sealed partial class EditorProjectBridge
             ComparisonId = comparison.Id,
             input.PlanId,
             input.Screens,
+            input.Assets,
         };
     }
 
@@ -65,6 +66,13 @@ internal sealed partial class EditorProjectBridge
                 throw Invalid("Choose the approved handoff and the fresh export again.");
             comparison = active;
         }
+
+        if (comparison.Input.IsAsset(path))
+            return new
+            {
+                CanCompare = true,
+                Diagnostics = comparison.Input.ReadAsset(path),
+            };
 
         var screen = comparison.Input.ReadScreen(path);
         return new

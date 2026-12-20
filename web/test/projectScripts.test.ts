@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { editGlobalScripts, type GlobalScriptOperation } from "../src/editor/globalScriptEdits";
 import { projectVciScreen } from "../src/editor/projection";
-import { authorizeProjectScripts, recordAuthoredProjectScript } from "../src/editor/projectScripts";
+import { authorizeProjectScripts, recordAuthoredGlobalScript, recordAuthoredProjectScript } from "../src/editor/projectScripts";
 import { editScreen, type ScreenEditOperation, type ScreenSourceFiles } from "../src/editor/screenEdits";
 import type { Bundle } from "../src/generated/types";
-import { compileScriptFactory } from "../src/scripts/compileScriptFactory";
+import { compileScriptModule } from "../src/scripts/compileScriptFactory";
 import { readScriptCatalog } from "../src/scripts/scriptCatalog";
 import { memoryEntries, readExampleJson } from "./helpers";
 
@@ -12,6 +13,7 @@ const stem = "source/Station/Panel/Screens/Pump.screen";
 const eventPath = stem + ".VirtualEventModule.hmi.js";
 const triggerPath = stem + ".VirtualTriggerModule.hmi.js";
 const detachedPath = "source/Station/Panel/Screens/Detached.screen.VirtualEventModule.hmi.js";
+const globalsDir = "source/Station/Panel/Scripts/";
 const source = `#Version: 2.0
 Screens:
   Pump:
@@ -43,7 +45,10 @@ async function catalog(files: ScreenSourceFiles, extra: Record<string, string> =
   };
   const entries = new Map(memoryEntries(contents).map((entry) => [entry.path, entry]));
   const base = readExampleJson("bundle.json") as Bundle;
-  const manifest: Bundle = { ...base, contents: { ...base.contents, sources: [...entries.keys()], resources: [] } };
+  const manifest: Bundle = { ...base, contents: { ...base.contents,
+    sources: [...entries.keys()].filter((path) => !path.startsWith(globalsDir)),
+    resources: [...entries.keys()].filter((path) => path.startsWith(globalsDir)),
+  } };
   return readScriptCatalog(manifest, [projectVciScreen({ sourcePath, source: files.source })], new Map(), entries);
 }
 
@@ -53,10 +58,12 @@ function authored(operation: ScreenEditOperation, files: ScreenSourceFiles = { s
   return result;
 }
 
-async function exportedFixture(source: string, runtime: object): Promise<Readonly<Record<string, unknown>>> {
-  const compiled: unknown = await import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(compileScriptFactory(source))}`);
+async function exportedFixture(source: string, runtime: object, imports: Readonly<Record<string, unknown>> = {}):
+  Promise<Readonly<Record<string, unknown>>> {
+  const program = compileScriptModule(source, (name) => Object.hasOwn(imports, name) ? name : undefined);
+  const compiled: unknown = await import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(program.source)}`);
   const { default: createExports } = compiled as { default: (...args: unknown[]) => Readonly<Record<string, unknown>> };
-  return createExports(undefined, undefined, runtime);
+  return createExports(undefined, undefined, runtime, undefined, undefined, (name: string) => imports[name]);
 }
 
 async function invokeFixture(exports: Readonly<Record<string, unknown>>, name: string): Promise<void> {
@@ -66,6 +73,105 @@ async function invokeFixture(exports: Readonly<Record<string, unknown>>, name: s
 }
 
 describe("editable project script provenance", () => {
+  it("runs a button's exact static imports only while the whole global dependency chain is authored", async () => {
+    const palette = globalsDir + "Palette.hmi.js";
+    const helper = globalsDir + "Colors.hmi.js";
+    const paletteSource = 'import * as colors from "Colors";\nexport function paint() { colors.red(); }';
+    const helperSource = 'export function red() { HMIRuntime.Trace("red"); }';
+    const start = await catalog({ source });
+    const withPalette = await catalog({ source }, { [palette]: paletteSource });
+    const globals = { [palette]: paletteSource, [helper]: helperSource };
+    const withGlobals = await catalog({ source }, globals);
+    const imports = [{ alias: "palette", module: "Palette" }];
+    const operation = { ...setTag, action: { kind: "script" as const, script: "palette.paint();", imports } };
+    const files = authored(operation);
+    const eventModule = files.eventModule;
+    if (!eventModule) throw new Error("Missing authored event module.");
+    const after = await catalog(files, globals);
+    const key = "project-script-authored-global-chain";
+    recordAuthoredGlobalScript(key, { [palette]: paletteSource }, start, withPalette);
+    recordAuthoredProjectScript(key, sourcePath, operation, withGlobals, after);
+    expect(authorizeProjectScripts(after, key).catalog.modules.size).toBe(0);
+
+    recordAuthoredGlobalScript(key, { [helper]: helperSource }, withPalette, withGlobals);
+    const authorized = authorizeProjectScripts(after, key);
+    expect(authorized.hasUnapproved).toBe(false);
+    expect([...authorized.catalog.globals.keys()]).toEqual(["Palette", "Colors"]);
+    const isolatedEvent = authorized.catalog.modules.get(eventPath)?.source;
+    if (!isolatedEvent) throw new Error("Missing authorized button handler.");
+    const traces: string[] = [];
+    const runtime = { Trace: (text: string) => traces.push(text) };
+    const colors = await exportedFixture(helperSource, runtime);
+    const paletteExports = await exportedFixture(paletteSource, runtime, { Colors: colors });
+    const event = await exportedFixture(isolatedEvent, runtime, { Palette: paletteExports });
+    await invokeFixture(event, "Deifinu_Tapped_1");
+    expect(traces).toEqual(["red"]);
+
+    const implicit = { ...operation, event: "Up", action: { kind: "script" as const, script: "palette.paint();" } };
+    const withImplicit = await catalog(authored(implicit, files), globals);
+    recordAuthoredProjectScript(key, sourcePath, implicit, after, withImplicit);
+    const limited = authorizeProjectScripts(withImplicit, key);
+    expect(limited.catalog.screens.get(sourcePath)?.events.map(({ event }) => event)).toEqual(["Tapped"]);
+    expect(limited.hasUnapproved).toBe(true);
+
+    const changed = await catalog(files, { ...globals, [helper]: helperSource + "\n// external edit" });
+    expect(authorizeProjectScripts(changed, key).catalog.modules.size).toBe(0);
+    const rebound = await catalog({ ...files, eventModule: eventModule.replace('from "Palette"', 'from "Colors"') }, globals);
+    expect(authorizeProjectScripts(rebound, key).catalog.screens.get(sourcePath)?.events ?? []).toEqual([]);
+  });
+
+  it("does not grant imported script code trust merely because the user edits another line", async () => {
+    const path = globalsDir + "Captured.hmi.js";
+    const captured = 'HMIRuntime.Trace("captured");';
+    const edited = `${captured}\nexport function added() { return 1; }`;
+    const before = await catalog({ source }, { [path]: captured });
+    const after = await catalog({ source }, { [path]: edited });
+    const key = "project-script-refuses-authorship-of-imported-code";
+    recordAuthoredGlobalScript(key, { [path]: edited }, before, after);
+    const authorized = authorizeProjectScripts(after, key);
+    expect(authorized.hasUnapproved).toBe(true);
+    expect(authorized.catalog.globals.size).toBe(0);
+  });
+
+  it("retains exact app authorship through a global function rename and a local module rename", async () => {
+    const js = globalsDir + "Palette.hmi.js";
+    const yaml = globalsDir + "Palette.hmi.yml";
+    const palette = 'export function paint() { HMIRuntime.Trace("red"); }';
+    const data = { [js]: palette, [yaml]: "ScriptModules:\n  Palette:\n    ObjectType: HmiScriptModule\n    ScriptFile: Palette.hmi.js\n" };
+    const key = "project-script-authored-rename";
+    const start = await catalog({ source });
+    const withGlobal = await catalog({ source }, data);
+    recordAuthoredGlobalScript(key, { [js]: palette }, start, withGlobal);
+    const operation = { ...setTag, action: { kind: "script" as const, script: "palette.paint();",
+      imports: [{ alias: "palette", module: "Palette" }] } };
+    const files = authored(operation);
+    const eventModule = files.eventModule;
+    if (!eventModule) throw new Error("Missing authored event module.");
+    let before = await catalog(files, data);
+    recordAuthoredProjectScript(key, sourcePath, operation, withGlobal, before);
+    const current: Record<string, string> = { ...data, [eventPath]: eventModule };
+    const steps: GlobalScriptOperation[] = [
+      { op: "renameGlobalFunction", path: yaml, from: "paint", to: "draw" },
+      { op: "renameGlobalScript", path: yaml, name: "Swatch" },
+    ];
+    for (const step of steps) {
+      const { changes, diagnostics } = editGlobalScripts({ files: current, baseline: [], operations: [step] });
+      expect(diagnostics).toEqual([]);
+      for (const [path, contents] of Object.entries(changes)) {
+        if (contents === null) delete current[path];
+        else current[path] = contents;
+      }
+      const { [eventPath]: updated = "", ...globals } = current;
+      const after = await catalog({ ...files, eventModule: updated }, globals);
+      recordAuthoredGlobalScript(key, changes, before, after, step);
+      const authorized = authorizeProjectScripts(after, key);
+      expect(authorized.hasUnapproved).toBe(false);
+      expect(authorized.catalog.modules.get(eventPath)?.source).toContain("palette.draw()");
+      expect(authorized.catalog.modules.get(eventPath)?.imports).toEqual([step.op === "renameGlobalScript" ? "Swatch" : "Palette"]);
+      before = after;
+    }
+  });
+
   it("isolates only the exact authored binding and flags both module byte changes and detached scripts", async () => {
     const recoveryKey = "project-script-provenance-module";
     const files = authored(setTag);
