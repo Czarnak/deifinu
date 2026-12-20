@@ -130,6 +130,31 @@ describe("semantic SIMATIC SD import verification", () => {
     }));
   });
 
+  it("ignores only the valid empty trigger module that TIA generates during import", () => {
+    const source = authored.replace("    ScriptModules:\n", `    ScriptModules:
+      VirtualTriggerModule:
+        ObjectType: HmiScriptModule
+        ScriptFile: Main.screen.VirtualTriggerModule.hmi.js
+`);
+    const actual = { ...withCompanions, source, triggerModule: "// Insert definitions for script dynamizations here\n" };
+
+    expect(verifyScreenImport(withCompanions, actual).equal).toBe(true);
+    expect(verifyScreenImport(withCompanions, { ...actual, triggerModule: "export function Trigger() {}" }).equal).toBe(false);
+    expect(verifyScreenImport(withCompanions, { ...withCompanions, source }).equal).toBe(false);
+    expect(verifyScreenImport(withCompanions, {
+      ...actual,
+      source: source.replace("ScriptFile: Main.screen.VirtualTriggerModule.hmi.js", "ScriptFile: Other.screen.VirtualTriggerModule.hmi.js"),
+    }).equal).toBe(false);
+    expect(verifyScreenImport(withCompanions, {
+      ...actual,
+      source: source.replace("ScriptFile: Main.screen.VirtualTriggerModule.hmi.js", "ScriptFile: Main.screen.VirtualTriggerModule.hmi.js\n        CustomProperty: true"),
+    }).equal).toBe(false);
+    expect(verifyScreenImport(withCompanions, {
+      ...actual,
+      source: source.replace("Script: VirtualEventModule.Start_OnTapped", "Script: VirtualTriggerModule.Missing"),
+    }).differences).toContainEqual(expect.objectContaining({ code: "actual_verification_unavailable" }));
+  });
+
   it("keeps structured tag paths as identifiers even when they resemble text-library references", () => {
     const previous = authored.replace("Pump.Ready", "TextLibrary.Text_1");
     const changed = authored.replace("Pump.Ready", "TextLibrary.Text_2");

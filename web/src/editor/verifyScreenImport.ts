@@ -122,6 +122,7 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
   }
   const screen = entry[1];
   const name = entry[0];
+  const moduleFilename = (moduleName: string) => `${files.sourceStem ?? name}.screen.${moduleName}.hmi.js`;
   const converters = mappingAt(screen, "ValueConverters");
   const scriptDeclarations = mappingAt(screen, "ScriptModules");
   const libraries = new Map<string, { languages: string[]; fallback?: string; entries?: YAMLMap }>();
@@ -147,8 +148,7 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
     const source = files[field];
     const declaration = mappingAt(scriptDeclarations, moduleName);
     const file = declaration && scalarAt(declaration, "ScriptFile");
-    if (scriptDeclarations?.has(moduleName) &&
-        file !== `${files.sourceStem ?? name}.screen.${moduleName}.hmi.js`) {
+    if (scriptDeclarations?.has(moduleName) && file !== moduleFilename(moduleName)) {
       invalid(moduleName, `The ${moduleName} declaration does not reference its screen companion filename.`);
     }
     if (source == null) {
@@ -252,13 +252,19 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
       if (properties.get("Visible") === true) properties.delete("Visible");
     }
     if (kind === "screen" && scriptDeclarations) {
-      // Filename spellings can change when TIA materializes a companion; its content is compared below.
-      const declared = entries(scriptDeclarations).map(([key, declaration]): [string, Value] => {
+      const declared = new Map<string, Value>();
+      for (const [key, declaration] of entries(scriptDeclarations)) {
         const value = normalized(declaration, key, `${path}.ScriptModules.${key}`);
-        if (value instanceof Map && moduleFields.some(([known]) => known === key)) value.delete("ScriptFile");
-        return [key, value];
-      });
-      properties.set("ScriptModules", new Map(declared));
+        if (value instanceof Map && moduleFields.some(([known]) => known === key)) {
+          // TIA can materialize a trigger module with no statements when importing an event handler.
+          if (key === "VirtualTriggerModule" && modules.get(key)?.body.length === 0 && value.size === 2 &&
+              value.get("ObjectType") === "HmiScriptModule" && value.get("ScriptFile") === moduleFilename(key)) continue;
+          // The filename is checked above. Compare a materialized module's content below.
+          value.delete("ScriptFile");
+        }
+        declared.set(key, value);
+      }
+      if (declared.size) properties.set("ScriptModules", declared);
     }
     const dynamics = mappingAt(data, "Dynamics");
     const handlers = mappingAt(data, "EventHandlers");
