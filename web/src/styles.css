@@ -283,8 +283,8 @@ main.project-main {
   background: var(--accent-soft);
 }
 
-/* Base controls & buttons */
-button {
+/* App controls sit outside the HMI scene, which supplies its own styles. */
+button:where(:not(.render-screen *)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -302,11 +302,11 @@ button {
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled):where(:not(.render-screen *)) {
   background: var(--accent-hover);
 }
 
-button:disabled {
+button:disabled:where(:not(.render-screen *)) {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -369,9 +369,9 @@ button:disabled {
 }
 
 /* Form controls */
-input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
-select,
-textarea {
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]):where(:not(.render-screen *)),
+select:where(:not(.render-screen *)),
+textarea:where(:not(.render-screen *)) {
   font: inherit;
   font-size: 0.875rem;
   color: var(--text);
@@ -382,29 +382,29 @@ textarea {
   transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
-input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]):hover:not(:disabled),
-select:hover:not(:disabled),
-textarea:hover:not(:disabled) {
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]):hover:not(:disabled):where(:not(.render-screen *)),
+select:hover:not(:disabled):where(:not(.render-screen *)),
+textarea:hover:not(:disabled):where(:not(.render-screen *)) {
   border-color: var(--border-strong);
 }
 
-input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]):disabled,
-select:disabled,
-textarea:disabled {
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]):disabled:where(:not(.render-screen *)),
+select:disabled:where(:not(.render-screen *)),
+textarea:disabled:where(:not(.render-screen *)) {
   opacity: 0.6;
   cursor: not-allowed;
 }
 
-input[type="checkbox"],
-input[type="radio"] {
+input[type="checkbox"]:where(:not(.render-screen *)),
+input[type="radio"]:where(:not(.render-screen *)) {
   accent-color: var(--accent);
 }
 
-input[type="range"] {
+input[type="range"]:where(:not(.render-screen *)) {
   accent-color: var(--accent);
 }
 
-input[type="color"] {
+input[type="color"]:where(:not(.render-screen *)) {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);

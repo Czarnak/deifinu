@@ -27,6 +27,9 @@ test("inspects and compares a locally opened screen offline @smoke", async ({ pa
   const scene = await openDemo(page);
   const speed = scene.getByRole("textbox", { name: "Speed", exact: true });
   await expect(speed).toHaveValue("36.5");
+  await expect(speed).toHaveCSS("border-top-width", "0px");
+  await expect(speed).toHaveCSS("padding-inline-start", "0px");
+  await expect(speed).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const speedUnit = scene.getByText("rpm", { exact: true });
   await expect(speedUnit).toBeVisible();
   expect(await speedUnit.evaluate((unit) => {
