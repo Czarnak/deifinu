@@ -190,12 +190,12 @@ it("keeps the previous bundle until the user accepts a partial preview", async (
     expect(button("Open partial preview")).toBeUndefined();
     expect(container.textContent).toContain("Incomplete preview.");
 
-    const pending = Promise.withResolvers<unknown>();
-    pendingBuild = pending.promise;
+    let finishBuild: (result: unknown) => void = () => undefined;
+    pendingBuild = new Promise((resolve) => { finishBuild = resolve; });
     click("Open session bundle");
     await store.getState().openBundle([{ path: "bundle.json", read: () => Promise.resolve(JSON.stringify(manifest)) }]);
     const newer = store.getState().bundle;
-    pending.resolve({ sessionId: "slow", entries: ["bundle.json"] });
+    finishBuild({ sessionId: "slow", entries: ["bundle.json"] });
     await vi.waitFor(() => expect(button("Open session bundle")?.disabled).toBe(false));
     expect(store.getState().bundle).toBe(newer);
   } finally {
