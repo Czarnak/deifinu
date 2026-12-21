@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { expectSceneScreenshot } from "./scene-screenshot.mjs";
 
 const width = 384;
 const height = 238;
@@ -120,7 +121,7 @@ test("renders full shafts and solid arrowheads at the configured widths", async 
 
 test("matches the line-end snapshot", async ({ page }, testInfo) => {
   const scene = await openLineEnds(page, testInfo);
-  await expect(scene).toHaveScreenshot("line-ends.png", { animations: "disabled" });
+  await expectSceneScreenshot(scene, "line-ends.png");
 });
 
 test("composites 128/255 alpha independently on the shaft and marker", async ({ page }, testInfo) => {

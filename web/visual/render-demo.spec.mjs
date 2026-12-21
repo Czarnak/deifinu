@@ -2,6 +2,7 @@ import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { expectSceneScreenshot } from "./scene-screenshot.mjs";
 
 const demoFolder = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
 const demoImage = fileURLToPath(new URL(
@@ -27,6 +28,9 @@ test("inspects and compares a locally opened screen offline @smoke", async ({ pa
   const scene = await openDemo(page);
   const speed = scene.getByRole("textbox", { name: "Speed", exact: true });
   await expect(speed).toHaveValue("36.5");
+  await expect(speed).toHaveCSS("border-top-width", "0px");
+  await expect(speed).toHaveCSS("padding-inline-start", "0px");
+  await expect(speed).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const speedUnit = scene.getByText("rpm", { exact: true });
   await expect(speedUnit).toBeVisible();
   expect(await speedUnit.evaluate((unit) => {
@@ -132,11 +136,11 @@ test("matches both renders at their configured resolutions", async ({ page }) =>
   await actualSize.click();
   await expect(scene).toHaveCSS("width", "720px");
   await expect(scene).toHaveCSS("height", "400px");
-  await expect(scene).toHaveScreenshot("overview.png", { animations: "disabled" });
+  await expectSceneScreenshot(scene, "overview.png");
 
   await page.getByRole("combobox", { name: "Screen", exact: true }).selectOption({ label: "Detail" });
   await actualSize.click();
   await expect(scene).toHaveCSS("width", "260px");
   await expect(scene).toHaveCSS("height", "150px");
-  await expect(scene).toHaveScreenshot("detail.png", { animations: "disabled" });
+  await expectSceneScreenshot(scene, "detail.png");
 });
