@@ -33,7 +33,8 @@ public sealed class HostBridge(
     DiagnosticsBridge? diagnostics = null,
     TemporaryWorkspaceStore? workspaces = null,
     Func<bool>? openOfflineHelp = null,
-    EditorDesktopOptions? editorOptions = null
+    EditorDesktopOptions? editorOptions = null,
+    Action<bool>? setViewerTheme = null
 ) : IDisposable
 {
     internal const string CheckTiaIntegrationMethod = "host.readiness.checkTia";
@@ -233,6 +234,7 @@ public sealed class HostBridge(
                     : UnexpectedParameters(request),
                 "host.viewer.license" => ReadViewerDocument(request, "LICENSE"),
                 "host.viewer.notices" => ReadViewerDocument(request, "THIRD-PARTY-NOTICES.txt"),
+                "host.viewer.theme" when setViewerTheme is not null => ApplyViewerTheme(request, setViewerTheme),
                 _ when diagnostics is not null
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
@@ -307,6 +309,22 @@ public sealed class HostBridge(
                 }
             }
         }
+    }
+
+    private static RpcResponse ApplyViewerTheme(RpcRequest request, Action<bool> applyTheme)
+    {
+        var theme = request.Params is { } parameters
+            && parameters.TryGetProperty("theme", out var value)
+            && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+        if (theme is not ("light" or "dark"))
+        {
+            return RpcResponse.Failure(request.Id, ErrorCodes.InvalidRequest, DesktopText.Get("ViewerThemeParameters"));
+        }
+
+        applyTheme(theme == "dark");
+        return RpcResponse.Success(request.Id, new { theme });
     }
 
     private static RpcResponse ReadViewerDocument(RpcRequest request, string fileName)

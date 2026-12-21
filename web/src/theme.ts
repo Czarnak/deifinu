@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import type { HostWindow } from "./transport/types";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { HostTransport } from "./transport";
 
 export type Theme = "light" | "dark";
 
@@ -36,17 +36,29 @@ export function resolveInitialTheme(): Theme {
   return readStoredTheme() ?? readSystemTheme();
 }
 
-export function useTheme(): { theme: Theme; setTheme: (next: Theme) => void; toggleTheme: () => void } {
+export function useTheme(transport?: HostTransport): { theme: Theme; setTheme: (next: Theme) => void; toggleTheme: () => void } {
   const [explicit, setExplicit] = useState<Theme | null>(() => readStoredTheme());
   const [system, setSystem] = useState<Theme>(() => readSystemTheme());
   const theme = explicit ?? system;
+  const previousTheme = useRef(theme);
+  const pendingNotification = useRef(Promise.resolve());
 
   useEffect(() => {
     applyTheme(theme);
-    // Keep the native footer and dialogs in the same palette as the embedded viewer.
-    const hostWindow = window as unknown as HostWindow;
-    hostWindow.chrome?.webview?.postMessage(`deifinu:theme:${theme}`);
   }, [theme]);
+
+  useEffect(() => {
+    // The host reads the initial theme when the viewer is ready.
+    if (transport?.mode !== "desktop" || previousTheme.current === theme) return;
+    previousTheme.current = theme;
+    pendingNotification.current = pendingNotification.current.then(async () => {
+      try {
+        await transport.request("host.viewer.theme", { theme });
+      } catch {
+        // The viewer already applied the theme and can keep working independently.
+      }
+    });
+  }, [theme, transport]);
 
   useEffect(() => {
     if (explicit !== null || typeof window === "undefined" || !window.matchMedia) return;

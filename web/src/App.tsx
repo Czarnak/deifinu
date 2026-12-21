@@ -60,7 +60,7 @@ export function App({ transport }: { transport: HostTransport }) {
   const discardVciBundle = useAppStore((state) => state.discardVciBundle);
   const runSystemCheck = useAppStore((state) => state.runSystemCheck);
   const isDesktop = transport.mode === "desktop";
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme } = useTheme(transport);
   const [editing, setEditing] = useState(false);
   const [systemCheck, setSystemCheck] = useState<SystemCheckRequest | null>(() =>
     isDesktop && showFirstRun() ? { firstRun: true } : null);
