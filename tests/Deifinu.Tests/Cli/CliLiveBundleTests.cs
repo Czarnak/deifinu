@@ -224,9 +224,10 @@ public sealed class CliLiveBundleTests : IDisposable
     [NativeRdfFact]
     public async Task LiveSavedChangeDuringVciExportStopsPublication()
     {
-        _projectPath = Path.Combine(_root.FullName, "Project.ap21_1");
+        var project = _root.CreateSubdirectory("project").FullName;
+        _projectPath = Path.Combine(project, "Project.ap21_1");
         File.WriteAllText(_projectPath, "synthetic project");
-        var saved = Path.Combine(_root.FullName, "IM", "HMI", "I", "1", "Saved");
+        var saved = Path.Combine(project, "IM", "HMI", "I", "1", "Saved");
         var catalog = Path.Combine(saved, RdfIdentification.CatalogPath);
         Directory.CreateDirectory(Path.GetDirectoryName(catalog)!);
         // The pin must be checked before interpreting these bytes as a catalog.
@@ -246,11 +247,11 @@ public sealed class CliLiveBundleTests : IDisposable
         );
 
         Assert.Equal(1, code);
+        Assert.Contains("selected inputs changed", _error.ToString());
         Assert.Single(_exports);
         using var result = JsonDocument.Parse(_output.ToString());
         Assert.Equal("failure", result.RootElement.GetProperty("status").GetString());
         Assert.False(result.RootElement.TryGetProperty("destination", out _));
-        Assert.Contains("selected inputs changed", _error.ToString());
         Assert.False(File.Exists(destination));
     }
 
