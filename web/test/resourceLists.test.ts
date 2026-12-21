@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import lookupFixture from "../../tests/fixtures/resource-list-lookups.json";
 import type { BundleListsIndex } from "../src/bundle";
 import { createLiveResolver } from "../src/render/bindings";
-import { resolveResourceList, type ResourceListReference } from "../src/render/bindings/resourceLists";
+import { resolveResourceList } from "../src/render/bindings/resourceLists";
 import { TagStore } from "../src/render/bindings/tagStore";
 
 const lookupIndex = lookupFixture.index as BundleListsIndex;
@@ -64,7 +64,7 @@ describe("resolveResourceList", () => {
     const result = resolveResourceList(
       lookupIndex,
       kind as "text" | "graphic",
-      reference as ResourceListReference,
+      reference,
       0,
       "en-US",
     );
