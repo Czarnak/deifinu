@@ -294,7 +294,6 @@ export const strings = {
     helpOpened: "Offline guide opened.",
     helpUnavailable: "The offline guide could not be opened.",
     checkLiveRequirements: "Check TIA requirements",
-    checkCompiledRequirements: "Check compiled resources",
     running: "Checking this computer…",
     finished: (problems: number, warnings: number) =>
       `System check finished. Problems: ${String(problems)}, warnings: ${String(warnings)}.`,
@@ -310,23 +309,13 @@ export const strings = {
         description: "The desktop viewer uses Windows and WebView2.",
       },
       offline: {
-        heading: "Offline bundles and basic VCI import",
-        description: "Opening bundles and importing basic VCI exports only need the desktop viewer.",
-      },
-      compiled: {
-        heading: "Compiled resources",
-        description: "Reading compiled WinCC Unified resources such as graphics requires RDF2XML.",
+        heading: "Offline bundles and VCI import",
+        description: "The desktop viewer opens bundles, imports VCI workspaces and reads Saved compiled resources.",
       },
       live: {
         heading: "Live TIA integration",
         description: "Reading from a running TIA Portal requires V21.1, the .NET Framework 4.8 worker, and Openness access.",
       },
-    },
-    rdf2xml: {
-      checking: "Checking RDF2XML…",
-      unavailable: "RDF2XML check unavailable.",
-      result: (available: boolean, detail: string) =>
-        `RDF2XML ${available ? "available" : "unavailable"}. ${detail}`,
     },
     tiaProbe: {
       heading: "TIA integration probe",

@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Deifinu.App;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
@@ -208,6 +209,45 @@ public sealed class WorkspaceOperationTests : IDisposable
         using var savedBundle = ZipFile.OpenRead(archivePath);
         using var manifest = JsonDocument.Parse(savedBundle.GetEntry("bundle.json")!.Open());
         VciBundleAssertions.AssertProductManifest(manifest.RootElement);
+    }
+
+    [Fact]
+    public void DetachingDuringTheSavedPickerCannotBindACompileToTheReplacementWorkspace()
+    {
+        var fixture = CreateArchiveWorkspace();
+        var project = Path.Combine(_root.CreateSubdirectory("project").FullName, "Sample.ap21_1");
+        VciSessionBridge? current = null;
+        using var bridge = new VciSessionBridge(
+            () => fixture,
+            new VciDesktopOptions(
+                () => null,
+                () => null,
+                () => null,
+                PickCompiledGraphicsFolder: () =>
+                {
+                    current!.ReleaseLiveAttachment();
+                    return fixture;
+                }
+            )
+        );
+        current = bridge;
+        var attachment = Guid.NewGuid();
+        bridge.ChangeLiveAttachment(attachment);
+        var workspace = VciSessionDocument.ReadLive(fixture, project, ["Main"]);
+        var opened = JsonSerializer.SerializeToElement(
+            bridge.OpenHostWorkspace(workspace, new(attachment, project, "Panel", "HMI_RT"))
+        );
+        var workspaceId = opened.GetProperty("WorkspaceId").GetGuid();
+
+        var result = bridge.PickCompiledGraphicsFolder(RpcRequest.Create(
+            "pick-compiled",
+            HostMethods.PickCompiledGraphicsFolder,
+            new { workspaceId }
+        ));
+
+        Assert.False(result.Ok);
+        Assert.Equal(ErrorCodes.InvalidRequest, result.Error?.Code);
+        Assert.Equal(DesktopText.Get("SelectedVciWorkspaceUnavailable"), result.Error?.Message);
     }
 
     [Fact]

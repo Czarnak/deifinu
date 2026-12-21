@@ -22,11 +22,10 @@ const liveChecks = ["netfx48", "tia-v21", "openness-assemblies", "openness-group
 const readinessGroups = [
   { name: "desktop", checkIds: desktopChecks },
   { name: "offline", checkIds: desktopChecks },
-  { name: "compiled", checkIds: ["rdf2xml"] },
   { name: "live", checkIds: liveChecks },
 ] as const;
 
-export type SystemCheckFeature = "compiled" | "live";
+export type SystemCheckFeature = "live";
 
 export function hasLivePrerequisiteIssue(checks: readonly DoctorCheck[]): boolean {
   return checks.some((check) =>

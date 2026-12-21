@@ -36,7 +36,6 @@ const screensByDevice: Record<string, { name: string; group: string }[]> = {
 };
 const read: TiaRead = {
   workspace: { workspaceId: "live", screens: [], diagnostics: [] },
-  compiledFolder: "C:/Synthetic/Plant",
   selected: ["Panel_A/Screens/Overview.screen.hmi.yml"],
   deviceName: "Panel_A",
   softwareName: "HMI_A",
@@ -377,7 +376,6 @@ it("keeps a published read offline when its response follows the loss notice", a
   await vi.waitFor(() => expect(onRead).toHaveBeenCalledExactlyOnceWith({
     ...read,
     workspace: { ...read.workspace, liveTarget: null },
-    compiledFolder: null,
   }));
   expect(container.textContent).toContain("The connection to TIA Portal was lost.");
 });

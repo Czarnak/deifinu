@@ -332,7 +332,7 @@ describe("graphics index validation", () => {
       kind: "compiled",
       device: "I/2",
       compiledAt: "2026-01-31T12:00:00Z",
-      tool: "RDF2XML Example",
+      tool: "Archived producer",
     },
     graphics: [png, svg],
     diagnostics: [{ code: "unnamed", message: "No project name was recovered.", id: 2 }],

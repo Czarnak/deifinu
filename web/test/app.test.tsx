@@ -38,7 +38,6 @@ describe("SystemCheck", () => {
     const checks = ([
       { id: "os", title: "Windows version", status: "pass" },
       { id: "webview2", title: "WebView2 runtime", status: "pass" },
-      { id: "rdf2xml", title: "Faceplate decoder", status: "warn" },
       { id: "netfx48", title: ".NET Framework 4.8", status: "pass" },
       { id: "tia-v21", title: "TIA Portal V21.1", status: "fail" },
       { id: "openness-assemblies", title: "Openness assemblies", status: "fail" },
@@ -54,11 +53,9 @@ describe("SystemCheck", () => {
     expect(group("desktop")).toContain("Desktop viewing");
     expect(group("desktop")).toContain("Windows version");
     expect(group("desktop")).toContain("WebView2 runtime");
-    expect(group("offline")).toContain("Offline bundles and basic VCI import");
+    expect(group("offline")).toContain("Offline bundles and VCI import");
     expect(group("offline")).toContain(">Ready<");
-    expect(group("offline")).not.toContain("Faceplate decoder");
-    expect(group("compiled")).toContain("Faceplate decoder");
-    expect(group("compiled")).toContain(">Warning<");
+    expect(group("offline")).not.toContain("TIA Portal V21.1");
     for (const title of [".NET Framework 4.8", "TIA Portal V21.1", "Openness assemblies", "Openness access"]) {
       expect(group("live")).toContain(title);
     }
@@ -72,7 +69,7 @@ describe("SystemCheck", () => {
       ] }} />,
     );
     expect(html).not.toContain(">Ready<");
-    expect(html.match(/>Check incomplete</g) ?? []).toHaveLength(4);
+    expect(html.match(/>Check incomplete</g) ?? []).toHaveLength(3);
   });
 
   it("lists every check with its status in words and the fix for problems", () => {
@@ -89,11 +86,11 @@ describe("SystemCheck", () => {
               fix: null,
             },
             {
-              id: "rdf2xml",
-              title: "Faceplate decoder",
+              id: "openness-group",
+              title: "Openness access",
               status: "warn",
-              detail: "Not found",
-              fix: "Install the Unified tools.",
+              detail: "Membership missing",
+              fix: "Join the Openness group.",
             },
             {
               id: "tia-v21",
@@ -113,7 +110,7 @@ describe("SystemCheck", () => {
       ">OK<",
       ">Warning<",
       ">Problem<",
-      "How to fix: Install the Unified tools.",
+      "How to fix: Join the Openness group.",
       "How to fix: Install TIA Portal V21.",
     ]) {
       expect(html).toContain(text);

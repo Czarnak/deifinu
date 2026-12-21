@@ -155,8 +155,10 @@ internal sealed class NativeRdfInputFingerprint(
         {
             current = await ReadAsync(inputs(), cancellationToken).ConfigureAwait(false);
         }
-        catch (IOException exception)
+        catch (Exception exception)
+            when (exception is IOException or InvalidDataException or UnauthorizedAccessException)
         {
+            _observedChange = true;
             throw Changed(exception);
         }
         if (
@@ -166,6 +168,7 @@ internal sealed class NativeRdfInputFingerprint(
             )
         )
         {
+            _observedChange = true;
             throw Changed();
         }
     }

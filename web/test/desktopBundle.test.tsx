@@ -21,9 +21,6 @@ const manifest = {
   registry: null,
   contents: { screens: [], faceplates: [], scenarios: [] },
 };
-const rdf2xmlCheck = {
-  id: "rdf2xml", title: "RDF2XML", status: "pass", detail: "Synthetic tool", fix: null,
-};
 
 it("marks only a mounted desktop viewer ready for its native window", () => {
   useAppStore.setState(useAppStore.getInitialState(), true);
@@ -59,7 +56,6 @@ it.each([
     mode: "desktop",
     request: <T,>(method: string) => {
       if (method === "host.doctor") return Promise.resolve({ checks: [] } as T);
-      if (method === "host.doctor.rdf2xml") return Promise.resolve(rdf2xmlCheck as T);
       if (method === "host.faceplates.registry") return Promise.resolve({ registry: null, notice: null } as T);
       if (method !== "host.vci.pickWorkspace") return Promise.reject(new Error(`Unexpected request: ${method}`));
       if (outcome === "failed") return Promise.reject(new Error("The workspace could not be opened."));
@@ -98,7 +94,7 @@ it("keeps the previous bundle until the user accepts a partial preview", async (
     "host.doctor": { checks: [] },
     "host.faceplates.registry": { registry: null, notice: null },
     "host.vci.pickWorkspace": { workspace: {
-      workspaceId, nativeCompiledResources: true, screens: [{ path, name: "Overview", diagnostics: [] }], diagnostics: [],
+      workspaceId, screens: [{ path, name: "Overview", diagnostics: [] }], diagnostics: [],
     } },
     "host.vci.planSession": { screens: [{ path, explicit: true, reasons: [] }] },
     "host.vci.pickCompiledGraphicsFolder": { folder },
@@ -205,31 +201,12 @@ it("keeps the previous bundle until the user accepts a partial preview", async (
   }
 });
 
-it.each([
-  {
-    description: "opts in to compiled graphics for the selected workspace and keeps legacy requests compatible",
-    check: rdf2xmlCheck,
-    toolStatus: "RDF2XML available",
-    selectCompiledFolder: true,
-  },
-  {
-    description: "keeps basic VCI import available when RDF2XML is missing",
-    check: { ...rdf2xmlCheck, status: "warn", detail: "Plugins folder missing", fix: "Repair Unified tools." },
-    toolStatus: "RDF2XML unavailable. Plugins folder missing",
-    selectCompiledFolder: false,
-  },
-  {
-    description: "keeps basic VCI import available when the RDF2XML response is malformed",
-    check: { status: "pass" },
-    toolStatus: "RDF2XML check unavailable",
-    selectCompiledFolder: false,
-  },
-])("$description", async ({ check, toolStatus, selectCompiledFolder }) => {
+it("keeps a failed Saved selection until the user clears it for a VCI-only export", async () => {
   const workspaceId = "synthetic-workspace";
   const path = "Demo/Panel/Screens/Overview.screen.hmi.yml";
-  const folder = "C:/Synthetic/Project";
+  const folder = "C:/Synthetic/Project/IM/HMI/I/2/Saved";
+  let savedFolderMoved = false;
   const responses: Record<string, unknown> = {
-    "host.doctor.rdf2xml": check,
     "host.faceplates.registry": { registry: null, notice: null },
     "host.vci.pickWorkspace": { workspace: { workspaceId, screens: [{ path, name: "Overview", diagnostics: [] }], diagnostics: [] } },
     "host.vci.planSession": { screens: [{ path, explicit: true, reasons: [] }] },
@@ -240,6 +217,8 @@ it.each([
   };
   const request = vi.fn((...args: Parameters<HostTransport["request"]>) => {
     const [method] = args;
+    if (method === "host.vci.exportSession" && savedFolderMoved)
+      return Promise.reject(new Error("The selected Saved folder changed while reading."));
     if (!Object.hasOwn(responses, method)) return Promise.reject(new Error(`Unexpected request: ${method}`));
     return Promise.resolve(responses[method]);
   });
@@ -260,9 +239,8 @@ it.each([
     flushSync(() => root.render(<OpenVciWorkspace transport={transport}
       onOpen={async (entries) => { await entries; }} onWorkspaceChange={() => undefined} />));
     flushSync(() => button("Open VCI workspace").click());
-    await vi.waitFor(() => expect(container.querySelector("#vci-rdf2xml-check")?.textContent).toContain(toolStatus));
-    expect(request).toHaveBeenCalledWith("host.doctor.rdf2xml");
-    expect(request).not.toHaveBeenCalledWith("host.doctor");
+    await vi.waitFor(() => expect(container.querySelector('label[for="vci-compiled-folder"]')?.textContent).toBe("Saved compile folder"));
+    expect(request.mock.calls.some(([method]) => method.startsWith("host.doctor"))).toBe(false);
     flushSync(() => container.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click());
     await vi.waitFor(() => expect(button("Open session bundle").disabled).toBe(false));
 
@@ -270,7 +248,6 @@ it.each([
     flushSync(() => button("Open session bundle").click());
     expect(request).toHaveBeenLastCalledWith("host.vci.buildSession", selection, { timeoutMs: 120_000 });
     await vi.waitFor(() => expect(button("Choose folder").disabled).toBe(false));
-    if (!selectCompiledFolder) return;
 
     flushSync(() => button("Choose folder").click());
     expect(request).toHaveBeenLastCalledWith("host.vci.pickCompiledGraphicsFolder", { workspaceId }, { timeoutMs: null });
@@ -285,9 +262,16 @@ it.each([
     expect(request).toHaveBeenLastCalledWith("host.vci.exportSession", withGraphics, { timeoutMs: null });
     await vi.waitFor(() => expect(button("Clear compiled folder").disabled).toBe(false));
 
+    savedFolderMoved = true;
+    flushSync(() => button("Save as .deifinu ZIP").click());
+    await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent).toContain("The selected Saved folder changed while reading."));
+    expect(container.querySelector<HTMLInputElement>("#vci-compiled-folder")?.value).toBe(folder);
+    expect(request).toHaveBeenLastCalledWith("host.vci.exportSession", withGraphics, { timeoutMs: null });
+
     flushSync(() => button("Clear compiled folder").click());
     expect(request).toHaveBeenLastCalledWith("host.vci.clearCompiledGraphicsFolder", { workspaceId });
     await vi.waitFor(() => expect(container.querySelector<HTMLInputElement>("#vci-compiled-folder")?.value).toBe(""));
+    savedFolderMoved = false;
     flushSync(() => button("Save as .deifinu ZIP").click());
     expect(request).toHaveBeenLastCalledWith("host.vci.exportSession", selection, { timeoutMs: null });
     await vi.waitFor(() => expect(button("Save as .deifinu ZIP").disabled).toBe(false));
@@ -302,13 +286,13 @@ it("keeps a generated workspace and its screen selection when TIA disconnects", 
   const path = "Demo/Panel/Screens/Overview.screen.hmi.yml";
   const workspaceId = "synthetic-live";
   const liveTarget = { projectPath, deviceName: "Panel", softwareName: "HMI" };
+  const savedFolder = "C:/Synthetic/Project/IM/HMI/I/2/Saved";
   const read: TiaRead = {
     workspace: { workspaceId, screens: [{ path, name: "Overview", diagnostics: [] }], diagnostics: [], liveTarget },
-    selected: [path], compiledFolder: "C:/Synthetic/Project/Saved", deviceName: "Panel",
+    selected: [path], deviceName: "Panel",
     softwareName: "HMI", exportedScreens: ["Overview"], warnings: [],
   };
   const responses: Record<string, unknown> = {
-    "host.doctor.rdf2xml": rdf2xmlCheck,
     "host.faceplates.registry": { registry: null, notice: null },
     "host.tia.status": { attachment: "disconnected", revision: 0, offlineWorkspaceId: null },
     "host.tia.listPortals": { portals: [{ processId: 42, mode: "WithUserInterface", projectPath }] },
@@ -320,6 +304,7 @@ it("keeps a generated workspace and its screen selection when TIA disconnects", 
     "host.tia.read": read,
     "host.tia.disconnect": { attachment: "disconnected", revision: 2, offlineWorkspaceId: workspaceId },
     "host.vci.planSession": { screens: [{ path, explicit: true, reasons: [] }] },
+    "host.vci.pickCompiledGraphicsFolder": { folder: savedFolder },
     "host.vci.buildSession": { sessionId: "synthetic-session", entries: [] },
   };
   const request = vi.fn((...args: Parameters<HostTransport["request"]>) => {
@@ -351,7 +336,9 @@ it("keeps a generated workspace and its screen selection when TIA disconnects", 
     await vi.waitFor(() => expect(button("Read whole device").disabled).toBe(false));
     flushSync(() => button("Read whole device").click());
     await vi.waitFor(() => expect(button("Open session bundle").disabled).toBe(false));
-    expect(folder()).toBe(read.compiledFolder);
+    expect(folder()).toBe("");
+    flushSync(() => button("Choose folder").click());
+    await vi.waitFor(() => expect(folder()).toBe(savedFolder));
     flushSync(() => button("Open session bundle").click());
     await vi.waitFor(() => expect(button("Disconnect from TIA").disabled).toBe(false));
     expect(onOpen.mock.calls[0]?.[1]).toBe(true);

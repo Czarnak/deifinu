@@ -366,7 +366,7 @@ export function ReadFromTia({
       if (activeRead.current !== requestId) {
         const published = pendingOfflineRead.current;
         if (published?.requestId === requestId && published.workspaceId === result.workspace.workspaceId) {
-          onRead({ ...result, workspace: { ...result.workspace, liveTarget: null }, compiledFolder: null });
+          onRead({ ...result, workspace: { ...result.workspace, liveTarget: null } });
         }
         return;
       }

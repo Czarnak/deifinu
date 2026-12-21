@@ -462,7 +462,7 @@ public static class CliParser
                     break;
                 case "--pid" or "--project" or "--device" or "--keep-export":
                     return new(CliCommandKind.Invalid);
-                case "--zip":
+                case "--zip" or "--json" or "--vci-only":
                     rest.Add(option);
                     break;
                 case "--screen" or "--exclude" or "--registry" or "--compiled":
@@ -508,29 +508,30 @@ public static class CliParser
         var selected = new List<string>();
         var excluded = new List<string>();
         var zip = false;
+        var json = false;
+        var vciOnly = false;
         var confirmUnverifiedCompiled = false;
         string? registry = null;
         string? compiled = null;
         for (var i = 0; i < options.Count; i++)
         {
             var option = options[i];
-            if (option == "--zip")
+            switch (option)
             {
-                if (zip)
-                {
+                case "--zip" when !zip:
+                    zip = true;
+                    continue;
+                case "--json" when !json:
+                    json = true;
+                    continue;
+                case "--vci-only" when !vciOnly:
+                    vciOnly = true;
+                    continue;
+                case "--confirm-unverified-compiled" when !confirmUnverifiedCompiled:
+                    confirmUnverifiedCompiled = true;
+                    continue;
+                case "--zip" or "--json" or "--vci-only" or "--confirm-unverified-compiled":
                     return new(CliCommandKind.Invalid);
-                }
-                zip = true;
-                continue;
-            }
-            if (option == "--confirm-unverified-compiled")
-            {
-                if (confirmUnverifiedCompiled)
-                {
-                    return new(CliCommandKind.Invalid);
-                }
-                confirmUnverifiedCompiled = true;
-                continue;
             }
 
             if (++i == options.Count)
@@ -544,6 +545,8 @@ public static class CliParser
                     is "--screen"
                         or "--exclude"
                         or "--zip"
+                        or "--json"
+                        or "--vci-only"
                         or "--registry"
                         or "--compiled"
                         or "--confirm-unverified-compiled"
@@ -573,9 +576,11 @@ public static class CliParser
         return
             (selected.Count == 0 && excluded.Count != 0)
             || (confirmUnverifiedCompiled && compiled is null)
+            || (vciOnly && compiled is not null)
             ? new(CliCommandKind.Invalid)
             : new(
                 CliCommandKind.VciBundle,
+                Json: json,
                 WorkspacePath: source,
                 BundleOptions: new(destination, selected, excluded, zip, registry, compiled)
                 {

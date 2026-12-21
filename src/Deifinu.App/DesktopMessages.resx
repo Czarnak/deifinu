@@ -44,9 +44,6 @@
   <data name="CompiledGraphicsOptionInvalid" xml:space="preserve">
     <value>The compiled graphics option needs a Boolean value.</value>
   </data>
-  <data name="CompiledProjectDirectoryChanged" xml:space="preserve">
-    <value>The selected folder now points to a different directory.</value>
-  </data>
   <data name="CompiledProjectOpenFailed" xml:space="preserve">
     <value>The compiled project folder could not be opened.</value>
   </data>
@@ -110,9 +107,6 @@
   <data name="CompiledFaceplateReviewExpired" xml:space="preserve">
     <value>Review the compiled faceplate capture again.</value>
   </data>
-  <data name="CompiledFaceplateUnavailable" xml:space="preserve">
-    <value>Compiled faceplate capture requires the private native RDF build.</value>
-  </data>
   <data name="CompiledFaceplateChoiceInvalid" xml:space="preserve">
     <value>Choose a reviewed definition for each faceplate conflict.</value>
   </data>
@@ -174,7 +168,7 @@
     <value>Save Deifinu bundle</value>
   </data>
   <data name="SavedFolderUnusable" xml:space="preserve">
-    <value>The selected Saved folder is no longer usable. {0}</value>
+    <value>The selected Saved folder is no longer usable. Choose it again or clear it for a VCI-only operation.</value>
   </data>
   <data name="SelectedRegistryUnavailable" xml:space="preserve">
     <value>The selected faceplate registry is no longer available.</value>
@@ -236,6 +230,9 @@
   <data name="VciChooseScreensBeforeExport" xml:space="preserve">
     <value>Choose screens before exporting a bundle.</value>
   </data>
+  <data name="VciCompiledSelectionChanged" xml:space="preserve">
+    <value>The selected compiled folder changed during this request. Review the selection and try again.</value>
+  </data>
   <data name="VciFileEncodingInvalid" xml:space="preserve">
     <value>The VCI session file encoding must be text or base64.</value>
   </data>
@@ -253,6 +250,9 @@
   </data>
   <data name="VciParametersRequired" xml:space="preserve">
     <value>The VCI session request needs parameters.</value>
+  </data>
+  <data name="VciPreviewConsentExpired" xml:space="preserve">
+    <value>The partial preview confirmation has expired. Review the current selection and request a new preview.</value>
   </data>
   <data name="VciRequestNeedsScreens" xml:space="preserve">
     <value>The request needs a list of {0} screens.</value>

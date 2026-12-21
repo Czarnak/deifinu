@@ -52,6 +52,58 @@ public sealed class CliProcessTests : IDisposable
         Assert.Contains(FolderName, StrictUtf8.GetString(error));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnExplicitMissingSavedDoesNotPublishAndVciOnlyCanBeRetried(bool zip)
+    {
+        var workspace = Directory.CreateDirectory(Path.Combine(_folder, "VCI")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(workspace, "Main.screen.hmi.yml"),
+            "#Version: 2.0\nScreens:\n  Main:\n    ObjectType: HmiScreen\n"
+        );
+        var saved = Path.Combine(_folder, "IM", "HMI", "I", "8", "Saved");
+        var destination = Path.Combine(_folder, zip ? "bundle.deifinu" : "bundle");
+        var common = new[] { "vci", "bundle", workspace, destination, "--json" };
+        if (zip)
+            common = [.. common, "--zip"];
+
+        var failed = await RunBundleAsync([.. common, "--compiled", saved]);
+
+        Assert.Equal(1, failed.ExitCode);
+        using var rejected = JsonDocument.Parse(failed.Output);
+        Assert.Equal("failure", rejected.RootElement.GetProperty("status").GetString());
+        Assert.Equal("bundle-failed", rejected.RootElement.GetProperty("code").GetString());
+        Assert.False(rejected.RootElement.TryGetProperty("destination", out _));
+        Assert.DoesNotContain(_folder, failed.Output);
+        Assert.Contains("Error creating VCI bundle", failed.Error);
+        Assert.False(Path.Exists(destination));
+
+        var retried = await RunBundleAsync([.. common, "--vci-only"]);
+
+        Assert.Equal(0, retried.ExitCode);
+        using var accepted = JsonDocument.Parse(retried.Output);
+        Assert.Equal("success", accepted.RootElement.GetProperty("status").GetString());
+        Assert.Equal(destination, accepted.RootElement.GetProperty("destination").GetString());
+        Assert.Equal(JsonValueKind.Null, accepted.RootElement.GetProperty("graphics").ValueKind);
+        Assert.Empty(retried.Error);
+        Assert.True(zip ? File.Exists(destination) : Directory.Exists(destination));
+    }
+
+    [Fact]
+    public async Task ConflictingBundleOptionsReturnOneStructuredUsageError()
+    {
+        var result = await RunBundleAsync([
+            "vci", "bundle", "input", "output", "--compiled", "Saved", "--vci-only", "--json",
+        ]);
+
+        Assert.Equal(2, result.ExitCode);
+        using var json = JsonDocument.Parse(result.Output);
+        Assert.Equal("usageError", json.RootElement.GetProperty("status").GetString());
+        Assert.Equal("invalid-arguments", json.RootElement.GetProperty("code").GetString());
+        Assert.Contains("Usage:", result.Error);
+    }
+
     [Fact]
     public async Task PortableCliKeepsItsLogWithThePortableCopy()
     {
@@ -128,6 +180,29 @@ public sealed class CliProcessTests : IDisposable
     }
 
     public void Dispose() => Directory.Delete(_temp, recursive: true);
+
+    private static async Task<(int ExitCode, string Output, string Error)> RunBundleAsync(
+        IReadOnlyList<string> arguments
+    )
+    {
+        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "deifinu-cli.exe"))
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = StrictUtf8,
+            StandardErrorEncoding = StrictUtf8,
+            CreateNoWindow = true,
+        };
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+
+        using var process = Process.Start(start)!;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var error = process.StandardError.ReadToEndAsync(timeout.Token);
+        await Task.WhenAll(output, error, process.WaitForExitAsync(timeout.Token));
+        return (process.ExitCode, await output, await error);
+    }
 
     private async Task<(int ExitCode, byte[] Output, byte[] Error)> RunAsync(
         string cliFolder,

@@ -41,11 +41,6 @@ export function getDoctorReport(
   return transport.request<DoctorReport>("host.doctor");
 }
 
-export async function getRdf2XmlCheck(transport: HostTransport): Promise<DoctorCheck | null> {
-  const check = await transport.request<unknown>("host.doctor.rdf2xml");
-  return isDoctorCheck(check) && check.id === "rdf2xml" ? check : null;
-}
-
 const workerReadiness = ["ready", "incompatible", "timeout", "unavailable", "cancelled"] as const;
 const opennessReadiness = [
   "notChecked", "noInstances", "noOpenProject", "headless", "eligible", "unavailable", "timeout", "cancelled", "error",

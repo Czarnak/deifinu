@@ -67,7 +67,7 @@ public sealed class NativeRdfListExportTests : IDisposable
     private string Saved => Path.Combine(_root.FullName, "project", "IM", "HMI", "I", "2", "Saved");
     private VciCompiledGraphicsOptions Compiled => new(Saved) { ConfirmUnverified = true };
 
-    [NativeRdfFact]
+    [Fact]
     public void ExportsAListOnlyFolderAndZipWithNoImageLibrary()
     {
         PrepareSaved();
@@ -91,7 +91,74 @@ public sealed class NativeRdfListExportTests : IDisposable
         AssertTextList(unzipped);
     }
 
-    [NativeRdfFact]
+    [Fact]
+    public void CompiledBundleRetainsOnlyTheSelectedDeviceMalformedSiblingDiagnostic()
+    {
+        const string malformed = "Station/Hmi/Screens/Broken.screen.hmi.yml";
+        PrepareSaved();
+        Put(Workspace, ScreenPath, TextScreen);
+        Put(Workspace, malformed, "#Version: 2.0\nScreens: [");
+        Put(Workspace, "Other/Device/Screens/Broken.screen.hmi.yml", "#Version: 2.0\nScreens: [");
+
+        var document = VciSessionDocument.Read(Workspace);
+        Assert.Contains(document.Diagnostics, issue =>
+            issue.Path == malformed && issue.Code == "invalid-yaml"
+        );
+        var missing = Assert.Throws<ArgumentException>(() => document.Select([malformed], []));
+        Assert.Contains(malformed, missing.Message);
+        Assert.Contains("invalid", missing.Message, StringComparison.OrdinalIgnoreCase);
+
+        var folder = Path.Combine(_root.FullName, "valid-bundle");
+        Assert.False(document.Write(folder, ["Overview"], [], compiled: Compiled).Incomplete);
+        using var report = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(folder, "reports", "inventory.json"))
+        );
+        var sibling = Assert.Single(
+            report.RootElement.GetProperty("diagnostics").EnumerateArray(),
+            issue => issue.GetProperty("code").GetString() == "invalid-yaml"
+        );
+        Assert.Equal(malformed, sibling.GetProperty("path").GetString());
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void CompiledBundleReportsUnsavedChangesWithoutReadingContextAsSaved(
+        bool copySavedCatalog,
+        bool addContextOnlyFile
+    )
+    {
+        PrepareSaved();
+        Put(Workspace, ScreenPath, TextScreen);
+        var context = Path.Join(Path.GetDirectoryName(Saved), "Context");
+        Put(context, "config/config.levelDelta", "ignored delta");
+        if (copySavedCatalog)
+        {
+            var catalog = Path.Combine(context, RdfIdentification.CatalogPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(catalog)!);
+            File.Copy(Path.Combine(Saved, RdfIdentification.CatalogPath), catalog);
+        }
+        if (addContextOnlyFile)
+            Put(context, "config/context-only.rdf", "not a saved resource");
+
+        var folder = Path.Combine(_root.FullName, "bundle");
+        var document = VciSessionDocument.Read(Workspace);
+        Assert.False(document.Write(folder, ["Overview"], [], compiled: Compiled).Incomplete);
+        using var report = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(folder, "reports", "inventory.json"))
+        );
+        Assert.Equal(
+            addContextOnlyFile,
+            report.RootElement.GetProperty("diagnostics").EnumerateArray().Any(
+                issue => issue.GetProperty("code").GetString() == "unsaved-compile"
+            )
+        );
+        using var lists = File.OpenRead(Path.Combine(folder, ResourceListsIndex.RelativePath));
+        AssertTextList(lists);
+    }
+
+    [Fact]
     public async Task PublishesExactNestedLinksAndChildOnlyListsInFolderAndZip()
     {
         PrepareSaved();
@@ -193,7 +260,7 @@ public sealed class NativeRdfListExportTests : IDisposable
                 """u8.ToArray(), new Dictionary<string, ReadOnlyMemory<byte>>())
         );
 
-    [NativeRdfFact]
+    [Fact]
     public void UnsupportedLocalizedImageBlocksOnlySelectionsThatUseIt()
     {
         PrepareSaved();
@@ -228,7 +295,7 @@ public sealed class NativeRdfListExportTests : IDisposable
         Assert.False(Directory.Exists(output));
     }
 
-    [NativeRdfFact]
+    [Fact]
     public void OnlyAnExplicitPreviewKeepsAvailableListsWhenARequiredGraphicIsMissing()
     {
         PrepareSaved();
@@ -300,7 +367,7 @@ public sealed class NativeRdfListExportTests : IDisposable
         AssertTextList(index);
     }
 
-    [NativeRdfFact]
+    [Fact]
     public void ConsentDoesNotAllowPreviewOfAnInvalidSavedRoot()
     {
         PrepareSaved();
@@ -316,7 +383,7 @@ public sealed class NativeRdfListExportTests : IDisposable
         Assert.False(Directory.Exists(preview));
     }
 
-    [NativeRdfFact]
+    [Fact]
     public void AnUnrelatedBrokenImageLibraryLeavesAListOnlySelectionComplete()
     {
         PrepareSaved();
@@ -338,7 +405,7 @@ public sealed class NativeRdfListExportTests : IDisposable
         AssertTextList(index);
     }
 
-    [NativeRdfFact]
+    [Fact]
     public async Task SimulatedLiveExportDoesNotRequestListsOrUseEditableYaml()
     {
         PrepareSaved();
@@ -465,15 +532,6 @@ public sealed class NativeRdfListExportTests : IDisposable
     }
 
     public void Dispose() => _root.Delete(recursive: true);
-
-    private sealed class NativeRdfFactAttribute : FactAttribute
-    {
-        public NativeRdfFactAttribute()
-        {
-            if (!CompiledRdfAdapter.NativeBuild)
-                Skip = "Requires DeifinuNativeRdf=true.";
-        }
-    }
 
     private sealed class RecordingWriter(TextWriter inner, List<string> requests) : TextWriter
     {

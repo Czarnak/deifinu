@@ -9,7 +9,6 @@ export interface VciWorkspace {
     diagnostics: string[];
   }[];
   diagnostics: { path: string; message: string }[];
-  nativeCompiledResources?: boolean;
   liveTarget?: { projectPath: string; deviceName: string; softwareName: string } | null;
 }
 
@@ -63,13 +62,6 @@ export async function clearCompiledGraphicsFolder(
   await transport.request("host.vci.clearCompiledGraphicsFolder", { workspaceId });
 }
 
-interface CompiledFolderState {
-  compiledFolder?: string | null;
-  compiledWarning?: string | null;
-}
-
-type UpdateCompiledFolder = (folder: string | null, warning?: string | null) => void;
-
 export function planVciSession(
   transport: HostTransport,
   workspaceId: string,
@@ -96,11 +88,10 @@ export async function buildVciSession(
   workspaceId: string,
   selection: VciSelection,
   includeCompiledGraphics = false,
-  onCompiledFolder?: UpdateCompiledFolder,
   consent: { previewConsentToken?: string; confirmUnverifiedCompiled?: boolean } = {},
 ): Promise<VciSessionBuild> {
   const { previewConsentToken, confirmUnverifiedCompiled } = consent;
-  const result = await transport.request<({
+  const result = await transport.request<{
     previewConsentRequired: true;
     previewConsentToken: string;
     requiredGaps: VciRequiredGap[];
@@ -110,7 +101,7 @@ export async function buildVciSession(
     entries: string[];
     entrySizes?: Record<string, number>;
     requiredGaps?: VciRequiredGap[];
-  }) & CompiledFolderState>(
+  }>(
     "host.vci.buildSession",
     {
       workspaceId, ...selection,
@@ -120,8 +111,6 @@ export async function buildVciSession(
     },
     { timeoutMs: includeCompiledGraphics ? null : 120_000 },
   );
-  const { compiledFolder, compiledWarning } = result;
-  if (compiledFolder !== undefined) onCompiledFolder?.(compiledFolder, compiledWarning);
   if (result.previewConsentRequired)
     return { status: "consent-required", previewConsentToken: result.previewConsentToken, requiredGaps: result.requiredGaps };
 
@@ -161,12 +150,11 @@ export async function exportVciSession(
   workspaceId: string,
   selection: VciSelection,
   includeCompiledGraphics = false,
-  onCompiledFolder?: UpdateCompiledFolder,
   confirmUnverifiedCompiled = false,
 ): Promise<VciSessionExport | null> {
   const result = await transport.request<{
     archive: VciSessionExport | null;
-  } & CompiledFolderState>(
+  }>(
     "host.vci.exportSession",
     {
       workspaceId, ...selection,
@@ -175,7 +163,5 @@ export async function exportVciSession(
     },
     { timeoutMs: null },
   );
-  if (result.compiledFolder !== undefined)
-    onCompiledFolder?.(result.compiledFolder, result.compiledWarning);
   return result.archive;
 }

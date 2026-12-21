@@ -204,20 +204,33 @@ set of screens without TIA Portal. Its manifest is `bundle.json`:
 - `examples/render-demo.deifinu/` exercises synthetic screens, a screen window, a faceplate with an embedded
   graphic, and the schema 0.3 project graphics index.
 
-### Compiled project graphics
+### Saved compiled resources
 
-To include the project images for one selected VCI device, use
-`deifinu-cli vci bundle <workspace> <destination> --compiled <project-or-Saved>`. The desktop VCI workspace
-offers the same option through **Compiled project folder**. Both accept the project directory or the device's
-`IM/HMI/I/<device>/Saved` directory. The CLI also accepts the project file. Select `Saved` explicitly when
-the screen names match more than one device or when an older compile contains a different set of screens.
-`deifinu-cli graphics probe <Saved>` reports the device, compile time, tool version and neutral library entry count.
+The desktop app and CLI read Saved RDF directly. To include compiled resources for one selected VCI device, choose
+its `IM/HMI/I/<device>/Saved` directory in the desktop workspace or run
+`deifinu-cli vci bundle <workspace> <destination> --compiled <Saved>`.
+`deifinu-cli graphics probe <Saved>` inspects the selected compile offline.
 
-Live reads require the user to select `IM/HMI/I/<device>/Saved` under the attached project. Use the native picker
-or `deifinu-cli vci bundle --live ... --compiled <Saved>`. A catalog overlap checks the selection for plausibility.
-The current data has no verified device key shared between Openness and the compiled catalog, so the live path leaves
-compiled assets out by default. The `live-compiled-device-unconfirmed` diagnostic remains visible when that bundle
-is reopened. Starting a new attachment clears the native preference, and the selected folder is rechecked before use.
+An unverified offline pairing requires an explicit Saved folder with overlapping screen names and compatible identity
+evidence. Review the inputs and confirm separately in the app or with `--confirm-unverified-compiled`. The bundle
+records the result as `user-confirmed`. Conflicting identity evidence stops the export. For a live bundle with
+compiled resources, choose Saved under the attached project. The reader corroborates the project and HMI software
+with reported identity evidence. A live bundle produced without compiled input carries
+`live-compiled-device-unconfirmed`.
+
+Identity and freshness have separate states. For an offline workspace, an older compile timestamp can produce
+`stale-compiled`. Live export writes fresh VCI files from the attached project, so their modification times
+cannot establish compile freshness. The selected compile carries `compiled-freshness-unverified`. A separate
+`unsaved-compile` warning describes differences detected in the device's Context compile.
+
+The desktop and CLI bind compiled requests to their selected input. Publication rechecks the Saved and VCI
+snapshots before exposing a folder or archive. The desktop also rechecks before switching the viewer. A moved,
+changed or inaccessible selection stops the request. Start a new VCI-only request by clearing the selection in
+the app or passing `--vci-only` on the CLI.
+
+For offline and live `vci bundle`, `--json` writes one result to standard output. Progress and human-readable
+diagnostic messages go to standard error. The exit code records success (`0`), operation failure (`1`) or
+usage error (`2`). Structured failures include diagnostic codes that callers can use without parsing messages.
 
 Deifinu reads only `Saved` (decision Q58). A compile without saving goes to `IM/HMI/I/<device>/Context`. Saving
 moves it into `Saved`, but closing TIA Portal without saving leaves it behind as discarded work. When a device's
@@ -245,67 +258,49 @@ The result adds `saved` and `notSavedReason`; a save TIA Portal refuses (for exa
 version) is reported in `notSavedReason`, not thrown. Saving moves the compile into `Saved`, so Deifinu then reads
 it.
 
-The exporter runs the standalone WinCC Unified `RDF2XML.exe` on temporary copies. It uses its installed `Plugins`
-directory. `DEIFINU_RDF2XML_PATH` can point at an alternate installation of the tool. A running TIA Portal
-instance and its Openness interface are unnecessary. For an offline workspace, the compile timestamp is compared
-with the VCI files' modification times. An older compile still exports and produces a warning. A live export writes
-new files even if its engineering content is unchanged, so a manually selected `Saved` folder carries
-`compiled-freshness-unverified`. That state is independent of the `Context` comparison for `unsaved-compile`.
-A conversion can run for up to two minutes per file, with a ten-minute limit for the entire compiled-graphics operation.
+#### Reader and bundle boundaries
+
+`Deifinu.Rdf` defines the typed binary reader independently of Core and the bundle schemas. Core validates
+device pairing, resolves selected dependencies and projects the records into the [bundle contracts](../schema/README.md).
+The reader limits a file to 32 MiB, total bytes to 128 MiB per read, a UTF-8 string to 1 MiB, and a table to
+100,000 entries. The maximum nesting depth is eight and the reader deadline is 30 seconds. Each fingerprint
+pass allows up to 8,192 files, 512 MiB and 30 seconds.
 
 Published bundles use a 64 MiB total UTF-8 budget for projections, faceplate definitions, inventory, and graphics
 and list indexes. Renderer-consumed YAML is limited to 16 MiB per file and 64 MiB total. Raw VCI ingestion still
 allows files up to 32 MiB. Archive-only sources are subject to the separate archive limits. Registry import keeps
 valid faceplate definitions in a mixed capture, and bundle publication rejects an invalid linked legacy definition.
 
-The neutral image library supplies the original PNG and SVG bytes. Deifinu validates each image, allows up to
-32 MiB per file and up to 128 MiB of decoded images across 8,192 entries. It reports skipped entries, truncation
-and populated language-specific libraries. The ZIP format's overall limits also include non-graphics files. It uses the compiled
-graphics name map where available and checks it against VCI screen properties and converter slots. The join can
-recover names absent from the compiled map. Images without a unique name are kept as `graphic-<id>` files.
-The index records exact names, paths, dimensions where available, byte counts and SHA-256 digests. IDs identify
-elements within one compile. Folder and ZIP exports include the whole device library even when the bundle
-contains only selected screens. Faceplates retain their own graphics.
+The neutral image library supplies PNG and SVG payloads. The writer validates each image and limits entries to
+8,192, individual images to 32 MiB and total expanded image data to 128 MiB. It uses saved names where available
+and checks compiled references against the VCI items and their converter slots. Images without a unique name use
+`graphic-<id>`. The index records names, paths, dimensions where available, byte counts and SHA-256 digests.
+Image IDs are scoped to a compile.
 
-For offline verification with an installed converter, set `DEIFINU_GRAPHICS_TEST_SAVED` to a compiled device's
-`Saved` directory and run the test filtered to `InstalledRdf2XmlTests`. This test is skipped by default. CI
-uses synthetic inputs and a fake converter.
+The dependency check covers resources reachable from selected screens, including list defaults, conditional values
+and nested faceplates. Required gaps stop publication. Defects whose scope is known to be outside the selection
+produce warnings. An explicit partial preview shows the omissions for a trustworthy snapshot. A corrupt root
+or a device mismatch stops compiled preview as well as export.
 
-#### Native RDF reader baseline
+Compiled resources enrich the viewer's render model. The editor uses the retained SIMATIC SD engineering
+sources and their capture baseline for changes and import review. Import approval applies to the reviewed target.
+
+#### RDF catalog coverage
 
 The recorded comparison baseline uses compiled snapshots from Unified PC Runtime targets 21.0.1.0 and
 21.1.0.0, plus Unified Basic panel snapshots at 21.0.1.0. It compares image IDs, names and payload bytes,
 ordered resource-list entries, and selected faceplate fields with independent archived outputs. Matching
-definitions from older snapshots provide field comparisons. Complete behavior cases require independently
-expected results and their original identification, localization, graphics and other dependencies from the
-same snapshot. Device qualification requires independent evidence for each target, including the panel
-model, version and verified features.
+field values from older snapshots provide evidence for those mappings. A behavior comparison also requires
+independently expected results and the matching identification, localization, graphics and other dependencies.
+Further qualification requires independent evidence for each target and panel model.
 
-Compiled resources enrich the viewer's render model. The editor uses the retained SIMATIC SD engineering
-sources and their capture baseline for changes and import review. Import approval is tied to the reviewed
-target and remains separate from the preview. The [bundle contracts](../schema/README.md) describe the formats
-shared by the viewer, desktop app and CLI.
-
-`Deifinu.Rdf` defines the typed reader boundary independently of Core and the bundle schemas.
-Core projects validated records into the existing bundle contracts. The private MSBuild property
-`DeifinuNativeRdf=true` enables device identification and graphics through the native reader.
-`graphics probe <Saved>` checks a Saved folder offline. To include compiled graphics in a VCI bundle,
-pass `--compiled <Saved>` and select screens whose compiled dependencies are graphics. The native
-path can write a folder or a `.deifinu` ZIP. Compiled resource lists and faceplate capture require
-later reader stages. Normal builds use the established converter path.
-
-An unverified offline pairing requires an explicit Saved folder with overlapping screen names.
-After reviewing the workspace and Saved folder, pass `--confirm-unverified-compiled` to record the
-pairing as user-confirmed. Any contradiction stops the export. Live handoff uses the attached project
-and its validated device and software pair. Freshness is reported independently. The writer checks
-the compiled and VCI inputs again before publishing the finished bundle.
-
-The binary reader limits an input file or frame to 32 MiB, total bytes to 128 MiB per read, a UTF-8
-string to 1 MiB, and a table to 100,000 entries. The maximum nesting depth is eight and the reader
-deadline is 30 seconds. The image writer applies its existing 8,192-entry, 32 MiB per-image and 128 MiB
-total expanded image limits. The largest saved graphics library in the baseline is 21,335,563 bytes.
-Stage 19 uses these limits and measures cold and warm runs with the same archived corpus on the
-Windows development host and a clean offline Windows host.
+| Catalog | Compared or projected | Parse-only or unsupported |
+| --- | --- | --- |
+| Identification (26, 27) | Object and element IDs, names and device pairing | Identification translations and extra element properties are consumed for layout validation. |
+| Images (512, 517) | Neutral PNG and SVG IDs and bytes. Names are resolved through identification and screen references. | Localized image libraries are inspected for affected IDs. Localized image projection and other image formats are unsupported. |
+| Resource lists (514, 521) and text libraries | Supported range and bit modes, defaults, localized text entries and resolved graphics | Unreadable records, unsupported modes and unresolved references produce diagnostics. |
+| Screen (273), items and parts (274, 288), bindings and converters (275, 293) | Observed item and property mappings, bindings and converter values. Screen references also help resolve image names. | Unknown child layouts and unmapped properties can prevent full behavior reproduction. |
+| Faceplate interfaces (321), screen events and modules (276, 277), local tags (336) | Observed interface, script event and local state mappings, with exact links for packaged nested definitions | Parsing a script or restoring an event handler establishes its captured data. Runtime behavior requires a matching trace. |
 
 ### Rendering and tag simulation
 
@@ -361,15 +356,15 @@ and numeric I/O field values. Explicit alignment and supported bindings take pre
 
 ### Compiled text and graphic lists
 
-The compiled-folder exporter reuses the graphics converter to decode the device's text and graphic list libraries
-and localized text resources. It resolves named list references from screens and element IDs from faceplates.
+The reader decodes the device's text and graphic list libraries and localized text resources from Saved.
+It resolves named list references from screens and element IDs from faceplates.
 VCI exports normally use bundle format 0.5 with producer name and product version. Graphics and lists are
 independently optional. When lists are present, the manifest declares `lists/index.json` in lists index format 0.4.
 The index stores list modes, entry conditions and defaults. Text values are keyed by locale. Graphic entries reference
 images by their graphics index name. Legacy bundle formats 0.1–0.4 remain readable. Export warnings identify missing
-compiled resources.
+compiled resources. The same saved-input rule applies to live VCI acquisition.
 
-On the opt-in native RDF path, a nested definition graph is resolved against one registry snapshot.
+A nested definition graph is resolved against one registry snapshot and the selected Saved inputs.
 The exporter checks the descendants and their Saved dependencies before publication. Bundle format 0.6
 records the resulting exact child links and any verified list remappings in the manifest. Each link addresses
 the container by its definition element ID. During normalization the viewer uses the packaged link and the
@@ -392,9 +387,8 @@ evaluated with no matching entry at the current value. The report keeps tag name
   The reader preserves the native source packages and projects screen items, groups, and layers for offline
   inspection. Live read qualification covered the available panel and PC-device fixtures. Runtime parity is a
   separate validation step.
-- **Faceplate types:** Openness does not export faceplate type contents. They are decoded from the compiled runtime
-  files of an HMI device, which needs a compiled HMI and the WinCC Unified tools (including the RDF to XML converter)
-  installed. The `rdf2xml` doctor check warns when that tool is missing.
+- **Faceplate types** are read from the HMI device's Saved compile. A Saved capture can supply definitions for
+  the current bundle or be reviewed for explicit registry registration.
 - **Instances** reference their type through `ContainedType`, in the format `V<version>\<TypeName>` (for example
   `V1.0.2\Motor`).
 - Faceplate types are **read-only** for Deifinu for now; editing them is planned after the first public version. The user's faceplate library is assumed to exist in the TIA project.
@@ -412,6 +406,9 @@ and reused.
   user picks which variant screens resolve to.
 - **Compatibility:** each type records the device types it was "seen on". A static compatibility check against device
   profiles comes later.
+- **Capture review** shows the Saved definitions, dependencies and registry differences before registration.
+  CLI users run `faceplates inspect` and apply the reviewed token with `faceplates register`. Changes to the
+  selected capture or registry invalidate the review. Existing captures can be imported with `faceplates add`.
 - A bundle names the registry it resolves against (`registry` in `bundle.json`).
 
 ## Renderer and debugger
@@ -642,9 +639,9 @@ shown as locked boxes. Dynamic properties can use tags, value ranges, single bit
 ## Accessibility and installation
 
 - Plain-language UI; English strings live in one module so the UI can be translated.
-- The **System check** panel (desktop app) and `deifinu-cli doctor` run the same checks: Windows 10/11 x64,
-  .NET Framework 4.8, TIA Portal V21.1, Openness assemblies, membership in the "Siemens TIA Openness" group, the RDF to
-  XML converter (warning only) and the WebView2 runtime. Every failing or warning check comes with a one-sentence fix.
+- The **System check** panel (desktop app) and `deifinu-cli doctor` report Windows and WebView2 readiness.
+  The live engineering checks cover .NET Framework 4.8, TIA Portal V21.1, Openness assemblies and membership
+  in the "Siemens TIA Openness" group. Saved RDF decoding uses the local desktop app or CLI.
 - The desktop app and the CLI ship with the worker in a `worker\` folder next to their executables. The desktop app
   needs the WebView2 Evergreen runtime (included with Windows 11).
 - Deifinu Web needs nothing installed: it is a static site that opens bundles from a local folder.

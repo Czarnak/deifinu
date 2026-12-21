@@ -150,7 +150,10 @@ if ($PSCmdlet.ParameterSetName -eq 'Stage') {
 
     $guideFiles = @(Get-DistributionFiles $GuideSource)
     $guidePaths = @($guideFiles | ForEach-Object path)
-    $approvedGuidePaths = @('index.html', 'installation.html', 'screen-editor-cli.html', 'troubleshooting.html', 'assets/guide.css')
+    $approvedGuidePaths = @(
+        'index.html', 'installation.html', 'screen-editor.html', 'screen-editor-cli.html',
+        'troubleshooting.html', 'assets/guide.css'
+    )
     foreach ($name in $approvedGuidePaths) {
         if ($name -cnotin $guidePaths) { throw "Missing offline guide file: '$name'." }
     }

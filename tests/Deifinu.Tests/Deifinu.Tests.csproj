@@ -25,7 +25,6 @@
     <ProjectReference Include="..\..\src\Deifinu.Contracts\Deifinu.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Deifinu.Core\Deifinu.Core.csproj" />
     <ProjectReference Include="..\..\src\Deifinu.Cli\Deifinu.Cli.csproj" />
-    <ProjectReference Include="..\Deifinu.FakeRdf2Xml\Deifinu.FakeRdf2Xml.csproj" />
   </ItemGroup>
 
   <!--
@@ -54,6 +53,12 @@
     <EmbeddedResource
       Include="..\fixtures\resource-list-lookups.json"
       LogicalName="Deifinu.Tests.ResourceListLookups.json"
+    />
+    <None
+      Include="..\fixtures\producer-rdf\**\*"
+      Exclude="..\fixtures\producer-rdf\generate.py"
+      Link="producer-rdf\%(RecursiveDir)%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
     />
   </ItemGroup>
 

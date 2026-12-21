@@ -2,7 +2,6 @@ using System.IO;
 using System.Text.Json;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
-using Deifinu.Core.Rdf;
 
 namespace Deifinu.App.Bridge;
 
@@ -91,7 +90,6 @@ internal sealed class VciRegistrySelection(
         new
         {
             Notice = LoadNotice(),
-            NativeCapture = CompiledRdfAdapter.NativeBuild,
             Registry = Active is { } active
                 ? new
                 {

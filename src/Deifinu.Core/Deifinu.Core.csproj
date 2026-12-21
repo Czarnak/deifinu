@@ -5,10 +5,6 @@
     <RootNamespace>Deifinu.Core</RootNamespace>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(DeifinuNativeRdf)' == 'true'">
-    <DefineConstants>$(DefineConstants);DEIFINU_NATIVE_RDF</DefineConstants>
-  </PropertyGroup>
-
   <PropertyGroup Condition="'$(DeifinuPackaging)' == 'true'">
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>

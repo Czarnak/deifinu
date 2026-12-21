@@ -109,38 +109,34 @@ export function VciRegistryControls({
             >
               Import faceplate capture
             </button>
-            {selection?.nativeCapture && (
-              <>
-                <label>
-                  Compiled faceplate token (optional){" "}
-                  <input
-                    type="text"
-                    placeholder="Type_V_1_0"
-                    value={selectedType}
-                    disabled={busy}
-                    onChange={(event) => setSelectedType(event.target.value)}
-                  />
-                </label>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void update(async () => {
-                    const result = await inspectCompiledFaceplateCapture(
-                      transport,
-                      registry.registryId,
-                      selectedType,
-                    );
-                    if (result.preview) {
-                      setPreview(result.preview);
-                      setReport(null);
-                    }
-                    return result.selection;
-                  })}
-                >
-                  Review compiled faceplate capture
-                </button>
-              </>
-            )}
+            <label>
+              Compiled faceplate token (optional){" "}
+              <input
+                type="text"
+                placeholder="Type_V_1_0"
+                value={selectedType}
+                disabled={busy}
+                onChange={(event) => setSelectedType(event.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void update(async () => {
+                const result = await inspectCompiledFaceplateCapture(
+                  transport,
+                  registry.registryId,
+                  selectedType,
+                );
+                if (result.preview) {
+                  setPreview(result.preview);
+                  setReport(null);
+                }
+                return result.selection;
+              })}
+            >
+              Review compiled faceplate capture
+            </button>
             {registry.canRemember && !registry.isDefault && (
               <button
                 type="button"

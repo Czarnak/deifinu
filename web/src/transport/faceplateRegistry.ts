@@ -11,7 +11,6 @@ export interface FaceplateRegistryEntry {
 
 export interface FaceplateRegistrySelection {
   notice: string | null;
-  nativeCapture?: boolean;
   registry: {
     registryId: string;
     name: string;

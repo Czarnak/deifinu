@@ -88,7 +88,7 @@ describe("graphics bundles", () => {
   };
   const indexPath = "graphics/index.json";
   const index = {
-    source: { kind: "compiled", device: "I/2", compiledAt: null, tool: "RDF2XML Example" },
+    source: { kind: "compiled", device: "I/2", compiledAt: null, tool: "Archived producer" },
     graphics: [asset],
   };
   function graphicsFiles(): Record<string, string> {

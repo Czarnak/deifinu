@@ -1,8 +1,6 @@
 // Adapted from tia-portal-mcp (MIT, same author): TiaMcpServer/Diagnostics/DoctorRunner.cs
 // Upstream: https://github.com/Czarnak/tia-portal-mcp
-using Deifinu.Core.Graphics;
 using Deifinu.Core.HostMessages;
-using Deifinu.Core.Rdf;
 
 namespace Deifinu.Core.Doctor;
 
@@ -44,46 +42,9 @@ public sealed class DoctorRunner(
                     DoctorText.Get("OpennessGroupTitle"),
                     machine.OpennessGroup
                 ),
-                CheckRdf2Xml(),
                 Guard("webview2", DoctorText.Get("WebViewRuntimeTitle"), machine.WebView2),
             },
         };
-    }
-
-    /// <summary>Checks the converter alone when opening a VCI workspace.</summary>
-    public DoctorCheck CheckRdf2Xml() => Guard("rdf2xml", DoctorText.Get("RdfToolTitle"), Rdf2Xml);
-
-    private CheckOutcome Rdf2Xml()
-    {
-        if (CompiledRdfAdapter.NativeBuild)
-        {
-            return CheckOutcome.Pass(
-                "The native RDF reader supports Saved device identification, graphics and resource lists. Native faceplate capture is unavailable."
-            );
-        }
-
-        var tool = new Rdf2XmlToolResolver(environment, registry, files).Resolve();
-        if (tool.Status == Rdf2XmlToolStatus.Available && tool.Paths is { } found)
-        {
-            var version = Rdf2XmlDecoder.ReadVersion(found.Executable);
-            return CheckOutcome.Pass(
-                version is null
-                    ? DoctorText.Format("FoundAt", found.Executable)
-                    : DoctorText.Format("RdfToolVersionFound", version, found.Executable)
-            );
-        }
-
-        var variable = Rdf2XmlDecoder.ToolPathVariable;
-        var detail =
-            tool.Paths is not { } paths ? DoctorText.Format("RdfToolInvalidOverride", variable)
-            : tool.Status == Rdf2XmlToolStatus.PluginsMissing
-                ? DoctorText.Format("RdfToolPluginsMissing", paths.Plugins)
-            : DoctorText.Format("NotFoundAt", paths.Executable);
-        if (tool.IsOverride && tool.Paths is not null)
-        {
-            detail = DoctorText.Format("RdfToolOverrideUnavailable", variable, detail);
-        }
-        return CheckOutcome.Warn(detail, DoctorText.Format("RdfToolMissingFix", variable));
     }
 
     private static DoctorCheck Guard(string id, string title, Func<CheckOutcome> check)

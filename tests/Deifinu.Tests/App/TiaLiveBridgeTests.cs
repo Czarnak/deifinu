@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Deifinu.App;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
@@ -380,8 +381,6 @@ public sealed class TiaLiveBridgeTests : IDisposable
             ["TH-1/Screens/Main.screen.hmi.yml"],
             result.GetProperty("selected").EnumerateArray().Select(path => path.GetString())
         );
-        Assert.Equal(JsonValueKind.Null, result.GetProperty("compiledFolder").ValueKind);
-
         var plan = Send(
             bridge,
             HostMethods.PlanVciSession,
@@ -444,7 +443,6 @@ public sealed class TiaLiveBridgeTests : IDisposable
         );
 
         var result = Result(response);
-        Assert.Equal(JsonValueKind.Null, result.GetProperty("compiledFolder").ValueKind);
         var workspace = result.GetProperty("workspace");
         Assert.Equal(
             "TH-1",
@@ -453,6 +451,20 @@ public sealed class TiaLiveBridgeTests : IDisposable
         Assert.Contains(workspace.GetProperty("diagnostics").EnumerateArray(), diagnostic =>
             diagnostic.GetProperty("code").GetString() == "live-compiled-device-unconfirmed"
         );
+        var noSaved = Send(
+            bridge,
+            HostMethods.BuildVciSession,
+            new
+            {
+                workspaceId = workspace.GetProperty("workspaceId").GetGuid(),
+                selected = new[] { "Other" },
+                excluded = Array.Empty<string>(),
+                includeCompiledGraphics = true,
+            }
+        );
+        Assert.False(noSaved.Ok);
+        Assert.Equal(ErrorCodes.InvalidRequest, noSaved.Error?.Code);
+        Assert.Equal(DesktopText.Get("ChooseCompiledProjectFirst"), noSaved.Error?.Message);
     }
 
     [Fact]

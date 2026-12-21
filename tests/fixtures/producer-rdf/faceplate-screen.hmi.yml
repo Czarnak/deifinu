@@ -1,0 +1,13 @@
+#Version: 2.0
+Screens:
+  Overview:
+    ObjectType: HmiScreen
+    Width: 240
+    Height: 120
+    Layers:
+      Main:
+        ObjectType: HmiLayerPart
+        Items:
+          Valve:
+            ObjectType: HmiFaceplateContainer
+            ContainedType: Outer_V_1_0

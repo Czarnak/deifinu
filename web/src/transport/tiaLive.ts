@@ -65,7 +65,6 @@ export interface TiaScreen {
 
 export interface TiaRead {
   workspace: VciWorkspace;
-  compiledFolder: string | null;
   /** Workspace paths of the screens that were asked for. */
   selected: string[];
   deviceName: string;

@@ -51,7 +51,6 @@ internal sealed class FaceplateCommands(
     {
         try
         {
-            RequireNativeCapture();
             var staged = await NativeRdfFaceplateCapture.StageAsync(options.CompiledDirectory!, default, options.ContainedType);
             FaceplateCaptureInspection.RequireSeparateRegistry(staged.SourceDirectory, options.RegistryDirectory);
             var registry = FaceplateRegistry.Open(options.RegistryDirectory);
@@ -79,7 +78,6 @@ internal sealed class FaceplateCommands(
     {
         try
         {
-            RequireNativeCapture();
             workspaces.RequireExternalOutputPath(options.RegistryDirectory);
             var staged = await NativeRdfFaceplateCapture.StageAsync(options.CompiledDirectory!, default, options.ContainedType);
             FaceplateCaptureInspection.RequireSeparateRegistry(staged.SourceDirectory, options.RegistryDirectory);
@@ -101,12 +99,6 @@ internal sealed class FaceplateCommands(
             error.WriteLine($"Error registering compiled faceplates: {exception.Message}");
             return Failure;
         }
-    }
-
-    private static void RequireNativeCapture()
-    {
-        if (!CompiledRdfAdapter.NativeBuild)
-            throw new InvalidDataException("Compiled faceplate capture requires the private native RDF build.");
     }
 
     private void WriteInspection(FaceplateCaptureInspection inspection)
