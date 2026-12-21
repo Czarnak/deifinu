@@ -271,6 +271,21 @@ For offline verification with an installed converter, set `DEIFINU_GRAPHICS_TEST
 `Saved` directory and run the test filtered to `InstalledRdf2XmlTests`. This test is skipped by default. CI
 uses synthetic inputs and a fake converter.
 
+#### Native RDF reader baseline
+
+The recorded comparison baseline uses compiled snapshots from Unified PC Runtime targets 21.0.1.0 and
+21.1.0.0, plus Unified Basic panel snapshots at 21.0.1.0. It compares image IDs, names and payload bytes,
+ordered resource-list entries, and selected faceplate fields with independent archived outputs. Matching
+definitions from older snapshots provide field comparisons. Complete behavior cases require independently
+expected results and their original identification, localization, graphics and other dependencies from the
+same snapshot. Device qualification requires independent evidence for each target, including the panel
+model, version and verified features.
+
+Compiled resources enrich the viewer's render model. The editor uses the retained SIMATIC SD engineering
+sources and their capture baseline for changes and import review. Import approval is tied to the reviewed
+target and remains separate from the preview. The [bundle contracts](../schema/README.md) describe the formats
+shared by the viewer, desktop app and CLI.
+
 ### Rendering and tag simulation
 
 The web reader loads text libraries, font libraries, and tag tables directly from the exported YAML in `source/`.
