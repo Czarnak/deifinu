@@ -1,17 +1,22 @@
 .project-problems {
   max-width: 100%;
+  padding: 1rem 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
   overflow-wrap: anywhere;
 }
 
 .project-problems__list {
   list-style: none;
-  margin: 0;
+  margin: 0.5rem 0 0;
   padding: 0;
 }
 
 .project-problems__list li {
   border-top: 1px solid var(--border);
-  padding-block: 0.6rem;
+  padding-block: 0.65rem;
 }
 
 .project-problems__list p {
@@ -19,7 +24,7 @@
 }
 
 .project-problems__error {
-  color: var(--error, #a02222);
+  color: var(--error);
 }
 
 .project-problems__warning {

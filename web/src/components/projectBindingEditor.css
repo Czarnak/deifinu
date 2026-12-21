@@ -1,5 +1,5 @@
 .project-binding-editor {
-  margin-block: 0.75rem;
+  margin-block: 0.35rem;
 }
 
 .project-binding-editor__fields,
@@ -12,24 +12,26 @@
 
 .project-binding-editor__field {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.2rem;
   min-width: 0;
-  margin-block: 0.35rem;
+  margin-block: 0.25rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
 }
 
 .project-binding-editor__field input,
 .project-binding-editor__field select {
-  box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  font: inherit;
+  font-size: 0.8125rem;
 }
 
 .project-binding-editor__mapping,
 .project-binding-editor__range {
   margin: 0;
-  padding: 0.4rem;
+  padding: 0.5rem;
   border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
 
 .project-binding-editor__bounds {
@@ -40,7 +42,7 @@
 
 .project-binding-editor__color {
   display: grid;
-  grid-template-columns: 2rem minmax(0, 1fr);
+  grid-template-columns: 2.2rem minmax(0, 1fr);
   align-items: center;
   gap: 0.35rem;
 }

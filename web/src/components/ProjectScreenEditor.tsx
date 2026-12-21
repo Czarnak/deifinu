@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { OpenedBundle } from "../bundle";
+import { getItemDescription } from "../editor/catalogue";
 import { readItemPoints } from "../editor/itemGeometryEdits";
 import type { DuplicateSeriesOperation, SeriesPreviewRow } from "../editor/itemSeries";
 import { externalProjectItemId } from "../editor/projectExternalChanges";
@@ -11,6 +12,9 @@ import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenView } from "../generated/types";
 import type { RenderPoint } from "../render/normalize";
 import { parseColor } from "../render/normalize/values";
+import {
+  CloseIcon, CopyIcon, EditIcon, ItemTypeIcon, LayersIcon, PlusIcon, SearchIcon, SettingsIcon, ShapesIcon, TrashIcon,
+} from "./Icons";
 import { ProjectObjectCanvas, type EditorItemTarget } from "./ProjectObjectCanvas";
 import { ProjectArrangeTools } from "./ProjectArrangeTools";
 import { ProjectBindingEditor } from "./ProjectBindingEditor";
@@ -21,7 +25,8 @@ import { ProjectScriptEditor } from "./ProjectScriptEditor";
 import { ProjectSeriesEditor } from "./ProjectSeriesEditor";
 import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
 import {
-  canArrangeObject, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools, type Placement,
+  canArrangeObject, createPlacement, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools,
+  QUICK_INSERT_TYPES, resolveDroppedPlacement, setComponentDragData, type DroppedComponent, type Placement,
 } from "./ProjectObjectTools";
 import { canvasAlignmentOperations, projectCanvasScene, type CanvasAlignment } from "./projectCanvasGeometry";
 
@@ -44,6 +49,15 @@ interface ScreenEditorProps {
 }
 
 type ScreenForm = "create" | "copy" | "rename";
+type LeftTab = "components" | "layers";
+type InspectorTab = "design" | "data" | "events" | "series";
+
+const INSPECTOR_TABS: readonly { id: InspectorTab; label: string }[] = [
+  { id: "design", label: "Design" },
+  { id: "data", label: "Data" },
+  { id: "events", label: "Events" },
+  { id: "series", label: "Series" },
+];
 
 type ClipboardOperation = Extract<ScreenEditOperation, { op: "pasteItems" }>;
 
@@ -108,19 +122,47 @@ function ScreenSettings({ screen, disabled, onEdit }: {
 
   return (
     <form className="project-editor__fields" onSubmit={submit}>
-      <label>Width <input type="number" name="width" min={1} max={2_147_483_647} step={1} required defaultValue={screen.width} disabled={disabled} /></label>
-      <label>Height <input type="number" name="height" min={1} max={2_147_483_647} step={1} required defaultValue={screen.height} disabled={disabled} /></label>
-      <label>Background <input type="color" name="background" defaultValue={background} disabled={disabled} /></label>
+      <div className="project-editor__fields-2col">
+        <label>Width <input type="number" name="width" min={1} max={2_147_483_647} step={1} required defaultValue={screen.width} disabled={disabled} /></label>
+        <label>Height <input type="number" name="height" min={1} max={2_147_483_647} step={1} required defaultValue={screen.height} disabled={disabled} /></label>
+      </div>
+      <label className="project-editor__color-row">
+        <span>Background</span>
+        <span className="project-editor__color-field">
+          <input type="color" name="background" defaultValue={background} disabled={disabled} />
+          <code>{background}</code>
+        </span>
+      </label>
       <button type="submit" disabled={disabled}>Apply screen settings</button>
     </form>
   );
+}
+
+function moveTabFocus(event: KeyboardEvent<HTMLElement>, ids: readonly string[], current: string, onPick: (id: string) => void): void {
+  const index = ids.indexOf(current);
+  if (index < 0) return;
+  let next = -1;
+  if (event.key === "ArrowRight") next = (index + 1) % ids.length;
+  else if (event.key === "ArrowLeft") next = (index - 1 + ids.length) % ids.length;
+  else if (event.key === "Home") next = 0;
+  else if (event.key === "End") next = ids.length - 1;
+  if (next < 0) return;
+  event.preventDefault();
+  const id = ids[next]!;
+  onPick(id);
+  const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  buttons[next]?.focus();
 }
 
 export function ProjectScreenEditor({
   bundle, draftViews, selected, disabled, external, onSelect, onScreenCommand, onEdit, onScriptEdit, onPreviewSeries,
 }: ScreenEditorProps) {
   const [form, setForm] = useState<ScreenForm | null>(null);
+  const [leftTab, setLeftTab] = useState<LeftTab>("components");
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("design");
+  const [objectQuery, setObjectQuery] = useState("");
   const nameInput = useRef<HTMLInputElement>(null);
+  const toolboxSearch = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
   const copyRequest = useRef(0);
   const [selection, setSelection] = useState<{ viewPath: string; items: readonly EditorItemTarget[] } | null>(null);
@@ -145,6 +187,13 @@ export function ProjectScreenEditor({
     return onPreviewSeries(target, operation);
   }, [target, onPreviewSeries]);
   const objects = target ? projectObjects(target.screen) : [];
+  const normalizedObjectQuery = objectQuery.trim().toLowerCase();
+  const visibleObjects = normalizedObjectQuery
+    ? objects.filter(({ node, target: item }) =>
+      item.item.toLowerCase().includes(normalizedObjectQuery)
+      || node.objectType.toLowerCase().includes(normalizedObjectQuery)
+      || item.layer.toLowerCase().includes(normalizedObjectQuery))
+    : objects;
   const updatedObjects = new Set<string>();
   if (target && external?.length) {
     const parents = new Map<string, readonly string[]>();
@@ -167,6 +216,8 @@ export function ProjectScreenEditor({
   const points = object ? readItemPoints(object.node.objectType, object.node.properties) : null;
   const canPaste = Boolean(clipboard && target && clipboard.device === clipboardDevice(target.screen));
   const formHeading = form === "copy" ? "Copy screen" : form === "rename" ? "Rename screen" : "New screen";
+  const activeInspectorTab: InspectorTab = !object && inspectorTab !== "design" ? "design" : inspectorTab;
+  const defaultLayer = target?.screen.root.children[0]?.name ?? "";
 
   useEffect(() => {
     if (form) nameInput.current?.focus();
@@ -219,6 +270,12 @@ export function ProjectScreenEditor({
     });
   }
 
+  function dropComponent(payload: DroppedComponent, point: RenderPoint): void {
+    if (!target) return;
+    const nextTool = resolveDroppedPlacement(payload, bundle, objects, defaultLayer);
+    if (nextTool) place(nextTool, point);
+  }
+
   function align(alignment: CanvasAlignment): void {
     if (!target || !scene) return;
     setArrangeError("");
@@ -247,6 +304,11 @@ export function ProjectScreenEditor({
     onEdit(target, [{ op: "pasteItems", layer, clipboard: clipboard.data }]);
   }
 
+  function openMoreComponents(): void {
+    setLeftTab("components");
+    window.requestAnimationFrame(() => toolboxSearch.current?.focus());
+  }
+
   return (
     <div className="project-editor" onKeyDown={(event) => {
       if (disabled || (!event.ctrlKey && !event.metaKey) ||
@@ -264,135 +326,458 @@ export function ProjectScreenEditor({
         }
       }
     }}>
-      <section className="project-editor__panel" aria-labelledby="project-screen-list">
-        <div className="project-editor__heading">
-          <h3 id="project-screen-list">Screens</h3>
-          <button type="button" onClick={() => setForm("create")} disabled={disabled}>New screen</button>
-        </div>
-        {screens.length > 0 && (
-          <ul className="project-editor__screens">
-            {screens.map(({ screen, viewPath }) => (
-              <li key={viewPath}>
-                <button type="button" disabled={disabled} aria-pressed={target?.viewPath === viewPath} title={screen.sourcePath}
-                  onClick={() => { setForm(null); setPlacement(null); onSelect(viewPath); }}>
-                  {screen.name}
-                  {external?.includes(projectSourcePrefix + screen.sourcePath) && <small className="project-agent-change">Agent edit</small>}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {form && (
-          <form className="project-editor__fields" key={form} onSubmit={submit} aria-label={formHeading}>
-            <label>Screen name <input ref={nameInput} name="screenName" required autoComplete="off"
-              defaultValue={form === "rename" ? target?.screen.name : ""} /></label>
-            {form === "create" && <>
-              {screenRoots.length > 1 && <label>HMI device <select name="directory"
-                defaultValue={target ? projectScreenRoots([target.screen.sourcePath])[0] : undefined}>
-                {screenRoots.map((root) => <option key={root} value={root}>{root}</option>)}
-              </select></label>}
-              <label>Initial width <input name="width" type="number" min={1} max={2_147_483_647} required defaultValue={1024} /></label>
-              <label>Initial height <input name="height" type="number" min={1} max={2_147_483_647} required defaultValue={600} /></label>
-            </>}
-            <div className="project-editor__heading">
-              <button type="submit" disabled={disabled}>{formHeading}</button>
-              <button type="button" className="project-editor__secondary" onClick={() => setForm(null)}>Cancel</button>
-            </div>
-          </form>
-        )}
-        {objects.length > 0 && (
-          <>
-            <h3 id="project-object-list">Objects</h3>
-            <ul className="project-editor__screens project-editor__objects" aria-labelledby="project-object-list">
-              {objects.map(({ node, target: item, depth }) => (
-                <li key={node.id} style={{ marginInlineStart: `${depth * 0.65}rem` }}>
-                  <button type="button" disabled={disabled} aria-pressed={selectedItems.some((entry) => sameItem(entry, item))}
-                    title={`${item.layer} · ${node.objectType}`} onClick={(event) => { selectObject(item, event.shiftKey); focusCanvas(); }}>
-                    {item.item}
-                    {updatedObjects.has(node.id) && <small className="project-agent-change">Agent edit</small>}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-      </section>
-      <div className="project-editor__canvas" ref={canvas}>
-        {target && scene ? <>
-          <div className="project-editor__canvas-options">
-            <label><input type="checkbox" checked={snap} onChange={(event) => setSnap(event.currentTarget.checked)} /> Snap</label>
-            <label>Grid <input type="number" min={1} max={1000} step={1} value={grid}
-              onChange={(event) => {
-                const next = event.currentTarget.valueAsNumber;
-                if (Number.isInteger(next) && next >= 1 && next <= 1000) setGrid(next);
-              }} /> px</label>
-            {tool && <span role="status">Click the canvas or press Enter to place {tool.name}.</span>}
-          </div>
-          <ProjectObjectCanvas key={target.viewPath} scene={scene}
-            selected={selectedItems} select={selectObject} edit={(operations) => onEdit(target, operations)}
-            grid={grid} snap={snap} disabled={disabled} place={tool ? (point) => place(tool, point) : undefined}
-            cancelPlacement={() => setPlacement(null)} editPoints={Boolean(pointEditing)} />
-        </> : <p>No screens yet.</p>}
-      </div>
-      <section className="project-editor__panel" aria-labelledby="project-screen-settings">
-        <h3 id="project-screen-settings">Screen settings</h3>
-        {target && <>
-          <div className="project-editor__screen-actions">
-            <button type="button" onClick={() => setForm("copy")} disabled={disabled}>Copy</button>
-            <button type="button" onClick={() => setForm("rename")} disabled={disabled || !draft}>Rename</button>
-            <button type="button" disabled={disabled || !draft} onClick={() => {
-              if (window.confirm(`Delete screen ${target.screen.name}?`)) {
-                onScreenCommand({ op: "deleteScreen", screen: target.screen.sourcePath });
-              }
-            }}>Delete</button>
-          </div>
-          {!draft && <p className="muted">Rename or delete this screen in TIA Portal.</p>}
-          <ScreenSettings key={JSON.stringify([target.viewPath, target.screen.width, target.screen.height, target.screen.root.properties.BackColor])}
-            screen={target.screen} disabled={disabled} onEdit={(operation) => onEdit(target, [operation])} />
-          <h3>Place object</h3>
-          <ProjectObjectTools key={target.viewPath} bundle={bundle} screen={target.screen} objects={objects} disabled={disabled} placing={Boolean(tool)}
-            onPlace={place} onArm={(nextTool) => {
-              setPlacement({ viewPath: target.viewPath, tool: nextTool });
-              focusCanvas();
-            }} onCancel={() => setPlacement(null)} />
-          <ProjectArrangeTools key={`${target.viewPath}-arrange`} screen={target.screen} objects={objects} selected={selectedObjects}
-            clipboardCount={clipboard?.data.items.length ?? 0} canPaste={canPaste} disabled={disabled}
-            onEdit={(operations, onDone) => onEdit(target, operations, onDone)}
-            onSelect={(items) => setSelection({ viewPath: target.viewPath, items })}
-            onAlign={align} onCopy={copy} onPaste={paste} />
-          {arrangeError && <p role="alert" className="alert">{arrangeError}</p>}
-          {object && <>
-            <h3>{object.node.name}</h3>
-            <ProjectObjectSettings key={object.node.id} object={object} disabled={disabled}
-              onEdit={(operation) => onEdit(target, [operation])} />
-            <ProjectBindingEditor key={`${object.node.id}-binding`} bundle={bundle} screen={target.screen} object={object}
-              disabled={disabled} onEdit={(operations) => onEdit(target, operations)} />
-            <ProjectScriptEditor key={`${object.node.id}-script`} bundle={bundle} screen={target.screen} object={object}
-              disabled={disabled} onEdit={(operations) => onScriptEdit(target, operations)} />
-            <ProjectSeriesEditor object={object} disabled={disabled} onPreview={previewSeries}
-              onApply={(operation, onDone) => onEdit(target, [operation], onDone)} />
-            {object.node.objectType === "HmiFaceplateContainer" && (
-              <ProjectFaceplateEditor bundle={bundle} screen={target.screen} object={object} disabled={disabled}
-                onEdit={(operation) => onEdit(target, [operation])} />
+      {/* Left Sidebar: Screen switcher + Components toolbox / Screens & Objects */}
+      <aside className="project-editor__panel project-editor__sidebar" aria-label="Components and layers">
+        <div className="project-editor__screen-switcher">
+          <div className="project-editor__screen-switcher-row">
+            {screens.length > 0 ? (
+              <label className="project-editor__screen-select-label">
+                <span className="visually-hidden">Active screen</span>
+                <select
+                  aria-label="Active screen"
+                  value={target?.viewPath ?? ""}
+                  disabled={disabled}
+                  onChange={(event) => {
+                    setForm(null);
+                    setPlacement(null);
+                    onSelect(event.currentTarget.value);
+                  }}
+                >
+                  {screens.map(({ screen, viewPath }) => (
+                    <option key={viewPath} value={viewPath}>{screen.name}</option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <span className="muted">No screens yet</span>
             )}
-            {points && (
-              <ProjectItemPoints key={JSON.stringify([object.node.id, points])} points={points}
-                minimum={object.node.objectType === "HmiPolygon" ? 3 : 2}
-                fixed={object.node.objectType === "HmiLine"} disabled={disabled} editing={Boolean(pointEditing)}
-                toggleEditing={(enabled) => setPointMode(enabled ? { viewPath: target.viewPath, item: object.target } : null)}
-                onApply={(next) => onEdit(target, [{ op: "setItemPoints", ...object.target, points: next }])} />
-            )}
-          </>}
-          {selectedObjects.length > 0 && (
-            <ProjectPropertyEditor bundle={bundle} selected={selectedObjects} disabled={disabled}
-              onEdit={(operations) => onEdit(target, operations)} />
+            <button
+              type="button"
+              className="btn-secondary btn-icon"
+              aria-label="New screen"
+              title="New screen"
+              disabled={disabled}
+              onClick={() => setForm("create")}
+            >
+              <PlusIcon size={15} />
+            </button>
+          </div>
+          {form && (
+            <form className="project-editor__screen-form" key={form} onSubmit={submit} aria-label={formHeading}>
+              <h4>{formHeading}</h4>
+              <label>Screen name <input ref={nameInput} name="screenName" required autoComplete="off"
+                defaultValue={form === "rename" ? target?.screen.name : ""} /></label>
+              {form === "create" && (
+                <>
+                  {screenRoots.length > 1 && (
+                    <label>HMI device <select name="directory"
+                      defaultValue={target ? projectScreenRoots([target.screen.sourcePath])[0] : undefined}>
+                      {screenRoots.map((root) => <option key={root} value={root}>{root}</option>)}
+                    </select></label>
+                  )}
+                  <div className="project-editor__fields-2col">
+                    <label>Initial width <input name="width" type="number" min={1} max={2_147_483_647} required defaultValue={1024} /></label>
+                    <label>Initial height <input name="height" type="number" min={1} max={2_147_483_647} required defaultValue={600} /></label>
+                  </div>
+                </>
+              )}
+              <div className="project-editor__heading">
+                <button type="submit" disabled={disabled}>{formHeading}</button>
+                <button type="button" className="btn-secondary" onClick={() => setForm(null)}>Cancel</button>
+              </div>
+            </form>
           )}
-        </>}
-      </section>
-      {target && selectedObjects.length > 0 && (
-        <ProjectTextFontEditor bundle={bundle} screen={target.screen} selected={selectedObjects} disabled={disabled}
-          onEdit={(operations) => onEdit(target, operations)} />
-      )}
+        </div>
+
+        <div
+          className="project-editor__tablist"
+          role="tablist"
+          aria-label="Left sidebar panels"
+          onKeyDown={(event) => moveTabFocus(event, ["components", "layers"], leftTab, (id) => setLeftTab(id as LeftTab))}
+        >
+          <button
+            type="button"
+            role="tab"
+            id="left-tab-components"
+            aria-selected={leftTab === "components"}
+            aria-controls="left-panel-components"
+            tabIndex={leftTab === "components" ? 0 : -1}
+            onClick={() => setLeftTab("components")}
+          >
+            <ShapesIcon size={14} />
+            Components
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="left-tab-layers"
+            aria-selected={leftTab === "layers"}
+            aria-controls="left-panel-layers"
+            tabIndex={leftTab === "layers" ? 0 : -1}
+            onClick={() => setLeftTab("layers")}
+          >
+            <LayersIcon size={14} />
+            Screens &amp; Objects
+          </button>
+        </div>
+
+        <div className="project-editor__sidebar-body">
+          {leftTab === "components" ? (
+            <div role="tabpanel" id="left-panel-components" aria-labelledby="left-tab-components">
+              {target ? (
+                <ProjectObjectTools
+                  key={target.viewPath}
+                  bundle={bundle}
+                  screen={target.screen}
+                  objects={objects}
+                  disabled={disabled}
+                  placing={Boolean(tool)}
+                  armedTool={tool}
+                  searchInputRef={toolboxSearch}
+                  onPlace={place}
+                  onArm={(nextTool) => {
+                    setPlacement({ viewPath: target.viewPath, tool: nextTool });
+                    focusCanvas();
+                  }}
+                  onCancel={() => setPlacement(null)}
+                />
+              ) : (
+                <p className="muted" style={{ padding: "0.75rem" }}>Create a screen to start adding components.</p>
+              )}
+            </div>
+          ) : (
+            <div role="tabpanel" id="left-panel-layers" aria-labelledby="left-tab-layers" className="project-editor__layers-panel">
+              <div className="project-editor__heading">
+                <h3 id="project-screen-list">Screens</h3>
+                <span className="muted project-editor__count">{screens.length}</span>
+              </div>
+              {screens.length > 0 && (
+                <ul className="project-editor__screens" aria-labelledby="project-screen-list">
+                  {screens.map(({ screen, viewPath }) => (
+                    <li key={viewPath}>
+                      <button type="button" disabled={disabled} aria-pressed={target?.viewPath === viewPath} title={screen.sourcePath}
+                        onClick={() => { setForm(null); setPlacement(null); onSelect(viewPath); }}>
+                        <span className="project-editor__item-name">{screen.name}</span>
+                        <span className="project-editor__item-meta">{screen.width}×{screen.height}</span>
+                        {external?.includes(projectSourcePrefix + screen.sourcePath) && <small className="project-agent-change">Agent edit</small>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="project-editor__objects-header">
+                <h3 id="project-object-list">Objects</h3>
+                <span className="muted project-editor__count">{objects.length}</span>
+              </div>
+              {objects.length > 0 && (
+                <div className="project-toolbox__search">
+                  <SearchIcon size={14} className="project-toolbox__search-icon" />
+                  <input
+                    type="search"
+                    aria-label="Filter objects"
+                    placeholder="Filter objects…"
+                    value={objectQuery}
+                    onChange={(event) => setObjectQuery(event.currentTarget.value)}
+                  />
+                </div>
+              )}
+              {visibleObjects.length > 0 ? (
+                <ul className="project-editor__screens project-editor__objects" aria-labelledby="project-object-list">
+                  {visibleObjects.map(({ node, target: item, depth }) => (
+                    <li key={node.id} style={{ marginInlineStart: `${depth * 0.6}rem` }}>
+                      <button type="button" disabled={disabled} aria-pressed={selectedItems.some((entry) => sameItem(entry, item))}
+                        title={`${item.layer} · ${node.objectType}`}
+                        onClick={(event) => { selectObject(item, event.shiftKey); focusCanvas(); }}>
+                        <ItemTypeIcon type={node.objectType} size={14} className="project-editor__object-icon" />
+                        <span className="project-editor__item-name">{item.item}</span>
+                        {updatedObjects.has(node.id) && <small className="project-agent-change">Agent edit</small>}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="muted project-editor__empty-note">
+                  {objects.length === 0 ? "No objects on this screen yet." : "No objects match this filter."}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Center: Quick Insert strip + Canvas */}
+      <div className="project-editor__canvas" ref={canvas}>
+        {target && scene ? (
+          <>
+            <div className="project-quick-bar" role="toolbar" aria-label="Quick insert components">
+              <span className="project-quick-bar__label">Insert</span>
+              {QUICK_INSERT_TYPES.map((type) => {
+                const label = getItemDescription(type)?.label ?? type.replace(/^Hmi/, "");
+                const armed = Boolean(tool && !tool.faceplate && tool.type === type);
+                return (
+                  <button
+                    key={type}
+                    type="button"
+                    className={armed ? "project-quick-bar__btn is-armed" : "project-quick-bar__btn"}
+                    disabled={disabled}
+                    draggable={!disabled}
+                    aria-pressed={armed}
+                    title={`Insert ${label} — click to place, or drag onto canvas`}
+                    onDragStart={(event) => setComponentDragData(event, { type, layer: defaultLayer })}
+                    onClick={() => {
+                      if (armed) setPlacement(null);
+                      else {
+                        setPlacement({ viewPath: target.viewPath, tool: createPlacement(type, objects, defaultLayer) });
+                        focusCanvas();
+                      }
+                    }}
+                  >
+                    <ItemTypeIcon type={type} size={15} />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+              <button type="button" className="btn-ghost project-quick-bar__more" onClick={openMoreComponents}>
+                More…
+              </button>
+            </div>
+
+            {tool && (
+              <div className="project-editor__placement-banner" role="status">
+                <span>Click on canvas or press <strong>Enter</strong> to place <strong>{tool.name}</strong> ({getItemDescription(tool.type)?.label ?? tool.type}).</span>
+                <button type="button" className="btn-secondary" onClick={() => setPlacement(null)}>
+                  <CloseIcon size={13} />
+                  Cancel
+                </button>
+              </div>
+            )}
+
+            <ProjectObjectCanvas
+              key={target.viewPath}
+              scene={scene}
+              selected={selectedItems}
+              select={selectObject}
+              edit={(operations) => onEdit(target, operations)}
+              grid={grid}
+              snap={snap}
+              disabled={disabled}
+              place={tool ? (point) => place(tool, point) : undefined}
+              onDropComponent={dropComponent}
+              cancelPlacement={() => setPlacement(null)}
+              editPoints={Boolean(pointEditing)}
+              toolbarSlot={(
+                <>
+                  <label className="project-editor__toolbar-check">
+                    <input type="checkbox" checked={snap} onChange={(event) => setSnap(event.currentTarget.checked)} />
+                    Snap
+                  </label>
+                  <label className="project-editor__toolbar-grid">
+                    Grid
+                    <input type="number" min={1} max={1000} step={1} value={grid}
+                      onChange={(event) => {
+                        const next = event.currentTarget.valueAsNumber;
+                        if (Number.isInteger(next) && next >= 1 && next <= 1000) setGrid(next);
+                      }} />
+                    px
+                  </label>
+                </>
+              )}
+            />
+          </>
+        ) : (
+          <div className="project-editor__no-screens">
+            <p>No screens in this project yet.</p>
+            <button type="button" disabled={disabled} onClick={() => setForm("create")}>
+              <PlusIcon size={15} />
+              New screen
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Right Inspector: Screen settings OR Tabbed Object Inspector */}
+      <aside className="project-editor__panel project-editor__inspector" aria-labelledby="project-screen-settings">
+        {target ? (
+          selectedObjects.length === 0 ? (
+            <div className="project-editor__inspector-scroll">
+              <div className="project-editor__inspector-header">
+                <span className="project-editor__inspector-icon" aria-hidden="true">
+                  <SettingsIcon size={16} />
+                </span>
+                <div>
+                  <h3 id="project-screen-settings">Screen settings</h3>
+                  <p className="muted project-editor__inspector-sub">{target.screen.name}</p>
+                </div>
+              </div>
+              <div className="project-editor__screen-actions">
+                <button type="button" className="btn-secondary" onClick={() => setForm("copy")} disabled={disabled}>
+                  <CopyIcon size={14} />
+                  Copy
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => setForm("rename")} disabled={disabled || !draft}>
+                  <EditIcon size={14} />
+                  Rename
+                </button>
+                <button type="button" className="btn-danger" disabled={disabled || !draft} onClick={() => {
+                  if (window.confirm(`Delete screen ${target.screen.name}?`)) {
+                    onScreenCommand({ op: "deleteScreen", screen: target.screen.sourcePath });
+                  }
+                }}>
+                  <TrashIcon size={14} />
+                  Delete
+                </button>
+              </div>
+              {!draft && <p className="muted project-editor__note">Rename or delete this screen in TIA Portal.</p>}
+              <ScreenSettings
+                key={JSON.stringify([target.viewPath, target.screen.width, target.screen.height, target.screen.root.properties.BackColor])}
+                screen={target.screen}
+                disabled={disabled}
+                onEdit={(operation) => onEdit(target, [operation])}
+              />
+              <ProjectArrangeTools
+                key={`${target.viewPath}-arrange`}
+                screen={target.screen}
+                objects={objects}
+                selected={selectedObjects}
+                clipboardCount={clipboard?.data.items.length ?? 0}
+                canPaste={canPaste}
+                disabled={disabled}
+                onEdit={(operations, onDone) => onEdit(target, operations, onDone)}
+                onSelect={(items) => setSelection({ viewPath: target.viewPath, items })}
+                onAlign={align}
+                onCopy={copy}
+                onPaste={paste}
+              />
+              {arrangeError && <p role="alert" className="alert">{arrangeError}</p>}
+            </div>
+          ) : (
+            <>
+              <div className="project-editor__inspector-header">
+                <span className="project-editor__inspector-icon" aria-hidden="true">
+                  {object ? <ItemTypeIcon type={object.node.objectType} size={17} /> : <LayersIcon size={16} />}
+                </span>
+                <div className="project-editor__inspector-title">
+                  <h3 id="project-screen-settings">
+                    {object ? object.node.name : `${selectedObjects.length} objects selected`}
+                  </h3>
+                  <p className="muted project-editor__inspector-sub">
+                    {object ? `${object.target.layer} · ${getItemDescription(object.node.objectType)?.label ?? object.node.objectType}` : "Multi-selection"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn-ghost btn-icon"
+                  aria-label="Screen settings"
+                  title="Deselect and show screen settings"
+                  onClick={() => selectObject(null)}
+                >
+                  <SettingsIcon size={15} />
+                </button>
+              </div>
+
+              <div
+                className="project-editor__tablist project-editor__tablist--4"
+                role="tablist"
+                aria-label="Inspector tabs"
+                onKeyDown={(event) => moveTabFocus(
+                  event,
+                  INSPECTOR_TABS.map((t) => t.id),
+                  activeInspectorTab,
+                  (id) => setInspectorTab(id as InspectorTab),
+                )}
+              >
+                {INSPECTOR_TABS.map(({ id, label }) => {
+                  const unavailable = !object && id !== "design";
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      id={`inspector-tab-${id}`}
+                      aria-selected={activeInspectorTab === id}
+                      aria-controls={`inspector-panel-${id}`}
+                      tabIndex={activeInspectorTab === id ? 0 : -1}
+                      disabled={unavailable}
+                      onClick={() => setInspectorTab(id)}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="project-editor__inspector-scroll">
+                {arrangeError && <p role="alert" className="alert">{arrangeError}</p>}
+
+                {activeInspectorTab === "design" && (
+                  <div role="tabpanel" id="inspector-panel-design" aria-labelledby="inspector-tab-design">
+                    {object && (
+                      <ProjectObjectSettings key={object.node.id} object={object} disabled={disabled}
+                        onEdit={(operation) => onEdit(target, [operation])} />
+                    )}
+                    {object && points && (
+                      <ProjectItemPoints key={JSON.stringify([object.node.id, points])} points={points}
+                        minimum={object.node.objectType === "HmiPolygon" ? 3 : 2}
+                        fixed={object.node.objectType === "HmiLine"} disabled={disabled} editing={Boolean(pointEditing)}
+                        toggleEditing={(enabled) => setPointMode(enabled ? { viewPath: target.viewPath, item: object.target } : null)}
+                        onApply={(next) => onEdit(target, [{ op: "setItemPoints", ...object.target, points: next }])} />
+                    )}
+                    <ProjectPropertyEditor bundle={bundle} selected={selectedObjects} disabled={disabled}
+                      onEdit={(operations) => onEdit(target, operations)} />
+                    <ProjectTextFontEditor bundle={bundle} screen={target.screen} selected={selectedObjects} disabled={disabled}
+                      onEdit={(operations) => onEdit(target, operations)} />
+                    <ProjectArrangeTools
+                      key={`${target.viewPath}-arrange`}
+                      screen={target.screen}
+                      objects={objects}
+                      selected={selectedObjects}
+                      clipboardCount={clipboard?.data.items.length ?? 0}
+                      canPaste={canPaste}
+                      disabled={disabled}
+                      onEdit={(operations, onDone) => onEdit(target, operations, onDone)}
+                      onSelect={(items) => setSelection({ viewPath: target.viewPath, items })}
+                      onAlign={align}
+                      onCopy={copy}
+                      onPaste={paste}
+                    />
+                  </div>
+                )}
+
+                {activeInspectorTab === "data" && object && (
+                  <div role="tabpanel" id="inspector-panel-data" aria-labelledby="inspector-tab-data">
+                    <ProjectBindingEditor key={`${object.node.id}-binding`} bundle={bundle} screen={target.screen} object={object}
+                      disabled={disabled} onEdit={(operations) => onEdit(target, operations)} />
+                    {object.node.objectType === "HmiFaceplateContainer" && (
+                      <ProjectFaceplateEditor bundle={bundle} screen={target.screen} object={object} disabled={disabled}
+                        onEdit={(operation) => onEdit(target, [operation])} />
+                    )}
+                  </div>
+                )}
+
+                {activeInspectorTab === "events" && object && (
+                  <div role="tabpanel" id="inspector-panel-events" aria-labelledby="inspector-tab-events">
+                    <ProjectScriptEditor key={`${object.node.id}-script`} bundle={bundle} screen={target.screen} object={object}
+                      disabled={disabled} onEdit={(operations) => onScriptEdit(target, operations)} />
+                  </div>
+                )}
+
+                {activeInspectorTab === "series" && object && (
+                  <div role="tabpanel" id="inspector-panel-series" aria-labelledby="inspector-tab-series">
+                    <ProjectSeriesEditor object={object} disabled={disabled} onPreview={previewSeries}
+                      onApply={(operation, onDone) => onEdit(target, [operation], onDone)} />
+                  </div>
+                )}
+              </div>
+            </>
+          )
+        ) : (
+          <div className="project-editor__inspector-scroll">
+            <h3 id="project-screen-settings">Screen settings</h3>
+            <p className="muted">Create a screen to configure its dimensions and background.</p>
+          </div>
+        )}
+      </aside>
     </div>
   );
 }

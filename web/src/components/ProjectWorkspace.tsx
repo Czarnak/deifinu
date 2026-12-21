@@ -24,6 +24,9 @@ import { errorMessage } from "../errorMessage";
 import type { ScreenView } from "../generated/types";
 import type { BundleState } from "../store";
 import type { HostTransport } from "../transport";
+import {
+  AlertIcon, ArrowLeftIcon, CodeIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, SaveIcon, TagIcon, UndoIcon,
+} from "./Icons";
 import { BundleView } from "./BundleView";
 import { ProjectGlobalScripts } from "./ProjectGlobalScripts";
 import { ProjectImportPanel } from "./ProjectImportPanel";
@@ -117,7 +120,7 @@ async function preview(snapshot: ProjectSnapshot, changes?: readonly ProjectChan
   return { status: "ready", bundle: result.bundle, draftViews: new Set(metadata.drafts?.map(({ viewPath }) => viewPath)) };
 }
 
-const editorWidth = "(min-width: 1280px)";
+const editorWidth = "(min-width: 960px)";
 const emptyDraftViews = new Set<string>();
 
 function isEditorWide(): boolean {
@@ -540,52 +543,102 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
         undoLast(project);
       }
     }}>
-      <div className="project-actions">
-        <h2 id="editor-heading">Screen editor</h2>
-        <button type="button" disabled={busy} onClick={() => closeProject(onBack)}>Back to viewer</button>
+      <div className="project-studio-bar">
+        <div className="project-studio-bar__left">
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => closeProject(onBack)}>
+            <ArrowLeftIcon size={14} />
+            Back to viewer
+          </button>
+          <h2 id="editor-heading">{project ? projectName : "Screen editor"}</h2>
+          {project && dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
+        </div>
+        {project && (
+          <>
+            <nav className="project-studio-tabs" aria-label="Editor views">
+              {editorWide && (
+                <button type="button" disabled={blocked || Boolean(project.recovery)}
+                  aria-pressed={panel === "edit"}
+                  onClick={() => setPanel("edit")}>
+                  <EditIcon size={14} />
+                  Edit screens
+                </button>
+              )}
+              {editorWide && (
+                <button type="button" disabled={blocked || Boolean(project.recovery)}
+                  aria-pressed={panel === "run"}
+                  onClick={() => setPanel(panel === "run" ? "edit" : "run")}>
+                  <PlayIcon size={14} />
+                  Inspect and run
+                </button>
+              )}
+              {project.preview.status === "ready" && !project.recovery && (
+                <>
+                  <button type="button" disabled={blocked} aria-pressed={panel === "scripts"}
+                    onClick={() => setPanel(panel === "scripts" ? "edit" : "scripts")}>
+                    <CodeIcon size={14} />
+                    Global scripts
+                  </button>
+                  <button type="button" disabled={blocked} aria-pressed={panel === "tags"}
+                    onClick={() => setPanel(panel === "tags" ? "edit" : "tags")}>
+                    <TagIcon size={14} />
+                    Internal tags
+                  </button>
+                  <button type="button" disabled={blocked} aria-pressed={panel === "problems"}
+                    onClick={() => setPanel(panel === "problems" ? "edit" : "problems")}>
+                    <AlertIcon size={14} />
+                    Problems
+                  </button>
+                  <button type="button" disabled={blocked} aria-pressed={panel === "export"}
+                    onClick={() => setPanel(panel === "export" ? "edit" : "export")}>
+                    Export to TIA
+                  </button>
+                </>
+              )}
+            </nav>
+            <div className="project-studio-bar__right" aria-label="Project actions">
+              {(editorWide || panel === "scripts" || panel === "tags") && (
+                <button type="button" className="btn-secondary" disabled={blocked || !project.undo.length}
+                  title="Undo (Ctrl+Z)" onClick={() => undoLast(project)}>
+                  <UndoIcon size={14} />
+                  Undo
+                </button>
+              )}
+              {project.snapshot.save && (
+                <button type="button" disabled={blocked || zipRequired || Boolean(project.recovery)} onClick={() => save(project)}>
+                  <SaveIcon size={14} />
+                  Save project
+                </button>
+              )}
+              {desktop && project.snapshot.nativeSessionId && (liveLink === "off" ? (
+                <button type="button" className="btn-secondary" disabled={blocked || Boolean(project.recovery)} onClick={() => changeLiveLink("on")}>
+                  Enable live link
+                </button>
+              ) : (
+                <>
+                  <button type="button" className="btn-secondary" disabled={busy} onClick={() => changeLiveLink(liveLink === "on" ? "paused" : "on")}>
+                    {liveLink === "on" ? "Pause live link" : "Resume live link"}
+                  </button>
+                  <button type="button" className="btn-secondary" disabled={busy} onClick={() => changeLiveLink("off")}>Disable live link</button>
+                </>
+              ))}
+              {!desktop && (
+                <button type="button" className="btn-secondary" disabled={busy} onClick={() => run(() => downloadProjectZip({
+                  ...project.snapshot,
+                  name: projectName ?? project.snapshot.name,
+                }, project.changes))}>
+                  <DownloadIcon size={14} />
+                  Download project ZIP
+                </button>
+              )}
+              <button type="button" className="btn-ghost" disabled={busy} onClick={() => closeProject(() => setProject(null))}>
+                Close project
+              </button>
+            </div>
+          </>
+        )}
       </div>
       {project ? (
         <>
-          <div className="project-actions" aria-label="Project actions">
-            <strong>{projectName}</strong>
-            {dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
-            {editorWide && <button type="button" disabled={blocked || Boolean(project.recovery)}
-              onClick={() => setPanel(panel === "run" ? "edit" : "run")}>
-              {panel === "run" ? "Edit screens" : "Inspect and run"}
-            </button>}
-            {(editorWide || panel === "scripts" || panel === "tags") && <button type="button" disabled={blocked || !project.undo.length}
-              onClick={() => undoLast(project)}>Undo</button>}
-            {project.preview.status === "ready" && !project.recovery && <>
-              <button type="button" disabled={blocked} aria-pressed={panel === "scripts"}
-                onClick={() => setPanel(panel === "scripts" ? "edit" : "scripts")}>Global scripts</button>
-              <button type="button" disabled={blocked} aria-pressed={panel === "tags"}
-                onClick={() => setPanel(panel === "tags" ? "edit" : "tags")}>Internal tags</button>
-              <button type="button" disabled={blocked} aria-pressed={panel === "problems"}
-                onClick={() => setPanel(panel === "problems" ? "edit" : "problems")}>Problems</button>
-              <button type="button" disabled={blocked} aria-pressed={panel === "export"}
-                onClick={() => setPanel(panel === "export" ? "edit" : "export")}>Export to TIA</button>
-            </>}
-            {project.snapshot.save && (
-              <button type="button" disabled={blocked || zipRequired || Boolean(project.recovery)} onClick={() => save(project)}>Save project</button>
-            )}
-            {desktop && project.snapshot.nativeSessionId && (liveLink === "off" ? (
-              <button type="button" disabled={blocked || Boolean(project.recovery)} onClick={() => changeLiveLink("on")}>
-                Enable live link
-              </button>
-            ) : <>
-              <button type="button" disabled={busy} onClick={() => changeLiveLink(liveLink === "on" ? "paused" : "on")}>
-                {liveLink === "on" ? "Pause live link" : "Resume live link"}
-              </button>
-              <button type="button" disabled={busy} onClick={() => changeLiveLink("off")}>Disable live link</button>
-            </>)}
-            {!desktop && (
-              <button type="button" disabled={busy} onClick={() => run(() => downloadProjectZip({
-                ...project.snapshot,
-                name: projectName ?? project.snapshot.name,
-              }, project.changes))}>Download project ZIP</button>
-            )}
-            <button type="button" disabled={busy} onClick={() => closeProject(() => setProject(null))}>Close project</button>
-          </div>
           {project.review && (
             <form key={project.review.snapshot.nativeSessionId} className="project-recovery" aria-labelledby="agent-conflict-heading"
               onSubmit={(event) => resolveExternal(event, project)}>
@@ -663,18 +716,29 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
           <button type="button" disabled={busy} onClick={() => open(() => createNativeProject(transport, true))}>New project from bundle</button>
         </div>
       ) : (
-        <>
-          <div className="project-actions">
-            {canPickBrowserProject() && (
-              <button type="button" disabled={busy} onClick={() => open(pickBrowserProject)}>Open project for in-place saving</button>
-            )}
-            <button type="button" disabled={busy} onClick={() => folderInput.current?.click()}>Open project folder</button>
-            <button type="button" disabled={busy} onClick={() => zipInput.current?.click()}>Open project ZIP</button>
-          </div>
-          <form className="project-actions" onSubmit={newBrowserProject}>
-            <label>Project name <input name="name" required maxLength={100} /></label>
-            <button type="submit" disabled={busy}>New project</button>
-          </form>
+        <div className="project-start-grid">
+          <section className="project-start-card" aria-labelledby="new-project-heading">
+            <h3 id="new-project-heading">Create a new project</h3>
+            <p className="muted">Start from a blank WinCC Unified editing workspace in your browser.</p>
+            <form className="project-start-form" onSubmit={newBrowserProject}>
+              <label>Project name <input name="name" required maxLength={100} placeholder="e.g. Mixer line HMI" /></label>
+              <button type="submit" disabled={busy}>
+                <PlusIcon size={15} />
+                New project
+              </button>
+            </form>
+          </section>
+          <section className="project-start-card" aria-labelledby="open-project-heading">
+            <h3 id="open-project-heading">Open an existing project</h3>
+            <p className="muted">Continue editing a saved project folder or portable <code>.deifinu</code> ZIP archive.</p>
+            <div className="project-start-actions">
+              {canPickBrowserProject() && (
+                <button type="button" disabled={busy} onClick={() => open(pickBrowserProject)}>Open project for in-place saving</button>
+              )}
+              <button type="button" className="btn-secondary" disabled={busy} onClick={() => folderInput.current?.click()}>Open project folder</button>
+              <button type="button" className="btn-secondary" disabled={busy} onClick={() => zipInput.current?.click()}>Open project ZIP</button>
+            </div>
+          </section>
           <input ref={folderInput} type="file" hidden {...{ webkitdirectory: "" }} onChange={(event) => {
             const files = event.currentTarget.files;
             if (files?.length) {
@@ -688,7 +752,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             if (file) open(async () => browserProjectFromEntries(await entriesFromArchive(file)));
             event.currentTarget.value = "";
           }} />
-        </>
+        </div>
       )}
       {error && <p className="alert" role="alert">{error}</p>}
       <p className="muted" role="status">{busy ? "Working…" : message}</p>
