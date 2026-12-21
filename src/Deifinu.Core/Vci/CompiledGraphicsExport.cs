@@ -33,6 +33,9 @@ public sealed record VciGraphicsReport(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Freshness { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SavedContentId { get; init; }
 }
 
 public sealed record VciListsReport(int TextLists, int GraphicLists, int Diagnostics);
@@ -46,6 +49,7 @@ internal sealed record CompiledGraphicsExport(
     public CompiledListIndex? Lists { get; init; }
     public IReadOnlyList<VciDiagnostic> ListDiagnostics { get; init; } = [];
     internal IReadOnlyList<VciDiagnostic> InventoryDiagnostics { get; init; } = [];
+    internal IReadOnlyList<VciDiagnostic> RequiredGaps { get; init; } = [];
     public bool OmitGraphicsIndex { get; init; }
     internal Func<CancellationToken, Task>? VerifyInputs { get; init; }
 

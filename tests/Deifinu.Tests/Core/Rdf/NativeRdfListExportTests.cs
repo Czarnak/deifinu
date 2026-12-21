@@ -1,0 +1,386 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using Deifinu.Cli;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
+using Deifinu.Core.Graphics;
+using Deifinu.Core.Hosting;
+using Deifinu.Core.Rdf;
+using Deifinu.Core.Vci;
+using Deifinu.Rdf;
+using Xunit;
+using static Deifinu.Tests.Core.Rdf.RdfListFixture;
+
+namespace Deifinu.Tests.Core.Rdf;
+
+public sealed class NativeRdfListExportTests : IDisposable
+{
+    private const string ScreenPath = "Station/Hmi/Screens/Overview.screen.hmi.yml";
+    private const string DecoyPath = "Station/Hmi/Text lists/Values.hmi.yml";
+    private const string Decoy = """
+        TextLists:
+          list-17:
+            Id: 17
+            Entries:
+              Zero:
+                Value: 0
+                Text: From editable YAML
+        """;
+    private const string TextScreen = """
+        #Version: 2.0
+        Screens:
+          Overview:
+            ObjectType: HmiScreen
+            Width: 100
+            Height: 100
+            Layers:
+              Main:
+                ObjectType: HmiLayerPart
+                Items:
+                  State:
+                    ObjectType: HmiTextField
+                    Dynamics:
+                      Text:
+                        ObjectType: HmiResourceListDynamic
+                        ResourceList: list-17
+                        Tag: State
+        """;
+    private const string GraphicItem = """
+
+                  Marker:
+                    ObjectType: HmiGraphicView
+                    Dynamics:
+                      Graphic:
+                        ObjectType: HmiResourceListDynamic
+                        ResourceList: list-18
+                        Tag: State
+        """;
+
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory(
+        "deifinu-native-lists-"
+    );
+
+    private string Workspace => Path.Combine(_root.FullName, "workspace");
+    private string Project => Path.Combine(_root.FullName, "project", "Plant.ap21_1");
+    private string Saved => Path.Combine(_root.FullName, "project", "IM", "HMI", "I", "2", "Saved");
+    private VciCompiledGraphicsOptions Compiled => new(Saved) { ConfirmUnverified = true };
+
+    [NativeRdfFact]
+    public void ExportsAListOnlyFolderAndZipWithNoImageLibrary()
+    {
+        PrepareSaved();
+        Put(Workspace, ScreenPath, TextScreen);
+        Put(Workspace, DecoyPath, Decoy);
+        var document = VciSessionDocument.Read(Workspace);
+        var folder = Path.Combine(_root.FullName, "bundle");
+        var zip = Path.Combine(_root.FullName, "bundle.deifinu");
+
+        var bundle = document.Write(folder, ["Overview"], [], compiled: Compiled);
+        VciBundleArchive.WriteWithReport(document, zip, ["Overview"], [], null, Compiled);
+
+        Assert.False(bundle.Incomplete);
+        Assert.Contains(ResourceListsIndex.RelativePath, bundle.Entries);
+        Assert.DoesNotContain(GraphicsIndex.RelativePath, bundle.Entries);
+        using var archive = ZipFile.OpenRead(zip);
+        Assert.Null(archive.GetEntry(GraphicsIndex.RelativePath));
+        using var zipped = archive.GetEntry(ResourceListsIndex.RelativePath)!.Open();
+        using var unzipped = File.OpenRead(Path.Combine(folder, ResourceListsIndex.RelativePath));
+        AssertTextList(zipped);
+        AssertTextList(unzipped);
+    }
+
+    [NativeRdfFact]
+    public void UnsupportedLocalizedImageBlocksOnlySelectionsThatUseIt()
+    {
+        PrepareSaved();
+        var imageFolder = Path.Combine(Saved, "graphics");
+        Directory.CreateDirectory(imageFolder);
+        var svg = """<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"""u8.ToArray();
+        File.WriteAllBytes(
+            Path.Combine(imageFolder, "imageLibrary_127.rdf"),
+            RdfGraphicsLibraryTests.Fixture(127, [(7, 6, svg), (9, 6, svg)], collectionId: 8)
+        );
+        File.WriteAllBytes(
+            Path.Combine(imageFolder, "imageLibrary_1045.rdf"),
+            RdfGraphicsLibraryTests.Fixture(1045, [(7, 6, svg)], collectionId: 8)
+        );
+        new RdfListFixture(Saved).WriteLists(
+            RdfListKind.Graphic,
+            (453, [List(18, 8, 0, Entry(128, 7))])
+        );
+        Put(Workspace, ScreenPath, TextScreen);
+        var complete = VciSessionDocument
+            .Read(Workspace)
+            .Write(Path.Combine(_root.FullName, "text-only"), ["Overview"], [], compiled: Compiled);
+        Assert.False(complete.Incomplete);
+        Assert.Equal(1, complete.Graphics?.Written);
+
+        Put(Workspace, ScreenPath, TextScreen + GraphicItem);
+        var selected = VciSessionDocument.Read(Workspace);
+        var output = Path.Combine(_root.FullName, "complete-with-graphic");
+        Assert.Throws<VciIncompleteSelectionException>(() =>
+            selected.Write(output, ["Overview"], [], compiled: Compiled)
+        );
+        Assert.False(Directory.Exists(output));
+    }
+
+    [NativeRdfFact]
+    public void OnlyAnExplicitPreviewKeepsAvailableListsWhenARequiredGraphicIsMissing()
+    {
+        PrepareSaved();
+        Put(Workspace, ScreenPath, TextScreen);
+        var complete = VciSessionDocument.Read(Workspace);
+        var publishedZip = Path.Combine(_root.FullName, "complete.deifinu");
+        var publishedFolder = Path.Combine(_root.FullName, "complete");
+        VciBundleArchive.WriteWithReport(complete, publishedZip, ["Overview"], [], null, Compiled);
+        complete.Write(publishedFolder, ["Overview"], [], compiled: Compiled);
+        var priorZip = File.ReadAllBytes(publishedZip);
+        var publishedLists = Path.Combine(publishedFolder, ResourceListsIndex.RelativePath);
+        var priorList = File.ReadAllBytes(publishedLists);
+
+        new RdfListFixture(Saved).WriteLists(
+            RdfListKind.Graphic,
+            (453, [List(18, 8, 0, Entry(128, 99))])
+        );
+        Put(Workspace, ScreenPath, TextScreen + GraphicItem);
+        var document = VciSessionDocument.Read(Workspace);
+        var folder = Path.Combine(_root.FullName, "rejected");
+        var zip = Path.Combine(_root.FullName, "rejected.deifinu");
+        var preview = Path.Combine(_root.FullName, "preview");
+
+        Assert.Throws<VciIncompleteSelectionException>(() =>
+            document.Write(folder, ["Overview"], [], compiled: Compiled)
+        );
+        Assert.Throws<VciIncompleteSelectionException>(() =>
+            VciBundleArchive.WriteWithReport(document, zip, ["Overview"], [], null, Compiled)
+        );
+        Assert.Throws<VciIncompleteSelectionException>(() =>
+            document.WritePreview(preview, ["Overview"], [], null, Compiled, allowIncomplete: false)
+        );
+        Assert.False(Directory.Exists(folder));
+        Assert.False(File.Exists(zip));
+        Assert.False(Directory.Exists(preview));
+        Assert.Throws<IOException>(() =>
+            document.Write(publishedFolder, ["Overview"], [], compiled: Compiled)
+        );
+        Assert.Throws<IOException>(() =>
+            VciBundleArchive.WriteWithReport(
+                document,
+                publishedZip,
+                ["Overview"],
+                [],
+                null,
+                Compiled
+            )
+        );
+        Assert.Equal(priorZip, File.ReadAllBytes(publishedZip));
+        Assert.Equal(priorList, File.ReadAllBytes(publishedLists));
+
+        var partial = document.WritePreview(
+            preview,
+            ["Overview"],
+            [],
+            null,
+            Compiled,
+            allowIncomplete: true
+        );
+        Assert.True(partial.Incomplete);
+        Assert.Contains(partial.RequiredGaps, gap =>
+            gap.Message.Contains("list-18", StringComparison.Ordinal)
+        );
+        using var inventory = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(preview, "reports", "inventory.json"))
+        );
+        Assert.True(inventory.RootElement.GetProperty("incomplete").GetBoolean());
+        using var index = File.OpenRead(Path.Combine(preview, ResourceListsIndex.RelativePath));
+        AssertTextList(index);
+    }
+
+    [NativeRdfFact]
+    public void ConsentDoesNotAllowPreviewOfAnInvalidSavedRoot()
+    {
+        PrepareSaved();
+        Put(Saved, RdfIdentification.CatalogPath, "invalid identification catalog");
+        Put(Workspace, ScreenPath, TextScreen);
+        var document = VciSessionDocument.Read(Workspace);
+        var preview = Path.Combine(_root.FullName, "preview");
+
+        Assert.Throws<InvalidDataException>(() =>
+            document.WritePreview(preview, ["Overview"], [], null, Compiled, allowIncomplete: true)
+        );
+
+        Assert.False(Directory.Exists(preview));
+    }
+
+    [NativeRdfFact]
+    public void AnUnrelatedBrokenImageLibraryLeavesAListOnlySelectionComplete()
+    {
+        PrepareSaved();
+        Put(Saved, "graphics/imageLibrary_127.rdf", "unreadable image library");
+        Put(Workspace, ScreenPath, TextScreen);
+        var document = VciSessionDocument.Read(Workspace);
+        var folder = Path.Combine(_root.FullName, "bundle");
+
+        var bundle = document.Write(folder, ["Overview"], [], compiled: Compiled);
+
+        Assert.False(bundle.Incomplete);
+        using var inventory = JsonDocument.Parse(
+            File.ReadAllBytes(Path.Combine(folder, "reports", "inventory.json"))
+        );
+        Assert.Contains(inventory.RootElement.GetProperty("diagnostics").EnumerateArray(), item =>
+            item.GetProperty("code").GetString() == "graphic-library-unavailable"
+        );
+        using var index = File.OpenRead(Path.Combine(folder, ResourceListsIndex.RelativePath));
+        AssertTextList(index);
+    }
+
+    [NativeRdfFact]
+    public async Task SimulatedLiveExportDoesNotRequestListsOrUseEditableYaml()
+    {
+        PrepareSaved();
+        Put(Saved, RdfListLibrary.TextPath, "unsupported list catalog");
+        using var workers = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
+        var exports = new List<HmiExportParams>();
+        var laterRequests = new List<string>();
+        workers.Handlers[WorkerMethods.SessionAttach] = (_, _) =>
+            new SessionAttachResult
+            {
+                ProcessId = 42,
+                ProjectPath = Project,
+                Devices =
+                {
+                    new LiveHmiDevice
+                    {
+                        DeviceName = "Station",
+                        SoftwareName = "Hmi",
+                        ScreenCount = 1,
+                    },
+                },
+            };
+        workers.Handlers[WorkerMethods.HmiExport] = (request, _) =>
+        {
+            var parameters = ProtocolJson.ReadParams<HmiExportParams>(request);
+            exports.Add(parameters);
+            workers.Current.InputOverride = new RecordingWriter(
+                workers.Current.Input,
+                laterRequests
+            );
+            Put(parameters.WorkFolder, ScreenPath, TextScreen);
+            Put(parameters.WorkFolder, DecoyPath, Decoy);
+            return new HmiExportResult
+            {
+                DeviceName = "Station",
+                SoftwareName = "Hmi",
+                DevicePath = "Station/Hmi",
+                AvailableScreens = { new LiveScreen { Name = "Overview" } },
+                ExportedScreens =
+                {
+                    new HmiExportedScreen { Name = "Overview", Path = ScreenPath },
+                },
+                Manifest = WorkFolderManifest.Describe(parameters.WorkFolder),
+            };
+        };
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var app = new CliApp(
+            () => new(),
+            workers,
+            output,
+            error,
+            workspaces: new TemporaryWorkspaceStore(Path.Combine(_root.FullName, "temp"))
+        );
+        var destination = Path.Combine(_root.FullName, "bundle");
+
+        var code = await app.RunAsync([
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "42",
+            "--project",
+            Project,
+            "--device",
+            "Station",
+            destination,
+            "--screen",
+            "Overview",
+            "--compiled",
+            Saved,
+        ]);
+
+        Assert.Equal(1, code);
+        Assert.Contains("list-17", error.ToString());
+        Assert.Single(exports);
+        Assert.Empty(laterRequests);
+        Assert.False(Directory.Exists(destination));
+    }
+
+    private void PrepareSaved()
+    {
+        Put(Path.GetDirectoryName(Project)!, Path.GetFileName(Project), "");
+        var catalog = Path.Combine(Saved, RdfIdentification.CatalogPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(catalog)!);
+        File.WriteAllBytes(catalog, NativeRdfSelectionTests.Catalog("Marker"));
+        Put(
+            Saved,
+            RdfIdentification.DownloadTaskPath,
+            """
+            <DownloadTask>
+              <ProjectInfo ProjectId="f43ea021-53ad-47e0-8d06-9daeb4af2a0f" ESProjectName="Plant"
+                ESDeviceName="Hmi" DeviceType="Synthetic PC" DeviceVersion="21.1.0.0" />
+            </DownloadTask>
+            """
+        );
+        var fixture = new RdfListFixture(Saved);
+        fixture.WriteLists(
+            RdfListKind.Text,
+            (417, [List(17, 2, 0, Entry(0, 42, 0), Entry(128, 43))])
+        );
+        fixture.WriteTexts(2, 1033, [(42u, "Ready"), (43u, "Default")]);
+        fixture.WriteTexts(2, 1045, [(42u, "Gotowe"), (43u, "")]);
+    }
+
+    private static void AssertTextList(Stream input)
+    {
+        using var index = JsonDocument.Parse(input);
+        Assert.Empty(index.RootElement.GetProperty("graphicLists").EnumerateObject());
+        var list = index.RootElement.GetProperty("textLists").GetProperty("list-17");
+        Assert.Equal(417, list.GetProperty("objectId").GetInt32());
+        var exact = list.GetProperty("entries")[0].GetProperty("text");
+        var fallback = list.GetProperty("default").GetProperty("text");
+        Assert.Equal("Ready", exact.GetProperty("en-US").GetString());
+        Assert.Equal("Gotowe", exact.GetProperty("pl-PL").GetString());
+        Assert.Equal("", fallback.GetProperty("pl-PL").GetString());
+    }
+
+    private static void Put(string root, string relative, string text)
+    {
+        var path = Path.Combine(root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
+    }
+
+    public void Dispose() => _root.Delete(recursive: true);
+
+    private sealed class NativeRdfFactAttribute : FactAttribute
+    {
+        public NativeRdfFactAttribute()
+        {
+            if (!CompiledRdfAdapter.NativeBuild)
+                Skip = "Requires DeifinuNativeRdf=true.";
+        }
+    }
+
+    private sealed class RecordingWriter(TextWriter inner, List<string> requests) : TextWriter
+    {
+        public override Encoding Encoding => inner.Encoding;
+
+        public override Task WriteLineAsync(string? value)
+        {
+            if (value is not null)
+                requests.Add(value);
+            return inner.WriteLineAsync(value);
+        }
+    }
+}

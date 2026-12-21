@@ -58,7 +58,7 @@ public sealed class DoctorRunner(
         if (CompiledRdfAdapter.NativeBuild)
         {
             return CheckOutcome.Pass(
-                "The native RDF reader supports Saved device identification and graphics. Compiled resource lists and faceplate capture are unavailable."
+                "The native RDF reader supports Saved device identification, graphics and resource lists. Native faceplate capture is unavailable."
             );
         }
 

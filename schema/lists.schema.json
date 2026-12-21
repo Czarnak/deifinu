@@ -17,6 +17,18 @@
       "type": "object",
       "propertyNames": { "minLength": 1 },
       "additionalProperties": { "$ref": "#/$defs/graphicList" }
+    },
+    "blockedTextIds": {
+      "description": "Unqualified text-list IDs with conflicting or unreadable compiled candidates.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/id" }
+    },
+    "blockedGraphicIds": {
+      "description": "Unqualified graphic-list IDs with conflicting or unreadable compiled candidates.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/id" }
     }
   },
   "$defs": {

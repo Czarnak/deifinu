@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Security.Cryptography;
+using System.Text;
 using Deifinu.Core.Vci;
 
 namespace Deifinu.Core.Rdf;
@@ -88,6 +89,38 @@ internal sealed class NativeRdfInputFingerprint(
             ?? throw new InvalidOperationException("This is not a workspace fingerprint.");
         var path = Path.GetFullPath(relativePath, root);
         return _files.TryGetValue(path, out var stamp) ? stamp.LastWriteUtc : throw Changed();
+    }
+
+    internal string SavedContentId(string savedDirectory)
+    {
+        using var canonical = new MemoryStream();
+        using (var writer = new BinaryWriter(canonical, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write("Deifinu Saved resources v1");
+            foreach (
+                var (relative, digest) in _files
+                    .Select(file =>
+                        (
+                            Relative: Path.GetRelativePath(savedDirectory, file.Key)
+                                .Replace('\\', '/'),
+                            file.Value.Digest
+                        )
+                    )
+                    .Where(file =>
+                        file.Relative != ".."
+                        && !file.Relative.StartsWith("../", StringComparison.Ordinal)
+                        && !Path.IsPathRooted(file.Relative)
+                    )
+                    .OrderBy(file => file.Relative, StringComparer.Ordinal)
+            )
+            {
+                writer.Write(relative);
+                writer.Write(digest);
+            }
+        }
+        return Convert.ToHexStringLower(
+            SHA256.HashData(canonical.GetBuffer().AsSpan(0, (int)canonical.Length))
+        );
     }
 
     internal void VerifyRead(string path, ReadOnlyMemory<byte> bytes)

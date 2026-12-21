@@ -107,12 +107,13 @@ public sealed class RdfGraphicsLibraryTests
     private static RdfGraphicsLibrary Parse(byte[] fixture) =>
         RdfGraphicsLibrary.Parse(RdfCatalogFile.Parse(fixture, new RdfReadBudget(default)));
 
-    private static byte[] Fixture(
+    internal static byte[] Fixture(
         uint localeId,
         (int Id, uint Format, byte[] Payload)[] entries,
         int? declaredImageSize = null,
         uint imageLayout = 0x00086b03,
-        byte payloadTag = 0x15
+        byte payloadTag = 0x15,
+        uint collectionId = 42
     )
     {
         using var imageRecords = new MemoryStream();
@@ -133,7 +134,6 @@ public sealed class RdfGraphicsLibraryTests
 
         const uint rootOffset = 53;
         const uint imageOffset = 85;
-        const uint collectionId = 42;
         using var file = new MemoryStream();
         using var writer = new BinaryWriter(file);
         writer.Write("RDF\0"u8);

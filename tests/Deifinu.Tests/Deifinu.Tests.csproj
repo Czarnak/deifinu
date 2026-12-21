@@ -51,6 +51,10 @@
       Link="AppBridge\DesktopMessages.resx"
       LogicalName="Deifinu.App.DesktopMessages.resources"
     />
+    <EmbeddedResource
+      Include="..\fixtures\resource-list-lookups.json"
+      LogicalName="Deifinu.Tests.ResourceListLookups.json"
+    />
   </ItemGroup>
 
   <!-- Copies the real worker to bin\...\worker\ so an end-to-end ping test can start it. -->

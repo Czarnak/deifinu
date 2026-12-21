@@ -32,7 +32,18 @@ public sealed record VciSessionSelection(IReadOnlyList<VciSelectedScreen> Screen
 public sealed record VciSessionBundle(string DirectoryPath, IReadOnlyList<string> Entries)
 {
     public VciGraphicsReport? Graphics { get; init; }
+    public bool Incomplete => RequiredGaps.Count > 0;
+    public IReadOnlyList<VciDiagnostic> RequiredGaps { get; init; } = [];
     internal Func<CancellationToken, Task>? VerifyCompiledInputs { get; init; }
+}
+
+public sealed class VciIncompleteSelectionException(IReadOnlyList<VciDiagnostic> requiredGaps)
+    : IOException(
+        "The selected screens have unavailable compiled dependencies. "
+            + string.Join(" ", requiredGaps.Take(3).Select(gap => gap.Message))
+    )
+{
+    public IReadOnlyList<VciDiagnostic> RequiredGaps { get; } = requiredGaps;
 }
 
 /// <summary>Catalog and selection of a file-only Unified VCI workspace.</summary>
@@ -264,6 +275,32 @@ public sealed class VciSessionDocument
         IReadOnlyList<string> excluded,
         FaceplateRegistry? registry = null,
         VciCompiledGraphicsOptions? compiled = null
+    ) =>
+        WriteSession(
+            outputDirectory,
+            selected,
+            excluded,
+            registry,
+            compiled,
+            allowIncomplete: false
+        );
+
+    public VciSessionBundle WritePreview(
+        string outputDirectory,
+        IReadOnlyList<string> selected,
+        IReadOnlyList<string> excluded,
+        FaceplateRegistry? registry,
+        VciCompiledGraphicsOptions? compiled,
+        bool allowIncomplete
+    ) => WriteSession(outputDirectory, selected, excluded, registry, compiled, allowIncomplete);
+
+    private VciSessionBundle WriteSession(
+        string outputDirectory,
+        IReadOnlyList<string> selected,
+        IReadOnlyList<string> excluded,
+        FaceplateRegistry? registry,
+        VciCompiledGraphicsOptions? compiled,
+        bool allowIncomplete
     )
     {
         var selection = Select(selected, excluded);
@@ -295,7 +332,10 @@ public sealed class VciSessionDocument
 
         var output = Path.TrimEndingDirectorySeparator(Path.GetFullPath(outputDirectory));
         ValidateOutput(output, compiled);
-        var graphics = compiled is null ? null : PrepareGraphics(selection, compiled);
+        var graphics = compiled is null ? null : PrepareGraphics(selection, compiled, registry);
+        var gaps = graphics?.RequiredGaps ?? [];
+        if (gaps.Count > 0 && !allowIncomplete)
+            throw new VciIncompleteSelectionException(gaps);
         var parent = Path.GetDirectoryName(output)!;
         Directory.CreateDirectory(parent);
         var stage = Directory.CreateDirectory(Path.Combine(parent, $".deifinu-{Guid.NewGuid():N}"));
@@ -310,6 +350,7 @@ public sealed class VciSessionDocument
             return new VciSessionBundle(output, entries)
             {
                 Graphics = graphics?.Report,
+                RequiredGaps = gaps,
                 VerifyCompiledInputs = graphics?.VerifyInputs,
             };
         }
@@ -453,6 +494,7 @@ public sealed class VciSessionDocument
         {
             diagnostics.AddRange(graphics.ListDiagnostics);
             diagnostics.AddRange(graphics.InventoryDiagnostics);
+            diagnostics.AddRange(graphics.RequiredGaps);
             if (graphics.OmitGraphicsIndex)
             {
                 diagnostics.AddRange(
@@ -488,6 +530,8 @@ public sealed class VciSessionDocument
         if (graphics is not null)
         {
             report.Add("graphics", graphics.Report);
+            if (graphics.RequiredGaps.Count > 0)
+                report.Add("incomplete", true);
         }
         WriteJson(stage, inventoryPath, report, budget);
         if (graphics is { OmitGraphicsIndex: false })
@@ -551,7 +595,8 @@ public sealed class VciSessionDocument
 
     private CompiledGraphicsExport PrepareGraphics(
         VciSessionSelection selection,
-        VciCompiledGraphicsOptions options
+        VciCompiledGraphicsOptions options,
+        FaceplateRegistry? registry
     )
     {
         var scopes = selection
@@ -585,7 +630,14 @@ public sealed class VciSessionDocument
         {
             if (CompiledRdfAdapter.NativeBuild)
             {
-                return PrepareNativeGraphics(selection, options, packages, screenNames, limit.Token)
+                return PrepareNativeGraphics(
+                        selection,
+                        options,
+                        packages,
+                        screenNames,
+                        registry,
+                        limit.Token
+                    )
                     .GetAwaiter()
                     .GetResult();
             }
@@ -622,16 +674,11 @@ public sealed class VciSessionDocument
         VciCompiledGraphicsOptions options,
         IReadOnlyList<VciScreenPackage> packages,
         IReadOnlyList<string> screenNames,
+        FaceplateRegistry? registry,
         CancellationToken cancellationToken
     )
     {
         var selected = selection.Screens.Select(screen => _packages[screen.Path]).ToArray();
-        if (VciDeviceResources.HasListReferences(selected))
-        {
-            throw new InvalidDataException(
-                "The selected screens need compiled resource lists. Choose screens that only need graphics in this build."
-            );
-        }
         var workspace = await NativeRdfInputFingerprint
             .CaptureWorkspaceAsync(_workspacePath, _workspace.Sources, cancellationToken)
             .ConfigureAwait(false);
@@ -646,6 +693,7 @@ public sealed class VciSessionDocument
                 screenNames,
                 exportedAt,
                 _liveIdentity,
+                registry,
                 cancellationToken
             )
             .ConfigureAwait(false);

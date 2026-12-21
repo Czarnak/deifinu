@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Xml;
+using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
 using Deifinu.Core.Vci;
 using Deifinu.Rdf;
@@ -18,7 +19,7 @@ internal static class NativeRdfGraphics
         var selection = await NativeRdfSelection
             .ProbeAsync(adapter, path, cancellationToken, budget)
             .ConfigureAwait(false);
-        var export = await ExportAsync(adapter, budget, selection, [], [], cancellationToken)
+        var export = await ExportAsync(adapter, budget, selection, [], cancellationToken)
             .ConfigureAwait(false);
         await selection.VerifyUnchangedAsync(cancellationToken).ConfigureAwait(false);
         return export;
@@ -31,6 +32,7 @@ internal static class NativeRdfGraphics
         IReadOnlyList<string> screenNames,
         DateTimeOffset? exportedAt,
         NativeRdfExpectedIdentity? expectedIdentity,
+        FaceplateRegistry? registry,
         CancellationToken cancellationToken
     )
     {
@@ -49,17 +51,17 @@ internal static class NativeRdfGraphics
             )
             .ConfigureAwait(false)
             ?? throw new InvalidDataException("Choose a Saved compile for compiled graphics.");
-        var export = await ExportAsync(
-                adapter,
-                budget,
-                selection,
-                packages,
-                selected,
-                cancellationToken
-            )
+        var export = await ExportAsync(adapter, budget, selection, packages, cancellationToken)
             .ConfigureAwait(false);
         await selection.VerifyUnchangedAsync(cancellationToken).ConfigureAwait(false);
-        return export with { VerifyInputs = selection.VerifyUnchangedAsync };
+        var gaps = NativeRdfDependencies.Resolve(
+            packages,
+            selected,
+            export.Index,
+            export.Lists,
+            registry
+        );
+        return export with { RequiredGaps = gaps, VerifyInputs = selection.VerifyUnchangedAsync };
     }
 
     private static async Task<CompiledGraphicsExport> ExportAsync(
@@ -67,26 +69,74 @@ internal static class NativeRdfGraphics
         RdfReadBudget budget,
         NativeRdfSelection selection,
         IReadOnlyList<VciScreenPackage> packages,
-        IReadOnlyList<VciScreenPackage> selected,
         CancellationToken cancellationToken
     )
     {
         var device = selection.Device;
-        var collection = device.GraphicCollectionId
-            ?? throw new InvalidDataException(
-                "The selected compile has no unique graphic collection."
-            );
-        var files = ImageLibraryFiles.Discover(selection.SavedDirectory, inspectEmptyFiles: true);
-        var neutral = files.NeutralPath
-            ?? throw new InvalidDataException("The selected compile has no neutral image library.");
-        var library = await ReadLibraryAsync(
+        var graphics = await ReadGraphicsAsync(
                 adapter,
-                neutral,
-                collection,
                 budget,
+                selection,
+                packages,
                 cancellationToken
             )
             .ConfigureAwait(false);
+        var read = await adapter
+            .ReadAsync(
+                new(selection.SavedDirectory, RdfFeature.Lists)
+                {
+                    Budget = budget,
+                    Device = device,
+                },
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        var export = NativeRdfLists.Attach(graphics, device, read, cancellationToken);
+        return export with
+        {
+            Report = export.Report with
+            {
+                Identity = selection.IdentityLabel,
+                Freshness = selection.FreshnessLabel,
+                SavedContentId = selection.Snapshot.SavedContentId(selection.SavedDirectory),
+            },
+            InventoryDiagnostics = export
+                .InventoryDiagnostics.Concat(
+                    selection.Diagnostics.Select(issue => new VciDiagnostic(
+                        issue.Code,
+                        GraphicsIndex.RelativePath,
+                        issue.Message
+                    ))
+                )
+                .ToArray(),
+        };
+    }
+
+    private static async Task<CompiledGraphicsExport> ReadGraphicsAsync(
+        CompiledRdfAdapter adapter,
+        RdfReadBudget budget,
+        NativeRdfSelection selection,
+        IReadOnlyList<VciScreenPackage> packages,
+        CancellationToken cancellationToken
+    )
+    {
+        var device = selection.Device;
+        var source = new GraphicsSource("compiled", device.Name, device.CompiledAt, "Native RDF");
+        var files = ImageLibraryFiles.Discover(selection.SavedDirectory, inspectEmptyFiles: true);
+        if (
+            files.NeutralPath is not { } neutral
+            || device.GraphicCollectionId is not { } collection
+        )
+        {
+            return Unavailable(
+                "The selected compile has no uniquely identified neutral image library."
+            );
+        }
+        var library = await ReadLibraryAsync(adapter, neutral, budget, cancellationToken)
+            .ConfigureAwait(false);
+        if (library is null)
+            return Unavailable("The selected compile's neutral image library is unreadable.");
+        RequireCollection(library, collection);
         if (library.LocaleId != RdfGraphicsLibrary.NeutralLocaleId)
             throw new InvalidDataException("The neutral image library has a different locale ID.");
 
@@ -138,21 +188,35 @@ internal static class NativeRdfGraphics
         }
 
         var locales = new HashSet<uint> { RdfGraphicsLibrary.NeutralLocaleId };
+        var localizedIds = new HashSet<int>();
+        var unknownLocalizedIds = false;
         foreach (var languagePath in files.LanguagePaths)
         {
             budget.Check();
-            var localized = await ReadLibraryAsync(
-                    adapter,
-                    languagePath,
-                    collection,
-                    budget,
-                    cancellationToken
-                )
+            var localized = await ReadLibraryAsync(adapter, languagePath, budget, cancellationToken)
                 .ConfigureAwait(false);
+            if (localized is null)
+            {
+                diagnostics.Add(
+                    new("invalid-image-locale", "A localized image library is unreadable.")
+                );
+                unknownLocalizedIds = true;
+                continue;
+            }
+            RequireCollection(localized, collection);
             if (!locales.Add(localized.LocaleId))
                 throw new InvalidDataException("Multiple image libraries use the same locale ID.");
-            InspectLocale(languagePath, localized, diagnostics);
+            RequireLocaleHeader(languagePath, localized);
+            foreach (var entry in localized.Entries)
+                localizedIds.Add(entry.Id);
         }
+        foreach (var id in localizedIds.Order())
+        {
+            diagnostics.Add(
+                new("unsupported-image-locale", "This graphic has unsupported localized data.", id)
+            );
+        }
+        images.RemoveAll(image => unknownLocalizedIds || localizedIds.Contains(image.Id));
 
         var compiled = new CompiledHmiDevice(
             selection.SavedDirectory,
@@ -174,6 +238,34 @@ internal static class NativeRdfGraphics
             .ConfigureAwait(false);
         budget.Check();
         diagnostics.AddRange(joined.Diagnostics);
+        var collidingKeys = images
+            .GroupBy(
+                image =>
+                    CompiledGraphicsExport.GraphicKey(
+                        image.Id,
+                        joined.Names.GetValueOrDefault(image.Id)
+                    ),
+                StringComparer.Ordinal
+            )
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var key in collidingKeys)
+            diagnostics.Add(
+                new(
+                    "graphic-name-conflict",
+                    "Compiled graphics share a renderer key.",
+                    GraphicName: key
+                )
+            );
+        images.RemoveAll(image =>
+            collidingKeys.Contains(
+                CompiledGraphicsExport.GraphicKey(
+                    image.Id,
+                    joined.Names.GetValueOrDefault(image.Id)
+                )
+            )
+        );
         var indexDiagnostics = diagnostics
             .Select(issue => new GraphicsIndexDiagnostic(
                 issue.Code,
@@ -189,57 +281,58 @@ internal static class NativeRdfGraphics
                 ))
             )
             .ToArray();
-        var export = CompiledGraphicsExport.Build(
-            new("compiled", device.Name, device.CompiledAt, "Native RDF"),
+        return CompiledGraphicsExport.Build(
+            source,
             images,
             joined.Names,
             indexDiagnostics,
             library.Entries.Count - images.Count,
             truncated: false
         );
-        RequireSelectedGraphics(selected, export.Index);
-        return export with
-        {
-            Report = export.Report with
+        CompiledGraphicsExport Unavailable(string message) =>
+            CompiledGraphicsExport.Build(
+                source,
+                [],
+                new Dictionary<int, string>(),
+                [new("graphic-library-unavailable", message)],
+                0,
+                truncated: false
+            ) with
             {
-                Identity = selection.IdentityLabel,
-                Freshness = selection.FreshnessLabel,
-            },
-            InventoryDiagnostics = selection
-                .Diagnostics.Select(issue => new VciDiagnostic(
-                    issue.Code,
-                    GraphicsIndex.RelativePath,
-                    issue.Message
-                ))
-                .ToArray(),
-        };
+                OmitGraphicsIndex = true,
+            };
     }
 
-    private static async Task<RdfGraphicsLibrary> ReadLibraryAsync(
+    private static async Task<RdfGraphicsLibrary?> ReadLibraryAsync(
         CompiledRdfAdapter adapter,
         string path,
-        int collection,
         RdfReadBudget budget,
         CancellationToken cancellationToken
     )
     {
-        var read = await adapter
-            .ReadAsync(new(path, RdfFeature.Graphics) { Budget = budget }, cancellationToken)
-            .ConfigureAwait(false);
-        var library = read.GraphicsLibrary
-            ?? throw new InvalidDataException("The image library could not be decoded.");
+        try
+        {
+            var read = await adapter
+                .ReadAsync(new(path, RdfFeature.Graphics) { Budget = budget }, cancellationToken)
+                .ConfigureAwait(false);
+            return read.GraphicsLibrary;
+        }
+        catch (InvalidDataException)
+        {
+            // The input fingerprint still invalidates the run if the read observed a file change.
+            return null;
+        }
+    }
+
+    private static void RequireCollection(RdfGraphicsLibrary library, int collection)
+    {
         if (library.CollectionId != collection)
             throw new InvalidDataException(
                 "The image library belongs to a different graphic collection."
             );
-        return library;
     }
 
-    private static void InspectLocale(
-        string path,
-        RdfGraphicsLibrary library,
-        ICollection<GraphicsDiagnostic> diagnostics
-    )
+    private static void RequireLocaleHeader(string path, RdfGraphicsLibrary library)
     {
         const string prefix = "imageLibrary_";
         var stem = Path.GetFileNameWithoutExtension(path);
@@ -255,55 +348,5 @@ internal static class NativeRdfGraphics
             throw new InvalidDataException(
                 "An image library header does not match the file's locale ID."
             );
-        if (library.Entries.Count != 0)
-            diagnostics.Add(
-                new(
-                    "unsupported-image-locale",
-                    $"Localized graphic data for locale {locale} is unavailable."
-                )
-            );
-    }
-
-    private static void RequireSelectedGraphics(
-        IReadOnlyList<VciScreenPackage> selected,
-        GraphicsIndex index
-    )
-    {
-        var keys = index
-            .Graphics.Select(entry => CompiledGraphicsExport.GraphicKey(entry.Id, entry.Name))
-            .ToHashSet(StringComparer.Ordinal);
-        foreach (var issue in index.Diagnostics ?? [])
-        {
-            if (issue.Code == "graphic-name-conflict" && issue.Name is { } name)
-                keys.Remove(name);
-        }
-        var missing = new List<string>();
-        foreach (var package in selected)
-        {
-            if (VciGraphicReferences.Read(package) is not { } references)
-                continue;
-            foreach (
-                var name in references
-                    .Static.Select(item => item.Name)
-                    .Concat(
-                        references.Converters.SelectMany(item =>
-                            item.Entries.Prepend(item.Default).OfType<string>()
-                        )
-                    )
-                    .Distinct(StringComparer.Ordinal)
-                    .Where(name => !keys.Contains(name))
-            )
-            {
-                missing.Add($"{references.ScreenName}: {name}");
-            }
-        }
-        if (missing.Count > 0)
-        {
-            throw new InvalidDataException(
-                "The Saved compile has unavailable graphics required by the selected screens: "
-                    + string.Join(", ", missing.Take(10))
-                    + (missing.Count > 10 ? $" and {missing.Count - 10} more." : ".")
-            );
-        }
     }
 }

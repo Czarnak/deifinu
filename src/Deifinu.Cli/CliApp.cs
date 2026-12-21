@@ -83,14 +83,13 @@ public sealed class CliApp
     private static string CompiledBundleHelp =>
         CompiledRdfAdapter.NativeBuild
             ? """
-                Use --compiled to include graphics from a saved compile. Compiled lists and faceplate
-                capture are unavailable in this build. For an explicit offline Saved folder whose
+                Use --compiled to include graphics and resource lists from a saved compile.
+                Native faceplate capture is unavailable. For an explicit offline Saved folder whose
                 identity cannot be verified, use --confirm-unverified-compiled to confirm the pairing.
                 """
             : "Use --compiled to include graphics and resource lists for the selected VCI HMI device.";
 
-    private static string CompiledBundleResources =>
-        CompiledRdfAdapter.NativeBuild ? "compiled graphics" : "compiled graphics and lists";
+    private const string CompiledBundleResources = "compiled graphics and lists";
 
     private readonly TextWriter _output;
     private readonly TextWriter _error;
