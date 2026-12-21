@@ -13,6 +13,7 @@ public sealed record VciCompiledGraphicsOptions(
 )
 {
     internal (VciSessionDocument Workspace, CompiledHmiDevice Device)? LiveSelection { get; init; }
+    internal bool ConfirmUnverified { get; init; }
 }
 
 public sealed record VciGraphicsReport(
@@ -26,6 +27,12 @@ public sealed record VciGraphicsReport(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public VciListsReport? Lists { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Identity { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Freshness { get; init; }
 }
 
 public sealed record VciListsReport(int TextLists, int GraphicLists, int Diagnostics);
@@ -38,7 +45,9 @@ internal sealed record CompiledGraphicsExport(
 {
     public CompiledListIndex? Lists { get; init; }
     public IReadOnlyList<VciDiagnostic> ListDiagnostics { get; init; } = [];
+    internal IReadOnlyList<VciDiagnostic> InventoryDiagnostics { get; init; } = [];
     public bool OmitGraphicsIndex { get; init; }
+    internal Func<CancellationToken, Task>? VerifyInputs { get; init; }
 
     private static readonly Regex UnsafeName = new(
         "[^a-zA-Z0-9._-]+",
@@ -245,6 +254,7 @@ internal sealed record CompiledGraphicsExport(
     )
     {
         var usedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var usedKeys = new HashSet<string>(StringComparer.Ordinal);
         var assets = new List<(GraphicsIndexEntry Entry, byte[] Data)>();
         foreach (
             var image in images
@@ -254,6 +264,13 @@ internal sealed record CompiledGraphicsExport(
         {
             var name = names.GetValueOrDefault(image.Id);
             var id = image.Id.ToString(CultureInfo.InvariantCulture);
+            var key = GraphicKey(image.Id, name);
+            if (!usedKeys.Add(key))
+            {
+                throw new InvalidDataException(
+                    $"The compiled graphics share renderer key '{key}'."
+                );
+            }
             var stem = name is null
                 ? $"graphic-{id}"
                 : UnsafeName.Replace(name, "-").Trim('.', '-', '_');
@@ -305,6 +322,9 @@ internal sealed record CompiledGraphicsExport(
             )
         );
     }
+
+    internal static string GraphicKey(int id, string? name) =>
+        name ?? FormattableString.Invariant($"graphic-{id}");
 
     internal static string InputRoot(string path)
     {

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.HostMessages;
+using Deifinu.Core.Rdf;
 using Deifinu.Core.Worker;
 using static Deifinu.Cli.CliExit;
 
@@ -10,7 +11,7 @@ namespace Deifinu.Cli;
 /// <summary>Parses the arguments and hands them to the command that owns them.</summary>
 public sealed class CliApp
 {
-    private const string Usage = """
+    private static readonly string Usage = $"""
         Usage:
           deifinu-cli doctor [--json]       Check whether this computer is ready for Deifinu.
           deifinu-cli worker ping           Start the TIA Portal worker and ask for its version.
@@ -18,7 +19,7 @@ public sealed class CliApp
           deifinu-cli vci inventory <workspace> [--json]   Inspect an exported Unified VCI folder offline.
           deifinu-cli vci bundle <workspace> <destination> [--screen <name-or-relative-path>]...
               [--exclude <name-or-relative-path>]... [--registry <registry-directory>]
-              [--compiled <project-or-Saved>] [--zip]
+              {CompiledBundleOptions} [--zip]
               Write an offline session bundle.
           deifinu-cli vci bundle --live --pid <process-id> [--project <path>] --device <name> <destination>
               [--screen <name>]... [--exclude <name>]... [--registry <registry-directory>]
@@ -64,15 +65,32 @@ public sealed class CliApp
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
         Use --zip with a new .deifinu file path. Folder export is the default.
-        Use --compiled to include graphics and resource lists for the selected VCI HMI device.
+        {CompiledBundleHelp}
         A live bundle exports the selected screens and the screens they show, plus tag tables and
-        scripts. Use --compiled <Saved> to supply the selected device's compiled graphics and lists.
+        scripts. Use --compiled <Saved> to supply the selected device's {CompiledBundleResources}.
         --keep-export keeps the exported VCI workspace in a new or empty folder.
         Live commands attach to the project already open in that TIA Portal (default) or check that
         --project is the one open. They never open, save or close a project.
 
         Exit codes: 0 ok, 1 a check or command failed, 2 usage error.
         """;
+
+    private static string CompiledBundleOptions =>
+        CompiledRdfAdapter.NativeBuild
+            ? "[--compiled <project-or-Saved>] [--confirm-unverified-compiled]"
+            : "[--compiled <project-or-Saved>]";
+
+    private static string CompiledBundleHelp =>
+        CompiledRdfAdapter.NativeBuild
+            ? """
+                Use --compiled to include graphics from a saved compile. Compiled lists and faceplate
+                capture are unavailable in this build. For an explicit offline Saved folder whose
+                identity cannot be verified, use --confirm-unverified-compiled to confirm the pairing.
+                """
+            : "Use --compiled to include graphics and resource lists for the selected VCI HMI device.";
+
+    private static string CompiledBundleResources =>
+        CompiledRdfAdapter.NativeBuild ? "compiled graphics" : "compiled graphics and lists";
 
     private readonly TextWriter _output;
     private readonly TextWriter _error;

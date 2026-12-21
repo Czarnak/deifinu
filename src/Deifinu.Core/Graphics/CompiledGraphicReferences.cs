@@ -15,7 +15,8 @@ internal sealed record CompiledGraphicConverter(
 
 internal sealed record CompiledGraphicReferences(
     IReadOnlyList<CompiledStaticGraphic> Static,
-    IReadOnlyList<CompiledGraphicConverter> Converters
+    IReadOnlyList<CompiledGraphicConverter> Converters,
+    IReadOnlySet<string>? AmbiguousItems = null
 )
 {
     private static readonly XNamespace Rdf = "http://www.siemens.com/rdf";

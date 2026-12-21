@@ -75,7 +75,10 @@ public sealed record VciBundleOptions(
     bool Zip = false,
     string? RegistryDirectory = null,
     string? CompiledPath = null
-);
+)
+{
+    public bool ConfirmUnverifiedCompiled { get; init; }
+}
 
 public sealed record FaceplateOptions(
     string RegistryDirectory,
@@ -429,6 +432,7 @@ public static class CliParser
         var selected = new List<string>();
         var excluded = new List<string>();
         var zip = false;
+        var confirmUnverifiedCompiled = false;
         string? registry = null;
         string? compiled = null;
         for (var i = 0; i < options.Count; i++)
@@ -443,6 +447,15 @@ public static class CliParser
                 zip = true;
                 continue;
             }
+            if (option == "--confirm-unverified-compiled")
+            {
+                if (confirmUnverifiedCompiled)
+                {
+                    return new(CliCommandKind.Invalid);
+                }
+                confirmUnverifiedCompiled = true;
+                continue;
+            }
 
             if (++i == options.Count)
             {
@@ -451,7 +464,13 @@ public static class CliParser
             var value = options[i];
             if (
                 string.IsNullOrWhiteSpace(value)
-                || value is "--screen" or "--exclude" or "--zip" or "--registry" or "--compiled"
+                || value
+                    is "--screen"
+                        or "--exclude"
+                        or "--zip"
+                        or "--registry"
+                        or "--compiled"
+                        or "--confirm-unverified-compiled"
             )
             {
                 return new(CliCommandKind.Invalid);
@@ -475,12 +494,17 @@ public static class CliParser
             }
         }
 
-        return selected.Count == 0 && excluded.Count != 0
+        return
+            (selected.Count == 0 && excluded.Count != 0)
+            || (confirmUnverifiedCompiled && compiled is null)
             ? new(CliCommandKind.Invalid)
             : new(
                 CliCommandKind.VciBundle,
                 WorkspacePath: source,
                 BundleOptions: new(destination, selected, excluded, zip, registry, compiled)
+                {
+                    ConfirmUnverifiedCompiled = confirmUnverifiedCompiled,
+                }
             );
     }
 }

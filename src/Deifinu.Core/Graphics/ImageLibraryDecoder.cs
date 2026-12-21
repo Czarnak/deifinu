@@ -297,20 +297,15 @@ public static class ImageLibraryDecoder
                 throw new InvalidDataException(
                     "The entry does not declare a supported PNG or SVG format."
                 );
-            if (data is [0x1f, 0x8b, ..])
-                data = Inflate(data, limit, cancellationToken);
-
-            var (width, height) =
-                format == "PNG,5" ? ReadPngHeader(data) : ReadSvgRoot(data, cancellationToken);
             return new(
                 id,
-                new(
+                ValidateGraphic(
                     id.Value,
                     format == "PNG,5" ? "png" : "svg",
-                    width,
-                    height,
                     data,
-                    Convert.ToHexStringLower(SHA256.HashData(data))
+                    limit,
+                    cancellationToken,
+                    allowGzip: true
                 ),
                 null
             );
@@ -319,6 +314,41 @@ public static class ImageLibraryDecoder
         {
             return new(id, null, ex.Message);
         }
+    }
+
+    internal static DecodedGraphic ValidateGraphic(
+        int id,
+        string format,
+        byte[] data,
+        int limit,
+        CancellationToken cancellationToken,
+        bool allowGzip
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (data.Length == 0)
+            throw new InvalidDataException("The entry has no image data.");
+        CheckLength(data.Length, limit);
+        if (allowGzip && data is [0x1f, 0x8b, ..])
+            data = Inflate(data, limit, cancellationToken);
+
+        var (width, height) = format switch
+        {
+            "png" => ReadPngHeader(data),
+            "svg" => ReadSvgRoot(data, cancellationToken),
+            _ => throw new InvalidDataException(
+                "The entry does not declare a supported PNG or SVG format."
+            ),
+        };
+        cancellationToken.ThrowIfCancellationRequested();
+        return new(
+            id,
+            format,
+            width,
+            height,
+            data,
+            Convert.ToHexStringLower(SHA256.HashData(data))
+        );
     }
 
     private static string? ReadMetadata(XmlReader reader)

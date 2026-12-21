@@ -336,7 +336,7 @@ public static class VciWorkspaceReader
     private static bool IsSimaticSd(string path) =>
         HasSuffix(path, YamlSuffix) || HasSuffix(path, JavaScriptSuffix);
 
-    private static bool IsWorkspaceSource(string path) =>
+    internal static bool IsWorkspaceSource(string path) =>
         IsSimaticSd(path)
         || HasSuffix(path, ".libinfo")
         || HasSuffix(path, ".libint")

@@ -12,12 +12,26 @@ public sealed record GraphicNameJoinResult(
 public sealed record GraphicNameJoinProgress(int CompletedScreens, int TotalScreens);
 
 /// <summary>Recovers engineering names by aligning VCI and compiled properties within a single device.</summary>
-public sealed class GraphicNameJoin(
-    Rdf2XmlDecoder decoder,
-    IProgress<GraphicNameJoinProgress>? progress = null
-)
+public sealed class GraphicNameJoin
 {
-    private readonly CompiledScreenGraphicCache _cache = new(decoder);
+    private readonly Func<string, int, CancellationToken, Task<CompiledGraphicReferences>>
+        _readScreen;
+    private readonly IProgress<GraphicNameJoinProgress>? _progress;
+
+    public GraphicNameJoin(
+        Rdf2XmlDecoder decoder,
+        IProgress<GraphicNameJoinProgress>? progress = null
+    )
+        : this(new CompiledScreenGraphicCache(decoder).ReadAsync, progress) { }
+
+    internal GraphicNameJoin(
+        Func<string, int, CancellationToken, Task<CompiledGraphicReferences>> readScreen,
+        IProgress<GraphicNameJoinProgress>? progress
+    )
+    {
+        _readScreen = readScreen;
+        _progress = progress;
+    }
 
     public async Task<GraphicNameJoinResult> JoinAsync(
         CompiledHmiDevice device,
@@ -43,7 +57,7 @@ public sealed class GraphicNameJoin(
             .Where(screen => screen.Static.Count != 0 || screen.Converters.Count != 0)
             .ToArray();
 
-        progress?.Report(new(0, relevantScreens.Length));
+        _progress?.Report(new(0, relevantScreens.Length));
         for (var index = 0; index < relevantScreens.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -62,8 +76,7 @@ public sealed class GraphicNameJoin(
                 CompiledGraphicReferences? compiled = null;
                 try
                 {
-                    compiled = await _cache
-                        .ReadAsync(
+                    compiled = await _readScreen(
                             device.ScreenPath(id),
                             device.GraphicCollectionId,
                             cancellationToken
@@ -86,7 +99,7 @@ public sealed class GraphicNameJoin(
                     JoinScreen(vci, compiled, candidates, diagnostics);
                 }
             }
-            progress?.Report(new(index + 1, relevantScreens.Length));
+            _progress?.Report(new(index + 1, relevantScreens.Length));
         }
 
         var names = ResolveNames(device.GraphicNames, candidates, graphicIds, diagnostics);
@@ -208,15 +221,16 @@ public sealed class GraphicNameJoin(
         var compiledStatics = compiled.Static.ToLookup(reference => reference.Property);
         foreach (var references in vci.Static.GroupBy(reference => reference.Property))
         {
+            var ambiguous = compiled.AmbiguousItems?.Contains(references.Key.Item) == true;
             var matches = compiledStatics[references.Key].ToArray();
-            if (references.Take(2).Count() == 1 && matches is [var match])
+            if (!ambiguous && references.Take(2).Count() == 1 && matches is [var match])
             {
                 candidates.Add(new(match.Id, references.First().Name));
             }
             else
             {
                 var reason =
-                    matches.Length == 0
+                    !ambiguous && matches.Length == 0
                         ? "the compiled property has no graphic reference"
                         : "the item and property pair is ambiguous";
                 foreach (var reference in references)
@@ -235,8 +249,9 @@ public sealed class GraphicNameJoin(
         var compiledConverters = compiled.Converters.ToLookup(converter => converter.Property);
         foreach (var converters in vci.Converters.GroupBy(reference => reference.Property))
         {
+            var ambiguous = compiled.AmbiguousItems?.Contains(converters.Key.Item) == true;
             var matches = compiledConverters[converters.Key].ToArray();
-            if (converters.Take(2).Count() == 1 && matches is [var match])
+            if (!ambiguous && converters.Take(2).Count() == 1 && matches is [var match])
             {
                 var converter = converters.First();
                 if (converter.Kind != match.Kind)
@@ -279,7 +294,7 @@ public sealed class GraphicNameJoin(
             else
             {
                 var reason =
-                    matches.Length == 0
+                    !ambiguous && matches.Length == 0
                         ? "the compiled property has no graphic value converter"
                         : "the item and property converter is ambiguous";
                 foreach (var converter in converters)

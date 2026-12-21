@@ -8,7 +8,10 @@ public sealed record ImageLibraryFiles(string? NeutralPath, IReadOnlyList<string
     private const string Extension = ".rdf";
     private const int NeutralLocale = 127;
 
-    public static ImageLibraryFiles Discover(string savedDirectory)
+    public static ImageLibraryFiles Discover(string savedDirectory) =>
+        Discover(savedDirectory, inspectEmptyFiles: false);
+
+    internal static ImageLibraryFiles Discover(string savedDirectory, bool inspectEmptyFiles)
     {
         var directory = Path.Combine(savedDirectory, "graphics");
         if (!Directory.Exists(directory))
@@ -16,7 +19,23 @@ public sealed record ImageLibraryFiles(string? NeutralPath, IReadOnlyList<string
 
         string? neutralPath = null;
         var languagePaths = new List<string>();
-        foreach (var path in Directory.EnumerateFiles(directory).Order(StringComparer.Ordinal))
+        var candidates = Directory
+            .EnumerateFiles(directory)
+            .Where(path =>
+                Path.GetFileName(path).StartsWith(Prefix, StringComparison.OrdinalIgnoreCase)
+                && Path.GetExtension(path).Equals(Extension, StringComparison.OrdinalIgnoreCase)
+            );
+        if (inspectEmptyFiles)
+        {
+            const int maximumLibraries = 256;
+            var bounded = candidates.Take(maximumLibraries + 1).ToArray();
+            if (bounded.Length > maximumLibraries)
+                throw new InvalidDataException(
+                    "The selected compile has too many image libraries."
+                );
+            candidates = bounded;
+        }
+        foreach (var path in candidates.Order(StringComparer.Ordinal))
         {
             var name = Path.GetFileName(path);
             if (string.Equals(name, "imageLibrary_127.rdf", StringComparison.OrdinalIgnoreCase))
@@ -39,7 +58,7 @@ public sealed record ImageLibraryFiles(string? NeutralPath, IReadOnlyList<string
                 )
                 && locale > 0
                 && locale != NeutralLocale
-                && new FileInfo(path).Length != 0
+                && (inspectEmptyFiles || new FileInfo(path).Length != 0)
             )
                 languagePaths.Add(path);
         }

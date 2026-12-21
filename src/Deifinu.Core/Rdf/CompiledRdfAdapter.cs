@@ -5,7 +5,7 @@ namespace Deifinu.Core.Rdf;
 internal sealed class CompiledRdfAdapter(IRdfReader reader)
 {
     internal const string UnavailableMessage =
-        "Native RDF support for saved compile workflows is unavailable in this build.";
+        "This saved compile operation is unavailable in the native RDF build.";
 
 #if DEIFINU_NATIVE_RDF
     internal static bool NativeBuild => true;
