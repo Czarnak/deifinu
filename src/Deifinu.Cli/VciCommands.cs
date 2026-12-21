@@ -2,6 +2,7 @@ using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using static Deifinu.Cli.CliExit;
 using static Deifinu.Cli.CliFiles;
@@ -74,6 +75,13 @@ internal sealed class VciCommands(
         string? liveTarget = null
     )
     {
+        var native = CompiledRdfAdapter.NativeBuild;
+        if (options.ConfirmUnverifiedCompiled && !native)
+        {
+            error.WriteLine("--confirm-unverified-compiled requires the native RDF build.");
+            return UsageError;
+        }
+
         try
         {
             workspaces.RequireExternalOutputPath(options.Destination);
@@ -93,7 +101,7 @@ internal sealed class VciCommands(
                 {
                     compiled = document.SelectLiveCompiledFolder(
                         saved,
-                        new Rdf2XmlDecoder(workspaces: workspaces)
+                        native ? null : new Rdf2XmlDecoder(workspaces: workspaces)
                     );
                     output.WriteLine(
                         $"Using the selected Saved folder '{compiled.InputPath}' for {liveTarget}."
@@ -104,7 +112,10 @@ internal sealed class VciCommands(
             }
             else if (options.CompiledPath is { } path)
             {
-                compiled = new(path, new Rdf2XmlDecoder(workspaces: workspaces));
+                compiled = new(path, native ? null : new Rdf2XmlDecoder(workspaces: workspaces))
+                {
+                    ConfirmUnverified = options.ConfirmUnverifiedCompiled,
+                };
             }
             string destination;
             VciGraphicsReport? graphics;
@@ -131,6 +142,10 @@ internal sealed class VciCommands(
                 (destination, graphics) = (bundle.DirectoryPath, bundle.Graphics);
             }
             output.WriteLine($"Bundle written to {destination}");
+            if (native && compiled is null)
+            {
+                output.WriteLine("Screen-only bundle. No Saved compile was selected.");
+            }
             if (graphics is not null)
             {
                 var skipped = graphics.Truncated
@@ -139,6 +154,14 @@ internal sealed class VciCommands(
                 output.WriteLine(
                     $"Graphics: {graphics.Written} written, {graphics.Named} named, {graphics.Unnamed} unnamed, {skipped} skipped, {graphics.Diagnostics} diagnostics."
                 );
+                if (graphics.Identity is { } identity)
+                {
+                    output.WriteLine($"Compiled identity: {identity}");
+                }
+                if (graphics.Freshness is { } freshness)
+                {
+                    output.WriteLine($"Compiled freshness: {freshness}");
+                }
             }
             if (graphics?.Lists is { } lists)
             {
@@ -159,6 +182,25 @@ internal sealed class VciCommands(
     {
         try
         {
+            if (CompiledRdfAdapter.NativeBuild)
+            {
+                var graphics = await NativeRdfGraphics.ProbeAsync(savedPath);
+                var source = graphics.Index.Source;
+                output.WriteLine($"Device: {source.Device}");
+                output.WriteLine($"Compiled at: {source.CompiledAt?.ToString("O") ?? "(unknown)"}");
+                output.WriteLine("Reader: Native RDF");
+                output.WriteLine($"Images: {graphics.Report.Written}");
+                output.WriteLine($"Images skipped: {graphics.Report.Skipped}");
+                output.WriteLine(
+                    "Resource lists and faceplate capture: unavailable in this build."
+                );
+                foreach (var diagnostic in graphics.Index.Diagnostics ?? [])
+                {
+                    error.WriteLine($"Warning ({diagnostic.Code}): {diagnostic.Message}");
+                }
+                return Success;
+            }
+
             var decoder = new Rdf2XmlDecoder(workspaces: workspaces);
             var probe = await new CompiledHmiLocator(decoder).ProbeAsync(savedPath);
             output.WriteLine($"Device: {probe.Device.Device}");
@@ -170,7 +212,8 @@ internal sealed class VciCommands(
             return Success;
         }
         catch (Exception exception)
-            when (IsFileError(exception) || exception is System.Xml.XmlException)
+            when (IsFileError(exception) || exception is System.Xml.XmlException or TimeoutException
+            )
         {
             error.WriteLine($"Error probing compiled graphics: {exception.Message}");
             return Failure;

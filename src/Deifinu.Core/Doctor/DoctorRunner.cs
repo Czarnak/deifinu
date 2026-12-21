@@ -57,7 +57,9 @@ public sealed class DoctorRunner(
     {
         if (CompiledRdfAdapter.NativeBuild)
         {
-            return new(DoctorStatus.Warn, CompiledRdfAdapter.UnavailableMessage, null);
+            return CheckOutcome.Pass(
+                "The native RDF reader supports Saved device identification and graphics. Compiled resource lists and faceplate capture are unavailable."
+            );
         }
 
         var tool = new Rdf2XmlToolResolver(environment, registry, files).Resolve();

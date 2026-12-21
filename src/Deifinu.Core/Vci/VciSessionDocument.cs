@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
+using Deifinu.Core.Rdf;
 using YamlDotNet.RepresentationModel;
 
 namespace Deifinu.Core.Vci;
@@ -31,6 +32,7 @@ public sealed record VciSessionSelection(IReadOnlyList<VciSelectedScreen> Screen
 public sealed record VciSessionBundle(string DirectoryPath, IReadOnlyList<string> Entries)
 {
     public VciGraphicsReport? Graphics { get; init; }
+    internal Func<CancellationToken, Task>? VerifyCompiledInputs { get; init; }
 }
 
 /// <summary>Catalog and selection of a file-only Unified VCI workspace.</summary>
@@ -56,13 +58,15 @@ public sealed class VciSessionDocument
     private readonly string? _liveProjectFolder;
     private readonly IReadOnlyList<string> _liveScreenNames;
     private readonly string? _deviceType;
+    private readonly NativeRdfExpectedIdentity? _liveIdentity;
 
     private VciSessionDocument(
         string workspacePath,
         VciWorkspace workspace,
         string? liveProjectFolder = null,
         IReadOnlyList<string>? liveScreenNames = null,
-        string? deviceType = null
+        string? deviceType = null,
+        NativeRdfExpectedIdentity? liveIdentity = null
     )
     {
         _workspacePath = workspacePath;
@@ -70,6 +74,7 @@ public sealed class VciSessionDocument
         _liveProjectFolder = liveProjectFolder;
         _liveScreenNames = liveScreenNames ?? [];
         _deviceType = deviceType;
+        _liveIdentity = liveIdentity;
         Screens = VciScreenDependencyResolver.Resolve(workspace.Screens);
         _catalog = Screens.ToDictionary(screen => screen.Path, PathComparer);
         _packages = workspace.Screens.ToDictionary(package => package.Screen.Path, PathComparer);
@@ -114,7 +119,9 @@ public sealed class VciSessionDocument
         string workspacePath,
         string projectPath,
         IReadOnlyList<string> screenNames,
-        string? liveDeviceTypeIdentifier
+        string? liveDeviceTypeIdentifier,
+        string? stationName = null,
+        string? softwareName = null
     )
     {
         var fullPath = Path.GetFullPath(workspacePath);
@@ -125,7 +132,13 @@ public sealed class VciSessionDocument
             VciWorkspaceReader.Read(fullPath),
             ResolveDirectoryLinks(projectFolder),
             screenNames.ToArray(),
-            LiveDeviceType(liveDeviceTypeIdentifier)
+            LiveDeviceType(liveDeviceTypeIdentifier),
+            new NativeRdfExpectedIdentity(
+                ProjectPath: Path.GetFullPath(projectPath),
+                StationName: stationName,
+                SoftwareName: softwareName,
+                IsLive: true
+            )
         );
     }
 
@@ -169,6 +182,11 @@ public sealed class VciSessionDocument
             throw new InvalidDataException(
                 "Choose this project's IM/HMI/I/<device>/Saved folder for the selected live HMI device."
             );
+        }
+
+        if (CompiledRdfAdapter.NativeBuild)
+        {
+            return new VciCompiledGraphicsOptions(saved, CancellationToken: cancellationToken);
         }
 
         var tool = decoder ?? new Rdf2XmlDecoder();
@@ -260,6 +278,7 @@ public sealed class VciSessionDocument
         if (
             compiled is not null
             && IsLive
+            && !CompiledRdfAdapter.NativeBuild
             && (
                 compiled.LiveSelection is not { } choice
                 || !ReferenceEquals(choice.Workspace, this)
@@ -283,8 +302,16 @@ public sealed class VciSessionDocument
         try
         {
             var entries = WriteBundle(stage.FullName, selection, registry, graphics);
+            if (graphics?.VerifyInputs is { } verify && compiled is not null)
+            {
+                verify(compiled.CancellationToken).GetAwaiter().GetResult();
+            }
             Directory.Move(stage.FullName, output);
-            return new VciSessionBundle(output, entries) { Graphics = graphics?.Report };
+            return new VciSessionBundle(output, entries)
+            {
+                Graphics = graphics?.Report,
+                VerifyCompiledInputs = graphics?.VerifyInputs,
+            };
         }
         finally
         {
@@ -425,6 +452,7 @@ public sealed class VciSessionDocument
         if (graphics is not null)
         {
             diagnostics.AddRange(graphics.ListDiagnostics);
+            diagnostics.AddRange(graphics.InventoryDiagnostics);
             if (graphics.OmitGraphicsIndex)
             {
                 diagnostics.AddRange(
@@ -483,7 +511,9 @@ public sealed class VciSessionDocument
         var productVersion = typeof(VciSessionDocument)
             .Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion
-            ?? throw new InvalidOperationException("The product version is missing from this build.");
+            ?? throw new InvalidOperationException(
+                "The product version is missing from this build."
+            );
         WriteJson(
             stage,
             manifestPath,
@@ -540,18 +570,25 @@ public sealed class VciSessionDocument
                 && PathComparer.Equals(VciScreenDependencyResolver.Scope(package), scopes[0])
             )
             .ToArray();
-        var screenNames = packages.Select(package => _catalog[package.Screen.Path].Name);
-        DateTimeOffset? exportedAt = IsLive
-            ? null
-            : packages.Max(package =>
-                File.GetLastWriteTimeUtc(Path.Combine(_workspacePath, package.Screen.Path))
-            );
+        var screenNames = packages.Select(package => _catalog[package.Screen.Path].Name).ToArray();
+        DateTimeOffset? exportedAt =
+            IsLive || CompiledRdfAdapter.NativeBuild
+                ? null
+                : packages.Max(package =>
+                    File.GetLastWriteTimeUtc(Path.Combine(_workspacePath, package.Screen.Path))
+                );
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(
             options.CancellationToken
         );
         limit.CancelAfter(TimeSpan.FromMinutes(10));
         try
         {
+            if (CompiledRdfAdapter.NativeBuild)
+            {
+                return PrepareNativeGraphics(selection, options, packages, screenNames, limit.Token)
+                    .GetAwaiter()
+                    .GetResult();
+            }
             return CompiledGraphicsExport
                 .ReadAsync(
                     options,
@@ -564,6 +601,10 @@ public sealed class VciSessionDocument
                 .GetAwaiter()
                 .GetResult();
         }
+        catch (TimeoutException exception) when (CompiledRdfAdapter.NativeBuild)
+        {
+            throw new InvalidDataException(exception.Message, exception);
+        }
         catch (OperationCanceledException exception)
             when (limit.IsCancellationRequested
                 && !options.CancellationToken.IsCancellationRequested
@@ -573,6 +614,59 @@ public sealed class VciSessionDocument
                 "Compiled graphics did not finish within ten minutes.",
                 exception
             );
+        }
+    }
+
+    private async Task<CompiledGraphicsExport> PrepareNativeGraphics(
+        VciSessionSelection selection,
+        VciCompiledGraphicsOptions options,
+        IReadOnlyList<VciScreenPackage> packages,
+        IReadOnlyList<string> screenNames,
+        CancellationToken cancellationToken
+    )
+    {
+        var selected = selection.Screens.Select(screen => _packages[screen.Path]).ToArray();
+        if (VciDeviceResources.HasListReferences(selected))
+        {
+            throw new InvalidDataException(
+                "The selected screens need compiled resource lists. Choose screens that only need graphics in this build."
+            );
+        }
+        var workspace = await NativeRdfInputFingerprint
+            .CaptureWorkspaceAsync(_workspacePath, _workspace.Sources, cancellationToken)
+            .ConfigureAwait(false);
+        DateTimeOffset? exportedAt = IsLive
+            ? null
+            : packages.Max(package => workspace.GetLastWriteUtc(package.Screen.Path));
+        var export = await NativeRdfGraphics
+            .ReadAsync(
+                options,
+                packages,
+                selected,
+                screenNames,
+                exportedAt,
+                _liveIdentity,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        return export with { VerifyInputs = VerifyInputs };
+
+        async Task VerifyInputs(CancellationToken token)
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                token,
+                options.CancellationToken
+            );
+            try
+            {
+                await workspace.VerifyUnchangedAsync(linked.Token).ConfigureAwait(false);
+                if (export.VerifyInputs is { } verifyCompile)
+                    await verifyCompile(linked.Token).ConfigureAwait(false);
+            }
+            catch (TimeoutException exception)
+            {
+                throw new InvalidDataException(exception.Message, exception);
+            }
         }
     }
 

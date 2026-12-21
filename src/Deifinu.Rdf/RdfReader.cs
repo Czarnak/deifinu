@@ -35,7 +35,10 @@ internal sealed record RdfDiagnostic(
 internal sealed record RdfReadResult(
     RdfSnapshot? Snapshot,
     IReadOnlyList<RdfDiagnostic> Diagnostics
-);
+)
+{
+    internal RdfGraphicsLibrary? GraphicsLibrary { get; init; }
+}
 
 internal sealed record RdfSnapshot(
     RdfDeviceIdentity? Device,

@@ -83,6 +83,26 @@ public sealed class CompiledRdfAdapterTests
         Assert.Empty(RdfResourceMapper.Graphics(new("Synthetic PC", null, null), []).Assets);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GraphicsRejectAliasCollisionsBeforeAssigningAssetPaths(bool reverse)
+    {
+        RdfGraphicAsset unnamed = new(7, null, RdfGraphicFormat.Png, "first"u8.ToArray());
+        RdfGraphicAsset named = new(9, "graphic-7", RdfGraphicFormat.Png, "second"u8.ToArray());
+        var device = new RdfDeviceIdentity("Synthetic PC", null, null);
+        var collision = Assert.Throws<InvalidDataException>(() =>
+            RdfResourceMapper.Graphics(device, reverse ? [named, unnamed] : [unnamed, named])
+        );
+        Assert.Contains("graphic-7", collision.Message, StringComparison.Ordinal);
+        var accepted = RdfResourceMapper.Graphics(
+            device,
+            [unnamed, named with { Name = "Unique" }]
+        );
+        Assert.Equal("graphics/graphic-7.png", accepted.Assets[0].Entry.File);
+        Assert.Equal(unnamed.Bytes.ToArray(), accepted.Assets[0].Data);
+    }
+
     [Fact]
     public void ListsPreserveOrderZeroEmptyTextAndMissingDefaultsInBundleJson()
     {

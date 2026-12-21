@@ -1,4 +1,5 @@
 using Deifinu.Core.Hosting;
+using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Worker;
 using static Deifinu.Cli.CliExit;
@@ -31,9 +32,23 @@ internal sealed class LiveBundleCommand(
                 $"Attaching to TIA Portal {live.ProcessId}. If TIA Portal asks whether to allow access, answer there."
             );
             var attached = await LiveTia.AttachAsync(client, live.ProcessId, projectPath);
-            var device = attached.Devices.FirstOrDefault(candidate =>
-                candidate.DeviceName == live.Device || candidate.SoftwareName == live.Device
-            );
+            var matches = attached
+                .Devices.Where(candidate =>
+                    candidate.DeviceName == live.Device || candidate.SoftwareName == live.Device
+                )
+                .ToArray();
+            if (
+                CompiledRdfAdapter.NativeBuild
+                && options.CompiledPath is not null
+                && matches.Length > 1
+            )
+            {
+                error.WriteLine(
+                    $"Error: '{live.Device}' identifies multiple attached HMI devices. Choose a unique station or software name for the compiled export."
+                );
+                return Failure;
+            }
+            var device = matches.FirstOrDefault();
             if (device is null)
             {
                 var devices = attached.Devices.Select(d => $"{d.DeviceName} ({d.SoftwareName})");
@@ -97,7 +112,9 @@ internal sealed class LiveBundleCommand(
                         export.WorkspacePath,
                         projectPath,
                         export.AvailableScreens.Select(screen => screen.Name).ToArray(),
-                        device.TypeIdentifier
+                        device.TypeIdentifier,
+                        export.DeviceName,
+                        export.SoftwareName
                     ),
                 options with
                 {

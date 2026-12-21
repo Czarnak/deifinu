@@ -148,7 +148,9 @@ internal sealed partial class TiaLiveBridge(
                         export.WorkspacePath,
                         attached.ProjectPath,
                         export.AvailableScreens.Select(screen => screen.Name).ToArray(),
-                        known?.TypeIdentifier
+                        known?.TypeIdentifier,
+                        export.DeviceName,
+                        export.SoftwareName
                     );
                     var workspace = PublishWorkspace(
                         document,

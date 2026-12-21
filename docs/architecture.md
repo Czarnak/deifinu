@@ -287,10 +287,25 @@ target and remains separate from the preview. The [bundle contracts](../schema/R
 shared by the viewer, desktop app and CLI.
 
 `Deifinu.Rdf` defines the typed reader boundary independently of Core and the bundle schemas.
-Core projects validated records into the existing graphics, list and faceplate contracts. The
-private MSBuild property `DeifinuNativeRdf=true` selects the native build. At this stage its saved
-compile operations report unavailable support before converter discovery. Normal builds retain the
-legacy reader.
+Core projects validated records into the existing bundle contracts. The private MSBuild property
+`DeifinuNativeRdf=true` enables device identification and graphics through the native reader.
+`graphics probe <Saved>` checks a Saved folder offline. To include compiled graphics in a VCI bundle,
+pass `--compiled <Saved>` and select screens whose compiled dependencies are graphics. The native
+path can write a folder or a `.deifinu` ZIP. Compiled resource lists and faceplate capture require
+later reader stages. Normal builds use the established converter path.
+
+An unverified offline pairing requires an explicit Saved folder with overlapping screen names.
+After reviewing the workspace and Saved folder, pass `--confirm-unverified-compiled` to record the
+pairing as user-confirmed. Any contradiction stops the export. Live handoff uses the attached project
+and its validated device and software pair. Freshness is reported independently. The writer checks
+the compiled and VCI inputs again before publishing the finished bundle.
+
+The binary reader limits an input file or frame to 32 MiB, total bytes to 128 MiB per read, a UTF-8
+string to 1 MiB, and a table to 100,000 entries. The maximum nesting depth is eight and the reader
+deadline is 30 seconds. The image writer applies its existing 8,192-entry, 32 MiB per-image and 128 MiB
+total expanded image limits. The largest saved graphics library in the baseline is 21,335,563 bytes.
+Stage 19 uses these limits and measures cold and warm runs with the same archived corpus on the
+Windows development host and a clean offline Windows host.
 
 ### Rendering and tag simulation
 

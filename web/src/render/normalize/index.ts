@@ -872,7 +872,14 @@ export function normalizeBundle(
   const paths = new Map<string, string>();
   const issues = new Map<string, string>();
   for (const { id, name, file } of bundle.graphics?.graphics ?? []) {
-    paths.set(name ?? `graphic-${id}`, file);
+    const key = name ?? `graphic-${id}`;
+    if (issues.has(key)) continue;
+    if (paths.has(key)) {
+      paths.delete(key);
+      issues.set(key, `${projectGraphicPrefix}${key} identifies more than one graphic in this bundle.`);
+    } else {
+      paths.set(key, file);
+    }
   }
   for (const { name, message } of bundle.graphics?.diagnostics ?? []) {
     if (name !== undefined && !issues.has(name)) issues.set(name, message);

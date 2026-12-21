@@ -80,10 +80,9 @@ public sealed class CliParserTests
             "--compiled",
             "Compiled project",
         ]);
-        Assert.Equal(
-            "Compiled project",
-            Assert.IsType<VciBundleOptions>(good.BundleOptions).CompiledPath
-        );
+        var options = Assert.IsType<VciBundleOptions>(good.BundleOptions);
+        Assert.Equal("Compiled project", options.CompiledPath);
+        Assert.False(options.ConfirmUnverifiedCompiled);
         Assert.Equal(
             CliCommandKind.Invalid,
             CliParser.Parse(["vci", "bundle", "workspace", "bundle", "--compiled"]).Kind
@@ -107,6 +106,58 @@ public sealed class CliParserTests
                 ])
                 .Kind
         );
+    }
+
+    [Theory]
+    [InlineData(true, "--confirm-unverified-compiled", "--compiled", "Device/Saved")]
+    [InlineData(true, "--compiled", "Device/Saved", "--confirm-unverified-compiled")]
+    [InlineData(false, "--confirm-unverified-compiled")]
+    [InlineData(false, "--compiled", "--confirm-unverified-compiled")]
+    [InlineData(
+        false,
+        "--compiled",
+        "Device/Saved",
+        "--confirm-unverified-compiled",
+        "--confirm-unverified-compiled"
+    )]
+    public void OfflineConsentRequiresASeparateFlagAndCompiledPath(
+        bool valid,
+        params string[] options
+    )
+    {
+        var command = CliParser.Parse(["vci", "bundle", "workspace", "bundle", .. options]);
+
+        if (valid)
+        {
+            Assert.Equal(CliCommandKind.VciBundle, command.Kind);
+            Assert.True(
+                Assert.IsType<VciBundleOptions>(command.BundleOptions).ConfirmUnverifiedCompiled
+            );
+        }
+        else
+        {
+            Assert.Equal(CliCommandKind.Invalid, command.Kind);
+        }
+    }
+
+    [Fact]
+    public void LiveBundleRejectsOfflinePairingConsent()
+    {
+        var command = CliParser.Parse([
+            "vci",
+            "bundle",
+            "--live",
+            "--pid",
+            "123",
+            "--device",
+            "Hmi",
+            "bundle",
+            "--compiled",
+            "Device/Saved",
+            "--confirm-unverified-compiled",
+        ]);
+
+        Assert.Equal(CliCommandKind.Invalid, command.Kind);
     }
 
     [Fact]

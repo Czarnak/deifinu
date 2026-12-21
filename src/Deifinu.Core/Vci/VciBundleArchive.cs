@@ -110,6 +110,7 @@ public static class VciBundleArchive
             );
             var archive = Path.Combine(stage.FullName, "archive.tmp");
             var archiveSha256 = WriteArchive(bundle, archive, includeReceipt, cancellationToken);
+            bundle.VerifyCompiledInputs?.Invoke(cancellationToken).GetAwaiter().GetResult();
             // The stage and destination share a parent volume, and a competing destination wins.
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(archive, output);

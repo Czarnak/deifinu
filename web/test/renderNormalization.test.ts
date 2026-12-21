@@ -1,13 +1,16 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { ScreenNode, ScreenView } from "../src/generated/types";
+import type { GraphicsIndexEntry, ScreenNode, ScreenView } from "../src/generated/types";
 import {
   applyRenderProperties,
+  normalizeBundle,
   normalizeFaceplate,
   normalizeScreen,
   parseColor,
   parseFont,
   type RawProperties,
 } from "../src/render/normalize";
+import { buildViewScene } from "../src/render/view";
 
 const languages = ["en-US", "pl-PL"];
 
@@ -77,6 +80,54 @@ describe("render values", () => {
 });
 
 describe("render models", () => {
+  it("rejects collisions between named graphics and synthesized aliases in either order", async () => {
+    const alias = "graphic-7";
+    const unnamedFile = "graphics/unnamed.png";
+    const namedFile = "graphics/named.png";
+    const controlFile = "graphics/control.png";
+    const png = (id: number, name: string | null, file: string): GraphicsIndexEntry => ({
+      id, name, file, format: "png", width: 1, height: 1, bytes: 1,
+      sha256: createHash("sha256").update(Uint8Array.of(id)).digest("hex"),
+    });
+    const unnamed = png(7, null, unnamedFile);
+    const named = png(9, alias, namedFile);
+    const control = png(11, "Control", controlFile);
+    const entries = new Map([unnamed, named, control].map(({ file, id }) => [file, {
+      path: file, read: () => Promise.resolve(""), readBytes: () => Promise.resolve(Uint8Array.of(id)),
+    }]));
+
+    for (const graphics of [[unnamed, named, control], [named, unnamed, control]]) {
+      const model = normalizeBundle({
+        manifest: {
+          schemaVersion: "0.2",
+          name: "Graphic aliases",
+          createdAt: "2026-01-01T00:00:00Z",
+          source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: "PcRuntime" },
+          languages,
+          registry: null,
+          contents: { screens: [], faceplates: [], scenarios: [], sources: [] },
+        },
+        screens: [screen([
+          node("Ambiguous", "HmiGraphicView", { Graphic: `GraphicCollection.${alias}` }),
+          node("Control", "HmiGraphicView", { Graphic: "GraphicCollection.Control" }),
+        ])],
+        faceplates: new Map(),
+        graphics: { source: { kind: "compiled", device: null, compiledAt: null, tool: null }, graphics },
+        entries,
+      });
+      const scene = buildViewScene(model.screens[0]!, model, entries);
+      expect(scene.byId.get("Ambiguous")?.item.image?.path).toBeUndefined();
+      expect(scene.issues).toContainEqual(expect.objectContaining({
+        code: "missing-graphic", message: "GraphicCollection.graphic-7 identifies more than one graphic in this bundle.",
+      }));
+      expect(scene.images.has(unnamedFile)).toBe(false);
+      expect(scene.images.has(namedFile)).toBe(false);
+      const rendered = scene.images.get(controlFile);
+      if (!rendered?.readBytes) throw new Error("Missing rendered control image.");
+      expect(createHash("sha256").update(await rendered.readBytes()).digest("hex")).toBe(control.sha256);
+    }
+  });
+
   it.each(["HmiIOField", "HmiSymbolicIOField"])("tracks the default mode of %s in each dialect", (type) => {
     const alias = "IOFieldType AS HmiIOFieldType";
     const fields = [{}, { IOFieldType: "Output" }, { [alias]: "Output" }];
