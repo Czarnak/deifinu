@@ -2,6 +2,7 @@ import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { expectSceneScreenshot } from "./scene-screenshot.mjs";
 
 const demoFolder = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
 const demoImage = fileURLToPath(new URL(
@@ -135,11 +136,11 @@ test("matches both renders at their configured resolutions", async ({ page }) =>
   await actualSize.click();
   await expect(scene).toHaveCSS("width", "720px");
   await expect(scene).toHaveCSS("height", "400px");
-  await expect(scene).toHaveScreenshot("overview.png", { animations: "disabled" });
+  await expectSceneScreenshot(scene, "overview.png");
 
   await page.getByRole("combobox", { name: "Screen", exact: true }).selectOption({ label: "Detail" });
   await actualSize.click();
   await expect(scene).toHaveCSS("width", "260px");
   await expect(scene).toHaveCSS("height", "150px");
-  await expect(scene).toHaveScreenshot("detail.png", { animations: "disabled" });
+  await expectSceneScreenshot(scene, "detail.png");
 });

@@ -2,6 +2,7 @@ import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { expectSceneScreenshot } from "./scene-screenshot.mjs";
 
 const demoFolder = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
 const green = "rgb(41, 132, 94)";
@@ -41,7 +42,7 @@ for (const scenario of [
     const graphic = scene.getByRole("img", { name: scenario.image });
     await expect(graphic).toBeVisible();
     await expect.poll(() => graphic.evaluate((image) => image.naturalWidth)).toBeGreaterThan(0);
-    await expect(scene).toHaveScreenshot(scenario.snapshot, { animations: "disabled" });
+    await expectSceneScreenshot(scene, scenario.snapshot);
 
     await page.getByLabel("Language", { exact: true }).selectOption("pl-PL");
     await expect(scene.getByText(scenario.translated, { exact: true })).toHaveCount(2);
