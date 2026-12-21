@@ -173,11 +173,10 @@ internal static class FaceplatePackage
         var version = String(root, "version");
         var token = String(root, "compiledName");
         if (
-            string.IsNullOrWhiteSpace(type)
+            type is null
             || version is null
             || token is null
-            || !IsVersion(version)
-            || token != type + "_V_" + version.Replace('.', '_')
+            || token != ExpectedCompiledName(type, version)
         )
         {
             throw new IOException(
@@ -245,11 +244,15 @@ internal static class FaceplatePackage
     public static JsonDocument Parse(ReadOnlyMemory<byte> bytes) =>
         JsonDocument.Parse(bytes.Span.StartsWith(Encoding.UTF8.Preamble) ? bytes[3..] : bytes);
 
-    private static bool IsVersion(string version)
+    internal static string? ExpectedCompiledName(string type, string version)
     {
         var parts = version.Split('.');
-        return parts.Length is >= 2 and <= 4
-            && parts.All(part => part.Length > 0 && part.All(char.IsAsciiDigit));
+        return
+            !string.IsNullOrWhiteSpace(type)
+            && parts.Length is >= 2 and <= 4
+            && parts.All(part => part.Length > 0 && part.All(char.IsAsciiDigit))
+            ? type + "_V_" + version.Replace('.', '_')
+            : null;
     }
 
     private static void CollectGraphics(JsonElement node, SortedSet<string> graphics)

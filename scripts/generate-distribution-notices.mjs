@@ -15,9 +15,9 @@ const upstreamLink = "https://github.com/Czarnak/tia-portal-mcp";
 
 const hosts = [
   { scope: "app", project: "App", framework: "net10.0-windows", entry: "Deifinu",
-    own: ["Deifinu.exe", "Deifinu.dll", "Deifinu.Core.dll", "Deifinu.Contracts.dll"] },
+    own: ["Deifinu.exe", "Deifinu.dll", "Deifinu.Core.dll", "Deifinu.Contracts.dll", "Deifinu.Rdf.dll"] },
   { scope: "cli", project: "Cli", framework: "net10.0-windows", entry: "deifinu-cli",
-    own: ["deifinu-cli.exe", "deifinu-cli.dll", "Deifinu.Core.dll", "Deifinu.Contracts.dll"] },
+    own: ["deifinu-cli.exe", "deifinu-cli.dll", "Deifinu.Core.dll", "Deifinu.Contracts.dll", "Deifinu.Rdf.dll"] },
 ];
 const worker = { scope: "worker", project: "Worker", framework: "net48",
   own: ["Deifinu.Worker.exe", "Deifinu.Contracts.dll"] };
