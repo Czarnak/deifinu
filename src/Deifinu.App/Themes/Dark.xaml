@@ -1,0 +1,23 @@
+<ResourceDictionary
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+>
+  <!-- Application chrome palette from web/src/styles.css. -->
+  <SolidColorBrush x:Key="DesktopBackgroundBrush" Color="#0B1120" />
+  <SolidColorBrush x:Key="DesktopSurfaceBrush" Color="#131C2E" />
+  <SolidColorBrush x:Key="DesktopSubtleBrush" Color="#182338" />
+  <SolidColorBrush x:Key="DesktopTextBrush" Color="#F1F5F9" />
+  <SolidColorBrush x:Key="DesktopSecondaryBrush" Color="#CBD5E1" />
+  <SolidColorBrush x:Key="DesktopMutedBrush" Color="#94A3B8" />
+  <SolidColorBrush x:Key="DesktopBorderBrush" Color="#334155" />
+  <SolidColorBrush x:Key="DesktopStrongBorderBrush" Color="#475569" />
+  <SolidColorBrush x:Key="DesktopAccentBrush" Color="#38BDF8" />
+  <SolidColorBrush x:Key="DesktopAccentHoverBrush" Color="#7DD3FC" />
+  <SolidColorBrush x:Key="DesktopAccentForegroundBrush" Color="#082F49" />
+  <SolidColorBrush x:Key="DesktopAccentSoftBrush" Color="#102D45" />
+  <SolidColorBrush x:Key="DesktopAccentTextBrush" Color="#7DD3FC" />
+  <SolidColorBrush x:Key="DesktopRingBrush" Color="#7DD3FC" />
+  <SolidColorBrush x:Key="DesktopWarningBrush" Color="#FBBF24" />
+  <SolidColorBrush x:Key="DesktopErrorBrush" Color="#F87171" />
+  <SolidColorBrush x:Key="DesktopErrorSoftBrush" Color="#351519" />
+</ResourceDictionary>

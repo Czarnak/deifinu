@@ -473,6 +473,9 @@
   <data name="ViewerVersionUnavailable" xml:space="preserve">
     <value>WebView2 Runtime version unavailable.</value>
   </data>
+  <data name="ViewerThemeParameters" xml:space="preserve">
+    <value>The viewer theme must be light or dark.</value>
+  </data>
   <data name="ViewerDiagnosticsCopied" xml:space="preserve">
     <value>Diagnostics copied.</value>
   </data>

@@ -4,9 +4,10 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { THEME_STORAGE_KEY, useTheme } from "../src/theme";
+import type { HostTransport } from "../src/transport";
 
-function ThemeHarness() {
-  const { theme, toggleTheme } = useTheme();
+function ThemeHarness({ transport }: { transport?: HostTransport }) {
+  const { theme, toggleTheme } = useTheme(transport);
   return (
     <button type="button" data-testid="toggle" data-theme-value={theme} onClick={toggleTheme}>
       {theme}
@@ -69,23 +70,45 @@ describe("useTheme", () => {
     }
   });
 
-  it("toggles theme and persists the explicit choice in localStorage", () => {
+  it("sends desktop themes in order despite a failed host request and persists explicit changes", async () => {
     mockMatchMedia(false);
+    let rejectFirstRequest!: (error: Error) => void;
+    const firstRequest = new Promise<never>((_, reject) => { rejectFirstRequest = reject; });
+    type RequestArgs = Parameters<HostTransport["request"]>;
+    const request = vi.fn<(...args: RequestArgs) => Promise<unknown>>()
+      .mockReturnValueOnce(firstRequest)
+      .mockResolvedValue(undefined);
+    const transport: HostTransport = {
+      mode: "desktop",
+      request: <T,>(...args: RequestArgs) => request(...args) as Promise<T>,
+    };
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
     try {
-      flushSync(() => root.render(<ThemeHarness />));
+      flushSync(() => root.render(<ThemeHarness transport={transport} />));
       expect(document.documentElement.dataset.theme).toBe("light");
+      await Promise.resolve();
+      expect(request).not.toHaveBeenCalled();
 
       const button = container.querySelector("button")!;
       flushSync(() => button.click());
       expect(document.documentElement.dataset.theme).toBe("dark");
       expect(document.documentElement.style.colorScheme).toBe("dark");
       expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+      await vi.waitFor(() => expect(request).toHaveBeenCalledWith("host.viewer.theme", { theme: "dark" }));
 
       flushSync(() => button.click());
       expect(document.documentElement.dataset.theme).toBe("light");
       expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+      await Promise.resolve();
+      expect(request).toHaveBeenCalledTimes(1);
+
+      rejectFirstRequest(new Error("Host unavailable"));
+      await vi.waitFor(() => expect(request.mock.calls).toEqual([
+        ["host.viewer.theme", { theme: "dark" }],
+        ["host.viewer.theme", { theme: "light" }],
+      ]));
+      expect(document.documentElement.dataset.theme).toBe("light");
     } finally {
       root.unmount();
       container.remove();

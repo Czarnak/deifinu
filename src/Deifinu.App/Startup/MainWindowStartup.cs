@@ -204,10 +204,18 @@ public partial class MainWindow
 
         while (web.Source == AppOrigin.StartPage)
         {
-            var ready = await web.ExecuteScriptAsync("document.documentElement.dataset.viewerReady === 'true'")
-                .WaitAsync(cancellationToken);
-            if (ready == "true" && web.Source == AppOrigin.StartPage)
+            // Read the initial theme when the viewer is ready, even if its first message arrived during navigation.
+            var ready = await web.ExecuteScriptAsync("""
+                document.documentElement.dataset.viewerReady === 'true'
+                    ? (document.documentElement.dataset.theme ?? 'ready')
+                    : null
+                """).WaitAsync(cancellationToken);
+            if (web.Source == AppOrigin.StartPage && ready is "\"dark\"" or "\"light\"" or "\"ready\"")
             {
+                if (ready is "\"dark\"" or "\"light\"")
+                {
+                    _app.SetViewerTheme(dark: ready == "\"dark\"");
+                }
                 return;
             }
             await Task.Delay(ReadyPollInterval, cancellationToken);

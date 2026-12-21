@@ -141,6 +141,10 @@ worker, so a new app message never changes the worker's files.
 M0 host methods: `host.info` returns `{appVersion, protocolVersion, mode: "desktop"}`; `host.doctor` returns
 `{checks: [{id, title, status: "pass" | "warn" | "fail", detail, fix | null}]}`.
 
+The desktop host reads the initial theme when the viewer is ready. Later changes arrive through `host.viewer.theme`
+with `{ theme: "light" | "dark" }`. The native footer and dialogs follow that palette, with Windows contrast colors
+taking precedence when enabled.
+
 "Read from TIA" (live-Openness L6) goes through the same worker as the CLI:
 
 - `host.tia.listPortals` returns the worker's `{portals}`.

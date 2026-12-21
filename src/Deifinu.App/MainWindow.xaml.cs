@@ -96,7 +96,14 @@ public partial class MainWindow : Window
                 PickComparisonExport: () =>
                     Dispatcher.Invoke(() => PickFolder("Choose the fresh VCI export after import")),
                 VerifyDirectImportScreen: VerifyDirectImportScreen
-            )
+            ),
+            setViewerTheme: dark => Dispatcher.Invoke(() =>
+            {
+                if (!_closed)
+                {
+                    _app.SetViewerTheme(dark);
+                }
+            })
         );
         Loaded += OnLoaded;
         Loaded += CheckUpdatesAtStartup;

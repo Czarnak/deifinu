@@ -75,6 +75,24 @@ public sealed class HostBridgeTests
     }
 
     [Fact]
+    public void ViewerThemeAcceptsOnlyTheAppOriginAndKnownPalettes()
+    {
+        var changes = new List<bool>();
+        using var bridge = Bridge(setViewerTheme: changes.Add);
+
+        Assert.Null(
+            bridge.Handle("https://example.com/", """{"id":"theme","method":"host.viewer.theme","params":{"theme":"dark"}}""")
+        );
+        Assert.Equal(ErrorCodes.InvalidRequest, Send(bridge, "host.viewer.theme", new { theme = "other" }).Error?.Code);
+        Assert.Empty(changes);
+
+        Assert.True(Send(bridge, "host.viewer.theme", new { theme = "dark" }).Ok);
+        Assert.True(Send(bridge, "host.viewer.theme", new { theme = "light" }).Ok);
+        Assert.Equal(new[] { true, false }, changes);
+        Assert.Equal(0, _doctorRuns);
+    }
+
+    [Fact]
     public void OfflineHelpReportsUnavailableWithoutALocalLauncher()
     {
         using var bridge = Bridge();
@@ -485,7 +503,7 @@ public sealed class HostBridgeTests
     private RpcResponse Send(string message) =>
         ProtocolJson.ParseResponse(Bridge().Handle(Source, message)!);
 
-    private HostBridge Bridge() =>
+    private HostBridge Bridge(Action<bool>? setViewerTheme = null) =>
         new(
             "1.2.3",
             () =>
@@ -494,6 +512,7 @@ public sealed class HostBridgeTests
                 return _doctorFailure is null
                     ? new DoctorResult { Checks = { new DoctorCheck { Id = "demo" } } }
                     : throw _doctorFailure;
-            }
+            },
+            setViewerTheme: setViewerTheme
         );
 }
