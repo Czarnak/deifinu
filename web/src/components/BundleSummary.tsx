@@ -27,48 +27,63 @@ export function BundleSummary({ bundle }: { bundle: OpenedBundle }) {
   ] : [];
 
   return (
-    <section aria-labelledby="bundle-heading">
-      <h2 id="bundle-heading">{manifest.name}</h2>
+    <section className="bundle-summary" aria-labelledby="bundle-heading">
+      <div className="bundle-summary__header">
+        <h2 id="bundle-heading">{manifest.name}</h2>
+        <div className="bundle-summary__pills" aria-hidden="true">
+          <span className="bundle-summary__pill">{contents.screens.length} {contents.screens.length === 1 ? "screen" : "screens"}</span>
+          <span className="bundle-summary__pill">{contents.faceplates.length} {contents.faceplates.length === 1 ? "faceplate" : "faceplates"}</span>
+          <span className="bundle-summary__pill">{contents.scenarios.length} {contents.scenarios.length === 1 ? "scenario" : "scenarios"}</span>
+        </div>
+      </div>
 
-      <h3>{text.source}</h3>
-      <Facts
-        facts={[
-          [text.tiaVersion, source.tiaVersion],
-          [text.project, source.project ?? text.unknown],
-          [text.hmiDevice, source.hmiDevice ?? text.unknown],
-          [text.deviceType, source.deviceType ?? text.unknown],
-        ]}
-      />
+      <div className="bundle-summary__grid">
+        <div className="bundle-summary__group">
+          <h3>{text.source}</h3>
+          <Facts
+            facts={[
+              [text.tiaVersion, source.tiaVersion],
+              [text.project, source.project ?? text.unknown],
+              [text.hmiDevice, source.hmiDevice ?? text.unknown],
+              [text.deviceType, source.deviceType ?? text.unknown],
+            ]}
+          />
+        </div>
 
-      <h3>{text.contents}</h3>
-      <Facts
-        facts={[
-          [text.languages, languages.join(", ") || text.none],
-          [text.screens, String(contents.screens.length)],
-          [text.faceplates, String(contents.faceplates.length)],
-          ...graphicCounts,
-          [text.scenarios, String(contents.scenarios.length)],
-        ]}
-      />
+        <div className="bundle-summary__group">
+          <h3>{text.contents}</h3>
+          <Facts
+            facts={[
+              [text.languages, languages.join(", ") || text.none],
+              [text.screens, String(contents.screens.length)],
+              [text.faceplates, String(contents.faceplates.length)],
+              ...graphicCounts,
+              [text.scenarios, String(contents.scenarios.length)],
+            ]}
+          />
+        </div>
 
-      <h3>{text.scenarios}</h3>
-      {scenarios.length === 0 ? (
-        <p>{text.noScenarios}</p>
-      ) : (
-        <ul className="cards">
-          {scenarios.map(({ path, scenario }) => (
-            <li key={path}>
-              <strong>{scenario.name}</strong>
-              {scenario.description && <p>{scenario.description}</p>}
-              <p className="muted">
-                {text.tagValues(Object.keys(scenario.values).length)}
-                {" · "}
-                <code>{path}</code>
-              </p>
-            </li>
-          ))}
-        </ul>
-      )}
+        <div className="bundle-summary__group">
+          <h3>{text.scenarios}</h3>
+          {scenarios.length === 0 ? (
+            <p className="muted" style={{ margin: 0, fontSize: "0.8375rem" }}>{text.noScenarios}</p>
+          ) : (
+            <ul className="cards">
+              {scenarios.map(({ path, scenario }) => (
+                <li key={path}>
+                  <strong>{scenario.name}</strong>
+                  {scenario.description && <p>{scenario.description}</p>}
+                  <p className="muted">
+                    {text.tagValues(Object.keys(scenario.values).length)}
+                    {" · "}
+                    <code>{path}</code>
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

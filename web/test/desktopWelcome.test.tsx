@@ -213,7 +213,7 @@ it("continues when profile storage is unavailable and hides desktop controls in 
     expect(web.container.textContent).not.toContain("System check");
     expect(web.container.textContent).not.toContain("Read from TIA Portal");
     expect(web.request).not.toHaveBeenCalled();
-    expect(getItem).not.toHaveBeenCalled();
-    expect(setItem).not.toHaveBeenCalled();
+    expect(getItem).not.toHaveBeenCalledWith(marker);
+    expect(setItem).not.toHaveBeenCalledWith(marker, expect.anything());
   } finally { web.dispose(); }
 });

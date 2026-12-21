@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { FitIcon } from "./Icons";
 import { strings } from "../strings";
 
 const text = strings.inspector.render;
@@ -44,6 +45,7 @@ export function RenderViewport({ width, height, overlay, foreground, children }:
       <div className="screen-inspector__render-tools">
         <div className="screen-inspector__zoom" role="group" aria-label={text.zoom}>
           <button type="button" aria-pressed={zoom === "fit"} onClick={() => setZoom("fit")}>
+            <FitIcon size={14} />
             {text.fit}
           </button>
           <button type="button" aria-pressed={zoom === "actual"} onClick={() => setZoom("actual")}>

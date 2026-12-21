@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { entriesFromArchive } from "./bundle/fromArchive";
 import { prepareDesktopArchive } from "./scripts/archiveTrust";
 import { BundleView } from "./components/BundleView";
+import { EditIcon, MoonIcon, ScreensIcon, SunIcon } from "./components/Icons";
 import { OpenBundle } from "./components/OpenBundle";
 import { OpenVciWorkspace } from "./components/OpenVciWorkspace";
 import { ProjectWorkspace } from "./components/ProjectWorkspace";
@@ -10,6 +11,7 @@ import { ViewerLegalDocuments } from "./components/ViewerLegalDocuments";
 import { parseExampleFragment, type ExampleRoute } from "./examples/loadExample";
 import { useAppStore } from "./store";
 import { strings } from "./strings";
+import { useTheme } from "./theme";
 import type { HostTransport } from "./transport";
 
 const text = strings.app;
@@ -58,6 +60,7 @@ export function App({ transport }: { transport: HostTransport }) {
   const discardVciBundle = useAppStore((state) => state.discardVciBundle);
   const runSystemCheck = useAppStore((state) => state.runSystemCheck);
   const isDesktop = transport.mode === "desktop";
+  const { theme, toggleTheme } = useTheme();
   const [editing, setEditing] = useState(false);
   const [systemCheck, setSystemCheck] = useState<SystemCheckRequest | null>(() =>
     isDesktop && showFirstRun() ? { firstRun: true } : null);
@@ -131,29 +134,53 @@ export function App({ transport }: { transport: HostTransport }) {
   }, [isDesktop, transport, runSystemCheck]);
   useIgnoreStrayDrops();
 
+  const mainClass = editing ? "project-main" : bundle.status === "ready" ? "viewer-main" : "welcome-main";
+
   return (
     <>
-      <header>
-        <h1>{text.title}</h1>
-        <span className="badge">
-          <span className="visually-hidden">{text.modeLabel}: </span>
-          {text.mode[transport.mode]}
-        </span>
-        {!editing && <button type="button" onClick={() => setEditing(true)}>Screen editor</button>}
-        {isDesktop && (
-          <nav className="desktop-menu" aria-label={strings.systemCheck.menu}>
-            <button
-              ref={menuButton}
-              type="button"
-              aria-haspopup="dialog"
-              onClick={(event) => setSystemCheck({ firstRun: false, opener: event.currentTarget })}
-            >
-              {strings.systemCheck.heading}
+      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <header className="app-header">
+        <div className="app-header__brand">
+          <span className="app-header__logo" aria-hidden="true">
+            <ScreensIcon size={16} />
+          </span>
+          <h1>{text.title}</h1>
+          <span className="badge">
+            <span className="visually-hidden">{text.modeLabel}: </span>
+            {text.mode[transport.mode]}
+          </span>
+        </div>
+        <div className="app-header__actions">
+          {!editing && (
+            <button type="button" className="btn-secondary" onClick={() => setEditing(true)}>
+              <EditIcon size={15} />
+              Screen editor
             </button>
-          </nav>
-        )}
+          )}
+          <button
+            type="button"
+            className="theme-toggle"
+            aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            onClick={toggleTheme}
+          >
+            {theme === "dark" ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+            <span>{theme === "dark" ? "Light" : "Dark"}</span>
+          </button>
+          {isDesktop && (
+            <nav className="desktop-menu" aria-label={strings.systemCheck.menu}>
+              <button
+                ref={menuButton}
+                type="button"
+                className="btn-secondary"
+                aria-haspopup="dialog"
+                onClick={(event) => setSystemCheck({ firstRun: false, opener: event.currentTarget })}
+              >{strings.systemCheck.heading}</button>
+            </nav>
+          )}
+        </div>
       </header>
-      <main className={editing ? "project-main" : undefined}>
+      <main id="main-content" tabIndex={-1} className={mainClass}>
         {editing ? (
           <ProjectWorkspace transport={transport} onBack={() => setEditing(false)} />
         ) : (

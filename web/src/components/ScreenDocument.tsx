@@ -45,6 +45,7 @@ import type {
 } from "../scripts/scriptSession";
 import type { ScriptItemWrite } from "../scripts/scriptWorkerProtocol";
 import { strings } from "../strings";
+import { LayersIcon, TagIcon } from "./Icons";
 import { ObjectBranch } from "./ObjectBranch";
 import { Properties } from "./Properties";
 import { RenderProblems, type ScriptProblemRow } from "./RenderProblems";
@@ -890,6 +891,7 @@ export function ScreenDocument({
                 aria-pressed={sidebar === "objects"}
                 onClick={() => setSidebar("objects")}
               >
+                <LayersIcon size={14} />
                 {text.objects}
               </button>
               <button
@@ -897,6 +899,7 @@ export function ScreenDocument({
                 aria-pressed={sidebar === "tags"}
                 onClick={() => setSidebar("tags")}
               >
+                <TagIcon size={14} />
                 Tags
               </button>
             </div>

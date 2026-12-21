@@ -7,16 +7,24 @@
 
 .script-diagnostics__section h3 {
   margin: 0.75rem 0 0;
-  font-size: 1em;
+  font-size: 0.95rem;
 }
 
 .script-diagnostics__severity {
+  display: inline-block;
   margin-inline-end: 0.5rem;
-  font-weight: 600;
+  padding: 0.05rem 0.4rem;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  font-size: 0.75rem;
+  font-weight: 650;
 }
 
 .script-diagnostics__problem-detail {
   display: block;
+  margin-top: 0.15rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
 }
 
 .script-diagnostics__section button,
@@ -29,21 +37,36 @@
   max-height: 23rem;
   overflow: auto;
   margin-block-start: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
 
 .script-diagnostics__trace table {
+  width: 100%;
   border-collapse: collapse;
   color: var(--text);
   text-align: start;
+  font-size: 0.825rem;
 }
 
 .script-diagnostics__trace th,
 .script-diagnostics__trace td {
   border-bottom: 1px solid var(--border);
-  padding: 0.3rem 0.65rem;
+  padding: 0.35rem 0.65rem;
   vertical-align: top;
+}
+
+.script-diagnostics__trace thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-subtle);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
 }
 
 .script-diagnostics__trace-message {
   white-space: pre-wrap;
+  font-family: var(--font-mono);
 }
