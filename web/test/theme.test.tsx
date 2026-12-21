@@ -48,6 +48,7 @@ describe("useTheme", () => {
     if (originalMatchMedia) Object.defineProperty(window, "matchMedia", originalMatchMedia);
     else Reflect.deleteProperty(window, "matchMedia");
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("defaults to system preference and tracks system changes when no override is stored", () => {
@@ -69,23 +70,28 @@ describe("useTheme", () => {
     }
   });
 
-  it("toggles theme and persists the explicit choice in localStorage", () => {
+  it("sends the active theme to the desktop host and persists explicit changes", () => {
     mockMatchMedia(false);
+    const postMessage = vi.fn();
+    vi.stubGlobal("chrome", { webview: { postMessage } });
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
     try {
       flushSync(() => root.render(<ThemeHarness />));
       expect(document.documentElement.dataset.theme).toBe("light");
+      expect(postMessage).toHaveBeenLastCalledWith("deifinu:theme:light");
 
       const button = container.querySelector("button")!;
       flushSync(() => button.click());
       expect(document.documentElement.dataset.theme).toBe("dark");
       expect(document.documentElement.style.colorScheme).toBe("dark");
       expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
+      expect(postMessage).toHaveBeenLastCalledWith("deifinu:theme:dark");
 
       flushSync(() => button.click());
       expect(document.documentElement.dataset.theme).toBe("light");
       expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+      expect(postMessage).toHaveBeenLastCalledWith("deifinu:theme:light");
     } finally {
       root.unmount();
       container.remove();

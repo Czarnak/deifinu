@@ -3,6 +3,7 @@
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
   xmlns:app="clr-namespace:Deifinu.App"
+  Style="{StaticResource DesktopWindowStyle}"
   Title="Deifinu"
   Width="1280"
   Height="800"
@@ -17,48 +18,67 @@
     </Grid.RowDefinitions>
     <ContentControl x:Name="BrowserHost" HorizontalContentAlignment="Stretch"
       VerticalContentAlignment="Stretch" Focusable="False" />
-    <StackPanel x:Name="RecoveryPanel" MaxWidth="560" Margin="32" VerticalAlignment="Center"
-      Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
-      <TextBlock x:Name="RecoveryTitle" FontSize="24" FontWeight="SemiBold" TextWrapping="Wrap" />
-      <TextBlock x:Name="RecoveryMessage" Margin="0,12,0,0" TextWrapping="Wrap"
-        AutomationProperties.LiveSetting="Polite" />
-      <TextBlock x:Name="RecoveryRuntime" Margin="0,8,0,0" TextWrapping="Wrap" />
-      <WrapPanel Margin="0,16,0,0">
-        <Button x:Name="RetryViewerButton" Click="RetryViewer" Margin="0,0,8,8" Padding="12,5" />
-        <Button x:Name="CopyRecoveryButton" Click="CopyRecoveryDiagnostics" Margin="0,0,8,8" Padding="12,5" />
-        <Button x:Name="OfflineHelpButton" Click="OpenRecoveryHelp" Margin="0,0,8,8" Padding="12,5" />
-        <Button x:Name="ExitViewerButton" Click="ExitViewer" Margin="0,0,8,8" Padding="12,5" />
-      </WrapPanel>
-      <TextBlock x:Name="RecoveryFeedback" MinHeight="22" TextWrapping="Wrap"
-        AutomationProperties.LiveSetting="Polite" />
-    </StackPanel>
-    <Grid Grid.Row="1" Margin="12,4">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="Auto" />
-      </Grid.ColumnDefinitions>
-      <TextBlock TextWrapping="Wrap">
-        <Run Text="{x:Static app:DesktopText.SmartScreenDisclosure}" />
-        <LineBreak />
-        <Hyperlink NavigateUri="https://aka.ms/privacy" RequestNavigate="OpenPrivacyLink">
-          <Run Text="{x:Static app:DesktopText.MicrosoftPrivacyStatement}" />
-        </Hyperlink>
-        <Run Text=" · " />
-        <Hyperlink
-          NavigateUri="https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen"
-          RequestNavigate="OpenPrivacyLink"
-        >
-          <Run Text="{x:Static app:DesktopText.SmartScreenPrivacyDetails}" />
-        </Hyperlink>
-      </TextBlock>
-      <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center" Orientation="Horizontal">
-        <TextBlock x:Name="UpdateNotice" Margin="0,0,10,0" VerticalAlignment="Center" MaxWidth="210"
-          TextTrimming="CharacterEllipsis"
-          AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
-        <Button Content="Review import plan" Click="OpenImportApproval" Padding="8,3" Margin="0,0,8,0" />
-        <Button Content="{x:Static app:DesktopText.UpdateAboutButton}" Click="OpenUpdateSettings"
-          Padding="8,3" />
-      </StackPanel>
-    </Grid>
+    <ScrollViewer x:Name="RecoveryPanel" Visibility="Collapsed" Focusable="False"
+      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+      VerticalAlignment="Center" KeyboardNavigation.TabNavigation="Cycle">
+      <Border MaxWidth="560" Margin="24" Padding="24" Style="{StaticResource DesktopCardStyle}">
+        <StackPanel>
+          <TextBlock x:Name="RecoveryTitle" FontSize="24" Style="{StaticResource DesktopHeadingStyle}"
+            TextWrapping="Wrap" />
+          <TextBlock x:Name="RecoveryMessage" Margin="0,12,0,0" TextWrapping="Wrap"
+            AutomationProperties.LiveSetting="Polite" />
+          <TextBlock x:Name="RecoveryRuntime" Margin="0,8,0,0" Style="{StaticResource DesktopMutedTextStyle}"
+            TextWrapping="Wrap" />
+          <WrapPanel Margin="0,16,0,0">
+            <Button x:Name="RetryViewerButton" Click="RetryViewer" Margin="0,0,8,8"
+              Style="{StaticResource DesktopPrimaryButtonStyle}" />
+            <Button x:Name="CopyRecoveryButton" Click="CopyRecoveryDiagnostics" Margin="0,0,8,8"
+              Style="{StaticResource DesktopButtonStyle}" />
+            <Button x:Name="OfflineHelpButton" Click="OpenRecoveryHelp" Margin="0,0,8,8"
+              Style="{StaticResource DesktopButtonStyle}" />
+            <Button x:Name="ExitViewerButton" Click="ExitViewer" Margin="0,0,0,8"
+              Style="{StaticResource DesktopGhostButtonStyle}" />
+          </WrapPanel>
+          <TextBlock x:Name="RecoveryFeedback" MinHeight="20" TextWrapping="Wrap"
+            Style="{StaticResource DesktopMutedTextStyle}" AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+      </Border>
+    </ScrollViewer>
+    <Border Grid.Row="1" Padding="16,8" Background="{DynamicResource DesktopSurfaceBrush}"
+      BorderBrush="{DynamicResource DesktopBorderBrush}" BorderThickness="0,1,0,0">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBlock Style="{StaticResource DesktopMutedTextStyle}" FontSize="12"
+          VerticalAlignment="Center" TextWrapping="Wrap">
+          <Run Text="{x:Static app:DesktopText.SmartScreenDisclosure}" />
+          <LineBreak />
+          <Hyperlink Style="{StaticResource DesktopLinkStyle}"
+            NavigateUri="https://aka.ms/privacy" RequestNavigate="OpenPrivacyLink">
+            <Run Text="{x:Static app:DesktopText.MicrosoftPrivacyStatement}" />
+          </Hyperlink>
+          <Run Text=" · " />
+          <Hyperlink Style="{StaticResource DesktopLinkStyle}"
+            NavigateUri="https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen"
+            RequestNavigate="OpenPrivacyLink">
+            <Run Text="{x:Static app:DesktopText.SmartScreenPrivacyDetails}" />
+          </Hyperlink>
+        </TextBlock>
+        <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="Review import plan" Click="OpenImportApproval" Margin="0,0,8,0"
+              Style="{StaticResource DesktopGhostButtonStyle}" />
+            <Button Content="{x:Static app:DesktopText.UpdateAboutButton}" Click="OpenUpdateSettings"
+              Style="{StaticResource DesktopButtonStyle}" />
+          </StackPanel>
+          <TextBlock x:Name="UpdateNotice" Margin="0,4,0,0" FontSize="12"
+            Foreground="{DynamicResource DesktopAccentTextBrush}" TextWrapping="Wrap" MaxWidth="245"
+            HorizontalAlignment="Right" TextAlignment="Right"
+            AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" />
+        </StackPanel>
+      </Grid>
+    </Border>
   </Grid>
 </Window>

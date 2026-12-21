@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { HostWindow } from "./transport/types";
 
 export type Theme = "light" | "dark";
 
@@ -42,6 +43,9 @@ export function useTheme(): { theme: Theme; setTheme: (next: Theme) => void; tog
 
   useEffect(() => {
     applyTheme(theme);
+    // Keep the native footer and dialogs in the same palette as the embedded viewer.
+    const hostWindow = window as unknown as HostWindow;
+    hostWindow.chrome?.webview?.postMessage(`deifinu:theme:${theme}`);
   }, [theme]);
 
   useEffect(() => {

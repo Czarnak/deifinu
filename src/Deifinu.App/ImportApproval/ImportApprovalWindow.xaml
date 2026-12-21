@@ -3,6 +3,7 @@
   x:ClassModifier="internal"
   xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  Style="{StaticResource DesktopWindowStyle}"
   Title="Review export to TIA Portal"
   Width="760"
   Height="660"
@@ -12,171 +13,248 @@
   WindowStartupLocation="CenterOwner"
   Closing="StopClosingDuringPublication"
 >
-  <Grid Margin="18">
+  <Grid Margin="24,16">
     <Grid.RowDefinitions>
-      <RowDefinition Height="Auto" />
       <RowDefinition Height="*" />
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
-    <StackPanel Margin="0,0,0,12">
-      <TextBlock x:Name="ReviewHeading" FontSize="20" FontWeight="SemiBold" Text="Review export to TIA Portal" />
-      <TextBlock
-        x:Name="ReviewInstructions"
-        Margin="0,6,0,8"
-        TextWrapping="Wrap"
-        Text="Confirm each replacement or merge. After approval, Deifinu writes the packages for you to import manually in TIA Portal."
-      />
+    <ScrollViewer x:Name="ReviewScroll" Focusable="False"
+      HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <Grid MinHeight="{Binding ViewportHeight, ElementName=ReviewScroll}">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Margin="0,0,0,12">
+          <TextBlock
+            x:Name="ReviewHeading"
+            Style="{StaticResource DesktopHeadingStyle}"
+            Text="Review export to TIA Portal"
+            TextWrapping="Wrap"
+            AutomationProperties.HeadingLevel="Level1"
+          />
+          <TextBlock
+            x:Name="ReviewInstructions"
+            Style="{StaticResource DesktopMutedTextStyle}"
+            Margin="0,4,0,0"
+            TextWrapping="Wrap"
+            Text="Confirm each replacement or merge. After approval, Deifinu writes the packages for you to import manually in TIA Portal."
+          />
+          <Border Style="{StaticResource DesktopCardStyle}" Margin="0,10,0,0" Padding="12,8">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
+              <TextBlock
+                Style="{StaticResource DesktopMutedTextStyle}"
+                Margin="0,0,12,4"
+                FontWeight="SemiBold"
+                Text="Project folder"
+              />
+              <TextBlock x:Name="ProjectPath" Grid.Column="1" Margin="0,0,0,4" TextWrapping="Wrap" />
+              <TextBlock
+                Grid.Row="1"
+                Style="{StaticResource DesktopMutedTextStyle}"
+                Margin="0,0,12,0"
+                FontWeight="SemiBold"
+                Text="TIA target"
+              />
+              <TextBlock x:Name="TargetIdentity" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" />
+            </Grid>
+          </Border>
+        </StackPanel>
+
+        <Grid Grid.Row="1" x:Name="ReviewPanel">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
+          <TextBox
+            x:Name="Blockers"
+            Style="{StaticResource DesktopTextBoxStyle}"
+            Background="{DynamicResource DesktopErrorSoftBrush}"
+            BorderBrush="{DynamicResource DesktopErrorBrush}"
+            Foreground="{DynamicResource DesktopErrorBrush}"
+            Margin="0,0,0,8"
+            Padding="10,6"
+            MaxHeight="88"
+            TextWrapping="Wrap"
+            IsReadOnly="True"
+            Visibility="Collapsed"
+            VerticalScrollBarVisibility="Auto"
+            AutomationProperties.Name="Issues that block approval"
+          />
+          <ListBox
+            x:Name="ScreenList"
+            Grid.Row="1"
+            Style="{StaticResource DesktopListStyle}"
+            Margin="0,0,0,12"
+            MinHeight="128"
+            MaxHeight="320"
+            AutomationProperties.Name="Items in this plan"
+            HorizontalContentAlignment="Stretch"
+            ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+            VirtualizingStackPanel.VirtualizationMode="Recycling"
+          >
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <StackPanel>
+                  <DockPanel>
+                    <TextBlock
+                      DockPanel.Dock="Right"
+                      Margin="10,0,0,0"
+                      MaxWidth="140"
+                      FontWeight="SemiBold"
+                      Text="{Binding Status}"
+                      TextWrapping="Wrap"
+                    >
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource DesktopMutedTextStyle}">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding NeedsReplacement}" Value="True">
+                              <Setter Property="Foreground" Value="{DynamicResource DesktopWarningBrush}" />
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Blocked}" Value="True">
+                              <Setter Property="Foreground" Value="{DynamicResource DesktopErrorBrush}" />
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextWrapping="Wrap" />
+                  </DockPanel>
+                  <TextBlock
+                    Style="{StaticResource DesktopMutedTextStyle}"
+                    Margin="0,3,0,0"
+                    Text="{Binding SourcePath}"
+                    TextWrapping="Wrap"
+                  />
+                  <TextBlock Margin="0,6,0,0" Text="{Binding Details}" TextWrapping="Wrap" />
+                  <CheckBox
+                    Style="{StaticResource DesktopCheckBoxStyle}"
+                    Margin="0,8,0,0"
+                    Content="{Binding ReplaceCaption}"
+                    Visibility="{Binding ReplaceVisibility}"
+                    AutomationProperties.Name="{Binding ReplaceLabel}"
+                    IsEnabled="{Binding CanReplace}"
+                    IsChecked="{Binding Replace, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                  />
+                </StackPanel>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <Grid Grid.Row="2" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <CheckBox
+              x:Name="CompleteExport"
+              Grid.ColumnSpan="2"
+              Style="{StaticResource DesktopCheckBoxStyle}"
+              Margin="0,0,0,8"
+              Checked="CompleteExportChanged"
+              Unchecked="CompleteExportChanged"
+            >
+              <TextBlock
+                x:Name="CompleteExportText"
+                TextWrapping="Wrap"
+                Text="I verified that this is a complete, fresh export of the selected TIA device."
+              />
+            </CheckBox>
+            <Label
+              x:Name="DestinationLabel"
+              Grid.Row="1"
+              Style="{StaticResource DesktopLabelStyle}"
+              Padding="0,0,0,4"
+              Content="New export folder"
+              Target="{Binding ElementName=Destination}"
+            />
+            <TextBox
+              x:Name="Destination"
+              Grid.Row="2"
+              Style="{StaticResource DesktopTextBoxStyle}"
+              TextChanged="DestinationChanged"
+              AutomationProperties.Name="New export folder"
+            />
+            <Button
+              Grid.Row="2"
+              Grid.Column="1"
+              Style="{StaticResource DesktopButtonStyle}"
+              Margin="8,0,0,0"
+              Click="BrowseParent"
+              Content="Choose parent folder…"
+            />
+            <TextBlock
+              x:Name="DestinationStatus"
+              Grid.Row="3"
+              Grid.ColumnSpan="2"
+              Style="{StaticResource DesktopMutedTextStyle}"
+              Margin="0,4,0,0"
+              TextWrapping="Wrap"
+            />
+          </Grid>
+        </Grid>
+      </Grid>
+    </ScrollViewer>
+
+    <Border
+      Grid.Row="1"
+      BorderBrush="{DynamicResource DesktopBorderBrush}"
+      BorderThickness="0,1,0,0"
+      Padding="0,10,0,0"
+    >
       <Grid>
         <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="Auto" />
-          <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-        <TextBlock Margin="0,0,12,4" FontWeight="SemiBold" Text="Project folder" />
-        <TextBlock x:Name="ProjectPath" Grid.Column="1" Margin="0,0,0,4" TextWrapping="Wrap" />
-        <TextBlock Grid.Row="1" Margin="0,0,12,0" FontWeight="SemiBold" Text="TIA target" />
-        <TextBlock x:Name="TargetIdentity" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" />
-      </Grid>
-    </StackPanel>
-
-    <Grid Grid.Row="1" x:Name="ReviewPanel">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto" />
-        <RowDefinition Height="*" />
-        <RowDefinition Height="Auto" />
-      </Grid.RowDefinitions>
-      <TextBox
-        x:Name="Blockers"
-        Margin="0,0,0,8"
-        Padding="6"
-        MaxHeight="110"
-        TextWrapping="Wrap"
-        IsReadOnly="True"
-        Visibility="Collapsed"
-        VerticalScrollBarVisibility="Auto"
-        AutomationProperties.Name="Issues that block approval"
-      />
-      <ListBox
-        x:Name="ScreenList"
-        Grid.Row="1"
-        Margin="0,0,0,12"
-        AutomationProperties.Name="Items in this plan"
-        HorizontalContentAlignment="Stretch"
-        ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-        VirtualizingStackPanel.VirtualizationMode="Recycling"
-      >
-        <ListBox.ItemTemplate>
-          <DataTemplate>
-            <StackPanel Margin="6,6,6,8">
-              <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextWrapping="Wrap" />
-              <TextBlock Margin="0,3,0,0" Text="{Binding SourcePath}" TextWrapping="Wrap" />
-              <TextBlock
-                Margin="0,6,0,0"
-                FontWeight="SemiBold"
-                Text="{Binding Status}"
-                TextWrapping="Wrap"
-              />
-              <TextBlock Margin="0,3,0,0" Text="{Binding Details}" TextWrapping="Wrap" />
-              <CheckBox
-                Margin="0,8,0,0"
-                Content="{Binding ReplaceCaption}"
-                Visibility="{Binding ReplaceVisibility}"
-                AutomationProperties.Name="{Binding ReplaceLabel}"
-                IsEnabled="{Binding CanReplace}"
-                IsChecked="{Binding Replace, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-              />
-            </StackPanel>
-          </DataTemplate>
-        </ListBox.ItemTemplate>
-      </ListBox>
-      <Grid Grid.Row="2" Margin="0,0,0,12">
-        <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="Auto" />
-          <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-        <CheckBox
-          x:Name="CompleteExport"
-          Grid.ColumnSpan="2"
-          Margin="0,0,0,8"
-          Checked="CompleteExportChanged"
-          Unchecked="CompleteExportChanged"
-        >
-          <TextBlock
-            x:Name="CompleteExportText"
-            TextWrapping="Wrap"
-            Text="I verified that this is a complete, fresh export of the selected TIA device."
-          />
-        </CheckBox>
-        <Label
-          x:Name="DestinationLabel"
-          Grid.Row="1"
-          Padding="0,0,0,4"
-          Content="New export folder"
-          Target="{Binding ElementName=Destination}"
-        />
         <TextBox
-          x:Name="Destination"
-          Padding="4"
-          Grid.Row="2"
-          TextChanged="DestinationChanged"
-          AutomationProperties.Name="New export folder"
-        />
-        <Button
-          Grid.Row="2"
-          Grid.Column="1"
-          Margin="8,0,0,0"
-          Padding="10,4"
-          Click="BrowseParent"
-          Content="Choose parent folder…"
-        />
-        <TextBlock
-          x:Name="DestinationStatus"
-          Grid.Row="3"
-          Grid.ColumnSpan="2"
-          Margin="0,4,0,0"
+          x:Name="ApprovalStatus"
+          Style="{StaticResource DesktopTextBoxStyle}"
+          VerticalAlignment="Center"
+          Margin="0,0,12,0"
+          Padding="2"
+          MaxHeight="100"
+          IsReadOnly="True"
+          BorderThickness="0"
+          Background="Transparent"
+          Foreground="{DynamicResource DesktopSecondaryBrush}"
           TextWrapping="Wrap"
+          VerticalScrollBarVisibility="Auto"
+          AutomationProperties.LiveSetting="Polite"
         />
+        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top">
+          <Button
+            x:Name="CloseReview"
+            Style="{StaticResource DesktopButtonStyle}"
+            IsCancel="True"
+            Content="Cancel"
+          />
+          <Button
+            x:Name="Approve"
+            Style="{StaticResource DesktopPrimaryButtonStyle}"
+            Margin="8,0,0,0"
+            IsEnabled="False"
+            Click="ApproveClick"
+            Content="Approve export"
+          />
+        </StackPanel>
       </Grid>
-    </Grid>
-
-    <Grid Grid.Row="2">
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*" />
-        <ColumnDefinition Width="Auto" />
-      </Grid.ColumnDefinitions>
-      <TextBox
-        x:Name="ApprovalStatus"
-        VerticalAlignment="Center"
-        Margin="0,0,12,0"
-        MaxHeight="140"
-        IsReadOnly="True"
-        BorderThickness="0"
-        Background="Transparent"
-        TextWrapping="Wrap"
-        VerticalScrollBarVisibility="Auto"
-        AutomationProperties.LiveSetting="Polite"
-      />
-      <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
-        <Button x:Name="CloseReview" Padding="12,4" IsCancel="True" Content="Cancel" />
-        <Button
-          x:Name="Approve"
-          Margin="8,0,0,0"
-          Padding="12,4"
-          IsEnabled="False"
-          Click="ApproveClick"
-          Content="Approve export"
-        />
-      </StackPanel>
-    </Grid>
+    </Border>
   </Grid>
 </Window>

@@ -383,6 +383,14 @@ public partial class MainWindow : Window
         }
         var source = e.Source;
         var message = e.WebMessageAsJson;
+        if (message is "\"deifinu:theme:light\"" or "\"deifinu:theme:dark\"")
+        {
+            if (AppOrigin.IsAppUri(source))
+            {
+                _app.SetViewerTheme(dark: message == "\"deifinu:theme:dark\"");
+            }
+            return;
+        }
 
         // Keep the system check and offline session file access off the UI thread.
         var response = await Task.Run(() => _bridge.Handle(source, message));

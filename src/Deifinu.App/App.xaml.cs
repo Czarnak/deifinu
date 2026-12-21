@@ -12,6 +12,8 @@ namespace Deifinu.App;
 
 public partial class App : Application
 {
+    private DesktopTheme? _desktopTheme;
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -139,8 +141,11 @@ public partial class App : Application
     internal TemporaryWorkspaceStore Workspaces { get; }
     internal LocalDiagnosticLog Log { get; }
 
+    internal void SetViewerTheme(bool dark) => _desktopTheme?.SetViewerTheme(dark);
+
     protected override void OnStartup(StartupEventArgs e)
     {
+        _desktopTheme = new DesktopTheme(this);
         DevelopmentSettingsMigration.Run(Paths);
         Workspaces.SweepAbandoned();
         Log.Write(LocalLogEvent.DesktopStarted);
@@ -150,6 +155,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         base.OnExit(e);
+        _desktopTheme?.Dispose();
         DispatcherUnhandledException -= CaptureDispatcherFailure;
         AppDomain.CurrentDomain.UnhandledException -= CaptureDomainFailure;
         TaskScheduler.UnobservedTaskException -= CaptureUnobservedTask;
