@@ -51,33 +51,24 @@ public sealed record FaceplateImportResult(
 /// <summary>A named local store of immutable faceplate versions, keyed by semantic content hash.</summary>
 public sealed class FaceplateRegistry
 {
-    private const string MetadataName = "entry.json";
-    private const string ChoicesName = "choices.json";
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly object _gate = new();
-    private readonly string _root;
-    private readonly string _entryRoot;
-    private IReadOnlyList<FaceplateEntry> _entries;
-    private Dictionary<string, string> _choices;
+    private readonly FaceplateRegistryStore _store;
+    private FaceplateRegistrySnapshot _state;
 
     private FaceplateRegistry(string root)
     {
-        _root = root;
-        _entryRoot = Path.Combine(root, "entries");
-        _entries = ReadEntries(_entryRoot);
-        _choices = ReadChoices(root);
+        _store = new(root);
+        _state = _store.Read();
     }
 
-    public string Name => Path.GetFileName(_root);
+    public string Name => _store.Name;
 
     public IReadOnlyList<FaceplateEntry> Entries
     {
         get
         {
             lock (_gate)
-            {
-                return _entries;
-            }
+                return _state.Entries;
         }
     }
 
@@ -98,12 +89,57 @@ public sealed class FaceplateRegistry
     public FaceplateResolution Resolve(string containedType, string? contentHash = null)
     {
         lock (_gate)
+            return _state.Resolve(containedType, contentHash);
+    }
+
+    internal FaceplateRegistrySnapshot Snapshot()
+    {
+        lock (_gate)
+            return _state = _store.Read();
+    }
+
+    internal IReadOnlyList<FaceplateDependencyEvidence> GetDependencyEvidence(
+        string definitionHash,
+        string? snapshot = null
+    ) => Snapshot().GetDependencyEvidence(definitionHash, snapshot);
+
+    internal FaceplateRegistryReview Review(
+        FaceplateCapture capture,
+        IReadOnlyList<FaceplateDependencyEvidence>? dependencies = null,
+        string? selectedType = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        return CreateReview(Snapshot(), capture, dependencies ?? [], selectedType);
+    }
+
+    internal FaceplateImportResult Register(
+        FaceplateCapture capture,
+        string reviewToken,
+        IReadOnlyDictionary<string, string>? choices = null,
+        IReadOnlyList<FaceplateDependencyEvidence>? dependencies = null,
+        CancellationToken cancellationToken = default,
+        string? selectedType = null
+    )
+    {
+        ArgumentNullException.ThrowIfNull(capture);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reviewToken);
+        if (capture.Entries.Count == 0 || capture.Diagnostics.Count != 0)
+            throw new InvalidDataException("Resolve capture diagnostics before registering definitions.");
+
+        lock (_gate)
         {
-            return FaceplateResolution.Find(
-                _entries,
-                containedType,
-                contentHash ?? _choices.GetValueOrDefault(containedType)
-            );
+            using var lease = _store.Acquire(cancellationToken);
+            var current = _store.Read();
+            _store.Recover(current);
+            var evidence = dependencies ?? [];
+            var review = CreateReview(current, capture, evidence, selectedType);
+            if (!string.Equals(review.Token, reviewToken, StringComparison.Ordinal))
+                throw new InvalidDataException("The capture or faceplate registry changed. Review it again.");
+
+            var selections = choices ?? new Dictionary<string, string>();
+            ValidateSelections(review, selections);
+            return Import(current, capture, selections, evidence, cancellationToken);
         }
     }
 
@@ -112,35 +148,13 @@ public sealed class FaceplateRegistry
         ArgumentNullException.ThrowIfNull(capture);
         lock (_gate)
         {
-            if (capture.Entries.Count > 0)
-            {
-                Directory.CreateDirectory(_root);
-                CheckEntryRoot(_entryRoot);
-                Directory.CreateDirectory(_entryRoot);
-            }
-            var added = 0;
-            var existing = 0;
-            foreach (var entry in capture.Entries)
-            {
-                if (TryStore(entry))
-                {
-                    added++;
-                }
-                else
-                {
-                    existing++;
-                }
-            }
-            _entries = ReadEntries(_entryRoot);
-            _choices = ReadChoices(_root);
-            return new FaceplateImportResult(
-                added,
-                existing,
-                _entries
-                    .GroupBy(entry => entry.ContainedType, StringComparer.Ordinal)
-                    .Count(group => group.Count() > 1),
-                capture.Diagnostics
-            );
+            if (capture.Entries.Count == 0)
+                return Result(_state, capture, 0);
+
+            using var lease = _store.Acquire(CancellationToken.None);
+            var current = _store.Read();
+            _store.Recover(current);
+            return Import(current, capture, new Dictionary<string, string>(), [], default);
         }
     }
 
@@ -150,205 +164,206 @@ public sealed class FaceplateRegistry
         ArgumentException.ThrowIfNullOrWhiteSpace(contentHash);
         lock (_gate)
         {
-            if (!Directory.Exists(_root))
+            if (!_store.Exists)
+                throw InvalidSelection();
+
+            using var lease = _store.Acquire(CancellationToken.None);
+            var current = _store.Read();
+            _store.Recover(current);
+            var entry = current.Resolve(containedType, contentHash).Entry
+                ?? throw InvalidSelection();
+            var choices = new Dictionary<string, string>(current.Choices, StringComparer.Ordinal)
             {
-                throw new ArgumentException(
-                    "Faceplate selection does not name an entry in the registry."
-                );
-            }
-            // Serialize changes to the small choice map across registry instances and processes.
-            using var choiceLock = new FileStream(
-                Path.Combine(_root, ".choices.lock"),
-                FileMode.OpenOrCreate,
-                FileAccess.Write,
-                FileShare.None
-            );
-            _entries = ReadEntries(_entryRoot);
-            var entry = FaceplateResolution.Find(_entries, containedType, contentHash).Entry
-                ?? throw new ArgumentException(
-                    "Faceplate selection does not name an entry in the registry."
-                );
-            var choices = ReadChoices(_root);
-            choices[containedType] = entry.ContentHash;
-            var path = Path.Combine(_root, ChoicesName);
-            var staged = Path.Combine(
-                _root,
-                ".choices-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))
-            );
-            try
-            {
-                using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.Write))
-                {
-                    JsonSerializer.Serialize(stream, choices, Json);
-                }
-                File.Move(staged, path, overwrite: true);
-                _choices = choices;
-            }
-            finally
-            {
-                File.Delete(staged);
-            }
+                [containedType] = entry.ContentHash,
+            };
+            var updated = current with { Choices = choices };
+            Publish(current, updated, [], default);
         }
     }
 
-    private bool TryStore(FaceplateEntry entry)
+    private FaceplateImportResult Import(
+        FaceplateRegistrySnapshot current,
+        FaceplateCapture capture,
+        IReadOnlyDictionary<string, string> selections,
+        IReadOnlyList<FaceplateDependencyEvidence> dependencies,
+        CancellationToken cancellationToken
+    )
     {
-        var root = Path.GetFullPath(_entryRoot);
-        var destination = Path.Combine(root, entry.ContentHash);
-        if (Directory.Exists(destination))
+        var entries = current.Entries.ToDictionary(entry => entry.ContentHash, StringComparer.Ordinal);
+        var added = new List<FaceplateEntry>();
+        foreach (var entry in capture.Entries)
         {
-            return false;
+            if (entries.TryAdd(entry.ContentHash, entry))
+                added.Add(entry);
         }
 
-        var stage = Path.Combine(
-            root,
-            ".import-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16))
+        var choices = new Dictionary<string, string>(current.Choices, StringComparer.Ordinal);
+        foreach (var selection in selections)
+            choices[selection.Key] = selection.Value;
+
+        var evidence = current.Evidence.ToDictionary(item => (item.DefinitionHash, item.SourceSnapshot));
+        foreach (var item in dependencies)
+        {
+            if (!evidence.TryAdd((item.DefinitionHash, item.SourceSnapshot), item)
+                && !SameEvidence(evidence[(item.DefinitionHash, item.SourceSnapshot)], item))
+            {
+                throw new InvalidDataException("The registry already has different evidence for this definition and snapshot.");
+            }
+        }
+
+        var updated = new FaceplateRegistrySnapshot(
+            Array.AsReadOnly(entries.Values.OrderBy(entry => entry.ContentHash, StringComparer.Ordinal).ToArray()),
+            choices,
+            Array.AsReadOnly(evidence.Values.ToArray())
         );
-        Directory.CreateDirectory(stage);
-        try
-        {
-            using (
-                var metadata = new FileStream(Path.Combine(stage, MetadataName), FileMode.CreateNew)
-            )
-            {
-                JsonSerializer.Serialize(metadata, new StorageMetadata(1, entry.VersionGuid), Json);
-            }
-            foreach (var file in entry.Files)
-            {
-                var name = Path.Combine(
-                    stage,
-                    file.RelativePath.Replace('/', Path.DirectorySeparatorChar)
-                );
-                Directory.CreateDirectory(Path.GetDirectoryName(name)!);
-                using var payload = new FileStream(name, FileMode.CreateNew, FileAccess.Write);
-                payload.Write(file.Content.Span);
-            }
-            if (Path.GetDirectoryName(stage) != root || Path.GetDirectoryName(destination) != root)
-            {
-                throw new IOException("Registry entry escaped its entry directory.");
-            }
-            try
-            {
-                Directory.Move(stage, destination);
-                return true;
-            }
-            catch (IOException) when (Directory.Exists(destination))
-            {
-                // A concurrent import published the same content before this writer.
-                return false;
-            }
-        }
-        finally
-        {
-            if (Path.GetDirectoryName(stage) == root && Directory.Exists(stage))
-            {
-                Directory.Delete(stage, recursive: true);
-            }
-        }
+        Publish(current, updated, added, cancellationToken);
+        return Result(updated, capture, added.Count);
     }
 
-    private static IReadOnlyList<FaceplateEntry> ReadEntries(string directory)
+    private void Publish(
+        FaceplateRegistrySnapshot current,
+        FaceplateRegistrySnapshot updated,
+        IReadOnlyList<FaceplateEntry> added,
+        CancellationToken cancellationToken
+    )
     {
-        CheckEntryRoot(directory);
-        if (!Directory.Exists(directory))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!FaceplateRegistryStore.IndexBytes(current).AsSpan()
+                .SequenceEqual(FaceplateRegistryStore.IndexBytes(updated)))
         {
-            return [];
+            _store.Commit(current, updated, added, cancellationToken);
         }
-        var reader = new FaceplateFileReader();
-        var entries = new List<FaceplateEntry>();
-        foreach (var hash in FaceplateFileReader.Directories(new DirectoryInfo(directory)))
-        {
-            if (!IsHash(hash.Name))
-            {
-                continue;
-            }
-            try
-            {
-                var bytes = reader.Read(hash.FullName, MetadataName);
-                var metadata = JsonSerializer.Deserialize<StorageMetadata>(bytes.Span, Json);
-                if (metadata?.FormatVersion != 1)
-                {
-                    throw new IOException("Unsupported faceplate registry entry version.");
-                }
-                var entry = FaceplatePackage.Read(
-                    reader,
-                    hash.FullName,
-                    reader.Read(hash.FullName, FaceplateEntry.DefinitionPath),
-                    reader.TryRead(hash.FullName, FaceplatePackage.DecodedPath),
-                    metadata.VersionGuid,
-                    requireViewerDefinition: false
-                );
-                if (hash.Name != entry.ContentHash)
-                {
-                    throw new IOException(
-                        "Faceplate registry content hash does not match its definition and graphics."
-                    );
-                }
-                entries.Add(entry);
-            }
-            catch (JsonException error)
-            {
-                throw new IOException("A faceplate catalog entry has invalid JSON.", error);
-            }
-        }
-        return entries.AsReadOnly();
+        _state = updated;
     }
 
-    private static Dictionary<string, string> ReadChoices(string root)
+    private FaceplateRegistryReview CreateReview(
+        FaceplateRegistrySnapshot current,
+        FaceplateCapture capture,
+        IReadOnlyList<FaceplateDependencyEvidence> evidence,
+        string? selectedType
+    )
     {
-        var bytes = new FaceplateFileReader().TryRead(root, ChoicesName);
-        if (bytes is null)
+        var staged = capture.Entries.Select(entry => entry.ContentHash).ToHashSet(StringComparer.Ordinal);
+        FaceplateRegistryStore.ValidateEvidence(evidence, staged);
+        var definitions = new List<FaceplateRegistryReviewDefinition>();
+        foreach (var group in capture.Entries.GroupBy(entry => entry.ContainedType, StringComparer.Ordinal))
         {
-            return new(StringComparer.Ordinal);
-        }
-        try
-        {
-            using var document = FaceplatePackage.Parse(bytes.Value);
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            var stored = current.Resolve(group.Key).Candidates.Select(entry => entry.ContentHash).ToArray();
+            var candidates = stored.Concat(group.Select(entry => entry.ContentHash))
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
+            var requiresSelection = candidates.Length > 1 && candidates.Length > stored.Length;
+            foreach (var entry in group.DistinctBy(entry => entry.ContentHash))
             {
-                throw new IOException("Faceplate registry choices must be a JSON object.");
+                definitions.Add(new(
+                    entry.Type,
+                    entry.Version,
+                    entry.ContainedType,
+                    entry.ContentHash,
+                    candidates,
+                    current.Choices.GetValueOrDefault(entry.ContainedType),
+                    requiresSelection
+                ));
             }
-            var result = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var property in document.RootElement.EnumerateObject())
+        }
+
+        var reviewed = new
+        {
+            Registry = Convert.ToHexStringLower(SHA256.HashData(FaceplateRegistryStore.IndexBytes(current))),
+            RegistryDirectory = _store.DirectoryPath,
+            SelectedType = selectedType,
+            Entries = capture.Entries.Select(entry => new
             {
-                if (
-                    property.Value.ValueKind != JsonValueKind.String
-                    || property.Value.GetString() is not { } hash
-                    || !IsHash(hash)
-                    || !result.TryAdd(property.Name, hash)
-                )
+                entry.ContentHash,
+                entry.VersionGuid,
+                Files = entry.Files.Select(file => new
                 {
-                    throw new IOException(
-                        "Faceplate registry choices contain an invalid selection."
-                    );
-                }
-            }
-            return result;
-        }
-        catch (JsonException error)
-        {
-            throw new IOException("Faceplate registry choices have invalid JSON.", error);
-        }
+                    file.RelativePath,
+                    Sha256 = Convert.ToHexStringLower(SHA256.HashData(file.Content.Span)),
+                }),
+            }),
+            capture.Diagnostics,
+            Evidence = FaceplateRegistryStore.OrderEvidence(evidence),
+        };
+        var token = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(reviewed)));
+        return new(token, definitions.ToArray(), capture.Diagnostics);
     }
 
-    private static void CheckEntryRoot(string directory)
+    private static void ValidateSelections(
+        FaceplateRegistryReview review,
+        IReadOnlyDictionary<string, string> selections
+    )
     {
-        if (
-            Path.Exists(directory)
-            && (
-                !Directory.Exists(directory)
-                || (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0
-            )
-        )
+        foreach (var (token, hash) in selections)
         {
-            throw new IOException(
-                "The faceplate registry entries path must be a regular directory."
-            );
+            if (!review.Definitions.Any(definition =>
+                definition.ContainedType == token && definition.CandidateHashes.Contains(hash)))
+            {
+                throw new InvalidDataException("Faceplate selection does not name a reviewed entry.");
+            }
+        }
+        if (review.Definitions.Any(definition =>
+            definition.RequiresSelection && !selections.ContainsKey(definition.ContainedType)))
+        {
+            throw new InvalidDataException("Choose a definition for each reviewed faceplate conflict.");
         }
     }
 
-    private static bool IsHash(string value) =>
-        value.Length == 64 && value.All(character => char.IsAsciiHexDigitLower(character));
+    private static bool SameEvidence(FaceplateDependencyEvidence current, FaceplateDependencyEvidence added) =>
+        current.Dependencies.Count == added.Dependencies.Count
+        && current.Dependencies.ToHashSet().SetEquals(added.Dependencies);
 
-    private sealed record StorageMetadata(int FormatVersion, Guid? VersionGuid);
+    private static ArgumentException InvalidSelection() =>
+        new("Faceplate selection does not name an entry in the registry.");
+
+    private static FaceplateImportResult Result(
+        FaceplateRegistrySnapshot state,
+        FaceplateCapture capture,
+        int added
+    ) => new(
+        added,
+        capture.Entries.Count - added,
+        state.Entries
+            .GroupBy(entry => entry.ContainedType, StringComparer.Ordinal)
+            .Count(group => group.Count() > 1),
+        capture.Diagnostics
+    );
+}
+
+internal sealed record FaceplateRegistryReview(
+    string Token,
+    IReadOnlyList<FaceplateRegistryReviewDefinition> Definitions,
+    IReadOnlyList<FaceplateDiagnostic> Diagnostics
+);
+
+internal sealed record FaceplateRegistryReviewDefinition(
+    string Type,
+    string Version,
+    string ContainedType,
+    string ContentHash,
+    IReadOnlyList<string> CandidateHashes,
+    string? SelectedHash,
+    bool RequiresSelection
+);
+
+internal sealed record FaceplateRegistrySnapshot(
+    IReadOnlyList<FaceplateEntry> Entries,
+    IReadOnlyDictionary<string, string> Choices,
+    IReadOnlyList<FaceplateDependencyEvidence> Evidence
+)
+{
+    public FaceplateResolution Resolve(string containedType, string? contentHash = null) =>
+        FaceplateResolution.Find(
+            Entries,
+            containedType,
+            contentHash ?? Choices.GetValueOrDefault(containedType)
+        );
+
+    public IReadOnlyList<FaceplateDependencyEvidence> GetDependencyEvidence(
+        string definitionHash,
+        string? snapshot = null
+    ) => Evidence.Where(item =>
+        item.DefinitionHash == definitionHash && (snapshot is null || item.SourceSnapshot == snapshot)
+    ).ToArray();
 }

@@ -12,6 +12,8 @@ public enum CliCommandKind
     FaceplatesAdd,
     FaceplatesList,
     FaceplatesSelect,
+    FaceplatesInspect,
+    FaceplatesRegister,
     LiveDevices,
     LiveProbeDefaults,
     LiveCompile,
@@ -84,7 +86,10 @@ public sealed record FaceplateOptions(
     string RegistryDirectory,
     string? CaptureDirectory = null,
     string? ContainedType = null,
-    string? ContentHash = null
+    string? ContentHash = null,
+    string? CompiledDirectory = null,
+    string? ReviewToken = null,
+    IReadOnlyDictionary<string, string>? Choices = null
 );
 
 public static class CliParser
@@ -130,6 +135,12 @@ public static class CliParser
                 Json: true,
                 FaceplateOptions: new(registry)
             ),
+            ["faceplates", "inspect", var registry, var saved, .. var options]
+                when IsPathArgument(registry) && IsPathArgument(saved) =>
+                ParseFaceplateInspection(registry, saved, options),
+            ["faceplates", "register", var registry, var saved, "--review", var token, .. var options]
+                when IsPathArgument(registry) && IsPathArgument(saved) && IsDigest(token) =>
+                ParseFaceplateRegistration(registry, saved, token, options),
             ["faceplates", "select", var registry, var containedType, var contentHash]
                 when IsPathArgument(registry)
                     && IsPathArgument(containedType)
@@ -193,6 +204,71 @@ public static class CliParser
 
     private static bool IsPathArgument(string path) =>
         !string.IsNullOrWhiteSpace(path) && !path.StartsWith('-');
+
+    private static bool IsDigest(string value) =>
+        value.Length == 64 && value.All(char.IsAsciiHexDigit);
+
+    private static CliCommand ParseFaceplateInspection(string registry, string saved, string[] options)
+    {
+        (string? type, bool json) = options switch
+        {
+            [] => (null, false),
+            ["--json"] => (null, true),
+            ["--type", var value] when IsPathArgument(value) => (value, false),
+            ["--type", var value, "--json"] when IsPathArgument(value) => (value, true),
+            ["--json", "--type", var value] when IsPathArgument(value) => (value, true),
+            _ => ("", false),
+        };
+        return type == ""
+            ? new(CliCommandKind.Invalid)
+            : new(
+                CliCommandKind.FaceplatesInspect,
+                Json: json,
+                FaceplateOptions: new(registry, ContainedType: type, CompiledDirectory: saved)
+            );
+    }
+
+    private static CliCommand ParseFaceplateRegistration(
+        string registry,
+        string saved,
+        string token,
+        string[] options
+    )
+    {
+        string? type = null;
+        var choices = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var index = 0; index < options.Length;)
+        {
+            if (options[index] == "--type"
+                && type is null
+                && index + 1 < options.Length
+                && IsPathArgument(options[index + 1]))
+            {
+                type = options[index + 1];
+                index += 2;
+                continue;
+            }
+            if (index + 2 >= options.Length
+                || options[index] != "--select"
+                || !IsPathArgument(options[index + 1])
+                || !IsDigest(options[index + 2])
+                || !choices.TryAdd(options[index + 1], options[index + 2]))
+            {
+                return new(CliCommandKind.Invalid);
+            }
+            index += 3;
+        }
+        return new(
+            CliCommandKind.FaceplatesRegister,
+            FaceplateOptions: new(
+                registry,
+                ContainedType: type,
+                CompiledDirectory: saved,
+                ReviewToken: token,
+                Choices: choices
+            )
+        );
+    }
 
     private static CliCommand ParseProject(CliCommandKind command, string[] options) =>
         new(command, ProjectOptions: EditorProjectOptions.Parse(command, options));

@@ -29,6 +29,26 @@ internal sealed class RdfNativeReader : IRdfReader
                 return await RdfListLibrary
                     .ReadSavedAsync(request.InputPath, device, budget)
                     .ConfigureAwait(false);
+            case RdfFeature.Faceplates
+                when request.FaceplateType is { } type && request.FaceplateVersion is { } version:
+                var compiled = await RdfCatalogFile
+                    .ReadAsync(request.InputPath, budget)
+                    .ConfigureAwait(false);
+                var faceplate = RdfCompiledScreenReader.Read(
+                    compiled, type, version, cancellationToken, request.FaceplateObjectId
+                );
+                var visual = faceplate.Visual!;
+                return new(
+                    new(
+                        request.Device,
+                        [
+                            new((int)RdfCompiledScreenReader.ItemsCatalog, "ScreenItems", visual.Items.Count),
+                            new((int)RdfCompiledScreenReader.PartsCatalog, "ScreenParts", visual.Parts.Count),
+                        ],
+                        Faceplates: [faceplate]
+                    ),
+                    faceplate.Diagnostics
+                );
             default:
                 return new(
                     null,

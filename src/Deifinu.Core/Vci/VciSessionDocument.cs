@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
@@ -433,7 +434,7 @@ public sealed class VciSessionDocument
         diagnostics.AddRange(
             Diagnostics.Where(diagnostic => diagnosticPaths.Contains(diagnostic.Path))
         );
-        var faceplates = new FaceplateBundle(stage, registry, budget, diagnostics);
+        var faceplates = new FaceplateBundle(stage, registry, budget, diagnostics, graphics?.Faceplates);
         foreach (var picked in selection.Screens)
         {
             var package = _packages[picked.Path];
@@ -563,7 +564,8 @@ public sealed class VciSessionDocument
             manifestPath,
             new
             {
-                SchemaVersion = "0.5",
+                SchemaVersion = graphics?.Faceplates is { } plan
+                    && (plan.HasChildren || plan.HasRemappings) ? "0.6" : "0.5",
                 Name = "Unified VCI session",
                 CreatedAt = DateTimeOffset.UtcNow,
                 Producer = new { Name = "Deifinu", Version = productVersion.Split('+', 2)[0] },
@@ -938,6 +940,38 @@ public sealed class VciSessionDocument
         string? VersionGuid,
         string Path,
         IReadOnlyList<string> Files
+    )
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<FaceplateChildReference>? Children { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<FaceplateListRemapping>? ListRemappings { get; init; }
+    }
+
+    private sealed record FaceplateListRemapping(
+        string Kind,
+        FaceplateListReference Source,
+        FaceplateListReference Target
+    );
+
+    private sealed record FaceplateListReference(
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ObjectId,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ElementId
+    )
+    {
+        public FaceplateListReference(FaceplateDependencyReference reference)
+            : this(reference.Name, reference.ObjectId, reference.ElementId) { }
+    }
+
+    private sealed record FaceplateChildReference(
+        string ItemId,
+        string Type,
+        string Version,
+        string ContainedType,
+        string ContentHash,
+        string Path
     );
 
     private sealed record FaceplateReport(
@@ -952,10 +986,12 @@ public sealed class VciSessionDocument
         string stage,
         FaceplateRegistry? registry,
         ViewerBudget budget,
-        List<VciDiagnostic> diagnostics
+        List<VciDiagnostic> diagnostics,
+        NativeFaceplateBundlePlan? plan
     )
     {
         private readonly Dictionary<string, VciFaceplateLink> _links = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, VciFaceplateLink> _embedded = new(StringComparer.Ordinal);
         private readonly List<FaceplateReference> _references = [];
         private int _resolved;
         private int _missing;
@@ -1002,7 +1038,7 @@ public sealed class VciSessionDocument
                 return existing;
             }
 
-            var resolution = registry?.Resolve(token);
+            var resolution = plan is null ? registry?.Resolve(token) : plan.PlannedRoot(token);
             var link = resolution?.Entry is { } entry
                 ? Embed(entry)
                 : new VciFaceplateLink(
@@ -1045,6 +1081,8 @@ public sealed class VciSessionDocument
 
         private VciFaceplateLink Embed(FaceplateEntry entry)
         {
+            if (_embedded.TryGetValue(entry.ContentHash, out var existing))
+                return existing;
             var index = (_references.Count + 1).ToString("D4", CultureInfo.InvariantCulture);
             var folder = $"faceplates/{index}/{entry.ContentHash}";
             var definition = $"{folder}/definition.json";
@@ -1090,6 +1128,7 @@ public sealed class VciSessionDocument
                     $"Faceplate '{entry.ContainedType}' is missing its registry definition. Reimport a valid definition."
                 );
             }
+            var referenceIndex = _references.Count;
             _references.Add(
                 new FaceplateReference(
                     entry.Type,
@@ -1102,7 +1141,36 @@ public sealed class VciSessionDocument
                 )
             );
             _missingGraphics += entry.MissingGraphics.Count;
-            return new VciFaceplateLink("resolved", definition, entry.ContentHash);
+            var link = new VciFaceplateLink("resolved", definition, entry.ContentHash);
+            _embedded.Add(entry.ContentHash, link);
+            if (plan?.Children(entry) is { Count: > 0 } children)
+            {
+                var references = children.Select(child =>
+                {
+                    var target = Embed(child.Entry);
+                    return new FaceplateChildReference(
+                        child.ItemId,
+                        child.Entry.Type,
+                        child.Entry.Version,
+                        child.Entry.ContainedType,
+                        child.Entry.ContentHash,
+                        target.Path!
+                    );
+                }).ToArray();
+                _references[referenceIndex] = _references[referenceIndex] with { Children = references };
+            }
+            if (plan?.ListRemappings(entry) is { Count: > 0 } remappings)
+            {
+                _references[referenceIndex] = _references[referenceIndex] with
+                {
+                    ListRemappings = remappings.Select(remapping => new FaceplateListRemapping(
+                        remapping.Source.Kind == FaceplateDependencyKind.TextList ? "text" : "graphic",
+                        new(remapping.Source),
+                        new(remapping.Target)
+                    )).ToArray(),
+                };
+            }
+            return link;
         }
     }
 }

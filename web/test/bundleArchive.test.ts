@@ -165,7 +165,7 @@ describe("portable ZIP bundle intake", () => {
     if (result.ok) throw new Error("expected the future ZIP bundle to be rejected");
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]).toContain(schemaVersion);
-    expect(result.errors[0]).toContain("0.5");
+    expect(result.errors[0]).toContain("0.6");
     expect(result.errors[0]).toMatch(/update.*Deifinu/i);
     const touchedDependentPayload = () => slice.mock.calls.some(
       ([start = 0, end = archive.size]) => start < dependentEnd && end > dependentStart,

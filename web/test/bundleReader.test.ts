@@ -162,7 +162,7 @@ describe("readBundle", () => {
   });
 
   it.each([
-    "0.6",
+    "0.7",
     "0.9",
     "0.10",
     "1.0",
@@ -185,7 +185,7 @@ describe("readBundle", () => {
       expect(result.errors).toHaveLength(1);
       expect(result.errors[0]).toContain("bundle.json");
       expect(result.errors[0]).toContain(schemaVersion);
-      expect(result.errors[0]).toContain("0.5");
+      expect(result.errors[0]).toContain("0.6");
       expect(result.errors[0]).toMatch(/update.*Deifinu/i);
       expect(validate).not.toHaveBeenCalled();
       expect(dependent.byteLength).not.toHaveBeenCalled();

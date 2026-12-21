@@ -28,7 +28,7 @@ public sealed class CliApp
           deifinu-cli graphics probe <Saved>   Inspect a compiled Unified HMI device offline.
           deifinu-cli faceplates add <registry-directory> <capture-directory>
           deifinu-cli faceplates list <registry-directory> [--json]
-          deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
+          deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>{NativeFaceplateUsage}
           deifinu-cli edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)
               Edit a copy of one exported VCI screen offline, including its text library if present.
           deifinu-cli project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]
@@ -84,12 +84,23 @@ public sealed class CliApp
         CompiledRdfAdapter.NativeBuild
             ? """
                 Use --compiled to include graphics and resource lists from a saved compile.
-                Native faceplate capture is unavailable. For an explicit offline Saved folder whose
+                For an explicit offline Saved folder whose
                 identity cannot be verified, use --confirm-unverified-compiled to confirm the pairing.
                 """
             : "Use --compiled to include graphics and resource lists for the selected VCI HMI device.";
 
     private const string CompiledBundleResources = "compiled graphics and lists";
+
+    private static string NativeFaceplateUsage =>
+        CompiledRdfAdapter.NativeBuild
+            ? Environment.NewLine + """
+                  deifinu-cli faceplates inspect <registry-directory> <Saved> [--type <contained-type>] [--json]
+                      Review definitions, dependencies and registry differences without applying changes.
+                  deifinu-cli faceplates register <registry-directory> <Saved> --review <token>
+                      [--type <contained-type>] [--select <contained-type> <content-hash>]...
+                      Register the inspected capture and apply the requested conflict choices.
+                """
+            : "";
 
     private readonly TextWriter _output;
     private readonly TextWriter _error;
@@ -162,6 +173,10 @@ public sealed class CliApp
                 return _faceplates.WithFaceplateRegistry(list.RegistryDirectory, registry =>
                     _faceplates.ListFaceplates(registry, command.Json)
                 );
+            case CliCommandKind.FaceplatesInspect when command.FaceplateOptions is { } inspect:
+                return await _faceplates.InspectCompiledAsync(inspect, command.Json);
+            case CliCommandKind.FaceplatesRegister when command.FaceplateOptions is { } registration:
+                return await _faceplates.RegisterCompiledAsync(registration);
             case CliCommandKind.FaceplatesSelect
                 when command.FaceplateOptions
                     is { ContainedType: { } type, ContentHash: { } hash } select:

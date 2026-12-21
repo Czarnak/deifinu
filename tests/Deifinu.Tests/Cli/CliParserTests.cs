@@ -183,6 +183,39 @@ public sealed class CliParserTests
     }
 
     [Fact]
+    public void CompiledFaceplateRegistrationRequiresAReviewAndExplicitConflictChoices()
+    {
+        var digest = new string('a', 64);
+        var inspectedType = "Demo_V_1_0";
+        var inspect = CliParser.Parse([
+            "faceplates", "inspect", "registry", "Saved", "--type", inspectedType, "--json",
+        ]);
+        Assert.Equal(CliCommandKind.FaceplatesInspect, inspect.Kind);
+        Assert.True(inspect.Json);
+        Assert.Equal(
+            new FaceplateOptions("registry", ContainedType: inspectedType, CompiledDirectory: "Saved"),
+            inspect.FaceplateOptions
+        );
+
+        var register = CliParser.Parse([
+            "faceplates", "register", "registry", "Saved", "--review", digest,
+            "--type", inspectedType, "--select", inspectedType, digest,
+        ]);
+        Assert.Equal(CliCommandKind.FaceplatesRegister, register.Kind);
+        Assert.Equal(digest, register.FaceplateOptions?.ReviewToken);
+        Assert.Equal(inspectedType, register.FaceplateOptions?.ContainedType);
+        Assert.Equal(digest, register.FaceplateOptions?.Choices?[inspectedType]);
+
+        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse([
+            "faceplates", "register", "registry", "Saved",
+        ]).Kind);
+        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse([
+            "faceplates", "register", "registry", "Saved", "--review", digest,
+            "--select", "Demo_V_1_0", digest, "--select", "Demo_V_1_0", digest,
+        ]).Kind);
+    }
+
+    [Fact]
     public void RenderRequiresOneExplicitScreenAndNewOutputArgument()
     {
         var good = CliParser.Parse([

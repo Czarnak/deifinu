@@ -41,14 +41,23 @@ The format also represents bit and bit-number lists. Default entries have the sa
 text or graphic payload as regular entries. Text payloads hold translations by
 culture, and graphic payloads use the project name or a compile-local `graphic-<id>`.
 
-New CLI and desktop exports use bundle format 0.5. The manifest includes V21.1
+CLI and desktop exports ordinarily use bundle format 0.5. The manifest includes V21.1
 source information, a source inventory, and `producer` with the Deifinu product
 name and version. Graphics and lists are independently optional. The lists
 index uses format 0.4. Legacy bundle formats 0.1–0.4 remain readable. Archive
 script authorization still requires user consent or a verified desktop receipt.
 
+The opt-in native RDF path uses bundle format 0.6 when packaging nested faceplates
+or verified list remappings. A faceplate reference's optional `children` entries
+identify canonical container element IDs and pin each child by type, exact version,
+content hash and bundle-relative definition path. Optional `listRemappings`
+associate the definition's text or graphic list references with verified equivalent
+references in the bundle's list index. The manifest carries these per-export links
+while the packaged definition keeps its original bytes. The viewer resolves every
+nested link from the bundle.
+
 Scenarios have their own format versions. A tag-only save from bundle formats
-0.1–0.4 retains its legacy version. A tag-only save from bundle format 0.5 uses
+0.1–0.4 retains its legacy version. A tag-only save from bundle formats 0.5–0.6 uses
 scenario format 0.4. Guarded faceplate overrides use scenario format 0.5. An
 explicit simulated user or logout uses scenario format 0.6, including guarded
 overrides when present. The `instances` list identifies each placement by the

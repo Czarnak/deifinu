@@ -4,14 +4,19 @@ import type { HostTransport } from "../transport";
 import {
   chooseFaceplateContent,
   clearFaceplateRegistry,
+  discardCompiledFaceplateCapture,
   getFaceplateRegistry,
   importFaceplateCapture,
+  inspectCompiledFaceplateCapture,
   pickFaceplateRegistry,
+  registerCompiledFaceplateCapture,
   rememberFaceplateRegistry,
+  type CompiledFaceplateCapturePreview,
   type FaceplateImportReport,
   type FaceplateRegistryEntry,
   type FaceplateRegistrySelection,
 } from "../transport/faceplateRegistry";
+import { FaceplateCaptureReview } from "./FaceplateCaptureReview";
 
 export function VciRegistryControls({
   transport,
@@ -20,6 +25,8 @@ export function VciRegistryControls({
 }) {
   const [selection, setSelection] = useState<FaceplateRegistrySelection | null>(null);
   const [report, setReport] = useState<FaceplateImportReport | null>(null);
+  const [preview, setPreview] = useState<CompiledFaceplateCapturePreview | null>(null);
+  const [selectedType, setSelectedType] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -80,6 +87,7 @@ export function VciRegistryControls({
           onClick={() => void update(async () => {
             const state = await pickFaceplateRegistry(transport);
             setReport(null);
+            if (state.registry?.registryId !== registry?.registryId) setPreview(null);
             return state;
           })}
         >
@@ -92,12 +100,47 @@ export function VciRegistryControls({
               disabled={busy}
               onClick={() => void update(async () => {
                 const result = await importFaceplateCapture(transport, registry.registryId);
-                if (result.import) setReport(result.import);
+                if (result.import) {
+                  setReport(result.import);
+                  setPreview(null);
+                }
                 return result.selection;
               })}
             >
               Import faceplate capture
             </button>
+            {selection?.nativeCapture && (
+              <>
+                <label>
+                  Compiled faceplate token (optional){" "}
+                  <input
+                    type="text"
+                    placeholder="Type_V_1_0"
+                    value={selectedType}
+                    disabled={busy}
+                    onChange={(event) => setSelectedType(event.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void update(async () => {
+                    const result = await inspectCompiledFaceplateCapture(
+                      transport,
+                      registry.registryId,
+                      selectedType,
+                    );
+                    if (result.preview) {
+                      setPreview(result.preview);
+                      setReport(null);
+                    }
+                    return result.selection;
+                  })}
+                >
+                  Review compiled faceplate capture
+                </button>
+              </>
+            )}
             {registry.canRemember && !registry.isDefault && (
               <button
                 type="button"
@@ -115,6 +158,7 @@ export function VciRegistryControls({
               onClick={() => void update(async () => {
                 const state = await clearFaceplateRegistry(transport, registry.registryId);
                 setReport(null);
+                setPreview(null);
                 return state;
               })}
             >
@@ -139,6 +183,33 @@ export function VciRegistryControls({
           </ul>
         </details>
       )}
+      {registry && preview && (
+        <FaceplateCaptureReview
+          key={preview.reviewId}
+          preview={preview}
+          busy={busy}
+          register={(choices) => void update(async () => {
+            const result = await registerCompiledFaceplateCapture(
+              transport,
+              registry.registryId,
+              preview.reviewId,
+              choices,
+            );
+            setPreview(null);
+            setReport(result.import);
+            return result.selection;
+          })}
+          discard={() => void update(async () => {
+            const result = await discardCompiledFaceplateCapture(
+              transport,
+              registry.registryId,
+              preview.reviewId,
+            );
+            setPreview(null);
+            return result;
+          })}
+        />
+      )}
       {registry && groups.length > 0 && (
         <fieldset className="vci-registry-conflicts">
           <legend>Choose definitions for conflicting versions</legend>
@@ -150,12 +221,16 @@ export function VciRegistryControls({
                 disabled={busy}
                 onChange={(event) => {
                   const contentHash = event.target.value;
-                  void update(() => chooseFaceplateContent(
-                    transport,
-                    registry.registryId,
-                    containedType,
-                    contentHash,
-                  ));
+                  void update(async () => {
+                    const state = await chooseFaceplateContent(
+                      transport,
+                      registry.registryId,
+                      containedType,
+                      contentHash,
+                    );
+                    setPreview(null);
+                    return state;
+                  });
                 }}
               >
                 <option value="" disabled>Choose definition</option>

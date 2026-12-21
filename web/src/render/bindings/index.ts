@@ -67,7 +67,7 @@ function localTagResolver(localTags: readonly unknown[]): ExpressionTagResolver 
   return resolver;
 }
 
-function compileProperties({ raw, dialect, converters, localTags }: RenderBindingInput, live: boolean): readonly CompiledProperty[] {
+function compileProperties({ raw, dialect, converters, localTags, objectType = stringValue(raw.ObjectType) }: RenderBindingInput, live: boolean): readonly CompiledProperty[] {
   const compiled = dialect === "faceplate";
   const dynamics = record(compiled ? raw.dynamics : raw.Dynamics);
   const tagIds = live && localTags ? localTagResolver(localTags) : undefined;
@@ -79,9 +79,9 @@ function compileProperties({ raw, dialect, converters, localTags }: RenderBindin
     if (!binding) return [];
     const property = name || key;
     const ioProcessValue = property === "ProcessValue"
-      && (raw.ObjectType === "HmiIOField" || raw.ObjectType === "HmiSymbolicIOField");
+      && (objectType === "HmiIOField" || objectType === "HmiSymbolicIOField");
     const bidirectional = live && stringValue(field(definition, "Direction"))?.toLowerCase() === "bidirectional";
-    const writableToggle = bidirectional && !compiled && raw.ObjectType === "HmiToggleSwitch" && property === "IsAlternateState"
+    const writableToggle = bidirectional && !compiled && objectType === "HmiToggleSwitch" && property === "IsAlternateState"
       && binding.kind === "tag" && !binding.converter;
     const diagnostic = bidirectional && !ioProcessValue && !writableToggle
       ? { code: "read-only-binding", property, message: "This bidirectional binding is read-only in the simulator." }
@@ -91,7 +91,7 @@ function compileProperties({ raw, dialect, converters, localTags }: RenderBindin
   if (fontItalicDynamization(raw, dialect) && !properties.some(({ property }) => property === "Font.Italic")) {
     properties.push({ property: "Font.Italic", binding: { kind: "script" } });
   }
-  if (live && raw.ObjectType === "HmiSymbolicIOField") {
+  if (live && objectType === "HmiSymbolicIOField") {
     const reference = listReference(raw.ResourceList);
     const scriptText = properties.some(({ property, binding }) => property === "Text" && binding.kind === "script");
     if (reference !== undefined) properties.push({

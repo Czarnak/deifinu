@@ -1,9 +1,11 @@
 import { parse } from "acorn";
 import { describe, expect, it, vi } from "vitest";
-import type { BundleTagTable } from "../src/bundle/types";
+import type { BundleFaceplate, BundleTagTable } from "../src/bundle/types";
+import type { Bundle } from "../src/generated/types";
 import { TagStore } from "../src/render/bindings/tagStore";
 import { analyzeScriptApi } from "../src/scripts/scriptApiInventory";
-import type { FaceplateScripts, ScriptCatalog, ScriptDynamization, ScriptModule, ScriptTrigger } from "../src/scripts/scriptCatalog";
+import { readScriptCatalog, type FaceplateScripts, type ScriptCatalog, type ScriptDynamization, type ScriptModule,
+  type ScriptTrigger } from "../src/scripts/scriptCatalog";
 import {
   ScriptSession, scriptHandlerKey, type ScriptFaceplateInstance, type ScriptUiOrigin, type ScriptUiProblem,
 } from "../src/scripts/scriptSession";
@@ -14,6 +16,7 @@ import { ScriptWorkerTimeoutError, type ScriptWorkerObserver } from "../src/scri
 import type {
   ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemWrite, ScriptSliceOrigin, ScriptUiEffect,
 } from "../src/scripts/scriptWorkerProtocol";
+import { readExampleJson } from "./helpers";
 
 const path = "Demo/Screens/Main.screen.hmi.yml";
 const moduleId = "source/Demo/Screens/Main.screen.VirtualEventModule.hmi.js";
@@ -1497,6 +1500,68 @@ describe("item effects in a script session", () => {
 });
 
 describe("faceplate placements in a script session", () => {
+  it("holds compiled event handlers until approval and schedules them on the selected instance", async () => {
+    const pressed = 'export function Press() { Tags("Local").Write(5); }';
+    const released = 'export function Release() { throw new Error("Synthetic release error"); }';
+    const handler = { flags: 7, systemId: 4294967295, objectId: 73, elementId: 3 };
+    const compiled: BundleFaceplate = {
+      reference: { path: faceplateType, type: "SyntheticSwitch", version: "1.0" },
+      definition: { type: "SyntheticSwitch", version: "1.0", compiledName: "SyntheticSwitch_V_1_0",
+        scriptModules: [{ objectID: 73, name: "Module", scriptType: "JavaScript", globalSection: "",
+          scripts: [
+            { elementID: 3, functionName: "Press", scriptType: "JavaScript", code: pressed },
+            { elementID: 2, functionName: "Release", scriptType: "JavaScript", code: released },
+          ] }],
+        screenItems: [{ elementId: 45, properties: { Name: "Switch" }, events: [
+          { propertyId: "_NAMED_PROPERTY_", eventType: "Script", eventId: "Down", eventName: null,
+            eventHandler: handler, script: pressed },
+          { propertyId: "_NAMED_PROPERTY_", eventType: "Script", eventId: "Up", eventName: null,
+            eventHandler: { ...handler, elementId: 2 }, script: released },
+        ] }],
+      },
+    };
+    const manifest = readExampleJson("bundle.json") as Bundle;
+    const scriptCatalog = await readScriptCatalog(manifest, [], new Map([[faceplateType, compiled]]), new Map());
+    const { session, store, workers } = fixture({
+      scriptCatalog,
+      report(invocation) {
+        const run = context.run({ scope: invocation.scope, startTime: 0 }, () => {
+          if (invocation.exportName === "Press") context.globals.Tags("Local").Write(5);
+          if (invocation.exportName === "Release") throw new Error("Synthetic release error");
+        });
+        return run.ok ? run : { ok: false, message: String(run.error), effects: run.effects };
+      },
+    });
+    const context = createScriptRuntime({ store }).createContext("faceplate");
+    const a = faceplate("outer-a/inner");
+    const b = faceplate("outer-b/inner");
+    for (const mount of [a, b]) {
+      store.registerInstance(mount.tagScope, [{ name: "Local", dataType: "Int", startValue: "1" }], "");
+    }
+    session.setInstances([a, b]);
+    try {
+      session.invokeEvent(b.key, "45", "Down");
+      await session.requestRun();
+      expect(session.getSnapshot()).toMatchObject({ mode: "inspect", trust: "prompt" });
+      session.invokeEvent(b.key, "45", "Down");
+      expect(workers).toHaveLength(0);
+      expect(store.read({ scope: b.tagScope, path: "Local" })?.value).toBe(1);
+
+      session.answerTrust(true);
+      await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ mode: "run", starting: false }));
+      session.invokeEvent(b.key, "45", "Down");
+      session.invokeEvent(b.key, "45", "Up");
+      await vi.waitFor(() => expect(workers[0]?.invocations()).toEqual(["Press", "Release"]));
+      await vi.waitFor(() => expect(session.getSnapshot().problems.at(-1)).toMatchObject({
+        code: "script-error", target: { instanceKey: b.key, itemId: "45" },
+      }));
+      expect(store.read({ scope: a.tagScope, path: "Local" })?.value).toBe(1);
+      expect(store.read({ scope: b.tagScope, path: "Local" })?.value).toBe(5);
+    } finally {
+      session.disconnect();
+    }
+  });
+
   it("routes faceplate focus for its owning placement and discards navigation", async () => {
     const focus: ScriptUiEffect = { kind: "focus", path: "Control" };
     const navigation: ScriptUiEffect = { kind: "changeScreen", screen: "Other", window: "" };

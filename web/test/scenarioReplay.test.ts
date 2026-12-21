@@ -57,7 +57,7 @@ function files(version: Bundle["schemaVersion"] = "0.2"): Record<string, unknown
   return {
     "bundle.json": {
       ...manifest, schemaVersion: version,
-      ...(version === "0.5" && { producer: { name: "Deifinu", version: "0.1.0-rc.2" } }),
+      ...((version === "0.5" || version === "0.6") && { producer: { name: "Deifinu", version: "0.1.0-rc.2" } }),
     },
     ...Object.fromEntries(screens.map((view, index) => [`screens/${index}.json`, view])),
     ...Object.fromEntries(screens.map(({ sourcePath }) => [`source/${sourcePath}`, "#Version: 2.0\n"])),
@@ -88,7 +88,7 @@ async function open(input = files(), prepareAliases = true) {
     ] },
     { path: "source/Station/Other/HMI tags/Test.hmi.yml", name: "Other", tags: [] },
   ]);
-  const resolver = createLiveResolver(store);
+  const resolver = createLiveResolver(store, bundle.lists);
   const scope = store.screenScope(rootPath);
   if (prepareAliases) prepareBundleTagAliases(model, resolver);
   return { bundle, model, resolver, store, scope, replay: createScenarioReplay(model, bundle, store) };
@@ -107,6 +107,131 @@ function embedded(targetPath: string) {
 function ref(address: ReturnType<typeof direct>, path = "Count") {
   return { scope: scenarioInstanceScope(address), path };
 }
+
+describe("packaged nested faceplates", () => {
+  function nestedInput() {
+    const input = files("0.6");
+    const manifest = input["bundle.json"] as Bundle;
+    const [outer, inner] = manifest.contents.faceplates;
+    inner!.contentHash = "ab".repeat(32);
+    outer!.children = [{
+      itemId: "nested",
+      path: nestedDrivePath,
+      containedType: inner!.containedType!,
+      contentHash: inner!.contentHash,
+      type: inner!.type,
+      version: inner!.version,
+    }];
+    outer!.contentHash = "cd".repeat(32);
+    const root = input["screens/0.json"] as ScreenView;
+    root.root.children = [placement("first", drivePath, "Drive"), placement("second", drivePath, "Drive")];
+    manifest.contents.screens = ["screens/0.json"];
+    manifest.contents.sources = [`source/${rootPath}`];
+    const outerDefinition = input[drivePath] as { screenItems: unknown[] };
+    outerDefinition.screenItems = [{
+      type: "HmiFaceplateContainer", elementId: "nested", properties: {
+        ContainedType: inner!.containedType,
+        ".CustomProperties": { ".Interface": { Tag: "Alias" } },
+      },
+    }];
+    return { input, manifest, outer: outer!, inner: inner! };
+  }
+
+  it("reopens links without registry access and scopes child aliases and state by placement", async () => {
+    const { input } = nestedInput();
+    const { model, bundle, resolver, store, scope } = await open(input);
+    const mounted = buildViewScene(model.screens[0]!, model, bundle.entries, undefined, undefined, { resolver });
+    expect(model.faceplates.get(drivePath)?.items[0]?.faceplate).toMatchObject({
+      definitionPath: nestedDrivePath,
+      interface: { Interface: { tag: "Alias" } },
+    });
+    const nested = (itemId: string) => ({
+      rootScreen: rootPath,
+      route: [{ itemId, targetPath: drivePath }, { itemId: "nested", targetPath: nestedDrivePath }],
+    });
+    const first = ref(nested("first"));
+    const second = ref(nested("second"));
+    expect(mounted.byId.get(JSON.stringify(["first", "nested", "1"]))?.tagScope).toBe(first.scope);
+    expect(mounted.byId.get(JSON.stringify(["second", "nested", "1"]))?.tagScope).toBe(second.scope);
+    expect(store.write(first, 9).ok).toBe(true);
+    expect(store.read(first)?.value).toBe(9);
+    expect(store.read(second)?.value).toBe(0);
+    expect(store.write({ scope, path: "DeviceFlag" }, true).ok).toBe(true);
+    expect(store.read(ref(nested("first"), "Alias"))?.value).toBe(true);
+  });
+
+  it("checks packaged child identity and requires a link for every container", async () => {
+    const wrongIdentity = nestedInput();
+    const link = wrongIdentity.outer.children?.[0];
+    if (!link) throw new Error("Missing child link in the scenario fixture.");
+    link.contentHash = "00".repeat(32);
+    await expect(open(wrongIdentity.input)).rejects.toThrow("invalid nested faceplate link");
+    const missing = nestedInput();
+    delete missing.outer.children;
+    await expect(open(missing.input)).rejects.toThrow("missing nested faceplate link");
+    const oldManifest = nestedInput();
+    oldManifest.manifest.schemaVersion = "0.5";
+    await expect(open(oldManifest.input)).rejects.toThrow("children");
+  });
+
+  it("rejects a cycle between otherwise valid packaged links", async () => {
+    const { input, outer, inner } = nestedInput();
+    inner.children = [{
+      itemId: "back", type: outer.type, version: outer.version, path: outer.path,
+      containedType: outer.containedType!, contentHash: outer.contentHash!,
+    }];
+    (input[nestedDrivePath] as { screenItems: unknown[] }).screenItems = [{
+      type: "HmiFaceplateContainer", elementId: "back", properties: { ContainedType: outer.containedType },
+    }];
+    await expect(open(input)).rejects.toThrow("chain is cyclic");
+  });
+
+  it("uses only the child definition's verified list remapping for row and default graphics", async () => {
+    const { input, inner } = nestedInput();
+    const manifest = input["bundle.json"] as Bundle;
+    manifest.contents.graphics = "graphics/index.json";
+    manifest.contents.lists = "lists/index.json";
+    const previous = { objectId: 31, elementId: 7 };
+    inner.listRemappings = [{ kind: "graphic", source: previous, target: { objectId: 38, elementId: 17 } }];
+    const definition = input[nestedDrivePath] as { screenItems: unknown[]; localTags: unknown[] };
+    definition.localTags[0] = { name: "Count", objectId: 81, dataType: "ChromDataType_ULInt" };
+    definition.screenItems = [{
+      type: "HmiGraphicView", elementId: 1, properties: { Width: 12, Height: 12 }, dynamics: {
+        Graphic: { dynamicType: "ResourceListDynamic", resourceListDynamic: {
+          resourceList: previous, tag: { systemId: 4294967295, objectId: 81, elementId: 1 },
+        } },
+      },
+    }];
+    input["lists/index.json"] = {
+      schemaVersion: "0.4", textLists: {},
+      graphicLists: {
+        Visible: { objectId: 38, id: 17, mode: "value", entries: [{ value: 0, graphic: "Ready" }],
+          default: { graphic: "Fallback" } },
+      },
+    };
+    input["graphics/index.json"] = {
+      source: { kind: "compiled", device: "Panel", compiledAt: null, tool: "Native RDF" },
+      graphics: ["Ready", "Fallback"].map((name, id) => ({
+        name, id, file: `graphics/${name}.svg`, format: "svg",
+        width: null, height: null, bytes: 42, sha256: "ab".repeat(32),
+      })),
+    };
+    input["graphics/Ready.svg"] = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+    input["graphics/Fallback.svg"] = input["graphics/Ready.svg"];
+    const { model, bundle, resolver, store } = await open(input);
+    const scene = buildViewScene(model.screens[0]!, model, bundle.entries, undefined, undefined, { resolver });
+    const first = JSON.stringify(["first", "nested", "1"]);
+    const second = JSON.stringify(["second", "nested", "1"]);
+    const firstItem = scene.byId.get(first)!;
+    expect(firstItem.item.image?.path).toBe("graphics/Ready.svg");
+    const tag = { scope: firstItem.tagScope!, path: "Count" };
+    expect(store.write(tag, 4).ok).toBe(true);
+    const changed = updateViewScene(scene, model, bundle.entries, undefined, resolver, [tag]);
+    expect(changed.byId.get(first)?.item.image?.path).toBe("graphics/Fallback.svg");
+    expect(changed.byId.get(second)?.item.image?.path).toBe("graphics/Ready.svg");
+    expect(bundle.faceplates.get(nestedDrivePath)?.definition.screenItems).toEqual(definition.screenItems);
+  });
+});
 
 async function reopenScenario(saved: Scenario, version: Bundle["schemaVersion"] = "0.5") {
   const input = files(version);

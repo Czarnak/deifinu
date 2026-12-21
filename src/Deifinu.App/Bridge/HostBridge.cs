@@ -259,6 +259,12 @@ public sealed class HostBridge(
                 HostMethods.ImportFaceplateCapture when _vci is not null => _vci.ImportCapture(
                     request
                 ),
+                HostMethods.InspectCompiledFaceplateCapture when _vci is not null =>
+                    _vci.InspectCompiledCapture(request),
+                HostMethods.RegisterCompiledFaceplateCapture when _vci is not null =>
+                    _vci.RegisterCompiledCapture(request),
+                HostMethods.DiscardCompiledFaceplateCapture when _vci is not null =>
+                    _vci.DiscardCompiledCapture(request),
                 HostMethods.RememberFaceplateRegistry when _vci is not null =>
                     _vci.RememberRegistry(request),
                 HostMethods.ClearFaceplateRegistry when _vci is not null => _vci.ClearRegistry(
@@ -563,6 +569,9 @@ public sealed class HostBridge(
                 or HostMethods.ExportVciSession
                 or HostMethods.PickFaceplateRegistry
                 or HostMethods.ImportFaceplateCapture
+                or HostMethods.InspectCompiledFaceplateCapture
+                or HostMethods.RegisterCompiledFaceplateCapture
+                or HostMethods.DiscardCompiledFaceplateCapture
                 or HostMethods.RememberFaceplateRegistry
                 or HostMethods.ClearFaceplateRegistry
                 or HostMethods.ChooseFaceplateContent

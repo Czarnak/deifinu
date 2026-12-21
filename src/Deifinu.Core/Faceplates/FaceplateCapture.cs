@@ -25,7 +25,7 @@ public sealed record FaceplateDiagnostic(string Path, string Message);
 /// <summary>Reads faceplate definitions and referenced graphics from an existing decoded capture.</summary>
 public sealed class FaceplateCapture
 {
-    private FaceplateCapture(
+    internal FaceplateCapture(
         IReadOnlyList<FaceplateEntry> entries,
         IReadOnlyList<FaceplateDiagnostic> diagnostics
     )
@@ -165,6 +165,31 @@ internal static class FaceplatePackage
         ReadOnlyMemory<byte>? xml,
         Guid? guid,
         bool requireViewerDefinition
+    ) => Read(
+        definition,
+        xml,
+        guid,
+        requireViewerDefinition,
+        path => reader.TryRead(directory, path)
+    );
+
+    internal static FaceplateEntry Create(
+        ReadOnlyMemory<byte> definition,
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> graphics
+    ) => Read(
+        definition,
+        xml: null,
+        guid: null,
+        requireViewerDefinition: true,
+        path => graphics.TryGetValue(path, out var bytes) ? bytes : null
+    );
+
+    private static FaceplateEntry Read(
+        ReadOnlyMemory<byte> definition,
+        ReadOnlyMemory<byte>? xml,
+        Guid? guid,
+        bool requireViewerDefinition,
+        Func<string, ReadOnlyMemory<byte>?> readGraphic
     )
     {
         using var document = Parse(definition);
@@ -212,7 +237,7 @@ internal static class FaceplatePackage
         }
         foreach (var graphic in graphics)
         {
-            if (reader.TryRead(directory, graphic) is { } bytes)
+            if (readGraphic(graphic) is { } bytes)
             {
                 files.Add(new(graphic, bytes));
                 Append(hash, Encoding.UTF8.GetBytes(graphic));
@@ -345,14 +370,19 @@ internal static class FaceplatePackage
 
 internal sealed class FaceplateFileReader
 {
-    private const int MaximumFileBytes = 16 * 1024 * 1024;
-    private int _bytesRemaining = 128 * 1024 * 1024;
+    internal const int MaximumFileBytes = 16 * 1024 * 1024;
+    internal const int MaximumCatalogBytes = 128 * 1024 * 1024;
+    private int _bytesRemaining = MaximumCatalogBytes;
 
     public ReadOnlyMemory<byte> Read(string directory, string relativePath) =>
         TryRead(directory, relativePath)
         ?? throw new FileNotFoundException("Required faceplate file is missing.");
 
-    public ReadOnlyMemory<byte>? TryRead(string directory, string relativePath)
+    public ReadOnlyMemory<byte>? TryRead(
+        string directory,
+        string relativePath,
+        FileShare share = FileShare.Read
+    )
     {
         var segments = relativePath.Split('/');
         foreach (var segment in segments)
@@ -384,7 +414,7 @@ internal sealed class FaceplateFileReader
         }
 
         ReadOnlyMemory<byte> result;
-        using (var stream = File.OpenRead(path))
+        using (var stream = File.Open(path, FileMode.Open, FileAccess.Read, share))
         {
             if (stream.Length > MaximumFileBytes || stream.Length > _bytesRemaining)
             {

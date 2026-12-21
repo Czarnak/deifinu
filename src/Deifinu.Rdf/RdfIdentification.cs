@@ -13,6 +13,7 @@ internal sealed record RdfIdentification(
     private const uint ObjectMap = 26;
     private const uint ElementMap = 27;
     private const ushort ScreenType = 3;
+    private const ushort FaceplateType = 7;
     private const ushort GraphicLibraryType = 82;
     private const int MapPrefixLength = 13;
     private const int MaximumMapEntries = 65_536;
@@ -35,6 +36,7 @@ internal sealed record RdfIdentification(
         var objectCount = objects.ReadCount(MaximumMapEntries);
         var objectIds = new HashSet<int>();
         var screens = new Dictionary<int, string>();
+        var faceplates = new Dictionary<int, string>();
         int? graphicCollection = null;
         for (var index = 0; index < objectCount; index++)
         {
@@ -45,19 +47,19 @@ internal sealed record RdfIdentification(
                 throw new InvalidDataException("Duplicate RDF identification object ID.");
             }
             var type = record.ReadUInt16();
-            if (type is not (ScreenType or GraphicLibraryType))
+            if (type is not (ScreenType or FaceplateType or GraphicLibraryType))
             {
                 continue;
             }
             record.Skip(6);
             var name = record.ReadString();
-            if (type == ScreenType)
+            if (type is ScreenType or FaceplateType)
             {
                 if (string.IsNullOrEmpty(name))
                 {
-                    throw new InvalidDataException("An RDF identification screen name is empty.");
+                    throw new InvalidDataException("An RDF identification object name is empty.");
                 }
-                screens.Add(id, name);
+                (type == ScreenType ? screens : faceplates).Add(id, name);
             }
             else
             {
@@ -87,6 +89,7 @@ internal sealed record RdfIdentification(
             graphicCollection
         )
         {
+            Faceplates = new ReadOnlyDictionary<int, string>(faceplates),
             ProjectId = metadata?.RuntimeProjectId,
             ProjectName = metadata?.ProjectName,
             SoftwareName = metadata?.SoftwareName,

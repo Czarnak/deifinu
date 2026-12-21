@@ -103,6 +103,15 @@ public sealed class RdfCatalogFileTests
         Assert.Throws<InvalidDataException>(() => Parse(bytes));
     }
 
+    [Fact]
+    public void RejectsACompiledFaceplateWhoseRootInstanceDisagreesWithItsIdentification()
+    {
+        var file = Parse(Screen((new(274, 1), 0x06000010u, 32u)));
+        var exception = Assert.Throws<InvalidDataException>(() =>
+            RdfCompiledScreenReader.Read(file, "Fixture", "1.0", CancellationToken.None, expectedObjectId: 100));
+        Assert.Contains("instance ID", exception.Message, StringComparison.Ordinal);
+    }
+
     private static RdfCatalogFile Parse(byte[] bytes) => RdfCatalogFile.Parse(bytes, new(CancellationToken.None));
 
     private static byte[] Screen(params (RdfCatalogKey Key, uint Layout, uint Value)[] children)

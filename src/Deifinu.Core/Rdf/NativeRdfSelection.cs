@@ -513,6 +513,7 @@ internal sealed record NativeRdfSelection(
             var (directory, pattern) in new[]
             {
                 ("screens", "screen_*.rdf"),
+                ("faceplates", "faceplate_*.rdf"),
                 ("graphics", "imageLibrary_*.rdf"),
                 ("general", RdfTextResources.SearchPattern),
             }

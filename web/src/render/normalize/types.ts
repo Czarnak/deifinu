@@ -212,6 +212,7 @@ export interface RenderBindingInput {
   raw: RawProperties;
   bindings: readonly unknown[];
   dialect: RenderDialect;
+  objectType?: string;
   sourcePath: string;
   converters: RawProperties;
   localTags?: readonly unknown[];

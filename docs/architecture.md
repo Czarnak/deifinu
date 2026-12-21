@@ -363,11 +363,17 @@ and numeric I/O field values. Explicit alignment and supported bindings take pre
 
 The compiled-folder exporter reuses the graphics converter to decode the device's text and graphic list libraries
 and localized text resources. It resolves named list references from screens and element IDs from faceplates.
-Every new VCI export uses bundle format 0.5 with producer name and product version. Graphics and lists are
+VCI exports normally use bundle format 0.5 with producer name and product version. Graphics and lists are
 independently optional. When lists are present, the manifest declares `lists/index.json` in lists index format 0.4.
 The index stores list modes, entry conditions and defaults. Text values are keyed by locale. Graphic entries reference
 images by their graphics index name. Legacy bundle formats 0.1–0.4 remain readable. Export warnings identify missing
 compiled resources.
+
+On the opt-in native RDF path, a nested definition graph is resolved against one registry snapshot.
+The exporter checks the descendants and their Saved dependencies before publication. Bundle format 0.6
+records the resulting exact child links and any verified list remappings in the manifest. Each link addresses
+the container by its definition element ID. During normalization the viewer uses the packaged link and the
+container's interface properties, then allocates state by the full placement path.
 
 At render time, list bindings use the simulated tag value to choose an entry. Symbolic I/O fields and text bindings
 also use the viewer language for localization. Missing entries or graphics surface in Problems.

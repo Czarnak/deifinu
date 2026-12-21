@@ -23,6 +23,9 @@ internal sealed record RdfReadRequest(string InputPath, RdfFeature Feature)
 {
     public RdfReadBudget? Budget { get; init; }
     internal RdfDeviceIdentity? Device { get; init; }
+    internal string? FaceplateType { get; init; }
+    internal string? FaceplateVersion { get; init; }
+    internal uint? FaceplateObjectId { get; init; }
 }
 
 internal sealed record RdfDiagnostic(
@@ -67,6 +70,8 @@ internal sealed record RdfDeviceIdentity(
     public string? StationName { get; init; }
     public string? DeviceType { get; init; }
     public bool HasUnsavedCompile { get; init; }
+    public IReadOnlyDictionary<int, string> Faceplates { get; init; } =
+        new Dictionary<int, string>();
     public IReadOnlyDictionary<
         (int CollectionId, int ElementId),
         string
