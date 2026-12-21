@@ -2,6 +2,7 @@
 // Upstream: https://github.com/Czarnak/tia-portal-mcp
 using Deifinu.Core.Graphics;
 using Deifinu.Core.HostMessages;
+using Deifinu.Core.Rdf;
 
 namespace Deifinu.Core.Doctor;
 
@@ -54,6 +55,11 @@ public sealed class DoctorRunner(
 
     private CheckOutcome Rdf2Xml()
     {
+        if (CompiledRdfAdapter.NativeBuild)
+        {
+            return new(DoctorStatus.Warn, CompiledRdfAdapter.UnavailableMessage, null);
+        }
+
         var tool = new Rdf2XmlToolResolver(environment, registry, files).Resolve();
         if (tool.Status == Rdf2XmlToolStatus.Available && tool.Paths is { } found)
         {

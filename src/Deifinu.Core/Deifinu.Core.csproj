@@ -5,6 +5,10 @@
     <RootNamespace>Deifinu.Core</RootNamespace>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(DeifinuNativeRdf)' == 'true'">
+    <DefineConstants>$(DefineConstants);DEIFINU_NATIVE_RDF</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(DeifinuPackaging)' == 'true'">
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
@@ -16,6 +20,7 @@
     <InternalsVisibleTo Include="deifinu-cli" />
     <PackageReference Include="YamlDotNet" Version="18.1.0" />
     <ProjectReference Include="..\Deifinu.Contracts\Deifinu.Contracts.csproj" />
+    <ProjectReference Include="..\Deifinu.Rdf\Deifinu.Rdf.csproj" />
     <Compile
       Include="..\Deifinu.Worker\Openness\OpennessDirectory.cs"
       Link="Doctor\OpennessDirectory.cs"

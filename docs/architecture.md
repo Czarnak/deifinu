@@ -286,6 +286,12 @@ sources and their capture baseline for changes and import review. Import approva
 target and remains separate from the preview. The [bundle contracts](../schema/README.md) describe the formats
 shared by the viewer, desktop app and CLI.
 
+`Deifinu.Rdf` defines the typed reader boundary independently of Core and the bundle schemas.
+Core projects validated records into the existing graphics, list and faceplate contracts. The
+private MSBuild property `DeifinuNativeRdf=true` selects the native build. At this stage its saved
+compile operations report unavailable support before converter discovery. Normal builds retain the
+legacy reader.
+
 ### Rendering and tag simulation
 
 The web reader loads text libraries, font libraries, and tag tables directly from the exported YAML in `source/`.

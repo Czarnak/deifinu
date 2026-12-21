@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using Deifinu.Core.Doctor;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.Rdf;
 
 namespace Deifinu.Core.Graphics;
 
@@ -24,6 +25,7 @@ public sealed class Rdf2XmlDecoder
         TemporaryWorkspaceStore? workspaces = null
     )
     {
+        CompiledRdfAdapter.RequireLegacyReader();
         var paths = toolPath is null
             ? Rdf2XmlToolResolver.CreateDefault().Resolve(pluginsDirectory).Paths
                 ?? throw new InvalidDataException(
