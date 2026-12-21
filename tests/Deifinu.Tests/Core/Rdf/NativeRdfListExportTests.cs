@@ -4,6 +4,7 @@ using System.Text.Json;
 using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
+using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.Rdf;
@@ -89,6 +90,108 @@ public sealed class NativeRdfListExportTests : IDisposable
         AssertTextList(zipped);
         AssertTextList(unzipped);
     }
+
+    [NativeRdfFact]
+    public async Task PublishesExactNestedLinksAndChildOnlyListsInFolderAndZip()
+    {
+        PrepareSaved();
+        Put(Workspace, ScreenPath, """
+            #Version: 2.0
+            Screens:
+              Overview:
+                ObjectType: HmiScreen
+                Width: 100
+                Height: 100
+                Layers:
+                  Main:
+                    ObjectType: HmiLayerPart
+                    Items:
+                      First:
+                        ObjectType: HmiFaceplateContainer
+                        ContainedType: Outer_V_1_0
+                      Second:
+                        ObjectType: HmiFaceplateContainer
+                        ContainedType: Outer_V_1_0
+            """);
+        var (outer, inner) = NestedDefinitions();
+        var capture = new FaceplateCapture([outer, inner], []);
+        var registryPath = Path.Combine(_root.FullName, "registry");
+        var registry = FaceplateRegistry.Open(registryPath);
+        var export = await NativeRdfGraphics.ProbeAsync(Saved);
+        var evidence = Evidence(capture, export, registry);
+        registry.Register(capture, registry.Review(capture, evidence).Token, dependencies: evidence);
+
+        var folder = Path.Combine(_root.FullName, "bundle");
+        var zip = Path.Combine(_root.FullName, "bundle.deifinu");
+        var document = VciSessionDocument.Read(Workspace);
+        Assert.False(document.Write(folder, ["Overview"], [], registry, Compiled).Incomplete);
+        VciBundleArchive.WriteWithReport(document, zip, ["Overview"], [], registry, Compiled);
+        using var archive = ZipFile.OpenRead(zip);
+        using var folderManifest = File.OpenRead(Path.Combine(folder, "bundle.json"));
+        using var zipManifest = archive.GetEntry("bundle.json")!.Open();
+        var innerPath = CheckManifest(folderManifest);
+        Assert.Equal(innerPath, CheckManifest(zipManifest));
+        Assert.Equal(inner.Files[0].Content.ToArray(), File.ReadAllBytes(Path.Combine(folder, innerPath)));
+        Assert.NotNull(archive.GetEntry(innerPath));
+        using var zippedLists = archive.GetEntry(ResourceListsIndex.RelativePath)!.Open();
+        AssertTextList(zippedLists);
+
+        var fixture = new RdfListFixture(Saved);
+        fixture.WriteTexts(2, 1033, [(42u, "Changed"), (43u, "Default")]);
+        var updatedExport = await NativeRdfGraphics.ProbeAsync(Saved);
+        var updatedFolder = Path.Combine(_root.FullName, "updated");
+        Assert.Throws<VciIncompleteSelectionException>(() =>
+            document.Write(updatedFolder, ["Overview"], [], registry, Compiled)
+        );
+        var updatedEvidence = Evidence(capture, updatedExport, registry);
+        registry.Register(capture, registry.Review(capture, updatedEvidence).Token, dependencies: updatedEvidence);
+        registry = FaceplateRegistry.Open(registryPath);
+        Assert.False(document.Write(updatedFolder, ["Overview"], [], registry, Compiled).Incomplete);
+        Assert.Equal(2, registry.Entries.Count);
+        Assert.Equal(2, registry.GetDependencyEvidence(inner.ContentHash).Count);
+        using var changed = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(updatedFolder, ResourceListsIndex.RelativePath)));
+        Assert.Equal("Changed", changed.RootElement.GetProperty("textLists").GetProperty("list-17")
+            .GetProperty("entries")[0].GetProperty("text").GetProperty("en-US").GetString());
+
+        string CheckManifest(Stream stream)
+        {
+            using var manifest = JsonDocument.Parse(stream);
+            Assert.Equal("0.6", manifest.RootElement.GetProperty("schemaVersion").GetString());
+            var faces = manifest.RootElement.GetProperty("contents").GetProperty("faceplates");
+            Assert.Equal(2, faces.GetArrayLength());
+            var child = Assert.Single(faces[0].GetProperty("children").EnumerateArray());
+            Assert.Equal("2", child.GetProperty("itemId").GetString());
+            Assert.Equal(inner.ContentHash, child.GetProperty("contentHash").GetString());
+            Assert.Equal(inner.ContainedType, child.GetProperty("containedType").GetString());
+            Assert.Equal(faces[1].GetProperty("path").GetString(), child.GetProperty("path").GetString());
+            return child.GetProperty("path").GetString()!;
+        }
+    }
+
+    private static FaceplateDependencyEvidence[] Evidence(
+        FaceplateCapture capture,
+        CompiledGraphicsExport export,
+        FaceplateRegistry registry
+    ) => capture.Entries.Select(entry =>
+    {
+        Assert.Empty(NativeRdfDependencies.CheckCapture(entry, export, registry, capture.Entries,
+            out var requirements, out var catalog));
+        return FaceplateDependencyReuse.Capture(entry.ContentHash, catalog, requirements)!;
+    }).ToArray();
+
+    private static (FaceplateEntry Outer, FaceplateEntry Inner) NestedDefinitions() =>
+        (
+            FaceplatePackage.Create("""
+                {"type":"Outer","version":"1.0","compiledName":"Outer_V_1_0","screenItems":[
+                  {"elementId":2,"type":"HmiFaceplateContainer","properties":{"ContainedType":"Inner_V_1_0"}}
+                ]}
+                """u8.ToArray(), new Dictionary<string, ReadOnlyMemory<byte>>()),
+            FaceplatePackage.Create("""
+                {"type":"Inner","version":"1.0","compiledName":"Inner_V_1_0","screenItems":[
+                  {"elementId":3,"type":"HmiSymbolicIOField","properties":{"ResourceList":{"objectId":417,"elementId":17}}}
+                ]}
+                """u8.ToArray(), new Dictionary<string, ReadOnlyMemory<byte>>())
+        );
 
     [NativeRdfFact]
     public void UnsupportedLocalizedImageBlocksOnlySelectionsThatUseIt()

@@ -18,7 +18,7 @@ internal sealed record LiveWorkspaceTarget(
 );
 
 /// <summary>Opens one native-picked workspace and serves the renderable bundle entries to the app origin.</summary>
-internal sealed class VciSessionBridge(
+internal sealed partial class VciSessionBridge(
     Func<string?> pickFolder,
     VciDesktopOptions? options,
     TemporaryWorkspaceStore? workspaces = null
@@ -162,7 +162,7 @@ internal sealed class VciSessionBridge(
                     GetWorkspace(workspaceId);
                     RequireCurrentLiveTarget();
                 }
-                var folder = PickLocalPath(options?.PickCompiledGraphicsFolder);
+                var folder = PickSavedFolder();
                 lock (_gate)
                 {
                     var workspace = GetWorkspace(workspaceId);
@@ -213,6 +213,7 @@ internal sealed class VciSessionBridge(
                     if (directory is not null)
                     {
                         _registry.Open(directory);
+                        _captureReview = null;
                     }
                     return _registry.Snapshot();
                 }
@@ -236,6 +237,8 @@ internal sealed class VciSessionBridge(
                 {
                     var registry = _registry.Require(registryId);
                     var result = capture is null ? null : registry.Import(capture);
+                    if (result is not null)
+                        _captureReview = null;
                     return new { Selection = _registry.Snapshot(), Import = result };
                 }
             },
@@ -263,6 +266,7 @@ internal sealed class VciSessionBridge(
             lock (_gate)
             {
                 _registry.Clear(registryId);
+                _captureReview = null;
                 return _registry.Snapshot();
             }
         });
@@ -279,6 +283,7 @@ internal sealed class VciSessionBridge(
                 lock (_gate)
                 {
                     _registry.Require(registryId).Select(containedType, contentHash);
+                    _captureReview = null;
                     return _registry.Snapshot();
                 }
             },
@@ -514,6 +519,7 @@ internal sealed class VciSessionBridge(
                 _workspace = null;
                 _compiledFolder = null;
                 _previewConsent = null;
+                _captureReview = null;
                 _liveTarget = null;
                 ClearSession();
                 _liveWorkspaceLease?.Dispose();
@@ -526,6 +532,8 @@ internal sealed class VciSessionBridge(
         _workspace is { } workspace && workspaceId == _workspaceId
             ? workspace
             : throw Invalid(DesktopText.Get("SelectedVciWorkspaceUnavailable"));
+
+    private string? PickSavedFolder() => PickLocalPath(options?.PickCompiledGraphicsFolder);
 
     private void RequirePublication()
     {

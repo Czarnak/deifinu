@@ -15,6 +15,9 @@ public static class HostMethods
     public const string GetFaceplateRegistry = "host.faceplates.registry";
     public const string PickFaceplateRegistry = "host.faceplates.pickRegistry";
     public const string ImportFaceplateCapture = "host.faceplates.importCapture";
+    public const string InspectCompiledFaceplateCapture = "host.faceplates.inspectCompiledCapture";
+    public const string RegisterCompiledFaceplateCapture = "host.faceplates.registerCompiledCapture";
+    public const string DiscardCompiledFaceplateCapture = "host.faceplates.discardCompiledCapture";
     public const string RememberFaceplateRegistry = "host.faceplates.rememberRegistry";
     public const string ClearFaceplateRegistry = "host.faceplates.clearRegistry";
     public const string ChooseFaceplateContent = "host.faceplates.chooseContent";

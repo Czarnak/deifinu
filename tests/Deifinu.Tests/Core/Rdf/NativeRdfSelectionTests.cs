@@ -295,13 +295,15 @@ public sealed class NativeRdfSelectionTests : IDisposable
             """
         );
 
-    internal static byte[] Catalog(string imageName)
+    internal static byte[] Catalog(string imageName, params (int Id, string Token)[] faceplates)
     {
         var objects = Bytes(writer =>
         {
-            writer.Write(2);
+            writer.Write(2 + faceplates.Length);
             WriteFrame(writer, item => WriteObject(item, 7, 3, "Overview"));
             WriteFrame(writer, item => WriteObject(item, 8, 82, "GraphicCollection"));
+            foreach (var (id, token) in faceplates)
+                WriteFrame(writer, item => WriteObject(item, id, 7, token));
         });
         var elements = Bytes(writer =>
         {

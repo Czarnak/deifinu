@@ -46,7 +46,7 @@
     "contents": { "$ref": "#/$defs/contents" }
   },
   "if": {
-    "properties": { "schemaVersion": { "enum": ["0.2", "0.3", "0.4", "0.5"] } },
+    "properties": { "schemaVersion": { "enum": ["0.2", "0.3", "0.4", "0.5", "0.6"] } },
     "required": ["schemaVersion"]
   },
   "then": {
@@ -115,7 +115,7 @@
     },
     {
       "if": {
-        "properties": { "schemaVersion": { "const": "0.5" } },
+        "properties": { "schemaVersion": { "enum": ["0.5", "0.6"] } },
         "required": ["schemaVersion"]
       },
       "then": {
@@ -123,6 +123,22 @@
         "required": ["producer"]
       },
       "else": { "properties": { "producer": false } }
+    },
+    {
+      "if": { "properties": { "schemaVersion": { "const": "0.6" } } },
+      "else": {
+        "properties": {
+          "contents": {
+            "type": "object",
+            "properties": {
+              "faceplates": {
+                "type": "array",
+                "items": { "type": "object", "properties": { "children": false, "listRemappings": false } }
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -245,8 +261,59 @@
           "type": "array",
           "items": { "$ref": "common.schema.json#/$defs/relativePath" },
           "uniqueItems": true
+        },
+        "children": {
+          "description": "Resolved links for containers in this definition, keyed by canonical element ID.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/faceplateChildLink" },
+          "minItems": 1
+        },
+        "listRemappings": {
+          "description": "Bundle-local list references verified equivalent during export.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/faceplateListRemapping" },
+          "minItems": 1
         }
       }
+    },
+    "faceplateChildLink": {
+      "title": "FaceplateChildLink",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "type", "version", "containedType", "contentHash", "path"],
+      "properties": {
+        "itemId": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "minLength": 1 },
+        "version": { "$ref": "common.schema.json#/$defs/semverLike" },
+        "containedType": { "type": "string", "minLength": 1 },
+        "contentHash": { "type": "string", "pattern": "^[A-Fa-f0-9]{64}$" },
+        "path": { "$ref": "common.schema.json#/$defs/relativePath" }
+      }
+    },
+    "faceplateListRemapping": {
+      "title": "FaceplateListRemapping",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "source", "target"],
+      "properties": {
+        "kind": { "enum": ["text", "graphic"] },
+        "source": { "$ref": "#/$defs/faceplateListReference" },
+        "target": { "$ref": "#/$defs/faceplateListReference" }
+      }
+    },
+    "faceplateListReference": {
+      "title": "FaceplateListReference",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "objectId": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+        "elementId": { "type": "integer", "minimum": 0, "maximum": 2147483647 }
+      },
+      "oneOf": [
+        { "required": ["name"], "properties": { "name": true, "objectId": false, "elementId": false } },
+        { "required": ["elementId"], "properties": { "name": false, "elementId": true } }
+      ]
     }
   }
 }

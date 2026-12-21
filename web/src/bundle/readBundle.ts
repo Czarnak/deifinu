@@ -1,5 +1,6 @@
 import { errorMessage } from "../errorMessage";
 import type { Bundle, FaceplateRef, InventoryReport, ScreenView } from "../generated/types";
+import { validateNestedFaceplates } from "./faceplateLinks";
 import {
   validateBundleManifest,
   validateFaceplateDefinition,
@@ -29,9 +30,9 @@ const MAX_JSON_FILE_SIZE = 16 * MIB;
 const MAX_PROJECTION_JSON_SIZE = 64 * MIB;
 const MAX_ASSET_SIZE = 32 * MIB;
 const utf8 = new TextEncoder();
-const latestBundleFormat = ["0", "5"] as const;
+const latestBundleFormat = ["0", "6"] as const;
 const latestBundleVersion = latestBundleFormat.join(".");
-const supportedBundleVersions = new Set(["0.1", "0.2", "0.3", "0.4", latestBundleVersion]);
+const supportedBundleVersions = new Set(["0.1", "0.2", "0.3", "0.4", "0.5", latestBundleVersion]);
 const bundleVersionPattern = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/u;
 
 type FileResult<T> =
@@ -393,6 +394,8 @@ export async function readBundle(
     else if (reference !== undefined)
       faceplates.set(path, { reference, definition: file.value });
   }
+  if (manifest.value.schemaVersion === "0.6")
+    invalid.push(...validateNestedFaceplates(faceplates));
 
   let inventory: BundleInventory | null = null;
   let inventoryDiagnostics: BundleSourceDiagnostic[] = [];

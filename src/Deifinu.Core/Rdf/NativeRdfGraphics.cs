@@ -54,17 +54,21 @@ internal static class NativeRdfGraphics
         var export = await ExportAsync(adapter, budget, selection, packages, cancellationToken)
             .ConfigureAwait(false);
         await selection.VerifyUnchangedAsync(cancellationToken).ConfigureAwait(false);
-        var gaps = NativeRdfDependencies.Resolve(
+        var (gaps, faceplates) = NativeRdfDependencies.ResolveForBundle(
             packages,
             selected,
-            export.Index,
-            export.Lists,
+            export,
             registry
         );
-        return export with { RequiredGaps = gaps, VerifyInputs = selection.VerifyUnchangedAsync };
+        return export with
+        {
+            RequiredGaps = gaps,
+            Faceplates = faceplates,
+            VerifyInputs = selection.VerifyUnchangedAsync,
+        };
     }
 
-    private static async Task<CompiledGraphicsExport> ExportAsync(
+    internal static async Task<CompiledGraphicsExport> ExportAsync(
         CompiledRdfAdapter adapter,
         RdfReadBudget budget,
         NativeRdfSelection selection,

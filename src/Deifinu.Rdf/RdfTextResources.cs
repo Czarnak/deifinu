@@ -65,7 +65,8 @@ internal sealed class RdfTextResources
         int collection,
         int element,
         out IReadOnlyDictionary<string, string>? translations,
-        out string? issue
+        out string? issue,
+        bool requireEveryLocale = false
     )
     {
         translations = null;
@@ -99,12 +100,17 @@ internal sealed class RdfTextResources
                 return false;
             }
         }
+        if (requireEveryLocale && cultureText.Count != localized.Count)
+        {
+            issue = "list-text-locale-unsupported";
+            return false;
+        }
         translations = cultureText;
         issue = cultureText.Count == 0 ? "list-text-locale-unsupported" : null;
         return cultureText.Count != 0;
     }
 
-    private static bool TryReadPageIds(string path, out int collection, out int locale)
+    internal static bool TryReadPageIds(string path, out int collection, out int locale)
     {
         collection = 0;
         locale = 0;

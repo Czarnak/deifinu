@@ -17,7 +17,8 @@ internal sealed class FaceplateDependencyCatalog(
     CompiledListIndex? lists = null,
     GraphicsIndex? graphics = null,
     IReadOnlyList<FaceplateDependencyDefinition>? nested = null,
-    IReadOnlySet<FaceplateDependencyKind>? completeKinds = null
+    IReadOnlySet<FaceplateDependencyKind>? completeKinds = null,
+    IReadOnlyDictionary<string, FaceplateDependencyProof>? verifiedDefinitions = null
 )
 {
     private const int MaximumNestedDepth = 64;
@@ -269,11 +270,18 @@ internal sealed class FaceplateDependencyCatalog(
         // A recursive dependency reaches this pending entry and invalidates the proof.
         nestedFingerprints.Add(name, null);
         var scope = new List<FaceplateDependencyFingerprint>();
-        foreach (var dependency in definition.Dependencies.Distinct())
+        var remappings = verifiedDefinitions?.GetValueOrDefault(definition.ContentHash)?.Remappings;
+        foreach (var dependency in definition.Dependencies.Distinct()
+            .OrderBy(item => item.Kind)
+            .ThenBy(item => item.Name, StringComparer.Ordinal)
+            .ThenBy(item => item.ObjectId)
+            .ThenBy(item => item.ElementId))
         {
-            if (Resolve(dependency, nestedFingerprints, depth + 1) is not { } fingerprint)
+            var target = remappings?.FirstOrDefault(mapping => mapping.Source == dependency)?.Target
+                ?? dependency;
+            if (Resolve(target, nestedFingerprints, depth + 1) is not { } fingerprint)
                 return null;
-            scope.Add(fingerprint);
+            scope.Add(fingerprint with { Reference = dependency });
         }
         var digest = Digest(
             new

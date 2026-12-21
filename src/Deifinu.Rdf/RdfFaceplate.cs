@@ -7,7 +7,15 @@ internal sealed record RdfFaceplate(
     IReadOnlyList<RdfFaceplateElement>? ScreenItems = null,
     IReadOnlyList<RdfFaceplateNamedEntry>? Interface = null,
     IReadOnlyList<RdfFaceplateNamedEntry>? LocalTags = null
-);
+)
+{
+    internal RdfCompiledFaceplateVisual? Visual { get; init; }
+    internal RdfFaceplateInterfaceData? InterfaceData { get; init; }
+    internal RdfFaceplateDynamics? Dynamics { get; init; }
+    internal IReadOnlyList<RdfCompiledScreenEvent>? Events { get; init; }
+    internal IReadOnlyList<RdfCompiledScriptModule>? ScriptModules { get; init; }
+    internal IReadOnlyList<RdfDiagnostic> Diagnostics { get; init; } = [];
+}
 
 internal sealed record RdfFaceplateElement(
     string? Type = null,
@@ -28,6 +36,7 @@ internal abstract record RdfFaceplateValue
     internal sealed record Number(double Value) : RdfFaceplateValue;
 
     internal sealed record Text(string Value) : RdfFaceplateValue;
+    internal sealed record Reference(RdfCompiledId Id) : RdfFaceplateValue;
 
     internal sealed record Array(IReadOnlyList<RdfFaceplateValue?> Values) : RdfFaceplateValue;
 

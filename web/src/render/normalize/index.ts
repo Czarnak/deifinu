@@ -1,5 +1,5 @@
 import type { OpenedBundle } from "../../bundle";
-import type { ScreenNode, ScreenView } from "../../generated/types";
+import type { FaceplateChildLink, FaceplateListRemapping, ScreenNode, ScreenView } from "../../generated/types";
 import {
   normalizeScriptItemWrite, scriptFillDirection, scriptItemFields, scriptItemRenderValue, type ScriptItemValue,
 } from "../../scripts/scriptItemValues";
@@ -14,6 +14,7 @@ import {
   type ScreenResources,
 } from "./appearance";
 import { normalizeContainer, normalizeWindow } from "./embedding";
+import { faceplateListRemapper } from "./faceplateLists";
 import { applyScriptGeometry, hasGeometryProperty, normalizeGeometry } from "./geometry";
 import { RenderProperties } from "./properties";
 import type {
@@ -80,6 +81,8 @@ interface NormalizeContext {
   projectGraphics?: ProjectGraphics | undefined;
   resolveProperties?: ResolveRenderProperties | undefined;
   localTags?: readonly unknown[];
+  childFaceplates?: ReadonlyMap<string, FaceplateChildLink>;
+  remapLists?: ReturnType<typeof faceplateListRemapper>;
 }
 
 const itemContexts = new WeakMap<RenderItem, NormalizeContext>();
@@ -88,7 +91,7 @@ export function bindingInput(
   item: RenderItem,
   localTags?: readonly unknown[],
 ): RenderBindingInput {
-  const { raw, bindings, dialect, sourcePath } = item;
+  const { raw, bindings, dialect, sourcePath, objectType } = item;
   const context = itemContexts.get(item);
   const tags = localTags ?? context?.localTags;
   return {
@@ -96,6 +99,7 @@ export function bindingInput(
     bindings,
     dialect,
     sourcePath,
+    objectType,
     converters: context?.converters ?? {},
     ...(tags && { localTags: tags }),
   };
@@ -263,6 +267,7 @@ function normalizeItem(
     bindings,
     dialect,
     sourcePath,
+    objectType,
     converters,
     ...(localTags !== undefined ? { localTags } : {}),
   });
@@ -764,22 +769,25 @@ function faceplateItems(
         return nested ? [visit(nested, childOrder, layer)] : [];
       })
       .sort(projectionOrder);
+    const link = context.childFaceplates?.get(id);
+    const objectType = stringValue(raw.type) ?? stringValue(raw.$type) ?? "Unknown";
+    const itemProperties = {
+      ...properties,
+      ...(raw.dynamics !== undefined ? { dynamics: raw.dynamics } : {}),
+      ...(raw.parts !== undefined ? { parts: raw.parts } : {}),
+      ...(raw.events !== undefined ? { events: raw.events } : {}),
+    };
     return normalizeItem(
       {
         id,
         name: stringValue(properties.Name) ?? stringValue(raw.name) ?? id,
-        objectType:
-          stringValue(raw.type) ?? stringValue(raw.$type) ?? "Unknown",
-        raw: {
-          ...properties,
-          ...(raw.dynamics !== undefined ? { dynamics: raw.dynamics } : {}),
-          ...(raw.parts !== undefined ? { parts: raw.parts } : {}),
-          ...(raw.events !== undefined ? { events: raw.events } : {}),
-        },
+        objectType,
+        raw: context.remapLists?.(itemProperties, objectType) ?? itemProperties,
         layer,
         order,
         layerVisible: true,
         children,
+        ...(link && { faceplateType: link.containedType, definitionPath: link.path }),
       },
       context,
     );
@@ -799,6 +807,8 @@ export function normalizeFaceplate(
   hasEntry: (path: string) => boolean = () => false,
   resolveProperties?: ResolveRenderProperties,
   projectGraphics?: ProjectGraphics,
+  children?: readonly FaceplateChildLink[],
+  listRemappings?: readonly FaceplateListRemapping[],
 ): RenderScreen {
   const root = record(definition.faceplate) ?? {};
   const properties = record(root.properties) ?? {};
@@ -836,6 +846,8 @@ export function normalizeFaceplate(
     localTags,
     resolveProperties,
     projectGraphics,
+    ...(children && { childFaceplates: new Map(children.map(link => [link.itemId, link])) }),
+    ...(listRemappings && { remapLists: faceplateListRemapper(listRemappings) }),
   };
   const props = new RenderProperties(properties, {}, []);
   const positive = (value: unknown) => {
@@ -905,6 +917,8 @@ export function normalizeBundle(
         hasEntry,
         resolveProperties,
         { paths, issues },
+        faceplate.reference.children,
+        faceplate.reference.listRemappings,
       ),
     ]),
   );

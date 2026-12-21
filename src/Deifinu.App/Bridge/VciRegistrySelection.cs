@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
+using Deifinu.Core.Rdf;
 
 namespace Deifinu.App.Bridge;
 
@@ -34,6 +35,12 @@ internal sealed class VciRegistrySelection(
                 ErrorCodes.InvalidRequest,
                 DesktopText.Get("SelectedRegistryUnavailable")
             );
+
+    public string RequireDirectory(Guid registryId)
+    {
+        Require(registryId);
+        return _activeDirectory!;
+    }
 
     public void Open(string directory)
     {
@@ -84,6 +91,7 @@ internal sealed class VciRegistrySelection(
         new
         {
             Notice = LoadNotice(),
+            NativeCapture = CompiledRdfAdapter.NativeBuild,
             Registry = Active is { } active
                 ? new
                 {

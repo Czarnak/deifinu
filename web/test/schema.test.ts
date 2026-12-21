@@ -70,7 +70,7 @@ describe("bundle manifest validation", () => {
 
   it("reports a wrong schema version", () => {
     expect(bundleErrors((b) => (b.schemaVersion = "1.0"))).toContain(
-      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4", "0.5"',
+      'schemaVersion: must be one of "0.1", "0.2", "0.3", "0.4", "0.5", "0.6"',
     );
   });
 

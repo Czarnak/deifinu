@@ -50,6 +50,7 @@ internal sealed record CompiledGraphicsExport(
     public IReadOnlyList<VciDiagnostic> ListDiagnostics { get; init; } = [];
     internal IReadOnlyList<VciDiagnostic> InventoryDiagnostics { get; init; } = [];
     internal IReadOnlyList<VciDiagnostic> RequiredGaps { get; init; } = [];
+    internal NativeFaceplateBundlePlan? Faceplates { get; init; }
     public bool OmitGraphicsIndex { get; init; }
     internal Func<CancellationToken, Task>? VerifyInputs { get; init; }
 

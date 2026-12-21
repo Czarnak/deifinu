@@ -23,7 +23,8 @@ internal static class NativeRdfDependencies
         IReadOnlyList<VciScreenPackage> selected,
         GraphicsIndex graphics,
         CompiledListIndex? lists,
-        Func<string, FaceplateEntry?> faceplate
+        Func<string, FaceplateEntry?> faceplate,
+        NativeFaceplateBundlePlan? plan = null
     )
     {
         if (selected.Count == 0)
@@ -79,6 +80,7 @@ internal static class NativeRdfDependencies
                 paths,
                 lookup,
                 faceplate,
+                plan,
                 name =>
                 {
                     var exact = screenNames[(scope, name)].Take(2).ToArray();
@@ -115,12 +117,63 @@ internal static class NativeRdfDependencies
             .ToArray();
     }
 
+    internal static (IReadOnlyList<VciDiagnostic> Gaps, NativeFaceplateBundlePlan Faceplates) ResolveForBundle(
+        IReadOnlyList<VciScreenPackage> packages,
+        IReadOnlyList<VciScreenPackage> selected,
+        CompiledGraphicsExport export,
+        FaceplateRegistry? registry
+    )
+    {
+        var snapshot = registry?.Snapshot();
+        var plan = new NativeFaceplateBundlePlan(token => snapshot?.Resolve(token));
+        var gaps = Resolve(packages, selected, export.Index, export.Lists, _ => null, plan).ToList();
+        if (plan.Entries.Any())
+            gaps.AddRange(plan.Verify(plan.Catalog(export), hash => snapshot?.GetDependencyEvidence(hash) ?? []));
+        return (gaps, plan);
+    }
+
+    internal static IReadOnlyList<VciDiagnostic> CheckCapture(
+        FaceplateEntry entry,
+        CompiledGraphicsExport export,
+        FaceplateRegistry? registry,
+        IReadOnlyList<FaceplateEntry>? staged,
+        out IReadOnlyList<FaceplateDependencyReference> requirements,
+        out FaceplateDependencyCatalog catalog
+    )
+    {
+        var snapshot = registry?.Snapshot();
+        var stagedTypes = (staged ?? []).ToLookup(item => item.ContainedType, StringComparer.Ordinal);
+        var plan = new NativeFaceplateBundlePlan(token =>
+            stagedTypes.Contains(token)
+                ? FaceplateResolution.Find(stagedTypes[token].ToArray(), token, null)
+                : snapshot?.Resolve(token)
+        );
+        var issues = new HashSet<VciDiagnostic>();
+        if (plan.Plan(entry, message => issues.Add(new("required-faceplate-link", entry.ContainedType, message))))
+        {
+            var walker = new Walker(
+                entry.ContainedType, [], [], new(export.Lists), _ => null, plan, _ => false, issues
+            );
+            walker.VisitEntry(entry, entry.ContainedType);
+        }
+        requirements = plan.Requirements(entry);
+        catalog = plan.Catalog(export);
+        foreach (var requirement in requirements)
+        {
+            if (catalog.Resolve(requirement) is null)
+                issues.Add(new("required-faceplate-dependency", entry.ContainedType, $"A {requirement.Kind} dependency is unavailable or ambiguous."));
+        }
+        return issues.OrderBy(issue => issue.Code, StringComparer.Ordinal)
+            .ThenBy(issue => issue.Message, StringComparer.Ordinal).ToArray();
+    }
+
     private sealed class Walker(
         string path,
         HashSet<string> graphicKeys,
         HashSet<string> graphicPaths,
         CompiledListLookup lists,
         Func<string, FaceplateEntry?> faceplate,
+        NativeFaceplateBundlePlan? plan,
         Func<string, bool> selectedScreen,
         HashSet<VciDiagnostic> issues
     )
@@ -128,6 +181,7 @@ internal static class NativeRdfDependencies
         private const string GraphicPrefix = "GraphicCollection.";
         private readonly HashSet<string> _visiting = new(StringComparer.Ordinal);
         private readonly HashSet<string> _visited = new(StringComparer.Ordinal);
+        private FaceplateEntry? _owner;
 
         public void VisitVci(YamlMappingNode node, YamlMappingNode? converters, string location)
         {
@@ -359,6 +413,11 @@ internal static class NativeRdfDependencies
                 && value.StartsWith(GraphicPrefix, StringComparison.Ordinal)
             )
             {
+                if (plan is not null && _owner is { } owner)
+                {
+                    plan.AddRequirement(owner, new(FaceplateDependencyKind.Graphic, value[GraphicPrefix.Length..]));
+                    return;
+                }
                 Gap(
                     "faceplate-dependency-recapture",
                     location,
@@ -400,7 +459,10 @@ internal static class NativeRdfDependencies
                     }
                     break;
                 case "ContainedType":
-                    VisitFaceplate(candidate, location, nested: true);
+                    if (plan is null)
+                        VisitFaceplate(candidate, location, nested: true);
+                    else
+                        Unknown(location, property);
                     break;
                 default:
                     Graphic(candidate, location, faceplateFiles);
@@ -410,21 +472,17 @@ internal static class NativeRdfDependencies
 
         private void VisitFaceplate(string? token, string location, bool nested)
         {
-            if (string.IsNullOrWhiteSpace(token) || faceplate(token) is not { } entry)
+            FaceplateEntry? entry = string.IsNullOrWhiteSpace(token)
+                ? null
+                : plan is null
+                    ? faceplate(token)
+                    : plan.Root(token, message => Gap("required-faceplate-link", location, message)).Entry;
+            if (entry is null)
             {
                 Gap(
                     "required-faceplate",
                     location,
                     $"Faceplate '{token}' is missing or ambiguous."
-                );
-                return;
-            }
-            if (!_visiting.Add(entry.ContentHash))
-            {
-                Gap(
-                    "unverified-dependency",
-                    location,
-                    $"Faceplate '{token}' has a cyclic dependency."
                 );
                 return;
             }
@@ -436,17 +494,39 @@ internal static class NativeRdfDependencies
                     $"Faceplate link '{token}' requires a validated nested capture."
                 );
             }
+            VisitEntry(entry, $"{location}/{token}");
+        }
+
+        public void VisitEntry(FaceplateEntry entry, string location)
+        {
+            if (!_visiting.Add(entry.ContentHash))
+            {
+                Gap(
+                    "unverified-dependency",
+                    location,
+                    $"Faceplate '{entry.ContainedType}' has a cyclic dependency."
+                );
+                return;
+            }
+            var enclosing = _owner;
             try
             {
                 if (!_visited.Add(entry.ContentHash))
                 {
                     return;
                 }
-                ReadFaceplate(entry, $"{location}/{token}");
+                _owner = entry;
+                ReadFaceplate(entry, location);
+                foreach (var child in plan?.Children(entry) ?? [])
+                {
+                    plan!.AddRequirement(entry, new(FaceplateDependencyKind.Faceplate, child.Entry.ContainedType));
+                    VisitEntry(child.Entry, $"{location}/{child.ItemId}/{child.Entry.ContainedType}");
+                }
             }
             finally
             {
                 _visiting.Remove(entry.ContentHash);
+                _owner = enclosing;
             }
         }
 
@@ -479,6 +559,12 @@ internal static class NativeRdfDependencies
                 {
                     VisitCompiledElement(element, files, location);
                 }
+                if (plan is not null)
+                {
+                    CheckNamedParts(JsonField(root, "faceplate"), location);
+                    foreach (var element in Array(JsonField(root, "screenItems")))
+                        CheckNamedParts(element, location);
+                }
                 foreach (var module in Array(JsonField(root, "scriptModules")))
                 {
                     CheckFaceplateScript(JsonText(JsonField(module, "globalSection")), location);
@@ -499,6 +585,29 @@ internal static class NativeRdfDependencies
             }
         }
 
+        private void CheckNamedParts(JsonElement owner, string location)
+        {
+            foreach (var part in Array(JsonField(owner, "parts")))
+            {
+                var events = JsonField(part, "events");
+                var dynamics = JsonField(part, "dynamics");
+                if (
+                    events.ValueKind == JsonValueKind.Object
+                    || Array(events).Any()
+                    || (dynamics.ValueKind == JsonValueKind.Object && dynamics.EnumerateObject().Any())
+                    || JsonText(JsonField(part, "type")) == "HmiFaceplateContainer"
+                )
+                {
+                    Gap(
+                        "required-faceplate-part",
+                        location,
+                        "A named faceplate part uses behavior that the viewer cannot replay."
+                    );
+                }
+                CheckNamedParts(part, location);
+            }
+        }
+
         private void VisitCompiledElement(
             JsonElement element,
             HashSet<string> files,
@@ -511,7 +620,7 @@ internal static class NativeRdfDependencies
             {
                 Graphic(JsonTarget(JsonField(props, property)), location, files);
             }
-            if (type == "HmiFaceplateContainer")
+            if (plan is null && type == "HmiFaceplateContainer")
             {
                 VisitFaceplate(JsonText(JsonField(props, "ContainedType")), location, nested: true);
             }
@@ -524,10 +633,11 @@ internal static class NativeRdfDependencies
             }
             if (
                 type == "HmiSymbolicIOField"
-                && JsonText(JsonField(props, "ResourceList")) is { Length: > 0 }
+                && JsonField(props, "ResourceList") is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) } resourceList
+                && JsonText(resourceList) != ""
             )
             {
-                RequireRecapture("Text", location);
+                CheckCompiledList(resourceList, "Text", location);
             }
 
             var dynamics = JsonField(element, "dynamics");
@@ -556,7 +666,7 @@ internal static class NativeRdfDependencies
             var dynamicType = JsonText(JsonField(binding.Value, "dynamicType"));
             if (dynamicType is "ResourceListDynamic" or "HmiResourceListDynamic")
             {
-                RequireRecapture(binding.Name, location);
+                CheckCompiledList(JsonField(JsonField(binding.Value, "resourceListDynamic"), "resourceList"), binding.Name, location);
                 return;
             }
             if (!IsTarget(type, binding.Name))
@@ -601,6 +711,43 @@ internal static class NativeRdfDependencies
                 }
             }
         }
+
+        private void CheckCompiledList(JsonElement value, string property, string location)
+        {
+            if (plan is null || _owner is not { } owner)
+            {
+                RequireRecapture(property, location);
+                return;
+            }
+            var kind = ListKind(property) == CompiledListKind.Graphic
+                ? FaceplateDependencyKind.GraphicList
+                : FaceplateDependencyKind.TextList;
+            var reference = value.ValueKind switch
+            {
+                JsonValueKind.String when JsonText(value) is { Length: > 0 } name => new FaceplateDependencyReference(kind, name),
+                JsonValueKind.Number when value.TryGetInt32(out var id) && id >= 0 => new(kind, ElementId: id),
+                JsonValueKind.Object when HasQualifiedListIdentity(value)
+                    && JsonId(value, "objectId") is { } objectId
+                    && JsonId(value, "elementId") is { } elementId => new(kind, ObjectId: objectId, ElementId: elementId),
+                _ => null,
+            };
+            if (reference is null)
+                Unknown(location, property);
+            else
+                plan.AddRequirement(owner, reference);
+        }
+
+        private static bool HasQualifiedListIdentity(JsonElement value) =>
+            JsonField(value, "detailId").ValueKind == JsonValueKind.Undefined
+            && MatchesOptionalNumber(value, "flags", 7)
+            && MatchesOptionalNumber(value, "systemId", 3);
+
+        private static bool MatchesOptionalNumber(JsonElement value, string name, int expected) =>
+            JsonField(value, name).ValueKind == JsonValueKind.Undefined || JsonId(value, name) == expected;
+
+        private static int? JsonId(JsonElement owner, string property) =>
+            JsonField(owner, property) is { ValueKind: JsonValueKind.Number } number
+                && number.TryGetInt32(out var id) && id >= 0 ? id : null;
 
         private void CheckFaceplateScript(string? script, string location)
         {

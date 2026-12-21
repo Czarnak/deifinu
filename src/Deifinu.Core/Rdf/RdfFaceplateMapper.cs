@@ -12,11 +12,29 @@ internal static class RdfFaceplateMapper
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    internal static JsonElement Map(RdfFaceplate faceplate, CancellationToken cancellationToken)
+    internal static JsonElement Map(
+        RdfFaceplate faceplate,
+        CancellationToken cancellationToken,
+        Func<RdfCompiledId, object?>? resolveReference = null,
+        Action<string>? addDiagnostic = null,
+        Func<RdfCompiledId, string?>? resolveFaceplate = null
+    )
     {
         cancellationToken.ThrowIfCancellationRequested();
         var compiledName = FaceplatePackage.ExpectedCompiledName(faceplate.Type, faceplate.Version)
             ?? throw new IOException("Definition lacks an exact type and version.");
+        if (faceplate.Visual is { } visual)
+        {
+            return MapNative(
+                faceplate,
+                visual,
+                compiledName,
+                resolveReference ?? MapReference,
+                resolveFaceplate,
+                addDiagnostic ?? (_ => { }),
+                cancellationToken
+            );
+        }
         var definition = JsonSerializer.SerializeToElement(
             new
             {
@@ -39,6 +57,217 @@ internal static class RdfFaceplateMapper
         cancellationToken.ThrowIfCancellationRequested();
         FaceplateDefinitionContract.Validate(definition);
         return definition;
+    }
+
+    private static JsonElement MapNative(
+        RdfFaceplate faceplate,
+        RdfCompiledFaceplateVisual visual,
+        string compiledName,
+        Func<RdfCompiledId, object?> resolveReference,
+        Func<RdfCompiledId, string?>? resolveFaceplate,
+        Action<string> addDiagnostic,
+        CancellationToken cancellationToken
+    )
+    {
+        var elements = new Dictionary<uint, Dictionary<string, object?>>();
+        foreach (var item in visual.Items)
+        {
+            elements.Add(item.ElementId, MapCompiledItem(item));
+        }
+        foreach (var part in visual.Parts)
+        {
+            var item = MapCompiledItem(part.Item);
+            item.Add("property", part.ParentPropertyId);
+            if (part.ParentPropertyName is { } name)
+            {
+                item.Add("propertyName", name);
+            }
+            elements.Add(part.Item.ElementId, item);
+        }
+        foreach (var part in visual.Parts)
+        {
+            var owner = elements[part.ParentItemId];
+            if (!owner.TryGetValue("parts", out var value))
+            {
+                value = new List<Dictionary<string, object?>>();
+                owner.Add("parts", value);
+            }
+            ((List<Dictionary<string, object?>>)value!).Add(elements[part.Item.ElementId]);
+        }
+
+        var result = new Dictionary<string, object?>
+        {
+            ["type"] = faceplate.Type,
+            ["version"] = faceplate.Version,
+            ["compiledName"] = compiledName,
+            ["faceplate"] = elements[visual.Items[0].ElementId],
+            ["screenItems"] = visual.Items.Skip(1).Select(item => elements[item.ElementId]).ToArray(),
+            ["unresolved"] = Array.Empty<string>(),
+        };
+        if (faceplate.InterfaceData is { } interfaceData)
+        {
+            RdfFaceplateInterfaceMapper.Map(interfaceData, result, resolveReference, cancellationToken);
+        }
+        if (faceplate.Dynamics is not null)
+        {
+            RdfFaceplateDynamicsMapper.Map(faceplate, elements, resolveReference, addDiagnostic, cancellationToken);
+        }
+        if (faceplate.Events is { } events && faceplate.ScriptModules is { } modules)
+        {
+            var scripts = RdfFaceplateScriptsMapper.Map(
+                events,
+                modules,
+                elements.Keys.ToHashSet(),
+                id => RdfFaceplatePropertyNames.TryGet(id, out var property) ? property : null,
+                addDiagnostic,
+                cancellationToken
+            );
+            result["scriptModules"] = scripts.Modules;
+            foreach (var (id, entries) in scripts.EventsByElementId)
+            {
+                elements[id]["events"] = entries;
+            }
+        }
+
+        var definition = JsonSerializer.SerializeToElement(result, DefinitionJson);
+        cancellationToken.ThrowIfCancellationRequested();
+        FaceplateDefinitionContract.Validate(definition);
+        return definition;
+
+        Dictionary<string, object?> MapCompiledItem(RdfCompiledScreenItem item)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var type = RdfFaceplatePropertyNames.ItemType(item.TypeId);
+            if (type is null)
+            {
+                addDiagnostic($"Unmapped compiled screen item type {item.TypeId} on element {item.ElementId}.");
+                type = "Unknown";
+            }
+            var properties = new Dictionary<string, object?>(StringComparer.Ordinal);
+            foreach (var property in item.Properties)
+            {
+                if (!RdfFaceplatePropertyNames.TryGet(property.Id, out var label))
+                {
+                    // This observed root flag is retained under the historical opaque key.
+                    if (item.TypeId != 20001 || property.Id != 4294900693)
+                    {
+                        addDiagnostic($"Unmapped compiled screen property {property.Id} on element {item.ElementId}.");
+                    }
+                    label = $"unnamedProperty_{property.Id}";
+                }
+                if (property.OptionalName is { } propertyName)
+                {
+                    label = propertyName;
+                }
+                if (!properties.TryAdd(label, MapCompiledProperty(item.ElementId, property)))
+                {
+                    throw new InvalidDataException($"Ambiguous compiled property {property.Id} on element {item.ElementId}.");
+                }
+            }
+
+            var element = new Dictionary<string, object?>
+            {
+                ["elementId"] = item.ElementId,
+                ["type"] = type,
+                ["properties"] = properties,
+            };
+            if (type == "Unknown")
+            {
+                element.Add("compiledTypeId", item.TypeId);
+            }
+            if (item.Flags != 0)
+            {
+                addDiagnostic($"Unsupported compiled screen flags {item.Flags} on element {item.ElementId}.");
+                element.Add("compiledFlags", item.Flags);
+            }
+            return element;
+        }
+
+        object? MapCompiledProperty(uint elementId, RdfCompiledScreenProperty property)
+        {
+            if (property.Id == 7049 && property.Value.Value is RdfFaceplateValue.Reference target)
+            {
+                if (resolveFaceplate?.Invoke(target.Id) is { } token)
+                {
+                    return token;
+                }
+                addDiagnostic($"Unresolved compiled child faceplate on element {elementId}.");
+                return MapReference(target.Id);
+            }
+
+            return MapCompiledValue(
+                property.Value,
+                reference =>
+                {
+                    if (reference.SystemId == 3)
+                    {
+                        return resolveReference(reference);
+                    }
+                    if (reference.Flags != 0 && reference.SystemId != 0)
+                    {
+                        addDiagnostic($"Unsupported compiled reference in property {property.Id} on element {elementId}.");
+                    }
+                    return MapReference(reference);
+                },
+                cancellationToken
+            );
+        }
+    }
+
+    internal static object? MapReference(RdfCompiledId id)
+    {
+        if (id.Flags == 0 || id.SystemId == 0)
+        {
+            return null;
+        }
+
+        var reference = new Dictionary<string, object?>
+        {
+            ["$type"] = "ChromID",
+            ["flags"] = id.Flags,
+        };
+        if (id.SystemId is { } systemId)
+        {
+            reference.Add("systemId", systemId);
+        }
+        if (id.ObjectId is { } objectId)
+        {
+            reference.Add("objectId", objectId);
+        }
+        if (id.ElementId is { } elementId)
+        {
+            reference.Add("elementId", elementId);
+        }
+        if (id.DetailId is { } detailId)
+        {
+            reference.Add("detailId", detailId);
+        }
+        return reference;
+    }
+
+    internal static object? MapCompiledValue(
+        RdfCompiledValue value,
+        Func<RdfCompiledId, object?> resolveReference,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return value.Value switch
+        {
+            RdfFaceplateValue.Reference reference => resolveReference(reference.Id),
+            RdfFaceplateValue.Array array => new Dictionary<string, object?>
+            {
+                ["$type"] = "ArrayOfAny",
+                ["item"] = array.Values.Select(item => item is RdfFaceplateValue.Reference reference
+                    ? resolveReference(reference.Id)
+                    : MapValue(item, cancellationToken)).ToArray(),
+            },
+            RdfFaceplateValue.Number number when value.Type == 10 && double.IsFinite(number.Value)
+                => (float)number.Value,
+            RdfFaceplateValue.Number number when !double.IsFinite(number.Value)
+                => throw new InvalidDataException("A compiled screen number is not finite."),
+            _ => MapValue(value.Value, cancellationToken),
+        };
     }
 
     private static object MapElement(
