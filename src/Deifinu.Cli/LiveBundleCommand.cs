@@ -10,13 +10,15 @@ namespace Deifinu.Cli;
 /// <summary>Exports screens from a running TIA Portal (read only), then writes the bundle.</summary>
 internal sealed class LiveBundleCommand(
     IWorkerConnectionFactory workers,
-    TextWriter output,
-    TextWriter error,
     TemporaryWorkspaceStore workspaces,
     VciCommands vci
 )
 {
-    public async Task<int> RunAsync(LiveOptions live, VciBundleOptions options)
+    public async Task<int> RunAsync(
+        LiveOptions live,
+        VciBundleOptions options,
+        VciBundleOutput result
+    )
     {
         using var client = new WorkerClient(workers);
         try
@@ -26,9 +28,25 @@ internal sealed class LiveBundleCommand(
             {
                 workspaces.RequireExternalOutputPath(keep);
             }
+            Func<CancellationToken, Task>? verifySelectedInput = null;
+            if (CompiledRdfAdapter.NativeBuild && options.CompiledPath is { } saved)
+            {
+                try
+                {
+                    verifySelectedInput = await VciSessionDocument.PinCompiledSelectionAsync(saved, default);
+                }
+                catch (Exception exception) when (IsFileError(exception) || exception is TimeoutException)
+                {
+                    return result.Fail(
+                        Failure,
+                        "compiled-selection-invalid",
+                        $"Error reading selected Saved compile: {exception.Message}"
+                    );
+                }
+            }
             var projectPath = live.ProjectPath
                 ?? await LiveTia.OpenProjectAsync(client, live.ProcessId);
-            output.WriteLine(
+            result.Progress.WriteLine(
                 $"Attaching to TIA Portal {live.ProcessId}. If TIA Portal asks whether to allow access, answer there."
             );
             var attached = await LiveTia.AttachAsync(client, live.ProcessId, projectPath);
@@ -43,19 +61,21 @@ internal sealed class LiveBundleCommand(
                 && matches.Length > 1
             )
             {
-                error.WriteLine(
+                return result.Fail(
+                    Failure,
+                    "live-device-ambiguous",
                     $"Error: '{live.Device}' identifies multiple attached HMI devices. Choose a unique station or software name for the compiled export."
                 );
-                return Failure;
             }
             var device = matches.FirstOrDefault();
             if (device is null)
             {
                 var devices = attached.Devices.Select(d => $"{d.DeviceName} ({d.SoftwareName})");
-                error.WriteLine(
+                return result.Fail(
+                    Failure,
+                    "live-device-missing",
                     $"Error: No WinCC Unified device or HMI software named '{live.Device}'. Devices: {string.Join(", ", devices)}."
                 );
-                return Failure;
             }
 
             using var scratch = live.KeepExport is null ? workspaces.Open() : null;
@@ -65,7 +85,7 @@ internal sealed class LiveBundleCommand(
             {
                 if (step.Message is { } message)
                 {
-                    output.WriteLine($"  {step.Done + 1}/{step.Total}: {message}");
+                    result.Progress.WriteLine($"  {step.Done + 1}/{step.Total}: {message}");
                 }
             });
             var export = await LiveVciExport.ExportAsync(
@@ -87,22 +107,21 @@ internal sealed class LiveBundleCommand(
             );
             foreach (var warning in attached.Warnings.Union(export.Warnings))
             {
-                error.WriteLine($"Warning: {warning}");
+                result.Warning($"Warning: {warning}");
             }
 
             if (export.RejectionMessage is { } rejection)
             {
-                error.WriteLine($"Error: {rejection}");
-                return Failure;
+                return result.Fail(Failure, "live-export-rejected", $"Error: {rejection}");
             }
 
             var count = export.ExportedScreens.Count;
-            output.WriteLine(
+            result.Progress.WriteLine(
                 $"Exported {count} screen{(count == 1 ? "" : "s")} of {export.DeviceName} ({export.SoftwareName})."
             );
             if (live.KeepExport is not null)
             {
-                output.WriteLine($"VCI workspace kept in {export.WorkspacePath}");
+                result.Progress.WriteLine($"VCI workspace kept in {export.WorkspacePath}");
             }
 
             var exported = export.ExportedScreens.ToHashSet(StringComparer.Ordinal);
@@ -121,18 +140,26 @@ internal sealed class LiveBundleCommand(
                     Selected = export.ConfirmedRoots,
                     Excluded = options.Excluded.Where(exported.Contains).ToArray(),
                 },
-                $"{export.DeviceName} ({export.SoftwareName}) in '{projectPath}'"
+                result,
+                $"{export.DeviceName} ({export.SoftwareName}) in '{projectPath}'",
+                verifySelectedInput
             );
         }
         catch (WorkerException exception)
         {
-            error.WriteLine($"Error ({exception.Code}): {exception.Message}");
-            return Failure;
+            return result.Fail(
+                Failure,
+                "live-worker-failed",
+                $"Error ({exception.Code}): {exception.Message}"
+            );
         }
         catch (Exception exception) when (IsFileError(exception))
         {
-            error.WriteLine($"Error exporting from TIA Portal: {exception.Message}");
-            return Failure;
+            return result.Fail(
+                Failure,
+                "live-export-failed",
+                $"Error exporting from TIA Portal: {exception.Message}"
+            );
         }
     }
 }

@@ -1,7 +1,10 @@
+using System.Text.Json;
 using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Core.Hosting;
+using Deifinu.Core.Rdf;
+using Deifinu.Rdf;
 using Deifinu.Tests.Core;
 using Xunit;
 
@@ -17,6 +20,8 @@ public sealed class CliLiveBundleTests : IDisposable
     private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
     private readonly List<HmiExportParams> _exports = [];
     private readonly HashSet<string> _noFiles = new(StringComparer.Ordinal);
+    private Action? _afterHmiExport;
+    private string _projectPath = Project;
     private bool _mainReferencesOther;
     private string ManagedRoot => Path.Combine(_root.FullName, "workspaces");
 
@@ -38,7 +43,7 @@ public sealed class CliLiveBundleTests : IDisposable
             new SessionAttachResult
             {
                 ProcessId = 42,
-                ProjectPath = Project,
+                ProjectPath = _projectPath,
                 Devices =
                 {
                     new LiveHmiDevice
@@ -94,6 +99,7 @@ public sealed class CliLiveBundleTests : IDisposable
                 parameters.Screens.Where(name => name is not "Main" and not "Other")
             );
             result.Manifest = WorkFolderManifest.Describe(parameters.WorkFolder);
+            _afterHmiExport?.Invoke();
             return result;
         };
     }
@@ -194,6 +200,58 @@ public sealed class CliLiveBundleTests : IDisposable
         Assert.Contains("No WinCC Unified device or HMI software named 'Nope'", _error.ToString());
         Assert.Contains("Panel_1 (HMI_RT_1)", _error.ToString());
         Assert.Empty(_exports);
+    }
+
+    [Fact]
+    public async Task LiveBundleJsonKeepsProgressOnStandardError()
+    {
+        var destination = Path.Combine(_root.FullName, "bundle");
+
+        var code = await Run(
+            "vci", "bundle", "--live", "--pid", "42", "--device", "HMI_RT_1", destination,
+            "--screen", "Main", "--vci-only", "--json"
+        );
+
+        Assert.Equal(0, code);
+        using var result = JsonDocument.Parse(_output.ToString());
+        Assert.Equal("success", result.RootElement.GetProperty("status").GetString());
+        Assert.Equal(destination, result.RootElement.GetProperty("destination").GetString());
+        Assert.Contains("Attaching to TIA Portal 42", _error.ToString());
+        Assert.Contains("Screen Main", _error.ToString());
+        Assert.Contains("Exported 1 screen", _error.ToString());
+    }
+
+    [NativeRdfFact]
+    public async Task LiveSavedChangeDuringVciExportStopsPublication()
+    {
+        _projectPath = Path.Combine(_root.FullName, "Project.ap21_1");
+        File.WriteAllText(_projectPath, "synthetic project");
+        var saved = Path.Combine(_root.FullName, "IM", "HMI", "I", "1", "Saved");
+        var catalog = Path.Combine(saved, RdfIdentification.CatalogPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(catalog)!);
+        // The pin must be checked before interpreting these bytes as a catalog.
+        File.WriteAllText(catalog, "before");
+        _afterHmiExport = () =>
+        {
+            var modified = File.GetLastWriteTimeUtc(catalog);
+            File.WriteAllText(catalog, "edited");
+            File.SetLastWriteTimeUtc(catalog, modified);
+        };
+        var destination = Path.Combine(_root.FullName, "bundle.deifinu");
+
+        var code = await Run(
+            "vci", "bundle", "--live", "--pid", "42", "--project", _projectPath,
+            "--device", "HMI_RT_1", destination, "--screen", "Main", "--compiled", saved,
+            "--zip", "--json"
+        );
+
+        Assert.Equal(1, code);
+        Assert.Single(_exports);
+        using var result = JsonDocument.Parse(_output.ToString());
+        Assert.Equal("failure", result.RootElement.GetProperty("status").GetString());
+        Assert.False(result.RootElement.TryGetProperty("destination", out _));
+        Assert.Contains("selected inputs changed", _error.ToString());
+        Assert.False(File.Exists(destination));
     }
 
     [Fact]
@@ -352,4 +410,13 @@ public sealed class CliLiveBundleTests : IDisposable
             _error,
             workspaces: new TemporaryWorkspaceStore(ManagedRoot)
         ).RunAsync(args);
+
+    private sealed class NativeRdfFactAttribute : FactAttribute
+    {
+        public NativeRdfFactAttribute()
+        {
+            if (!CompiledRdfAdapter.NativeBuild)
+                Skip = "Requires DeifinuNativeRdf=true.";
+        }
+    }
 }

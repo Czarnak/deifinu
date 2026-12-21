@@ -66,25 +66,39 @@ internal sealed class VciCommands(
         return workspace.Diagnostics.Count == 0 ? Success : Failure;
     }
 
-    public int WriteVciBundle(string workspacePath, VciBundleOptions options) =>
-        WriteVciBundle(() => VciSessionDocument.Read(workspacePath), options);
+    public int WriteVciBundle(
+        string workspacePath,
+        VciBundleOptions options,
+        VciBundleOutput result
+    ) => WriteVciBundle(() => VciSessionDocument.Read(workspacePath), options, result);
 
     public int WriteVciBundle(
         Func<VciSessionDocument> readWorkspace,
         VciBundleOptions options,
-        string? liveTarget = null
+        VciBundleOutput result,
+        string? liveTarget = null,
+        Func<CancellationToken, Task>? verifySelectedInput = null
     )
     {
         var native = CompiledRdfAdapter.NativeBuild;
         if (options.ConfirmUnverifiedCompiled && !native)
         {
-            error.WriteLine("--confirm-unverified-compiled requires the native RDF build.");
-            return UsageError;
+            return result.Fail(
+                UsageError,
+                "compiled-confirmation-unavailable",
+                "--confirm-unverified-compiled requires the native RDF build."
+            );
         }
 
         try
         {
             workspaces.RequireExternalOutputPath(options.Destination);
+            if (native && options.CompiledPath is { } inputPath && verifySelectedInput is null)
+            {
+                verifySelectedInput = VciSessionDocument.PinCompiledSelectionAsync(inputPath, default)
+                    .GetAwaiter()
+                    .GetResult();
+            }
             var document = readWorkspace();
             var selected =
                 options.Selected.Count > 0
@@ -102,19 +116,20 @@ internal sealed class VciCommands(
                     compiled = document.SelectLiveCompiledFolder(
                         saved,
                         native ? null : new Rdf2XmlDecoder(workspaces: workspaces)
-                    );
-                    output.WriteLine(
+                    ) with { VerifySelectedInput = verifySelectedInput };
+                    result.Progress.WriteLine(
                         $"Using the selected Saved folder '{compiled.InputPath}' for {liveTarget}."
                     );
                     warning = VciSessionDocument.CompiledFreshnessUnverified;
                 }
-                error.WriteLine($"Warning ({warning.Code}): {warning.Message}");
+                result.Warning($"Warning ({warning.Code}): {warning.Message}");
             }
             else if (options.CompiledPath is { } path)
             {
                 compiled = new(path, native ? null : new Rdf2XmlDecoder(workspaces: workspaces))
                 {
                     ConfirmUnverified = options.ConfirmUnverifiedCompiled,
+                    VerifySelectedInput = verifySelectedInput,
                 };
             }
             string destination;
@@ -141,40 +156,20 @@ internal sealed class VciCommands(
                 );
                 (destination, graphics) = (bundle.DirectoryPath, bundle.Graphics);
             }
-            output.WriteLine($"Bundle written to {destination}");
-            if (native && compiled is null)
-            {
-                output.WriteLine("Screen-only bundle. No Saved compile was selected.");
-            }
-            if (graphics is not null)
-            {
-                var skipped = graphics.Truncated
-                    ? $"at least {graphics.Skipped}"
-                    : $"{graphics.Skipped}";
-                output.WriteLine(
-                    $"Graphics: {graphics.Written} written, {graphics.Named} named, {graphics.Unnamed} unnamed, {skipped} skipped, {graphics.Diagnostics} diagnostics."
-                );
-                if (graphics.Identity is { } identity)
-                {
-                    output.WriteLine($"Compiled identity: {identity}");
-                }
-                if (graphics.Freshness is { } freshness)
-                {
-                    output.WriteLine($"Compiled freshness: {freshness}");
-                }
-            }
-            if (graphics?.Lists is { } lists)
-            {
-                output.WriteLine(
-                    $"Resource lists: {lists.TextLists} text, {lists.GraphicLists} graphic, {lists.Diagnostics} diagnostics."
-                );
-            }
-            return Success;
+            return result.Published(destination, graphics, screenOnlyMessage: native && compiled is null);
+        }
+        catch (VciIncompleteSelectionException exception)
+        {
+            return result.Fail(
+                Failure,
+                "compiled-dependencies-incomplete",
+                $"Error creating VCI bundle: {exception.Message}",
+                exception.RequiredGaps
+            );
         }
         catch (Exception exception) when (IsFileError(exception))
         {
-            error.WriteLine($"Error creating VCI bundle: {exception.Message}");
-            return Failure;
+            return result.Fail(Failure, "bundle-failed", $"Error creating VCI bundle: {exception.Message}");
         }
     }
 
@@ -197,7 +192,7 @@ internal sealed class VciCommands(
                         $"Resource lists: {lists.TextLists} text, {lists.GraphicLists} graphic."
                     );
                 }
-                output.WriteLine("Native faceplate capture is unavailable in this build.");
+                output.WriteLine("Use faceplates inspect to review compiled faceplate definitions.");
                 foreach (var diagnostic in graphics.Index.Diagnostics ?? [])
                 {
                     error.WriteLine($"Warning ({diagnostic.Code}): {diagnostic.Message}");

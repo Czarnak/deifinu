@@ -19,11 +19,11 @@ public sealed class CliApp
           deifinu-cli vci inventory <workspace> [--json]   Inspect an exported Unified VCI folder offline.
           deifinu-cli vci bundle <workspace> <destination> [--screen <name-or-relative-path>]...
               [--exclude <name-or-relative-path>]... [--registry <registry-directory>]
-              {CompiledBundleOptions} [--zip]
+              {CompiledBundleOptions} [--zip] [--json]
               Write an offline session bundle.
           deifinu-cli vci bundle --live --pid <process-id> [--project <path>] --device <name> <destination>
               [--screen <name>]... [--exclude <name>]... [--registry <registry-directory>]
-              [--compiled <Saved>] [--zip] [--keep-export <folder>]
+              [--compiled <Saved> | --vci-only] [--zip] [--json] [--keep-export <folder>]
               Export the device's screens from a running TIA Portal (read only), then write the bundle.
           deifinu-cli graphics probe <Saved>   Inspect a compiled Unified HMI device offline.
           deifinu-cli faceplates add <registry-directory> <capture-directory>
@@ -65,6 +65,8 @@ public sealed class CliApp
         VCI bundles include all screens by default. Use --screen to select specific screens.
         With --screen, use --exclude to omit automatically added screens.
         Use --zip with a new .deifinu file path. Folder export is the default.
+        Use --vci-only to explicitly bundle the VCI export alone.
+        With --json, the bundle command writes one result to stdout and progress to stderr.
         {CompiledBundleHelp}
         A live bundle exports the selected screens and the screens they show, plus tag tables and
         scripts. Use --compiled <Saved> to supply the selected device's {CompiledBundleResources}.
@@ -77,8 +79,8 @@ public sealed class CliApp
 
     private static string CompiledBundleOptions =>
         CompiledRdfAdapter.NativeBuild
-            ? "[--compiled <project-or-Saved>] [--confirm-unverified-compiled]"
-            : "[--compiled <project-or-Saved>]";
+            ? "[--compiled <project-or-Saved> | --vci-only] [--confirm-unverified-compiled]"
+            : "[--compiled <project-or-Saved> | --vci-only]";
 
     private static string CompiledBundleHelp =>
         CompiledRdfAdapter.NativeBuild
@@ -131,7 +133,7 @@ public sealed class CliApp
         _doctor = new(runDoctor, output);
         _worker = new(workers, output, error);
         _vci = new(output, error, store);
-        _liveBundle = new(workers, output, error, store, _vci);
+        _liveBundle = new(workers, store, _vci);
         _faceplates = new(output, error, store);
         _projectChanges = new(workers, output, error, input, store);
         _screenFiles = new(output, store);
@@ -156,10 +158,10 @@ public sealed class CliApp
                 return _vci.VciInventory(workspacePath, command.Json);
             case CliCommandKind.VciBundle
                 when command is { WorkspacePath: { } source, BundleOptions: { } options }:
-                return _vci.WriteVciBundle(source, options);
+                return _vci.WriteVciBundle(source, options, new(_output, _error, command.Json));
             case CliCommandKind.VciBundleLive
                 when command is { LiveOptions: { Device: { } } live, BundleOptions: { } options }:
-                return await _liveBundle.RunAsync(live, options);
+                return await _liveBundle.RunAsync(live, options, new(_output, _error, command.Json));
             case CliCommandKind.GraphicsProbe when command.CompiledPath is { } compiledPath:
                 return await _vci.GraphicsProbeAsync(compiledPath);
             case CliCommandKind.FaceplatesAdd
@@ -214,6 +216,19 @@ public sealed class CliApp
                 _output.WriteLine(Usage);
                 return Success;
             default:
+                if (
+                    args.Count > 2
+                    && args[0] == "vci"
+                    && args[1] == "bundle"
+                    && args.Contains("--json", StringComparer.Ordinal)
+                )
+                {
+                    return new VciBundleOutput(_output, _error, json: true).Fail(
+                        UsageError,
+                        "invalid-arguments",
+                        Usage
+                    );
+                }
                 _error.WriteLine(Usage);
                 return UsageError;
         }

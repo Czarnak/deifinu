@@ -108,6 +108,16 @@ public sealed class CliParserTests
         );
     }
 
+    [Fact]
+    public void GraphicsProbeRequiresACompiledFolder()
+    {
+        var command = CliParser.Parse(["graphics", "probe", "a compiled folder"]);
+
+        Assert.Equal(CliCommandKind.GraphicsProbe, command.Kind);
+        Assert.Equal("a compiled folder", command.CompiledPath);
+        Assert.Equal(CliCommandKind.Invalid, CliParser.Parse(["graphics", "probe", "--json"]).Kind);
+    }
+
     [Theory]
     [InlineData(true, "--confirm-unverified-compiled", "--compiled", "Device/Saved")]
     [InlineData(true, "--compiled", "Device/Saved", "--confirm-unverified-compiled")]
