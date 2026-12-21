@@ -95,6 +95,14 @@ public sealed class RdfCatalogFileTests
         Assert.Throws<InvalidDataException>(() => Parse(bytes));
     }
 
+    [Fact]
+    public void RejectsAnEnvelopeDirectoryLengthThatDisagreesWithItsBoundaries()
+    {
+        var bytes = Screen((new(274, 1), 0x06000010u, 32u));
+        Write(bytes, 21, 0x01010038u);
+        Assert.Throws<InvalidDataException>(() => Parse(bytes));
+    }
+
     private static RdfCatalogFile Parse(byte[] bytes) => RdfCatalogFile.Parse(bytes, new(CancellationToken.None));
 
     private static byte[] Screen(params (RdfCatalogKey Key, uint Layout, uint Value)[] children)

@@ -33,19 +33,23 @@ internal sealed class RdfCatalogFile
         // Byte 13 varies between saved builds. The remaining fields identify the observed envelope.
         header.Skip(1);
         if (header.ReadBytes(3).Span.IndexOfAnyExcept((byte)0) >= 0
-            || header.ReadUInt32() != 35
-            || header.ReadUInt32() is not (0x01010020 or 0x01010038))
+            || header.ReadUInt32() != 35)
             throw new InvalidDataException("RDF file uses an unsupported directory layout.");
 
+        var directoryLayoutOffset = header.Position;
+        var directoryLayout = header.ReadUInt32();
         var declaredContentLength = header.ReadUInt32();
-        if (header.ReadUInt64() != 0)
+        if (directoryLayout >> 16 != 0x0101 || header.ReadUInt64() != 0)
             throw new InvalidDataException("RDF file uses an unsupported directory layout.");
         if (declaredContentLength > data.Length - FileHeaderSize)
             throw new InvalidDataException("RDF content length exceeds the file bounds.");
+        var recordStart = data.Length - (int)declaredContentLength;
+        if ((directoryLayout & 0xffff) != recordStart - directoryLayoutOffset)
+            throw new InvalidDataException("RDF directory bounds disagree with the declared layout.");
 
         var remainingEntries = RdfReadBudget.MaxTableEntries;
         var records = ReadDirectory(
-            data, FileHeaderSize, data.Length, data.Length - (int)declaredContentLength, budget,
+            data, FileHeaderSize, data.Length, recordStart, budget,
             parentCatalogId: null, ref remainingEntries
         );
         return new(records);
@@ -125,12 +129,14 @@ internal sealed class RdfCatalogFile
             (null, 26) => layout == 0x0418001d,
             (null, 27 or 29) => layout == 0x0318001d,
             (null, 273 or 512) => layout >> 16 == 0x0101,
+            (null, 514 or 521) => layout == 0x02180014,
             (273, 274 or 288) => layout == 0x06000010,
             (273, 275) => layout == 0x0b000010,
             (273, 276) => layout == 0x03000010,
             (273, 277) => layout == 0x01000010,
             (273, 293) => layout == 0x04000010,
             (512, 517) => layout == 0x03180014,
+            (512, 513 or 520) => layout == 0x02180014,
             _ => false,
         };
 }

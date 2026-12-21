@@ -295,7 +295,7 @@ public sealed class NativeRdfSelectionTests : IDisposable
             """
         );
 
-    private static byte[] Catalog(string imageName)
+    internal static byte[] Catalog(string imageName)
     {
         var objects = Bytes(writer =>
         {
@@ -315,8 +315,9 @@ public sealed class NativeRdfSelectionTests : IDisposable
         return Bytes(writer =>
         {
             writer.Write(
-                Convert.FromHexString("52444600150002010a09000000030000002300000038000101")
+                Convert.FromHexString("52444600150002010a090000000300000023000000")
             );
+            writer.Write(0x01010000u | (uint)(16 + directoryLength));
             writer.Write(2 * recordHeader + objects.Length + elements.Length);
             writer.Write(0L);
             writer.Write(2);

@@ -43,5 +43,7 @@ internal sealed record RdfListEntry(
     double? From = null,
     double? To = null,
     IReadOnlyDictionary<string, string>? Text = null,
-    string? Graphic = null
+    string? Graphic = null,
+    int? GraphicId = null,
+    int? GraphicCollectionId = null
 );
