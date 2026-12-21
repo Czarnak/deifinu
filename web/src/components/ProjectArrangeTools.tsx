@@ -1,16 +1,20 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenView } from "../generated/types";
+import {
+  AlignBottomIcon, AlignCenterXIcon, AlignCenterYIcon, AlignLeftIcon, AlignRightIcon, AlignTopIcon,
+  BringForwardIcon, BringFrontIcon, CopyIcon, GroupIcon, PasteIcon, SendBackIcon, SendBackwardIcon, UngroupIcon,
+} from "./Icons";
 import type { CanvasAlignment, EditorItemTarget } from "./projectCanvasGeometry";
 import { canArrangeObject, type EditorObject } from "./ProjectObjectTools";
 
-const alignments: readonly { value: CanvasAlignment; label: string }[] = [
-  { value: "left", label: "Align left" },
-  { value: "center-x", label: "Align horizontal centers" },
-  { value: "right", label: "Align right" },
-  { value: "top", label: "Align top" },
-  { value: "center-y", label: "Align vertical centers" },
-  { value: "bottom", label: "Align bottom" },
+const alignments: readonly { value: CanvasAlignment; label: string; icon: ReactNode }[] = [
+  { value: "left", label: "Align left", icon: <AlignLeftIcon size={15} /> },
+  { value: "center-x", label: "Align horizontal centers", icon: <AlignCenterXIcon size={15} /> },
+  { value: "right", label: "Align right", icon: <AlignRightIcon size={15} /> },
+  { value: "top", label: "Align top", icon: <AlignTopIcon size={15} /> },
+  { value: "center-y", label: "Align vertical centers", icon: <AlignCenterYIcon size={15} /> },
+  { value: "bottom", label: "Align bottom", icon: <AlignBottomIcon size={15} /> },
 ];
 
 interface ArrangeProps {
@@ -80,52 +84,95 @@ export function ProjectArrangeTools({
   }
 
   return (
-    <details className="project-editor__arrange">
-      <summary>Arrange</summary>
-      {first && <p className="muted">Alignment reference: {first.node.name}</p>}
-      <div className="project-editor__screen-actions" aria-label="Alignment">
-        {alignments.map(({ value, label }) => (
-          <button type="button" key={value} disabled={disabled || !canArrangeSelection || selected.length < 2}
-            onClick={() => onAlign(value)}>{label}</button>
-        ))}
-      </div>
-      <div className="project-editor__screen-actions">
-        <button type="button" disabled={disabled || !canArrangeSelection || position < 0 || position >= siblings.length - 1}
-          onClick={() => order(siblings.length - 1)}>Bring to front</button>
-        <button type="button" disabled={disabled || !canArrangeSelection || position < 0 || position >= siblings.length - 1}
-          onClick={() => order(position + 1)}>Bring forward</button>
-        <button type="button" disabled={disabled || !canArrangeSelection || position <= 0}
-          onClick={() => order(position - 1)}>Send backward</button>
-        <button type="button" disabled={disabled || !canArrangeSelection || position <= 0}
-          onClick={() => order(0)}>Send to back</button>
-        <button type="button" disabled={disabled || !canArrangeSelection || !canGroup} onClick={group}>Group selected</button>
-        <button type="button" disabled={disabled || !canArrangeSelection || one?.node.kind !== "group"} onClick={() => {
-          if (one) onEdit([{ op: "ungroupItem", ...one.target }],
-            () => onSelect(one.node.children.map(({ name }) => ({ item: name, layer: one.target.layer }))));
-        }}>Ungroup</button>
-      </div>
-      <div className="project-editor__screen-actions">
-        <button type="button" disabled={disabled || !canArrangeSelection} onClick={onCopy}>Copy selected</button>
-        <button type="button" disabled={disabled || !canPaste || !layer} onClick={() => onPaste(layerName)}>Paste into layer</button>
-        {clipboardCount > 0 && <span className="muted" role="status">{clipboardCount} copied</span>}
-      </div>
-      {layer && (
-        <div className="project-editor__fields">
-          <label>Target layer <select value={layerName} disabled={disabled} onChange={(event) => setChosenLayer(event.currentTarget.value)}>
-            {layers.map(({ name }) => <option key={name}>{name}</option>)}
-          </select></label>
-          <label>Visible <input type="checkbox" checked={String(layer.properties.Visible).toLowerCase() !== "false"}
-            disabled={disabled} onChange={(event) => onEdit([{
-              op: "setLayerVisibility", layer: layerName, visible: event.currentTarget.checked,
-            }])} /></label>
-          <button type="button" disabled={disabled || !canArrangeSelection || !canMoveLayer} onClick={moveToLayer}>Move selected to layer</button>
+    <div className="project-arrange" aria-label="Arrange">
+      <div className="project-arrange__section">
+        <h4>Align</h4>
+        {first && selected.length > 1 && <p className="muted project-arrange__note">Reference: {first.node.name}</p>}
+        <div className="project-arrange__icon-row" role="group" aria-label="Alignment">
+          {alignments.map(({ value, label, icon }) => (
+            <button type="button" key={value} className="btn-secondary btn-icon" aria-label={label} title={label}
+              disabled={disabled || !canArrangeSelection || selected.length < 2}
+              onClick={() => onAlign(value)}>
+              {icon}
+            </button>
+          ))}
         </div>
-      )}
-      <form className="project-editor__fields" onSubmit={createLayer}>
-        <label>Layer number <input key={free} name="index" type="number" min={0} max={31} step={1} required
-          defaultValue={free} disabled={disabled || free === undefined} /></label>
-        <button type="submit" disabled={disabled || free === undefined}>Create layer</button>
-      </form>
-    </details>
+      </div>
+
+      <div className="project-arrange__section">
+        <h4>Order &amp; Group</h4>
+        <div className="project-arrange__icon-row" role="group" aria-label="Stacking order">
+          <button type="button" className="btn-secondary btn-icon" aria-label="Bring to front" title="Bring to front"
+            disabled={disabled || !canArrangeSelection || position < 0 || position >= siblings.length - 1}
+            onClick={() => order(siblings.length - 1)}>
+            <BringFrontIcon size={15} />
+          </button>
+          <button type="button" className="btn-secondary btn-icon" aria-label="Bring forward" title="Bring forward"
+            disabled={disabled || !canArrangeSelection || position < 0 || position >= siblings.length - 1}
+            onClick={() => order(position + 1)}>
+            <BringForwardIcon size={15} />
+          </button>
+          <button type="button" className="btn-secondary btn-icon" aria-label="Send backward" title="Send backward"
+            disabled={disabled || !canArrangeSelection || position <= 0}
+            onClick={() => order(position - 1)}>
+            <SendBackwardIcon size={15} />
+          </button>
+          <button type="button" className="btn-secondary btn-icon" aria-label="Send to back" title="Send to back"
+            disabled={disabled || !canArrangeSelection || position <= 0}
+            onClick={() => order(0)}>
+            <SendBackIcon size={15} />
+          </button>
+          <button type="button" className="btn-secondary btn-icon" aria-label="Group selected" title="Group selected"
+            disabled={disabled || !canArrangeSelection || !canGroup} onClick={group}>
+            <GroupIcon size={15} />
+          </button>
+          <button type="button" className="btn-secondary btn-icon" aria-label="Ungroup" title="Ungroup"
+            disabled={disabled || !canArrangeSelection || one?.node.kind !== "group"} onClick={() => {
+              if (one) onEdit([{ op: "ungroupItem", ...one.target }],
+                () => onSelect(one.node.children.map(({ name }) => ({ item: name, layer: one.target.layer }))));
+            }}>
+            <UngroupIcon size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div className="project-arrange__section">
+        <h4>Clipboard</h4>
+        <div className="project-editor__screen-actions">
+          <button type="button" className="btn-secondary" disabled={disabled || !canArrangeSelection} onClick={onCopy}>
+            <CopyIcon size={14} />
+            Copy selected
+          </button>
+          <button type="button" className="btn-secondary" disabled={disabled || !canPaste || !layer} onClick={() => onPaste(layerName)}>
+            <PasteIcon size={14} />
+            Paste into layer
+          </button>
+          {clipboardCount > 0 && <span className="muted" role="status">{clipboardCount} copied</span>}
+        </div>
+      </div>
+
+      <div className="project-arrange__section">
+        <h4>Layers</h4>
+        {layer && (
+          <div className="project-editor__fields">
+            <label>Target layer <select value={layerName} disabled={disabled} onChange={(event) => setChosenLayer(event.currentTarget.value)}>
+              {layers.map(({ name }) => <option key={name}>{name}</option>)}
+            </select></label>
+            <label className="project-editor__checkbox"><input type="checkbox" checked={String(layer.properties.Visible).toLowerCase() !== "false"}
+              disabled={disabled} onChange={(event) => onEdit([{
+                op: "setLayerVisibility", layer: layerName, visible: event.currentTarget.checked,
+              }])} /> Layer visible</label>
+            <button type="button" className="btn-secondary" disabled={disabled || !canArrangeSelection || !canMoveLayer} onClick={moveToLayer}>
+              Move selected to layer
+            </button>
+          </div>
+        )}
+        <form className="project-editor__inline-form" onSubmit={createLayer}>
+          <label>New layer # <input key={free} name="index" type="number" min={0} max={31} step={1} required
+            defaultValue={free} disabled={disabled || free === undefined} /></label>
+          <button type="submit" className="btn-secondary" disabled={disabled || free === undefined}>Create layer</button>
+        </form>
+      </div>
+    </div>
   );
 }

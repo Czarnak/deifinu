@@ -121,7 +121,7 @@ function Resources({ coverage }: { coverage: BundleResourceCoverage }) {
 function Report({ inventory }: { inventory: BundleInventory }) {
   const { resources, faceplates } = inventory;
   return (
-    <>
+    <div className="bundle-report">
       {faceplates !== null && (
         <section aria-labelledby="faceplate-coverage-heading">
           <h2 id="faceplate-coverage-heading">Faceplate coverage</h2>
@@ -150,7 +150,7 @@ function Report({ inventory }: { inventory: BundleInventory }) {
         </section>
       )}
       {resources !== null && <Resources coverage={resources} />}
-    </>
+    </div>
   );
 }
 
@@ -171,7 +171,7 @@ export function BundleView({ state, desktopProduced = false, persistScriptDecisi
   return (
     <>
       {/* Always in the page, so screen readers announce changes to it. */}
-      <p role="status" className="muted">
+      <p role="status" className="muted bundle-status">
         {statusMessage(state)}
       </p>
       {state.status === "error" && (

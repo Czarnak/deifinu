@@ -6,6 +6,7 @@ import {
 } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
 import { strings } from "../strings";
+import { EditIcon, EyeIcon, LayersIcon, SlidersIcon } from "./Icons";
 
 const text = strings.open;
 
@@ -57,25 +58,39 @@ export function OpenBundle({ onOpen, onExample, onArchive, welcome = false }: Op
   };
 
   return (
-    <section aria-labelledby="open-heading">
-      <h2 id="open-heading">{welcome ? text.welcomeHeading : text.heading}</h2>
-      {welcome && <p>{text.welcome}</p>}
+    <section
+      className={welcome ? "open-bundle open-bundle--welcome" : "open-bundle open-bundle--compact"}
+      aria-labelledby="open-heading"
+    >
+      {welcome ? (
+        <div className="open-bundle__hero-header">
+          <h2 id="open-heading">{text.welcomeHeading}</h2>
+          <p>{text.welcome}</p>
+        </div>
+      ) : (
+        <h2 id="open-heading">{text.heading}</h2>
+      )}
       <div
         className={isDragging ? "drop-zone is-dragging" : "drop-zone"}
         onDragOver={dragOver}
         onDragLeave={dragLeave}
         onDrop={drop}
       >
-        <button type="button" onClick={() => input.current?.click()}>
-          {text.button}
-        </button>
-        <button type="button" onClick={() => archiveInput.current?.click()}>
-          {text.archiveButton}
-        </button>
-        <button type="button" onClick={onExample}>
-          {text.exampleButton}
-        </button>
-        <p>{text.dropHint}</p>
+        {welcome && (
+          <div className="drop-zone__icon" aria-hidden="true">
+            <LayersIcon size={22} />
+          </div>
+        )}
+        <div className="drop-zone__actions">
+          <button type="button" onClick={() => input.current?.click()}>{text.button}</button>
+          <button type="button" className="btn-secondary" onClick={() => archiveInput.current?.click()}>
+            {text.archiveButton}
+          </button>
+          <button type="button" className="btn-secondary" onClick={onExample}>
+            {text.exampleButton}
+          </button>
+        </div>
+        <p className="drop-zone__hint">{text.dropHint}</p>
         <input
           ref={input}
           type="file"
@@ -102,6 +117,31 @@ export function OpenBundle({ onOpen, onExample, onArchive, welcome = false }: Op
           }}
         />
       </div>
+      {welcome && (
+        <div className="open-bundle__features" aria-label="Capabilities">
+          <div className="open-bundle__feature">
+            <span className="open-bundle__feature-icon" aria-hidden="true">
+              <EyeIcon size={16} />
+            </span>
+            <h3>Inspect screens</h3>
+            <p>Render exported screens, faceplates, layers, and object properties offline without TIA Portal.</p>
+          </div>
+          <div className="open-bundle__feature">
+            <span className="open-bundle__feature-icon" aria-hidden="true">
+              <SlidersIcon size={16} />
+            </span>
+            <h3>Simulate tags &amp; scenarios</h3>
+            <p>Edit live tag values, replay scenarios, inspect bindings, and verify dynamic responses.</p>
+          </div>
+          <div className="open-bundle__feature">
+            <span className="open-bundle__feature-icon" aria-hidden="true">
+              <EditIcon size={16} />
+            </span>
+            <h3>Design in Screen editor</h3>
+            <p>Drag and drop components from a visual toolbox, bind tags, and export editable projects.</p>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
