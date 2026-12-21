@@ -19,7 +19,10 @@ internal enum RdfDiagnosticSeverity
     Error,
 }
 
-internal sealed record RdfReadRequest(string InputPath, RdfFeature Feature);
+internal sealed record RdfReadRequest(string InputPath, RdfFeature Feature)
+{
+    public RdfReadBudget? Budget { get; init; }
+}
 
 internal sealed record RdfDiagnostic(
     RdfDiagnosticSeverity Severity,
@@ -50,4 +53,16 @@ internal sealed record RdfDeviceIdentity(
     DateTimeOffset? CompiledAt,
     IReadOnlyDictionary<int, string>? Screens = null,
     int? GraphicCollectionId = null
-);
+)
+{
+    public string? ProjectName { get; init; }
+    public Guid? ProjectId { get; init; }
+    public string? SoftwareName { get; init; }
+    public string? StationName { get; init; }
+    public string? DeviceType { get; init; }
+    public bool HasUnsavedCompile { get; init; }
+    public IReadOnlyDictionary<
+        (int CollectionId, int ElementId),
+        string
+    > ElementNames { get; init; } = new Dictionary<(int, int), string>();
+}

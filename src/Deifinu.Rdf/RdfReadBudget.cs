@@ -16,6 +16,8 @@ internal sealed class RdfReadBudget(CancellationToken cancellationToken)
 
     private readonly long startedAt = Stopwatch.GetTimestamp();
     private long bytesReserved;
+    internal Action<string, ReadOnlyMemory<byte>>? VerifyRead { get; set; }
+    internal Action<string>? VerifyMissing { get; set; }
 
     internal void Check()
     {
@@ -81,6 +83,8 @@ internal sealed class RdfReadBudget(CancellationToken cancellationToken)
         Check();
         if (stream.Length != length)
             throw new InvalidDataException("RDF input changed while it was being read.");
+        VerifyRead?.Invoke(path, bytes);
+        Check();
         return bytes;
     }
 }
