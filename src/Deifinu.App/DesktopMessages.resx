@@ -237,7 +237,7 @@
     <value>Choose screens before exporting a bundle.</value>
   </data>
   <data name="VciCompiledSelectionChanged" xml:space="preserve">
-    <value>The selected compiled folder changed during this export. Review the selection and try again.</value>
+    <value>The selected compiled folder changed during this request. Review the selection and try again.</value>
   </data>
   <data name="VciFileEncodingInvalid" xml:space="preserve">
     <value>The VCI session file encoding must be text or base64.</value>

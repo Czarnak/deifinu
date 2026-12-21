@@ -157,9 +157,12 @@ internal sealed partial class VciSessionBridge(
             () =>
             {
                 var workspaceId = RequireId(RequireParams(request.Params), "workspaceId");
+                VciSessionDocument queuedWorkspace;
+                CompiledFolderSelection? queuedFolder;
                 lock (_gate)
                 {
-                    GetWorkspace(workspaceId);
+                    queuedWorkspace = GetWorkspace(workspaceId);
+                    queuedFolder = _compiledFolder;
                     RequireCurrentLiveTarget();
                 }
                 var folder = PickSavedFolder();
@@ -169,6 +172,10 @@ internal sealed partial class VciSessionBridge(
                     RequireCurrentLiveTarget();
                     if (folder is not null)
                     {
+                        if (!ReferenceEquals(workspace, queuedWorkspace))
+                            throw Invalid(DesktopText.Get("SelectedVciWorkspaceUnavailable"));
+                        if (!ReferenceEquals(_compiledFolder, queuedFolder))
+                            throw Invalid(DesktopText.Get("VciCompiledSelectionChanged"));
                         var requestedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
                         var inputPath = workspace.IsLive
                             ? ResolveLiveCompiledFolder(workspace, requestedPath).InputPath
