@@ -498,6 +498,8 @@ internal sealed record NativeRdfSelection(
             {
                 RdfIdentification.DownloadTaskPath,
                 RdfIdentification.CompileTimestampPath,
+                RdfListLibrary.TextPath,
+                RdfListLibrary.GraphicPath,
             }
         )
         {
@@ -512,6 +514,7 @@ internal sealed record NativeRdfSelection(
             {
                 ("screens", "screen_*.rdf"),
                 ("graphics", "imageLibrary_*.rdf"),
+                ("general", RdfTextResources.SearchPattern),
             }
         )
         {

@@ -1,0 +1,716 @@
+using System.Globalization;
+using System.Text.Json;
+using Deifinu.Core.Faceplates;
+using Deifinu.Core.Graphics;
+using YamlDotNet.Core;
+using YamlDotNet.RepresentationModel;
+
+namespace Deifinu.Core.Vci;
+
+/// <summary>Finds required gaps independently of the Saved device's inventory diagnostics.</summary>
+internal static class NativeRdfDependencies
+{
+    public static IReadOnlyList<VciDiagnostic> Resolve(
+        IReadOnlyList<VciScreenPackage> packages,
+        IReadOnlyList<VciScreenPackage> selected,
+        GraphicsIndex graphics,
+        CompiledListIndex? lists,
+        FaceplateRegistry? registry = null
+    ) => Resolve(packages, selected, graphics, lists, token => registry?.Resolve(token).Entry);
+
+    internal static IReadOnlyList<VciDiagnostic> Resolve(
+        IReadOnlyList<VciScreenPackage> packages,
+        IReadOnlyList<VciScreenPackage> selected,
+        GraphicsIndex graphics,
+        CompiledListIndex? lists,
+        Func<string, FaceplateEntry?> faceplate
+    )
+    {
+        if (selected.Count == 0)
+        {
+            return [];
+        }
+
+        var catalog = VciScreenDependencyResolver.Resolve(packages);
+        var byPath = catalog.ToDictionary(screen => screen.Path, StringComparer.OrdinalIgnoreCase);
+        var chosen = selected
+            .Select(package => package.Screen.Path)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var screenNames = packages
+            .Where(package => byPath.ContainsKey(package.Screen.Path))
+            .ToLookup(package =>
+                (
+                    VciScreenDependencyResolver.Scope(package).ToUpperInvariant(),
+                    byPath[package.Screen.Path].Name
+                )
+            );
+
+        var issues = new HashSet<VciDiagnostic>();
+        var keys = graphics
+            .Graphics.Select(entry => CompiledGraphicsExport.GraphicKey(entry.Id, entry.Name))
+            .GroupBy(key => key, StringComparer.Ordinal)
+            .Where(group => !group.Skip(1).Any())
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        keys.ExceptWith(
+            (graphics.Diagnostics ?? [])
+                .Where(issue => issue.Code == "graphic-name-conflict")
+                .Select(issue => issue.Name)
+                .OfType<string>()
+        );
+        var paths = graphics.Graphics.Select(entry => entry.File).ToHashSet(StringComparer.Ordinal);
+        var lookup = new CompiledListLookup(lists);
+        foreach (var package in selected)
+        {
+            var path = package.Screen.Path;
+            if (
+                !byPath.TryGetValue(path, out var screen)
+                || VciSourceReader.ScreenRoot(package.Screen) is not { } root
+            )
+            {
+                issues.Add(new("required-screen", path, "The selected screen is unreadable."));
+                continue;
+            }
+
+            var scope = VciScreenDependencyResolver.Scope(package).ToUpperInvariant();
+            var walker = new Walker(
+                path,
+                keys,
+                paths,
+                lookup,
+                faceplate,
+                name =>
+                {
+                    var exact = screenNames[(scope, name)].Take(2).ToArray();
+                    return exact.Length == 1 && chosen.Contains(exact[0].Screen.Path);
+                },
+                issues
+            );
+            foreach (var diagnostic in screen.Diagnostics)
+            {
+                issues.Add(new("required-screen", path, diagnostic));
+            }
+            foreach (
+                var dependency in screen.Dependencies.Where(link => !chosen.Contains(link.Path))
+            )
+            {
+                issues.Add(
+                    new(
+                        "required-screen",
+                        path,
+                        $"{dependency.Reason} requires '{dependency.Path}'."
+                    )
+                );
+            }
+            walker.VisitVci(
+                root.Screen,
+                VciSourceReader.Mapping(root.Screen, "ValueConverters"),
+                root.Name
+            );
+        }
+        return issues
+            .OrderBy(issue => issue.Path, StringComparer.Ordinal)
+            .ThenBy(issue => issue.Code, StringComparer.Ordinal)
+            .ThenBy(issue => issue.Message, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private sealed class Walker(
+        string path,
+        HashSet<string> graphicKeys,
+        HashSet<string> graphicPaths,
+        CompiledListLookup lists,
+        Func<string, FaceplateEntry?> faceplate,
+        Func<string, bool> selectedScreen,
+        HashSet<VciDiagnostic> issues
+    )
+    {
+        private const string GraphicPrefix = "GraphicCollection.";
+        private readonly HashSet<string> _visiting = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _visited = new(StringComparer.Ordinal);
+
+        public void VisitVci(YamlMappingNode node, YamlMappingNode? converters, string location)
+        {
+            foreach (var graphicProperty in new[] { "Graphic", "AlternateGraphic" })
+            {
+                if (TryVciTarget(Field(node, graphicProperty), graphicProperty, out var graphic))
+                {
+                    Graphic(graphic, location);
+                }
+                else
+                {
+                    Unknown(location, graphicProperty);
+                }
+            }
+            var type = Read(node, "ObjectType");
+            if (type == "HmiSymbolicIOField" && Field(node, "ResourceList") is { } reference)
+            {
+                CheckVciList(reference, "Text", location, optional: true);
+            }
+            if (type == "HmiFaceplateContainer")
+            {
+                VisitFaceplate(Read(node, "ContainedType"), location, nested: false);
+            }
+
+            foreach (var (key, value) in Children(VciSourceReader.Mapping(node, "Dynamics")))
+            {
+                if (value is not YamlMappingNode definition)
+                {
+                    continue;
+                }
+                var name = Read(definition, "Property")?.TrimStart('.')
+                    ?? (key as YamlScalarNode)?.Value;
+                if (name is null)
+                {
+                    continue;
+                }
+                var binding = Read(definition, "ObjectType");
+                if (binding == "HmiResourceListDynamic")
+                {
+                    CheckVciList(Field(definition, "ResourceList"), name, location);
+                }
+                else if (IsTarget(type, name))
+                {
+                    foreach (
+                        var candidate in VciTargets(definition, converters, binding, location, name)
+                    )
+                    {
+                        CheckTarget(name, candidate, location, faceplateFiles: null);
+                    }
+                }
+            }
+
+            foreach (var group in new[] { "Layers", "Items" })
+            {
+                foreach (var (childKey, child) in Children(VciSourceReader.Mapping(node, group)))
+                {
+                    if (child is YamlMappingNode item)
+                    {
+                        VisitVci(
+                            item,
+                            converters,
+                            $"{location}/{(childKey as YamlScalarNode)?.Value}"
+                        );
+                    }
+                    else
+                    {
+                        Gap("unverified-dependency", location, $"A {group} entry is unreadable.");
+                    }
+                }
+            }
+        }
+
+        private IEnumerable<string> VciTargets(
+            YamlMappingNode definition,
+            YamlMappingNode? converters,
+            string? type,
+            string location,
+            string property
+        )
+        {
+            if (type == "HmiFlashingDynamic")
+            {
+                var first = Field(definition, "Value");
+                var alternate = Field(definition, "AlternateValue");
+                foreach (var value in new[] { first, alternate })
+                {
+                    if (!TryVciTarget(value, property, out var candidate))
+                    {
+                        Unknown(location, property);
+                    }
+                    else if (!string.IsNullOrEmpty(candidate))
+                    {
+                        yield return candidate;
+                    }
+                }
+                yield break;
+            }
+
+            var converter = Field(definition, "ValueConverter") switch
+            {
+                YamlMappingNode inline => inline,
+                YamlScalarNode { Value: { } reference } => VciSourceReader.Mapping(
+                    converters,
+                    reference
+                ),
+                _ => null,
+            };
+            if (type is not ("HmiTagDynamic" or "HmiExpressionDynamic") || converter is null)
+            {
+                Unknown(location, property);
+                yield break;
+            }
+            if (
+                VciSourceReader.Property(converter, "Expression") is not null
+                || VciSourceReader.Mapping(converter, "Entries") is not { } entries
+            )
+            {
+                Unknown(location, property);
+                yield break;
+            }
+
+            foreach (
+                var value in entries
+                    .Children.Values.SelectMany(row =>
+                        new[]
+                        {
+                            Field(row as YamlMappingNode, "Value"),
+                            Field(row as YamlMappingNode, "AlternateValue"),
+                        }
+                    )
+                    .Append(Field(converter, "Default"))
+            )
+            {
+                if (!TryVciTarget(value, property, out var candidate))
+                {
+                    Unknown(location, property);
+                }
+                else if (!string.IsNullOrEmpty(candidate))
+                {
+                    yield return candidate;
+                }
+            }
+        }
+
+        private void CheckVciList(
+            YamlNode? value,
+            string property,
+            string location,
+            bool optional = false
+        )
+        {
+            var kind = ListKind(property);
+            if (value is YamlScalarNode { Value: { Length: > 0 } reference })
+            {
+                CheckList(lists.Find(kind, reference), kind, reference, location);
+            }
+            else if (
+                value is YamlMappingNode qualified
+                && Id(Read(qualified, "objectId")) is { } objectId
+                && Id(Read(qualified, "elementId")) is { } elementId
+            )
+            {
+                CheckList(
+                    lists.Find(kind, objectId, elementId),
+                    kind,
+                    FormattableString.Invariant($"list-{objectId}-{elementId}"),
+                    location
+                );
+            }
+            else if (!optional || value is not YamlScalarNode)
+            {
+                Unknown(location, property);
+            }
+        }
+
+        private void CheckList(
+            (string Name, CompiledListDefinition Definition)? match,
+            CompiledListKind kind,
+            string reference,
+            string location
+        )
+        {
+            var name = kind == CompiledListKind.Graphic ? "graphic" : "text";
+            if (match is not { } list)
+            {
+                Gap(
+                    $"required-{name}-list",
+                    location,
+                    $"The {name} list '{reference}' is unavailable or ambiguous."
+                );
+                return;
+            }
+            foreach (
+                var row in list
+                    .Definition.Entries.Append(list.Definition.Default)
+                    .OfType<CompiledListEntry>()
+            )
+            {
+                if (kind == CompiledListKind.Graphic && row.Graphic is { Length: > 0 } graphic)
+                {
+                    if (!graphicKeys.Contains(graphic))
+                    {
+                        Gap(
+                            "required-graphic",
+                            location,
+                            $"Graphic list '{list.Name}' needs '{graphic}'."
+                        );
+                    }
+                }
+                else if (kind == CompiledListKind.Graphic || row.Text is not { Count: > 0 })
+                {
+                    Gap(
+                        $"required-{name}-list",
+                        location,
+                        $"A row or default of list '{list.Name}' is unavailable."
+                    );
+                }
+            }
+        }
+
+        private void Graphic(string? value, string location, HashSet<string>? faceplateFiles = null)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                return;
+            }
+            if (
+                faceplateFiles is not null
+                && value.StartsWith(GraphicPrefix, StringComparison.Ordinal)
+            )
+            {
+                Gap(
+                    "faceplate-dependency-recapture",
+                    location,
+                    $"Graphic '{value}' requires a capture with Saved dependency evidence."
+                );
+                return;
+            }
+
+            var available = value.StartsWith(GraphicPrefix, StringComparison.Ordinal)
+                ? graphicKeys.Contains(value[GraphicPrefix.Length..])
+                : (faceplateFiles ?? graphicPaths).Contains(value);
+            if (!available)
+            {
+                Gap(
+                    "required-graphic",
+                    location,
+                    $"Graphic '{value}' is unavailable or ambiguous."
+                );
+            }
+        }
+
+        private void CheckTarget(
+            string property,
+            string candidate,
+            string location,
+            HashSet<string>? faceplateFiles
+        )
+        {
+            switch (property)
+            {
+                case "Screen":
+                    if (!selectedScreen(candidate))
+                    {
+                        Gap(
+                            "required-screen",
+                            location,
+                            $"Screen target '{candidate}' is not uniquely included."
+                        );
+                    }
+                    break;
+                case "ContainedType":
+                    VisitFaceplate(candidate, location, nested: true);
+                    break;
+                default:
+                    Graphic(candidate, location, faceplateFiles);
+                    break;
+            }
+        }
+
+        private void VisitFaceplate(string? token, string location, bool nested)
+        {
+            if (string.IsNullOrWhiteSpace(token) || faceplate(token) is not { } entry)
+            {
+                Gap(
+                    "required-faceplate",
+                    location,
+                    $"Faceplate '{token}' is missing or ambiguous."
+                );
+                return;
+            }
+            if (!_visiting.Add(entry.ContentHash))
+            {
+                Gap(
+                    "unverified-dependency",
+                    location,
+                    $"Faceplate '{token}' has a cyclic dependency."
+                );
+                return;
+            }
+            if (nested)
+            {
+                Gap(
+                    "required-faceplate-link",
+                    location,
+                    $"Faceplate link '{token}' requires a validated nested capture."
+                );
+            }
+            try
+            {
+                if (!_visited.Add(entry.ContentHash))
+                {
+                    return;
+                }
+                ReadFaceplate(entry, $"{location}/{token}");
+            }
+            finally
+            {
+                _visiting.Remove(entry.ContentHash);
+            }
+        }
+
+        private void ReadFaceplate(FaceplateEntry entry, string location)
+        {
+            if (
+                entry.Files.FirstOrDefault(file =>
+                    file.RelativePath == FaceplateEntry.DefinitionPath
+                )
+                is not { } definition
+            )
+            {
+                Gap("required-faceplate", location, "The faceplate definition is missing.");
+                return;
+            }
+            foreach (var missing in entry.MissingGraphics)
+            {
+                Gap("required-graphic", location, $"Faceplate asset '{missing}' is unavailable.");
+            }
+            try
+            {
+                using var document = FaceplatePackage.Parse(definition.Content);
+                var root = document.RootElement;
+                FaceplateDefinitionContract.Validate(root);
+                var files = entry
+                    .Files.Select(file => file.RelativePath)
+                    .ToHashSet(StringComparer.Ordinal);
+                VisitCompiledElement(JsonField(root, "faceplate"), files, location);
+                foreach (var element in Array(JsonField(root, "screenItems")))
+                {
+                    VisitCompiledElement(element, files, location);
+                }
+                foreach (var module in Array(JsonField(root, "scriptModules")))
+                {
+                    CheckFaceplateScript(JsonText(JsonField(module, "globalSection")), location);
+                    var scripts = JsonField(module, "scripts");
+                    if (scripts.ValueKind == JsonValueKind.Object)
+                    {
+                        CheckFaceplateScript(JsonText(JsonField(scripts, "code")), location);
+                    }
+                    foreach (var script in Array(scripts))
+                    {
+                        CheckFaceplateScript(JsonText(JsonField(script, "code")), location);
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or JsonException)
+            {
+                Gap("required-faceplate", location, "The faceplate definition is unreadable.");
+            }
+        }
+
+        private void VisitCompiledElement(
+            JsonElement element,
+            HashSet<string> files,
+            string location
+        )
+        {
+            var props = JsonField(element, "properties");
+            var type = JsonText(JsonField(element, "type"));
+            foreach (var property in new[] { "Graphic", "AlternateGraphic" })
+            {
+                Graphic(JsonTarget(JsonField(props, property)), location, files);
+            }
+            if (type == "HmiFaceplateContainer")
+            {
+                VisitFaceplate(JsonText(JsonField(props, "ContainedType")), location, nested: true);
+            }
+            if (
+                type == "HmiScreenWindow"
+                && JsonText(JsonField(props, "Screen")) is { Length: > 0 } target
+            )
+            {
+                CheckTarget("Screen", target, location, files);
+            }
+            if (
+                type == "HmiSymbolicIOField"
+                && JsonText(JsonField(props, "ResourceList")) is { Length: > 0 }
+            )
+            {
+                RequireRecapture("Text", location);
+            }
+
+            var dynamics = JsonField(element, "dynamics");
+            if (dynamics.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var binding in dynamics.EnumerateObject())
+                {
+                    VisitCompiledBinding(binding, type, files, location);
+                }
+            }
+            var events = JsonField(element, "events");
+            CheckFaceplateScript(JsonText(JsonField(events, "script")), location);
+            foreach (var entry in Array(events))
+            {
+                CheckFaceplateScript(JsonText(JsonField(entry, "script")), location);
+            }
+        }
+
+        private void VisitCompiledBinding(
+            JsonProperty binding,
+            string? type,
+            HashSet<string> files,
+            string location
+        )
+        {
+            var dynamicType = JsonText(JsonField(binding.Value, "dynamicType"));
+            if (dynamicType is "ResourceListDynamic" or "HmiResourceListDynamic")
+            {
+                RequireRecapture(binding.Name, location);
+                return;
+            }
+            if (!IsTarget(type, binding.Name))
+            {
+                return;
+            }
+
+            var values = new List<JsonElement>();
+            var converter = JsonField(JsonField(binding.Value, "valueConverter"), "mappingTable");
+            if (dynamicType is "FlashingDynamic" or "HmiFlashingDynamic")
+            {
+                var flashing = JsonField(binding.Value, "flashingDynamic");
+                values.Add(JsonField(flashing, "value"));
+                values.Add(JsonField(flashing, "alternateValue"));
+            }
+            else if (converter.ValueKind == JsonValueKind.Object)
+            {
+                values.Add(JsonField(converter, "defaultValue"));
+                var rows = JsonField(converter, "mappingEntry");
+                foreach (var row in rows.ValueKind == JsonValueKind.Object ? [rows] : Array(rows))
+                {
+                    values.Add(JsonField(row, "value"));
+                    values.Add(JsonField(row, "alternateValue"));
+                }
+            }
+            else
+            {
+                Unknown(location, binding.Name);
+            }
+            foreach (var value in values)
+            {
+                if (JsonTarget(value) is { Length: > 0 } candidate)
+                {
+                    CheckTarget(binding.Name, candidate, location, files);
+                }
+                else if (
+                    value.ValueKind
+                    is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.String)
+                )
+                {
+                    Unknown(location, binding.Name);
+                }
+            }
+        }
+
+        private void CheckFaceplateScript(string? script, string location)
+        {
+            if (script is null)
+            {
+                return;
+            }
+            foreach (var (target, reason) in VciScreenDependencyResolver.ScriptTargets(script))
+            {
+                if (target is null)
+                {
+                    Unknown(location, reason);
+                }
+                else
+                {
+                    CheckTarget("Screen", target, location, faceplateFiles: null);
+                }
+            }
+        }
+
+        private void RequireRecapture(string property, string location) =>
+            Gap(
+                "faceplate-dependency-recapture",
+                location,
+                $"'{property}' uses a resource list that requires a capture with Saved dependency evidence."
+            );
+
+        private void Gap(string code, string location, string message) =>
+            issues.Add(new(code, path, $"{location}: {message}"));
+
+        private void Unknown(string location, string property) =>
+            Gap(
+                "unverified-dependency",
+                location,
+                $"Cannot bound the resource targets of '{property}'."
+            );
+    }
+
+    private static bool IsTarget(string? type, string property) =>
+        GraphicPropertyKey.IsGraphicProperty(property)
+        || (type, property)
+            is
+                ("HmiScreenWindow", "Screen")
+                or
+                ("HmiFaceplateContainer", "ContainedType");
+
+    private static CompiledListKind ListKind(string property) =>
+        property.EndsWith("graphic", StringComparison.OrdinalIgnoreCase)
+            ? CompiledListKind.Graphic
+            : CompiledListKind.Text;
+
+    private static string? Read(YamlMappingNode? node, string key) =>
+        (Field(node, key) as YamlScalarNode)?.Value;
+
+    private static bool TryVciTarget(YamlNode? value, string property, out string? target)
+    {
+        target = null;
+        if (value is YamlMappingNode mapping && GraphicPropertyKey.IsGraphicProperty(property))
+        {
+            value = VciSourceReader.Property(mapping, "graphic");
+            if (value is null)
+            {
+                return false;
+            }
+        }
+        if (value is null)
+        {
+            return true;
+        }
+        if (value is not YamlScalarNode scalar)
+        {
+            return false;
+        }
+        target =
+            scalar.Style == ScalarStyle.Plain
+            && (
+                scalar.Value == "~"
+                || string.Equals(scalar.Value, "null", StringComparison.OrdinalIgnoreCase)
+            )
+                ? null
+                : scalar.Value;
+        return true;
+    }
+
+    private static IEnumerable<KeyValuePair<YamlNode, YamlNode>> Children(YamlMappingNode? node) =>
+        node is null ? [] : node.Children;
+
+    private static YamlNode? Field(YamlMappingNode? node, string key) =>
+        VciSourceReader.Property(node, key)
+        ?? node?.Children.FirstOrDefault(pair =>
+            (pair.Key as YamlScalarNode)?.Value?.StartsWith(key + " AS ", StringComparison.Ordinal)
+            == true
+        ).Value;
+
+    private static int? Id(string? text) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var result)
+            ? result
+            : null;
+
+    private static string? JsonTarget(JsonElement value) =>
+        JsonText(value) ?? JsonText(JsonField(value, "graphic"));
+
+    private static string? JsonText(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static JsonElement JsonField(JsonElement value, string name) =>
+        value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field)
+            ? field
+            : default;
+
+    private static IEnumerable<JsonElement> Array(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : [];
+}

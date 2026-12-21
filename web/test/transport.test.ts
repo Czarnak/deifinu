@@ -249,7 +249,9 @@ describe("WebView2Transport", () => {
         entrySizes: { [graphic]: 3 },
       },
     });
-    const [manifest, image] = await pending;
+    const result = await pending;
+    if (result.status !== "opened") throw new Error("Expected a desktop session");
+    const [manifest, image] = result.entries;
     expect(await image?.byteLength?.()).toBe(3);
     expect(webview.posted).toHaveLength(1);
 

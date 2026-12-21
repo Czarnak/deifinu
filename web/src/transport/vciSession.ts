@@ -9,6 +9,7 @@ export interface VciWorkspace {
     diagnostics: string[];
   }[];
   diagnostics: { path: string; message: string }[];
+  nativeCompiledResources?: boolean;
   liveTarget?: { projectPath: string; deviceName: string; softwareName: string } | null;
 }
 
@@ -80,24 +81,52 @@ export function planVciSession(
   });
 }
 
+export interface VciRequiredGap {
+  code: string;
+  path: string;
+  message: string;
+}
+
+type VciSessionBuild =
+  | { status: "consent-required"; previewConsentToken: string; requiredGaps: VciRequiredGap[] }
+  | { status: "opened"; entries: BundleEntry[]; requiredGaps: VciRequiredGap[] };
+
 export async function buildVciSession(
   transport: HostTransport,
   workspaceId: string,
   selection: VciSelection,
   includeCompiledGraphics = false,
   onCompiledFolder?: UpdateCompiledFolder,
-): Promise<BundleEntry[]> {
-  const { sessionId, entries, entrySizes, compiledFolder, compiledWarning } = await transport.request<{
+  consent: { previewConsentToken?: string; confirmUnverifiedCompiled?: boolean } = {},
+): Promise<VciSessionBuild> {
+  const { previewConsentToken, confirmUnverifiedCompiled } = consent;
+  const result = await transport.request<({
+    previewConsentRequired: true;
+    previewConsentToken: string;
+    requiredGaps: VciRequiredGap[];
+  } | {
+    previewConsentRequired?: false;
     sessionId: string;
     entries: string[];
     entrySizes?: Record<string, number>;
-  } & CompiledFolderState>(
+    requiredGaps?: VciRequiredGap[];
+  }) & CompiledFolderState>(
     "host.vci.buildSession",
-    { workspaceId, ...selection, ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}) },
+    {
+      workspaceId, ...selection,
+      ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}),
+      ...(previewConsentToken ? { previewConsentToken } : {}),
+      ...(confirmUnverifiedCompiled ? { confirmUnverifiedCompiled } : {}),
+    },
     { timeoutMs: includeCompiledGraphics ? null : 120_000 },
   );
+  const { compiledFolder, compiledWarning } = result;
   if (compiledFolder !== undefined) onCompiledFolder?.(compiledFolder, compiledWarning);
-  return entries.map((path) => {
+  if (result.previewConsentRequired)
+    return { status: "consent-required", previewConsentToken: result.previewConsentToken, requiredGaps: result.requiredGaps };
+
+  const { sessionId, entrySizes } = result;
+  const entries = result.entries.map((path) => {
     const size = entrySizes && Object.hasOwn(entrySizes, path) ? entrySizes[path] : undefined;
     const readFile = async (encoding?: "base64"): Promise<string> => {
       const file = await transport.request<{ content: string }>(
@@ -118,6 +147,7 @@ export async function buildVciSession(
       },
     };
   });
+  return { status: "opened", entries, requiredGaps: result.requiredGaps ?? [] };
 }
 
 interface VciSessionExport {
@@ -132,12 +162,17 @@ export async function exportVciSession(
   selection: VciSelection,
   includeCompiledGraphics = false,
   onCompiledFolder?: UpdateCompiledFolder,
+  confirmUnverifiedCompiled = false,
 ): Promise<VciSessionExport | null> {
   const result = await transport.request<{
     archive: VciSessionExport | null;
   } & CompiledFolderState>(
     "host.vci.exportSession",
-    { workspaceId, ...selection, ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}) },
+    {
+      workspaceId, ...selection,
+      ...(includeCompiledGraphics ? { includeCompiledGraphics } : {}),
+      ...(confirmUnverifiedCompiled ? { confirmUnverifiedCompiled } : {}),
+    },
     { timeoutMs: null },
   );
   if (result.compiledFolder !== undefined)

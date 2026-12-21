@@ -463,6 +463,14 @@ describe("scenario validation", () => {
 describe("list index validation", () => {
   const index = { schemaVersion: "0.4", textLists: {}, graphicLists: {} };
 
+  it("preserves kind-specific blocked IDs and rejects invalid blocked IDs", () => {
+    const withBlocked = { ...index, blockedTextIds: [8], blockedGraphicIds: [10] };
+    expect(validateListsIndex(withBlocked)).toEqual({ ok: true, value: withBlocked });
+    for (const blockedTextIds of [[8, 8], [-1], [2147483648]]) {
+      expect(validateListsIndex({ ...index, blockedTextIds }).ok).toBe(false);
+    }
+  });
+
   it("rejects a row that gives an exact value and a range at once", () => {
     expect(validateListsIndex({
       ...index,

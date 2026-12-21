@@ -8,6 +8,7 @@ import {
   type DoctorCheck,
   type HostTransport,
 } from "./transport";
+import type { VciRequiredGap } from "./transport/vciSession";
 
 export type BundleState =
   | { status: "idle" }
@@ -19,6 +20,7 @@ export type BundleState =
     source?: "vciSession";
     desktopProduced?: true;
     openId?: number;
+    previewGaps?: readonly VciRequiredGap[];
     example?: { alias: ExampleAlias; screenPath: string | undefined };
   };
 
@@ -39,7 +41,7 @@ export interface AppState {
   openBundle: (entries: BundleEntries, desktopProduced?: boolean | Promise<boolean>) => Promise<void>;
   openExample: (route: ExampleRoute, load?: typeof loadExampleEntries) => Promise<void>;
   cancelExample: () => void;
-  openVciBundle: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean) => Promise<void>;
+  openVciBundle: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean, previewGaps?: readonly VciRequiredGap[]) => Promise<void>;
   discardVciBundle: () => void;
   runSystemCheck: (transport: HostTransport) => Promise<void>;
 }
@@ -85,7 +87,7 @@ export const useAppStore = create<AppState>()((set, get) => {
   let latestExample = 0;
   let latestDoctor = 0;
 
-  const open = async (entries: BundleEntries, source?: "vciSession", desktopProduced: boolean | Promise<boolean> = false) => {
+  const open = async (entries: BundleEntries, source?: "vciSession", desktopProduced: boolean | Promise<boolean> = false, previewGaps?: readonly VciRequiredGap[]) => {
     const request = ++latestBundle;
     latestExample++;
     const origin = source === undefined ? {} : { source };
@@ -93,7 +95,8 @@ export const useAppStore = create<AppState>()((set, get) => {
     const [bundle, trustedOrigin] = await Promise.all([loadBundle(entries), Promise.resolve(desktopProduced).catch(() => false)]);
     if (request !== latestBundle) return;
     set({ bundle: bundle.status === "ready" ? {
-      ...bundle, ...origin, ...(trustedOrigin && { desktopProduced: true }), openId: request,
+      ...bundle, ...origin, ...(trustedOrigin && { desktopProduced: true }),
+      ...(previewGaps?.length ? { previewGaps } : {}), openId: request,
     } : bundle });
   };
 
@@ -142,7 +145,7 @@ export const useAppStore = create<AppState>()((set, get) => {
       latestExample++;
       if (get().exampleLoading) set({ exampleLoading: false });
     },
-    openVciBundle: (entries, desktopProduced) => open(entries, "vciSession", desktopProduced),
+    openVciBundle: (entries, desktopProduced, previewGaps) => open(entries, "vciSession", desktopProduced, previewGaps),
 
     discardVciBundle: () => {
       const { bundle } = get();

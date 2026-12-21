@@ -273,6 +273,16 @@ export const strings = {
       entry: (index: number) => `Entry ${index}`,
     },
   },
+  vci: {
+    savedCompileFolder: "Saved compile folder",
+    confirmUnverifiedCompiled: "Use this Saved compile with this workspace if screen names overlap and the device cannot be verified.",
+    readingCompiledResources: "Reading compiled resources…",
+    previewOffer: "Some resources required by the selected screens are unavailable.",
+    openPartialPreview: "Open partial preview",
+    dismissPartialPreview: "Dismiss",
+    partialPreviewActive: "Incomplete preview. Some screen behavior may be unavailable.",
+    missingResources: "Missing or unverified resources",
+  },
   systemCheck: {
     heading: "System check",
     menu: "Application menu",

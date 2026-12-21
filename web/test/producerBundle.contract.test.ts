@@ -215,8 +215,9 @@ TagTables:
         return Promise.resolve({ content } as T);
       },
     };
-    const desktopEntries = await buildVciSession(transport, "fixture", { selected: [screenPath], excluded: [] });
-    for (const source of [entriesFromFileList(selectedFiles), desktopEntries]) {
+    const desktopSession = await buildVciSession(transport, "fixture", { selected: [screenPath], excluded: [] });
+    if (desktopSession.status !== "opened") throw new Error("Expected a desktop session");
+    for (const source of [entriesFromFileList(selectedFiles), desktopSession.entries]) {
       const reopened = await openProducedBundle(source, expectedVersion);
       expect(reopened.manifest.contents).toEqual(bundle.manifest.contents);
       expect(reopened.screens).toEqual(bundle.screens);

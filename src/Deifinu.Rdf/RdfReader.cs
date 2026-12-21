@@ -22,6 +22,7 @@ internal enum RdfDiagnosticSeverity
 internal sealed record RdfReadRequest(string InputPath, RdfFeature Feature)
 {
     public RdfReadBudget? Budget { get; init; }
+    internal RdfDeviceIdentity? Device { get; init; }
 }
 
 internal sealed record RdfDiagnostic(
@@ -29,7 +30,9 @@ internal sealed record RdfDiagnostic(
     string Code,
     string Message,
     int? CatalogId = null,
-    int? RecordId = null
+    int? RecordId = null,
+    int? CollectionId = null,
+    RdfListKind? ListKind = null
 );
 
 internal sealed record RdfReadResult(

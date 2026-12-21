@@ -63,30 +63,38 @@ internal static class RdfResourceMapper
         var graphicLists = new Dictionary<string, CompiledListDefinition>(StringComparer.Ordinal);
         foreach (var list in lists)
         {
-            var entries = new List<CompiledListEntry>(list.Entries.Count);
-            foreach (var entry in list.Entries)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                entries.Add(MapEntry(entry));
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-            var fallback = list.Default is { } defaultEntry ? MapEntry(defaultEntry) : null;
-            var mode = list.Mode switch
-            {
-                RdfListMode.Value => "value",
-                RdfListMode.BitNumber => "bit-number",
-                RdfListMode.Bit => "bit",
-                _ => throw new InvalidDataException("The RDF resource list mode is unsupported."),
-            };
             var definitions = list.Kind switch
             {
                 RdfListKind.Text => textLists,
                 RdfListKind.Graphic => graphicLists,
                 _ => throw new InvalidDataException("The RDF resource list kind is unsupported."),
             };
-            definitions.Add(list.Name, new(list.ObjectId, list.Id, entries, fallback, mode));
+            definitions.Add(list.Name, List(list, cancellationToken));
         }
         return new(textLists, graphicLists);
+    }
+
+    internal static CompiledListDefinition List(
+        RdfResourceList list,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var entries = new List<CompiledListEntry>(list.Entries.Count);
+        foreach (var entry in list.Entries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            entries.Add(MapEntry(entry));
+        }
+        var fallback = list.Default is { } defaultEntry ? MapEntry(defaultEntry) : null;
+        var mode = list.Mode switch
+        {
+            RdfListMode.Value => "value",
+            RdfListMode.BitNumber => "bit-number",
+            RdfListMode.Bit => "bit",
+            _ => throw new InvalidDataException("The RDF resource list mode is unsupported."),
+        };
+        return new(list.ObjectId, list.Id, entries, fallback, mode);
     }
 
     private static CompiledListEntry MapEntry(RdfListEntry entry) =>

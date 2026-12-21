@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
+import lookupFixture from "../../tests/fixtures/resource-list-lookups.json";
 import type { BundleListsIndex } from "../src/bundle";
+import { createLiveResolver } from "../src/render/bindings";
 import { resolveResourceList } from "../src/render/bindings/resourceLists";
+import { TagStore } from "../src/render/bindings/tagStore";
+
+const lookupIndex = lookupFixture.index as BundleListsIndex;
 
 const index: BundleListsIndex = {
   schemaVersion: "0.4",
@@ -55,6 +60,48 @@ const index: BundleListsIndex = {
 };
 
 describe("resolveResourceList", () => {
+  it.each(lookupFixture.cases)("agrees with Core on $kind reference $reference", ({ kind, reference, expected }) => {
+    const result = resolveResourceList(
+      lookupIndex,
+      kind as "text" | "graphic",
+      reference,
+      0,
+      "en-US",
+    );
+    if (expected === null) {
+      expect(result).toMatchObject({ ok: false, code: `missing-${kind}-list` });
+    } else {
+      expect(result).toEqual({ ok: true, matched: "default", value: expected });
+    }
+  });
+
+  it("uses the bound property to choose a list kind", () => {
+    const store = new TagStore([{
+      path: "source/Device/HMI tags/Demo.hmi.yml",
+      name: "Demo",
+      tags: [{ name: "ListInput", dataType: "DInt", startValue: "0", members: [] }],
+    }], "en-US");
+    const live = createLiveResolver(store, lookupIndex);
+    const resolve = (raw: Record<string, unknown>) => live.resolve({
+      dialect: "screen", sourcePath: "Device/Screens/Demo.hmi.yml", bindings: [], converters: {}, raw,
+    }, undefined, () => {});
+    expect(resolve({ ObjectType: "HmiSymbolicIOField", ResourceList: "@Default.Status" }).overrides)
+      .toEqual({ Text: { text: "status" } });
+
+    const graphic = (reference: string) => resolve({
+      ObjectType: "HmiGraphicView",
+      Dynamics: { Graphic: {
+        ObjectType: "HmiResourceListDynamic",
+        Tag: "ListInput",
+        ResourceList: reference,
+      } },
+    });
+    expect(graphic("@Default.Status").overrides).toEqual({ Graphic: "GraphicCollection.status image" });
+    const result = graphic("@Default.Text only");
+    expect(result.overrides).toEqual({});
+    expect(result.diagnostics).toMatchObject([{ code: "missing-graphic-list", property: "Graphic" }]);
+  });
+
   it("uses the first inclusive range and resolves names, named screen references and compiled IDs", () => {
     for (const reference of ["Status", "@Default.Status", "list-8", 8]) {
       expect(resolveResourceList(index, "text", reference, "-2", "PL-pl"))

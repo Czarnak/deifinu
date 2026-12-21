@@ -191,10 +191,18 @@ internal sealed class VciCommands(
                 output.WriteLine("Reader: Native RDF");
                 output.WriteLine($"Images: {graphics.Report.Written}");
                 output.WriteLine($"Images skipped: {graphics.Report.Skipped}");
-                output.WriteLine(
-                    "Resource lists and faceplate capture: unavailable in this build."
-                );
+                if (graphics.Report.Lists is { } lists)
+                {
+                    output.WriteLine(
+                        $"Resource lists: {lists.TextLists} text, {lists.GraphicLists} graphic."
+                    );
+                }
+                output.WriteLine("Native faceplate capture is unavailable in this build.");
                 foreach (var diagnostic in graphics.Index.Diagnostics ?? [])
+                {
+                    error.WriteLine($"Warning ({diagnostic.Code}): {diagnostic.Message}");
+                }
+                foreach (var diagnostic in graphics.ListDiagnostics)
                 {
                     error.WriteLine($"Warning ({diagnostic.Code}): {diagnostic.Message}");
                 }

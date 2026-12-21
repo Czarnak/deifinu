@@ -182,14 +182,18 @@ internal static class VciScreenDependencyResolver
             )
             {
                 // ChangeScreen takes the screen name first. The pop-up variants take it second.
-                var target = reason == PopUp
-                    ? ReadPopUpTarget(call, script)
-                    : ReadLiteralTarget(call, script);
+                var target =
+                    reason == PopUp
+                        ? ReadPopUpTarget(call, script)
+                        : ReadLiteralTarget(call, script);
                 yield return new(target, reason);
             }
             previous = token;
         }
     }
+
+    internal static IEnumerable<(string? Target, string Reason)> ScriptTargets(string script) =>
+        ScriptReferences(script).Select(reference => (reference.Target, reference.Reason));
 
     private static string? ScriptCallReason(Token head, string script, ref ScriptReader reader)
     {

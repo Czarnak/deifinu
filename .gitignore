@@ -4,6 +4,11 @@ priv/**
 # Private data stays out of Git: the first line above is enforced by
 # scripts/check-private-data.ps1 (it fails when anything under priv/ is tracked).
 
+# Agents
+.agents/**
+.claude/**
+.codex/**
+
 # .NET build output
 bin/
 obj/

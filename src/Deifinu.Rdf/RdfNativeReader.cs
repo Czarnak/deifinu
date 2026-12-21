@@ -25,6 +25,10 @@ internal sealed class RdfNativeReader : IRdfReader
                 {
                     GraphicsLibrary = library,
                 };
+            case RdfFeature.Lists when request.Device is { } device:
+                return await RdfListLibrary
+                    .ReadSavedAsync(request.InputPath, device, budget)
+                    .ConfigureAwait(false);
             default:
                 return new(
                     null,

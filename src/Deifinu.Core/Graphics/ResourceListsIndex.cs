@@ -15,14 +15,11 @@ internal sealed record CompiledListIndex(
 {
     public string SchemaVersion => "0.4";
 
-    public bool Contains(string reference)
-    {
-        const string prefix = "@Default.";
-        var name = reference.StartsWith(prefix, StringComparison.Ordinal)
-            ? reference[prefix.Length..]
-            : reference;
-        return TextLists.ContainsKey(name) || GraphicLists.ContainsKey(name);
-    }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<int>? BlockedTextIds { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<int>? BlockedGraphicIds { get; init; }
 
     internal IEnumerable<string> Languages =>
         TextLists

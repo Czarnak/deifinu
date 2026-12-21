@@ -24,39 +24,73 @@ interface List<T> {
   default?: T;
 }
 
-const aliases = new WeakMap<object, { byId: ReadonlyMap<number, string | null>; byObject: ReadonlyMap<string, string> }>();
+const aliases = new WeakMap<object, {
+  byId: ReadonlyMap<number, string | null>;
+  byObject: ReadonlyMap<string, string | null>;
+}>();
+const blockedIdsByArray = new WeakMap<readonly number[], ReadonlySet<number>>();
 
-function findList<T>(lists: Readonly<Record<string, List<T> | undefined>>, reference: ResourceListReference) {
-  let id: number;
+function addAlias<K>(map: Map<K, string | null>, id: K, name: string) {
+  map.set(id, map.has(id) ? null : name);
+}
+
+function validId(id: number) {
+  return Number.isInteger(id) && id >= 0 && id <= 0x7fff_ffff;
+}
+
+function findList<T>(
+  lists: Readonly<Record<string, List<T> | undefined>>,
+  reference: ResourceListReference,
+  blockedIds: readonly number[] | undefined,
+) {
+  let name: string | undefined;
+  let exact: List<T> | undefined;
+  let id: number | undefined;
   let objectId: number | undefined;
   if (typeof reference === "string") {
-    const name = reference.replace(/^@Default\./i, "");
-    if (Object.hasOwn(lists, name)) return lists[name];
+    name = reference.replace(/^@Default\./i, "");
+    exact = Object.hasOwn(lists, name) ? lists[name] : undefined;
     const match = /^(?:list-(?:(\d+)-)?)?(\d+)$/.exec(name);
-    if (!match) return undefined;
-    id = Number(match[2]);
-    objectId = match[1] === undefined ? undefined : Number(match[1]);
+    if (match) {
+      id = Number(match[2]);
+      objectId = match[1] === undefined ? undefined : Number(match[1]);
+    }
   } else if (typeof reference === "number") {
     id = reference;
   } else {
     id = reference.elementId;
     objectId = reference.objectId;
   }
-  if (!Number.isSafeInteger(id) || id < 0) return undefined;
+  if (!exact && id === undefined) return undefined;
+  if (id !== undefined && objectId === undefined && blockedIds?.length) {
+    let blocked = blockedIdsByArray.get(blockedIds);
+    if (!blocked) {
+      blocked = new Set(blockedIds);
+      blockedIdsByArray.set(blockedIds, blocked);
+    }
+    if (blocked.has(id)) return undefined;
+  }
   let lookup = aliases.get(lists);
   if (!lookup) {
     const byId = new Map<number, string | null>();
-    const byObject = new Map<string, string>();
+    const byObject = new Map<string, string | null>();
     for (const [key, list] of Object.entries(lists)) {
       if (list?.id === undefined) continue;
-      byId.set(list.id, byId.has(list.id) ? null : key);
-      if (list.objectId !== undefined) byObject.set(`${list.objectId}:${list.id}`, key);
+      addAlias(byId, list.id, key);
+      if (list.objectId !== undefined) addAlias(byObject, `${list.objectId}:${list.id}`, key);
     }
     lookup = { byId, byObject };
     aliases.set(lists, lookup);
   }
-  const key = objectId === undefined ? lookup.byId.get(id) : lookup.byObject.get(`${objectId}:${id}`);
-  return key == null ? undefined : lists[key];
+  if (exact?.objectId !== undefined && lookup.byObject.get(`${exact.objectId}:${exact.id}`) === null) {
+    return undefined;
+  }
+  let key: string | null | undefined;
+  if (id !== undefined && validId(id) && (objectId === undefined || validId(objectId))) {
+    key = objectId === undefined ? lookup.byId.get(id) : lookup.byObject.get(`${objectId}:${id}`);
+  }
+  if (key === null || (exact && key !== undefined && key !== name)) return undefined;
+  return key === undefined ? exact : lists[key];
 }
 
 function selector(mode: List<unknown>["mode"], value: unknown, kind: ListKind): bigint | number | undefined {
@@ -113,13 +147,13 @@ export function resolveResourceList(
   };
   if (!index) return missing;
   if (kind === "text") {
-    const list = findList(index.textLists, reference);
+    const list = findList(index.textLists, reference, index.blockedTextIds);
     if (!list) return missing;
     const selected = selectEntry(list, value, kind);
     const text = selected && localizedText(selected.entry.text, language);
     if (selected && text !== undefined) return { ok: true, value: text, matched: selected.matched };
   } else {
-    const list = findList(index.graphicLists, reference);
+    const list = findList(index.graphicLists, reference, index.blockedGraphicIds);
     if (!list) return missing;
     const selected = selectEntry(list, value, kind);
     if (selected) return { ok: true, value: selected.entry.graphic, matched: selected.matched };
