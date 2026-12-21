@@ -23,6 +23,9 @@ public sealed class HmiExportParams
     /// <summary>Also export every tag table, in the UI VCI export's file form.</summary>
     public bool Tags { get; set; }
 
+    /// <summary>Record tables confirmed empty when native export emits no file.</summary>
+    public bool IncludeEmptyTagTables { get; set; }
+
     /// <summary>Also export the global script modules.</summary>
     public bool Scripts { get; set; }
 

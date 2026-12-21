@@ -87,6 +87,29 @@ Use `--dry-run` to review `data.seriesPreview`. The preview shows each generated
 offset and tag assignment. The new tag names must match unique captured tags on the screen's
 device. One `edit undo` restores the screen before the series.
 
+## Edit the open desktop project
+
+Ask the operator to open the saved `.deifinu` folder in the Windows desktop editor and choose
+**Enable live link**. Run the CLI as the same Windows user and pass the path of that folder.
+
+```powershell
+deifinu-cli edit apply Lab.deifinu --ops edit.json --live --dry-run
+deifinu-cli edit apply Lab.deifinu --ops edit.json --live
+```
+
+Use the same JSON batch as for file edits. A live `--dry-run` validates against the editor's
+current draft. The reply uses the usual `ok`, `changed`, `hash` and `diagnostics` fields.
+An `expectHash` in the batch checks the current draft. `project inspect`, `check`, `diff` and
+`render` still read the saved folder. If those commands return an older state, ask the operator
+to save or use the latest fingerprint from the live response before retrying a stale edit.
+
+A successful live batch appears in the editor as unsaved changes and is one **Undo** step.
+The operator saves it with **Save project** and can pause, resume or disable the live link at
+any time. If the link is paused, disabled or open for a different project, the command fails.
+Ask the operator before switching to file edits. A live batch can author scripts that the
+operator reviews separately in Run. TIA imports require a separate approval in the desktop app.
+See [Working with an agent](screen-editor.md#working-with-an-agent).
+
 ## Edit global scripts
 
 Use `project inspect Lab.deifinu --kind scripts` to find script metadata paths. A new
@@ -112,7 +135,7 @@ Use `renameGlobalFunction` with `path`, `from`, and `to` to update statically re
 references. Review the warnings for references that need a manual edit. A script-only batch
 can omit `screen`. Use `renameGlobalScript` with `path` and `name`, or `deleteGlobalScript`
 with `path`, for scripts that were created locally and are still absent from TIA.
-Open a fresh TIA capture before making further file-level edits after a manual import.
+Open a fresh TIA capture before making further file-level edits after an import.
 
 ## Edit internal tags
 
@@ -137,10 +160,11 @@ Choose an existing PLC tag in a binding when the screen needs a PLC value.
 
 ## Prepare a TIA handoff
 
-In the desktop editor, open **Export to TIA** from a saved project, choose a fresh target
-export, select the HMI device, and open **Review import plan**. The same panel can compare a
-fresh export after import. The browser editor can compare its working project with a fresh
-export folder and download the editable ZIP for desktop approval.
+Use `tia plan` and `tia verify` to prepare and check a SIMATIC SD handoff. The desktop editor
+offers this handoff and a direct import path for supported devices and items. The operator
+chooses and approves the route in the app. The browser editor can compare its working project
+with a fresh export folder and download the editable ZIP for desktop approval.
+See [Import into TIA Portal](screen-editor.md#import-into-tia-portal).
 
 1. Export the intended TIA device's complete SIMATIC SD source to a fresh folder. The `--device` path is
    the folder prefix in that export, such as `PC station/DF_RT`.

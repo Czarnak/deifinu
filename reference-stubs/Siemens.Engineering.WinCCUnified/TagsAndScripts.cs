@@ -19,9 +19,22 @@ namespace Siemens.Engineering.HmiUnified.HmiTags
 
     public abstract class HmiTagComposition
     {
+        public int Count
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+
         public global::System.Collections.Generic.IEnumerable<global::System.IO.FileInfo> Export(
             global::System.IO.DirectoryInfo destinationLocation
         ) => throw new global::System.NotSupportedException();
+
+        public global::System.Collections.Generic.IEnumerable<global::System.IO.FileInfo> Export(
+            global::System.IO.DirectoryInfo destinationLocation,
+            string name
+        ) => throw new global::System.NotSupportedException();
+
+        public bool Import(global::System.IO.DirectoryInfo sourceLocation) =>
+            throw new global::System.NotSupportedException();
     }
 
     public abstract class HmiTagTableComposition
@@ -31,6 +44,9 @@ namespace Siemens.Engineering.HmiUnified.HmiTags
         {
             get => throw new global::System.NotSupportedException();
         }
+
+        public global::Siemens.Engineering.HmiUnified.HmiTags.HmiTagTable Create(string name) =>
+            throw new global::System.NotSupportedException();
 
         public global::System.Collections.Generic.IEnumerator<global::Siemens.Engineering.HmiUnified.HmiTags.HmiTagTable> GetEnumerator() =>
             throw new global::System.NotSupportedException();
@@ -69,9 +85,32 @@ namespace Siemens.Engineering.HmiUnified.HmiTags
 namespace Siemens.Engineering.HmiUnified.Scripts
 {
     public abstract class HmiScriptModuleComposition
+        : global::System.Collections.Generic.IEnumerable<global::Siemens.Engineering.HmiUnified.Scripts.HmiScriptModule>
     {
         public global::System.Collections.Generic.IEnumerable<global::System.IO.FileInfo> Export(
             global::System.IO.DirectoryInfo destinationLocation
+        ) => throw new global::System.NotSupportedException();
+
+        public bool Import(global::System.IO.DirectoryInfo sourceLocation) =>
+            throw new global::System.NotSupportedException();
+
+        public global::System.Collections.Generic.IEnumerator<global::Siemens.Engineering.HmiUnified.Scripts.HmiScriptModule> GetEnumerator() =>
+            throw new global::System.NotSupportedException();
+
+        global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator() =>
+            throw new global::System.NotSupportedException();
+    }
+
+    public abstract class HmiScriptModule
+    {
+        public string Name
+        {
+            get => throw new global::System.NotSupportedException();
+        }
+
+        public global::System.Collections.Generic.IEnumerable<global::System.IO.FileInfo> Export(
+            global::System.IO.DirectoryInfo destinationLocation,
+            string name
         ) => throw new global::System.NotSupportedException();
     }
 }

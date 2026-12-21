@@ -1,5 +1,5 @@
 import type { HostTransport } from "../transport";
-import type { ProjectSnapshot } from "./projectFiles";
+import type { ProjectChange, ProjectSnapshot } from "./projectFiles";
 
 interface NativeProject {
   sessionId: string;
@@ -25,35 +25,56 @@ function writeBase64(bytes: Uint8Array<ArrayBuffer>): string {
   return pieces.join("");
 }
 
-function snapshot(transport: HostTransport, project: NativeProject): ProjectSnapshot {
+function snapshot(
+  transport: HostTransport,
+  project: NativeProject,
+  candidate = false,
+  cachedFiles?: ProjectSnapshot["files"],
+): ProjectSnapshot {
   const { sessionId, recoveryKey, name, files } = project;
+  const projectFiles = cachedFiles ?? files.map((file) => {
+    let bytes: Promise<Uint8Array<ArrayBuffer>> | undefined;
+    return {
+      ...file,
+      readBytes: () => {
+        bytes ??= transport.request<{ base64: string }>("host.editor.read", {
+          sessionId, path: file.path, version: file.version,
+        }).then(({ base64 }) => readBase64(base64)).catch((error: unknown) => {
+          bytes = undefined;
+          throw error;
+        });
+        return bytes;
+      },
+    };
+  });
   return {
     recoveryKey,
     nativeSessionId: sessionId,
     name,
-    files: files.map((file) => {
-      let bytes: Promise<Uint8Array<ArrayBuffer>> | undefined;
-      return {
-        ...file,
-        readBytes: () => {
-          bytes ??= transport.request<{ base64: string }>("host.editor.read", {
-            sessionId, path: file.path, version: file.version,
-          }).then(({ base64 }) => readBase64(base64)).catch((error: unknown) => {
-            bytes = undefined;
-            throw error;
-          });
-          return bytes;
-        },
-      };
+    files: projectFiles,
+    ...(candidate ? {
+      acceptReload: async () => {
+        const { project: accepted } = await transport.request<NativeProjectResponse>("host.editor.acceptReload", { sessionId });
+        if (!accepted) throw new Error("The desktop app did not reload the project.");
+        return snapshot(transport, accepted, false, projectFiles);
+      },
+    } : {
+      save: async (changes: readonly ProjectChange[]) => {
+        const { project: saved } = await transport.request<NativeProjectResponse>("host.editor.save", {
+          sessionId,
+          changes: changes.map(({ path, bytes }) => ({ path, base64: bytes === null ? null : writeBase64(bytes) })),
+        }, { timeoutMs: 120_000 });
+        if (!saved) throw new Error("The desktop app did not return the saved project.");
+        return snapshot(transport, saved);
+      },
+      reload: async () => {
+        const { project: latest } = await transport.request<NativeProjectResponse>("host.editor.reload", { sessionId });
+        return latest && snapshot(transport, latest, true);
+      },
+      close: async () => {
+        await transport.request("host.editor.close", { sessionId });
+      },
     }),
-    save: async (changes) => {
-      const { project: saved } = await transport.request<NativeProjectResponse>("host.editor.save", {
-        sessionId,
-        changes: changes.map(({ path, bytes }) => ({ path, base64: bytes === null ? null : writeBase64(bytes) })),
-      }, { timeoutMs: 120_000 });
-      if (!saved) throw new Error("The desktop app did not return the saved project.");
-      return snapshot(transport, saved);
-    },
   };
 }
 

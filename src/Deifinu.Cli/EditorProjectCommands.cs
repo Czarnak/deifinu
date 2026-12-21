@@ -16,8 +16,10 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
     private const int MaximumDiffLines = 100;
     private const int MaximumDiffCharacters = 400;
     private const int MaximumPreflightBatchCharacters = 4 * 1024 * 1024;
+    private const string InvalidBatchMessage =
+        "Supply an operations array and optionally a 64-digit hexadecimal expectHash.";
 
-    public int Run(CliCommandKind kind, EditorProjectOptions? options)
+    public async Task<int> RunAsync(CliCommandKind kind, EditorProjectOptions? options)
     {
         var command = kind switch
         {
@@ -84,6 +86,24 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             }
 
             var root = EditorProject.RequireProjectRoot(options.Path);
+            if (options.Live)
+            {
+                using var batchDocument = JsonDocument.Parse(EditorFile.Read(options.Batch!).Text);
+                var batch = batchDocument.RootElement;
+                if (!TryReadBatch(batch, out _, out _))
+                    return Fail("invalid_batch", InvalidBatchMessage);
+
+                var result = await EditorLiveLinkClient.SendAsync(root, new(batch, options.DryRun));
+                return WriteReport(
+                    command,
+                    result.Ok ? Success : Failure,
+                    result.Changed,
+                    result.Hash,
+                    result.Diagnostics,
+                    result.Data
+                );
+            }
+
             using var transaction = EditorProjectTransaction.Open(root);
             var project = EditorProject.Open(root);
             var screen = options.Screen is { } selector ? project.FindScreen(selector) : null;
@@ -143,24 +163,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             IReadOnlyList<string>? changed = null,
             IReadOnlyList<EditorDiagnostic>? diagnostics = null,
             object? data = null
-        )
-        {
-            output.WriteLine(
-                ProtocolJson.Serialize(
-                    new
-                    {
-                        contract = "1.0",
-                        command,
-                        ok = exitCode == Success,
-                        changed = changed ?? [],
-                        hash,
-                        diagnostics = diagnostics ?? [],
-                        data,
-                    }
-                )
-            );
-            return exitCode;
-        }
+        ) => WriteReport(command, exitCode, changed ?? [], hash, diagnostics ?? [], data);
 
         int RunApply(
             EditorProject project,
@@ -170,28 +173,8 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
         {
             using var batchDocument = JsonDocument.Parse(EditorFile.Read(options.Batch!).Text);
             var batch = batchDocument.RootElement;
-            if (
-                batch.ValueKind != JsonValueKind.Object
-                || !batch.TryGetProperty("operations", out var operations)
-                || operations.ValueKind != JsonValueKind.Array
-                || (
-                    batch.TryGetProperty("expectHash", out var expected)
-                    && (
-                        expected.ValueKind != JsonValueKind.String
-                        || expected.GetString() is not { Length: 64 } expectedText
-                        || !expectedText.All(Uri.IsHexDigit)
-                    )
-                )
-            )
-            {
-                return Fail(
-                    "invalid_batch",
-                    "Supply an operations array and optionally a 64-digit hexadecimal expectHash."
-                );
-            }
-
-            var expectation =
-                expected.ValueKind == JsonValueKind.String ? expected.GetString() : null;
+            if (!TryReadBatch(batch, out var operations, out var expectation))
+                return Fail("invalid_batch", InvalidBatchMessage);
             if (operations.EnumerateArray().Any(EditorProjectDrafts.IsScreenOperation))
             {
                 if (operations.GetArrayLength() != 1)
@@ -632,6 +615,56 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
 
             static string DirectoryPart(string path) => path[..(path.LastIndexOf('/') + 1)];
         }
+    }
+
+    private int WriteReport(
+        string command,
+        int exitCode,
+        IReadOnlyList<string> changed,
+        string? hash,
+        object diagnostics,
+        object? data
+    )
+    {
+        output.WriteLine(
+            ProtocolJson.Serialize(
+                new
+                {
+                    contract = "1.0",
+                    command,
+                    ok = exitCode == Success,
+                    changed,
+                    hash,
+                    diagnostics,
+                    data,
+                }
+            )
+        );
+        return exitCode;
+    }
+
+    private static bool TryReadBatch(
+        JsonElement batch,
+        out JsonElement operations,
+        out string? expectation
+    )
+    {
+        operations = default;
+        expectation = null;
+        if (
+            batch.ValueKind != JsonValueKind.Object
+            || !batch.TryGetProperty("operations", out operations)
+            || operations.ValueKind != JsonValueKind.Array
+        )
+        {
+            return false;
+        }
+
+        if (!batch.TryGetProperty("expectHash", out var expected))
+            return true;
+
+        expectation = expected.ValueKind == JsonValueKind.String ? expected.GetString() : null;
+        return expectation is { Length: 64 } && expectation.All(Uri.IsHexDigit);
     }
 
     private static EditorDiagnostic[][] CheckImport(IReadOnlyList<ImportRequest> requests) =>

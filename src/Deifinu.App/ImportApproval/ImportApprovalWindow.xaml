@@ -20,8 +20,9 @@
     </Grid.RowDefinitions>
 
     <StackPanel Margin="0,0,0,12">
-      <TextBlock FontSize="20" FontWeight="SemiBold" Text="Review export to TIA Portal" />
+      <TextBlock x:Name="ReviewHeading" FontSize="20" FontWeight="SemiBold" Text="Review export to TIA Portal" />
       <TextBlock
+        x:Name="ReviewInstructions"
         Margin="0,6,0,8"
         TextWrapping="Wrap"
         Text="Confirm each replacement or merge. After approval, Deifinu writes the packages for you to import manually in TIA Portal."
@@ -111,11 +112,13 @@
           Unchecked="CompleteExportChanged"
         >
           <TextBlock
+            x:Name="CompleteExportText"
             TextWrapping="Wrap"
             Text="I verified that this is a complete, fresh export of the selected TIA device."
           />
         </CheckBox>
         <Label
+          x:Name="DestinationLabel"
           Grid.Row="1"
           Padding="0,0,0,4"
           Content="New export folder"
@@ -151,11 +154,16 @@
         <ColumnDefinition Width="*" />
         <ColumnDefinition Width="Auto" />
       </Grid.ColumnDefinitions>
-      <TextBlock
+      <TextBox
         x:Name="ApprovalStatus"
         VerticalAlignment="Center"
         Margin="0,0,12,0"
+        MaxHeight="140"
+        IsReadOnly="True"
+        BorderThickness="0"
+        Background="Transparent"
         TextWrapping="Wrap"
+        VerticalScrollBarVisibility="Auto"
         AutomationProperties.LiveSetting="Polite"
       />
       <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">

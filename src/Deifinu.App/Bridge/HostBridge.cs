@@ -50,7 +50,7 @@ public sealed class HostBridge(
 
     private readonly EditorProjectBridge? _editor = editorOptions is null
         ? null
-        : new EditorProjectBridge(editorOptions, workspaces ?? TemporaryWorkspaceStore.Default);
+        : new EditorProjectBridge(editorOptions, workspaces ?? TemporaryWorkspaceStore.Default, post);
 
     private readonly object _workspaceGate = new();
     private readonly Queue<string> _pendingTiaCancellations = new();
@@ -242,7 +242,7 @@ public sealed class HostBridge(
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
                 _ when _editor is not null && EditorProjectBridge.Handles(request.Method) =>
-                    _editor.Handle(request),
+                    _editor.Handle(request, EditorProjectBridge.IsDirectImportMethod(request.Method) ? Tia : null),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
                 HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
                     _vci.PickCompiledGraphicsFolder(request),
@@ -551,6 +551,7 @@ public sealed class HostBridge(
         }
         tia?.Dispose();
         _vci?.Dispose();
+        _editor?.Dispose();
     }
 
     private static bool ChangesWorkspace(string method) =>
@@ -571,9 +572,10 @@ public sealed class HostBridge(
                 or EditorProjectBridge.OpenMethod
                 or EditorProjectBridge.CreateMethod
                 or EditorProjectBridge.SaveMethod
-                or EditorProjectBridge.PickImportTargetMethod
-                or EditorProjectBridge.ReviewImportMethod
-                or EditorProjectBridge.PickImportComparisonMethod;
+                or EditorProjectBridge.AcceptReloadMethod
+                or EditorProjectBridge.CloseMethod
+                or EditorProjectBridge.PickImportComparisonMethod
+            || EditorProjectBridge.IsImportPlanMethod(method);
 
     private HostInfoResult Info() =>
         new()

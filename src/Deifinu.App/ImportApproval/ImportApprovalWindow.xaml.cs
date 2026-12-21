@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
+using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Editor;
 using Microsoft.Win32;
 
@@ -29,7 +31,8 @@ internal sealed record ImportApprovalPreview(
     string Project,
     string Target,
     IReadOnlyList<ImportApprovalScreen> Screens,
-    IReadOnlyList<string> Blockers
+    IReadOnlyList<string> Blockers,
+    bool Direct = false
 );
 
 internal sealed record ImportApprovalRequest(
@@ -46,6 +49,7 @@ internal partial class ImportApprovalWindow : Window
     private readonly Func<ImportApprovalRequest, Task<ImportApprovalResult>> _approve;
     private readonly ScreenRow[] _screens;
     private readonly bool _hasBlockers;
+    private readonly bool _direct;
     private bool _ready;
     private bool _used;
     private bool _publishing;
@@ -58,6 +62,7 @@ internal partial class ImportApprovalWindow : Window
     {
         var blockers = preview.Blockers.ToList();
         _fingerprint = preview.PlanFingerprint;
+        _direct = preview.Direct;
         _approve = approve;
         _screens = preview
             .Screens.Select(screen => new ScreenRow(screen, UpdateApproval))
@@ -74,6 +79,15 @@ internal partial class ImportApprovalWindow : Window
         _hasBlockers = blockers.Count != 0 || _screens.Any(row => row.Blocked);
 
         InitializeComponent();
+        if (_direct)
+        {
+            Title = ReviewHeading.Text = "Review direct import to TIA Portal";
+            ReviewInstructions.Text = "Confirm each replacement or merge. Deifinu compares the attached device again, backs up originals, and reads each item back. Save the TIA project before starting.";
+            CompleteExportText.Text = "I saved this TIA project and want to import directly into the selected device.";
+            DestinationLabel.Content = "New backup folder";
+            AutomationProperties.SetName(Destination, "New backup folder");
+            Approve.Content = "Approve direct import";
+        }
         ProjectPath.Text = preview.Project;
         TargetIdentity.Text = preview.Target;
         Blockers.Text = string.Join(Environment.NewLine, blockers);
@@ -90,7 +104,10 @@ internal partial class ImportApprovalWindow : Window
 
     private void BrowseParent(object sender, RoutedEventArgs args)
     {
-        var dialog = new OpenFolderDialog { Title = "Choose the parent of the new export folder" };
+        var dialog = new OpenFolderDialog
+        {
+            Title = _direct ? "Choose the parent of the new backup folder" : "Choose the parent of the new export folder",
+        };
         if (
             TryDestinationPath(out var current)
             && Path.GetDirectoryName(current) is { } parent
@@ -98,7 +115,7 @@ internal partial class ImportApprovalWindow : Window
         )
             dialog.InitialDirectory = parent;
         if (dialog.ShowDialog(this) == true)
-            Destination.Text = Path.Combine(dialog.FolderName, "Deifinu-Import");
+            Destination.Text = Path.Combine(dialog.FolderName, _direct ? "Deifinu-Import-Backup" : "Deifinu-Import");
     }
 
     private bool NewDestination(out string path, out string hint)
@@ -150,7 +167,7 @@ internal partial class ImportApprovalWindow : Window
         var exportConfirmed = CompleteExport.IsChecked == true;
         ApprovalStatus.Text =
             _hasBlockers ? "Resolve the issues shown above before exporting."
-            : !exportConfirmed ? "Confirm the complete, fresh target export."
+            : !exportConfirmed ? _direct ? "Confirm the saved project and direct import." : "Confirm the complete, fresh target export."
             : missingChoices ? "Confirm every replacement or merge in this plan."
             : "";
         Approve.IsEnabled = !_hasBlockers && exportConfirmed && !missingChoices && validDestination;
@@ -172,7 +189,9 @@ internal partial class ImportApprovalWindow : Window
         Approve.IsEnabled = false;
         CloseReview.IsEnabled = false;
         ReviewPanel.IsEnabled = false;
-        ApprovalStatus.Text = "Checking the plan and creating the export folder…";
+        ApprovalStatus.Text = _direct
+            ? "Comparing with TIA, backing up, and importing approved items…"
+            : "Checking the plan and creating the export folder…";
         try
         {
             Result = await _approve(request);
@@ -185,6 +204,7 @@ internal partial class ImportApprovalWindow : Window
                         or FormatException
                         or OperationCanceledException
                         or TimeoutException
+                        or ProtocolException
             )
         {
             Result = new(false, exception.Message);

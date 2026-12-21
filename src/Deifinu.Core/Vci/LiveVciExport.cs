@@ -25,6 +25,9 @@ public sealed record LiveVciExportOptions(
 
     /// <summary>The desktop worker attachment that must remain current for every export batch.</summary>
     public Guid? WorkerAttachmentId { get; init; }
+
+    /// <summary>Short, empty worker folder within the direct import's exclusive workspace.</summary>
+    internal DirectoryInfo? DirectCaptureFolder { get; init; }
 }
 
 /// <param name="WorkspacePath">A VCI workspace folder holding the export, readable by the folder route.</param>
@@ -122,7 +125,8 @@ public static class LiveVciExport
                 .ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (
-                result.ConfirmedRoots.Count == 0
+                (result.ConfirmedRoots.Count == 0
+                    && !(options.DirectCaptureFolder is not null && result.AvailableScreens.Count == 0))
                 || (options.Screens.Count > 0 && result.MissingRoots.Count > 0)
             )
             {
@@ -175,9 +179,9 @@ public static class LiveVciExport
         TemporaryWorkspaceStore workspaces
     )
     {
-        using (var lease = workspaces.Open())
+        using (var lease = options.DirectCaptureFolder is null ? workspaces.Open() : null)
         {
-            var parts = lease.Payload;
+            var parts = options.DirectCaptureFolder ?? lease!.Payload;
             var all = options.Screens.Count == 0;
             var first = await CallAsync(
                     client,
@@ -206,7 +210,8 @@ public static class LiveVciExport
             var isModified = first.Result.IsModified;
             IReadOnlyList<string> missingDependencies = [];
 
-            if (confirmedRoots.Length > 0 && (all || missingRoots.Length == 0))
+            if (options.DirectCaptureFolder is null
+                && confirmedRoots.Length > 0 && (all || missingRoots.Length == 0))
             {
                 var available = first
                     .Result.AvailableScreens.Select(screen => screen.Name)
@@ -322,7 +327,7 @@ public static class LiveVciExport
         CancellationToken cancellationToken
     )
     {
-        var folder = parts.CreateSubdirectory(Guid.NewGuid().ToString("N"));
+        var folder = options.DirectCaptureFolder ?? parts.CreateSubdirectory(Guid.NewGuid().ToString("N"));
         var result = await LiveTia.CallLiveProjectAsync<HmiExportResult>(
                 client,
                 options.WorkerAttachmentId,
@@ -335,6 +340,7 @@ public static class LiveVciExport
                     Screens = screens,
                     AllScreens = all,
                     Tags = initial is null,
+                    IncludeEmptyTagTables = options.DirectCaptureFolder is not null,
                     Scripts = initial is null,
                     WorkFolder = folder.FullName,
                 },

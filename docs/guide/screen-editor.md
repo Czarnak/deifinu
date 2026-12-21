@@ -1,0 +1,139 @@
+# Edit WinCC Unified projects in the desktop app
+
+Deifinu edits the retained SIMATIC SD files in a `.deifinu` project. You can build and run a draft
+locally before reviewing what to import into TIA Portal. The editor targets WinCC Unified PC Runtime
+in TIA Portal V21.1.
+
+## Open and edit a project
+
+1. Select **Screen editor**. Choose **Open project** for an editable `.deifinu` folder,
+   **New project** to start with an empty folder, or **New project from bundle** to make an editable
+   copy of a retained bundle. Start from a current TIA capture when you need its device, screens,
+   tags or other resources.
+2. Select a screen or choose **New screen**. Widen the window if the editor asks for more room.
+   Pick an object type to place on the canvas. Select an object to edit its position, size,
+   properties, localized text, bindings or events. Use **Global scripts** and **Internal tags** for
+   resources on the selected HMI device.
+3. Use **Inspect and run** to exercise the screen in the simulator. Check **Problems** before
+   exporting. Use **Undo** to reverse the last draft edit and **Save project** to write the draft to
+   your `.deifinu` folder. If the app offers **Restore draft** after an interruption, check that you
+   reopened the same project revision before restoring it.
+
+In Deifinu Web, choose **Download project ZIP** to keep an editable copy. Chrome and Edge also
+offer **Open project for in-place saving** for folders. Download a ZIP when the browser asks for
+one after a rename or removal. Open the resulting project in the desktop app to approve an import.
+
+### Keyboard controls
+
+| Task | Keys |
+| --- | --- |
+| Reach a field or control | `Tab` or `Shift` + `Tab` |
+| Activate a focused control | `Enter` or `Space` |
+| Place an object without a mouse | Choose an object type, then focus **Place on canvas** and press `Enter` to arm it. Press `Enter` again to place it at the canvas center. Use the coordinate form for a specific position. |
+| Cancel armed placement | `Esc` |
+| Move the selected object with the canvas focused | Arrow keys for one pixel, or `Shift` + arrow for one grid step |
+| Resize the selected object with the canvas focused | `Ctrl` + arrow |
+
+## Working with an agent
+
+### Changes saved to the project folder
+
+The desktop editor watches the open project folder. A CLI save refreshes the editor after you
+finish dragging or leave the active input. Check **Agent changes loaded from disk** for affected
+paths and look for **Agent edit** beside affected screens and identified objects. The app combines
+unsaved changes to different objects when it can identify them safely.
+
+When both sides edit the same object, **Resolve agent changes** asks which version to keep. Choose
+**Keep my edit** or **Keep disk version** for each conflict, then choose **Apply choices**. Some
+changes, such as ambiguous object or companion edits, need a choice for the whole file. Saving
+waits for the choices. Earlier undo steps that overlap incoming edits may be unavailable.
+
+### Live link
+
+The live link starts off. Open the editable project and choose **Enable live link** to let a CLI
+running as your Windows user send batches to its draft. Use **Pause live link** to stop accepting
+batches, **Resume live link** to accept them again, or **Disable live link** to close the connection.
+**Undo** reverses the latest accepted batch in one step. Use **Save project** to write the result
+to disk. [Live CLI syntax](screen-editor-cli.md#edit-the-open-desktop-project).
+
+When a script or its binding changes through the CLI or on disk, **Run** can ask you to review
+the change. Check the before and after text and choose **Allow scripts** if you want to run the
+reviewed sources and bindings. The app asks again if they change. Import approval is a separate
+action in the desktop app.
+
+## Import into TIA Portal
+
+Save the Deifinu project and use **Export to TIA**. Read the plan and resolve any blocking issues
+before approval. Confirm each existing screen or script that will be replaced and each tag table
+that will receive changes. After approval, verify the import before saving the TIA project.
+
+### Direct import
+
+1. Open and save the intended project in TIA Portal V21.1. In the Deifinu viewer, use **Read from
+   TIA Portal** to attach to that project. Return to the editor and select **Choose attached TIA
+   device**, select the WinCC Unified PC Runtime device under **Live TIA device**, then choose
+   **Review direct import**. Deifinu reads the current target for review.
+2. Confirm you have saved the target project, choose each replacement or merge, and enter a
+   **New backup folder** outside the TIA project and other input folders. Select **Approve direct
+   import**. If TIA Portal displays an Openness dialog for the worker, verify the request and accept
+   it to allow the operation.
+3. Deifinu rechecks the target and saves the backup before writing. It imports internal tag tables,
+   global scripts and screens in that order, one item at a time, and compares a fresh export after
+   each item. It stops at the first error. After an attempt that reached the backup step, check
+   `direct-result.json` for completed, failed and unstarted items. Earlier items can still be
+   present, and the failed item may have changed before its readback failed. Deifinu leaves the
+   project unsaved.
+
+| Content | Supported direct routes |
+| --- | --- |
+| Screens | Create or replace at the Screens root. Create in one existing named screen group. |
+| Global scripts | Create or replace at the Scripts root. |
+| Internal tag tables | Create or merge at the HMI tags root. Create in one existing named tag-table group. |
+
+Use the SIMATIC SD handoff when the plan excludes an item from direct import, including a grouped
+replacement or a nested group. Direct import requires an unchanged, saved target. Conflicting
+names or unsupported export content can block approval. Prepare a new plan if you refresh the target.
+
+### SIMATIC SD handoff
+
+1. Export a complete, fresh copy of the intended device from TIA Portal. In Deifinu, use **Choose
+   fresh target export**, select the **Target HMI device**, and open **Review import plan**.
+2. Confirm that the export is complete and fresh. Review the items, choose each replacement or
+   merge, and set a **New export folder**. Select **Approve export**.
+3. Follow `instructions.txt` in the new folder. It tells you how to create a fresh VCI workspace,
+   map existing items and import the approved packages. Export the imported items from the same
+   device and use **Compare fresh export after import**. Check any differences before you save
+   in TIA Portal.
+
+### Discard or restore an import
+
+If the import is still unsaved, close the TIA project without saving and reopen the saved version.
+After saving, use `instructions.txt` and the original packages in the backup to restore a replaced
+screen or script. Back up the current TIA project, then export the exact item to a new SIMATIC SD
+workspace to establish its mapping. Replace that workspace package with the backup and remove
+any companion files omitted from the original. Import the mapped row and read the item back again
+before saving. Handle newly created items and changes to merged tag tables in TIA Portal. Earlier
+tag packages cannot remove added rows or clear values set by a merge.
+
+## Editor limits
+
+- The measured object catalogue covers PC Runtime V21.1. The editor preserves other elements and
+  shows them as locked objects. SIMATIC SD can omit details such as the layout of responsive grids.
+- The editor can create screens, global scripts and internal tags. PLC tags, text and graphic
+  lists, graphics, user data types and faceplate types must already exist in TIA Portal.
+- Rename or delete resources that already exist in TIA Portal in TIA itself, then open a fresh
+  capture. Refresh the editable project's capture after any import before planning more changes.
+
+## Run a joint pilot
+
+1. Pick a representative screen and name the expected Runtime behavior, such as the value an IO
+   field should display and the destination of a navigation button. Use a saved disposable copy
+   of the TIA project and open a current capture as an editable project.
+2. Build the first half in the editor. Use the keyboard to place and move an object, cancel one
+   placement, and save. Give the agent the remaining objects and expected behavior. Watch the
+   changes arrive through the live link or the project folder. For a live batch, exercise pause,
+   resume and undo, then apply the final batch again.
+3. Review the combined draft in **Inspect and run**, resolve **Problems**, then approve the import
+   through the chosen route. Read the result back and start WinCC Unified local simulation. Check
+   the expected values and interactions in Runtime, then record the observed results and unresolved
+   differences.

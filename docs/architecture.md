@@ -493,7 +493,7 @@ faceplates, scripts, lists or graphics.
 `edit apply <project.deifinu> --ops <batch.json> [--dry-run]` accepts the same object batch as
 `edit screen-file`. Use the source path for `screen` if two screens share a name. The command checks that
 references are captured and updates the screen view alongside the retained source. Open the result with
-the existing bundle picker.
+the existing bundle picker. Add `--live` to apply or preview the batch against the open desktop draft.
 
 Run each screen operation in its own batch. `createScreen` takes `name`, `width` and `height`.
 `copyScreen` takes a source `screen` and a new `name`. Both accept an optional relative `directory`
@@ -515,7 +515,7 @@ the screen and text that does not fit its box. The command renders a project sna
 desktop viewer components in an isolated WebView2 window. The desktop application must be installed
 alongside the CLI.
 
-The desktop editor and CLI share a folder lock. The editor saves against the file versions it opened.
+The desktop editor and CLI share a folder lock. The editor saves against its latest accepted disk snapshot.
 An interrupted desktop or CLI write is recovered the next time either opens the project. The editor's
 unsaved recovery copy is stored in the viewer profile and can be restored against the same project
 revision. Deifinu Web can export an editable project ZIP. Chrome and Edge also support saving to a
@@ -535,23 +535,23 @@ PLC tags, graphics, user data types and faceplate types must already exist in th
 them. Editing them comes later.
 
 **One project, TIA Portal's own files.** The `.deifinu` folder becomes the editable project. The editor changes the VCI
-files that the bundle already keeps under `source/` and leaves everything it does not understand as it was. The viewer's
-screen projections are rebuilt when edits are saved. An unchanged copy of the captured source files makes edits
-visible. When project merge support is added, changes to different objects can be merged, and the user decides when
-both sides changed the same object.
+files that the bundle already keeps under `source/` and preserves unrecognized content. The viewer's screen
+projections are rebuilt when edits are saved. An unchanged copy of the captured source files makes edits visible.
+The desktop editor watches the folder and compares the new disk snapshot, the last loaded snapshot and its draft.
+Independent object changes merge when their identities and affected files can be resolved safely. Overlapping
+object edits and ambiguous changes require the user to choose a version, with file-level resolution where needed.
 
 **One editing core.** Reading, changing, checking and writing these files is TypeScript code shared by the desktop app,
 Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and
 agent edits are the same operations in one undo history.
 
-**Agents work on files first.** CLI commands take and return JSON. A live link to the running app follows. It is off
-until the user turns it on. The CLI runs on Windows first and on Linux later. A macOS version is not planned.
-This milestone has no MCP server.
+**Agents work on files first.** CLI commands take and return JSON. The Windows desktop live link uses a local named
+pipe scoped to the current user and the open project. It starts disabled and can be paused or disabled from the editor.
+An accepted live batch uses the draft's undo history. The user saves the draft and controls simulator script permission
+from the app. See [Working with an agent](guide/screen-editor.md#working-with-an-agent).
 
-**Only a person can approve an import.** An agent can prepare an import plan. The approval is a click in the app, counts
-for one plan and one run, and is never stored in a file. The CLI has no command or option that approves or runs an
-import, and the live link cannot do it either. This does not stop an agent that controls the mouse or runs its own Openness
-program. Do not give such an agent access to a PC with a real project open.
+**Only a person can approve an import.** An agent can prepare an import plan. Approval is a desktop app action scoped to
+one plan and one run. The desktop review presents the approval controls for both import routes.
 
 `tia plan <project.deifinu> --target-export <folder> --device <path> --out <new-plan.json>` compares the
 editable project with a complete, fresh SIMATIC SD export of the selected device. Repeat `--screen`
@@ -573,9 +573,12 @@ or changed objects, text, bindings and events. It resolves generated references 
 formatting changes while checking the stacking order of overlapping siblings. The comparison covers
 data represented in SIMATIC SD. See the [CLI guide](guide/screen-editor-cli.md) for the full loop.
 
-**Getting files into TIA Portal.** The app writes a new, empty VCI folder that the user imports by hand. Direct import
-through Openness follows for the kinds of object that pass a live test. Deifinu never saves the TIA Portal project after
-an import.
+**Getting files into TIA Portal.** The desktop app offers a SIMATIC SD workspace handoff and direct Openness import.
+Direct review binds the plan to the attached project and device. Direct execution requires a clean target, checks it
+again after approval, writes the backup and processes internal tag tables, global scripts and screens in that order.
+Each item is read back before the next import. A failure stops the sequence and records the outcome of each item.
+Deifinu leaves the target unsaved so the operator can verify the results in TIA Portal before deciding whether to save.
+See [Import into TIA Portal](guide/screen-editor.md#import-into-tia-portal) for supported routes and restoration steps.
 
 - Before the import, checks cover what TIA Portal is known to reject or drop. One broken reference can reject a whole
   screen.

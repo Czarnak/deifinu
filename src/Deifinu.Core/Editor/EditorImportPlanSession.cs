@@ -82,6 +82,26 @@ internal sealed class EditorImportPlanSession
         EditorProjectSnapshot snapshot
     ) => Read(request, null, null, null, snapshot).Session;
 
+    internal static EditorImportPlanSession ReadLive(
+        EditorImportSource request,
+        EditorProjectSnapshot snapshot,
+        string targetIdentity
+    ) => Read(request, null, null, null, snapshot, targetIdentity).Session;
+
+    internal static EditorImportPlanSession ApproveLive(
+        EditorImportPlanDocument reviewed,
+        string freshExport,
+        IReadOnlySet<string> replacements,
+        EditorProjectSnapshot snapshot
+    ) => Read(
+        reviewed.Source with { Export = freshExport },
+        replacements,
+        reviewed.Review.PlanId,
+        null,
+        snapshot,
+        reviewed.Review.TargetIdentity
+    ).Session;
+
     public static void Approve(
         EditorImportPlanDocument reviewed,
         IReadOnlySet<string> replacements,
@@ -112,7 +132,8 @@ internal sealed class EditorImportPlanSession
         IReadOnlySet<string>? replacements,
         string? reviewId,
         string? approvedDestination,
-        EditorProjectSnapshot? snapshot = null
+        EditorProjectSnapshot? snapshot = null,
+        string? targetIdentity = null
     )
     {
         var root = EditorProject.RequireProjectRoot(request.Project);
@@ -131,7 +152,8 @@ internal sealed class EditorImportPlanSession
                 "The editable project has no retained VCI source files."
             );
         var target = VciWorkspaceReader.Read(export);
-        if (!target.DevicePaths.Contains(device, StringComparer.Ordinal))
+        if (!target.DevicePaths.Contains(device, StringComparer.Ordinal)
+            && !(targetIdentity is not null && target.DevicePaths.Count == 0))
             throw new InvalidDataException(
                 "The export does not contain the exact requested target device path."
             );
@@ -231,7 +253,7 @@ internal sealed class EditorImportPlanSession
 
         var normalized = new EditorImportSource(root, export, device, request.Screens);
         var targetStamp = new VciImportTarget(
-            export,
+            targetIdentity ?? export,
             device,
             targetPackages.Values.Select(VciImportScreenStamp.FromExport).ToArray()
         );
@@ -305,6 +327,12 @@ internal sealed class EditorImportPlanSession
     }
 
     private EditorImportApprovalReceipt Publish(string requestedDestination)
+        => Publish(requestedDestination, direct: false);
+
+    internal EditorImportApprovalReceipt PublishLiveBackup(string destination)
+        => Publish(destination, direct: true);
+
+    private EditorImportApprovalReceipt Publish(string requestedDestination, bool direct)
     {
         var plan = Document.Review;
         if (!plan.CanApprove)
@@ -322,15 +350,18 @@ internal sealed class EditorImportPlanSession
                 "The parent of the VCI handoff folder must already exist."
             );
 
-        foreach (var file in plan.Screens.SelectMany(screen => screen.Edited.PackageFiles())
-            .Concat((plan.Assets ?? []).SelectMany(asset => asset.Edited.Files))
-            .Where(file => file.Sha256 is not null))
+        if (!direct)
         {
-            var final = EditorProjectPaths.Resolve(destination, "workspace/" + file.Path);
-            if (final.Length >= 256)
-                throw new IOException(
-                    "The destination would exceed TIA’s VCI path limit. Choose a shorter location."
-                );
+            foreach (var file in plan.Screens.SelectMany(screen => screen.Edited.PackageFiles())
+                .Concat((plan.Assets ?? []).SelectMany(asset => asset.Edited.Files))
+                .Where(file => file.Sha256 is not null))
+            {
+                var final = EditorProjectPaths.Resolve(destination, "workspace/" + file.Path);
+                if (final.Length >= 256)
+                    throw new IOException(
+                        "The destination would exceed TIA’s VCI path limit. Choose a shorter location."
+                    );
+            }
         }
 
         var planBytes = Encoding.UTF8.GetBytes(ProtocolJson.Serialize(plan));
@@ -342,7 +373,8 @@ internal sealed class EditorImportPlanSession
         Directory.CreateDirectory(stage);
         try
         {
-            Directory.CreateDirectory(EditorProjectPaths.Resolve(stage, "workspace"));
+            if (!direct)
+                Directory.CreateDirectory(EditorProjectPaths.Resolve(stage, "workspace"));
             foreach (var screen in plan.Screens)
             {
                 WritePackage(stage, "approved", screen.Edited, _edited[screen.Edited.SourcePath]);
@@ -357,7 +389,7 @@ internal sealed class EditorImportPlanSession
             }
             File.WriteAllText(
                 EditorProjectPaths.Resolve(stage, "instructions.txt"),
-                Instructions(plan)
+                direct ? DirectInstructions(plan) : Instructions(plan)
             );
             File.WriteAllBytes(EditorProjectPaths.Resolve(stage, "plan.json"), planBytes);
             Directory.Move(stage, destination);
@@ -369,6 +401,24 @@ internal sealed class EditorImportPlanSession
         }
         return receipt;
     }
+
+    private static string DirectInstructions(VciImportPlan plan) =>
+        $"""
+        Direct import to TIA Portal
+        Target: {plan.TargetIdentity}
+        Device: {plan.DevicePath}
+
+        The backup folder contains the original files from the live target before the first write.
+        The approved folder contains the approved packages. The direct-result.json file, when present,
+        records what the running app confirmed. Deifinu does not save the TIA project.
+
+        Before saving in TIA, close the project without saving to discard the import.
+        After saving, back up your current TIA project before restoring any replaced screen or script.
+        Export that exact screen or script from TIA into a new VCI workspace, replace its package
+        with the corresponding original files from backup, then import that mapped row in TIA.
+        Remove any companions present in the new export that were absent from the original backup.
+        Tag merges cannot be undone by VCI. Delete newly imported objects in TIA if needed.
+        """;
 
     private void RequireOutsideInputs(string path)
     {

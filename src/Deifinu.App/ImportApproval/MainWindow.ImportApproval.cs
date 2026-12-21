@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows;
 using Deifinu.App.Bridge;
 using Deifinu.App.ImportApproval;
@@ -79,20 +81,30 @@ public partial class MainWindow
     private void ShowImportApproval(EditorImportReview review)
     {
         var plan = review.Plan;
+        var direct = review.ImportDirectly;
         var preview = new ImportApprovalPreview(
             plan.PlanId,
             plan.ProjectIdentity,
-            $"{plan.DevicePath}\nFresh target export: {plan.TargetIdentity}",
+            direct is null
+                ? $"{plan.DevicePath}\nFresh target export: {plan.TargetIdentity}"
+                : $"{plan.DevicePath}\nAttached project: {review.LiveTarget}",
             plan.Screens.Select(Row).Concat((plan.Assets ?? []).Select(Row)).ToArray(),
-            plan.Diagnostics.Select(issue => issue.Message).ToArray()
+            plan.Diagnostics.Select(issue => issue.Message).ToArray(),
+            direct is not null
         );
         var dialog = new ImportApprovalWindow(preview, request =>
-            Task.Run(() =>
+            Task.Run(async () =>
             {
                 if (request.PlanFingerprint != plan.PlanId)
                     return new ImportApprovalResult(
                         false,
                         "The reviewed plan changed. Open the plan again."
+                    );
+
+                if (direct is not null)
+                    return new ImportApprovalResult(
+                        true,
+                        await direct(request.Replacements, request.Destination)
                     );
 
                 review.Approve(request.Replacements, request.Destination);
@@ -107,6 +119,26 @@ public partial class MainWindow
         };
         dialog.ShowDialog();
     }
+
+    private Task<string?> VerifyDirectImportScreen(string? request) =>
+        Dispatcher.InvokeAsync(async () =>
+        {
+            if (_closed || _browser?.CoreWebView2 is not { } browser || !AppOrigin.IsAppUri(browser.Source))
+                return null;
+            var input = JsonSerializer.Serialize(request);
+            string result;
+            try
+            {
+                result = await browser.ExecuteScriptAsync(
+                    $"globalThis.deifinuVerifyImportedScreen?.({input})"
+                ).WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            catch (COMException exception)
+            {
+                throw new InvalidOperationException("The bundled screen comparator became unavailable.", exception);
+            }
+            return JsonSerializer.Deserialize<string?>(result);
+        }).Task.Unwrap();
 
     private static ImportApprovalScreen Row(VciImportScreenPlan screen)
     {

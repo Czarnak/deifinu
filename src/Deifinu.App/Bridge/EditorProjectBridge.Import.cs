@@ -15,7 +15,7 @@ internal sealed partial class EditorProjectBridge
     private PublishedHandoff? _publishedHandoff;
 
     public static bool IsImportPlanMethod(string method) =>
-        method is PickImportTargetMethod or ReviewImportMethod;
+        method is PickImportTargetMethod or ReviewImportMethod || IsDirectImportMethod(method);
 
     private object? PickImportTarget(RpcRequest request)
     {

@@ -48,6 +48,83 @@ public sealed class CliEditorProjectTests : IDisposable
     private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
 
     [Fact]
+    public async Task LiveApplyUsesTheOpenEditorAndNeverFallsBackToDisk()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var (project, _, ops, view) = await CreateProject();
+        var source = Path.Combine(project, "source", SourcePath);
+        var originalSource = File.ReadAllText(source);
+        var originalView = File.ReadAllText(view);
+
+        using (
+            var offline = await Run(
+                1,
+                "edit apply",
+                "edit",
+                "apply",
+                project,
+                "--ops",
+                ops,
+                "--live"
+            )
+        )
+        {
+            Assert.Equal("live_link_unavailable", ErrorCode(offline));
+        }
+
+        var received = new List<(string Batch, bool DryRun)>();
+        await using var server = EditorLiveLinkServer.Start(project, (request, _) =>
+        {
+            received.Add((request.Batch.GetRawText(), request.DryRun));
+            return Task.FromResult(
+                received.Count == 1
+                    ? new EditorLiveLinkResult(true, ["source/" + SourcePath], "example-hash", [])
+                    : EditorLiveLinkResult.Failure("live_link_paused", "Pause is enabled.")
+            );
+        });
+        using var transaction = EditorProjectTransaction.Open(project);
+        using var accepted = await Run(
+            0,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--live",
+            "--dry-run"
+        );
+        Assert.Equal(
+            "source/" + SourcePath,
+            Assert.Single(accepted.RootElement.GetProperty("changed").EnumerateArray()).GetString()
+        );
+        Assert.Equal("example-hash", accepted.RootElement.GetProperty("hash").GetString());
+
+        using var paused = await Run(
+            1,
+            "edit apply",
+            "edit",
+            "apply",
+            project,
+            "--ops",
+            ops,
+            "--live"
+        );
+        Assert.Equal("live_link_paused", ErrorCode(paused));
+        Assert.Collection(
+            received,
+            first => Assert.True(first.DryRun),
+            second => Assert.False(second.DryRun)
+        );
+        using var batch = JsonDocument.Parse(received[0].Batch);
+        Assert.Equal("Test", batch.RootElement.GetProperty("screen").GetString());
+        Assert.Equal(originalSource, File.ReadAllText(source));
+        Assert.Equal(originalView, File.ReadAllText(view));
+    }
+
+    [Fact]
     public async Task EditPersistsSourceAndViewerProjectionAndKeepsTheOriginal()
     {
         var (project, input, ops, view) = await CreateProject();

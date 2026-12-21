@@ -77,6 +77,9 @@ namespace Siemens.Engineering.HmiUnified.UI.Screens
         public global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreen Create(string name) =>
             throw new global::System.NotSupportedException();
 
+        public bool Import(global::System.IO.DirectoryInfo sourceLocation, string fileName) =>
+            throw new global::System.NotSupportedException();
+
         public global::System.Collections.Generic.IEnumerator<global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreen> GetEnumerator() =>
             throw new global::System.NotSupportedException();
 

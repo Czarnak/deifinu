@@ -10,6 +10,7 @@ import { verifyScreenImport, type ScreenVerificationDifference, type ScreenVerif
 import type { HostTransport } from "../transport";
 
 interface ImportTarget { targetId: string; devices: readonly string[] }
+interface DirectImportTarget extends ImportTarget { project: string }
 interface Handoff { handoffId: string; name: string }
 interface ComparisonItem { sourcePath: string; name: string }
 interface ComparisonAsset extends ComparisonItem { kind: "script" | "tags" }
@@ -44,6 +45,9 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
   const [target, setTarget] = useState<ImportTarget | null>(null);
   const [device, setDevice] = useState("");
   const [handoff, setHandoff] = useState<Handoff | null>(null);
+  const [directTarget, setDirectTarget] = useState<DirectImportTarget | null>(null);
+  const [directDevice, setDirectDevice] = useState("");
+  const [directStatus, setDirectStatus] = useState("");
   const [comparison, setComparison] = useState<Comparison | null>(null);
   const [comparisonItem, setComparisonItem] = useState("");
   const [workingItem, setWorkingItem] = useState("");
@@ -76,6 +80,27 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
         setComparison(null);
         setResult(null);
       }
+    });
+  }
+
+  function chooseDirectTarget(sessionId: string) {
+    run(async () => {
+      setDirectTarget(null);
+      setDirectDevice("");
+      setDirectStatus("");
+      const { target: picked } = await transport.request<{ target: DirectImportTarget }>(
+        "host.editor.pickDirectImportTarget", { sessionId }, pickerTimeout);
+      setDirectTarget(picked);
+      setDirectDevice(picked.devices.length === 1 ? picked.devices[0]! : "");
+    });
+  }
+
+  function reviewDirectImport(sessionId: string, targetId: string) {
+    run(async () => {
+      setDirectStatus("");
+      const { direct } = await transport.request<{ direct: { status: string } | null }>(
+        "host.editor.reviewDirectImport", { sessionId, targetId, devicePath: directDevice }, pickerTimeout);
+      if (direct) setDirectStatus(direct.status);
     });
   }
 
@@ -120,6 +145,20 @@ export function ProjectImportPanel({ transport, bundle, snapshot, unsaved, busy,
           </>}
         </div>
         {handoff && <p role="status">Approved handoff saved to {handoff.name}. Follow its import instructions in TIA.</p>}
+        <div className="project-actions">
+          <button type="button" disabled={busy || unsaved} onClick={() => chooseDirectTarget(nativeSessionId)}>Choose attached TIA device</button>
+          {directTarget && <>
+            <label>Live TIA device <select value={directDevice} disabled={busy || unsaved}
+              onChange={(event) => setDirectDevice(event.currentTarget.value)}>
+              <option value="">Choose a device</option>
+              {directTarget.devices.map((path) => <option key={path} value={path}>{path}</option>)}
+            </select></label>
+            <button type="button" disabled={busy || unsaved || !directDevice}
+              onClick={() => reviewDirectImport(nativeSessionId, directTarget.targetId)}>Review direct import</button>
+          </>}
+        </div>
+        {directTarget && <p>Attached project: {directTarget.project}</p>}
+        {directStatus && <div role="status">{directStatus.split("\n").map((line, index) => <p key={index}>{line}</p>)}</div>}
         <div className="project-actions">
           <button type="button" disabled={busy} onClick={chooseComparison}>Compare fresh export after import</button>
           {comparison && <label>Approved item <select disabled={busy} value={comparisonItem}

@@ -16,16 +16,19 @@ public sealed record EditorDesktopOptions(
     Func<string?>? PickImportTarget = null,
     Action<EditorImportReview>? ShowImportReview = null,
     Func<string?>? PickApprovedHandoff = null,
-    Func<string?>? PickComparisonExport = null
+    Func<string?>? PickComparisonExport = null,
+    Func<string?, Task<string?>>? VerifyDirectImportScreen = null
 );
 
 public sealed record EditorImportReview(
     VciImportPlan Plan,
-    Action<IReadOnlySet<string>, string> Approve
+    Action<IReadOnlySet<string>, string> Approve,
+    string? LiveTarget = null,
+    Func<IReadOnlySet<string>, string, Task<string>>? ImportDirectly = null
 );
 
 /// <summary>Exposes only files in the native-picked editable project to the bundled viewer.</summary>
-internal sealed partial class EditorProjectBridge
+internal sealed partial class EditorProjectBridge : IDisposable
 {
     public const string OpenMethod = "host.editor.open";
     public const string CreateMethod = "host.editor.create";
@@ -38,18 +41,21 @@ internal sealed partial class EditorProjectBridge
     private readonly EditorDesktopOptions _options;
     private readonly TemporaryWorkspaceStore _workspaces;
 
-    public EditorProjectBridge(EditorDesktopOptions options, TemporaryWorkspaceStore workspaces)
+    public EditorProjectBridge(EditorDesktopOptions options, TemporaryWorkspaceStore workspaces, Action<string>? postLive = null)
     {
         _options = options;
         _workspaces = workspaces;
+        _postLive = postLive;
     }
 
     public static bool Handles(string method) =>
         method is OpenMethod or CreateMethod or ReadMethod or SaveMethod
+        || method is ReloadMethod or AcceptReloadMethod or CloseMethod
+        || method is SetLiveLinkMethod or LiveLinkResultMethod
         || IsImportPlanMethod(method)
         || method is PickImportComparisonMethod or ReadImportComparisonMethod;
 
-    public RpcResponse Handle(RpcRequest request)
+    public RpcResponse Handle(RpcRequest request, TiaLiveBridge? tia = null)
     {
         try
         {
@@ -61,8 +67,15 @@ internal sealed partial class EditorProjectBridge
                     CreateMethod => new { Project = Create(request) },
                     ReadMethod => Read(request),
                     SaveMethod => new { Project = Save(request) },
+                    ReloadMethod => new { Project = Reload(request) },
+                    AcceptReloadMethod => new { Project = AcceptReload(request) },
+                    CloseMethod => Close(request),
+                    SetLiveLinkMethod => SetLiveLink(request),
+                    LiveLinkResultMethod => CompleteLiveBatch(request),
                     PickImportTargetMethod => new { Target = PickImportTarget(request) },
                     ReviewImportMethod => new { Handoff = ReviewImport(request) },
+                    PickDirectImportTargetMethod => new { Target = PickDirectImportTarget(request, tia) },
+                    ReviewDirectImportMethod => new { Direct = ReviewDirectImport(request, tia) },
                     PickImportComparisonMethod => new
                     {
                         Comparison = PickImportComparison(request),
@@ -145,7 +158,7 @@ internal sealed partial class EditorProjectBridge
         Session session;
         lock (_gate)
         {
-            session = RequireSession(parameters);
+            session = RequireSession(parameters, allowRefresh: true);
         }
         return new { Base64 = Convert.ToBase64String(session.Snapshot.Read(path, version)) };
     }
@@ -163,6 +176,7 @@ internal sealed partial class EditorProjectBridge
                 Snapshot = current.Snapshot.Save(changes),
             };
             _session = saved;
+            _refreshCandidate = null;
             _importTarget = null;
             return Describe(saved);
         }
@@ -219,26 +233,33 @@ internal sealed partial class EditorProjectBridge
         var session = new Session(Guid.NewGuid(), key, snapshot);
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var watch = new ProjectWatch(snapshot.Root);
+            StopLiveLink();
+            _watch?.Dispose();
+            _watch = watch;
+            // Check once after installing the watch to cover writes between capture and setup.
+            _checkedRevision = -1;
+            _refreshCandidate = null;
             _session = session;
             _importTarget = null;
             return Describe(session);
         }
     }
 
-    private Session RequireSession(JsonElement parameters)
+    private Session RequireSession(JsonElement parameters, bool allowRefresh = false)
     {
-        if (
-            _session is not { } session
-            || !Guid.TryParse(RequireString(parameters, "sessionId"), out var requested)
-            || requested != session.Id
-        )
+        if (Guid.TryParse(RequireString(parameters, "sessionId"), out var requested))
         {
-            throw new EditorProjectException(
-                "editor_session_unavailable",
-                "Open the project folder again to continue editing."
-            );
+            if (_session is { } session && requested == session.Id)
+                return session;
+            if (allowRefresh && _refreshCandidate is { } refresh && requested == refresh.Id)
+                return refresh;
         }
-        return session;
+        throw new EditorProjectException(
+            "editor_session_unavailable",
+            "Open the project folder again to continue editing."
+        );
     }
 
     private static object Describe(Session session) =>

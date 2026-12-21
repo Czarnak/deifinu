@@ -11,7 +11,7 @@ namespace Deifinu.Worker.Export;
 /// <summary>The Siemens-free decisions of <c>hmi.export</c>: where files go and which screens are exported.</summary>
 public static class HmiExportPlan
 {
-    private const string PcStation = "System:Device.PC";
+    internal const string PcStation = "System:Device.PC";
 
     /// <summary>
     /// The device's folder, laid out like the TIA Portal UI's VCI export: a panel's files sit in the device

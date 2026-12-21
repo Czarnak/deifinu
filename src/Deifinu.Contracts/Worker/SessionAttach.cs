@@ -53,6 +53,9 @@ public sealed class LiveHmiDevice
     /// <summary>Order number or type identifier, when Openness reports one.</summary>
     public string? TypeIdentifier { get; set; }
 
+    /// <summary>Whether the device itself is a PC station, independently of its software item's order number.</summary>
+    public bool IsPcStation { get; set; }
+
     /// <summary>Screens in the HMI, including those in screen groups.</summary>
     public int ScreenCount { get; set; }
 }
