@@ -16,6 +16,7 @@ internal sealed class NativeRdfInputFingerprint(
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
     private readonly IReadOnlyDictionary<string, FileStamp> _files = files;
+    private bool _observedChange;
 
     internal static async Task<NativeRdfInputFingerprint> CaptureAsync(
         Func<IEnumerable<string>> inputs,
@@ -97,6 +98,7 @@ internal sealed class NativeRdfInputFingerprint(
             || stamp.Digest != Convert.ToHexString(SHA256.HashData(bytes.Span))
         )
         {
+            _observedChange = true;
             throw Changed();
         }
     }
@@ -105,12 +107,16 @@ internal sealed class NativeRdfInputFingerprint(
     {
         if (_files.ContainsKey(Path.GetFullPath(path)))
         {
+            _observedChange = true;
             throw Changed();
         }
     }
 
     public async Task VerifyUnchangedAsync(CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_observedChange)
+            throw Changed();
         IReadOnlyDictionary<string, FileStamp> current;
         try
         {

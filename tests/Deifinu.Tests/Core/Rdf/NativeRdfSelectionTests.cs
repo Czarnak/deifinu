@@ -165,7 +165,9 @@ public sealed class NativeRdfSelectionTests : IDisposable
             File.WriteAllText(image, "first");
             File.SetLastWriteTimeUtc(image, modifiedAt);
         }
-        await selected!.VerifyUnchangedAsync(default);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            selected!.VerifyUnchangedAsync(default)
+        );
     }
 
     [Fact]
