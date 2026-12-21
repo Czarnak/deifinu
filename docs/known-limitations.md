@@ -1,6 +1,13 @@
 # Known limitations
 
-These observations come from running test screens in WinCC Unified V21.1 simulation and replaying the same screen exports in Deifinu.
+The Saved RDF observations come from archived inputs and synthetic fixtures. The rendering and scripting observations come from WinCC Unified V21.1 simulation and replay of the same screen exports in Deifinu.
+
+## Saved compiled resources
+
+- **Supported layouts.** The reader accepts the observed layouts for device identity, neutral graphics, text and graphic lists, and mapped faceplate records. A recording that establishes field correctness still needs matching dependencies and a trace to establish Runtime behavior. Device qualification is tracked per Unified PC target version or panel model and version. [RDF catalog coverage](architecture.md#rdf-catalog-coverage)
+- **Graphics.** The reader projects validated neutral PNG and SVG images. Image variants stored in language-specific libraries and other image formats are unsupported. Missing graphics required by the selection appear in the export or preview diagnostics.
+- **Partial preview.** A required dependency gap blocks bundle export. The desktop can open a marked incomplete preview after you review the omissions and opt in. A mismatched device or an unreadable root catalog blocks this option.
+- **Record and input limits.** The reader enforces bounded file sizes, table counts, nesting depth and elapsed time. Variant layouts and records without a mapping can result in missing or unavailable behavior. [Reader and bundle boundaries](architecture.md#reader-and-bundle-boundaries)
 
 ## Dynamizations and rendering
 

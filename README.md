@@ -54,7 +54,7 @@ The full design is in [`docs/architecture.md`](docs/architecture.md).
 - **WinCC Unified Runtime is already a web application** (HTML5/SVG). Screen geometry in device-independent units (DIU) maps almost 1:1 to pixels.
 - **Unified scripts are already JavaScript.** They run unchanged in the browser against a mock of the runtime API (`HMIRuntime`, `Screen`, `Faceplate`) and go back to TIA word for word. No script translation is needed.
 - **WinCC Unified V21.1 VCI exports provide screen files** that Deifinu inspects offline, including group and layer data. The desktop app and CLI can also read screens, tag tables, and scripts from an attached project through Openness.
-- **Faceplate type contents are decoded from the compiled runtime files** of an HMI device. Openness does not export them, so this needs a compiled HMI and the WinCC Unified tools installed. This path is read-only, which is fine: Deifinu never writes faceplate types.
+- **Faceplate type contents come from the HMI device's Saved compile.** Deifinu reads the RDF files directly and can capture definitions offline.
 - **The TIA Portal V21 Openness object model for Unified is writable:** screens, screen items, faceplate instances, dynamizations and event handlers can all be created and set through the API. Its reflection support (`GetAttributeInfos()`) lets the model schema be generated instead of written by hand.
 
 ---
@@ -155,7 +155,7 @@ No Python in the shipped product.
 ### Requirements
 
 - **Viewing and debugging:** the Deifinu desktop app on Windows 10/11 x64, or Deifinu Web in Chromium and Firefox. No TIA Portal needed. The site suite also checks the WebKit engine. Safari verification is pending.
-- **Offline ingestion and export:** the desktop app or CLI on Windows and an existing WinCC Unified V21.1 VCI export. For faceplate definitions, point Deifinu at a local registry populated from a captured set.
+- **Offline ingestion and export:** the desktop app or CLI on Windows and an existing WinCC Unified VCI export. Add a Saved compile to include compiled graphics, resource lists and faceplates. A local registry can supply previously captured definitions.
 - **Live engineering:** the worker targets the V21.1 Openness assemblies in `PublicAPI\V21.1\net48`. Live acquisition and writing are separate from the offline workflow.
 
 `deifinu-cli doctor` (and the System check panel in the desktop app) checks these requirements and tells you how to fix what is missing.
@@ -180,9 +180,15 @@ For comparison with TIA Portal V21.0, capture a screen at its configured resolut
 
 ### Resolve faceplates and export a bundle
 
-Choose a local registry in the desktop app and import a captured faceplate set. A capture folder contains one subfolder per type and one `v<version>` subfolder per version, with the corresponding definition JSON and any captured graphics. A registry can keep more than one definition with the same type and version. Choose the intended content by its hash when those definitions conflict.
+To include compiled resources, choose the device's `IM/HMI/I/<device>/Saved` folder for the VCI workspace. The CLI accepts `--compiled "<Saved>"`. If Deifinu cannot verify an offline pairing and the two inputs agree on screen names, review both inputs and confirm the pairing separately. On the CLI, add `--confirm-unverified-compiled`. The bundle records the confirmation separately from the age of the compile.
 
-`deifinu-cli faceplates add "<registry-folder>" "<capture-folder>"` imports a capture. Use `faceplates list "<registry-folder>" --json` to inspect the registry, or `faceplates select "<registry-folder>" "<contained-type>" "<content-hash>"` to choose a definition for a conflict. Pass `--registry "<registry-folder>"` when building the bundle.
+A missing dependency used by your selected screens stops folder and ZIP export. In the desktop app, review the reported omissions before choosing a partial preview. If a selected compile moves or changes, select it again. To start a new export using only the VCI workspace, clear the compiled selection in the app or run the CLI with `--vci-only`.
+
+Add `--json` to an offline or live `vci bundle` command for one machine-readable result on standard output. Progress and human-readable diagnostics go to standard error. Exit codes are `0` for success, `1` for an operation failure and `2` for a usage error.
+
+Choose a local registry in the desktop app and review the definitions and dependencies in a Saved compile before registering them. Use `deifinu-cli faceplates inspect "<registry-folder>" "<Saved>"` to review them in the CLI. Run `faceplates register "<registry-folder>" "<Saved>" --review <token>` with the token from that review to register the capture. A registry can keep more than one definition for the same type and version. Choose the intended content by its hash when those definitions conflict.
+
+`deifinu-cli faceplates add "<registry-folder>" "<capture-folder>"` imports an existing capture with its per-type and per-version subfolders, definition JSON and graphics. Use `faceplates list "<registry-folder>" --json` to inspect the registry, or `faceplates select "<registry-folder>" "<contained-type>" "<content-hash>"` to choose a definition for a conflict. Pass `--registry "<registry-folder>"` when building the bundle.
 
 The bundle includes the selected screen packages, resolved faceplate definitions and their available assets, and resource files for the selected HMI device. Its resource report shows which categories the VCI export supplies. Keep customer captures, registries, and generated bundles in ignored local storage.
 
@@ -198,7 +204,7 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 - **M5 – Release 0.1.** The project stays private until the maintainer decides to publish it.
 - **Later:** writer back to TIA, drag-and-drop editor, data-driven generators, two-way sync, live data via OPC UA.
 
-Live V21.1 checks have covered attachment, selected-screen export, and the desktop read flow on qualified fixtures. For compiled graphics and lists from a live read, select the device's `Saved` folder in the app or pass `--compiled <Saved>` to `vci bundle --live`. Measured Basic and Comfort panel defaults are shown in the inspector alongside neutral fallbacks.
+Live V21.1 checks have covered attachment, selected-screen export, and the desktop read flow on qualified fixtures. To include compiled resources with a live read, select the attached device's `Saved` folder in the app or pass `--compiled <Saved>` to `vci bundle --live`. Measured Basic and Comfort panel defaults are shown in the inspector alongside neutral fallbacks.
 
 ---
 
@@ -210,7 +216,7 @@ Live V21.1 checks have covered attachment, selected-screen export, and the deskt
 ### Resolved
 
 - **Offline screen acquisition** uses existing WinCC Unified V21.1 VCI exports.
-- **Faceplate type contents:** not exported by Openness. They are decoded from the compiled runtime files of an HMI device (needs a compiled HMI and the WinCC Unified tools). Read-only by design.
+- **Faceplate type contents:** captured offline from the HMI device's Saved compile.
 - **Editor scope:** the first release is a viewer and debugger; the drag-and-drop editor comes after 0.1.
 
 The design write-up is in [`docs/architecture.md`](docs/architecture.md).
