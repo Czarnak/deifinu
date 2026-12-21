@@ -12,6 +12,7 @@ import {
   pickCompiledGraphicsFolder,
   pickVciWorkspace,
   planVciSession,
+  type VciRequiredGap,
   type VciSelection,
   type VciSessionPlan,
   type VciWorkspace,
@@ -31,7 +32,7 @@ type Preview =
 
 interface OpenVciWorkspaceProps {
   transport: HostTransport;
-  onOpen: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean) => Promise<void>;
+  onOpen: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean, previewGaps?: VciRequiredGap[]) => Promise<void>;
   onWorkspaceChange: () => void;
   hasLiveCheckIssue?: boolean;
   cachedRdf2xml?: DoctorCheck | undefined;
@@ -56,9 +57,11 @@ export function OpenVciWorkspace({
   const [liveBusy, setLiveBusy] = useState(false);
   const workspaceBusy = busy !== null || liveBusy;
   const [problem, setProblem] = useState<string | null>(null);
+  const [previewOffer, setPreviewOffer] = useState<{ previewConsentToken: string; requiredGaps: VciRequiredGap[] } | null>(null);
   const [savedArchive, setSavedArchive] =
     useState<Awaited<ReturnType<typeof exportVciSession>>>(null);
   const [compiledFolder, setCompiledFolder] = useState<string | null>(null);
+  const [confirmUnverifiedCompiled, setConfirmUnverifiedCompiled] = useState(false);
   const activeWorkspace = useRef({ id: "", live: false, revision: 0 });
   const [workspaceToolCheck, setToolCheck] = useState<
     DoctorCheck | "checking" | "unavailable"
@@ -66,7 +69,7 @@ export function OpenVciWorkspace({
   const toolCheck = cachedRdf2xml ?? workspaceToolCheck;
 
   useEffect(() => {
-    if (!workspace || cachedRdf2xml) return;
+    if (!workspace || workspace.nativeCompiledResources || cachedRdf2xml) return;
     let active = true;
     void getRdf2XmlCheck(transport).then(
       (check) => {
@@ -114,6 +117,8 @@ export function OpenVciWorkspace({
         };
         setWorkspace(picked);
         setCompiledFolder(null);
+        setConfirmUnverifiedCompiled(false);
+        setPreviewOffer(null);
         setToolCheck("checking");
         setSelection(EMPTY_SELECTION);
         setPreview(null);
@@ -137,6 +142,8 @@ export function OpenVciWorkspace({
     setSavedArchive(null);
     setWorkspace(read.workspace);
     setCompiledFolder(read.compiledFolder);
+    setConfirmUnverifiedCompiled(false);
+    setPreviewOffer(null);
     setToolCheck("checking");
     setSelection({ selected: read.selected, excluded: [] });
     setPreview(null);
@@ -149,6 +156,8 @@ export function OpenVciWorkspace({
     activeWorkspace.current.revision++;
     setWorkspace((current) => current && { ...current, liveTarget: null });
     setCompiledFolder(null);
+    setConfirmUnverifiedCompiled(false);
+    setPreviewOffer(null);
     setPreview(null);
   };
 
@@ -162,7 +171,11 @@ export function OpenVciWorkspace({
         transport,
         workspace.workspaceId,
       );
-      if (folder && activeWorkspace.current.revision === revision) setCompiledFolder(folder);
+      if (folder && activeWorkspace.current.revision === revision) {
+        setCompiledFolder(folder);
+        setConfirmUnverifiedCompiled(false);
+        setPreviewOffer(null);
+      }
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -177,6 +190,8 @@ export function OpenVciWorkspace({
     try {
       await clearCompiledGraphicsFolder(transport, workspace.workspaceId);
       setCompiledFolder(null);
+      setConfirmUnverifiedCompiled(false);
+      setPreviewOffer(null);
     } catch (error: unknown) {
       setProblem(errorMessage(error));
     } finally {
@@ -205,6 +220,7 @@ export function OpenVciWorkspace({
         selection,
         compiledFolder !== null,
         trackCompiledFolder(),
+        confirmUnverifiedCompiled,
       );
       setSavedArchive(archive);
       if (transport.mode === "desktop" && archive?.archiveSha256) rememberDesktopArchive(archive.archiveSha256);
@@ -215,20 +231,30 @@ export function OpenVciWorkspace({
     }
   };
 
-  const build = async (): Promise<void> => {
+  const build = async (previewConsentToken?: string): Promise<void> => {
     if (!workspace) return;
+    const revision = activeWorkspace.current.revision;
     setBusy("building");
     setProblem(null);
+    setPreviewOffer(null);
     try {
+      const session = await buildVciSession(
+        transport,
+        workspace.workspaceId,
+        selection,
+        compiledFolder !== null,
+        trackCompiledFolder(),
+        { ...(previewConsentToken ? { previewConsentToken } : {}), confirmUnverifiedCompiled },
+      );
+      if (revision !== activeWorkspace.current.revision) return;
+      if (session.status === "consent-required") {
+        setPreviewOffer(session);
+        return;
+      }
       await onOpen(
-        buildVciSession(
-          transport,
-          workspace.workspaceId,
-          selection,
-          compiledFolder !== null,
-          trackCompiledFolder(),
-        ),
+        Promise.resolve(session.entries),
         Boolean(workspace.liveTarget),
+        session.requiredGaps,
       );
     } catch (error: unknown) {
       setProblem(errorMessage(error));
@@ -238,6 +264,7 @@ export function OpenVciWorkspace({
   };
 
   const toggle = (path: string, checked: boolean): void => {
+    setPreviewOffer(null);
     setSelection(({ selected, excluded }) =>
       checked
         ? {
@@ -310,7 +337,7 @@ export function OpenVciWorkspace({
             <label htmlFor="vci-compiled-folder">
               {workspace.liveTarget
                 ? "Saved folder for live compiled resources"
-                : "Compiled project folder"}
+                : workspace.nativeCompiledResources ? strings.vci.savedCompileFolder : "Compiled project folder"}
             </label>
             {workspace.liveTarget && (
               <p className="muted">
@@ -324,7 +351,7 @@ export function OpenVciWorkspace({
                 id="vci-compiled-folder"
                 value={compiledFolder ?? ""}
                 readOnly
-                aria-describedby="vci-rdf2xml-check"
+                aria-describedby={workspace.nativeCompiledResources ? undefined : "vci-rdf2xml-check"}
               />
               <button
                 type="button"
@@ -343,14 +370,29 @@ export function OpenVciWorkspace({
                 </button>
               )}
             </div>
-            <small id="vci-rdf2xml-check" role="status" className="muted">
-              {toolCheck === "checking"
-                ? rdf2xmlText.checking
-                : toolCheck === "unavailable"
-                  ? rdf2xmlText.unavailable
-                  : rdf2xmlText.result(toolCheck.status === "pass", toolCheck.detail)}
-            </small>
-            {onShowSystemCheck && toolCheck !== "checking" &&
+            {workspace.nativeCompiledResources && !workspace.liveTarget && compiledFolder && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={confirmUnverifiedCompiled}
+                  disabled={workspaceBusy}
+                  onChange={(event) => {
+                    setConfirmUnverifiedCompiled(event.target.checked);
+                    setPreviewOffer(null);
+                  }}
+                />{" "}{strings.vci.confirmUnverifiedCompiled}
+              </label>
+            )}
+            {!workspace.nativeCompiledResources && (
+              <small id="vci-rdf2xml-check" role="status" className="muted">
+                {toolCheck === "checking"
+                  ? rdf2xmlText.checking
+                  : toolCheck === "unavailable"
+                    ? rdf2xmlText.unavailable
+                    : rdf2xmlText.result(toolCheck.status === "pass", toolCheck.detail)}
+              </small>
+            )}
+            {!workspace.nativeCompiledResources && onShowSystemCheck && toolCheck !== "checking" &&
               (toolCheck === "unavailable" || toolCheck.status !== "pass") && (
                 <button type="button" className="system-check-link"
                   onClick={(event) => onShowSystemCheck("compiled", event.currentTarget)}
@@ -360,7 +402,7 @@ export function OpenVciWorkspace({
               )}
             {compiledFolder &&
               (busy === "building" || busy === "exporting") && (
-                <p role="status">Reading compiled screens and graphics…</p>
+                <p role="status">{strings.vci.readingCompiledResources}</p>
               )}
           </div>
           {workspace.diagnostics.length > 0 && (
@@ -467,6 +509,24 @@ export function OpenVciWorkspace({
                       : ""}
                 </span>
               </div>
+              {previewOffer && (
+                <section aria-labelledby="vci-preview-offer">
+                  <p id="vci-preview-offer" role="alert" className="alert">{strings.vci.previewOffer}</p>
+                  <ul>
+                    {previewOffer.requiredGaps.map((gap, index) => (
+                      <li key={index}>{gap.path} · {gap.message}</li>
+                    ))}
+                  </ul>
+                  <div className="vci-build">
+                    <button type="button" disabled={workspaceBusy} onClick={() => void build(previewOffer.previewConsentToken)}>
+                      {strings.vci.openPartialPreview}
+                    </button>
+                    <button type="button" disabled={workspaceBusy} onClick={() => setPreviewOffer(null)}>
+                      {strings.vci.dismissPartialPreview}
+                    </button>
+                  </div>
+                </section>
+              )}
               <div>
                 <p id="vci-export-contents" className="muted">
                   The ZIP includes the available resources for each selected HMI

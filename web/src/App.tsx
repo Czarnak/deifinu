@@ -177,15 +177,28 @@ export function App({ transport }: { transport: HostTransport }) {
             {isDesktop && (
               <OpenVciWorkspace
                 transport={transport}
-                onOpen={(entries, desktopProduced) => {
+                onOpen={(entries, desktopProduced, previewGaps) => {
                   clearExampleFragment();
-                  return openVciBundle(entries, desktopProduced);
+                  return openVciBundle(entries, desktopProduced, previewGaps);
                 }}
                 onWorkspaceChange={discardVciBundle}
                 hasLiveCheckIssue={hasLivePrerequisiteIssue(lastDoctorChecks)}
                 cachedRdf2xml={cachedRdf2xml}
                 onShowSystemCheck={(feature, opener) => setSystemCheck({ firstRun: false, feature, opener })}
               />
+            )}
+            {bundle.status === "ready" && bundle.previewGaps && (
+              <section aria-label={strings.vci.missingResources}>
+                <p role="status" className="alert">{strings.vci.partialPreviewActive}</p>
+                <details>
+                  <summary>{strings.vci.missingResources}</summary>
+                  <ul>
+                    {bundle.previewGaps.map((gap, index) => (
+                      <li key={index}>{gap.path} · {gap.message}</li>
+                    ))}
+                  </ul>
+                </details>
+              </section>
             )}
             <BundleView
               state={bundle.status === "idle" && exampleLoading ? { status: "loading" } : bundle}

@@ -146,6 +146,9 @@
   <data name="ReportAProblem" xml:space="preserve">
     <value>Report a problem</value>
   </data>
+  <data name="RequestNeedsBoolean" xml:space="preserve">
+    <value>The request needs a Boolean {0}.</value>
+  </data>
   <data name="RequestNeedsString" xml:space="preserve">
     <value>The request needs a string {0}.</value>
   </data>

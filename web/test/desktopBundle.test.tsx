@@ -86,6 +86,114 @@ it.each([
   }
 });
 
+it("keeps the previous bundle until the user accepts a partial preview", async () => {
+  const store = useAppStore;
+  store.setState(store.getInitialState(), true);
+  const workspaceId = "native-preview";
+  const path = "Demo/Panel/Screens/Overview.screen.hmi.yml";
+  const folder = "C:/Synthetic/I/0/Saved";
+  const requiredGaps = [{ code: "missing-graphic", path, message: "Graphic ‘Status’ is unavailable." }];
+  const updatedGaps = [{ code: "missing-list", path, message: "Text list ‘Status’ is unavailable." }];
+  const responses: Record<string, unknown> = {
+    "host.doctor": { checks: [] },
+    "host.faceplates.registry": { registry: null, notice: null },
+    "host.vci.pickWorkspace": { workspace: {
+      workspaceId, nativeCompiledResources: true, screens: [{ path, name: "Overview", diagnostics: [] }], diagnostics: [],
+    } },
+    "host.vci.planSession": { screens: [{ path, explicit: true, reasons: [] }] },
+    "host.vci.pickCompiledGraphicsFolder": { folder },
+    "host.vci.readSessionFile": { content: JSON.stringify({ ...manifest, name: "Partial test bundle" }) },
+  };
+  let validSnapshot = true;
+  type Consent = { previewConsentToken?: string; confirmUnverifiedCompiled?: boolean };
+  const request = vi.fn((method: string, params?: Consent) => {
+    if (method === "host.vci.buildSession") {
+      if (!validSnapshot) return Promise.reject(new Error("The Saved catalog is corrupt."));
+      if (!params?.confirmUnverifiedCompiled) return Promise.reject(new Error("Confirm this exact compile and workspace pair."));
+      switch (params?.previewConsentToken) {
+        case "original-offer":
+          return Promise.resolve({ previewConsentRequired: true, previewConsentToken: "updated-offer", requiredGaps: updatedGaps });
+        case "updated-offer":
+          return Promise.resolve({ sessionId: "partial", entries: ["bundle.json"], requiredGaps: updatedGaps });
+        default:
+          return Promise.resolve({ previewConsentRequired: true, previewConsentToken: "original-offer", requiredGaps });
+      }
+    }
+    if (method === "host.vci.exportSession") return Promise.reject(new Error("Required graphics are missing."));
+    if (!Object.hasOwn(responses, method)) return Promise.reject(new Error(`Unexpected request: ${method}`));
+    return Promise.resolve(responses[method]);
+  });
+  const transport: HostTransport = {
+    mode: "desktop",
+    request: <T,>(method: string, params?: unknown) => request(method, params as Consent) as Promise<T>,
+  };
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const button = (label: string) => [...container.querySelectorAll("button")]
+    .find((candidate) => candidate.textContent?.trim() === label);
+  const click = (label: string) => flushSync(() => {
+    const target = button(label);
+    if (!target || target.disabled) throw new Error(`Button is unavailable: ${label}`);
+    target.click();
+  });
+  try {
+    flushSync(() => root.render(<App transport={transport} />));
+    click("Open VCI workspace");
+    await vi.waitFor(() => expect(button("Choose folder")?.disabled).toBe(false));
+    click("Choose folder");
+    await vi.waitFor(() => expect(button("Clear compiled folder")?.disabled).toBe(false));
+    flushSync(() => container.querySelector<HTMLInputElement>('.vci-option input[type="checkbox"]')?.click());
+    await vi.waitFor(() => expect(button("Open session bundle")?.disabled).toBe(false));
+    await store.getState().openBundle([{ path: "bundle.json", read: () => Promise.resolve(JSON.stringify(manifest)) }]);
+    const previous = store.getState().bundle;
+    const selection = { workspaceId, selected: [path], excluded: [], includeCompiledGraphics: true };
+    const confirmedSelection = { ...selection, confirmUnverifiedCompiled: true };
+
+    click("Open session bundle");
+    await vi.waitFor(() => expect(container.textContent).toContain("Confirm this exact compile and workspace pair."));
+    expect(request).toHaveBeenLastCalledWith("host.vci.buildSession", selection);
+    expect(button("Open partial preview")).toBeUndefined();
+    flushSync(() => container.querySelector<HTMLInputElement>('.vci-compiled input[type="checkbox"]')?.click());
+
+    click("Open session bundle");
+    await vi.waitFor(() => expect(button("Open partial preview")).toBeDefined());
+    expect(container.textContent).toContain(requiredGaps[0]?.message);
+    expect(store.getState().bundle).toBe(previous);
+    expect(request.mock.calls.some(([method]) => method === "host.vci.readSessionFile")).toBe(false);
+    click("Dismiss");
+    expect(button("Open partial preview")).toBeUndefined();
+    expect(store.getState().bundle).toBe(previous);
+
+    click("Open session bundle");
+    await vi.waitFor(() => expect(button("Open partial preview")).toBeDefined());
+    click("Open partial preview");
+    await vi.waitFor(() => expect(container.textContent).toContain(updatedGaps[0]?.message));
+    expect(store.getState().bundle).toBe(previous);
+    expect(request).toHaveBeenLastCalledWith("host.vci.buildSession", { ...confirmedSelection, previewConsentToken: "original-offer" });
+    expect(request.mock.calls.some(([method]) => method === "host.vci.readSessionFile")).toBe(false);
+
+    click("Open partial preview");
+    await vi.waitFor(() => expect(container.textContent).toContain("Incomplete preview."));
+    expect(request).toHaveBeenCalledWith("host.vci.buildSession", { ...confirmedSelection, previewConsentToken: "updated-offer" });
+    expect(store.getState().bundle).toMatchObject({ status: "ready", source: "vciSession", previewGaps: updatedGaps });
+
+    click("Save as .deifinu ZIP");
+    await vi.waitFor(() => expect(container.textContent).toContain("Required graphics are missing."));
+    expect(request).toHaveBeenCalledWith("host.vci.exportSession", confirmedSelection);
+
+    validSnapshot = false;
+    click("Open session bundle");
+    await vi.waitFor(() => expect(container.textContent).toContain("The Saved catalog is corrupt."));
+    expect(request).toHaveBeenLastCalledWith("host.vci.buildSession", confirmedSelection);
+    expect(button("Open partial preview")).toBeUndefined();
+    expect(container.textContent).toContain("Incomplete preview.");
+  } finally {
+    root.unmount();
+    container.remove();
+    store.setState(store.getInitialState(), true);
+  }
+});
+
 it.each([
   {
     description: "opts in to compiled graphics for the selected workspace and keeps legacy requests compatible",
@@ -251,7 +359,7 @@ it("keeps a generated workspace and its screen selection when TIA disconnects", 
     expect(request).toHaveBeenLastCalledWith(
       "host.vci.buildSession", { workspaceId, selected: [path], excluded: [] }, { timeoutMs: 120_000 },
     );
-    expect(onOpen.mock.calls[1]?.[1]).toBe(false);
+    await vi.waitFor(() => expect(onOpen.mock.calls[1]?.[1]).toBe(false));
     await vi.waitFor(() => expect(button("Open session bundle").disabled).toBe(false));
   } finally {
     root.unmount();
