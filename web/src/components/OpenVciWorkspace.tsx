@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { rememberDesktopArchive } from "../scripts/archiveTrust";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
+import { useAppStore } from "../store";
 import { strings } from "../strings";
 import type { DoctorCheck, HostTransport } from "../transport";
 import { getRdf2XmlCheck } from "../transport/hostApi";
@@ -234,6 +235,7 @@ export function OpenVciWorkspace({
   const build = async (previewConsentToken?: string): Promise<void> => {
     if (!workspace) return;
     const revision = activeWorkspace.current.revision;
+    const previousBundle = useAppStore.getState().bundle;
     setBusy("building");
     setProblem(null);
     setPreviewOffer(null);
@@ -251,6 +253,8 @@ export function OpenVciWorkspace({
         setPreviewOffer(session);
         return;
       }
+      const current = useAppStore.getState();
+      if (current.bundle !== previousBundle || current.exampleLoading) return;
       await onOpen(
         Promise.resolve(session.entries),
         Boolean(workspace.liveTarget),

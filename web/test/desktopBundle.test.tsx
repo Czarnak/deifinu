@@ -105,9 +105,11 @@ it("keeps the previous bundle until the user accepts a partial preview", async (
     "host.vci.readSessionFile": { content: JSON.stringify({ ...manifest, name: "Partial test bundle" }) },
   };
   let validSnapshot = true;
+  let pendingBuild: Promise<unknown> | undefined;
   type Consent = { previewConsentToken?: string; confirmUnverifiedCompiled?: boolean };
   const request = vi.fn((method: string, params?: Consent) => {
     if (method === "host.vci.buildSession") {
+      if (pendingBuild) return pendingBuild;
       if (!validSnapshot) return Promise.reject(new Error("The Saved catalog is corrupt."));
       if (!params?.confirmUnverifiedCompiled) return Promise.reject(new Error("Confirm this exact compile and workspace pair."));
       switch (params?.previewConsentToken) {
@@ -187,6 +189,15 @@ it("keeps the previous bundle until the user accepts a partial preview", async (
     expect(request).toHaveBeenLastCalledWith("host.vci.buildSession", confirmedSelection);
     expect(button("Open partial preview")).toBeUndefined();
     expect(container.textContent).toContain("Incomplete preview.");
+
+    const pending = Promise.withResolvers<unknown>();
+    pendingBuild = pending.promise;
+    click("Open session bundle");
+    await store.getState().openBundle([{ path: "bundle.json", read: () => Promise.resolve(JSON.stringify(manifest)) }]);
+    const newer = store.getState().bundle;
+    pending.resolve({ sessionId: "slow", entries: ["bundle.json"] });
+    await vi.waitFor(() => expect(button("Open session bundle")?.disabled).toBe(false));
+    expect(store.getState().bundle).toBe(newer);
   } finally {
     root.unmount();
     container.remove();
