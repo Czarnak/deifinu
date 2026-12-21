@@ -4,6 +4,7 @@ using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.HostMessages;
 using Deifinu.Core.Logging;
+using Deifinu.Core.Rdf;
 using Deifinu.Core.Worker;
 
 namespace Deifinu.App.Bridge;
@@ -225,7 +226,7 @@ public sealed class HostBridge(
             {
                 HostMethods.Info => RpcResponse.Success(request.Id, Info()),
                 HostMethods.Doctor => RpcResponse.Success(request.Id, runDoctor()),
-                CheckRdf2XmlMethod when checkRdf2Xml is not null => request.Params is null
+                CheckRdf2XmlMethod when !CompiledRdfAdapter.NativeBuild && checkRdf2Xml is not null => request.Params is null
                     ? RpcResponse.Success(request.Id, checkRdf2Xml())
                     : UnexpectedParameters(request),
                 CheckTiaIntegrationMethod => CheckTiaIntegration(request),

@@ -42,7 +42,7 @@ internal sealed partial class VciSessionBridge(
     private TemporaryWorkspaceLease? _viewerLease;
     private Guid _workspaceId;
     private VciSessionDocument? _workspace;
-    private string? _compiledFolder;
+    private CompiledFolderSelection? _compiledFolder;
     private LiveWorkspaceTarget? _liveTarget;
     private Guid _liveAttachment;
     private Guid _sessionId;
@@ -169,12 +169,18 @@ internal sealed partial class VciSessionBridge(
                     RequireCurrentLiveTarget();
                     if (folder is not null)
                     {
-                        _compiledFolder = workspace.IsLive
-                            ? ResolveLiveCompiledFolder(workspace, folder).InputPath
-                            : Path.GetFullPath(folder);
+                        var requestedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+                        var inputPath = workspace.IsLive
+                            ? ResolveLiveCompiledFolder(workspace, requestedPath).InputPath
+                            : requestedPath;
+                        var verifyInputs = CompiledRdfAdapter.NativeBuild
+                            ? VciSessionDocument.PinCompiledSelectionAsync(requestedPath, _closing.Token)
+                                .GetAwaiter().GetResult()
+                            : null;
+                        _compiledFolder = new(requestedPath, inputPath, verifyInputs);
                         _previewConsent = null;
                     }
-                    return new { Folder = folder is null ? null : _compiledFolder };
+                    return new { Folder = folder is null ? null : _compiledFolder?.InputPath };
                 }
             },
             DesktopText.Get("CompiledProjectOpenFailed")
@@ -214,6 +220,7 @@ internal sealed partial class VciSessionBridge(
                     {
                         _registry.Open(directory);
                         _captureReview = null;
+                        _previewConsent = null;
                     }
                     return _registry.Snapshot();
                 }
@@ -238,7 +245,10 @@ internal sealed partial class VciSessionBridge(
                     var registry = _registry.Require(registryId);
                     var result = capture is null ? null : registry.Import(capture);
                     if (result is not null)
+                    {
                         _captureReview = null;
+                        _previewConsent = null;
+                    }
                     return new { Selection = _registry.Snapshot(), Import = result };
                 }
             },
@@ -267,6 +277,7 @@ internal sealed partial class VciSessionBridge(
             {
                 _registry.Clear(registryId);
                 _captureReview = null;
+                _previewConsent = null;
                 return _registry.Snapshot();
             }
         });
@@ -284,6 +295,7 @@ internal sealed partial class VciSessionBridge(
                 {
                     _registry.Require(registryId).Select(containedType, contentHash);
                     _captureReview = null;
+                    _previewConsent = null;
                     return _registry.Snapshot();
                 }
             },
@@ -313,11 +325,15 @@ internal sealed partial class VciSessionBridge(
                 var consent = _previewConsent;
                 _previewConsent = null;
                 var sessionId = Guid.NewGuid();
-                var (compiled, compiledWarning) = Compiled(workspace, selection);
-                var allowIncomplete = compiled is not null
-                    && consent is not null
-                    && consent.Token == token
-                    && consent.Matches(selection, compiled.InputPath);
+                var selectedFolder = selection.IncludeCompiledGraphics ? _compiledFolder : null;
+                var compiled = Compiled(workspace, selection);
+                if (token is not null)
+                {
+                    if (consent is null || consent.Token != token || !consent.Matches(selection, selectedFolder))
+                        throw Invalid(DesktopText.Get("VciPreviewConsentExpired"));
+                    consent.VerifyInputs(_closing.Token).GetAwaiter().GetResult();
+                }
+                var allowIncomplete = token is not null;
                 TemporaryWorkspaceLease? lease = _workspaces.Open();
                 try
                 {
@@ -329,10 +345,15 @@ internal sealed partial class VciSessionBridge(
                         compiled,
                         allowIncomplete
                     );
-                    if (consent is not null && session.Incomplete
-                        && !consent.RequiredGaps.ToHashSet().SetEquals(session.RequiredGaps))
+                    if (allowIncomplete && session.Incomplete
+                        && !consent!.RequiredGaps.ToHashSet().SetEquals(session.RequiredGaps))
                     {
-                        return OfferPartialPreview(selection, compiled!.InputPath, session.RequiredGaps);
+                        return OfferPartialPreview(
+                            selection,
+                            selectedFolder!,
+                            session.RequiredGaps,
+                            session.VerifyCompiledInputs!
+                        );
                     }
                     var viewerPaths = ViewerPaths(session);
                     var entrySizes = viewerPaths.Keys.ToDictionary(
@@ -340,6 +361,7 @@ internal sealed partial class VciSessionBridge(
                         path => new FileInfo(Path.Combine(session.DirectoryPath, path)).Length,
                         StringComparer.Ordinal
                     );
+                    session.VerifyCompiledInputs?.Invoke(_closing.Token).GetAwaiter().GetResult();
                     lock (_viewerGate)
                     {
                         RequirePublication();
@@ -355,14 +377,22 @@ internal sealed partial class VciSessionBridge(
                         SessionId = sessionId,
                         session.Entries,
                         EntrySizes = entrySizes,
-                        CompiledFolder = _compiledFolder,
-                        CompiledWarning = compiledWarning,
+                        CompiledFolder = _compiledFolder?.InputPath,
                         session.RequiredGaps,
                     };
                 }
-                catch (VciIncompleteSelectionException exception) when (!allowIncomplete)
+                catch (VciIncompleteSelectionException exception)
+                    when (!allowIncomplete
+                        && selectedFolder is not null
+                        && exception.VerifyCompiledInputs is not null
+                    )
                 {
-                    return OfferPartialPreview(selection, compiled!.InputPath, exception.RequiredGaps);
+                    return OfferPartialPreview(
+                        selection,
+                        selectedFolder,
+                        exception.RequiredGaps,
+                        exception.VerifyCompiledInputs
+                    );
                 }
                 finally
                 {
@@ -373,11 +403,12 @@ internal sealed partial class VciSessionBridge(
 
     private object OfferPartialPreview(
         Selection selection,
-        string folder,
-        IReadOnlyList<VciDiagnostic> gaps
+        CompiledFolderSelection folder,
+        IReadOnlyList<VciDiagnostic> gaps,
+        Func<CancellationToken, Task> verifyInputs
     )
     {
-        var consent = new PreviewConsent(Guid.NewGuid(), selection, folder, gaps);
+        var consent = new PreviewConsent(Guid.NewGuid(), selection, folder, gaps, verifyInputs);
         _previewConsent = consent;
         return new
         {
@@ -446,6 +477,7 @@ internal sealed partial class VciSessionBridge(
             () =>
             {
                 var selection = ParseSelection(request.Params);
+                CompiledFolderSelection? selectedFolder = null;
                 lock (_gate)
                 {
                     if (
@@ -456,6 +488,8 @@ internal sealed partial class VciSessionBridge(
                     {
                         throw Invalid(DesktopText.Get("VciChooseScreensBeforeExport"));
                     }
+                    if (selection.IncludeCompiledGraphics)
+                        selectedFolder = RequireCompiledFolder();
                 }
                 var output = PickLocalPath(options?.PickArchivePath);
                 if (output is null)
@@ -475,10 +509,9 @@ internal sealed partial class VciSessionBridge(
                 {
                     RequirePublication();
                     var workspace = GetWorkspace(selection.WorkspaceId);
-                    var (compiled, compiledWarning) = Compiled(
-                        workspace,
-                        selection
-                    );
+                    if (selectedFolder is not null && !ReferenceEquals(selectedFolder, _compiledFolder))
+                        throw Invalid(DesktopText.Get("VciCompiledSelectionChanged"));
+                    var compiled = Compiled(workspace, selection);
                     var archive = VciBundleArchive.WriteWithReceipt(
                         workspace,
                         output,
@@ -496,8 +529,7 @@ internal sealed partial class VciSessionBridge(
                             archive.Graphics,
                             ArchiveSha256 = workspace.IsLive ? archive.ArchiveSha256 : null,
                         },
-                        CompiledFolder = _compiledFolder,
-                        CompiledWarning = compiledWarning,
+                        CompiledFolder = _compiledFolder?.InputPath,
                     };
                 }
             },
@@ -543,64 +575,48 @@ internal sealed partial class VciSessionBridge(
         }
     }
 
-    private (VciCompiledGraphicsOptions? Options, string? Warning) Compiled(
+    private VciCompiledGraphicsOptions? Compiled(
         VciSessionDocument workspace,
         Selection selection
     )
     {
         if (!selection.IncludeCompiledGraphics)
         {
-            return default;
+            return null;
         }
+        RequireCurrentLiveTarget();
+        var folder = RequireCompiledFolder();
+        if (!Directory.Exists(folder.RequestedPath))
+            throw Invalid(DesktopText.Get("SavedFolderUnusable"));
         if (!workspace.IsLive)
         {
-            return (
-                new(
-                    _compiledFolder ?? throw Invalid(DesktopText.Get("ChooseCompiledProjectFirst")),
-                    CreateCompiledDecoder(),
-                    _closing.Token
-                )
-                {
-                    ConfirmUnverified = CompiledRdfAdapter.NativeBuild && selection.ConfirmUnverifiedCompiled,
-                },
-                null
-            );
-        }
-        if (_compiledFolder is not { } folder)
-        {
-            if (CompiledRdfAdapter.NativeBuild)
-            {
-                throw Invalid(DesktopText.Get("ChooseCompiledProjectFirst"));
-            }
-            return (null, VciSessionDocument.LiveCompiledDeviceUnconfirmed.Message);
-        }
-        try
-        {
-            var compiled = ResolveLiveCompiledFolder(workspace, folder);
-            if (!string.Equals(compiled.InputPath, folder, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidDataException(DesktopText.Get("CompiledProjectDirectoryChanged"));
-            }
-            return (compiled, null);
-        }
-        catch (Exception exception)
-            when (!CompiledRdfAdapter.NativeBuild
-                && exception
-                    is IOException
-                        or InvalidDataException
-                        or UnauthorizedAccessException
-                        or TimeoutException
+            return new(
+                folder.InputPath,
+                CompiledRdfAdapter.NativeBuild ? null : CreateCompiledDecoder(),
+                _closing.Token
             )
-        {
-            _compiledFolder = null;
-            return (null, DesktopText.Format("SavedFolderUnusable", exception.Message));
+            {
+                ConfirmUnverified = CompiledRdfAdapter.NativeBuild && selection.ConfirmUnverifiedCompiled,
+                VerifySelectedInput = folder.VerifyInputs,
+            };
         }
+        var compiled = ResolveLiveCompiledFolder(workspace, folder.RequestedPath);
+        if (!string.Equals(compiled.InputPath, folder.InputPath, StringComparison.OrdinalIgnoreCase))
+            throw Invalid(DesktopText.Get("CompiledProjectDirectoryChanged"));
+        return compiled with { VerifySelectedInput = folder.VerifyInputs };
     }
+
+    private CompiledFolderSelection RequireCompiledFolder() =>
+        _compiledFolder ?? throw Invalid(DesktopText.Get("ChooseCompiledProjectFirst"));
 
     private VciCompiledGraphicsOptions ResolveLiveCompiledFolder(
         VciSessionDocument workspace,
         string folder
-    ) => workspace.SelectLiveCompiledFolder(folder, CreateCompiledDecoder(), _closing.Token);
+    ) => workspace.SelectLiveCompiledFolder(
+        folder,
+        CompiledRdfAdapter.NativeBuild ? null : CreateCompiledDecoder(),
+        _closing.Token
+    );
 
     private Rdf2XmlDecoder CreateCompiledDecoder() =>
         options?.CompiledGraphicsDecoder ?? new Rdf2XmlDecoder(workspaces: _workspaces);
@@ -916,19 +932,26 @@ internal sealed partial class VciSessionBridge(
         bool ConfirmUnverifiedCompiled
     );
 
+    private sealed record CompiledFolderSelection(
+        string RequestedPath,
+        string InputPath,
+        Func<CancellationToken, Task>? VerifyInputs
+    );
+
     private sealed record PreviewConsent(
         Guid Token,
         Selection Request,
-        string Folder,
-        IReadOnlyList<VciDiagnostic> RequiredGaps
+        CompiledFolderSelection Folder,
+        IReadOnlyList<VciDiagnostic> RequiredGaps,
+        Func<CancellationToken, Task> VerifyInputs
     )
     {
-        public bool Matches(Selection current, string folder) =>
+        public bool Matches(Selection current, CompiledFolderSelection? folder) =>
             Request.WorkspaceId == current.WorkspaceId
             && Request.IncludeCompiledGraphics == current.IncludeCompiledGraphics
             && Request.ConfirmUnverifiedCompiled == current.ConfirmUnverifiedCompiled
             && Request.Selected.SequenceEqual(current.Selected, StringComparer.OrdinalIgnoreCase)
             && Request.Excluded.SequenceEqual(current.Excluded, StringComparer.OrdinalIgnoreCase)
-            && string.Equals(Folder, folder, StringComparison.OrdinalIgnoreCase);
+            && ReferenceEquals(Folder, folder);
     }
 }

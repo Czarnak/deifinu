@@ -165,9 +165,14 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
         Assert.True(bridge.PickCompiledGraphicsFolder(picker).Ok);
         chosen = null;
         Assert.True(bridge.PickCompiledGraphicsFolder(picker).Ok);
-        Assert.Equal(
-            saved,
-            bridge.Build(build).Result!.Value.GetProperty("compiledFolder").GetString()
+        var initial = bridge.Build(build);
+        Assert.True(initial.Ok, initial.Error?.Message);
+        Assert.Equal(saved, initial.Result!.Value.GetProperty("compiledFolder").GetString());
+        var previousSession = initial.Result!.Value.GetProperty("sessionId").GetGuid();
+        var readPrevious = RpcRequest.Create(
+            "read",
+            HostMethods.ReadVciSessionFile,
+            new { sessionId = previousSession, path = "bundle.json" }
         );
 
         var wrongClear = RpcRequest.Create(
@@ -187,24 +192,29 @@ public sealed class VciCompiledGraphicsBundleTests : IDisposable
                 )
                 .Ok
         );
-        Assert.Equal(
-            JsonValueKind.Null,
-            bridge.Build(build).Result!.Value.GetProperty("compiledFolder").ValueKind
-        );
+        Assert.False(bridge.Build(build).Ok);
+        Assert.True(bridge.ReadFile(readPrevious).Ok);
 
         chosen = saved;
         Assert.True(bridge.PickCompiledGraphicsFolder(picker).Ok);
         Directory.Move(saved, saved + "-moved");
-        var fallback = bridge.Build(build);
-        Assert.True(fallback.Ok, fallback.Error?.Message);
-        Assert.Equal(
-            JsonValueKind.Null,
-            fallback.Result!.Value.GetProperty("compiledFolder").ValueKind
-        );
-        Assert.Contains(
-            "no longer usable",
-            fallback.Result!.Value.GetProperty("compiledWarning").GetString()
-        );
+        var failed = bridge.Build(build);
+        Assert.False(failed.Ok);
+        Assert.Contains("no longer usable", failed.Error?.Message);
+        Assert.True(bridge.ReadFile(readPrevious).Ok);
+        var vciOnly = bridge.Build(RpcRequest.Create(
+            "build",
+            HostMethods.BuildVciSession,
+            new
+            {
+                workspaceId,
+                selected = new[] { "Overview" },
+                excluded = Array.Empty<string>(),
+                includeCompiledGraphics = false,
+            }
+        ));
+        Assert.True(vciOnly.Ok, vciOnly.Error?.Message);
+        Assert.False(bridge.ReadFile(readPrevious).Ok);
         bridge.ChangeLiveAttachment(Guid.NewGuid());
         Assert.False(bridge.PickCompiledGraphicsFolder(picker).Ok);
     }

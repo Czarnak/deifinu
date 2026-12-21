@@ -91,6 +91,7 @@ internal sealed partial class VciSessionBridge
                         review.SelectedType
                     );
                     _captureReview = null;
+                    _previewConsent = null;
                     return new { Selection = _registry.Snapshot(), Import = result };
                 }
             },
