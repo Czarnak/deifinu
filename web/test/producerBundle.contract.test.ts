@@ -246,7 +246,8 @@ async function withCompiledFixture(
     useScreen: (name: string) => Promise<void>;
     cliArgs: (output: string, archive: boolean) => string[];
     run: (...args: string[]) => string;
-    bundle: (output: string, archive: boolean, schemaVersion?: string) => Promise<OpenedBundle>;
+    open: (output: string, archive: boolean, schemaVersion: string) => Promise<OpenedBundle>;
+    bundle: (output: string, archive: boolean) => Promise<OpenedBundle>;
   }) => Promise<void>,
 ): Promise<void> {
   if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
@@ -269,6 +270,12 @@ async function withCompiledFixture(
     executable, "vci", "bundle", workspace, output, "--compiled", saved,
     "--confirm-unverified-compiled", "--registry", registry, ...(archive ? ["--zip"] : []),
   ];
+  const open = async (output: string, archive: boolean, schemaVersion = "0.5") => {
+    const entries = archive
+      ? await archiveEntries(output)
+      : entriesFromFileList(fileSelection(output, await bundleFiles(output)));
+    return openProducedBundle(entries, expectedVersion, schemaVersion);
+  };
   try {
     await cp(join(compiledFixture, "workspace"), workspace, { recursive: true });
     await cp(join(compiledFixture, savedPath), saved, { recursive: true });
@@ -276,12 +283,10 @@ async function withCompiledFixture(
       root, saved, cliArgs,
       useScreen: (name) => cp(join(compiledFixture, name), join(workspace, screenPath)),
       run: (...args) => execFileSync("dotnet", [executable, ...args], { encoding: "utf8", timeout: 15_000 }),
-      bundle: async (output, archive, schemaVersion) => {
+      open,
+      bundle: (output, archive) => {
         execFileSync("dotnet", cliArgs(output, archive), { timeout: 15_000 });
-        const entries = archive
-          ? await archiveEntries(output)
-          : entriesFromFileList(fileSelection(output, await bundleFiles(output)));
-        return openProducedBundle(entries, expectedVersion, schemaVersion);
+        return open(output, archive);
       },
     });
   } finally {
@@ -416,7 +421,7 @@ it.skipIf(skipProducer)("rejects a missing required compiled image for folder an
 }, 35_000);
 
 it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in folder and ZIP", async () => {
-  await withCompiledFixture(async ({ root, saved, useScreen, run, bundle }) => {
+  await withCompiledFixture(async ({ root, saved, useScreen, cliArgs, run, open }) => {
     const registry = join(root, "registry");
     await useScreen("faceplate-screen.hmi.yml");
     const inspection = JSON.parse(run("faceplates", "inspect", registry, saved, "--type", "Outer_V_1_0", "--json")) as {
@@ -425,10 +430,14 @@ it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in 
     expect(inspection.review.diagnostics).toEqual([]);
     expect(inspection.review.token).toMatch(/^[a-f0-9]{64}$/u);
     run("faceplates", "register", registry, saved, "--review", inspection.review.token, "--type", "Outer_V_1_0");
-    const folder = await bundle(join(root, "faceplates-folder"), false, "0.6");
-    const archive = await bundle(join(root, "faceplates.deifinu"), true, "0.6");
+    const folderPath = join(root, "faceplates-folder");
+    const archivePath = join(root, "faceplates.deifinu");
+    run(...cliArgs(folderPath, false).slice(1));
+    run(...cliArgs(archivePath, true).slice(1));
     await rm(registry, { recursive: true });
 
+    const folder = await open(folderPath, false, "0.6");
+    const archive = await open(archivePath, true, "0.6");
     for (const compiled of [folder, archive]) {
       const valve = compiled.screens[0]?.root.children[0]?.children[0];
       expect(valve?.faceplate?.status).toBe("resolved");
