@@ -55,6 +55,12 @@
       Include="..\fixtures\resource-list-lookups.json"
       LogicalName="Deifinu.Tests.ResourceListLookups.json"
     />
+    <None
+      Include="..\fixtures\producer-rdf\**\*"
+      Exclude="..\fixtures\producer-rdf\generate.py"
+      Link="producer-rdf\%(RecursiveDir)%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
   </ItemGroup>
 
   <!-- Copies the real worker to bin\...\worker\ so an end-to-end ping test can start it. -->

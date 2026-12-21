@@ -1,0 +1,17 @@
+#Version: 2.0
+Screens:
+  Overview:
+    ObjectType: HmiScreen
+    Width: 240
+    Height: 120
+    Layers:
+      Main:
+        ObjectType: HmiLayerPart
+        Items:
+          State:
+            ObjectType: HmiTextField
+            Dynamics:
+              Text:
+                ObjectType: HmiResourceListDynamic
+                ResourceList: Mode
+                Tag: State

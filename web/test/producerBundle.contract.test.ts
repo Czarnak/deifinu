@@ -1,7 +1,9 @@
-import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { entriesFromFileList, readBundle, type BundleEntry, type OpenedBundle } from "../src/bundle";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
@@ -9,7 +11,7 @@ import type { HostTransport } from "../src/transport";
 import { buildVciSession } from "../src/transport/vciSession";
 
 const cli = process.env.DEIFINU_CONTRACT_CLI;
-const rdf2xml = process.env.DEIFINU_CONTRACT_RDF2XML;
+const skipProducer = !cli && process.env.DEIFINU_REQUIRE_PRODUCER_CONTRACT !== "1";
 const screenPath = "Demo/Panel/Screens/Overview.screen.hmi.yml";
 const tagPath = "Demo/Panel/HMI tags/Demo.hmi.yml";
 const compiledName = "ExampleValve_V_1_0";
@@ -31,11 +33,11 @@ async function productVersion(): Promise<string> {
   return version;
 }
 
-async function openProducedBundle(entries: BundleEntry[], version: string): Promise<OpenedBundle> {
+async function openProducedBundle(entries: BundleEntry[], version: string, schemaVersion = "0.5"): Promise<OpenedBundle> {
   const opened = await readBundle(entries);
   if (!opened.ok) throw new Error(opened.errors.join("\n"));
   const { bundle } = opened;
-  expect(bundle.manifest.schemaVersion).toBe("0.5");
+  expect(bundle.manifest.schemaVersion).toBe(schemaVersion);
   expect(bundle.manifest.source.tiaVersion).toBe("V21.1");
   expect(bundle.manifest.contents.sources).toContain(`source/${screenPath}`);
   expect(bundle.manifest.producer).toStrictEqual({ name: "Deifinu", version });
@@ -63,7 +65,7 @@ function fileSelection(folder: string, files: ReadonlyMap<string, Uint8Array<Arr
   ));
 }
 
-it.skipIf(!cli)("opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts", async () => {
+it.skipIf(skipProducer)("opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts", async () => {
   if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
   const expectedVersion = await productVersion();
   const root = await mkdtemp(join(tmpdir(), "deifinu-producer-contract-"));
@@ -230,22 +232,90 @@ TagTables:
   }
 }, 35_000);
 
-function expectGraphics(bundle: OpenedBundle) {
+const compiledFixture = fileURLToPath(new URL("../../tests/fixtures/producer-rdf", import.meta.url));
+const savedPath = "project/IM/HMI/I/1/Saved";
+const imageLibrary = "graphics/imageLibrary_127.rdf";
+const graphicLists = "graphics/graphicListLibrary.rdf";
+const textLists = "general/textListLibrary.rdf";
+const imageSha256 = "f8c84cbb9e8a138116bfb1229384376ce0cc0b6bb25ba966fd61773ea65f0cd3";
+
+async function withCompiledFixture(
+  test: (fixture: {
+    root: string;
+    saved: string;
+    useScreen: (name: string) => Promise<void>;
+    cliArgs: (output: string, archive: boolean) => string[];
+    run: (...args: string[]) => string;
+    bundle: (output: string, archive: boolean, schemaVersion?: string) => Promise<OpenedBundle>;
+  }) => Promise<void>,
+): Promise<void> {
+  if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
+  const executable = resolve(cli);
+  expect((await stat(executable)).isFile()).toBe(true);
+  for (const file of [
+    "general/ChromIdentification.rdf", textLists, graphicLists, "general/textLibrary_2_1033.rdf",
+    imageLibrary, "faceplates/faceplate_17.rdf", "faceplates/faceplate_18.rdf",
+  ]) {
+    const bytes = await readFile(join(compiledFixture, savedPath, file));
+    expect(bytes.subarray(0, 4), file).toEqual(Buffer.from([82, 68, 70, 0]));
+  }
+
+  const root = await mkdtemp(join(tmpdir(), "deifinu-binary-contract-"));
+  const workspace = join(root, "workspace");
+  const saved = join(root, savedPath);
+  const registry = join(root, "registry");
+  const expectedVersion = await productVersion();
+  const cliArgs = (output: string, archive: boolean) => [
+    executable, "vci", "bundle", workspace, output, "--compiled", saved,
+    "--confirm-unverified-compiled", "--registry", registry, ...(archive ? ["--zip"] : []),
+  ];
+  try {
+    await cp(join(compiledFixture, "workspace"), workspace, { recursive: true });
+    await cp(join(compiledFixture, savedPath), saved, { recursive: true });
+    await test({
+      root, saved, cliArgs,
+      useScreen: (name) => cp(join(compiledFixture, name), join(workspace, screenPath)),
+      run: (...args) => execFileSync("dotnet", [executable, ...args], { encoding: "utf8", timeout: 15_000 }),
+      bundle: async (output, archive, schemaVersion) => {
+        execFileSync("dotnet", cliArgs(output, archive), { timeout: 15_000 });
+        const entries = archive
+          ? await archiveEntries(output)
+          : entriesFromFileList(fileSelection(output, await bundleFiles(output)));
+        return openProducedBundle(entries, expectedVersion, schemaVersion);
+      },
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function expectGraphics(bundle: OpenedBundle) {
   expect(bundle.manifest.contents.graphics).toBe("graphics/index.json");
-  expect(bundle.graphics?.graphics).toHaveLength(1);
+  expect(bundle.graphics?.source).toMatchObject({ kind: "compiled", device: "I/1", tool: "Native RDF" });
+  expect(bundle.graphics?.diagnostics?.map(({ code }) => code)).toContain("compiled-identity-user-confirmed");
+  expect(bundle.graphicsDiagnostics ?? []).toEqual([]);
+  expect(bundle.graphics?.graphics).toEqual([{
+    id: 7, name: "Marker", file: "graphics/Marker.png", format: "png", width: 1, height: 1,
+    bytes: 70, sha256: imageSha256,
+  }]);
+  const image = await bundle.entries.get("graphics/Marker.png")?.readBytes?.();
+  expect(image).toEqual(new Uint8Array(png));
+  expect(createHash("sha256").update(image ?? Buffer.alloc(0)).digest("hex")).toBe(imageSha256);
   expect(bundle.inventory?.resources?.categories).toContainEqual(
     expect.objectContaining({ kind: "Project graphics", status: "included", count: 1 }),
   );
 }
 
-function expectLists(bundle: OpenedBundle) {
+function expectLists(bundle: OpenedBundle, withGraphics: boolean) {
   expect(bundle.manifest.contents.lists).toBe("lists/index.json");
   expect(bundle.listDiagnostics ?? []).toEqual([]);
   expect(bundle.manifest.languages).toEqual(["en-US"]);
   expect(bundle.inventory?.resources?.languages).toEqual(["en-US"]);
   expect(bundle.lists).toEqual({
     schemaVersion: "0.4",
-    graphicLists: {},
+    graphicLists: withGraphics ? {
+      Signals: { objectId: 453, id: 18, mode: "value", entries: [{ value: 1, graphic: "Marker" }] },
+    } : {},
     textLists: {
       Mode: { objectId: 473, id: 12, mode: "value", entries: [{ value: 1, text: { "en-US": "Automatic" } }] },
     },
@@ -255,95 +325,127 @@ function expectLists(bundle: OpenedBundle) {
   );
 }
 
-it.skipIf(!cli || !rdf2xml)("validates 0.5 exports with each combination of compiled graphics and lists", async () => {
-  if (!cli || !rdf2xml) throw new Error("The contract test needs the CLI and the fake converter.");
-  const expectedVersion = await productVersion();
-  const root = await mkdtemp(join(tmpdir(), "deifinu-lists-contract-"));
-  const workspace = join(root, "workspace");
-  const saved = join(root, "project", "IM", "HMI", "I", "1", "Saved");
-  const tools = join(root, "Decoder", "Tools");
-  const rdf = (body: string) =>
-    `<RDF xmlns="http://www.siemens.com/rdf" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">${body}</RDF>`;
-  const buildBundle = async (name: string, archive = true) => {
-    const output = join(root, name);
-    const args = [resolve(cli), "vci", "bundle", workspace, output, "--compiled", saved];
-    if (archive) args.push("--zip");
-    execFileSync("dotnet", args, {
-      env: { ...process.env, DEIFINU_RDF2XML_PATH: join(tools, basename(rdf2xml)) },
-      timeout: 15_000,
-    });
-    const entries = archive
-      ? await archiveEntries(output)
-      : entriesFromFileList(fileSelection(output, await bundleFiles(output)));
-    return openProducedBundle(entries, expectedVersion);
-  };
-  try {
-    await mkdir(join(root, "Decoder", "Plugins"), { recursive: true });
-    await cp(dirname(resolve(rdf2xml)), tools, { recursive: true });
-    await write(join(workspace, screenPath), `#Version: 2.0
-Screens:
-  Overview:
-    ObjectType: HmiScreen
-    Width: 100
-    Height: 100
-`);
-    await write(join(saved, "general", "ChromIdentification.rdf"), rdf(`
-      <subcatalog>
-        <element><data xsi:type="ObjectMap">
-          <objectId>1</objectId><objectTypeId>Screen,0x00060003</objectTypeId><objectName>Overview</objectName>
-        </data></element>
-        <element><data xsi:type="ElementMap"><chromTypeId>473</chromTypeId>
-          <element><elementId>12</elementId><name>Mode</name></element>
-        </data></element>
-      </subcatalog>
-    `));
-    await write(join(saved, "screens", "screen_1.rdf"), rdf(""));
+it.skipIf(skipProducer)("opens compiled graphics and lists from a folder and ZIP", async () => {
+  await withCompiledFixture(async ({ root, cliArgs, bundle }) => {
+    const folderPath = join(root, "bundle-folder");
+    const unconfirmed = cliArgs(folderPath, false).filter((option) => option !== "--confirm-unverified-compiled");
+    const refused = spawnSync("dotnet", unconfirmed, { encoding: "utf8", timeout: 15_000 });
+    expect(refused.error).toBeUndefined();
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("Confirm this exact pair separately");
+    await expect(stat(folderPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    const bareBundle = await buildBundle("no-assets.deifinu");
-    expect(bareBundle.manifest.contents.graphics).toBeUndefined();
-    expect(bareBundle.manifest.contents.lists).toBeUndefined();
-    expect(bareBundle.sourceDiagnostics.some(({ path, message }) =>
-      path === "graphics/index.json" && message.includes("no neutral image library"),
-    )).toBe(true);
-
-    const neutral = join(saved, "graphics", "imageLibrary_127.rdf");
-    await write(neutral, rdf(`
-      <globalCatalog><subcatalog xsi:type="ResourceLibrary"><subcatalog xsi:type="GraphicResourceLibrary">
-        <element xsi:type="BinaryResourceLibraryEntryContainerElement"><data xsi:type="BinaryResourceLibraryEntry">
-          <elementID>1</elementID><format>PNG,5</format><resource xsi:type="xsd:base64Binary">${png.toString("base64")}</resource>
-        </data></element>
-      </subcatalog></subcatalog></globalCatalog>
-    `));
-
-    const graphicsBundle = await buildBundle("graphics.deifinu");
-    expectGraphics(graphicsBundle);
-    expect(graphicsBundle.manifest.contents.lists).toBeUndefined();
-
-    await write(join(saved, "general", "textListLibrary.rdf"), rdf(`
-      <subcatalog instanceID="473">
-        <element><data xsi:type="TextList">
-          <elementId>12</elementId><refObjectId>2</refObjectId><rangeType>0</rangeType>
-          <entry><flags>0</flags><value>1</value><refElementID>42</refElementID></entry>
-        </data></element>
-      </subcatalog>
-    `));
-    await write(join(saved, "general", "textLibrary_2_1033.rdf"), rdf(`
-      <element><data xsi:type="TextResourceLibraryEntry"><elementID>42</elementID><text>Automatic</text></data></element>
-    `));
-
-    const combinedArchive = await buildBundle("graphics-and-lists.deifinu");
-    const combinedFolder = await buildBundle("graphics-and-lists-folder", false);
-    for (const combined of [combinedArchive, combinedFolder]) {
-      expectGraphics(combined);
-      expectLists(combined);
+    const folder = await bundle(folderPath, false);
+    const archive = await bundle(join(root, "bundle.deifinu"), true);
+    for (const compiled of [folder, archive]) {
+      await expectGraphics(compiled);
+      expectLists(compiled, true);
     }
-    expect(combinedFolder.manifest.contents).toEqual(combinedArchive.manifest.contents);
+    expect(folder.manifest.contents).toEqual(archive.manifest.contents);
+    expect(folder.screens).toEqual(archive.screens);
+    expect(folder.sourceDiagnostics).toEqual(archive.sourceDiagnostics);
+  });
+}, 35_000);
 
-    await rm(neutral);
-    const listsBundle = await buildBundle("lists.deifinu");
-    expect(listsBundle.manifest.contents.graphics).toBeUndefined();
-    expectLists(listsBundle);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+it.skipIf(skipProducer)("opens a genuine image-free compiled list selection", async () => {
+  await withCompiledFixture(async ({ root, saved, useScreen, bundle }) => {
+    await useScreen("text-only-screen.hmi.yml");
+    await rm(join(saved, imageLibrary));
+    await rm(join(saved, graphicLists));
+    const folder = await bundle(join(root, "lists-folder"), false);
+    const archive = await bundle(join(root, "lists.deifinu"), true);
+    for (const compiled of [folder, archive]) {
+      expect(compiled.manifest.contents.graphics).toBeUndefined();
+      expectLists(compiled, false);
+    }
+  });
+}, 35_000);
+
+it.skipIf(skipProducer)("opens compiled graphics without lists", async () => {
+  await withCompiledFixture(async ({ root, saved, useScreen, bundle }) => {
+    await useScreen("plain-screen.hmi.yml");
+    await rm(join(saved, graphicLists));
+    await rm(join(saved, textLists));
+    const compiled = await bundle(join(root, "graphics.deifinu"), true);
+    await expectGraphics(compiled);
+    expect(compiled.lists).toEqual({ schemaVersion: "0.4", graphicLists: {}, textLists: {} });
+  });
+}, 35_000);
+
+it.skipIf(skipProducer)("opens a compiled selection without graphics or lists", async () => {
+  await withCompiledFixture(async ({ root, saved, useScreen, bundle }) => {
+    await useScreen("plain-screen.hmi.yml");
+    await rm(join(saved, imageLibrary));
+    await rm(join(saved, graphicLists));
+    await rm(join(saved, textLists));
+    const compiled = await bundle(join(root, "plain-folder"), false);
+    expect(compiled.manifest.contents.graphics).toBeUndefined();
+    expect(compiled.lists).toEqual({ schemaVersion: "0.4", graphicLists: {}, textLists: {} });
+    expect(compiled.sourceDiagnostics.some(({ path, message }) =>
+      path === "graphics/index.json" && message.includes("neutral image library"),
+    )).toBe(true);
+  });
+}, 35_000);
+
+it.skipIf(skipProducer)("rejects a missing required compiled image for folder and ZIP", async () => {
+  await withCompiledFixture(async ({ root, saved, cliArgs, bundle }) => {
+    const archive = join(root, "protected.deifinu");
+    await bundle(archive, true);
+    const priorArchive = await readFile(archive);
+    await rm(join(saved, imageLibrary));
+
+    const folder = join(root, "rejected-folder");
+    const newArchive = join(root, "rejected.deifinu");
+    for (const [output, zip] of [[folder, false], [newArchive, true]] as const) {
+      const result = spawnSync("dotnet", [...cliArgs(output, zip), "--json"], { encoding: "utf8", timeout: 15_000 });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Signals");
+      const outcome = JSON.parse(result.stdout) as { diagnostics: { code: string }[] };
+      expect(outcome).toMatchObject({
+        status: "failure",
+        code: "compiled-dependencies-incomplete",
+      });
+      expect(outcome.diagnostics).toContainEqual(expect.objectContaining({ code: "required-graphic-list" }));
+      expect(outcome).not.toHaveProperty("destination");
+      await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    expect(spawnSync("dotnet", cliArgs(archive, true), { timeout: 15_000 }).status).toBe(1);
+    expect(await readFile(archive)).toEqual(priorArchive);
+  });
+}, 35_000);
+
+it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in folder and ZIP", async () => {
+  await withCompiledFixture(async ({ root, saved, useScreen, run, bundle }) => {
+    const registry = join(root, "registry");
+    await useScreen("faceplate-screen.hmi.yml");
+    const inspection = JSON.parse(run("faceplates", "inspect", registry, saved, "--type", "Outer_V_1_0", "--json")) as {
+      review: { token: string; diagnostics: unknown[] };
+    };
+    expect(inspection.review.diagnostics).toEqual([]);
+    expect(inspection.review.token).toMatch(/^[a-f0-9]{64}$/u);
+    run("faceplates", "register", registry, saved, "--review", inspection.review.token, "--type", "Outer_V_1_0");
+    const folder = await bundle(join(root, "faceplates-folder"), false, "0.6");
+    const archive = await bundle(join(root, "faceplates.deifinu"), true, "0.6");
+    await rm(registry, { recursive: true });
+
+    for (const compiled of [folder, archive]) {
+      const valve = compiled.screens[0]?.root.children[0]?.children[0];
+      expect(valve?.faceplate?.status).toBe("resolved");
+      expect(compiled.faceplates.size).toBe(2);
+      const outer = [...compiled.faceplates.values()].find(({ definition }) => definition.type === "Outer");
+      const inner = [...compiled.faceplates.values()].find(({ definition }) => definition.type === "Inner");
+      expect(outer?.definition).toMatchObject({ compiledName: "Outer_V_1_0" });
+      expect(inner?.definition).toMatchObject({ compiledName: "Inner_V_1_1" });
+      expect(valve?.faceplate?.path).toBe(outer?.reference.path);
+      expect(valve?.faceplate?.contentHash).toBe(outer?.reference.contentHash);
+      expect(outer?.reference.children).toEqual([expect.objectContaining({
+        containedType: "Inner_V_1_1", contentHash: inner?.reference.contentHash, path: inner?.reference.path,
+      })]);
+      await expectGraphics(compiled);
+      expectLists(compiled, true);
+    }
+    expect(folder.faceplates).toEqual(archive.faceplates);
+    expect(folder.sourceDiagnostics).toEqual(archive.sourceDiagnostics);
+  });
 }, 35_000);

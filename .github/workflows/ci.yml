@@ -99,12 +99,51 @@ jobs:
           VSTestResultsDirectory: ${{ github.workspace }}/TestResults
         run: dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
 
-      - name: Validate producer output against the web schemas
+      - name: Verify the native desktop producer contracts
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'native-desktop-producer.trx'
+          dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release /p:UseTiaPortalReferenceStubs=true /p:DeifinuNativeRdf=true --filter 'FullyQualifiedName~NativeRdfDesktopContractTests' --logger 'trx;LogFileName=native-desktop-producer.trx' --results-directory $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$results = Get-Content -LiteralPath $report -Raw
+          $passed = @($results.TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Passed')
+          $expected = @(
+              'SharedBinaryFixtureProducesTheSameAssetsListsAndLinksInPreviewAndZip'
+              'ImageFreeSelectionExportsButAMissingRequiredImageKeepsTheCurrentViewer'
+          )
+          foreach ($case in $expected) {
+              if (@($passed | Where-Object { $_.testName.EndsWith(".NativeRdfDesktopContractTests.$case") }).Count -ne 1) {
+                  throw "The desktop producer contract did not pass exactly once for '$case'."
+              }
+          }
+
+      - name: Validate compiled producer output against the web schemas
         working-directory: web
         env:
           DEIFINU_CONTRACT_CLI: ${{ github.workspace }}/src/Deifinu.Cli/bin/Release/net10.0-windows/deifinu-cli.dll
-          DEIFINU_CONTRACT_RDF2XML: ${{ github.workspace }}/tests/Deifinu.FakeRdf2Xml/bin/Release/net10.0/Deifinu.FakeRdf2Xml.exe
-        run: npm test -- test/producerBundle.contract.test.ts
+          DEIFINU_REQUIRE_PRODUCER_CONTRACT: "1"
+        shell: pwsh
+        run: |
+          Remove-Item Env:\DEIFINU_RDF2XML_PATH -ErrorAction SilentlyContinue
+          $report = Join-Path $env:RUNNER_TEMP 'producer-contract.json'
+          npm test -- test/producerBundle.contract.test.ts --reporter=default --reporter=json "--outputFile=$report"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $results = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          $expected = @(
+              'opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts'
+              'opens compiled graphics and lists from a folder and ZIP'
+              'opens a genuine image-free compiled list selection'
+              'opens compiled graphics without lists'
+              'opens a compiled selection without graphics or lists'
+              'rejects a missing required compiled image for folder and ZIP'
+              'reopens compiled nested faceplates with exact links in folder and ZIP'
+          )
+          $passed = @($results.testResults.assertionResults | Where-Object status -eq 'passed' | ForEach-Object title)
+          foreach ($case in $expected) {
+              if (@($passed | Where-Object { $_ -ceq $case }).Count -ne 1) {
+                  throw "The producer contract did not pass exactly once for '$case'."
+              }
+          }
 
       - name: Upload test results
         if: always()
