@@ -64,8 +64,7 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
         Assert.Equal("export function Tapped() {\n return 1;\n}", label.GetProperty("events")[0].GetProperty("script").GetString());
         Assert.Contains(staged.Dependencies.Single(item => item.DefinitionHash == inner.ContentHash).Dependencies,
             item => item.Reference is { Kind: FaceplateDependencyKind.TextList, ObjectId: 417, ElementId: 17 });
-        if (CompiledRdfAdapter.NativeBuild)
-            CheckPublication(saved, reopened, inner);
+        CheckPublication(saved, reopened, inner);
 
         var incomplete = await NativeRdfFaceplateCapture.StageAsync(saved, CancellationToken.None);
         Assert.Contains(incomplete.Capture.Diagnostics, issue => issue.Path == "faceplate_19.rdf");

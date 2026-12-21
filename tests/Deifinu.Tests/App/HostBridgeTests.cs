@@ -13,7 +13,6 @@ public sealed class HostBridgeTests
     private const string Source = "https://app.deifinu.local/index.html";
 
     private int _doctorRuns;
-    private int _rdfChecks;
     private Exception? _doctorFailure;
 
     [Theory]
@@ -73,27 +72,6 @@ public sealed class HostBridgeTests
         var report = ProtocolJson.ReadResult<DoctorResult>(response);
         Assert.Equal("demo", Assert.Single(report.Checks).Id);
         Assert.Equal(1, _doctorRuns);
-    }
-
-    [Fact]
-    public void TheVciReadinessCheckQueriesOnlyRdf2XmlFromTheAppOrigin()
-    {
-        using var bridge = Bridge();
-        Assert.Null(
-            bridge.Handle("https://example.com/", """{"id":"rdf","method":"host.doctor.rdf2xml"}""")
-        );
-        Assert.Equal(
-            ErrorCodes.InvalidRequest,
-            Send(bridge, "host.doctor.rdf2xml", new { path = "ignored" }).Error?.Code
-        );
-        Assert.Equal(0, _rdfChecks);
-
-        var response = Send(bridge, "host.doctor.rdf2xml");
-
-        Assert.True(response.Ok);
-        Assert.Equal("rdf2xml", ProtocolJson.ReadResult<DoctorCheck>(response).Id);
-        Assert.Equal(1, _rdfChecks);
-        Assert.Equal(0, _doctorRuns);
     }
 
     [Fact]
@@ -516,11 +494,6 @@ public sealed class HostBridgeTests
                 return _doctorFailure is null
                     ? new DoctorResult { Checks = { new DoctorCheck { Id = "demo" } } }
                     : throw _doctorFailure;
-            },
-            checkRdf2Xml: () =>
-            {
-                _rdfChecks++;
-                return new DoctorCheck { Id = "rdf2xml" };
             }
         );
 }

@@ -55,7 +55,7 @@ async function pickBundle(page, buttonName, files) {
 }
 
 async function mockDesktop(page) {
-  const checks = ["os", "webview2", "rdf2xml", "netfx48", "tia-v21", "openness-assemblies", "openness-group"].map(
+  const checks = ["os", "webview2", "netfx48", "tia-v21", "openness-assemblies", "openness-group"].map(
     (id) => ({ id, title: id, status: "pass", detail: "Available in test", fix: null }),
   );
   await page.addInitScript((doctorChecks) => {
@@ -64,7 +64,6 @@ async function mockDesktop(page) {
     const results = {
       "host.info": { appVersion: "0.1.0", protocolVersion: "1", mode: "desktop" },
       "host.doctor": { checks: doctorChecks },
-      "host.doctor.rdf2xml": doctorChecks.find((check) => check.id === "rdf2xml"),
       "host.tia.status": { attachment: "disconnected", revision: 0, offlineWorkspaceId: null },
       "host.readiness.checkTia": { worker: "ready", openness: "eligible", eligibleProjects: 1, headlessInstances: 0 },
       "host.faceplates.registry": { registry: null, notice: null },

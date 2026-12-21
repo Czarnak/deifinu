@@ -4,8 +4,7 @@ import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
 import { useAppStore } from "../store";
 import { strings } from "../strings";
-import type { DoctorCheck, HostTransport } from "../transport";
-import { getRdf2XmlCheck } from "../transport/hostApi";
+import type { HostTransport } from "../transport";
 import {
   buildVciSession,
   clearCompiledGraphicsFolder,
@@ -25,7 +24,6 @@ import { VciRegistryControls } from "./VciRegistryControls";
 import "./openVciWorkspace.css";
 
 const EMPTY_SELECTION: VciSelection = { selected: [], excluded: [] };
-const rdf2xmlText = strings.systemCheck.rdf2xml;
 
 type Preview =
   | { workspaceId: string; selection: VciSelection; plan: VciSessionPlan }
@@ -36,7 +34,6 @@ interface OpenVciWorkspaceProps {
   onOpen: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean, previewGaps?: VciRequiredGap[]) => Promise<void>;
   onWorkspaceChange: () => void;
   hasLiveCheckIssue?: boolean;
-  cachedRdf2xml?: DoctorCheck | undefined;
   onShowSystemCheck?: (feature: SystemCheckFeature, opener: HTMLButtonElement) => void;
 }
 
@@ -45,7 +42,6 @@ export function OpenVciWorkspace({
   onOpen,
   onWorkspaceChange,
   hasLiveCheckIssue = false,
-  cachedRdf2xml,
   onShowSystemCheck,
 }: OpenVciWorkspaceProps) {
   const [workspace, setWorkspace] = useState<VciWorkspace | null>(null);
@@ -64,26 +60,6 @@ export function OpenVciWorkspace({
   const [compiledFolder, setCompiledFolder] = useState<string | null>(null);
   const [confirmUnverifiedCompiled, setConfirmUnverifiedCompiled] = useState(false);
   const activeWorkspace = useRef({ id: "", live: false, revision: 0 });
-  const [workspaceToolCheck, setToolCheck] = useState<
-    DoctorCheck | "checking" | "unavailable"
-  >("checking");
-  const toolCheck = cachedRdf2xml ?? workspaceToolCheck;
-
-  useEffect(() => {
-    if (!workspace || workspace.nativeCompiledResources || cachedRdf2xml) return;
-    let active = true;
-    void getRdf2XmlCheck(transport).then(
-      (check) => {
-        if (active) setToolCheck(check ?? "unavailable");
-      },
-      () => {
-        if (active) setToolCheck("unavailable");
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [workspace, transport, cachedRdf2xml]);
 
   useEffect(() => {
     if (!workspace || selection.selected.length === 0) return;
@@ -120,7 +96,6 @@ export function OpenVciWorkspace({
         setCompiledFolder(null);
         setConfirmUnverifiedCompiled(false);
         setPreviewOffer(null);
-        setToolCheck("checking");
         setSelection(EMPTY_SELECTION);
         setPreview(null);
         setFilter("");
@@ -142,10 +117,9 @@ export function OpenVciWorkspace({
     setProblem(null);
     setSavedArchive(null);
     setWorkspace(read.workspace);
-    setCompiledFolder(read.compiledFolder);
+    setCompiledFolder(null);
     setConfirmUnverifiedCompiled(false);
     setPreviewOffer(null);
-    setToolCheck("checking");
     setSelection({ selected: read.selected, excluded: [] });
     setPreview(null);
     setFilter("");
@@ -200,15 +174,6 @@ export function OpenVciWorkspace({
     }
   };
 
-  const trackCompiledFolder = () => {
-    const revision = activeWorkspace.current.revision;
-    return (folder: string | null, warning?: string | null): void => {
-      if (activeWorkspace.current.revision !== revision) return;
-      setCompiledFolder(folder);
-      if (warning) setProblem(warning);
-    };
-  };
-
   const saveArchive = async (): Promise<void> => {
     if (!workspace) return;
     setBusy("exporting");
@@ -220,7 +185,6 @@ export function OpenVciWorkspace({
         workspace.workspaceId,
         selection,
         compiledFolder !== null,
-        trackCompiledFolder(),
         confirmUnverifiedCompiled,
       );
       setSavedArchive(archive);
@@ -245,7 +209,6 @@ export function OpenVciWorkspace({
         workspace.workspaceId,
         selection,
         compiledFolder !== null,
-        trackCompiledFolder(),
         { ...(previewConsentToken ? { previewConsentToken } : {}), confirmUnverifiedCompiled },
       );
       if (revision !== activeWorkspace.current.revision) return;
@@ -341,7 +304,7 @@ export function OpenVciWorkspace({
             <label htmlFor="vci-compiled-folder">
               {workspace.liveTarget
                 ? "Saved folder for live compiled resources"
-                : workspace.nativeCompiledResources ? strings.vci.savedCompileFolder : "Compiled project folder"}
+                : strings.vci.savedCompileFolder}
             </label>
             {workspace.liveTarget && (
               <p className="muted">
@@ -355,7 +318,6 @@ export function OpenVciWorkspace({
                 id="vci-compiled-folder"
                 value={compiledFolder ?? ""}
                 readOnly
-                aria-describedby={workspace.nativeCompiledResources ? undefined : "vci-rdf2xml-check"}
               />
               <button
                 type="button"
@@ -374,7 +336,7 @@ export function OpenVciWorkspace({
                 </button>
               )}
             </div>
-            {workspace.nativeCompiledResources && !workspace.liveTarget && compiledFolder && (
+            {!workspace.liveTarget && compiledFolder && (
               <label>
                 <input
                   type="checkbox"
@@ -387,23 +349,6 @@ export function OpenVciWorkspace({
                 />{" "}{strings.vci.confirmUnverifiedCompiled}
               </label>
             )}
-            {!workspace.nativeCompiledResources && (
-              <small id="vci-rdf2xml-check" role="status" className="muted">
-                {toolCheck === "checking"
-                  ? rdf2xmlText.checking
-                  : toolCheck === "unavailable"
-                    ? rdf2xmlText.unavailable
-                    : rdf2xmlText.result(toolCheck.status === "pass", toolCheck.detail)}
-              </small>
-            )}
-            {!workspace.nativeCompiledResources && onShowSystemCheck && toolCheck !== "checking" &&
-              (toolCheck === "unavailable" || toolCheck.status !== "pass") && (
-                <button type="button" className="system-check-link"
-                  onClick={(event) => onShowSystemCheck("compiled", event.currentTarget)}
-                >
-                  {strings.systemCheck.checkCompiledRequirements}
-                </button>
-              )}
             {compiledFolder &&
               (busy === "building" || busy === "exporting") && (
                 <p role="status">{strings.vci.readingCompiledResources}</p>

@@ -36,7 +36,6 @@ public sealed class TiaReadinessTests
         Assert.True(Send(bridge, HostMethods.Doctor).Ok);
         Assert.True(Send(bridge, "diagnostics.copy").Ok);
         Assert.True(Send(bridge, HostMethods.PickVciWorkspace).Ok);
-        Assert.True(Send(bridge, "host.doctor.rdf2xml").Ok);
         Assert.False(
             Result(Send(bridge, CancelMethod, new { requestId = NewRequestId() }))
                 .GetProperty("cancelled")
@@ -404,8 +403,7 @@ public sealed class TiaReadinessTests
                 },
                 _ => false,
                 _ => false
-            ),
-            checkRdf2Xml: () => new DoctorCheck { Id = "rdf2xml" }
+            )
         );
 
     private static PingResult ReadyWorker() =>

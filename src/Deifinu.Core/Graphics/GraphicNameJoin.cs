@@ -18,12 +18,6 @@ public sealed class GraphicNameJoin
         _readScreen;
     private readonly IProgress<GraphicNameJoinProgress>? _progress;
 
-    public GraphicNameJoin(
-        Rdf2XmlDecoder decoder,
-        IProgress<GraphicNameJoinProgress>? progress = null
-    )
-        : this(new CompiledScreenGraphicCache(decoder).ReadAsync, progress) { }
-
     internal GraphicNameJoin(
         Func<string, int, CancellationToken, Task<CompiledGraphicReferences>> readScreen,
         IProgress<GraphicNameJoinProgress>? progress

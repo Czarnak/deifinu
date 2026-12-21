@@ -14,7 +14,6 @@ it("discards a staged capture and registers only after a separate reviewed choic
   const reviewId = "review";
   const selection = {
     notice: null,
-    nativeCapture: true,
     registry: { registryId, name: "Synthetic", isDefault: false, canRemember: false, entries: [] },
   };
   const preview = {

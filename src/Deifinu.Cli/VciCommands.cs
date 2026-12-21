@@ -1,6 +1,5 @@
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
-using Deifinu.Core.Graphics;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
@@ -80,20 +79,10 @@ internal sealed class VciCommands(
         Func<CancellationToken, Task>? verifySelectedInput = null
     )
     {
-        var native = CompiledRdfAdapter.NativeBuild;
-        if (options.ConfirmUnverifiedCompiled && !native)
-        {
-            return result.Fail(
-                UsageError,
-                "compiled-confirmation-unavailable",
-                "--confirm-unverified-compiled requires the native RDF build."
-            );
-        }
-
         try
         {
             workspaces.RequireExternalOutputPath(options.Destination);
-            if (native && options.CompiledPath is { } inputPath && verifySelectedInput is null)
+            if (options.CompiledPath is { } inputPath && verifySelectedInput is null)
             {
                 verifySelectedInput = VciSessionDocument.PinCompiledSelectionAsync(inputPath, default)
                     .GetAwaiter()
@@ -113,10 +102,10 @@ internal sealed class VciCommands(
                 var warning = VciSessionDocument.LiveCompiledDeviceUnconfirmed;
                 if (options.CompiledPath is { } saved)
                 {
-                    compiled = document.SelectLiveCompiledFolder(
-                        saved,
-                        native ? null : new Rdf2XmlDecoder(workspaces: workspaces)
-                    ) with { VerifySelectedInput = verifySelectedInput };
+                    compiled = document.SelectLiveCompiledFolder(saved) with
+                    {
+                        VerifySelectedInput = verifySelectedInput,
+                    };
                     result.Progress.WriteLine(
                         $"Using the selected Saved folder '{compiled.InputPath}' for {liveTarget}."
                     );
@@ -126,7 +115,7 @@ internal sealed class VciCommands(
             }
             else if (options.CompiledPath is { } path)
             {
-                compiled = new(path, native ? null : new Rdf2XmlDecoder(workspaces: workspaces))
+                compiled = new(path)
                 {
                     ConfirmUnverified = options.ConfirmUnverifiedCompiled,
                     VerifySelectedInput = verifySelectedInput,
@@ -156,7 +145,7 @@ internal sealed class VciCommands(
                 );
                 (destination, graphics) = (bundle.DirectoryPath, bundle.Graphics);
             }
-            return result.Published(destination, graphics, screenOnlyMessage: native && compiled is null);
+            return result.Published(destination, graphics, screenOnly: compiled is null);
         }
         catch (VciIncompleteSelectionException exception)
         {
@@ -177,41 +166,28 @@ internal sealed class VciCommands(
     {
         try
         {
-            if (CompiledRdfAdapter.NativeBuild)
+            var graphics = await NativeRdfGraphics.ProbeAsync(savedPath);
+            var source = graphics.Index.Source;
+            output.WriteLine($"Device: {source.Device}");
+            output.WriteLine($"Compiled at: {source.CompiledAt?.ToString("O") ?? "(unknown)"}");
+            output.WriteLine("Reader: Native RDF");
+            output.WriteLine($"Images: {graphics.Report.Written}");
+            output.WriteLine($"Images skipped: {graphics.Report.Skipped}");
+            if (graphics.Report.Lists is { } lists)
             {
-                var graphics = await NativeRdfGraphics.ProbeAsync(savedPath);
-                var source = graphics.Index.Source;
-                output.WriteLine($"Device: {source.Device}");
-                output.WriteLine($"Compiled at: {source.CompiledAt?.ToString("O") ?? "(unknown)"}");
-                output.WriteLine("Reader: Native RDF");
-                output.WriteLine($"Images: {graphics.Report.Written}");
-                output.WriteLine($"Images skipped: {graphics.Report.Skipped}");
-                if (graphics.Report.Lists is { } lists)
-                {
-                    output.WriteLine(
-                        $"Resource lists: {lists.TextLists} text, {lists.GraphicLists} graphic."
-                    );
-                }
-                output.WriteLine("Use faceplates inspect to review compiled faceplate definitions.");
-                foreach (var diagnostic in graphics.Index.Diagnostics ?? [])
-                {
-                    error.WriteLine($"Warning ({diagnostic.Code}): {diagnostic.Message}");
-                }
-                foreach (var diagnostic in graphics.ListDiagnostics)
-                {
-                    error.WriteLine($"Warning ({diagnostic.Code}): {diagnostic.Message}");
-                }
-                return Success;
+                output.WriteLine(
+                    $"Resource lists: {lists.TextLists} text, {lists.GraphicLists} graphic."
+                );
             }
-
-            var decoder = new Rdf2XmlDecoder(workspaces: workspaces);
-            var probe = await new CompiledHmiLocator(decoder).ProbeAsync(savedPath);
-            output.WriteLine($"Device: {probe.Device.Device}");
-            output.WriteLine(
-                $"Compiled at: {probe.Device.CompiledAt?.ToString("O") ?? "(unknown)"}"
-            );
-            output.WriteLine($"Tool: RDF2XML {decoder.Version}");
-            output.WriteLine($"Images: {probe.ImageCount}");
+            output.WriteLine("Use faceplates inspect to review compiled faceplate definitions.");
+            foreach (var diagnostic in graphics.Index.Diagnostics ?? [])
+            {
+                error.WriteLine($"Warning ({diagnostic.Code}): {diagnostic.Message}");
+            }
+            foreach (var diagnostic in graphics.ListDiagnostics)
+            {
+                error.WriteLine($"Warning ({diagnostic.Code}): {diagnostic.Message}");
+            }
             return Success;
         }
         catch (Exception exception)

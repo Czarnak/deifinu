@@ -26,7 +26,7 @@ public sealed class DiagnosticReportTests
                     Fix = "user Synthetic Operator with token fixture-secret-never-send",
                 },
                 new DoctorCheck { Id = "os", Status = DoctorStatus.Pass },
-                new DoctorCheck { Id = "rdf2xml", Status = DoctorStatus.Fail },
+                new DoctorCheck { Id = "netfx48", Status = DoctorStatus.Fail },
                 new DoctorCheck { Id = "Synthetic Device ID", Status = DoctorStatus.Fail },
                 new DoctorCheck { Id = "tia-v21", Status = (DoctorStatus)12345 },
                 new DoctorCheck { Id = "webview2", Status = DoctorStatus.Pass },
@@ -55,7 +55,7 @@ public sealed class DiagnosticReportTests
         var checks = root.GetProperty("doctorChecks");
         Assert.Equal(3, checks.EnumerateObject().Count());
         Assert.Equal("pass", checks.GetProperty("os").GetString());
-        Assert.Equal("fail", checks.GetProperty("rdf2xml").GetString());
+        Assert.Equal("fail", checks.GetProperty("netfx48").GetString());
         Assert.Equal("warn", checks.GetProperty("webview2").GetString());
         Assert.DoesNotContain("Synthetic", report.Text);
         Assert.DoesNotContain("fixture-host", report.Text);

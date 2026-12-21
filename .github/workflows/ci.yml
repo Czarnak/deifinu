@@ -103,7 +103,7 @@ jobs:
         shell: pwsh
         run: |
           $report = Join-Path $env:RUNNER_TEMP 'native-desktop-producer.trx'
-          dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release /p:UseTiaPortalReferenceStubs=true /p:DeifinuNativeRdf=true --filter 'FullyQualifiedName~NativeRdfDesktopContractTests' --logger 'trx;LogFileName=native-desktop-producer.trx' --results-directory $env:RUNNER_TEMP
+          dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~NativeRdfDesktopContractTests' --logger 'trx;LogFileName=native-desktop-producer.trx' --results-directory $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           [xml]$results = Get-Content -LiteralPath $report -Raw
           $passed = @($results.TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Passed')
@@ -124,7 +124,6 @@ jobs:
           DEIFINU_REQUIRE_PRODUCER_CONTRACT: "1"
         shell: pwsh
         run: |
-          Remove-Item Env:\DEIFINU_RDF2XML_PATH -ErrorAction SilentlyContinue
           $report = Join-Path $env:RUNNER_TEMP 'producer-contract.json'
           npm test -- test/producerBundle.contract.test.ts --reporter=default --reporter=json "--outputFile=$report"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -25,7 +25,6 @@
     <ProjectReference Include="..\..\src\Deifinu.Contracts\Deifinu.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Deifinu.Core\Deifinu.Core.csproj" />
     <ProjectReference Include="..\..\src\Deifinu.Cli\Deifinu.Cli.csproj" />
-    <ProjectReference Include="..\Deifinu.FakeRdf2Xml\Deifinu.FakeRdf2Xml.csproj" />
   </ItemGroup>
 
   <!--

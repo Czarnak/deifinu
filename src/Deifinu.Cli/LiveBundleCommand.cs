@@ -1,5 +1,4 @@
 using Deifinu.Core.Hosting;
-using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Worker;
 using static Deifinu.Cli.CliExit;
@@ -29,13 +28,13 @@ internal sealed class LiveBundleCommand(
                 workspaces.RequireExternalOutputPath(keep);
             }
             Func<CancellationToken, Task>? verifySelectedInput = null;
-            if (CompiledRdfAdapter.NativeBuild && options.CompiledPath is { } saved)
+            if (options.CompiledPath is { } saved)
             {
                 try
                 {
                     verifySelectedInput = await VciSessionDocument.PinCompiledSelectionAsync(saved, default);
                 }
-                catch (Exception exception) when (IsFileError(exception) || exception is TimeoutException)
+                catch (Exception exception) when (IsFileError(exception))
                 {
                     return result.Fail(
                         Failure,
@@ -55,11 +54,7 @@ internal sealed class LiveBundleCommand(
                     candidate.DeviceName == live.Device || candidate.SoftwareName == live.Device
                 )
                 .ToArray();
-            if (
-                CompiledRdfAdapter.NativeBuild
-                && options.CompiledPath is not null
-                && matches.Length > 1
-            )
+            if (options.CompiledPath is not null && matches.Length > 1)
             {
                 return result.Fail(
                     Failure,

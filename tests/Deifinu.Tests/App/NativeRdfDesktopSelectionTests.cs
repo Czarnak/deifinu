@@ -2,7 +2,6 @@ using System.Text.Json;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.HostMessages;
-using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using Deifinu.Rdf;
 using Deifinu.Tests.Core.Rdf;
@@ -50,26 +49,12 @@ public sealed class NativeRdfDesktopSelectionTests : IDisposable
     private string Saved => Path.Combine(_root.FullName, "project", "IM", "HMI", "I", "2", "Saved");
     private string Archive => Path.Combine(_root.FullName, "workspace.deifinu");
 
-    [NativeRdfFact]
+    [Fact]
     public void MovedSavedPreservesTheLiveViewerAndPreventsArchivePublication()
     {
         PrepareInputs();
         using var bridge = Bridge();
-        var attachment = Guid.NewGuid();
-        bridge.ChangeLiveAttachment(attachment);
-        var workspaceId = JsonSerializer.SerializeToElement(bridge.OpenHostWorkspace(
-                VciSessionDocument.ReadLive(
-                    Workspace,
-                    Project,
-                    ["Overview"],
-                    liveDeviceTypeIdentifier: null,
-                    stationName: "Station",
-                    softwareName: "Hmi"
-                ),
-                new(attachment, Project, "Station", "Hmi")
-            ))
-            .GetProperty("WorkspaceId")
-            .GetGuid();
+        var workspaceId = OpenLive(bridge);
         var vciOnly = Selection(workspaceId, false);
         Pick(bridge, workspaceId);
         var compiled = Selection(workspaceId, true);
@@ -87,7 +72,39 @@ public sealed class NativeRdfDesktopSelectionTests : IDisposable
         Assert.True(File.Exists(Archive));
     }
 
-    [NativeRdfFact]
+    [Fact]
+    public void CancellingThePickerRetainsTheSelectionAndClearingItPreservesTheViewer()
+    {
+        PrepareInputs();
+        string? selectedFolder = Saved;
+        using var bridge = Bridge(pickSavedFolder: () => selectedFolder);
+        var workspaceId = OpenLive(bridge);
+        var picker = Request(HostMethods.PickCompiledGraphicsFolder, new { workspaceId });
+        var build = Request(HostMethods.BuildVciSession, Selection(workspaceId, true));
+        Assert.Equal(Saved, Result(bridge.PickCompiledGraphicsFolder(picker)).GetProperty("folder").GetString());
+
+        selectedFolder = null;
+        Assert.Equal(
+            JsonValueKind.Null,
+            Result(bridge.PickCompiledGraphicsFolder(picker)).GetProperty("folder").ValueKind
+        );
+        var sessionId = Result(bridge.Build(build)).GetProperty("sessionId").GetGuid();
+
+        var wrongClear = Request(
+            HostMethods.ClearCompiledGraphicsFolder,
+            new { workspaceId = Guid.NewGuid() }
+        );
+        Assert.False(bridge.ClearCompiledGraphicsFolder(wrongClear).Ok);
+        var clear = Request(HostMethods.ClearCompiledGraphicsFolder, new { workspaceId });
+        Assert.True(Result(bridge.ClearCompiledGraphicsFolder(clear)).GetProperty("cleared").GetBoolean());
+        Assert.False(bridge.Build(build).Ok);
+        Assert.True(Read(bridge, sessionId, "bundle.json").Ok);
+
+        bridge.ChangeLiveAttachment(Guid.NewGuid());
+        Assert.False(bridge.PickCompiledGraphicsFolder(picker).Ok);
+    }
+
+    [Fact]
     public void PartialPreviewConsentIsSingleUseAndExpiresWhenTheCompileChanges()
     {
         PrepareInputs(incomplete: true);
@@ -147,7 +164,7 @@ public sealed class NativeRdfDesktopSelectionTests : IDisposable
         Assert.False(File.Exists(Archive));
     }
 
-    [NativeRdfFact]
+    [Fact]
     public void ASelectionChangedDuringTheSaveDialogCannotBePublished()
     {
         PrepareInputs();
@@ -172,16 +189,38 @@ public sealed class NativeRdfDesktopSelectionTests : IDisposable
         Assert.False(File.Exists(Archive));
     }
 
-    private VciSessionBridge Bridge(Func<string?>? pickArchivePath = null) =>
+    private VciSessionBridge Bridge(
+        Func<string?>? pickArchivePath = null,
+        Func<string?>? pickSavedFolder = null
+    ) =>
         new(
             () => Workspace,
             new VciDesktopOptions(
                 () => null,
                 () => null,
                 pickArchivePath ?? (() => Archive),
-                PickCompiledGraphicsFolder: () => Saved
+                PickCompiledGraphicsFolder: pickSavedFolder ?? (() => Saved)
             )
         );
+
+    private Guid OpenLive(VciSessionBridge bridge)
+    {
+        var attachment = Guid.NewGuid();
+        bridge.ChangeLiveAttachment(attachment);
+        return JsonSerializer.SerializeToElement(bridge.OpenHostWorkspace(
+                VciSessionDocument.ReadLive(
+                    Workspace,
+                    Project,
+                    ["Overview"],
+                    liveDeviceTypeIdentifier: null,
+                    stationName: "Station",
+                    softwareName: "Hmi"
+                ),
+                new(attachment, Project, "Station", "Hmi")
+            ))
+            .GetProperty("WorkspaceId")
+            .GetGuid();
+    }
 
     private static Guid OpenOffline(VciSessionBridge bridge) =>
         Result(bridge.PickWorkspace(RpcRequest.Create("pick", HostMethods.PickVciWorkspace)))
@@ -264,12 +303,4 @@ public sealed class NativeRdfDesktopSelectionTests : IDisposable
 
     public void Dispose() => _root.Delete(recursive: true);
 
-    private sealed class NativeRdfFactAttribute : FactAttribute
-    {
-        public NativeRdfFactAttribute()
-        {
-            if (!CompiledRdfAdapter.NativeBuild)
-                Skip = "Requires the private native reader build until the S20 switch.";
-        }
-    }
 }

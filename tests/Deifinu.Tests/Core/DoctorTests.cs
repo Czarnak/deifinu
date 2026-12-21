@@ -3,7 +3,6 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Doctor;
-using Deifinu.Core.Graphics;
 using Deifinu.Core.HostMessages;
 using Microsoft.Win32;
 using Xunit;
@@ -19,7 +18,6 @@ public sealed class DoctorTests
         "tia-v21",
         "openness-assemblies",
         "openness-group",
-        "rdf2xml",
         "webview2",
     ];
 
@@ -27,15 +25,6 @@ public sealed class DoctorTests
     private const string ApiDirectory = PortalRoot + @"\PublicAPI\V21.1\net48";
     private const string BaseDll = ApiDirectory + @"\Siemens.Engineering.Base.dll";
     private const string UnifiedDll = ApiDirectory + @"\Siemens.Engineering.WinCCUnified.dll";
-    private const string Rdf2Xml =
-        @"C:\Program Files\Siemens\Automation\WinCCUnified\bin\RdfXmlTool\Tools\RDF2XML.exe";
-    private const string DefaultPlugins =
-        @"C:\Program Files\Siemens\Automation\WinCCUnified\bin\RdfXmlTool\Plugins";
-    private const string WinCcRegistryRoot =
-        @"SOFTWARE\Siemens\Automation\_InstalledSW\WinCCUnified\";
-    private const string RegisteredWinCc = @"D:\WinCC Unified";
-    private const string RegisteredRdf2Xml = RegisteredWinCc + @"\bin\RdfXmlTool\Tools\RDF2XML.exe";
-    private const string RegisteredPlugins = RegisteredWinCc + @"\bin\RdfXmlTool\Plugins";
     private const string NetFxKey = @"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full";
     private const string TiaKey =
         @"SOFTWARE\Siemens\Automation\InstalledApps\Totally Integrated Automation Portal V21.1";
@@ -262,114 +251,6 @@ public sealed class DoctorTests
         Assert.Contains("Siemens TIA Openness", check.Detail);
     }
 
-    [Fact]
-    public void AMissingFaceplateToolIsOnlyAWarning()
-    {
-        _system.Files.Remove(Rdf2Xml);
-
-        var check = _system.Check("rdf2xml");
-
-        Assert.Equal(DoctorStatus.Warn, check.Status);
-        Assert.Contains(Rdf2Xml, check.Detail);
-        Assert.NotNull(check.Fix);
-    }
-
-    [Fact]
-    public void Rdf2XmlCheckUsesTheOfflineDecoderOverride()
-    {
-        const string customTool = @"D:\WinCC Tools\Tools\RDF2XML.exe";
-        _system.SetRdfRegistration("EditionMain", RegistryView.Registry64);
-        _system.Variables[Rdf2XmlDecoder.ToolPathVariable] = customTool;
-        _system.Files.Add(customTool);
-        _system.Directories.Add(@"D:\WinCC Tools\Plugins");
-
-        var check = _system.Check("rdf2xml");
-
-        Assert.Equal(DoctorStatus.Pass, check.Status);
-        Assert.Contains(customTool, check.Detail);
-    }
-
-    [Theory]
-    [InlineData("EditionMain", RegistryView.Registry64)]
-    [InlineData("EditionMain", RegistryView.Registry32)]
-    [InlineData("Global", RegistryView.Registry64)]
-    [InlineData("Global", RegistryView.Registry32)]
-    public void Rdf2XmlUsesARegisteredInstallationBeforeTheDefault(string key, RegistryView view)
-    {
-        _system.SetRdfRegistration(key, view);
-
-        var check = _system.Check("rdf2xml");
-
-        Assert.Equal(DoctorStatus.Pass, check.Status);
-        Assert.Contains(RegisteredRdf2Xml, check.Detail);
-    }
-
-    [Fact]
-    public void Rdf2XmlFallsBackToTheDefaultWhenARegisteredToolLacksPlugins()
-    {
-        _system.SetRdfRegistration("EditionMain", RegistryView.Registry64);
-        _system.Directories.Remove(RegisteredPlugins);
-
-        var check = _system.Check("rdf2xml");
-
-        Assert.Equal(DoctorStatus.Pass, check.Status);
-        Assert.Contains(Rdf2Xml, check.Detail);
-    }
-
-    [Fact]
-    public void Rdf2XmlFallsBackToTheDefaultWhenTheRegistryIsUnavailable()
-    {
-        _system.RdfRegistryFailure = new UnauthorizedAccessException();
-
-        var check = _system.Check("rdf2xml");
-
-        Assert.Equal(DoctorStatus.Pass, check.Status);
-        Assert.Contains(Rdf2Xml, check.Detail);
-    }
-
-    [Fact]
-    public void Rdf2XmlReportsMissingPlugins()
-    {
-        _system.Directories.Remove(DefaultPlugins);
-
-        var check = _system.Check("rdf2xml");
-
-        Assert.Equal(DoctorStatus.Warn, check.Status);
-        Assert.Contains(DefaultPlugins, check.Detail);
-        Assert.NotNull(check.Fix);
-    }
-
-    [Theory]
-    [InlineData(" ")]
-    [InlineData("bad\0path")]
-    [InlineData(@"D:\Missing\RDF2XML.exe")]
-    public void Rdf2XmlReportsAnInvalidOverrideWithoutFallingBack(string toolPath)
-    {
-        _system.SetRdfRegistration("EditionMain", RegistryView.Registry64);
-        _system.Variables[Rdf2XmlDecoder.ToolPathVariable] = toolPath;
-
-        var check = _system.Check("rdf2xml");
-
-        Assert.Equal(DoctorStatus.Warn, check.Status);
-        Assert.Contains(Rdf2XmlDecoder.ToolPathVariable, check.Detail);
-        Assert.NotNull(check.Fix);
-    }
-
-    [Fact]
-    public void Rdf2XmlReportsMissingOverridePluginsWithoutFallingBack()
-    {
-        const string customTool = @"D:\WinCC Tools\Tools\RDF2XML.exe";
-        _system.SetRdfRegistration("EditionMain", RegistryView.Registry64);
-        _system.Variables[Rdf2XmlDecoder.ToolPathVariable] = customTool;
-        _system.Files.Add(customTool);
-
-        var check = _system.Check("rdf2xml");
-
-        Assert.Equal(DoctorStatus.Warn, check.Status);
-        Assert.Contains(@"D:\WinCC Tools\Plugins", check.Detail);
-        Assert.Contains(Rdf2XmlDecoder.ToolPathVariable, check.Detail);
-    }
-
     [Theory]
     [InlineData(RegistryHive.LocalMachine, "130.0.2849.80", DoctorStatus.Pass)]
     [InlineData(RegistryHive.CurrentUser, "130.0.2849.80", DoctorStatus.Pass)]
@@ -455,8 +336,6 @@ public sealed class DoctorTests
 
         public Exception? IdentityFailure { get; set; }
 
-        public Exception? RdfRegistryFailure { get; set; }
-
         public Dictionary<string, string> Variables { get; } = [];
 
         public HashSet<string> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -472,8 +351,8 @@ public sealed class DoctorTests
         public static FakeSystem Healthy()
         {
             var system = new FakeSystem();
-            system.Directories.UnionWith([PortalRoot, DefaultPlugins]);
-            system.Files.UnionWith([BaseDll, UnifiedDll, Rdf2Xml]);
+            system.Directories.Add(PortalRoot);
+            system.Files.UnionWith([BaseDll, UnifiedDll]);
             system.SetRegistry(
                 RegistryHive.LocalMachine,
                 RegistryView.Registry64,
@@ -499,19 +378,6 @@ public sealed class DoctorTests
             object? value
         ) => Registry[(hive, view, key, name)] = value;
 
-        public void SetRdfRegistration(string key, RegistryView view)
-        {
-            SetRegistry(
-                RegistryHive.LocalMachine,
-                view,
-                WinCcRegistryRoot + key,
-                "Path",
-                RegisteredWinCc
-            );
-            Files.Add(RegisteredRdf2Xml);
-            Directories.Add(RegisteredPlugins);
-        }
-
         public DoctorResult Run() => new DoctorRunner(this, this, this, this).Run();
 
         public DoctorCheck Check(string id) => Run().Checks.Single(check => check.Id == id);
@@ -523,17 +389,7 @@ public sealed class DoctorTests
             RegistryView view,
             string subKey,
             string valueName
-        )
-        {
-            if (
-                RdfRegistryFailure is not null
-                && subKey.StartsWith(WinCcRegistryRoot, StringComparison.Ordinal)
-            )
-            {
-                throw RdfRegistryFailure;
-            }
-            return Registry.GetValueOrDefault((hive, view, subKey, valueName));
-        }
+        ) => Registry.GetValueOrDefault((hive, view, subKey, valueName));
 
         public bool FileExists(string path) => Files.Contains(path);
 

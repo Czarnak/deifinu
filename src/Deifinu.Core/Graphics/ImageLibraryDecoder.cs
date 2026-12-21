@@ -23,7 +23,7 @@ public sealed record ImageLibraryDecodeResult(
     bool Truncated = false
 );
 
-/// <summary>Reads the neutral resource library from RDF2XML output.</summary>
+/// <summary>Reads the neutral resource library from legacy image-library XML output.</summary>
 public static class ImageLibraryDecoder
 {
     public const int DefaultMaximumImageBytes = 32 * 1024 * 1024;

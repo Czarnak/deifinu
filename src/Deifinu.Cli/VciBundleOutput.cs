@@ -35,7 +35,7 @@ internal sealed class VciBundleOutput(TextWriter output, TextWriter error, bool 
         return exitCode;
     }
 
-    public int Published(string destination, VciGraphicsReport? graphics, bool screenOnlyMessage)
+    public int Published(string destination, VciGraphicsReport? graphics, bool screenOnly)
     {
         if (json)
         {
@@ -54,7 +54,7 @@ internal sealed class VciBundleOutput(TextWriter output, TextWriter error, bool 
         }
 
         output.WriteLine($"Bundle written to {destination}");
-        if (screenOnlyMessage)
+        if (screenOnly)
         {
             output.WriteLine("Screen-only bundle. No Saved compile was selected.");
         }

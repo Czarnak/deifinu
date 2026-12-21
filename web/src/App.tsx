@@ -11,7 +11,6 @@ import { parseExampleFragment, type ExampleRoute } from "./examples/loadExample"
 import { useAppStore } from "./store";
 import { strings } from "./strings";
 import type { HostTransport } from "./transport";
-import { isDoctorCheck } from "./transport/hostApi";
 
 const text = strings.app;
 const commit = import.meta.env.DEIFINU_COMMIT;
@@ -60,7 +59,6 @@ export function App({ transport }: { transport: HostTransport }) {
   const runSystemCheck = useAppStore((state) => state.runSystemCheck);
   const isDesktop = transport.mode === "desktop";
   const [editing, setEditing] = useState(false);
-  const cachedRdf2xml = lastDoctorChecks.find((check) => isDoctorCheck(check) && check.id === "rdf2xml");
   const [systemCheck, setSystemCheck] = useState<SystemCheckRequest | null>(() =>
     isDesktop && showFirstRun() ? { firstRun: true } : null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -183,7 +181,6 @@ export function App({ transport }: { transport: HostTransport }) {
                 }}
                 onWorkspaceChange={discardVciBundle}
                 hasLiveCheckIssue={hasLivePrerequisiteIssue(lastDoctorChecks)}
-                cachedRdf2xml={cachedRdf2xml}
                 onShowSystemCheck={(feature, opener) => setSystemCheck({ firstRun: false, feature, opener })}
               />
             )}

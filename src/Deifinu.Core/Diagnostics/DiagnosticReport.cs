@@ -42,7 +42,6 @@ public sealed class DiagnosticReport
         "tia-v21",
         "openness-assemblies",
         "openness-group",
-        "rdf2xml",
         "webview2",
     };
 

@@ -69,7 +69,6 @@ public sealed class VciSessionDocument
     private readonly Dictionary<string, VciSessionScreen> _catalog;
     private readonly Dictionary<string, VciScreenPackage> _packages;
     private readonly string? _liveProjectFolder;
-    private readonly IReadOnlyList<string> _liveScreenNames;
     private readonly string? _deviceType;
     private readonly NativeRdfExpectedIdentity? _liveIdentity;
 
@@ -77,7 +76,6 @@ public sealed class VciSessionDocument
         string workspacePath,
         VciWorkspace workspace,
         string? liveProjectFolder = null,
-        IReadOnlyList<string>? liveScreenNames = null,
         string? deviceType = null,
         NativeRdfExpectedIdentity? liveIdentity = null
     )
@@ -85,7 +83,6 @@ public sealed class VciSessionDocument
         _workspacePath = workspacePath;
         _workspace = workspace;
         _liveProjectFolder = liveProjectFolder;
-        _liveScreenNames = liveScreenNames ?? [];
         _deviceType = deviceType;
         _liveIdentity = liveIdentity;
         Screens = VciScreenDependencyResolver.Resolve(workspace.Screens);
@@ -144,7 +141,6 @@ public sealed class VciSessionDocument
             fullPath,
             VciWorkspaceReader.Read(fullPath),
             ResolveDirectoryLinks(projectFolder),
-            screenNames.ToArray(),
             LiveDeviceType(liveDeviceTypeIdentifier),
             new NativeRdfExpectedIdentity(
                 ProjectPath: Path.GetFullPath(projectPath),
@@ -174,7 +170,6 @@ public sealed class VciSessionDocument
     /// <summary>Resolves an explicit user choice. Catalog overlap is a sanity check, never device identity.</summary>
     public VciCompiledGraphicsOptions SelectLiveCompiledFolder(
         string path,
-        Rdf2XmlDecoder? decoder = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -196,30 +191,7 @@ public sealed class VciSessionDocument
             );
         }
 
-        if (CompiledRdfAdapter.NativeBuild)
-        {
-            return new VciCompiledGraphicsOptions(requested, CancellationToken: cancellationToken);
-        }
-
-        var tool = decoder ?? new Rdf2XmlDecoder();
-        try
-        {
-            var device = new CompiledHmiLocator(tool)
-                .LocateAsync(saved, _liveScreenNames, cancellationToken)
-                .GetAwaiter()
-                .GetResult();
-            return new VciCompiledGraphicsOptions(saved, tool, cancellationToken)
-            {
-                LiveSelection = (this, device),
-            };
-        }
-        catch (System.Xml.XmlException exception)
-        {
-            throw new InvalidDataException(
-                "The selected Saved HMI catalog is unreadable.",
-                exception
-            );
-        }
+        return new VciCompiledGraphicsOptions(requested, cancellationToken);
     }
 
     internal static async Task<Func<CancellationToken, Task>> PinCompiledSelectionAsync(
@@ -337,24 +309,6 @@ public sealed class VciSessionDocument
             throw new ArgumentException(
                 "Select at least one screen for the bundle.",
                 nameof(selected)
-            );
-        }
-
-        if (
-            compiled is not null
-            && IsLive
-            && !CompiledRdfAdapter.NativeBuild
-            && (
-                compiled.LiveSelection is not { } choice
-                || !ReferenceEquals(choice.Workspace, this)
-                || !PathComparer.Equals(compiled.InputPath, choice.Device.SavedDirectory)
-            )
-        )
-        {
-            compiled = SelectLiveCompiledFolder(
-                compiled.InputPath,
-                compiled.Decoder,
-                compiled.CancellationToken
             );
         }
 
@@ -651,44 +605,24 @@ public sealed class VciSessionDocument
             )
             .ToArray();
         var screenNames = packages.Select(package => _catalog[package.Screen.Path].Name).ToArray();
-        DateTimeOffset? exportedAt =
-            IsLive || CompiledRdfAdapter.NativeBuild
-                ? null
-                : packages.Max(package =>
-                    File.GetLastWriteTimeUtc(Path.Combine(_workspacePath, package.Screen.Path))
-                );
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(
             options.CancellationToken
         );
         limit.CancelAfter(TimeSpan.FromMinutes(10));
         try
         {
-            if (CompiledRdfAdapter.NativeBuild)
-            {
-                return PrepareNativeGraphics(
-                        selection,
-                        options,
-                        packages,
-                        screenNames,
-                        registry,
-                        limit.Token
-                    )
-                    .GetAwaiter()
-                    .GetResult();
-            }
-            return CompiledGraphicsExport
-                .ReadAsync(
+            return PrepareNativeGraphics(
+                    selection,
                     options,
                     packages,
                     screenNames,
-                    exportedAt,
-                    IsLive ? options.LiveSelection?.Device : null,
+                    registry,
                     limit.Token
                 )
                 .GetAwaiter()
                 .GetResult();
         }
-        catch (TimeoutException exception) when (CompiledRdfAdapter.NativeBuild)
+        catch (TimeoutException exception)
         {
             throw new InvalidDataException(exception.Message, exception);
         }

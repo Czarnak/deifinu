@@ -3,7 +3,6 @@ using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Core.Hosting;
-using Deifinu.Core.Rdf;
 using Deifinu.Rdf;
 using Deifinu.Tests.Core;
 using Xunit;
@@ -221,7 +220,7 @@ public sealed class CliLiveBundleTests : IDisposable
         Assert.Contains("Exported 1 screen", _error.ToString());
     }
 
-    [NativeRdfFact]
+    [Fact]
     public async Task LiveSavedChangeDuringVciExportStopsPublication()
     {
         var project = _root.CreateSubdirectory("project").FullName;
@@ -411,13 +410,4 @@ public sealed class CliLiveBundleTests : IDisposable
             _error,
             workspaces: new TemporaryWorkspaceStore(ManagedRoot)
         ).RunAsync(args);
-
-    private sealed class NativeRdfFactAttribute : FactAttribute
-    {
-        public NativeRdfFactAttribute()
-        {
-            if (!CompiledRdfAdapter.NativeBuild)
-                Skip = "Requires DeifinuNativeRdf=true.";
-        }
-    }
 }

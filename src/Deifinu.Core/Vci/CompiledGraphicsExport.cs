@@ -1,18 +1,15 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
-using System.Xml;
 using Deifinu.Core.Graphics;
 
 namespace Deifinu.Core.Vci;
 
 public sealed record VciCompiledGraphicsOptions(
     string InputPath,
-    Rdf2XmlDecoder? Decoder = null,
     CancellationToken CancellationToken = default
 )
 {
-    internal (VciSessionDocument Workspace, CompiledHmiDevice Device)? LiveSelection { get; init; }
     internal bool ConfirmUnverified { get; init; }
     internal Func<CancellationToken, Task>? VerifySelectedInput { get; init; }
 }
@@ -63,192 +60,6 @@ internal sealed record CompiledGraphicsExport(
         @"\A(?:aux|con|nul|prn|com[0-9]|lpt[0-9])(?:\.|\z)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     );
-
-    public static async Task<CompiledGraphicsExport> ReadAsync(
-        VciCompiledGraphicsOptions options,
-        IReadOnlyList<VciScreenPackage> screens,
-        IEnumerable<string> screenNames,
-        DateTimeOffset? exportedAt,
-        CompiledHmiDevice? explicitLiveDevice,
-        CancellationToken cancellationToken
-    )
-    {
-        var decoder = options.Decoder ?? new Rdf2XmlDecoder();
-        CompiledHmiDevice device;
-        try
-        {
-            device = explicitLiveDevice
-                ?? await new CompiledHmiLocator(decoder)
-                    .LocateAsync(options.InputPath, screenNames, cancellationToken)
-                    .ConfigureAwait(false);
-        }
-        catch (XmlException exception)
-        {
-            throw new InvalidDataException(
-                "The compiled HMI catalog is unreadable. Check the selected project or Saved folder.",
-                exception
-            );
-        }
-        var diagnostics = new List<GraphicsDiagnostic>();
-        var stale =
-            device.CompiledAt is { } compiledAt
-            && exportedAt is { } exported
-            && compiledAt < exported;
-        if (stale)
-        {
-            diagnostics.Add(
-                new("stale-compiled", "The compiled graphics are older than the VCI screen export.")
-            );
-        }
-        if (device.HasUnsavedCompile)
-        {
-            diagnostics.Add(
-                new(
-                    "unsaved-compile",
-                    $"{device.Device} also has a compile that is not saved (its Context folder). Deifinu reads only the saved compile; save the project in TIA Portal to include a newer one."
-                )
-            );
-        }
-
-        var files = ImageLibraryFiles.Discover(device.SavedDirectory);
-        IReadOnlyList<DecodedGraphic> images = [];
-        var skipped = 0;
-        var truncated = false;
-        if (files.NeutralPath is { } neutral)
-        {
-            try
-            {
-                using var xml = await decoder
-                    .DecodeAsync(neutral, cancellationToken)
-                    .ConfigureAwait(false);
-                using var stream = xml.OpenRead();
-                var library = ImageLibraryDecoder.Decode(stream, cancellationToken);
-                images = library.Graphics;
-                skipped = library.SkippedCount;
-                truncated = library.Truncated;
-                diagnostics.AddRange(library.Diagnostics);
-            }
-            catch (Exception exception) when (IsReadFailure(exception))
-            {
-                diagnostics.Add(
-                    new("unreadable", "The compiled neutral image library could not be decoded.")
-                );
-            }
-        }
-        else
-        {
-            diagnostics.Add(
-                new("no-image-library", "The compiled device has no neutral image library.")
-            );
-        }
-
-        foreach (var language in files.LanguagePaths)
-        {
-            try
-            {
-                using var xml = await decoder
-                    .DecodeAsync(language, cancellationToken)
-                    .ConfigureAwait(false);
-                using var stream = xml.OpenRead();
-                if (
-                    ImageLibraryDecoder.InspectLanguageLibrary(
-                        Path.GetFileName(language),
-                        stream,
-                        cancellationToken
-                    ) is
-                    { } ignored
-                )
-                {
-                    diagnostics.Add(ignored);
-                }
-            }
-            catch (Exception exception) when (IsReadFailure(exception))
-            {
-                diagnostics.Add(
-                    new(
-                        "unreadable-language-library",
-                        $"Could not inspect {Path.GetFileName(language)}."
-                    )
-                );
-            }
-        }
-
-        var declaredIds = images
-            .Select(image => image.Id)
-            .Concat(diagnostics.Select(diagnostic => diagnostic.Id).OfType<int>())
-            .ToHashSet();
-        var joined = await new GraphicNameJoin(decoder)
-            .JoinAsync(device, screens, declaredIds, cancellationToken)
-            .ConfigureAwait(false);
-        diagnostics.AddRange(joined.Diagnostics);
-        var indexDiagnostics = diagnostics
-            .Select(issue => new GraphicsIndexDiagnostic(
-                issue.Code,
-                issue.Message,
-                issue.Id,
-                issue.GraphicName
-                    ?? (issue.Id is { } id ? joined.Names.GetValueOrDefault(id) : null)
-            ))
-            .ToArray();
-        var export = Build(
-            new("compiled", device.Device, device.CompiledAt, $"RDF2XML {decoder.Version}"),
-            images,
-            joined.Names,
-            indexDiagnostics,
-            skipped,
-            truncated
-        );
-        var lists = await new CompiledListLibraryReader(decoder)
-            .ReadAsync(
-                device,
-                joined.Names,
-                images.Select(image => image.Id).ToHashSet(),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
-        var listDiagnostics = lists.Diagnostics.ToList();
-        if (
-            lists.Index is null
-            && listDiagnostics.Count == 0
-            && VciDeviceResources.HasListReferences(screens)
-        )
-        {
-            listDiagnostics.Add(
-                new(
-                    "resource-list-library-missing",
-                    ResourceListsIndex.RelativePath,
-                    "The compiled device has no readable list entries for its VCI list references."
-                )
-            );
-        }
-        if (lists.Index is not null && stale)
-        {
-            listDiagnostics.Add(
-                new(
-                    "stale-compiled-lists",
-                    ResourceListsIndex.RelativePath,
-                    "The compiled resource lists are older than the VCI screen export."
-                )
-            );
-        }
-        return export with
-        {
-            Lists = lists.Index,
-            ListDiagnostics = listDiagnostics,
-            OmitGraphicsIndex = files.NeutralPath is null,
-            Report = export.Report with
-            {
-                Lists =
-                    lists.Index is not null || listDiagnostics.Count > 0
-                        ? new(
-                            lists.Index?.TextLists.Count ?? 0,
-                            lists.Index?.GraphicLists.Count ?? 0,
-                            listDiagnostics.Count
-                        )
-                        : null,
-            },
-        };
-    }
 
     internal static CompiledGraphicsExport Build(
         GraphicsSource source,
@@ -351,12 +162,4 @@ internal sealed record CompiledGraphicsExport(
         }
         return fullPath;
     }
-
-    private static bool IsReadFailure(Exception exception) =>
-        exception
-            is IOException
-                or InvalidDataException
-                or XmlException
-                or TimeoutException
-                or UnauthorizedAccessException;
 }

@@ -5,7 +5,6 @@ using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
 using Deifinu.Core.Hosting;
-using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 
 namespace Deifinu.App.Bridge;
@@ -121,7 +120,6 @@ internal sealed partial class VciSessionBridge(
                 {
                     WorkspaceId = workspaceId,
                     workspace.Screens,
-                    NativeCompiledResources = CompiledRdfAdapter.NativeBuild,
                     Diagnostics = target is null
                         ? workspace.Diagnostics
                         :
@@ -176,15 +174,13 @@ internal sealed partial class VciSessionBridge(
                             throw Invalid(DesktopText.Get("SelectedVciWorkspaceUnavailable"));
                         if (!ReferenceEquals(_compiledFolder, queuedFolder))
                             throw Invalid(DesktopText.Get("VciCompiledSelectionChanged"));
-                        var requestedPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
-                        var inputPath = workspace.IsLive
-                            ? ResolveLiveCompiledFolder(workspace, requestedPath).InputPath
-                            : requestedPath;
-                        var verifyInputs = CompiledRdfAdapter.NativeBuild
-                            ? VciSessionDocument.PinCompiledSelectionAsync(requestedPath, _closing.Token)
-                                .GetAwaiter().GetResult()
-                            : null;
-                        _compiledFolder = new(requestedPath, inputPath, verifyInputs);
+                        var inputPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+                        if (workspace.IsLive)
+                            ResolveLiveCompiledFolder(workspace, inputPath);
+                        var verifyInputs = VciSessionDocument
+                            .PinCompiledSelectionAsync(inputPath, _closing.Token)
+                            .GetAwaiter().GetResult();
+                        _compiledFolder = new(inputPath, verifyInputs);
                         _previewConsent = null;
                     }
                     return new { Folder = folder is null ? null : _compiledFolder?.InputPath };
@@ -384,7 +380,6 @@ internal sealed partial class VciSessionBridge(
                         SessionId = sessionId,
                         session.Entries,
                         EntrySizes = entrySizes,
-                        CompiledFolder = _compiledFolder?.InputPath,
                         session.RequiredGaps,
                     };
                 }
@@ -536,7 +531,6 @@ internal sealed partial class VciSessionBridge(
                             archive.Graphics,
                             ArchiveSha256 = workspace.IsLive ? archive.ArchiveSha256 : null,
                         },
-                        CompiledFolder = _compiledFolder?.InputPath,
                     };
                 }
             },
@@ -593,23 +587,17 @@ internal sealed partial class VciSessionBridge(
         }
         RequireCurrentLiveTarget();
         var folder = RequireCompiledFolder();
-        if (!Directory.Exists(folder.RequestedPath))
+        if (!Directory.Exists(folder.InputPath))
             throw Invalid(DesktopText.Get("SavedFolderUnusable"));
         if (!workspace.IsLive)
         {
-            return new(
-                folder.InputPath,
-                CompiledRdfAdapter.NativeBuild ? null : CreateCompiledDecoder(),
-                _closing.Token
-            )
+            return new(folder.InputPath, _closing.Token)
             {
-                ConfirmUnverified = CompiledRdfAdapter.NativeBuild && selection.ConfirmUnverifiedCompiled,
+                ConfirmUnverified = selection.ConfirmUnverifiedCompiled,
                 VerifySelectedInput = folder.VerifyInputs,
             };
         }
-        var compiled = ResolveLiveCompiledFolder(workspace, folder.RequestedPath);
-        if (!string.Equals(compiled.InputPath, folder.InputPath, StringComparison.OrdinalIgnoreCase))
-            throw Invalid(DesktopText.Get("CompiledProjectDirectoryChanged"));
+        var compiled = ResolveLiveCompiledFolder(workspace, folder.InputPath);
         return compiled with { VerifySelectedInput = folder.VerifyInputs };
     }
 
@@ -619,14 +607,7 @@ internal sealed partial class VciSessionBridge(
     private VciCompiledGraphicsOptions ResolveLiveCompiledFolder(
         VciSessionDocument workspace,
         string folder
-    ) => workspace.SelectLiveCompiledFolder(
-        folder,
-        CompiledRdfAdapter.NativeBuild ? null : CreateCompiledDecoder(),
-        _closing.Token
-    );
-
-    private Rdf2XmlDecoder CreateCompiledDecoder() =>
-        options?.CompiledGraphicsDecoder ?? new Rdf2XmlDecoder(workspaces: _workspaces);
+    ) => workspace.SelectLiveCompiledFolder(folder, _closing.Token);
 
     private void RequireCurrentLiveTarget()
     {
@@ -940,9 +921,8 @@ internal sealed partial class VciSessionBridge(
     );
 
     private sealed record CompiledFolderSelection(
-        string RequestedPath,
         string InputPath,
-        Func<CancellationToken, Task>? VerifyInputs
+        Func<CancellationToken, Task> VerifyInputs
     );
 
     private sealed record PreviewConsent(

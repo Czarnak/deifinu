@@ -2,7 +2,6 @@ using System.Text.Json;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.HostMessages;
-using Deifinu.Core.Rdf;
 using Deifinu.Core.Worker;
 using static Deifinu.Cli.CliExit;
 
@@ -11,7 +10,7 @@ namespace Deifinu.Cli;
 /// <summary>Parses the arguments and hands them to the command that owns them.</summary>
 public sealed class CliApp
 {
-    private static readonly string Usage = $"""
+    private const string Usage = """
         Usage:
           deifinu-cli doctor [--json]       Check whether this computer is ready for Deifinu.
           deifinu-cli worker ping           Start the TIA Portal worker and ask for its version.
@@ -19,7 +18,7 @@ public sealed class CliApp
           deifinu-cli vci inventory <workspace> [--json]   Inspect an exported Unified VCI folder offline.
           deifinu-cli vci bundle <workspace> <destination> [--screen <name-or-relative-path>]...
               [--exclude <name-or-relative-path>]... [--registry <registry-directory>]
-              {CompiledBundleOptions} [--zip] [--json]
+              [--compiled <project-or-Saved> | --vci-only] [--confirm-unverified-compiled] [--zip] [--json]
               Write an offline session bundle.
           deifinu-cli vci bundle --live --pid <process-id> [--project <path>] --device <name> <destination>
               [--screen <name>]... [--exclude <name>]... [--registry <registry-directory>]
@@ -28,7 +27,12 @@ public sealed class CliApp
           deifinu-cli graphics probe <Saved>   Inspect a compiled Unified HMI device offline.
           deifinu-cli faceplates add <registry-directory> <capture-directory>
           deifinu-cli faceplates list <registry-directory> [--json]
-          deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>{NativeFaceplateUsage}
+          deifinu-cli faceplates select <registry-directory> <contained-type> <content-hash>
+          deifinu-cli faceplates inspect <registry-directory> <Saved> [--type <contained-type>] [--json]
+              Review definitions, dependencies and registry differences without applying changes.
+          deifinu-cli faceplates register <registry-directory> <Saved> --review <token>
+              [--type <contained-type>] [--select <contained-type> <content-hash>]...
+              Register the inspected capture and apply the requested conflict choices.
           deifinu-cli edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)
               Edit a copy of one exported VCI screen offline, including its text library if present.
           deifinu-cli project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]
@@ -67,42 +71,17 @@ public sealed class CliApp
         Use --zip with a new .deifinu file path. Folder export is the default.
         Use --vci-only to explicitly bundle the VCI export alone.
         With --json, the bundle command writes one result to stdout and progress to stderr.
-        {CompiledBundleHelp}
+        Use --compiled to include graphics and resource lists from a saved compile.
+        For an explicit offline Saved folder whose identity cannot be verified,
+        use --confirm-unverified-compiled to confirm the pairing.
         A live bundle exports the selected screens and the screens they show, plus tag tables and
-        scripts. Use --compiled <Saved> to supply the selected device's {CompiledBundleResources}.
+        scripts. Use --compiled <Saved> to supply the selected device's compiled graphics and lists.
         --keep-export keeps the exported VCI workspace in a new or empty folder.
         Live commands attach to the project already open in that TIA Portal (default) or check that
         --project is the one open. They never open, save or close a project.
 
         Exit codes: 0 ok, 1 a check or command failed, 2 usage error.
         """;
-
-    private static string CompiledBundleOptions =>
-        CompiledRdfAdapter.NativeBuild
-            ? "[--compiled <project-or-Saved> | --vci-only] [--confirm-unverified-compiled]"
-            : "[--compiled <project-or-Saved> | --vci-only]";
-
-    private static string CompiledBundleHelp =>
-        CompiledRdfAdapter.NativeBuild
-            ? """
-                Use --compiled to include graphics and resource lists from a saved compile.
-                For an explicit offline Saved folder whose
-                identity cannot be verified, use --confirm-unverified-compiled to confirm the pairing.
-                """
-            : "Use --compiled to include graphics and resource lists for the selected VCI HMI device.";
-
-    private const string CompiledBundleResources = "compiled graphics and lists";
-
-    private static string NativeFaceplateUsage =>
-        CompiledRdfAdapter.NativeBuild
-            ? Environment.NewLine + """
-                  deifinu-cli faceplates inspect <registry-directory> <Saved> [--type <contained-type>] [--json]
-                      Review definitions, dependencies and registry differences without applying changes.
-                  deifinu-cli faceplates register <registry-directory> <Saved> --review <token>
-                      [--type <contained-type>] [--select <contained-type> <content-hash>]...
-                      Register the inspected capture and apply the requested conflict choices.
-                """
-            : "";
 
     private readonly TextWriter _output;
     private readonly TextWriter _error;

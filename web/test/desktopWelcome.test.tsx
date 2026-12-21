@@ -173,35 +173,23 @@ it("opens and focuses the affected feature from a readiness link", async () => {
   } finally { finishRefresh(normalResponses["host.doctor"]); view.dispose(); }
 });
 
-it("links to compiled checks during startup and reuses the latest static result for the open workspace", async () => {
+it("opens a VCI workspace while initial live readiness checks are pending", async () => {
   localStorage.setItem(marker, "1");
-  const missingDecoder: DoctorCheck = {
-    id: "rdf2xml", title: "RDF2XML", status: "warn", detail: "Plugins folder missing", fix: "Repair Unified tools.",
-  };
-  const availableDecoder: DoctorCheck = { ...missingDecoder, status: "pass", detail: "Verified converter", fix: null };
   let finishInitial: (report: unknown) => void = () => undefined;
   const initialCheck = new Promise((resolve) => { finishInitial = resolve; });
-  let doctorCalls = 0;
   const view = renderViewer((method) => {
-    if (method === "host.doctor") return ++doctorCalls === 1 ? initialCheck : Promise.resolve({ checks: [availableDecoder] });
-    if (method === "host.doctor.rdf2xml") return Promise.resolve(missingDecoder);
+    if (method === "host.doctor") return initialCheck;
     if (method === "host.vci.pickWorkspace") return Promise.resolve({ workspace: { workspaceId: "synthetic", screens: [], diagnostics: [] } });
     return normalReply(method);
   });
   try {
     view.click("Open VCI workspace");
-    await vi.waitFor(() => expect(view.container.querySelector("#vci-rdf2xml-check")?.textContent).toContain("Plugins folder missing"));
-    expect(view.request).toHaveBeenCalledWith("host.doctor.rdf2xml");
-    view.click("Check compiled resources");
-    const details = view.dialog?.querySelector<HTMLDetailsElement>('[data-system-check-feature="compiled"]');
-    expect(details?.open).toBe(true);
-    expect(document.activeElement).toBe(details?.querySelector("summary"));
-    finishInitial({ checks: [missingDecoder] });
-    await vi.waitFor(() => expect(view.button("Re-run").disabled).toBe(false));
-    expect(document.activeElement).toBe(details?.querySelector("summary"));
-    view.click("Re-run");
-    await vi.waitFor(() => expect(view.container.querySelector("#vci-rdf2xml-check")?.textContent).toContain("Verified converter"));
-    expect(view.request.mock.calls.filter(([method]) => method === "host.doctor.rdf2xml")).toHaveLength(1);
+    await vi.waitFor(() => expect(view.button("Choose folder").disabled).toBe(false));
+    expect(view.request.mock.calls.map(([method]) => method).filter((method) => method.startsWith("host.doctor")))
+      .toEqual(["host.doctor"]);
+    finishInitial({ checks: [blockedLiveCheck] });
+    await vi.waitFor(() => expect(view.button("Check TIA requirements").disabled).toBe(false));
+    expect(view.button("Choose folder").disabled).toBe(false);
   } finally { finishInitial({ checks: [] }); view.dispose(); }
 });
 

@@ -15,7 +15,6 @@ internal sealed partial class VciSessionBridge
             request,
             () =>
             {
-                RequireNativeCapture();
                 var parameters = RequireParams(request.Params);
                 var registryId = RequireId(parameters, "registryId");
                 var selectedType = parameters.TryGetProperty("containedType", out _)
@@ -59,7 +58,6 @@ internal sealed partial class VciSessionBridge
             request,
             () =>
             {
-                RequireNativeCapture();
                 var parameters = RequireParams(request.Params);
                 var registryId = RequireId(parameters, "registryId");
                 var reviewId = RequireId(parameters, "reviewId");
@@ -101,7 +99,6 @@ internal sealed partial class VciSessionBridge
     public RpcResponse DiscardCompiledCapture(RpcRequest request) =>
         Respond(request, () =>
         {
-            RequireNativeCapture();
             var parameters = RequireParams(request.Params);
             var registryId = RequireId(parameters, "registryId");
             var reviewId = RequireId(parameters, "reviewId");
@@ -128,12 +125,6 @@ internal sealed partial class VciSessionBridge
         _captureReview is { } review && review.RegistryId == registryId && review.Id == reviewId
             ? review
             : throw Invalid(DesktopText.Get("CompiledFaceplateReviewExpired"));
-
-    private static void RequireNativeCapture()
-    {
-        if (!CompiledRdfAdapter.NativeBuild)
-            throw Invalid(DesktopText.Get("CompiledFaceplateUnavailable"));
-    }
 
     private static IReadOnlyDictionary<string, string> ReadReviewChoices(JsonElement parameters)
     {

@@ -5,7 +5,6 @@ using Deifinu.App.Bridge;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Graphics;
 using Deifinu.Core.HostMessages;
-using Deifinu.Core.Rdf;
 using Xunit;
 
 namespace Deifinu.Tests.App;
@@ -26,7 +25,7 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
     private string Registry => Path.Combine(_root.FullName, "registry");
     private string Archive => Path.Combine(_root.FullName, "bundle.deifinu");
 
-    [NativeRdfFact]
+    [Fact]
     public void SharedBinaryFixtureProducesTheSameAssetsListsAndLinksInPreviewAndZip()
     {
         CopyInputs("faceplate-screen.hmi.yml");
@@ -92,7 +91,7 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
         Assert.Equal(AssetDigest, Convert.ToHexStringLower(SHA256.HashData(zipImage)));
     }
 
-    [NativeRdfFact]
+    [Fact]
     public void ImageFreeSelectionExportsButAMissingRequiredImageKeepsTheCurrentViewer()
     {
         CopyInputs("text-only-screen.hmi.yml");
@@ -235,13 +234,4 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
     }
 
     public void Dispose() => _root.Delete(recursive: true);
-
-    private sealed class NativeRdfFactAttribute : FactAttribute
-    {
-        public NativeRdfFactAttribute()
-        {
-            if (!CompiledRdfAdapter.NativeBuild)
-                Skip = "Requires the private native reader build until the S20 switch.";
-        }
-    }
 }

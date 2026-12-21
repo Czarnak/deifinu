@@ -168,7 +168,6 @@ internal sealed partial class TiaLiveBridge(
                     return new
                     {
                         Workspace = workspace,
-                        CompiledFolder = (string?)null,
                         Selected = document
                             .Screens.Where(screen => chosen.Contains(screen.Name))
                             .Select(screen => screen.Path),
