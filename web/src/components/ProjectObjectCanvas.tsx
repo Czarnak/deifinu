@@ -1,12 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode,
+} from "react";
 import type { RenderPoint } from "../render/normalize";
 import { ScreenScene } from "../render/view/ScreenScene";
 import type { ViewNode, ViewScene } from "../render/view/scene";
+import { FitIcon, ZoomInIcon, ZoomOutIcon } from "./Icons";
 import {
   canMoveCanvasItem, canResizeCanvasItem, canvasItemTarget, canvasOutline, canvasPoint, canvasPointOperation,
   canvasPointPositions, canvasResizeOperation, canvasSelection, canvasSelectionMove, snapCanvasPoint,
   type CanvasEditOperation, type CanvasOutline, type EditorItemTarget,
 } from "./projectCanvasGeometry";
+import { COMPONENT_DRAG_MIME, type DroppedComponent } from "./ProjectObjectTools";
 import "./projectObjectCanvas.css";
 
 export type { EditorItemTarget } from "./projectCanvasGeometry";
@@ -21,7 +26,9 @@ interface CanvasProps {
   disabled: boolean;
   editPoints?: boolean;
   place?: ((position: RenderPoint) => void) | undefined;
+  onDropComponent?: ((payload: DroppedComponent, position: RenderPoint) => void) | undefined;
   cancelPlacement: () => void;
+  toolbarSlot?: ReactNode;
 }
 
 interface DragStart {
@@ -51,6 +58,25 @@ const arrows: Readonly<Record<string, RenderPoint>> = {
 
 function ignoreNodeClick(): void {
   // Pointer selection is handled by the canvas so it can also start a drag.
+}
+
+function readDroppedComponent(dataTransfer: DataTransfer): DroppedComponent | null {
+  const raw = dataTransfer.getData(COMPONENT_DRAG_MIME) || dataTransfer.getData("text/plain");
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !("type" in parsed) || typeof parsed.type !== "string") return null;
+    const layer = "layer" in parsed && typeof parsed.layer === "string" ? parsed.layer : "";
+    const faceplateToken = "faceplateToken" in parsed && typeof parsed.faceplateToken === "string"
+      ? parsed.faceplateToken : undefined;
+    return { type: parsed.type, layer, ...(faceplateToken !== undefined && { faceplateToken }) };
+  } catch {
+    return null;
+  }
+}
+
+function hasComponentDragType(dataTransfer: DataTransfer): boolean {
+  return dataTransfer.types.includes(COMPONENT_DRAG_MIME) || dataTransfer.types.includes("text/plain");
 }
 
 function pointerNode(scene: ViewScene, target: EventTarget): ViewNode | undefined {
@@ -93,7 +119,7 @@ function PointPreview({ positions, closed, scale }: { positions: readonly Render
 }
 
 export function ProjectObjectCanvas({
-  scene, selected, select, edit, grid, snap, disabled, editPoints = false, place, cancelPlacement,
+  scene, selected, select, edit, grid, snap, disabled, editPoints = false, place, onDropComponent, cancelPlacement, toolbarSlot,
 }: CanvasProps) {
   const language = scene.screen.languages[0] ?? "";
   const viewport = useRef<HTMLDivElement>(null);
@@ -103,6 +129,7 @@ export function ProjectObjectCanvas({
   const [fitScale, setFitScale] = useState(1);
   const [zoom, setZoom] = useState<number | null>(null);
   const [pan, setPan] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [ghost, setGhost] = useState<CanvasPreview | null>(null);
   const { width, height } = scene.screen;
   const scale = zoom ?? fitScale;
@@ -121,8 +148,8 @@ export function ProjectObjectCanvas({
     const element = viewport.current;
     if (!element || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      const availableWidth = element.clientWidth - 24;
-      const availableHeight = element.clientHeight - 24;
+      const availableWidth = element.clientWidth - 32;
+      const availableHeight = element.clientHeight - 32;
       if (availableWidth > 0 && availableHeight > 0) setFitScale(Math.min(availableWidth / width, availableHeight / height, 1));
     });
     observer.observe(element);
@@ -161,9 +188,42 @@ export function ProjectObjectCanvas({
     element.scrollTop += origin.top + focus.position.y * scale - focus.client.y;
   }, [scale]);
 
-  function placeAt(position: RenderPoint, altKey: boolean): void {
+  function clampSnapped(position: RenderPoint, altKey: boolean): RenderPoint {
     const point = snapCanvasPoint(position, snap && !altKey ? gridStep : 1);
-    place?.({ x: Math.max(0, Math.min(width - 1, point.x)), y: Math.max(0, Math.min(height - 1, point.y)) });
+    return { x: Math.max(0, Math.min(width - 1, point.x)), y: Math.max(0, Math.min(height - 1, point.y)) };
+  }
+
+  function placeAt(position: RenderPoint, altKey: boolean): void {
+    place?.(clampSnapped(position, altKey));
+  }
+
+  function handleDragOver(event: DragEvent<HTMLDivElement>): void {
+    if (disabled || !onDropComponent || !hasComponentDragType(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = "copy";
+    if (!dragOver) setDragOver(true);
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLDivElement>): void {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>): void {
+    setDragOver(false);
+    if (disabled || !onDropComponent) return;
+    const payload = readDroppedComponent(event.dataTransfer);
+    if (!payload) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const surface = pixels.current;
+    if (!surface) return;
+    const origin = surface.getBoundingClientRect();
+    const raw: RenderPoint = {
+      x: (event.clientX - origin.left) / scale,
+      y: (event.clientY - origin.top) / scale,
+    };
+    onDropComponent(payload, clampSnapped(raw, event.altKey));
   }
 
   function pointerDown(event: PointerEvent<HTMLDivElement>): void {
@@ -304,15 +364,30 @@ export function ProjectObjectCanvas({
   const activePoints = ghost?.positions ?? points;
   return (
     <>
-      <div className="project-canvas__toolbar" role="group" aria-label="Canvas zoom">
-        <button type="button" aria-label="Zoom out" disabled={scale <= minimumZoom} onClick={() => setZoom(Math.max(minimumZoom, scale / 1.25))}>−</button>
-        <output aria-label="Zoom level">{Math.round(scale * 100)}%</output>
-        <button type="button" aria-label="Zoom in" disabled={scale >= 8} onClick={() => setZoom(Math.min(8, scale * 1.25))}>+</button>
-        <button type="button" aria-pressed={zoom === null} onClick={() => setZoom(null)}>Fit</button>
-        <button type="button" aria-pressed={zoom === 1} onClick={() => setZoom(1)}>Actual size</button>
+      <div className="project-canvas__toolbar">
+        {toolbarSlot && <div className="project-canvas__toolbar-slot">{toolbarSlot}</div>}
+        <div className="project-canvas__zoom" role="group" aria-label="Canvas zoom">
+          <button type="button" className="btn-secondary btn-icon" aria-label="Zoom out" title="Zoom out"
+            disabled={scale <= minimumZoom} onClick={() => setZoom(Math.max(minimumZoom, scale / 1.25))}>
+            <ZoomOutIcon size={15} />
+          </button>
+          <output aria-label="Zoom level">{Math.round(scale * 100)}%</output>
+          <button type="button" className="btn-secondary btn-icon" aria-label="Zoom in" title="Zoom in"
+            disabled={scale >= 8} onClick={() => setZoom(Math.min(8, scale * 1.25))}>
+            <ZoomInIcon size={15} />
+          </button>
+          <button type="button" className="btn-secondary" aria-pressed={zoom === null} onClick={() => setZoom(null)}>
+            <FitIcon size={14} />
+            Fit
+          </button>
+          <button type="button" className="btn-secondary" aria-pressed={zoom === 1} onClick={() => setZoom(1)}>
+            Actual size
+          </button>
+        </div>
       </div>
       <div ref={viewport} className="project-canvas__frame" role="region" aria-label="Editable screen canvas"
-        data-project-canvas="" data-pan={pan} data-place={Boolean(place)} tabIndex={0}
+        data-project-canvas="" data-pan={pan} data-place={Boolean(place)} data-drop-active={dragOver} tabIndex={0}
+        onDragOver={handleDragOver} onDragLeave={handleDragLeave} onDrop={handleDrop}
         onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
         onPointerCancel={pointerCancel} onLostPointerCapture={pointerCancel}
         onKeyDown={keyDown} onKeyUp={(event) => { if (event.code === "Space") setPan(false); }}
@@ -339,6 +414,9 @@ export function ProjectObjectCanvas({
           </div>
         </div>
       </div>
+      <p className="project-canvas__hints muted">
+        {width} × {height} · Drag from toolbox · Space+drag pan · Ctrl+scroll zoom · Arrows nudge · Shift+Arrows grid nudge · Ctrl+Z undo
+      </p>
     </>
   );
 }

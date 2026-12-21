@@ -1,14 +1,53 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type DragEvent, type FormEvent, type RefObject } from "react";
 import type { OpenedBundle } from "../bundle";
 import { getItemDescription, itemCatalogue, supportsItemCreation, supportsItemGeometry } from "../editor/catalogue";
 import { projectFaceplateChoices, type CapturedFaceplateChoice } from "../editor/projectFaceplates";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenNode, ScreenView } from "../generated/types";
 import type { RenderPoint } from "../render/normalize";
+import { ItemTypeIcon, PlusIcon, SearchIcon } from "./Icons";
 import type { EditorItemTarget } from "./projectCanvasGeometry";
 
+export const COMPONENT_DRAG_MIME = "application/x-deifinu-component";
 const coordinateMaximum = 2_147_483_647;
-const objectTypes = Object.entries(itemCatalogue).filter(([type]) => supportsItemCreation(type) && type !== "HmiFaceplateContainer");
+
+export const QUICK_INSERT_TYPES = [
+  "HmiRectangle",
+  "HmiTextItem",
+  "HmiButton",
+  "HmiIOField",
+  "HmiCircle",
+  "HmiLine",
+] as const;
+
+const CATEGORIES: readonly { id: string; label: string; types: readonly string[] }[] = [
+  {
+    id: "shapes",
+    label: "Shapes",
+    types: ["HmiRectangle", "HmiCircle", "HmiLine", "HmiPolyline", "HmiPolygon", "HmiEllipticalArc"],
+  },
+  {
+    id: "text-display",
+    label: "Text & Display",
+    types: ["HmiTextItem", "HmiTextBox", "HmiIOField", "HmiSymbolicIOField", "HmiGraphicView"],
+  },
+  {
+    id: "controls",
+    label: "Controls",
+    types: ["HmiButton", "HmiToggleSwitch", "HmiBar", "HmiSlider", "HmiCheckBoxGroup", "HmiClock"],
+  },
+  {
+    id: "containers",
+    label: "Containers",
+    types: ["HmiScreenWindow"],
+  },
+];
+
+export interface DroppedComponent {
+  type: string;
+  layer: string;
+  faceplateToken?: string;
+}
 
 export interface Placement {
   type: string;
@@ -22,6 +61,14 @@ export interface EditorObject {
   node: ScreenNode;
   depth: number;
   parent: string;
+}
+
+interface ToolboxEntry {
+  key: string;
+  type: string;
+  label: string;
+  subtitle?: string;
+  faceplate?: CapturedFaceplateChoice;
 }
 
 export function canArrangeObject(node: ScreenNode): boolean {
@@ -52,6 +99,37 @@ function centeredItem(type: string): boolean {
   return getItemDescription(type)?.properties.some(({ name }) => name === "CenterX") ?? false;
 }
 
+export function createPlacement(
+  type: string,
+  objects: readonly EditorObject[],
+  layer: string,
+  faceplate?: CapturedFaceplateChoice,
+): Placement {
+  const itemType = faceplate ? "HmiFaceplateContainer" : type;
+  return {
+    type: itemType,
+    layer,
+    name: nextName(itemType, objects),
+    ...(faceplate && { faceplate }),
+  };
+}
+
+export function resolveDroppedPlacement(
+  payload: DroppedComponent,
+  bundle: OpenedBundle,
+  objects: readonly EditorObject[],
+  fallbackLayer: string,
+): Placement | null {
+  const layer = payload.layer || fallbackLayer;
+  if (payload.faceplateToken) {
+    const faceplate = projectFaceplateChoices(bundle).find(({ token }) => token === payload.faceplateToken);
+    if (!faceplate) return null;
+    return createPlacement("HmiFaceplateContainer", objects, layer, faceplate);
+  }
+  if (!supportsItemCreation(payload.type) || payload.type === "HmiFaceplateContainer") return null;
+  return createPlacement(payload.type, objects, layer);
+}
+
 export function placeObject(placement: Placement, point: RenderPoint): ScreenEditOperation {
   const { type, layer, name, faceplate } = placement;
   const x = Math.round(point.x);
@@ -64,69 +142,263 @@ export function placeObject(placement: Placement, point: RenderPoint): ScreenEdi
   };
 }
 
-export function ProjectObjectTools({ bundle, screen, objects, disabled, placing, onPlace, onArm, onCancel }: {
+export function setComponentDragData(event: DragEvent<HTMLElement>, payload: DroppedComponent): void {
+  const json = JSON.stringify(payload);
+  event.dataTransfer.setData(COMPONENT_DRAG_MIME, json);
+  event.dataTransfer.setData("text/plain", json);
+  event.dataTransfer.effectAllowed = "copy";
+}
+
+function buildCategories(bundle: OpenedBundle): { id: string; label: string; items: ToolboxEntry[] }[] {
+  const creatable = Object.entries(itemCatalogue).filter(
+    ([type]) => supportsItemCreation(type) && type !== "HmiFaceplateContainer",
+  );
+  const used = new Set<string>();
+  const groups: { id: string; label: string; items: ToolboxEntry[] }[] = [];
+
+  for (const category of CATEGORIES) {
+    const items: ToolboxEntry[] = [];
+    for (const type of category.types) {
+      const description = getItemDescription(type);
+      if (description && supportsItemCreation(type) && type !== "HmiFaceplateContainer") {
+        used.add(type);
+        items.push({ key: type, type, label: description.label });
+      }
+    }
+    if (items.length) groups.push({ id: category.id, label: category.label, items });
+  }
+
+  const remaining = creatable
+    .filter(([type]) => !used.has(type))
+    .map(([type, { label }]): ToolboxEntry => ({ key: type, type, label }));
+  if (remaining.length) groups.push({ id: "other", label: "Other", items: remaining });
+
+  const faceplates = projectFaceplateChoices(bundle);
+  if (faceplates.length) {
+    groups.push({
+      id: "faceplates",
+      label: "Captured faceplates",
+      items: faceplates.map((faceplate) => ({
+        key: `faceplate:${faceplate.token}`,
+        type: "HmiFaceplateContainer",
+        label: faceplate.label,
+        subtitle: `${faceplate.width} × ${faceplate.height}`,
+        faceplate,
+      })),
+    });
+  }
+
+  return groups;
+}
+
+export function ProjectObjectTools({
+  bundle,
+  screen,
+  objects,
+  disabled,
+  placing,
+  armedTool,
+  searchInputRef,
+  onPlace,
+  onArm,
+  onCancel,
+}: {
   bundle: OpenedBundle;
   screen: ScreenView;
   objects: readonly EditorObject[];
   disabled: boolean;
   placing: boolean;
+  armedTool?: Placement | undefined;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
   onPlace: (placement: Placement, point: RenderPoint) => void;
   onArm: (placement: Placement) => void;
   onCancel: () => void;
 }) {
-  const [type, setType] = useState("HmiRectangle");
   const layers = screen.root.children;
-  const faceplates = projectFaceplateChoices(bundle);
-  const faceplate = faceplates.find(({ token }) => type === `faceplate:${token}`);
-  const centered = centeredItem(type);
+  const [layer, setLayer] = useState(() => layers[0]?.name ?? "");
+  const [query, setQuery] = useState("");
+  const [coordKey, setCoordKey] = useState("HmiRectangle");
+  const activeLayer = layers.some(({ name }) => name === layer) ? layer : (layers[0]?.name ?? "");
 
-  function submit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const layer = form.get("layer");
-    const itemType = faceplate ? "HmiFaceplateContainer" : type;
-    const placement = {
-      type: itemType,
-      layer: typeof layer === "string" ? layer : "",
-      name: nextName(itemType, objects),
-      ...(faceplate && { faceplate }),
-    };
-    const submitter = (event.nativeEvent as SubmitEvent).submitter;
-    if (submitter instanceof HTMLButtonElement && submitter.value === "canvas") {
-      onArm(placement);
-    } else {
-      onPlace(placement, { x: Number(form.get("x")), y: Number(form.get("y")) });
-    }
+  const categories = useMemo(() => buildCategories(bundle), [bundle]);
+  const allEntries = useMemo(() => categories.flatMap((group) => group.items), [categories]);
+
+  const normalized = query.trim().toLowerCase();
+  const filteredCategories = useMemo(() => {
+    if (!normalized) return categories;
+    return categories
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((item) =>
+          item.label.toLowerCase().includes(normalized)
+          || item.type.toLowerCase().includes(normalized)
+          || (item.subtitle?.toLowerCase().includes(normalized) ?? false)
+          || group.label.toLowerCase().includes(normalized)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [categories, normalized]);
+
+  const centerPoint: RenderPoint = {
+    x: Math.round(screen.width / 2),
+    y: Math.round(screen.height / 2),
+  };
+
+  function makePlacement(entry: ToolboxEntry): Placement {
+    return createPlacement(entry.type, objects, activeLayer, entry.faceplate);
   }
 
+  function isArmed(entry: ToolboxEntry): boolean {
+    if (!armedTool) return false;
+    if (entry.faceplate) return armedTool.faceplate?.token === entry.faceplate.token;
+    return !armedTool.faceplate && armedTool.type === entry.type;
+  }
+
+  function submitExact(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const entry = allEntries.find((candidate) => candidate.key === coordKey) ?? allEntries[0];
+    if (!entry) return;
+    onPlace(makePlacement(entry), { x: Number(form.get("x")), y: Number(form.get("y")) });
+  }
+
+  const exactEntry = allEntries.find((candidate) => candidate.key === coordKey) ?? allEntries[0];
+  const exactCentered = exactEntry ? centeredItem(exactEntry.type) : false;
+
   return (
-    <form className="project-editor__fields" onSubmit={submit} aria-label="Place object">
-      <label>Object type <select value={type} onChange={(event) => setType(event.currentTarget.value)} disabled={disabled || placing}>
-        {objectTypes.map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
-        {faceplates.length > 0 && (
-          <optgroup label="Captured faceplates">
-            {faceplates.map(({ token, label }) => <option key={token} value={`faceplate:${token}`}>{label}</option>)}
-          </optgroup>
-        )}
-      </select></label>
-      {layers.length > 0 && (
-        <label>Layer <select name="layer" disabled={disabled || placing}>
-          {layers.map(({ name }) => <option key={name}>{name}</option>)}
-        </select></label>
+    <div className="project-toolbox" aria-label="Component toolbox">
+      <div className="project-toolbox__search">
+        <SearchIcon size={15} className="project-toolbox__search-icon" />
+        <input
+          ref={searchInputRef}
+          type="search"
+          aria-label="Filter components"
+          placeholder="Filter components…"
+          value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)}
+        />
+      </div>
+
+      {layers.length > 1 && (
+        <label className="project-toolbox__layer">
+          <span>Target layer</span>
+          <select value={activeLayer} disabled={disabled} onChange={(event) => setLayer(event.currentTarget.value)}>
+            {layers.map(({ name }) => <option key={name} value={name}>{name}</option>)}
+          </select>
+        </label>
       )}
-      <label>{centered ? "Center X" : "X"} <input name="x" type="number" step={1} min={-coordinateMaximum} max={coordinateMaximum}
-        defaultValue={16} required disabled={disabled || placing} /></label>
-      <label>{centered ? "Center Y" : "Y"} <input name="y" type="number" step={1} min={-coordinateMaximum} max={coordinateMaximum}
-        defaultValue={16} required disabled={disabled || placing} /></label>
-      {placing ? (
-        <button type="button" className="project-editor__secondary" onClick={onCancel}>Cancel placement</button>
-      ) : (
-        <div className="project-editor__heading">
-          <button type="submit" disabled={disabled}>Place at X and Y</button>
-          <button type="submit" value="canvas" disabled={disabled}>Place on canvas</button>
+
+      {placing && (
+        <div className="project-toolbox__placing" role="status">
+          <span>Click canvas or press Enter to place <strong>{armedTool?.name ?? "item"}</strong>.</span>
+          <button type="button" className="btn-secondary" onClick={onCancel}>Cancel placement</button>
         </div>
       )}
-    </form>
+
+      <p className="project-toolbox__hint muted">
+        Drag to canvas, click to place, or double-click / <strong>+</strong> to center.
+      </p>
+
+      {filteredCategories.length === 0 ? (
+        <div className="project-toolbox__empty">
+          <p className="muted">No components match “{query.trim()}”.</p>
+          <button type="button" className="btn-secondary" onClick={() => setQuery("")}>Clear filter</button>
+        </div>
+      ) : (
+        <div className="project-toolbox__groups">
+          {filteredCategories.map((group) => (
+            <section className="project-toolbox__group" key={group.id} aria-labelledby={`toolbox-cat-${group.id}`}>
+              <h4 id={`toolbox-cat-${group.id}`}>{group.label}</h4>
+              <div className="project-toolbox__grid">
+                {group.items.map((entry) => {
+                  const armed = isArmed(entry);
+                  return (
+                    <div
+                      key={entry.key}
+                      className={armed ? "project-toolbox__tile is-armed" : "project-toolbox__tile"}
+                    >
+                      <button
+                        type="button"
+                        className="project-toolbox__tile-main"
+                        disabled={disabled}
+                        draggable={!disabled}
+                        aria-pressed={armed}
+                        title={`${entry.label} (${entry.type}) — click to place, double-click to insert at center, or drag onto canvas`}
+                        onDragStart={(event) => {
+                          setComponentDragData(event, {
+                            type: entry.type,
+                            layer: activeLayer,
+                            ...(entry.faceplate && { faceplateToken: entry.faceplate.token }),
+                          });
+                        }}
+                        onClick={() => {
+                          setCoordKey(entry.key);
+                          if (armed) onCancel();
+                          else onArm(makePlacement(entry));
+                        }}
+                        onDoubleClick={() => {
+                          setCoordKey(entry.key);
+                          onPlace(makePlacement(entry), centerPoint);
+                        }}
+                      >
+                        <span className="project-toolbox__tile-icon" aria-hidden="true">
+                          <ItemTypeIcon type={entry.type} size={18} />
+                        </span>
+                        <span className="project-toolbox__tile-text">
+                          <span className="project-toolbox__tile-label">{entry.label}</span>
+                          {entry.subtitle && <span className="project-toolbox__tile-sub">{entry.subtitle}</span>}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="project-toolbox__tile-add"
+                        disabled={disabled}
+                        aria-label={`Insert ${entry.label} at center`}
+                        title={`Insert ${entry.label} at center (${centerPoint.x}, ${centerPoint.y})`}
+                        onClick={() => {
+                          setCoordKey(entry.key);
+                          onPlace(makePlacement(entry), centerPoint);
+                        }}
+                      >
+                        <PlusIcon size={13} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      <details className="project-toolbox__exact">
+        <summary>Place at exact X, Y</summary>
+        <form className="project-editor__fields" onSubmit={submitExact} aria-label="Place object">
+          <label>
+            Object type
+            <select value={exactEntry?.key ?? ""} onChange={(event) => setCoordKey(event.currentTarget.value)} disabled={disabled}>
+              {categories.map((group) => (
+                <optgroup key={group.id} label={group.label}>
+                  {group.items.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          <div className="project-editor__fields-2col">
+            <label>
+              {exactCentered ? "Center X" : "X"}
+              <input name="x" type="number" step={1} min={-coordinateMaximum} max={coordinateMaximum}
+                defaultValue={16} required disabled={disabled} />
+            </label>
+            <label>
+              {exactCentered ? "Center Y" : "Y"}
+              <input name="y" type="number" step={1} min={-coordinateMaximum} max={coordinateMaximum}
+                defaultValue={16} required disabled={disabled} />
+            </label>
+          </div>
+          <button type="submit" disabled={disabled || !exactEntry}>Place at X and Y</button>
+        </form>
+      </details>
+    </div>
   );
 }
 
@@ -136,11 +408,24 @@ export function ProjectObjectSettings({ object, disabled, onEdit }: {
   onEdit: (operation: ScreenEditOperation) => void;
 }) {
   const { node, target } = object;
-  const editable = supportsItemGeometry(node.objectType) && node.geometry !== null;
+  const geometry = node.geometry;
+  const editable = supportsItemGeometry(node.objectType) && geometry !== null;
   if (!editable) return <p className="muted">Editing is unavailable for {node.objectType}.</p>;
 
+  const gx = Math.round(geometry.x);
+  const gy = Math.round(geometry.y);
+  const gw = Math.max(0, Math.round(geometry.width));
+  const gh = Math.max(0, Math.round(geometry.height));
+
   return (
-    <>
+    <div className="project-geometry-settings">
+      <dl className="project-geometry-summary" aria-label="Current geometry">
+        <div><dt>X</dt><dd>{gx}</dd></div>
+        <div><dt>Y</dt><dd>{gy}</dd></div>
+        <div><dt>W</dt><dd>{gw}</dd></div>
+        <div><dt>H</dt><dd>{gh}</dd></div>
+      </dl>
+
       <form className="project-editor__fields" aria-label="Move selected object" onSubmit={(event) => {
         event.preventDefault();
         const fields = new FormData(event.currentTarget);
@@ -148,23 +433,35 @@ export function ProjectObjectSettings({ object, disabled, onEdit }: {
         const dy = Number(fields.get("dy"));
         if (dx || dy) onEdit({ op: "moveItemBy", ...target, dx, dy });
       }}>
-        <label>Move X by <input name="dx" type="number" step={1} min={-coordinateMaximum} max={coordinateMaximum}
-          defaultValue={1} required disabled={disabled} /></label>
-        <label>Move Y by <input name="dy" type="number" step={1} min={-coordinateMaximum} max={coordinateMaximum}
-          defaultValue={0} required disabled={disabled} /></label>
-        <button type="submit" disabled={disabled}>Move object</button>
+        <div className="project-editor__fields-2col">
+          <label>Move X by <input name="dx" type="number" step={1} min={-coordinateMaximum} max={coordinateMaximum}
+            defaultValue={1} required disabled={disabled} /></label>
+          <label>Move Y by <input name="dy" type="number" step={1} min={-coordinateMaximum} max={coordinateMaximum}
+            defaultValue={0} required disabled={disabled} /></label>
+        </div>
+        <button type="submit" className="btn-secondary" disabled={disabled}>Move object</button>
       </form>
+
       {node.kind !== "group" && (
-        <form className="project-editor__fields" aria-label="Resize selected object" onSubmit={(event) => {
-          event.preventDefault();
-          const fields = new FormData(event.currentTarget);
-          onEdit({ op: "resizeItem", ...target, width: Number(fields.get("width")), height: Number(fields.get("height")) });
-        }}>
-          <label>Local width <input name="width" type="number" step={1} min={0} max={coordinateMaximum} required disabled={disabled} /></label>
-          <label>Local height <input name="height" type="number" step={1} min={0} max={coordinateMaximum} required disabled={disabled} /></label>
-          <button type="submit" disabled={disabled}>Resize object</button>
+        <form
+          key={`${node.id}-${gw}-${gh}`}
+          className="project-editor__fields"
+          aria-label="Resize selected object"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const fields = new FormData(event.currentTarget);
+            onEdit({ op: "resizeItem", ...target, width: Number(fields.get("width")), height: Number(fields.get("height")) });
+          }}
+        >
+          <div className="project-editor__fields-2col">
+            <label>Local width <input name="width" type="number" step={1} min={0} max={coordinateMaximum}
+              defaultValue={gw} required disabled={disabled} /></label>
+            <label>Local height <input name="height" type="number" step={1} min={0} max={coordinateMaximum}
+              defaultValue={gh} required disabled={disabled} /></label>
+          </div>
+          <button type="submit" className="btn-secondary" disabled={disabled}>Resize object</button>
         </form>
       )}
-    </>
+    </div>
   );
 }
