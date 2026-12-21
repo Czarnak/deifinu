@@ -14,6 +14,7 @@ public sealed record VciCompiledGraphicsOptions(
 {
     internal (VciSessionDocument Workspace, CompiledHmiDevice Device)? LiveSelection { get; init; }
     internal bool ConfirmUnverified { get; init; }
+    internal Func<CancellationToken, Task>? VerifySelectedInput { get; init; }
 }
 
 public sealed record VciGraphicsReport(

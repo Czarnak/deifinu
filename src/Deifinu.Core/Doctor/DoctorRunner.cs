@@ -27,7 +27,7 @@ public sealed class DoctorRunner(
         var machine = new MachineChecks(environment, registry, identity);
         var tia = new TiaChecks(environment, registry, files);
 
-        return new DoctorResult
+        var result = new DoctorResult
         {
             Checks =
             {
@@ -44,10 +44,12 @@ public sealed class DoctorRunner(
                     DoctorText.Get("OpennessGroupTitle"),
                     machine.OpennessGroup
                 ),
-                CheckRdf2Xml(),
-                Guard("webview2", DoctorText.Get("WebViewRuntimeTitle"), machine.WebView2),
             },
         };
+        if (!CompiledRdfAdapter.NativeBuild)
+            result.Checks.Add(CheckRdf2Xml());
+        result.Checks.Add(Guard("webview2", DoctorText.Get("WebViewRuntimeTitle"), machine.WebView2));
+        return result;
     }
 
     /// <summary>Checks the converter alone when opening a VCI workspace.</summary>
@@ -55,13 +57,6 @@ public sealed class DoctorRunner(
 
     private CheckOutcome Rdf2Xml()
     {
-        if (CompiledRdfAdapter.NativeBuild)
-        {
-            return CheckOutcome.Pass(
-                "The native RDF reader supports Saved device identification, graphics and resource lists. Native faceplate capture is unavailable."
-            );
-        }
-
         var tool = new Rdf2XmlToolResolver(environment, registry, files).Resolve();
         if (tool.Status == Rdf2XmlToolStatus.Available && tool.Paths is { } found)
         {

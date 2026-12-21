@@ -226,6 +226,25 @@ public sealed class NativeRdfSelectionTests : IDisposable
         );
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SelectedCompileIsPinnedBeforeTheWorkspaceBecomesAvailable(bool selectProject)
+    {
+        var (project, first, _) = MakeSiblings();
+        var verify = await VciSessionDocument.PinCompiledSelectionAsync(
+            selectProject ? project : first,
+            default
+        );
+        await verify(default);
+
+        Directory.Move(first, first + ".moved");
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => verify(default));
+        Directory.Move(first + ".moved", first);
+        await Assert.ThrowsAsync<InvalidDataException>(() => verify(default));
+    }
+
     private Task<NativeRdfSelection?> Locate(
         string? path,
         NativeRdfExpectedIdentity? expected = null,

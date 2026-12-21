@@ -197,6 +197,46 @@ internal sealed record NativeRdfSelection(
         }
     }
 
+    internal static Task<NativeRdfInputFingerprint> PinInputAsync(
+        string inputPath,
+        CancellationToken cancellationToken
+    )
+    {
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(inputPath));
+        if (PathComparer.Equals(Path.GetFileName(path), "Saved"))
+        {
+            var saved = SavedPath(path);
+            return NativeRdfInputFingerprint.CaptureAsync(
+                () => SavedInputs(path, saved, FindProjectFile(SavedProjectFolder(saved))),
+                cancellationToken
+            );
+        }
+
+        var project = IsProjectFile(path) ? RebaseProjectPath(path) : null;
+        var folder = VciSessionDocument.ResolveDirectoryLinks(
+            project is null ? path : Path.GetDirectoryName(path)!
+        );
+        return NativeRdfInputFingerprint.CaptureAsync(ProjectInputs, cancellationToken);
+
+        IEnumerable<string> ProjectInputs()
+        {
+            var requestedFolder = project is null ? path : Path.GetDirectoryName(path)!;
+            if (!PathComparer.Equals(folder, VciSessionDocument.ResolveDirectoryLinks(requestedFolder)))
+                throw new InvalidDataException("The selected compiled project changed while reading.");
+
+            var candidates = CandidateFolders(folder);
+            if (candidates.Length == 0)
+                throw new DirectoryNotFoundException("The selected project has no Saved HMI devices.");
+            if (project is not null)
+                yield return project;
+            foreach (var candidate in candidates)
+            {
+                foreach (var input in SavedInputs(candidate, candidate, project: null))
+                    yield return input;
+            }
+        }
+    }
+
     private static async Task<NativeRdfSelection> SelectSavedAsync(
         CompiledRdfAdapter adapter,
         string requested,

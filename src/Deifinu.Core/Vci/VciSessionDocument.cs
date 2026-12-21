@@ -45,6 +45,7 @@ public sealed class VciIncompleteSelectionException(IReadOnlyList<VciDiagnostic>
     )
 {
     public IReadOnlyList<VciDiagnostic> RequiredGaps { get; } = requiredGaps;
+    internal Func<CancellationToken, Task>? VerifyCompiledInputs { get; init; }
 }
 
 /// <summary>Catalog and selection of a file-only Unified VCI workspace.</summary>
@@ -179,9 +180,8 @@ public sealed class VciSessionDocument
     {
         var projectFolder = _liveProjectFolder
             ?? throw new InvalidOperationException("This workspace is not a live export.");
-        var saved = ResolveDirectoryLinks(
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))
-        );
+        var requested = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var saved = ResolveDirectoryLinks(requested);
         var compiledRoot = Path.Combine(projectFolder, "IM", "HMI", "I");
         var relative = Path.GetRelativePath(compiledRoot, saved).Split(Path.DirectorySeparatorChar);
         if (
@@ -198,7 +198,7 @@ public sealed class VciSessionDocument
 
         if (CompiledRdfAdapter.NativeBuild)
         {
-            return new VciCompiledGraphicsOptions(saved, CancellationToken: cancellationToken);
+            return new VciCompiledGraphicsOptions(requested, CancellationToken: cancellationToken);
         }
 
         var tool = decoder ?? new Rdf2XmlDecoder();
@@ -219,6 +219,33 @@ public sealed class VciSessionDocument
                 "The selected Saved HMI catalog is unreadable.",
                 exception
             );
+        }
+    }
+
+    internal static async Task<Func<CancellationToken, Task>> PinCompiledSelectionAsync(
+        string path,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            var snapshot = await NativeRdfSelection.PinInputAsync(path, cancellationToken)
+                .ConfigureAwait(false);
+            return async token =>
+            {
+                try
+                {
+                    await snapshot.VerifyUnchangedAsync(token).ConfigureAwait(false);
+                }
+                catch (TimeoutException exception)
+                {
+                    throw new InvalidDataException(exception.Message, exception);
+                }
+            };
+        }
+        catch (TimeoutException exception)
+        {
+            throw new InvalidDataException(exception.Message, exception);
         }
     }
 
@@ -336,7 +363,13 @@ public sealed class VciSessionDocument
         var graphics = compiled is null ? null : PrepareGraphics(selection, compiled, registry);
         var gaps = graphics?.RequiredGaps ?? [];
         if (gaps.Count > 0 && !allowIncomplete)
-            throw new VciIncompleteSelectionException(gaps);
+        {
+            graphics!.VerifyInputs?.Invoke(compiled!.CancellationToken).GetAwaiter().GetResult();
+            throw new VciIncompleteSelectionException(gaps)
+            {
+                VerifyCompiledInputs = graphics.VerifyInputs,
+            };
+        }
         var parent = Path.GetDirectoryName(output)!;
         Directory.CreateDirectory(parent);
         var stage = Directory.CreateDirectory(Path.Combine(parent, $".deifinu-{Guid.NewGuid():N}"));
@@ -680,6 +713,8 @@ public sealed class VciSessionDocument
         CancellationToken cancellationToken
     )
     {
+        if (options.VerifySelectedInput is { } verifySelection)
+            await verifySelection(cancellationToken).ConfigureAwait(false);
         var selected = selection.Screens.Select(screen => _packages[screen.Path]).ToArray();
         var workspace = await NativeRdfInputFingerprint
             .CaptureWorkspaceAsync(_workspacePath, _workspace.Sources, cancellationToken)
@@ -712,6 +747,8 @@ public sealed class VciSessionDocument
                 await workspace.VerifyUnchangedAsync(linked.Token).ConfigureAwait(false);
                 if (export.VerifyInputs is { } verifyCompile)
                     await verifyCompile(linked.Token).ConfigureAwait(false);
+                if (options.VerifySelectedInput is { } verifySelectedInput)
+                    await verifySelectedInput(linked.Token).ConfigureAwait(false);
             }
             catch (TimeoutException exception)
             {
