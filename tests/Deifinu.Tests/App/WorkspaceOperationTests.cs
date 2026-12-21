@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Deifinu.App;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
