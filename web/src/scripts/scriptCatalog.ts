@@ -3,6 +3,7 @@ import { parseDocument } from "yaml";
 import type { BundleEntry, BundleFaceplate, BundleSourceDiagnostic } from "../bundle/types";
 import type { Bundle, ScreenView } from "../generated/types";
 import { record, stringValue } from "../render/normalize/values";
+import { indexAppliedGlobals, resolveAppliedImport, type GlobalDeclaration } from "./appliedScriptModules";
 import { normalizeFaceplateScripts } from "./faceplateScripts";
 import {
   analyzeScriptApi, buildScriptApiInventory, scriptTagDependencyLookup, type ScriptApiInventory, type ScriptApiReport,
@@ -75,6 +76,7 @@ export interface ScriptCatalog {
   screens: ReadonlyMap<string, ScreenScripts>;
   faceplates: ReadonlyMap<string, FaceplateScripts>;
   globals: ReadonlyMap<string, ScriptModule>;
+  globalsByDevice?: ReadonlyMap<string, ReadonlyMap<string, ScriptModule>>;
   modules: ReadonlyMap<string, ScriptModule>;
   diagnostics: readonly ScriptDiagnostic[];
   apiInventory: ScriptApiInventory;
@@ -291,12 +293,21 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
   return { rootItemId: path, events, dynamizations, ...(module ? { module } : {}) };
 }
 
-function declaredModuleName(source: string): string | undefined {
-  const document = parseDocument(source, { schema: "failsafe", stringKeys: true, prettyErrors: false });
-  if (document.errors.length > 0 || document.warnings.length > 0) return undefined;
-  const root: unknown = document.toJS({ maxAliasCount: 0 });
-  const names = Object.keys(record(record(root)?.ScriptModules) ?? {});
-  return names.length === 1 ? names[0] : undefined;
+export function declaredModuleName(source: string, scriptPath?: string): string | undefined {
+  try {
+    const document = parseDocument(source, { schema: "failsafe", stringKeys: true, prettyErrors: false });
+    if (document.errors.length > 0 || document.warnings.length > 0) return undefined;
+    const root: unknown = document.toJS({ maxAliasCount: 0 });
+    const modules = Object.entries(record(record(root)?.ScriptModules) ?? {});
+    if (modules.length !== 1) return undefined;
+    const [name, raw] = modules[0]!;
+    const details = record(raw);
+    if (!details || (details.ObjectType !== undefined && details.ObjectType !== "HmiScriptModule")) return undefined;
+    if (scriptPath && details.ScriptFile !== undefined && details.ScriptFile !== scriptPath.split("/").at(-1)) return undefined;
+    return name || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function readScriptCatalog(manifest: Bundle, screens: readonly ScreenView[],
@@ -304,11 +315,12 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
   const diagnostics: ScriptDiagnostic[] = [];
   const byScreen = new Map<string, ScreenScripts>();
   const byFaceplate = new Map<string, FaceplateScripts>();
-  const globals = new Map<string, ScriptModule>();
   const modules = new Map<string, ScriptModule>();
   const attempted = new Set<string>();
   const screenFiles = filenameIndex(manifest.contents.sources ?? []);
-  const resourceFiles = filenameIndex(manifest.contents.resources ?? []);
+  const resources = new Set(manifest.contents.resources ?? []);
+  const globalFiles = filenameIndex([...resources, ...(manifest.contents.sources ?? [])
+    .filter(path => /\/scripts\//iu.test(path) && /\.hmi\.(?:yml|js)$/iu.test(path))]);
   const encoder = new TextEncoder();
   let remaining = maxSourceSize;
 
@@ -369,33 +381,35 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
       lower.endsWith(`.${triggerCompanion.toLowerCase()}${javascriptSuffix}`) ? "trigger" : undefined;
     if (kind) await load(path, kind);
   }
-  const globalNames = new Set<string>();
-  for (const [lower, path] of resourceFiles) {
-    if (!lower.endsWith(javascriptSuffix)) continue;
-    if (!path) {
+  const declarations: GlobalDeclaration[] = [];
+  const globalPaths = new Set([...globalFiles.keys()].filter(path => path.endsWith(javascriptSuffix)));
+  // Reserve aliases from retained, declared sources too. Neither a source-only entry nor a
+  // declaration without its JS file may turn into executable code or silently lose a collision.
+  for (const path of globalFiles.keys()) {
+    if (path.includes("/scripts/") && path.endsWith(".hmi.yml")) globalPaths.add(path.slice(0, -3) + "js");
+  }
+  for (const lower of globalPaths) {
+    const path = globalFiles.get(lower);
+    if (!path && globalFiles.has(lower)) {
       diagnostics.push({ code: "ambiguous-script-module", path: lower, message: "Several entries match this global script." });
+      declarations.push({ path: lower, name: undefined, module: undefined });
       continue;
     }
-    const module = await load(path, "global");
-    if (!module) continue;
-    const metadata = resourceFiles.get(lower.slice(0, -javascriptSuffix.length) + ".hmi.yml");
-    let name = path.split("/").at(-1)?.slice(0, -javascriptSuffix.length) ?? path;
-    if (metadata) {
-      const description = await read(metadata);
-      if (description !== undefined) {
-        try { name = declaredModuleName(description) ?? name; }
-        catch { /* The filename remains the name when optional metadata cannot be converted. */ }
+    const module = path && resources.has(path) ? await load(path, "global") : undefined;
+    const metadataKey = lower.slice(0, -javascriptSuffix.length) + ".hmi.yml";
+    let name = path?.split("/").at(-1)?.slice(0, -javascriptSuffix.length);
+    if (globalFiles.has(metadataKey)) {
+      const metadata = globalFiles.get(metadataKey);
+      const description = metadata ? await read(metadata) : undefined;
+      name = description === undefined ? undefined : declaredModuleName(description, path);
+      if (!name && (!metadata || description !== undefined)) {
+        diagnostics.push({ code: "ambiguous-script-module", path: metadata ?? metadataKey,
+          message: "Could not verify the declared global script name and source file." });
       }
     }
-    if (globalNames.has(name)) {
-      globals.delete(name);
-      diagnostics.push({ code: "ambiguous-script-module", path,
-        message: `More than one global script module is named ${name}.` });
-    } else {
-      globalNames.add(name);
-      globals.set(name, module);
-    }
+    declarations.push({ path: path ?? lower, name, module });
   }
+  const index = indexAppliedGlobals(declarations, diagnostics);
 
   for (const [path, faceplate] of faceplates) {
     const scripts = faceplateScripts(path, faceplate, diagnostics);
@@ -407,9 +421,10 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
       }
     }
   }
+  const applied = { modules, ...index };
   for (const module of modules.values()) {
     for (const name of module.imports) {
-      const imported = globals.get(name);
+      const imported = resolveAppliedImport(applied, module, name);
       if (imported) referenced.add(imported.id);
     }
   }
@@ -418,7 +433,7 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
       diagnostics.push({ code: "orphan-script-module", path: module.path, message: "No script references this module." });
     }
   }
-  const literalTags = scriptTagDependencyLookup(modules, globals);
+  const literalTags = scriptTagDependencyLookup(applied);
   for (const scripts of [...byScreen.values(), ...byFaceplate.values()]) {
     for (const definition of scripts.dynamizations ?? []) {
       if (definition.trigger.kind === "automatic" && definition.moduleId) {
@@ -428,7 +443,7 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
     }
   }
   const retainedPaths = new Set([...entries.keys(), ...(manifest.contents.sources ?? []), ...(manifest.contents.resources ?? [])]);
-  const catalog = { screens: byScreen, faceplates: byFaceplate, globals, modules, diagnostics, retainedPaths };
+  const catalog = { screens: byScreen, faceplates: byFaceplate, ...applied, diagnostics, retainedPaths };
   const roleNames = new Set<string>();
   for (const { api } of modules.values()) {
     for (const report of api) {

@@ -1,7 +1,8 @@
 import { parse, type FunctionDeclaration, type Program } from "acorn";
+import { compileAppliedModule } from "../scripts/appliedScriptCompiler";
+import { appliedGlobals, indexAppliedGlobals, resolveAppliedImport } from "../scripts/appliedScriptModules";
 import { analyzeScriptApi, buildScriptApiInventory } from "../scripts/scriptApiInventory";
 import type { ScreenScripts, ScriptCatalog, ScriptDynamization, ScriptEvent, ScriptModule } from "../scripts/scriptCatalog";
-import { compileScriptModule } from "../scripts/compileScriptFactory";
 import { isolatableScriptHandlers } from "../scripts/scriptIsolation";
 import { eventActionBody } from "./eventActions";
 import type { GlobalScriptOperation } from "./globalScriptEdits";
@@ -263,8 +264,8 @@ export function recordAuthoredGlobalScript(recoveryKey: string, claimedSources: 
   const bindings = [...authored.bindings];
   const renaming = operation?.op === "renameGlobalFunction" || operation?.op === "renameGlobalScript";
   const targetPath = operation?.op === "renameGlobalScript" ? operation.path.slice(0, -".hmi.yml".length) + ".hmi.js" : undefined;
-  const oldModule = [...before.globals].find(([, module]) => module.path === targetPath && claimedSources[module.path] === null);
-  for (const [moduleName, module] of after.globals) {
+  const oldModule = appliedGlobals(before).find(([, module]) => module.path === targetPath && claimedSources[module.path] === null);
+  for (const [moduleName, module] of appliedGlobals(after)) {
     if (module.kind !== "global" || after.modules.get(module.id) !== module || !Object.hasOwn(claimedSources, module.path) ||
       claimedSources[module.path] !== module.source || module.source.length > maxChars || !parsedModule(module.source)) continue;
     const moved = operation?.op === "renameGlobalScript" && moduleName === operation.name && oldModule &&
@@ -331,24 +332,24 @@ function retainRenamedHandlers(before: ScriptCatalog, after: ScriptCatalog,
 }
 
 function authorizeGlobals(catalog: ScriptCatalog, authored: Authorship): Map<string, ScriptModule> {
-  const globals = new Map([...catalog.globals].filter(([name, module]) => module.kind === "global" &&
-    catalog.modules.get(module.id) === module && authored.revisions.some((record) => matchesRevision(record, module, name))));
+  const globals = new Map<string, ScriptModule>();
   const requirements = new Map<string, readonly string[]>();
-  const resolve = (specifier: string) => globals.get(specifier)?.id;
-  for (const [name, module] of globals) {
+  for (const [name, module] of appliedGlobals(catalog)) {
+    if (resolveAppliedImport(catalog, module, name) !== module ||
+      !authored.revisions.some(record => matchesRevision(record, module, name))) continue;
     try {
-      const compiled = compileScriptModule(module.source, resolve, { instrumentAwait: true });
+      const compiled = compileAppliedModule(catalog, module);
       if (compiled.dynamicDependencies.length > 0) continue;
       parse(compiled.source, { ecmaVersion: "latest", sourceType: "module" });
-      requirements.set(name, compiled.dependencies);
+      globals.set(module.id, module);
+      requirements.set(module.id, compiled.dependencies);
     } catch { /* An unsupported module cannot authorize its callers. */ }
   }
   for (;;) {
-    const available = new Set([...globals.values()].map(({ id }) => id));
     let pruned = false;
-    for (const name of globals.keys()) {
-      if (!requirements.get(name)?.every((id) => available.has(id))) {
-        globals.delete(name);
+    for (const id of globals.keys()) {
+      if (!requirements.get(id)?.every(dependency => globals.has(dependency))) {
+        globals.delete(id);
         pruned = true;
       }
     }
@@ -365,9 +366,11 @@ export function authorizeProjectScripts(
   catalog: ScriptCatalog, recoveryKey: string,
 ): { catalog: ScriptCatalog; hasUnapproved: boolean } {
   const authored = recoveryKey ? load(recoveryKey) : empty();
-  const globals = authorizeGlobals(catalog, authored);
-  const modules = new Map([...globals.values()].map((module) => [module.id, module]));
-  const trustedGlobalPaths = new Set([...globals.values()].map(({ path }) => path));
+  const trusted = authorizeGlobals(catalog, authored);
+  const modules = new Map(trusted);
+  const allGlobals = appliedGlobals(catalog);
+  const index = indexAppliedGlobals(allGlobals.flatMap(([name, module]) =>
+    trusted.get(module.id) === module ? [{ name, module, path: module.path }] : []));
   const candidates = new Map<string, Map<string, AuthoredBinding[]>>();
   const retained = new Map<string, { events: ScriptEvent[]; dynamizations: ScriptDynamization[] }>();
   const approvals = new Map<string, AuthoredBinding[]>();
@@ -376,8 +379,8 @@ export function authorizeProjectScripts(
     matches.push(record);
     approvals.set(record.attachment, matches);
   }
-  let hasUnapproved = catalog.diagnostics.some(({ code, path }) => code !== "orphan-script-module" || !trustedGlobalPaths.has(path)) ||
-    catalog.globals.size !== globals.size ||
+  let hasUnapproved = catalog.diagnostics.some(({ code, path }) => code !== "orphan-script-module" || !trusted.has(path)) ||
+    allGlobals.length !== trusted.size ||
     [...catalog.faceplates.values()].some((faceplate) => faceplate.module || faceplate.events.length || faceplate.dynamizations?.length);
 
   for (const [screen, scripts] of catalog.screens) {
@@ -408,7 +411,7 @@ export function authorizeProjectScripts(
   }
 
   const roles = new Set<string>();
-  for (const module of globals.values()) for (const report of module.api) for (const role of report.roleNames ?? []) roles.add(role);
+  for (const module of trusted.values()) for (const report of module.api) for (const role of report.roleNames ?? []) roles.add(role);
   for (const [id, module] of catalog.modules) {
     if (modules.has(id)) continue;
     const claimed = candidates.get(id);
@@ -424,14 +427,19 @@ export function authorizeProjectScripts(
     const available = namespaceImports(program, module.source);
     const bindings = new Map<string, AuthoredBinding>();
     const byHandler = new Map<string, ReadonlySet<string>>();
+    // Resolve against the full applied catalog first. Removing untrusted code must never disambiguate a name.
+    const resolve = (name: string) => {
+      const target = resolveAppliedImport(catalog, module, name);
+      return target && trusted.get(target.id) === target ? target.id : undefined;
+    };
     for (const [name, claims] of claimed) {
       const verified = claims.find((record) => (record.imports ?? []).every(({ module: specifier, alias, source }) =>
-        globals.has(specifier) && available.get(alias)?.source === source && available.get(alias)?.module === specifier));
+        resolve(specifier) !== undefined && available.get(alias)?.source === source && available.get(alias)?.module === specifier));
       if (!verified) continue;
       bindings.set(name, verified);
       byHandler.set(name, new Set(verified.imports?.map(({ source }) => source)));
     }
-    const surviving = isolatableScriptHandlers(module, new Set(bindings.keys()), { byHandler, resolve: (name) => globals.get(name)?.id });
+    const surviving = isolatableScriptHandlers(module, new Set(bindings.keys()), { byHandler, resolve });
     const functions = new Map([...bindings].filter(([name]) => surviving.has(name)).map(([name, { source }]) => [name, source]));
     if (functions.size !== claimed.size) hasUnapproved = true;
     if (functions.size === 0) continue;
@@ -472,9 +480,7 @@ export function authorizeProjectScripts(
     const dynamizations = scripts.dynamizations.filter(includesBinding);
     screens.set(path, { events, dynamizations, ...(eventModule && { eventModule }), ...(triggerModule && { triggerModule }) });
   }
-  const authorized: Pick<ScriptCatalog, "screens" | "modules" | "faceplates" | "globals"> = {
-    screens, modules, faceplates: new Map(), globals,
-  };
+  const authorized = { screens, modules, faceplates: new Map<string, never>(), ...index };
   return {
     catalog: { ...authorized, diagnostics: [], roleNames: [...roles].sort(), apiInventory: buildScriptApiInventory(authorized) },
     hasUnapproved,
