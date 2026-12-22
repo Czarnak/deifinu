@@ -17,6 +17,14 @@ function issues(facts: ProjectFacts, script = caller) {
   return c.service.getSemanticDiagnostics(c.fileName).map(d => d.code);
 }
 describe("isolated JS language service", () => {
+  it("keeps the same virtual module identities on edits and switches", () => {
+    const first = engine.context(caller, base, {});
+    const motor = first.dependencies.get("Motor")!.fileName!;
+    const active = engine.context({ ...input(base.modules[0]!.source!), path: base.modules[0]!.path }, base, {});
+    expect(active.fileName).toBe(motor);
+    const edit = overlayProject(base, [{ ...base.modules[0]!, source: "export const test = true;", draftId: "A/Motor.hmi.yml" }]);
+    expect(engine.context(caller, edit, {}).dependencies.get("Motor")?.fileName).toBe(motor);
+  });
   it("rebinds transitive dependencies as drafts change, fail and revert", () => {
     const changed = overlayProject(base, [{ ...base.modules[0]!, source: "export function current() {}", draftId: "A/Motor.hmi.yml" }]);
     expect(issues(base)).not.toContain(2339);

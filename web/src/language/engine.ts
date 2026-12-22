@@ -82,6 +82,8 @@ interface Parsed { raw: string; source?: string }
 
 export class LanguageEngine {
   private readonly files = new Map<string, VirtualFile>();
+  private readonly names = new Map<string, string>();
+  private serial = 0;
   private readonly parsed = new Map<string, Parsed>();
   private version = 0;
   private resolution = new Map<string, Dependency>();
@@ -112,6 +114,12 @@ export class LanguageEngine {
     }
   }
 
+  private moduleFile(path: string) {
+    let name = this.names.get(path);
+    if (!name) this.names.set(path, name = "/module-" + ++this.serial + ".js");
+    return name;
+  }
+
   private moduleSource(module: ModuleFact) {
     const raw = module.source!;
     const prior = this.parsed.get(module.path);
@@ -138,15 +146,19 @@ export class LanguageEngine {
     const available = new Map<string, Dependency>();
     const modules = new Map<string, ModuleFact>();
     const paths = new Set<string>();
-    const fileName = "/active.js";
-    this.update(fileName, checked(document.source));
     const globals = input.kind === "global" || input.kind === "new";
     const counts = new Map<string, number>();
     for (const { name } of facts.modules) {
       const key = name.toLowerCase();
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    let index = 0;
+    // Keep an editor switch from renumbering every file and evicting the whole TS program.
+    // Unnamed or colliding new drafts still need their own isolated editing scope.
+    const active = globals && facts.modules.find(m => m.path === input.path &&
+      counts.get(m.name.toLowerCase()) === 1 && (input.kind === "global" || m.draftId !== undefined));
+    const fileName = active ? this.moduleFile(active.path) : "/active.js";
+    if (active) this.files.delete("/active.js");
+    this.update(fileName, checked(document.source));
     for (const module of facts.modules) {
       paths.add(module.path);
       const { name } = module;
@@ -154,9 +166,9 @@ export class LanguageEngine {
         available.set(name, { name, state: "ambiguous" });
         continue;
       }
-      const same = globals && module.path === input.path && (input.kind === "global" || module.draftId !== undefined);
+      const same = module === active;
       const source = same ? document.source : module.source === undefined ? undefined : this.moduleSource(module);
-      const file = same ? fileName : "/module-" + index++ + ".js";
+      const file = this.moduleFile(module.path);
       if (source === undefined) {
         available.set(name, { name, state: module.source === undefined ? "unavailable" : "broken", module });
       } else {
@@ -167,6 +179,7 @@ export class LanguageEngine {
       }
     }
     for (const key of this.parsed.keys()) if (!paths.has(key)) this.parsed.delete(key);
+    for (const key of this.names.keys()) if (!paths.has(key)) this.names.delete(key);
     for (const key of this.files.keys()) if (key.startsWith("/module-") && !modules.has(key)) this.files.delete(key);
     // Rebind existing importers when a previously unresolved draft becomes available or
     // a name disappears. Ordinary text edits keep the incremental program.

@@ -1,9 +1,10 @@
 import type { ProjectFacts } from "./contracts";
+import type { AnalysisContext } from "./context";
 import { diagnostics } from "./diagnostics";
 import { dependencyProblems, LanguageEngine, overlayProject } from "./engine";
 import { answer } from "./intelligence";
 import { profileFor } from "./profile";
-import type { Request, Result, Stamp } from "./protocol";
+import { sameRevision, type Request, type Result, type Stamp } from "./protocol";
 import { checkSyntax } from "./syntax";
 
 // Keep only the virtual project for the current device. Never serialize TS trees,
@@ -13,6 +14,7 @@ export class LanguageService {
   private project: ProjectFacts | undefined;
   private facts: ProjectFacts | undefined;
   private stamp: Stamp | undefined;
+  private active: AnalysisContext | undefined;
 
   handle(request: Request): Result {
     const { input, kind, stamp, binding = {} } = request;
@@ -31,7 +33,10 @@ export class LanguageService {
     else if (!this.facts || previous?.dependencies !== stamp.dependencies) throw new Error("Missing draft revision");
     this.stamp = stamp;
     this.engine ??= new LanguageEngine();
-    const context = this.engine.context(input, this.facts, binding);
+    const context = this.active && previous && sameRevision(previous, stamp) &&
+      this.active.facts === this.facts && this.active.input.text === input.text
+      ? this.active : this.engine.context(input, this.facts, binding);
+    this.active = context;
     if (kind !== "analysis") return answer(context, kind, request.offset ?? 0, Boolean(request.explicit));
     const partial = [...this.facts.partial];
     if ([...context.dependencies.values()].some(d => d.state !== "resolved")) partial.push("unresolved imports");

@@ -12,6 +12,8 @@ import { syntaxInput } from "./submission";
 type Status = "Initializing" | "Checking syntax" | "Indexing" | "Analyzing" | "Ready" | "Syntax only" |
   "Recovering" | "Partial coverage" | "Assistance unavailable";
 export interface Report extends Result {
+  local?: number;
+  revision?: number;
   status: Status;
   problems: readonly Problem[];
   version: string;
@@ -86,6 +88,7 @@ export class LanguageSession {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.reports.clear();
+    this.dependencies.clear();
     this.bundle = undefined;
     this.revision++;
   }
@@ -127,16 +130,37 @@ export class LanguageSession {
     return token;
   }
 
-  private dependencies = new Map<string, { key: string; version: number }>();
+  private readonly dependencies = new Map<string, { modules: Map<string, number>; version: number }>();
+  private refreshDependencies(bundle: OpenedBundle) {
+    const devices = new Map<string, Map<string, number>>();
+    for (const draft of this.book.all()) {
+      if (!draft.dirty || !globalDraft(draft)) continue;
+      const device = deviceFor(bundle, draft);
+      const names = devices.get(device) ?? new Map<string, number>();
+      names.set(draft.name.trim().toLowerCase() + "\0" + draft.id, this.token(draft));
+      devices.set(device, names);
+    }
+    const changes = new Map<string, Set<string>>();
+    for (const device of new Set([...devices.keys(), ...this.dependencies.keys()])) {
+      const modules = devices.get(device) ?? new Map<string, number>();
+      const old = this.dependencies.get(device)?.modules;
+      const changed = new Set<string>();
+      for (const key of new Set([...modules.keys(), ...old?.keys() ?? []])) {
+        if (modules.get(key) !== old?.get(key)) changed.add(key.slice(0, key.indexOf("\0")));
+      }
+      if (changed.size) {
+        this.dependencies.set(device, { modules, version: ++this.counter });
+        changes.set(device, changed);
+      }
+    }
+    return changes;
+  }
+
   private stamp(draft: ScriptDraft): Revision {
     const bundle = this.bundle;
     const device = bundle ? deviceFor(bundle, draft) : "";
-    const key = this.book.all().filter(d => d.dirty && globalDraft(d) && bundle && deviceFor(bundle, d) === device)
-      .map(d => this.token(d)).join(",");
-    const old = this.dependencies.get(device);
-    if (!old || old.key !== key) this.dependencies.set(device, { key, version: ++this.counter });
     return { project: this.project, revision: this.revision, document: draft.id, device,
-      draft: this.token(draft), dependencies: this.dependencies.get(device)!.version };
+      draft: this.token(draft), dependencies: this.dependencies.get(device)?.version ?? 0 };
   }
 
   current = (id: string, version: string) => this.reports.get(id)?.version === version && Boolean(this.bundle);
@@ -144,6 +168,7 @@ export class LanguageSession {
   private schedule() {
     if (!this.bundle) return;
     let changed = false;
+    const changes = this.refreshDependencies(this.bundle);
     for (const id of this.reports.keys()) {
       if (this.book.get(id)) continue;
       clearTimeout(this.timers.get(id));
@@ -158,6 +183,12 @@ export class LanguageSession {
       const stamp = this.stamp(draft);
       const version = JSON.stringify(stamp);
       if (previous?.version === version) continue;
+      // Recheck visible editors and transitive callers. Other inactive drafts keep their
+      // findings until reactivated, but actions from the old overlay are no longer valid.
+      if (previous?.imports && !this.active.has(id) && previous.local === stamp.draft &&
+        previous.revision === this.revision && !previous.imports.some(name => changes.get(stamp.device)?.has(name.toLowerCase()))) {
+        continue;
+      }
       changed = true;
       clearTimeout(this.timers.get(id));
       this.reports.set(id, { version, problems: [], status: previous ? "Checking syntax" : "Initializing" });
@@ -182,7 +213,8 @@ export class LanguageSession {
     let syntax: Result | undefined;
     const report = (status: Status, result: Result = {}) => {
       if (!current()) return;
-      this.reports.set(draft.id, { version, status, problems: [], ...syntax, ...result });
+      this.reports.set(draft.id, { version, status, local: stamp.draft, revision: stamp.revision,
+        problems: [], ...syntax, ...result });
       this.publish();
     };
     const recovery = () => report("Recovering");
