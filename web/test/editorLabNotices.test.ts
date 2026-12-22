@@ -13,9 +13,14 @@ function audit(editorLab: boolean, ...modules: string[]): void {
   Reflect.apply(generateBundle, null, [{}, { chunk }, false]);
 }
 
-it("keeps the editor comparison packages out of the regular distribution", () => {
-  expect(() => audit(false, "node_modules/react/index.js")).not.toThrow();
-  for (const name of ["monaco-editor", "@codemirror/view", "typescript"]) {
+it("allows the production editor while keeping comparison-only code out of the viewer", () => {
+  expect(() => audit(false,
+    "node_modules/react/index.js",
+    "node_modules/@codemirror/view/dist/index.js",
+    "node_modules/@codemirror/search/dist/index.js",
+    "node_modules/@lezer/javascript/dist/index.js",
+  )).not.toThrow();
+  for (const name of ["monaco-editor", "@codemirror/lint", "typescript", "@vscode/diff", "dompurify", "marked"]) {
     expect(() => audit(false, `node_modules/${name}/index.js`)).toThrow("unreviewed");
   }
 });

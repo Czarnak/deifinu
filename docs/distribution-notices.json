@@ -63,7 +63,8 @@
       "origin": "https://code.haverbeke.berlin/codemirror/autocomplete",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -84,7 +85,8 @@
       "origin": "https://code.haverbeke.berlin/codemirror/commands",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -105,7 +107,8 @@
       "origin": "https://github.com/codemirror/lang-javascript",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -126,7 +129,8 @@
       "origin": "https://code.haverbeke.berlin/codemirror/language",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -162,13 +166,36 @@
       ]
     },
     {
+      "id": "npm/@codemirror/search",
+      "name": "@codemirror/search",
+      "version": "6.7.3",
+      "origin": "https://code.haverbeke.berlin/codemirror/search",
+      "spdx": "MIT",
+      "ships": [
+        "web",
+        "desktop"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@codemirror/search",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@codemirror/search",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
       "id": "npm/@codemirror/state",
       "name": "@codemirror/state",
       "version": "6.7.6",
       "origin": "https://code.haverbeke.berlin/codemirror/state",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -189,7 +216,8 @@
       "origin": "https://code.haverbeke.berlin/codemirror/view",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -229,7 +257,8 @@
       "origin": "https://code.haverbeke.berlin/lezer/common",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -250,7 +279,8 @@
       "origin": "https://code.haverbeke.berlin/lezer/highlight",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -271,7 +301,8 @@
       "origin": "https://code.haverbeke.berlin/lezer/javascript",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -292,7 +323,8 @@
       "origin": "https://code.haverbeke.berlin/lezer/lr",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -313,7 +345,8 @@
       "origin": "https://code.haverbeke.berlin/marijn/find-cluster-break",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -521,7 +554,8 @@
       "origin": "https://code.haverbeke.berlin/marijn/crelt",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -922,7 +956,8 @@
       "origin": "https://code.haverbeke.berlin/marijn/style-mod",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
@@ -1035,7 +1070,8 @@
       "origin": "https://github.com/marijnh/w3c-keyname",
       "spdx": "MIT",
       "ships": [
-        "editor-lab"
+        "web",
+        "desktop"
       ],
       "contributions": [
         "browser-module"
