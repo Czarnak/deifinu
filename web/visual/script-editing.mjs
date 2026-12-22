@@ -14,6 +14,7 @@ import { makeLanguageFixture, scenarios } from "./language-fixture.mjs";
 import { beginChecks, installProbe } from "./language-probe.mjs";
 import { languageChecks, interruptedAssets } from "./language-checks.mjs";
 import { benchmark } from "./language-performance.mjs";
+import { capture, checkPolicy, observePolicy, webkitBaseline } from "./script-csp.mjs";
 
 const { values } = parseArgs({ options: {
   desktop: { type: "string" }, app: { type: "string" }, scratch: { type: "string" },
@@ -332,14 +333,14 @@ async function externalChange(page, folder, shot, mark) {
   mark("focused native Apply refused a changed source and retained local text");
 }
 
-async function trial(page, theme, last) {
+async function trial(page, theme, last, baseline) {
   const label = host + "-" + (values.site ? "site-" : "") + (language ? suite + "-" : "") + theme;
   const folder = desktop ? resolve(values.scratch, "s1-" + theme + ".deifinu") : null;
   const report = { host, version: browser.version(), theme, suite, site: values.site ?? false,
     commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
     checks: [], errors: [], workers: [], downloads: 0 };
   const mark = check => { report.checks.push(check); console.log(label, check); };
-  const shot = name => page.screenshot({ path: resolve(output, label + "-" + name + ".png"), animations: "disabled" });
+  const shot = name => capture(page, name, resolve(output, label + "-" + name + ".png"), host === "webkit");
   const pageError = error => report.errors.push(error.message.slice(0, 500));
   const worker = w => report.workers.push(w.url().split(":")[0]);
   const download = () => report.downloads++;
@@ -357,13 +358,8 @@ async function trial(page, theme, last) {
     } else await button(page, "Screen editor").waitFor();
     assert.equal(await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content"), scriptPolicy);
     assert.equal(await page.locator('meta[name="deifinu-editor-lab"]').count(), 0);
-    await page.evaluate(() => { window.editorViolations = []; });
+    await page.evaluate(observePolicy);
     if (!desktop || theme === themes[0]) {
-      await page.evaluate(() => {
-        document.addEventListener("securitypolicyviolation", e => {
-          window.editorViolations.push(e.effectiveDirective + " " + e.blockedURI.slice(0, 20));
-        });
-      });
       await button(page, "Screen editor").click();
     }
     if (await page.locator("html").getAttribute("data-theme") !== theme) {
@@ -394,7 +390,7 @@ async function trial(page, theme, last) {
       await button(page, "Close project").click();
       await button(page, "Open project").waitFor();
     }
-    report.violations = await page.evaluate(() => window.editorViolations);
+    report.violations = await checkPolicy(page, report, baseline);
     assert.deepEqual(report.violations, [], "Content security policy violations");
     assert(report.workers.every(protocol => protocol === "blob"), "Expected local Blob workers");
     assert.equal(report.downloads, desktop || values.scenario ? 0 : 1, "Unexpected download");
@@ -440,9 +436,10 @@ try {
     });
     if (values.language && !values.scenario) await interruptedAssets(browser, base, archive, output, host);
   }
+  const baseline = host === "webkit" ? await webkitBaseline(browser) : null;
   for (const theme of themes) {
     const page = native ?? await browser.newPage();
-    const ok = await trial(page, theme, theme === themes.at(-1));
+    const ok = await trial(page, theme, theme === themes.at(-1), baseline);
     if (!desktop) await page.close();
     if (!ok) break;
   }

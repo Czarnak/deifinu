@@ -60,6 +60,8 @@ The hosted test serves the built application at `/deifinu/app/`. The suite gener
 
 The desktop launcher exercises an isolated Release folder with WebView2. Physical display scaling, Windows high contrast, a completely disconnected machine at startup, the installed package, TIA clipboard interoperability and TIA round trips require separate checks. No system clipboard or display settings change during this suite.
 
+Review `policyEvents` for every observed CSP event. On WebKit, `policyBaseline` records a blank page under the same policy with one ordinary select and one Playwright screenshot. If that reproduces a violation, the harness can attribute matching events to WebKit creating a select without a style attribute or to Playwright briefly inserting a `body {}` stylesheet during capture. It also checks the select constructor at the event source location and counts the removed synchronization sheets. Any unattributed violation fails the check.
+
 ## Performance · S6.4
 
 Use one fresh run per scenario. Start with `--smoke` or `-Smoke` to check the flow with reduced sample counts and timing gates disabled. Omit that switch for measurements.
