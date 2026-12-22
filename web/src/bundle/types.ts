@@ -59,6 +59,8 @@ export interface BundleTag {
   name: string;
   dataType: string;
   startValue?: string;
+  /** Optional engineering fields as captured. Numeric conversion depends on the consuming tool. */
+  metadata?: Readonly<Record<string, string>>;
   members: readonly BundleTag[];
 }
 
@@ -67,6 +69,12 @@ export interface BundleTagTable {
   path: string;
   name: string;
   tags: readonly BundleTag[];
+}
+
+export interface BundleTagType {
+  path: string;
+  name: string;
+  members: readonly BundleTag[];
 }
 
 export interface BundleSourceDiagnostic {
@@ -94,6 +102,7 @@ export interface OpenedBundle {
   /** Libraries are scoped to a screen's sourcePath because exports reuse library and entry names. */
   screenLibraries: ReadonlyMap<string, BundleScreenLibraries>;
   tagTables: readonly BundleTagTable[];
+  tagTypes?: readonly BundleTagType[];
   scriptCatalog: ScriptCatalog;
   sourceDiagnostics: readonly BundleSourceDiagnostic[];
 }
