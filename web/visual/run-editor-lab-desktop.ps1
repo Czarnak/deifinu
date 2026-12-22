@@ -1,15 +1,17 @@
 #requires -Version 7.3
-# Use the existing production S0 build in web/dist-editor-lab. Keep the ordinary viewer untouched.
+# Use the isolated S0 build by default. -Workspace exercises the regular S1 viewer.
 [CmdletBinding()]
 param(
     [string]$OutputDirectory,
     [switch]$SkipBuild,
-    [switch]$Interactive
+    [switch]$Interactive,
+    [switch]$Workspace
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The desktop editor comparison requires Windows and WebView2.' }
+if ($Workspace -and $Interactive) { throw 'Use -Workspace with -OutputDirectory for the automated workspace checks.' }
 if (-not $Interactive -and [string]::IsNullOrWhiteSpace($OutputDirectory)) {
     throw 'Supply -OutputDirectory for measurements or use -Interactive for manual evaluation.'
 }
@@ -71,8 +73,14 @@ function Invoke-LabMeasurements([string]$Port, [string]$Destination) {
     $start = [Diagnostics.ProcessStartInfo]::new((Get-Command node.exe).Source)
     $start.UseShellExecute = $false
     $start.WorkingDirectory = $repo
-    foreach ($argument in 'web/visual/editor-lab.mjs', '--desktop', "http://127.0.0.1:$Port", '--output', $Destination) {
+    $scriptFile = if ($Workspace) { 'web/visual/script-editing.mjs' } else { 'web/visual/editor-lab.mjs' }
+    foreach ($argument in $scriptFile, '--desktop', "http://127.0.0.1:$Port", '--output', $Destination) {
         $start.ArgumentList.Add($argument)
+    }
+    if ($Workspace) {
+        foreach ($argument in '--app', $app.Id.ToString(), '--scratch', $scratch.FullName) {
+            $start.ArgumentList.Add($argument)
+        }
     }
     $runner = [Diagnostics.Process]::Start($start)
     try {
@@ -89,14 +97,15 @@ if (-not $Interactive) { $output = $PSCmdlet.GetUnresolvedProviderPathFromPSPath
 $scratch = [IO.Directory]::CreateTempSubdirectory('deifinu-lab-')
 Push-Location -LiteralPath $repo
 try {
-    $lab = 'web/dist-editor-lab'
+    $lab = if ($Workspace) { 'web/dist' } else { 'web/dist-editor-lab' }
+    $flags = if ($Workspace) { @() } else { @('--editor-lab') }
     $index = Get-Content -LiteralPath (Join-Path $lab 'index.html') -Raw
-    if (-not $index.Contains('<meta name="deifinu-editor-lab" content="1">')) {
-        throw "Build the S0 editor lab in $lab before running desktop measurements."
+    if ($index.Contains('<meta name="deifinu-editor-lab" content="1">') -eq [bool]$Workspace) {
+        throw "Build the correct viewer in $lab before running desktop measurements."
     }
     $inventory = Join-Path $scratch.FullName 'viewer.json'
-    Invoke-LabTool node @('scripts/generate-distribution-notices.mjs', 'web', '--editor-lab')
-    Invoke-LabTool node @('web/scripts/verify-viewer.mjs', '--editor-lab', '--inventory', $inventory)
+    Invoke-LabTool node (@('scripts/generate-distribution-notices.mjs', 'web') + $flags)
+    Invoke-LabTool node (@('web/scripts/verify-viewer.mjs') + $flags + @('--inventory', $inventory))
     if (-not $SkipBuild) {
         # Desktop notices inventory the ordinary native hosts and their embedded worker.
         Invoke-LabTool dotnet @('build', 'Deifinu.slnx', '-c', 'Release', '-m:1', '--disable-build-servers',
@@ -112,8 +121,9 @@ try {
         Copy-Item -LiteralPath $item.FullName -Destination $current -Recurse
     }
     $viewer = Join-Path $current 'wwwroot'
-    Copy-Item -LiteralPath $lab -Destination $viewer -Recurse
-    Invoke-LabTool node @('scripts/generate-distribution-notices.mjs', 'desktop', '--editor-lab', '--output', $current)
+    $source = if ($Workspace) { Join-Path $build 'wwwroot' } else { $lab }
+    Copy-Item -LiteralPath $source -Destination $viewer -Recurse
+    Invoke-LabTool node (@('scripts/generate-distribution-notices.mjs', 'desktop') + $flags + @('--output', $current))
     Assert-LabViewer $viewer $inventory
     [IO.File]::WriteAllText((Join-Path $scratch.FullName '.portable'), '')
     $data = $scratch.CreateSubdirectory('data')
