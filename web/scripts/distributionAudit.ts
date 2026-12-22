@@ -59,7 +59,7 @@ function moduleSource(id: string): string {
   return id.replace(/^\0/, "").replaceAll("\\", "/").split("?", 1)[0] ?? "";
 }
 
-export function auditWebDistribution(editorLab = false): Plugin {
+export function auditWebDistribution(editorLab = false, worker = false): Plugin {
   return {
     name: "deifinu-distribution-audit",
     apply: "build",
@@ -86,6 +86,9 @@ export function auditWebDistribution(editorLab = false): Plugin {
         if (!path) return;
         const identity = inspected.get(path) ?? packageIdentity(path);
         const { name, version } = identity;
+        if (name === "typescript" && !worker) {
+          throw new Error("The TypeScript service and its declarations must stay inside the language worker.");
+        }
         // Raw declarations share a package with the compiler but ship as text in the worker.
         const declaration = name === "typescript" && source.endsWith(".d.ts") ? source.split("/").at(-1) : undefined;
         verify(name, version, declaration);

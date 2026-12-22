@@ -61,7 +61,7 @@ const configuration = (editorLab: boolean) => defineConfig({
       ],
     },
   }],
-  worker: { format: "es", plugins: () => [auditWebDistribution(editorLab)] },
+  worker: { format: "es", plugins: () => [auditWebDistribution(editorLab, true)] },
   build: {
     outDir: editorLab ? "dist-editor-lab" : "dist",
     emptyOutDir: true,
