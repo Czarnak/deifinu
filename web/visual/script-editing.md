@@ -84,3 +84,16 @@ Each JSON report records the machine, engine version, observed refresh rate, ass
 - Completion starts at Ctrl+Space and ends with the expected option appearing. Diagnostics start at the last edit and include the debounce delay. The report separates delay before worker dispatch and time to receive the response when observed. Module and device switch durations include driver overhead.
 - A full run records one cold measurement, the first completion, 20 warm completions, 20 diagnostic edits and 100 additional input samples. Percentiles use nearest rank. Timeouts fail the run. Review any reported deviations from the p95 goals of 16 ms for frame feedback, 150 ms for warm completion and 500 ms for diagnostics, or 2 seconds for cold initialization. A missed goal also returns a nonzero exit code.
 - The test also edits a shared export, checks a dependent module, recovers a failed worker, verifies drafts, completes a tag in an event with no selected tag, applies the event, undoes it and closes the project. Heap samples in Chromium and WebView2 report main-page JavaScript bytes without forced collection. They exclude worker and native memory.
+
+## Staged desktop package · S6
+
+Use the complete local staging directory produced by `scripts/pack.ps1 -StageOnly`. Staging runs dependency restores and rebuilds the production viewer. Run it separately from other builds and tests in this checkout. To reuse an existing stage, supply its directory under `artifacts/pack` and keep the matching `web/dist` with its notices.
+
+```powershell
+$stage = & ./scripts/pack.ps1 -StageOnly
+& ./web/visual/run-editor-lab-desktop.ps1 -Workspace -Language -StageDirectory $stage.StageRoot -OutputDirectory priv/acceptance/js-s6-package
+```
+
+The launcher verifies the self-contained Windows payload against the published hosts, current Web build, freshly rendered offline guide, worker lock and notices. It checks the original inventory, copies the entire payload to an isolated portable directory, then verifies that copy before starting its own Deifinu executable in WebView2. Update checks are disabled and the profile is disposable. The staging directory stays unchanged. The output includes `desktop-viewer.json` and `desktop-distribution.json` with SHA-256 hashes, including the packaged guide files in the distribution inventory.
+
+Omit `-Language` for the editing checks or replace it with `-Scenario large` for the normal performance run. Use separate output directories for each. Installation, update delivery and a physically disconnected machine remain separate checks.

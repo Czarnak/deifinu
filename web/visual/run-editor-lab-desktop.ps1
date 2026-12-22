@@ -1,8 +1,9 @@
 #requires -Version 7.3
-# Use the isolated S0 build by default. -Workspace exercises the regular S1 viewer.
+# Use the isolated S0 build by default. -Workspace exercises the production viewer.
 [CmdletBinding()]
 param(
     [string]$OutputDirectory,
+    [ValidateNotNullOrEmpty()][string]$StageDirectory,
     [switch]$SkipBuild,
     [switch]$Interactive,
     [switch]$Workspace,
@@ -16,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The desktop editor comparison requires Windows and WebView2.' }
 if ($Workspace -and $Interactive) { throw 'Use -Workspace with -OutputDirectory for the automated workspace checks.' }
 if (($Language -or $Scenario) -and -not $Workspace) { throw 'Use -Workspace when checking language assistance.' }
+if ($StageDirectory -and -not $Workspace) { throw 'Use -Workspace with a staged desktop package.' }
 if (-not $Interactive -and [string]::IsNullOrWhiteSpace($OutputDirectory)) {
     throw 'Supply -OutputDirectory for measurements or use -Interactive for manual evaluation.'
 }
@@ -37,6 +39,33 @@ function Assert-LabViewer([string]$Root, [string]$Inventory) {
             throw "Desktop viewer differs from the verified Web build at $relative."
         }
     }
+}
+
+function Copy-VerifiedStage([string]$Stage, [string]$Current, [string]$ViewerInventory, [string]$DistributionInventory) {
+    # Rebuild the expected inventory from the two published hosts, current Web build and
+    # current offline guide. The staged application and its embedded assets stay untouched.
+    $payload = Join-Path $Stage 'merged'
+    $guide = Join-Path (Split-Path -Parent $DistributionInventory) 'guide'
+    Invoke-LabTool node @('web/scripts/build-guide.mjs', $guide)
+    $verify = Join-Path $repo 'scripts/verify-distribution.ps1'
+    $check = @{
+        Payload = $payload
+        AppPublish = Join-Path $Stage 'app'
+        CliPublish = Join-Path $Stage 'cli'
+        NoticesSource = Join-Path $Stage 'desktop-notices'
+        GuideSource = $guide
+        ViewerInventory = $ViewerInventory
+        WriteInventory = $DistributionInventory
+    }
+    & $verify @check
+    $original = Join-Path $Stage 'distribution-inventory.json'
+    if ((Get-FileHash -LiteralPath $original).Hash -cne (Get-FileHash -LiteralPath $DistributionInventory).Hash) {
+        throw 'The verified desktop package differs from the original staging inventory.'
+    }
+    foreach ($item in Get-ChildItem -LiteralPath $payload -Force) {
+        Copy-Item -LiteralPath $item.FullName -Destination $Current -Recurse -Force
+    }
+    & $verify -Payload $Current -Inventory $DistributionInventory
 }
 
 function Get-LabPort([string]$Profile, [Diagnostics.Process]$App) {
@@ -104,6 +133,16 @@ function Invoke-LabMeasurements([string]$Port, [string]$Destination) {
 
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 if (-not $Interactive) { $output = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($OutputDirectory) }
+if ($StageDirectory) {
+    $stage = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($StageDirectory)
+    if ($stage.StartsWith('\\') -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($stage)).DriveType -eq 'Network') {
+        throw 'Use a local desktop staging directory.'
+    }
+    $stage = [IO.Path]::TrimEndingDirectorySeparator($stage)
+    if ($output -eq $stage -or $output.StartsWith($stage + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Store desktop measurements outside the package staging directory.'
+    }
+}
 $scratch = [IO.Directory]::CreateTempSubdirectory('deifinu-lab-')
 Push-Location -LiteralPath $repo
 try {
@@ -114,26 +153,31 @@ try {
         throw "Build the correct viewer in $lab before running desktop measurements."
     }
     $inventory = Join-Path $scratch.FullName 'viewer.json'
-    Invoke-LabTool node (@('scripts/generate-distribution-notices.mjs', 'web') + $flags)
+    if (-not $StageDirectory) { Invoke-LabTool node (@('scripts/generate-distribution-notices.mjs', 'web') + $flags) }
     Invoke-LabTool node (@('web/scripts/verify-viewer.mjs') + $flags + @('--inventory', $inventory))
-    if (-not $SkipBuild) {
+    if (-not $StageDirectory -and -not $SkipBuild) {
         # Desktop notices inventory the ordinary native hosts and their embedded worker.
         Invoke-LabTool dotnet @('build', 'Deifinu.slnx', '-c', 'Release', '-m:1', '--disable-build-servers',
             '-p:UseTiaPortalReferenceStubs=true')
     }
 
     $current = $scratch.CreateSubdirectory('current').FullName
-    $build = 'src/Deifinu.App/bin/Release/net10.0-windows'
-    foreach ($item in Get-ChildItem -LiteralPath $build -Force) {
-        # Leave the regular wwwroot, nested RID output and any user data in place.
-        if ($item.PSIsContainer -and $item.Name -notin 'runtimes', 'worker') { continue }
-        if (-not $item.PSIsContainer -and $item.Name -notmatch '\.(exe|dll|deps\.json|runtimeconfig\.json)$') { continue }
-        Copy-Item -LiteralPath $item.FullName -Destination $current -Recurse
-    }
     $viewer = Join-Path $current 'wwwroot'
-    $source = if ($Workspace) { Join-Path $build 'wwwroot' } else { $lab }
-    Copy-Item -LiteralPath $source -Destination $viewer -Recurse
-    Invoke-LabTool node (@('scripts/generate-distribution-notices.mjs', 'desktop') + $flags + @('--output', $current))
+    if ($StageDirectory) {
+        $distribution = Join-Path $scratch.FullName 'distribution.json'
+        Copy-VerifiedStage $stage $current $inventory $distribution
+    } else {
+        $build = 'src/Deifinu.App/bin/Release/net10.0-windows'
+        foreach ($item in Get-ChildItem -LiteralPath $build -Force) {
+            # Leave the regular wwwroot, nested RID output and any user data in place.
+            if ($item.PSIsContainer -and $item.Name -notin 'runtimes', 'worker') { continue }
+            if (-not $item.PSIsContainer -and $item.Name -notmatch '\.(exe|dll|deps\.json|runtimeconfig\.json)$') { continue }
+            Copy-Item -LiteralPath $item.FullName -Destination $current -Recurse
+        }
+        $source = if ($Workspace) { Join-Path $build 'wwwroot' } else { $lab }
+        Copy-Item -LiteralPath $source -Destination $viewer -Recurse
+        Invoke-LabTool node (@('scripts/generate-distribution-notices.mjs', 'desktop') + $flags + @('--output', $current))
+    }
     Assert-LabViewer $viewer $inventory
     [IO.File]::WriteAllText((Join-Path $scratch.FullName '.portable'), '')
     $data = $scratch.CreateSubdirectory('data')
@@ -143,6 +187,9 @@ try {
     if (-not $Interactive) {
         [void][IO.Directory]::CreateDirectory($output)
         Copy-Item -LiteralPath $inventory -Destination (Join-Path $output 'desktop-viewer.json')
+        if ($StageDirectory) {
+            Copy-Item -LiteralPath $distribution -Destination (Join-Path $output 'desktop-distribution.json')
+        }
     }
     $app = Start-LabDesktop $scratch.FullName $profile
     try {
