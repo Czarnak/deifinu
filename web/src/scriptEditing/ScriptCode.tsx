@@ -3,6 +3,8 @@ import { closeSearchPanel, openSearchPanel } from "@codemirror/search";
 import { EditorView, type Command } from "@codemirror/view";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { SearchIcon, UndoIcon } from "../components/Icons";
+import type { ScriptAssistance } from "../language/contracts";
+import { diagnosticUpdate, selectLocation, validRange } from "./scriptCodeDiagnostics";
 import { markerInsertion, scriptState, updateScriptSettings } from "./scriptCodeState";
 import "./scriptCode.css";
 
@@ -20,6 +22,7 @@ interface ScriptCodeProps {
   readOnly?: boolean;
   autoFocus?: boolean;
   className?: string;
+  assistance?: ScriptAssistance | undefined;
   ref?: Ref<{ focus(): void }>;
 }
 
@@ -46,7 +49,7 @@ function find(view: EditorView, replace = false) {
   }
 }
 
-export function ScriptCode({ session, value, label, className, ref, autoFocus, readOnly = false, onChange,
+export function ScriptCode({ session, value, label, className, ref, autoFocus, readOnly = false, onChange, assistance,
   onEscape, onApply, onSave }: ScriptCodeProps) {
   const [fallback, setFallback] = useState(() => typeof ShadowRoot === "undefined" ||
     !("adoptedStyleSheets" in ShadowRoot.prototype) || typeof CSSStyleSheet.prototype.replaceSync !== "function");
@@ -119,6 +122,35 @@ export function ScriptCode({ session, value, label, className, ref, autoFocus, r
   useLayoutEffect(() => {
     editor.current?.dispatch({ effects: updateScriptSettings({ label, readOnly, wrap }) });
   }, [label, readOnly, wrap]);
+
+  const problems = assistance?.problems;
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (view && text.current === value) view.dispatch(diagnosticUpdate(view.state, problems ?? []));
+  }, [problems, session, value]);
+
+  const connect = assistance?.connect;
+  useEffect(() => {
+    if (!connect) return;
+    const view = editor.current;
+    const textarea = plain.current;
+    connect({
+      cursor: () => view?.state.selection.main.head ?? textarea?.selectionEnd ?? 0,
+      select(from, to) {
+        if (view) {
+          const selection = selectLocation(view.state, from, to);
+          if (selection) {
+            view.dispatch(selection);
+            view.focus();
+          }
+        } else if (textarea && validRange(textarea.value.length, from, to)) {
+          textarea.focus();
+          textarea.setSelectionRange(from, to);
+        }
+      },
+    });
+    return () => connect(null);
+  }, [connect, session, fallback]);
 
   useLayoutEffect(() => {
     preferences.set(session, { wrap, size });

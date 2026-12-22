@@ -7,6 +7,7 @@ import { Compartment, EditorState, Transaction } from "@codemirror/state";
 import { drawSelection, EditorView, highlightActiveLineGutter, keymap, lineNumbers, rectangularSelection } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { globalMarker } from "../editor/globalScriptEdits";
+import { diagnosticTools } from "./scriptCodeDiagnostics";
 
 const colors = HighlightStyle.define([
   { tag: tags.keyword, color: "var(--code-keyword)" },
@@ -73,7 +74,7 @@ export function updateScriptSettings(next: Settings) {
 
 const tools = [
   theme, javascript(), syntaxHighlighting(colors), lineNumbers(), highlightActiveLineGutter(), foldGutter(),
-  history(), indentOnInput(), bracketMatching(), closeBrackets(), search({ top: true }),
+  history(), indentOnInput(), bracketMatching(), closeBrackets(), search({ top: true }), diagnosticTools,
   EditorState.allowMultipleSelections.of(true), rectangularSelection(), drawSelection(),
   // Keep Tab available for keyboard focus traversal. Search dismisses before Escape reaches a dialog.
   keymap.of([...closeBracketsKeymap, ...searchKeymap, ...defaultKeymap, ...historyKeymap, ...foldKeymap]),
