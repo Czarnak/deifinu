@@ -4,6 +4,7 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 import { auditWebDistribution } from "./scripts/distributionAudit.ts";
+import { monacoLabStyles } from "./scripts/monacoLabStyles.ts";
 import { capturePolicy } from "./src/capture/capturePolicy.ts";
 import { scriptPolicy } from "./src/scripts/scriptPolicy.ts";
 
@@ -23,7 +24,7 @@ function sourceCommit(): string | null {
   }
 }
 
-export default defineConfig({
+const configuration = (editorLab: boolean) => defineConfig({
   // Relative base so the build works from https://app.deifinu.local/ and from GitHub Pages subpaths.
   base: "./",
   // Browser assets must pass through the audited bundle graph.
@@ -32,7 +33,13 @@ export default defineConfig({
     "import.meta.env.DEIFINU_VERSION": JSON.stringify(packageMetadata.version),
     "import.meta.env.DEIFINU_COMMIT": JSON.stringify(sourceCommit()),
   },
-  plugins: [react(), auditWebDistribution(), {
+  plugins: [react(), auditWebDistribution(editorLab), editorLab && {
+    name: "deifinu-editor-comparison",
+    transformIndexHtml: {
+      order: "pre",
+      handler: html => html.replace("/src/main.tsx", "/src/editorLab/main.tsx"),
+    },
+  }, editorLab && monacoLabStyles(), {
     name: "deifinu-production-html-metadata",
     apply: "build",
     transformIndexHtml: {
@@ -54,9 +61,9 @@ export default defineConfig({
       ],
     },
   }],
-  worker: { format: "es", plugins: () => [auditWebDistribution()] },
+  worker: { format: "es", plugins: () => [auditWebDistribution(editorLab)] },
   build: {
-    outDir: "dist",
+    outDir: editorLab ? "dist-editor-lab" : "dist",
     emptyOutDir: true,
     rolldownOptions: {
       input: {
@@ -70,3 +77,5 @@ export default defineConfig({
     include: ["test/**/*.test.{ts,tsx}"],
   },
 });
+
+export default defineConfig(({ mode }) => configuration(mode === "editor-lab"));

@@ -21,7 +21,7 @@ const webRoot = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(import.meta.url);
 const nodeModules = "/node_modules/";
 
-function reviewedWebComponents(): Map<string, ReviewedComponent> {
+function reviewedWebComponents(editorLab: boolean): Map<string, ReviewedComponent> {
   const inventory = JSON.parse(readFileSync(inventoryFile, "utf8")) as {
     schemaVersion: number;
     components: ReviewedComponent[];
@@ -31,7 +31,8 @@ function reviewedWebComponents(): Map<string, ReviewedComponent> {
   }
   return new Map(
     inventory.components
-      .filter((entry) => entry.npmPackage && Array.isArray(entry.ships) && entry.ships.includes("web"))
+      .filter((entry) => entry.npmPackage && Array.isArray(entry.ships) &&
+        (entry.ships.includes("web") || (editorLab && entry.ships.includes("editor-lab"))))
       .map((entry) => [`${entry.npmPackage}@${entry.version}`, entry]),
   );
 }
@@ -58,13 +59,17 @@ function moduleSource(id: string): string {
   return id.replace(/^\0/, "").replaceAll("\\", "/").split("?", 1)[0] ?? "";
 }
 
-export function auditWebDistribution(): Plugin {
+export function auditWebDistribution(editorLab = false): Plugin {
   return {
     name: "deifinu-distribution-audit",
     apply: "build",
+    // Both notice generators read the built viewer, even in a later shell.
+    transformIndexHtml() {
+      return editorLab ? [{ tag: "meta", attrs: { name: "deifinu-editor-lab", content: "1" } }] : [];
+    },
     generateBundle(_options, bundle) {
-      const inventory = reviewedWebComponents();
-      const inspected = new Set<string>();
+      const inventory = reviewedWebComponents(editorLab);
+      const inspected = new Map<string, PackageIdentity>();
 
       function verify(name: string, version: string, contribution?: string): void {
         const identity = `${name}@${version}`;
@@ -78,10 +83,13 @@ export function auditWebDistribution(): Plugin {
 
       function verifyPackage(source: string): void {
         const path = packageManifest(source);
-        if (!path || inspected.has(path)) return;
-        const { name, version } = packageIdentity(path);
-        verify(name, version);
-        inspected.add(path);
+        if (!path) return;
+        const identity = inspected.get(path) ?? packageIdentity(path);
+        const { name, version } = identity;
+        // Raw declarations share a package with the compiler but ship as text in the worker.
+        const declaration = name === "typescript" && source.endsWith(".d.ts") ? source.split("/").at(-1) : undefined;
+        verify(name, version, declaration);
+        inspected.set(path, identity);
       }
 
       for (const output of Object.values(bundle)) {
@@ -97,6 +105,11 @@ export function auditWebDistribution(): Plugin {
           if (module.renderedLength === 0) continue;
           const source = moduleSource(id);
           verifyPackage(source);
+
+          if (source.includes("monaco-editor/esm/external/@vscode/diff/")) {
+            const diff = packageIdentity(resolve(webRoot, "node_modules/@vscode/diff/package.json"));
+            verify(diff.name, diff.version, "vendored-by-monaco-editor");
+          }
 
           if (source.endsWith("/src/generated/validators.js") || source.endsWith("/src/schema/ajvRuntime.ts")) {
             const ajv = packageIdentity(require.resolve("ajv/package.json"));

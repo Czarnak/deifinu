@@ -146,11 +146,15 @@ export function verifyViewer(dist) {
 }
 
 function main(args) {
+  const editorLab = args[0] === "--editor-lab";
+  if (editorLab) args = args.slice(1);
   assert(
     args.length === 2 && args[0] === "--inventory" && isAbsolute(args[1]),
-    "Usage: node web/scripts/verify-viewer.mjs --inventory <absolute-output-path>",
+    "Usage: node web/scripts/verify-viewer.mjs [--editor-lab] --inventory <absolute-output-path>",
   );
-  const dist = join(repo, "web", "dist");
+  const dist = join(repo, "web", editorLab ? "dist-editor-lab" : "dist");
+  assert(readFileSync(join(dist, "index.html"), "utf8").includes('name="deifinu-editor-lab"') === editorLab,
+    "Wrong viewer selected for this distribution.");
   const { paths, version } = verifyViewer(dist);
   const inventoryDirectory = realpathSync(dirname(args[1]));
   const relativeOutput = relative(realpathSync(dist), inventoryDirectory);

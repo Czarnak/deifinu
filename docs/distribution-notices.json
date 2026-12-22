@@ -57,6 +57,153 @@
       ]
     },
     {
+      "id": "npm/@codemirror/autocomplete",
+      "name": "@codemirror/autocomplete",
+      "version": "6.20.4",
+      "origin": "https://code.haverbeke.berlin/codemirror/autocomplete",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@codemirror/autocomplete",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@codemirror/autocomplete",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@codemirror/commands",
+      "name": "@codemirror/commands",
+      "version": "6.11.2",
+      "origin": "https://code.haverbeke.berlin/codemirror/commands",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@codemirror/commands",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@codemirror/commands",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@codemirror/lang-javascript",
+      "name": "@codemirror/lang-javascript",
+      "version": "6.2.5",
+      "origin": "https://github.com/codemirror/lang-javascript",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@codemirror/lang-javascript",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@codemirror/lang-javascript",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@codemirror/language",
+      "name": "@codemirror/language",
+      "version": "6.13.1",
+      "origin": "https://code.haverbeke.berlin/codemirror/language",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@codemirror/language",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@codemirror/language",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@codemirror/lint",
+      "name": "@codemirror/lint",
+      "version": "6.9.8",
+      "origin": "https://code.haverbeke.berlin/codemirror/lint",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@codemirror/lint",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@codemirror/lint",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@codemirror/state",
+      "name": "@codemirror/state",
+      "version": "6.7.6",
+      "origin": "https://code.haverbeke.berlin/codemirror/state",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@codemirror/state",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@codemirror/state",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@codemirror/view",
+      "name": "@codemirror/view",
+      "version": "6.44.4",
+      "origin": "https://code.haverbeke.berlin/codemirror/view",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@codemirror/view",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@codemirror/view",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
       "id": "npm/@eslint/js",
       "name": "@eslint/js",
       "version": "10.0.1",
@@ -71,6 +218,111 @@
         {
           "kind": "license",
           "npm": "@eslint/js",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@lezer/common",
+      "name": "@lezer/common",
+      "version": "1.5.7",
+      "origin": "https://code.haverbeke.berlin/lezer/common",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@lezer/common",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@lezer/common",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@lezer/highlight",
+      "name": "@lezer/highlight",
+      "version": "1.2.5",
+      "origin": "https://code.haverbeke.berlin/lezer/highlight",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@lezer/highlight",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@lezer/highlight",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@lezer/javascript",
+      "name": "@lezer/javascript",
+      "version": "1.5.8",
+      "origin": "https://code.haverbeke.berlin/lezer/javascript",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@lezer/javascript",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@lezer/javascript",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@lezer/lr",
+      "name": "@lezer/lr",
+      "version": "1.4.14",
+      "origin": "https://code.haverbeke.berlin/lezer/lr",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@lezer/lr",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@lezer/lr",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@marijn/find-cluster-break",
+      "name": "@marijn/find-cluster-break",
+      "version": "1.0.4",
+      "origin": "https://code.haverbeke.berlin/marijn/find-cluster-break",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "@marijn/find-cluster-break",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@marijn/find-cluster-break",
           "path": "LICENSE"
         }
       ]
@@ -147,6 +399,27 @@
         {
           "kind": "license",
           "npm": "@vitejs/plugin-react",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/@vscode/diff",
+      "name": "@vscode/diff",
+      "version": "0.0.2-145",
+      "origin": "https://github.com/microsoft/vscode-packages",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "vendored-by-monaco-editor"
+      ],
+      "npmPackage": "@vscode/diff",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@vscode/diff",
           "path": "LICENSE"
         }
       ]
@@ -242,6 +515,27 @@
       ]
     },
     {
+      "id": "npm/crelt",
+      "name": "crelt",
+      "version": "1.0.7",
+      "origin": "https://code.haverbeke.berlin/marijn/crelt",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "crelt",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "crelt",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
       "id": "npm/csstype",
       "name": "csstype",
       "version": "3.2.3",
@@ -256,6 +550,28 @@
         {
           "kind": "license",
           "npm": "csstype",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
+      "id": "npm/dompurify",
+      "name": "dompurify",
+      "version": "3.5.2",
+      "origin": "https://github.com/cure53/DOMPurify",
+      "spdx": "Apache-2.0",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module",
+        "Copyright (c) Cure53 and other contributors. Apache-2.0 option selected."
+      ],
+      "npmPackage": "dompurify",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "dompurify",
           "path": "LICENSE"
         }
       ]
@@ -436,6 +752,56 @@
       ]
     },
     {
+      "id": "npm/marked",
+      "name": "marked",
+      "version": "14.0.0",
+      "origin": "https://github.com/markedjs/marked",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "marked",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "marked",
+          "path": "LICENSE.md"
+        }
+      ]
+    },
+    {
+      "id": "npm/monaco-editor",
+      "name": "monaco-editor",
+      "version": "0.58.0",
+      "origin": "https://github.com/microsoft/monaco-editor",
+      "spdx": "MIT AND CC-BY-4.0",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module",
+        "inline-editor-worker",
+        "Modified domStylesheets.js for the editor comparison under the shipping content security policy.",
+        "Unmodified Codicons font by Microsoft and contributors, https://github.com/microsoft/vscode-codicons (https://creativecommons.org/licenses/by/4.0/)."
+      ],
+      "npmPackage": "monaco-editor",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "monaco-editor",
+          "path": "LICENSE"
+        },
+        {
+          "kind": "notice",
+          "npm": "monaco-editor",
+          "path": "ThirdPartyNotices.txt"
+        }
+      ]
+    },
+    {
       "id": "npm/react",
       "name": "react",
       "version": "19.3.1",
@@ -550,14 +916,41 @@
       ]
     },
     {
+      "id": "npm/style-mod",
+      "name": "style-mod",
+      "version": "4.1.5",
+      "origin": "https://code.haverbeke.berlin/marijn/style-mod",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "style-mod",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "style-mod",
+          "path": "LICENSE"
+        }
+      ]
+    },
+    {
       "id": "npm/typescript",
       "name": "typescript",
       "version": "6.0.3",
       "origin": "https://github.com/microsoft/TypeScript",
       "spdx": "Apache-2.0",
-      "ships": [],
+      "ships": [
+        "editor-lab"
+      ],
       "contributions": [
-        "build-only-types"
+        "inline-language-service-worker",
+        "lib.es5.d.ts",
+        "lib.es2015.promise.d.ts",
+        "lib.decorators.d.ts",
+        "lib.decorators.legacy.d.ts"
       ],
       "npmPackage": "typescript",
       "texts": [
@@ -632,6 +1025,27 @@
           "kind": "license",
           "npm": "vitest",
           "path": "LICENSE.md"
+        }
+      ]
+    },
+    {
+      "id": "npm/w3c-keyname",
+      "name": "w3c-keyname",
+      "version": "2.2.8",
+      "origin": "https://github.com/marijnh/w3c-keyname",
+      "spdx": "MIT",
+      "ships": [
+        "editor-lab"
+      ],
+      "contributions": [
+        "browser-module"
+      ],
+      "npmPackage": "w3c-keyname",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "w3c-keyname",
+          "path": "LICENSE"
         }
       ]
     },

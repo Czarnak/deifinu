@@ -65,7 +65,8 @@ function readInventory() {
     if (!hasText(component.id) || !hasText(component.name) || !hasText(component.version) ||
         !hasText(component.origin) || !hasText(component.spdx) || componentIds.has(component.id) ||
         (component.publishedOnly !== undefined && typeof component.publishedOnly !== "boolean") ||
-        !Array.isArray(component.ships) || component.ships.some(target => target !== "web" && target !== "desktop") ||
+        !Array.isArray(component.ships) || component.ships.some(target => !["web", "desktop", "editor-lab"].includes(target)) ||
+        (component.ships.includes("editor-lab") && (!component.npmPackage || component.ships.length !== 1)) ||
         !Array.isArray(component.contributions) || component.contributions.some(contribution => !hasText(contribution))) {
       throw new Error("Invalid or duplicate component in the distribution notice inventory.");
     }
@@ -249,8 +250,7 @@ function webFileSet(directory) {
   return files;
 }
 
-function checkEmbeddedWeb(directory, webLicense, webNotices) {
-  const built = resolve("web/dist");
+function checkEmbeddedWeb(directory, built, webLicense, webNotices) {
   const embedded = path.join(directory, "wwwroot");
   const expected = webFileSet(built);
   const actual = webFileSet(embedded);
@@ -401,14 +401,16 @@ function checkPublishedRuntime(directory, target, manifest, restored, packages, 
   }
   return declarations;
 }
-function checkDesktop(components, webLicense, webNotices, published) {
+function checkDesktop(components, webLicense, webNotices, published, viewer, labApp) {
   const lookup = new Map();
   const workerPackages = lookupPackages(components, worker);
   const packs = published ? reviewedRuntimePacks(components) : null;
   for (const target of hosts) {
     const restored = readAssets(target);
     const packages = lookupPackages(components, target, restored, published ? publishRid : undefined);
-    const directory = published ? published[target.scope] : outputDirectory(target);
+    // The comparison runs in a portable copy. Its wwwroot never enters the normal Release tree.
+    const directory = published ? published[target.scope] :
+      (target.scope === "app" && labApp ? labApp : outputDirectory(target));
     const manifest = readJson(path.join(directory, target.entry + ".deps.json"));
     const expected = new Set([...packages.values()].map(({component}) => packageKey(component.nugetPackage, component.version)));
     for (const [key, library] of Object.entries(manifest.libraries)) {
@@ -423,7 +425,7 @@ function checkDesktop(components, webLicense, webNotices, published) {
     for (const resolved of [...packages.values(), ...workerPackages.values()]) {
       lookup.set(resolved.packagePath.toLowerCase(), resolved.directory);
     }
-    if (target.scope === "app") checkEmbeddedWeb(directory, webLicense, webNotices);
+    if (target.scope === "app") checkEmbeddedWeb(directory, viewer, webLicense, webNotices);
   }
   return lookup;
 }
@@ -518,12 +520,17 @@ function publishedPaths(app, cli, output) {
   return { app: appPublish, cli: cliPublish, output: resolvedOutput };
 }
 function main() {
-  const [target, option, argument, ...extra] = process.argv.slice(2);
-  const inventoryOnly = target === "desktop" && option === "--inventory-only" && argument === undefined;
-  const publishedMode = target === "desktop" && option === "--published" && argument && extra.length === 2 && extra.every(Boolean);
+  const [target, ...args] = process.argv.slice(2);
+  const editorLab = args[0] === "--editor-lab";
+  const [option, argument, ...extra] = editorLab ? args.slice(1) : args;
+  const inventoryOnly = !editorLab && target === "desktop" && option === "--inventory-only" && argument === undefined;
+  const publishedMode = !editorLab && target === "desktop" && option === "--published" && argument && extra.length === 2 && extra.every(Boolean);
   const standardMode = !extra.length && (option === undefined || (option === "--output" && argument));
-  if (!["web", "desktop"].includes(target) || (!inventoryOnly && !publishedMode && !standardMode)) {
+  if (!["web", "desktop"].includes(target) || (!inventoryOnly && !publishedMode && !standardMode) ||
+      (editorLab && target === "desktop" && !argument)) {
     throw new Error("Usage: node scripts/generate-distribution-notices.mjs <web|desktop> [--output DIRECTORY]; " +
+      "node scripts/generate-distribution-notices.mjs web --editor-lab [--output DIRECTORY]; " +
+      "node scripts/generate-distribution-notices.mjs desktop --editor-lab --output PORTABLE_APP_DIRECTORY; " +
       "node scripts/generate-distribution-notices.mjs desktop --inventory-only; " +
       "node scripts/generate-distribution-notices.mjs desktop --published APP CLI DIRECTORY");
   }
@@ -543,22 +550,29 @@ function main() {
     console.log("Verified the reviewed distribution notice inventory and repository licence texts.");
     return;
   }
-  const web = components.filter(component => component.ships.includes("web")).sort((left,right) => compare(left.id,right.id));
-  const desktop = components.filter(component => (component.ships.includes("desktop") || component.ships.includes("web")) &&
+  const viewer = resolve(editorLab ? "web/dist-editor-lab" : "web/dist");
+  const index = path.join(viewer, "index.html");
+  if (!existsSync(index)) throw new Error("Build " + viewer + " before generating notices.");
+  if (readText(index).includes('<meta name="deifinu-editor-lab" content="1">') !== editorLab) {
+    throw new Error("The viewer does not match the requested distribution. Rebuild " + viewer + ".");
+  }
+  const shipsInViewer = component => component.ships.includes("web") || (editorLab && component.ships.includes("editor-lab"));
+  const web = components.filter(shipsInViewer).sort((left,right) => compare(left.id,right.id));
+  const desktop = components.filter(component => (component.ships.includes("desktop") || shipsInViewer(component)) &&
     (published || !component.publishedOnly))
     .sort((left,right) => compare(left.id,right.id));
   if (target === "desktop") checkVelopack(components);
   checkNpm(web);
   const webNotices = renderNotices("Web", [...web, ...attributions.filter(entry => entry.ships.includes("web"))], new Map());
   const output = published?.output ?? (argument ? path.resolve(argument) :
-    resolve(target === "web" ? "web/dist" : "artifacts/notices/desktop"));
-  if (target === "web" && !existsSync(resolve("web/dist/index.html"))) {
-    throw new Error("Build web/dist before generating web notices.");
+    (target === "web" ? viewer : resolve("artifacts/notices/desktop")));
+  if (editorLab && path.relative(resolve("web/dist"), output) === "") {
+    throw new Error("Editor comparison notices must not overwrite the regular viewer.");
   }
   const notices = target === "web" ? webNotices :
     renderNotices(published ? "Desktop (self-contained Windows x64)" : "Desktop",
       [...desktop, ...attributions.filter(entry => entry.ships.includes("desktop"))],
-      checkDesktop(desktop, license, webNotices, published));
+      checkDesktop(desktop, license, webNotices, published, viewer, editorLab ? output : null));
   mkdirSync(output, { recursive: true });
   writeFileSync(path.join(output, "LICENSE"), license + "\n", "utf8");
   writeFileSync(path.join(output, "THIRD-PARTY-NOTICES.txt"), notices + "\n", "utf8");
