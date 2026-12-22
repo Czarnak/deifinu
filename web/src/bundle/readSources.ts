@@ -1,4 +1,4 @@
-import { parseDocument } from "yaml";
+import { isScalar, parseDocument, visit } from "yaml";
 import type { Bundle, ScreenView } from "../generated/types";
 import type {
   BundleEntry,
@@ -26,6 +26,29 @@ interface SourceLibraries {
 }
 
 type YamlMap = ReadonlyMap<string, unknown>;
+
+function parseSourceMap(raw: string): YamlMap | undefined {
+  // The parser's default duplicate check compares each key to every earlier
+  // key. A single SimpleTags map can contain tens of thousands of entries.
+  const document = parseDocument(raw, {
+    schema: "failsafe", stringKeys: true, prettyErrors: false, uniqueKeys: false,
+  });
+  if (document.errors.length || document.warnings.length) throw new Error("Could not read YAML syntax.");
+  // Check decoded keys before toJS can overwrite a duplicate, including in
+  // nested flow maps and sequences. This reader accepts string keys only.
+  visit(document, {
+    Map(_, map) {
+      const seen = new Set<string>();
+      for (const { key } of map.items) {
+        if (!isScalar(key) || typeof key.value !== "string" || seen.has(key.value)) {
+          throw new Error("Invalid or duplicate YAML key.");
+        }
+        seen.add(key.value);
+      }
+    },
+  });
+  return mapping(document.toJS({ mapAsMap: true, maxAliasCount: 0 }));
+}
 
 function mapping(value: unknown): YamlMap | undefined {
   return value instanceof Map ? value as YamlMap : undefined;
@@ -151,11 +174,7 @@ export async function readSources(
       if (bytes > limit) throw new Error(sizeError);
       remaining -= bytes;
 
-      const document = parseDocument(raw, { schema: "failsafe", stringKeys: true, prettyErrors: false });
-      if (document.errors.length > 0 || document.warnings.length > 0) {
-        throw new Error("Could not read YAML syntax.");
-      }
-      return mapping(document.toJS({ mapAsMap: true, maxAliasCount: 0 }));
+      return parseSourceMap(raw);
     } catch (error) {
       const message = error instanceof Error && error.message.startsWith("YAML exceeds")
         ? error.message

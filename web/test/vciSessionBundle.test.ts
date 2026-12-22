@@ -539,6 +539,38 @@ describe("VCI source libraries", () => {
     }]);
   });
 
+  it.each([
+    '      Pump: { DataType: Bool }\n      "Pump": { DataType: Int }',
+    '      Pump: { DataType: Bool, "Data\\u0054ype": Int }',
+    '      Pump: { Members: [ { A: 1, A: 2 } ] }',
+    '      Pump: &tag { DataType: Bool }\n      Motor: *tag',
+  ])("rejects duplicate keys and aliases before converting nested source maps (%s)", async (tags) => {
+    const files = sourceFiles();
+    files[resourcePath] = "TagTables:\n  Example:\n    SimpleTags:\n" + tags;
+    const result = await readBundle(memoryEntries(files));
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    expect(result.bundle.tagTables).toEqual([]);
+    expect(result.bundle.sourceDiagnostics).toEqual([
+      { path: resourcePath, message: "Could not read YAML from the bundle." },
+    ]);
+  });
+
+  it("compares decoded source keys case-sensitively and only within their own map", async () => {
+    const files = sourceFiles();
+    files[resourcePath] = [
+      "TagTables:",
+      "  Example:",
+      "    SimpleTags:",
+      "      Pump: { DataType: Bool }",
+      "      pump: { DataType: Int }",
+      "  Other: { SimpleTags: { Pump: { DataType: Real } } }",
+    ].join("\n");
+    const result = await readBundle(memoryEntries(files));
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    expect(result.bundle.sourceDiagnostics).toEqual([]);
+    expect(result.bundle.tagTables.map(table => table.tags.map(tag => tag.name))).toEqual([["Pump", "pump"], ["Pump"]]);
+  });
+
   it("reports oversized and invalid optional source YAML without losing the screen", async () => {
     const files = sourceFiles();
     files[resourcePath] = "TagTables: &all { Demo: *all }";
