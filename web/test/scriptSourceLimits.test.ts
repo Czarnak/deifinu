@@ -63,13 +63,13 @@ describe("retained script limits", () => {
     const size = 16 * 1024 * 1024;
     const sources = [...manifest.contents.sources!];
     if (limit === "file") {
-      files.set(companion, { ...files.get(companion)!, byteLength: async () => size + 1 });
+      files.set(companion, { ...files.get(companion)!, byteLength: () => Promise.resolve(size + 1) });
     } else {
       const padding = "/*" + " ".repeat(size - 4) + "*/";
       for (let i = 0; i < 4; i++) {
         const path = companion.replace("Pump", "Other" + i);
         sources.push(path);
-        files.set(path, { path, read: async () => padding });
+        files.set(path, { path, read: () => Promise.resolve(padding) });
         screens.unshift({ ...before.screens[0]!, sourcePath: sourcePath.replace("Pump", "Other" + i) });
       }
     }
