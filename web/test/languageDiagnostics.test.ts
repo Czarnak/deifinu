@@ -52,8 +52,10 @@ describe("advisory rule registry", () => {
       const area = rule.origin === "Property" || rule.id === "tags.feedback" ? "property"
         : ["project.export", "project.import", "project.draft", "api.context"].includes(rule.id) ? "global" : "event";
       const bad = inspect(rule.incorrect, area, rule.id === "project.draft"
-        ? { ...project, modules: [{ ...project.modules[0]!, draftId: "unsaved" }] } : project);
-      const good = inspect(rule.corrected, area);
+      const sample = rule.id === "tags.timing"
+        ? { ...project, family: "PcRuntime", engineeringVersion: "V21.1" } : project;
+        ? { ...sample, modules: [{ ...project.modules[0]!, draftId: "unsaved" }] } : sample);
+      const good = inspect(rule.corrected, area, sample);
       expect(bad.map(d => d.id), rule.id).toContain(rule.id);
       expect(good.map(d => d.id), rule.id).not.toContain(rule.id);
       expect([...bad, ...good].some(d => d.severity === "error"), rule.id).toBe(false);
@@ -185,7 +187,8 @@ describe("scopes and contracts", () => {
   });
 
   it("only identifies direct reads after a demonstrably non-waiting write", () => {
-    const timed = (body: string) => inspect('const h = Tags("Run"); ' + body).some(p => p.id === "tags.timing");
+    const target = { ...project, family: "PcRuntime", engineeringVersion: "V21.1" };
+    const timed = (body: string) => inspect('const h = Tags("Run"); ' + body, "event", target).some(p => p.id === "tags.timing");
     expect(timed("h.Write(true, 0); const latest = h.Read();")).toBe(true);
     expect(timed("h.Write(true, Tags.Enums.hmiWriteType.hmiWriteNoWait); h.Read();")).toBe(true);
     expect(timed("h.Write(true, HMIRuntime.Tags.Enums.hmiWriteType.hmiWriteWait); h.Read();")).toBe(false);

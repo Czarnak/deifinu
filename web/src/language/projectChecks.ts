@@ -2,6 +2,7 @@ import ts from "typescript";
 import type { AnalysisContext } from "./context";
 import type { Resource } from "./contracts";
 import { Findings, spelling, ungroup } from "./findings";
+import { profileFor } from "./profile";
 import { hostName, quoteContent } from "./resourceHelp";
 import { unifiedPathForType, unifiedReference } from "./unified";
 
@@ -86,6 +87,7 @@ export function projectChecks(findings: Findings) {
   const { context: ctx } = findings;
   const { checker, binding, facts } = ctx;
   const reads = new Set<Resource>();
+  const profile = profileFor(facts);
   const writes = new Map<Resource, ts.Node>();
   const isTag = (path?: string) => path === "Tags" || path === "Tags.Item" || path === "HMIRuntime.Tags" ||
     path === "HMIRuntime.Tags.Item";
@@ -167,10 +169,10 @@ export function projectChecks(findings: Findings) {
     const tag = resolveTag(expr.expression);
     if (!tag) return;
     if (name === "Write" && call.arguments[0]) checkWrite(findings, tag, call.arguments[0]);
-    if (name === "Read") {
+    if (name === "Read" && profile.tagWriteTiming) {
       const receiver = precedingWrite(call, ctx);
       if (receiver && resolveTag(receiver) === tag) {
-        findings.report("tags.timing", expr.name, "On Unified PC V21.1 this read may still see the previous value. " +
+        findings.report("tags.timing", expr.name, "On the Unified PC V21.1 target this read may still see the previous value. " +
           "The preceding write to " + tag.name + " does not wait for completion.");
       }
     }
