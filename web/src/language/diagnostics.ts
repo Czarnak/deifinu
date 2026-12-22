@@ -24,16 +24,44 @@ function unifiedType(type: ts.Type) {
   return type.symbol?.declarations?.some(decl => decl.getSourceFile().fileName === "/unified.d.ts");
 }
 
-function memberProblem(findings: Findings, node: ts.Node, message: string) {
+// TypeScript's JS expando inference misses fields initialized inside the
+// function itself, for example "next.n = (next.n || 0) + 1". Require a
+// direct write through the same symbol in this function, never a namesake.
+function ownFunctionFields(checker: ts.TypeChecker) {
+  const cache = new Map<ts.FunctionDeclaration, Set<string>>();
+  return (access: ts.PropertyAccessExpression) => {
+    if (!ts.isIdentifier(access.expression)) return false;
+    const symbol = checker.getSymbolAtLocation(access.expression);
+    const fn = symbol?.valueDeclaration;
+    if (!fn || !ts.isFunctionDeclaration(fn) || !fn.body || ts.findAncestor(access, ts.isFunctionLike) !== fn) return false;
+    const previous = cache.get(fn);
+    if (previous) return previous.has(access.name.text);
+    const fields = new Set<string>();
+    function collect(node: ts.Node) {
+      if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(node.left) && ts.isIdentifier(node.left.expression) &&
+        checker.getSymbolAtLocation(node.left.expression) === symbol) fields.add(node.left.name.text);
+      ts.forEachChild(node, collect);
+    }
+    collect(fn.body);
+    cache.set(fn, fields);
+    return fields.has(access.name.text);
+  };
+}
+
+function memberProblem(findings: Findings, node: ts.Node, message: string, owns: ReturnType<typeof ownFunctionFields>) {
   const { checker, modules } = findings.context;
   const access = node.parent;
-  if (!ts.isPropertyAccessExpression(access) || access.name !== node) return;
+  if (!ts.isPropertyAccessExpression(access) || access.name !== node || owns(access)) return;
   const receiver = checker.getTypeAtLocation(access.expression);
   if (receiver.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return;
   const candidate = spelling(access.name.text, checker.getPropertiesOfType(receiver));
   const fix = candidate && ts.isIdentifier(node) && /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(candidate)
     ? findings.replacement(node, candidate) : undefined;
-  if (receiver.symbol?.declarations?.some(decl => modules.has(decl.getSourceFile().fileName))) {
+  // An exported object or class also originates in a module, but only the
+  // namespace itself has a source file as its symbol declaration.
+  if (receiver.symbol?.declarations?.some(decl => ts.isSourceFile(decl) && modules.has(decl.fileName))) {
     findings.report("project.export", node, "The selected module does not export " + access.name.text + ".", fix);
   } else if (unifiedType(receiver)) {
     if (candidate) findings.report("api.member", node, "Unknown member in the local reference. Did you mean " + candidate + "?", fix);
@@ -68,6 +96,7 @@ function callProblem(findings: Findings, node: ts.Node, message: string, countMi
 function checkTypeScript(findings: Findings) {
   const { context: ctx } = findings;
   const { file, service, document, fileName } = ctx;
+  const owns = ownFunctionFields(ctx.checker);
   const messages = service.getSemanticDiagnostics(fileName);
   for (const diagnostic of messages) {
     if (diagnostic.start === undefined || document.toVisible(diagnostic.start) === undefined) continue;
@@ -86,7 +115,7 @@ function checkTypeScript(findings: Findings) {
         break;
       }
       case 2339: case 2551:
-        memberProblem(findings, node, message);
+        memberProblem(findings, node, message, owns);
         break;
       case 2305: case 2459: case 2460: case 2614: case 2724: case 1192:
         findings.report("project.export", node, "The resolved module does not export this name.");

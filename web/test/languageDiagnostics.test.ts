@@ -120,6 +120,57 @@ describe("scopes and contracts", () => {
     expect(inspect("start();", "property").find(p => p.id === "js.name")?.fixes).toBeUndefined();
   });
 
+  it("distinguishes namespace exports from the members of values declared in project files", () => {
+    const facts = {
+      ...project, modules: [
+        { name: "Caller", path: "source/Panel/Scripts/Caller.hmi.yml", source: "" },
+        { ...project.modules[0]!, source: "export const state = {red: 0};" },
+      ],
+    };
+    const code = [
+      'import * as palette from "Motor";',
+      "export function read() { const colors = {red: 0}; return colors.blue; }",
+      "palette.state.blue;",
+      "palette.missing;",
+    ].join("\n");
+    const issues = inspect(code, "global", facts);
+    const names = (id: string) => issues.filter(issue => issue.id === id).map(p => code.slice(p.from, p.to));
+    expect(names("js.member")).toEqual(["blue", "blue"]);
+    expect(names("project.export")).toEqual(["missing"]);
+  });
+
+  it("recognizes function-owned state initialized in its own body without hiding misspellings", () => {
+    const text = [
+      "export function next() {",
+      "  next.sequence = (next.sequence || 0) + 1;",
+      "  return next.sequence;",
+      "}",
+      "export function other() {",
+      "  { const other = {}; other.sequence = 4; }",
+      "  return other.sequence;",
+      "}",
+      "export function typo() { typo.sequence = 1; return typo.sequnce; }",
+    ].join("\n");
+    const issues = inspect(text, "global");
+    expect(issues.filter(p => p.id === "js.member").map(p => text.slice(p.from, p.to))).toEqual(["sequence", "sequnce"]);
+    expect(issues.some(p => p.id === "project.export")).toBe(false);
+  });
+
+  it("reports Date getters on concatenated text, and accepts those on a Date", () => {
+    const getters = ["getUTCFullYear", "getUTCMonth", "getUTCDate", "getUTCHours", "getUTCMinutes", "getUTCSeconds"];
+    const check = (initializer: string) => {
+      const code = [
+        "export function parts(year, month, day) {",
+        "let value; value = " + initializer + ";",
+        "return [" + getters.map(getter => "value." + getter + "()").join(", ") + "];",
+        "}",
+      ].join("\n");
+      return inspect(code, "global").filter(p => p.id === "js.member").map(p => code.slice(p.from, p.to));
+    };
+    expect(check('year + "-" + month + "-" + day')).toEqual(getters);
+    expect(check("new Date(Date.UTC(year, month, day))")).toEqual([]);
+  });
+
   it("counts concrete reads and writes in the current trigger scope only", () => {
     const has = (body: string, binding: BindingContext) =>
       inspect(body, "property", project, binding).some(p => p.id === "tags.feedback");
