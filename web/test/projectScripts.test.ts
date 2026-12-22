@@ -58,6 +58,10 @@ function authored(operation: ScreenEditOperation, files: ScreenSourceFiles = { s
   return result;
 }
 
+function creation(name: string, source: string): GlobalScriptOperation {
+  return { op: "createGlobalScript", directory: globalsDir.slice(0, -1), name, source };
+}
+
 async function exportedFixture(source: string, runtime: object, imports: Readonly<Record<string, unknown>> = {}):
   Promise<Readonly<Record<string, unknown>>> {
   const program = compileScriptModule(source, (name) => Object.hasOwn(imports, name) ? name : undefined);
@@ -104,11 +108,11 @@ describe("editable project script provenance", () => {
     if (!eventModule) throw new Error("Missing authored event module.");
     const after = await catalog(files, globals);
     const key = "project-script-authored-global-chain";
-    recordAuthoredGlobalScript(key, { [palette]: paletteSource }, start, withPalette);
+    recordAuthoredGlobalScript(key, { [palette]: paletteSource }, start, withPalette, creation("Palette", paletteSource));
     recordAuthoredProjectScript(key, sourcePath, operation, withGlobals, after);
     expect(authorizeProjectScripts(after, key).catalog.modules.size).toBe(0);
 
-    recordAuthoredGlobalScript(key, { [helper]: helperSource }, withPalette, withGlobals);
+    recordAuthoredGlobalScript(key, { [helper]: helperSource }, withPalette, withGlobals, creation("Colors", helperSource));
     const authorized = authorizeProjectScripts(after, key);
     expect(authorized.hasUnapproved).toBe(false);
     expect([...authorized.catalog.globals.keys()]).toEqual(["Palette", "Colors"]);
@@ -142,10 +146,60 @@ describe("editable project script provenance", () => {
     const before = await catalog({ source }, { [path]: captured });
     const after = await catalog({ source }, { [path]: edited });
     const key = "project-script-refuses-authorship-of-imported-code";
-    recordAuthoredGlobalScript(key, { [path]: edited }, before, after);
+    recordAuthoredGlobalScript(key, { [path]: edited }, before, after, {
+      op: "setGlobalScript", path: globalsDir + "Captured.hmi.yml", source: edited,
+    });
     const authorized = authorizeProjectScripts(after, key);
     expect(authorized.hasUnapproved).toBe(true);
     expect(authorized.catalog.globals.size).toBe(0);
+  });
+
+  it("requires a matching Create and proof of absence before crediting a new global module", async () => {
+    const key = "project-script-prove-creation";
+    const path = globalsDir + "Palette.hmi.js";
+    const text = "export function paint() {}";
+    const claimed = { [path]: text };
+    const before = await catalog({ source });
+    const after = await catalog({ source }, claimed);
+    recordAuthoredGlobalScript(key, claimed, before, after);
+    recordAuthoredGlobalScript(key, claimed, before, after, creation("Other", text));
+    recordAuthoredGlobalScript(key, claimed, before, after, {
+      op: "setGlobalScript", path: globalsDir + "Palette.hmi.yml", source: text,
+    });
+    expect(authorizeProjectScripts(after, key).catalog.modules.size).toBe(0);
+    recordAuthoredGlobalScript(key, claimed, before, after, creation("Palette", text));
+    expect(authorizeProjectScripts(after, key).catalog.modules.has(path)).toBe(true);
+  });
+
+  it.each(["file", "bundle"])("does not grant authorship after shortening a source omitted at the %s limit", async limit => {
+    const key = "project-script-omitted-" + limit;
+    const path = globalsDir + "Captured.hmi.js";
+    const text = "export function paint() {}";
+    const size = 16 * 1024 * 1024;
+    const filler = "/*" + " ".repeat(size - 4) + "*/";
+    const extra: Record<string, string> = {};
+    if (limit === "bundle") {
+      for (let i = 0; i < 4; i++) extra[globalsDir + "First" + i + ".hmi.js"] = filler;
+    }
+    const before = await catalog({ source }, { ...extra, [path]: limit === "bundle" ? text : filler + " " });
+    expect(before.modules.has(path)).toBe(false);
+    expect(before.diagnostics).toContainEqual(expect.objectContaining({ code: "unreadable-script-source", path }));
+    const claimed = { [path]: text };
+    const after = await catalog({ source }, claimed);
+    recordAuthoredGlobalScript(key, claimed, before, after, {
+      op: "setGlobalScript", path: globalsDir + "Captured.hmi.yml", source: text,
+    });
+    recordAuthoredGlobalScript(key, claimed, before, after, creation("Captured", text));
+    expect(authorizeProjectScripts(after, key).catalog.modules.size).toBe(0);
+  });
+
+  it("does not credit a previously omitted screen companion as a new handler", async () => {
+    const key = "project-script-omitted-companion";
+    const before = await catalog({ source, eventModule: " ".repeat(16 * 1024 * 1024 + 1) });
+    const after = await catalog(authored(setTag));
+    expect(before.modules.has(eventPath)).toBe(false);
+    recordAuthoredProjectScript(key, sourcePath, setTag, before, after);
+    expect(authorizeProjectScripts(after, key).catalog.modules.size).toBe(0);
   });
 
   it("retains exact app authorship through a global function rename and a local module rename", async () => {
@@ -156,7 +210,7 @@ describe("editable project script provenance", () => {
     const key = "project-script-authored-rename";
     const start = await catalog({ source });
     const withGlobal = await catalog({ source }, data);
-    recordAuthoredGlobalScript(key, { [js]: palette }, start, withGlobal);
+    recordAuthoredGlobalScript(key, { [js]: palette }, start, withGlobal, creation("Palette", palette));
     const operation = { ...setTag, action: { kind: "script" as const, script: "palette.paint();",
       imports: [{ alias: "palette", module: "Palette" }] } };
     const files = authored(operation);

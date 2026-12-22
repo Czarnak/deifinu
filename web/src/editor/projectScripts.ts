@@ -126,6 +126,14 @@ function matchesRevision(record: AuthoredRevision, module: ScriptModule, moduleN
     && record.moduleKind === module.kind && record.source === module.source && record.moduleName === moduleName;
 }
 
+// A source missing from the simulator can still be present on disk or in the retained bundle.
+function absentBefore(catalog: ScriptCatalog, ...paths: string[]): boolean {
+  if (!catalog.retainedPaths) return false;
+  const targets = new Set(paths.map(path => path.toLowerCase()));
+  for (const path of catalog.retainedPaths) if (targets.has(path.toLowerCase())) return false;
+  return true;
+}
+
 function parsedModule(source: string): Program | undefined {
   try { return parse(source, { ecmaVersion: "latest", sourceType: "module" }); }
   catch { return undefined; }
@@ -217,7 +225,7 @@ export function recordAuthoredProjectScript(
     previous.source === binding.source)) return;
   const module = bindingModule(after, scripts, binding);
   const prior = module ? before.modules.get(module.id) : undefined;
-  if (!module || prior?.functions.has(binding.functionName)) return;
+  if (!module || prior?.functions.has(binding.functionName) || (!prior && !absentBefore(before, module.path))) return;
   const declaration = exactExport(binding.source, binding.functionName);
   if (!declaration) return;
   const savedBody = binding.source.slice(declaration.body.start + 1, declaration.body.end - 1);
@@ -262,7 +270,10 @@ export function recordAuthoredGlobalScript(recoveryKey: string, claimedSources: 
     const moved = operation?.op === "renameGlobalScript" && moduleName === operation.name && oldModule &&
       module.path === operation.path.slice(0, operation.path.lastIndexOf("/") + 1) + `${operation.name}.hmi.js` ? oldModule : undefined;
     const prior = moved?.[1] ?? before.modules.get(module.id);
-    if ((!moved && prior?.source === module.source) || (!prior && renaming) ||
+    if (!prior && (operation?.op !== "createGlobalScript" || operation.name !== moduleName ||
+      module.path !== `${operation.directory}/${operation.name}.hmi.js` ||
+      !absentBefore(before, module.path, `${operation.directory}/${operation.name}.hmi.yml`))) continue;
+    if ((!moved && prior?.source === module.source) ||
       (prior && !authored.revisions.some((record) => matchesRevision(record, prior, moved?.[0] ?? moduleName)))) continue;
     if (!revisions.some((record) => matchesRevision(record, module, moduleName))) {
       revisions.push({ moduleId: module.id, modulePath: module.path, moduleKind: "global", moduleName, source: module.source });

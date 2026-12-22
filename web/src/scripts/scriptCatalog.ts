@@ -70,6 +70,8 @@ export interface ScriptDiagnostic extends BundleSourceDiagnostic {
 }
 
 export interface ScriptCatalog {
+  /** Source paths known before simulator size limits, read errors and parsing excluded entries. */
+  retainedPaths?: ReadonlySet<string>;
   screens: ReadonlyMap<string, ScreenScripts>;
   faceplates: ReadonlyMap<string, FaceplateScripts>;
   globals: ReadonlyMap<string, ScriptModule>;
@@ -425,7 +427,8 @@ export async function readScriptCatalog(manifest: Bundle, screens: readonly Scre
       }
     }
   }
-  const catalog = { screens: byScreen, faceplates: byFaceplate, globals, modules, diagnostics };
+  const retainedPaths = new Set([...entries.keys(), ...(manifest.contents.sources ?? []), ...(manifest.contents.resources ?? [])]);
+  const catalog = { screens: byScreen, faceplates: byFaceplate, globals, modules, diagnostics, retainedPaths };
   const roleNames = new Set<string>();
   for (const { api } of modules.values()) {
     for (const report of api) {
