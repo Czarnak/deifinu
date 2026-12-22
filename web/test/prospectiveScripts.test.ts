@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { OpenedBundle } from "../src/bundle";
 import { editGlobalScripts } from "../src/editor/globalScriptEdits";
+import { projectVciScreen } from "../src/editor/projection";
 import { editScreen } from "../src/editor/screenEdits";
 import { checkSyntax, type SyntaxInput } from "../src/language/syntax";
+import { currentScriptReference } from "../src/scriptEditing/localScriptSeed";
 
 const yaml = [
   "#Version: 2.0", "Screens:", "  Pump:", "    ObjectType: HmiScreen",
@@ -65,6 +68,33 @@ describe("prospective Unified JavaScript", () => {
     expect(document.handler).toBe("Deifinu_Visible_Trigger_3");
     expect(checkSyntax(input).signature).toContain("(item, triggerDataSet)");
     expect(checkSyntax({ ...event, binding: "InputFinished" }).signature).toContain("(item, value)");
+  });
+
+  it("reuses a unique trigger identified by Property even when its Dynamics key differs", () => {
+    const text = "return true;";
+    const batch = { screen: "Pump", operations: [
+      { op: "setPropertyScript" as const, item: "Target", property: "Visible", script: text },
+    ] };
+    const first = editScreen({ source: yaml, batch });
+    const retained = first.triggerModule!;
+    const source = first.source.replace("Visible:", "Dynamic_0:");
+    expect(source).toContain("Dynamic_0:");
+    const target = { kind: "property" as const, binding: "Visible", layer: "Layer_0", item: "Target", sourcePath: property.path };
+    const reference = (source: string) => {
+      const screen = projectVciScreen({ sourcePath: property.path, source, companions: { triggerModule: true } });
+      return currentScriptReference({ screens: [screen] } as OpenedBundle, target);
+    };
+    const current = reference(source);
+    expect(current).toBe("VirtualTriggerModule.Deifinu_Visible_Trigger_1");
+    const document = documentFor({ ...property, text, original: text, current: current!, retained, yaml: source });
+    const applied = editScreen({ source, triggerModule: retained, batch });
+    expect(applied.diagnostics).toEqual([]);
+    expect(document.source).toBe(retained);
+    expect(document.source).toBe(applied.triggerModule);
+    const duplicate = source.replace(/^( +)Dynamic_0:/mu, "$1Visible: {}\r\n$1Dynamic_0:");
+    expect(reference(duplicate)).toBeUndefined();
+    expect(editScreen({ source: duplicate, triggerModule: retained, batch }).diagnostics)
+      .toMatchObject([{ code: "ambiguous_binding" }]);
   });
 
   it("maps both sides of the hidden global marker and keeps a module without exports isolated", () => {

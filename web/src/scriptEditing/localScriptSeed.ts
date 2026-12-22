@@ -2,7 +2,7 @@ import { parse } from "acorn";
 import type { OpenedBundle } from "../bundle";
 import { projectObjects, type EditorObject } from "../components/ProjectObjectTools";
 import { getItemDescription } from "../editor/catalogue";
-import { supportsPropertyScript } from "../editor/itemPropertyScripts";
+import { supportsPropertyScript, targetsProperty } from "../editor/itemPropertyScripts";
 import { itemEventParameters, readEventExport, type ReadyEventAction } from "../editor/objectEvents";
 import { propertyParameters } from "../editor/scriptAssembly";
 import { visibleScriptBody } from "../editor/scriptSource";
@@ -69,7 +69,9 @@ export function currentScriptReference(bundle: OpenedBundle, target: LocalTarget
     return handler?.ESOrigin === undefined ? stringValue(handler?.Script) : undefined;
   }
   const dynamics = record(object.node.properties.Dynamics);
-  return stringValue(record(dynamics?.[target.binding])?.Script);
+  const matches = Object.entries(dynamics ?? {}).filter(([key, value]) =>
+    targetsProperty(target.binding, key, record(value)?.Property));
+  return matches.length === 1 ? stringValue(record(matches[0]![1])?.Script) : undefined;
 }
 
 function capturedEvent(bundle: OpenedBundle, object: EditorObject, event: string, programs: ScreenScripts | undefined) {

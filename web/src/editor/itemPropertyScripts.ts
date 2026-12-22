@@ -46,9 +46,13 @@ function propertyMap(parent: YAMLMap, key: string, property: string): YAMLMap | 
   return map;
 }
 
+export function targetsProperty(property: string, key: unknown, declared: unknown): boolean {
+  return key === property || declared === property;
+}
+
 function existingScript(dynamics: YAMLMap | undefined, property: string): YAMLMap | undefined {
-  const matches = dynamics?.items.filter(({ key, value }) =>
-    (isScalar(key) && key.value === property) || (isMap(value) && value.get("Property") === property)) ?? [];
+  const matches = dynamics?.items.filter(({ key, value }) => targetsProperty(property,
+    isScalar(key) ? key.value : undefined, isMap(value) ? value.get("Property") : undefined)) ?? [];
   if (matches.length > 1) reject("ambiguous_binding", "Several dynamics target this property.", property);
   if (!matches.length) return undefined;
   const candidate = matches[0]?.value;
