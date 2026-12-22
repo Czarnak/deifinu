@@ -76,6 +76,7 @@ export interface Destination {
   to: number;
   detail?: string;
   preview?: string;
+  readOnly?: boolean;
   resource?: "tag" | "screen" | "item";
 }
 export type Query = "complete" | "hover" | "signature" | "definition" | "symbols";
