@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Editor;
@@ -20,12 +21,18 @@ internal sealed partial class EditorProjectBridge
     {
         lock (_gate)
         {
-            var current = RequireSession(Parameters(request));
+            var parameters = Parameters(request);
+            var current = RequireSession(parameters);
+            if (parameters.TryGetProperty("force", out var value)
+                && value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw Invalid("The forced version check flag must be a Boolean.");
+            // Apply and Create need authoritative data even before the watcher delivers an event.
+            var force = value.ValueKind == JsonValueKind.True;
             var watch = _watch!;
             var revision = watch.Revision;
-            if (!watch.IsQuiet)
+            if (!force && !watch.IsQuiet)
                 return null;
-            if (revision == _checkedRevision)
+            if (!force && revision == _checkedRevision)
                 return _refreshCandidate is { } pending ? Describe(pending) : null;
 
             EditorProjectSnapshot latest;
@@ -35,14 +42,20 @@ internal sealed partial class EditorProjectBridge
             }
             catch (IOException exception) when (IsProjectLocked(exception))
             {
-                // A CLI transaction is still publishing. Keep the revision pending.
+                // Polls can wait. A submission must not treat a busy writer as an unchanged project.
+                if (force)
+                    throw StaleCandidate();
                 return null;
             }
 
             _checkedRevision = revision;
             var previous = _refreshCandidate ?? current;
             if (SameFiles(previous.Snapshot, latest))
+            {
+                if (force && _refreshCandidate is null && revision != watch.Revision)
+                    throw StaleCandidate();
                 return _refreshCandidate is { } unchanged ? Describe(unchanged) : null;
+            }
 
             _refreshCandidate = new Session(Guid.NewGuid(), current.RecoveryKey, latest);
             return Describe(_refreshCandidate);

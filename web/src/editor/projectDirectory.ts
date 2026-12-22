@@ -45,6 +45,10 @@ async function assertNativeLockReadable(root: FileSystemDirectoryHandle): Promis
   }
 }
 
+function fileReader(file: File): ProjectFile["readBytes"] {
+  return async () => new Uint8Array(await file.arrayBuffer());
+}
+
 /** Snapshot all project files so a later compare includes resources as well as edited source. */
 export async function readProjectDirectory(root: FileSystemDirectoryHandle): Promise<ProjectFile[]> {
   await assertNativeLockReadable(root);
@@ -64,8 +68,14 @@ export async function readProjectDirectory(root: FileSystemDirectoryHandle): Pro
         await visit(handle, `${path}/`);
       } else {
         const file = await handle.getFile();
-        const readBytes = async () => new Uint8Array(await file.arrayBuffer());
-        files.push({ path, version: await projectVersion(await readBytes()), size: file.size, readBytes });
+        const read = fileReader(file);
+        const bytes = await read();
+        // A browser File can become unreadable on replacement. Retain the text needed to
+        // rebase edits, keeping binary assets and the original TIA baseline file-backed.
+        const editable = path === manifestPath || path === metadataPath ||
+          /^(?:source\/.+\.(?:yml|js)|screens\/.+\.json)$/iu.test(path);
+        files.push({ path, version: await projectVersion(bytes), size: file.size,
+          readBytes: editable ? () => Promise.resolve(bytes) : read });
       }
     }
   }
