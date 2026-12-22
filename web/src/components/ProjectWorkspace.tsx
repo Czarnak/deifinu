@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { entriesFromFileList, readBundle } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
 import { createNativeProject, pickNativeProject } from "../editor/nativeProject";
@@ -23,6 +23,9 @@ import { recordAuthoredGlobalScript } from "../editor/projectScripts";
 import type { OpenedBundle } from "../bundle";
 import { ScriptContext, ScriptDraftBook, type ScriptDraft, type ScriptWorkspace } from "../scriptEditing/drafts";
 import { ScriptExpansion, ScriptResolution, type Destination } from "../scriptEditing/ScriptDialogs";
+import { LanguageHost } from "../scriptEditing/LanguageTools";
+import { LanguageSession, type Location } from "../scriptEditing/languageSession";
+import { resourceJump, type ResourceJump } from "../scriptEditing/resourceNavigation";
 import { currentSeed, planSubmission } from "../scriptEditing/submission";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { errorMessage } from "../errorMessage";
@@ -165,6 +168,11 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const [liveLink, setLiveLink] = useState<LiveLinkState>("off");
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
   const [book] = useState(() => new ScriptDraftBook());
+  const [language] = useState(() => new LanguageSession(book));
+  const [resource, setResource] = useState<{ jump: ResourceJump; back: Location }>();
+  const languageBundle = project?.preview.status === "ready" ? project.preview.bundle : undefined;
+  useLayoutEffect(() => language.start(), [language]);
+  useLayoutEffect(() => language.update(languageBundle), [language, languageBundle]);
   const [moduleKey, selectModule] = useState("");
   const [expanded, setExpanded] = useState("");
   const [destination, setDestination] = useState<Destination | null>(null);
@@ -341,6 +349,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   ): Promise<OpenProject> {
     const rendered = await preview(current.snapshot, changes);
     if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
+    if (rendered.status !== "ready") throw new Error("The project preview is unavailable. Your changes are intact.");
     await beforeCommit?.(rendered.bundle);
     let draftId: string | null = null;
     if (changes.length > 0) {
@@ -607,6 +616,17 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     }
   }
 
+  function openDocument(id: string) {
+    setResource(undefined);
+    const draft = book.get(id);
+    if (draft) showDraft(draft);
+    else {
+      setExpanded("");
+      selectModule(id);
+      setPanel("scripts");
+    }
+  }
+
   function discardScript(draft: ScriptDraft, confirm = true) {
     if (confirm && draft.dirty && !window.confirm(`Discard your unapplied edits to ${draft.label}?`)) return;
     if (draft.target.kind === "new" && moduleKey === draft.id) selectModule("");
@@ -702,6 +722,16 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const projectName = project?.preview.status === "ready" ? project.preview.bundle.manifest.name : project?.snapshot.name;
 
   return (
+    <LanguageHost.Provider value={{ session: language, open: openDocument, openResource(draft, target, back) {
+      if (!languageBundle || !project || blocked) return false;
+      const jump = resourceJump(languageBundle, draft, target);
+      if (!jump || (jump.panel === "edit" && !editorWide)) return false;
+      setExpanded("");
+      setPanel(jump.panel);
+      if (jump.viewPath) setProject({ ...project, selected: jump.viewPath });
+      setResource({ jump, back });
+      return true;
+    } }}>
     <ScriptContext.Provider value={scripts}>
     <section ref={workspace} aria-labelledby="editor-heading" className="project-workspace" onPointerDownCapture={(event) => {
       if (event.target instanceof Element && event.target.closest(".project-canvas")) canvasPointer.current = event.pointerId;
@@ -727,6 +757,11 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             Back to viewer
           </button>
           <h2 id="editor-heading">{project ? projectName : "Screen editor"}</h2>
+          {resource && book.get(resource.back.id) && <button type="button" className="btn-secondary"
+            disabled={busy} onClick={() => {
+              language.reveal(resource.back);
+              openDocument(resource.back.id);
+            }}>Back to script</button>}
           {project && dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
           {project && hasSessions && (
             <button type="button" ref={draftButton} className="btn-secondary" disabled={busy}
@@ -871,7 +906,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             <ProjectGlobalScripts snapshot={project.snapshot} changes={project.changes} busy={blocked}
               onApply={(operation, done) => editGlobalScript(project, operation, done)} />
           ) : panel === "tags" && project.preview.status === "ready" && !project.recovery ? (
-            <ProjectInternalTags snapshot={project.snapshot} changes={project.changes} busy={blocked}
+            <ProjectInternalTags resourceJump={resource?.jump} snapshot={project.snapshot} changes={project.changes} busy={blocked}
               onApply={(operation, done) => editInternalTags(project, operation, done)} />
           ) : panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectProblems bundle={project.preview.bundle} />
@@ -879,7 +914,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             <ProjectImportPanel transport={transport} bundle={project.preview.bundle} snapshot={project.snapshot}
               unsaved={unsaved} busy={blocked} run={run} />
           ) : editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery ? (
-            <ProjectScreenEditor bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
+            <ProjectScreenEditor resourceJump={resource?.jump} bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
               selected={project.selected} disabled={blocked} external={project.external?.external}
               onSelect={(selected) => setProject({ ...project, selected })}
               onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
@@ -948,5 +983,6 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
         onContinue={action => finish(destination, action)} />}
     </section>
     </ScriptContext.Provider>
+    </LanguageHost.Provider>
   );
 }

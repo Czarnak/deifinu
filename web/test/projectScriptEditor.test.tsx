@@ -10,9 +10,20 @@ import type { EventScriptImport } from "../src/editor/objectEditOperations";
 import type { ScreenNode, ScreenView } from "../src/generated/types";
 import type { LocalTarget, ScriptSeed } from "../src/scriptEditing/drafts";
 import { localScriptSeed } from "../src/scriptEditing/localScriptSeed";
+import { checkSyntax } from "../src/language/syntax";
 
 // Keep the event mode transitions under test independent of the CodeMirror DOM and project persistence.
 const controls = vi.hoisted(() => ({ apply: vi.fn(), expand: vi.fn(), save: vi.fn() }));
+vi.mock("../src/scriptEditing/projectFacts", () => ({ useEventModules: () => ["Logic"] }));
+// Check the same prospective body synchronously in this isolated control fixture.
+// The workspace and production browser tests exercise delivery by the worker.
+vi.mock("../src/scriptEditing/LanguageTools", () => ({
+  useLanguage({ target, text }: { target: LocalTarget; text: string }) {
+    const result = checkSyntax({ ...target, path: target.sourcePath, original: "", text });
+    const blocked = result.problems.length > 0;
+    return { blocked, tools: blocked && <span>Syntax error</span> };
+  },
+}));
 vi.mock("../src/scriptEditing/drafts", () => ({
   useScriptDraft(seed: ScriptSeed) {
     const [value, setValue] = useState({ text: seed.source, imports: [] as readonly EventScriptImport[] });

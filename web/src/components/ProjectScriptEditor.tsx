@@ -1,4 +1,3 @@
-import { parse } from "acorn";
 import { useMemo, useState, type ReactNode } from "react";
 import type { OpenedBundle } from "../bundle";
 import { eventActionBody, itemEventParameters, proposeEventScriptImport, type ReadyEventAction } from "../editor/objectEvents";
@@ -6,7 +5,9 @@ import { findProjectBindingTag, projectBindingTags, type ProjectBindingTag } fro
 import type { ScreenView } from "../generated/types";
 import { integerWidth, isRealType, isTextType, scalarType } from "../render/bindings/scalarValues";
 import { deviceScope } from "../render/bindings/tagValues";
-import { numberValue, record } from "../render/normalize/values";
+import { numberValue } from "../render/normalize/values";
+import { useLanguage } from "../scriptEditing/LanguageTools";
+import { useEventModules } from "../scriptEditing/projectFacts";
 import { useScriptDraft, type LocalTarget } from "../scriptEditing/drafts";
 import { localScript, resolveLocalScript, scriptBindings, type LocalScript } from "../scriptEditing/localScriptSeed";
 import { ScriptCode } from "../scriptEditing/ScriptCode";
@@ -20,25 +21,6 @@ interface ScriptEditorProps {
   screen: ScreenView;
   object: EditorObject;
   disabled: boolean;
-}
-
-function syntaxError(script: string, parameters: string, event: boolean): string | null {
-  const name = "Deifinu_SyntaxCheck";
-  try {
-    const ast = parse(`export ${event ? "async " : ""}function ${name}(${parameters}) {\n${script}\n}`,
-      { ecmaVersion: "latest", sourceType: "module" });
-    const statement = ast.body[0];
-    if (ast.body.length === 1 && statement?.type === "ExportNamedDeclaration" &&
-        statement.declaration?.type === "FunctionDeclaration" && statement.declaration.id?.name === name) return null;
-    return "Enter the statements for a single JavaScript body.";
-  } catch (error) {
-    if (error instanceof RangeError) return "The JavaScript is nested too deeply to check.";
-    if (!(error instanceof SyntaxError)) throw error;
-    const location = record(record(error)?.loc);
-    const message = error.message.replace(/\s*\(\d+:\d+\)$/u, "");
-    return typeof location?.line === "number" && typeof location.column === "number"
-      ? `Line ${Math.max(1, location.line - 1)}, column ${location.column + 1} · ${message}` : message;
-  }
 }
 
 function knownScreens(bundle: OpenedBundle, screen: ScreenView): string[] {
@@ -77,10 +59,7 @@ function EventImports({ bundle, script, controls, disabled }: {
   bundle: OpenedBundle; script: LocalScript; controls: DraftControls; disabled: boolean;
 }) {
   const { draft: { imports, text }, change } = controls;
-  const device = deviceScope(script.target.sourcePath, "screens");
-  const modules = useMemo(() => [...bundle.scriptCatalog.globals]
-    .filter(([, module]) => deviceScope(module.path, "scripts") === device)
-    .map(([name]) => name).sort(), [bundle, device]);
+  const modules = useEventModules(bundle, script.target.sourcePath);
 
   function addImport(name: string) {
     if (!modules.includes(name) || imports.some(({ module }) => module === name)) return;
@@ -129,9 +108,8 @@ function ScriptBody({ bundle, script, controls, disabled, onCollapse, children }
   const { target, parameters, capturedParameters, seed } = script;
   const event = target.kind === "event";
   const label = event ? "Event JavaScript" : "Property JavaScript";
-  const error = useMemo(() => parameters && draft.text.trim() ? syntaxError(draft.text, parameters, event) : null,
-    [draft.text, parameters, event]);
-  const canApply = !disabled && !draft.conflict && Boolean(parameters && draft.text.trim() && !error &&
+  const language = useLanguage(draft, (!expanded || Boolean(onCollapse)) && !seed.readOnly);
+  const canApply = !disabled && !draft.conflict && Boolean(parameters && draft.text.trim() && !language.blocked &&
     (draft.dirty || script.action));
 
   function submit() {
@@ -147,8 +125,8 @@ function ScriptBody({ bundle, script, controls, disabled, onCollapse, children }
             aria-haspopup="dialog" onClick={expand}>Expand</button>
         </div>
       )}
-      <p className="project-script-editor__signature">
-        <code>({parameters ?? capturedParameters ?? "unknown"})</code>
+      <p className="project-script-editor__signature language-signature">
+        <code>{language.signature ?? "(" + (parameters ?? capturedParameters ?? "unknown") + ")"}</code>
         <span>{expectedResult(target)}</span>
       </p>
       {parameters && capturedParameters !== undefined && capturedParameters !== parameters && (
@@ -156,19 +134,12 @@ function ScriptBody({ bundle, script, controls, disabled, onCollapse, children }
       )}
       {(!expanded || onCollapse) && (
         <div className="project-script-editor__code">
-          <ScriptCode session={draft.history} value={draft.text} label={label}
+          <ScriptCode session={draft.history} value={draft.text} label={label} assistance={language.assistance}
             readOnly={seed.readOnly} autoFocus={Boolean(onCollapse)}
             onChange={(text) => change({ text })} onApply={submit} onSave={save} {...(onCollapse && { onEscape: onCollapse })} />
         </div>
       )}
-      {error ? (
-        <details className="project-script-editor__error project-script-editor__feedback" open>
-          <summary>Syntax error</summary>
-          <p role="status">{error}</p>
-        </details>
-      ) : parameters && draft.text.trim() && !seed.readOnly ? (
-        <span className="project-script-editor__feedback muted" role="status">Syntax valid</span>
-      ) : null}
+      {language.tools}
       {event && (parameters || draft.imports.length > 0) && (
         <EventImports bundle={bundle} script={script} controls={controls} disabled={disabled} />
       )}

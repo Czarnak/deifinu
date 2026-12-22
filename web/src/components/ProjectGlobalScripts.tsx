@@ -4,6 +4,7 @@ import { inspectProjectGlobalScripts } from "../editor/projectContentEdits";
 import { projectEntries, type ProjectChange, type ProjectSnapshot } from "../editor/projectFiles";
 import { errorMessage } from "../errorMessage";
 import { ScriptCode } from "../scriptEditing/ScriptCode";
+import { useLanguage, useReports } from "../scriptEditing/LanguageTools";
 import { useScriptDraft, useScripts, useWorkspace, type ScriptDraft, type ScriptSeed } from "../scriptEditing/drafts";
 import { CodeIcon, PlusIcon } from "./Icons";
 import "./projectGlobalScripts.css";
@@ -121,7 +122,8 @@ function ModuleEditor({ entry, inventory, busy, guarded, onApply, onSelect }: {
   const creating = seed.target.kind === "new";
   const directoriesId = useId();
   const metadata = useRef<HTMLFormElement>(null);
-  const canApply = !busy && !draft.conflict && !seed.readOnly && (creating || draft.dirty);
+  const language = useLanguage(draft, !seed.readOnly);
+  const canApply = !busy && !draft.conflict && !seed.readOnly && !language.blocked && (creating || draft.dirty);
   function submit() {
     if (!canApply || (creating && !metadata.current?.reportValidity())) return;
     apply();
@@ -167,9 +169,10 @@ function ModuleEditor({ entry, inventory, busy, guarded, onApply, onSelect }: {
           <button type="button" className="btn-secondary" disabled={busy} onClick={reconcile}>Keep my draft</button>
         </details>
       )}
-      <ScriptCode session={draft.history} value={draft.text} label="JavaScript module"
+      <ScriptCode session={draft.history} value={draft.text} label="JavaScript module" assistance={language.assistance}
         onChange={(text) => change({ text })} onApply={submit} onSave={save}
         readOnly={seed.readOnly} autoFocus={!creating} />
+      {language.tools}
       <div className="project-global-scripts__footer">
         {draft.error ? <span role="alert">{draft.error}</span> : (
           <span role="status">{draft.message || (draft.dirty ? "Unapplied changes" : creating ? "New module" : "No changes")}</span>
@@ -189,6 +192,7 @@ function Modules({ inventory, busy, onApply, onSelect }: {
   inventory: Inventory; busy: boolean; onApply: Apply; onSelect: SelectScript;
 }) {
   const { selected, select, drafts } = useScripts();
+  const reports = useReports();
   const [query, setQuery] = useState("");
   const activeButton = useRef<HTMLButtonElement>(null);
   const entries = moduleEntries(inventory, drafts, selected);
@@ -218,6 +222,7 @@ function Modules({ inventory, busy, onApply, onSelect }: {
         <ul>
           {visible.map(({ key, name, directory, dirty }, index) => {
             const title = name.trim() || `Untitled module ${index + 1}`;
+            const errors = reports.get(key)?.problems.filter(p => p.severity === "error").length;
             const folder = directory.replace(/^source\//u, "");
             return (
               <li key={key}>
@@ -226,7 +231,8 @@ function Modules({ inventory, busy, onApply, onSelect }: {
                   aria-label={`${title}, ${folder}${dirty ? ", unapplied changes" : ""}`}
                   title={`${folder}/${title}`} disabled={busy} onClick={() => onSelect(key, [])}>
                   <CodeIcon size={16} />
-                  <span>{title}<small>{folder || "Select a directory"}</small></span>
+                  <span>{title}{Boolean(errors) && <span className="language-count"> · {errors} errors</span>}
+                    <small>{folder || "Select a directory"}</small></span>
                   {dirty && <span className="project-global-scripts__dot" aria-hidden="true" />}
                 </button>
               </li>
@@ -268,6 +274,9 @@ export function ProjectGlobalScripts({ snapshot, changes, busy, onApply }: {
         <Modules inventory={inventory} busy={busy} onApply={onApply}
           onSelect={(key, warnings) => { setNotices(warnings); select(key); }} />
       ) : <p role="status">Loading global scripts…</p>}
+      {Boolean(inventory?.unavailable.length) && <p role="status">
+        Cannot read {inventory?.unavailable.length} retained files. Those modules are unavailable for editing.
+      </p>}
       {notices.length > 0 && (
         <section aria-label="Script edit warnings" role="status">
           <ul>{notices.map(({ message, path }, index) => <li key={index}>{path ? `${path} — ${message}` : message}</li>)}</ul>
