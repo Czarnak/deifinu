@@ -1,10 +1,11 @@
 import { parse } from "acorn";
 import { isMap, isScalar, type YAMLMap } from "yaml";
+import { scopes } from "../scripts/scriptIsolation";
 import { getItemDescription } from "./catalogue";
 import { eventActionBody } from "./eventActions";
 import type { EventAction, EventScriptImport } from "./objectEditOperations";
 import {
-  assembleHandler, AssemblyError, itemEventParameters, namespaceImports, usedIdentifiers, validateHandler,
+  assembleHandler, AssemblyError, itemEventParameters, namespaceImports, readIsolatedHandler, usedIdentifiers, validateHandler,
 } from "./scriptAssembly";
 import { matchingScriptExport } from "./scriptSource";
 import { entry, mapAt, reject, scalarAt, StructuralYaml } from "./structuralYaml";
@@ -23,24 +24,31 @@ function readModule(source: string) {
 }
 
 export function proposeEventScriptImport(
-  module: string, moduleSource: string, body: string, pending: readonly EventScriptImport[],
-): EventScriptImport {
-  const base = `module_${module.replace(/[^\p{ID_Continue}$]/gu, "_")}`;
-  const used = new Set(pending.map(({ alias }) => alias));
+  module: string, moduleSource: string, body: string, pending: readonly EventScriptImport[], binding: string,
+): EventScriptImport | undefined {
+  if (pending.some((entry) => entry.module === module)) return undefined;
   try {
-    const program = parse(moduleSource, { ecmaVersion: "latest", sourceType: "module" });
-    const retained = namespaceImports(program).find((candidate) => candidate.module === module);
+    const assembled = assembleHandler({ kind: "event", binding, retained: moduleSource, body, imports: pending, yaml: "" });
+    const draft = readIsolatedHandler(assembled);
+    // The picker has no insertion position. Require the alias to resolve throughout the handler.
+    const locals = new Set<string>();
+    for (const names of scopes(draft).namesByScope.values()) {
+      for (const name of names) locals.add(name);
+    }
+    const retained = namespaceImports(assembled.program).find((candidate) =>
+      candidate.module === module && !locals.has(candidate.alias));
     if (retained) return retained;
-    for (const identifier of usedIdentifiers(program)) used.add(identifier);
-  } catch { /* The edit checks the exact source before applying. */ }
-  try {
-    const draft = parse(`async function eventBody(item, x, y, modifiers, trigger) {\n${body}\n}`,
-      { ecmaVersion: "latest", sourceType: "module" });
-    for (const identifier of usedIdentifiers(draft)) used.add(identifier);
-  } catch { /* The draft can be incomplete while choosing imports. */ }
-  let alias = base;
-  for (let index = 2; used.has(alias); index++) alias = `${base}_${index}`;
-  return { module, alias };
+    const used = usedIdentifiers(draft);
+    const base = `module_${module.replace(/[^\p{ID_Continue}$]/gu, "_")}`;
+    let alias = base;
+    for (let index = 2; assembled.moduleIdentifiers.has(alias) || locals.has(alias) || used.has(alias); index++) {
+      alias = `${base}_${index}`;
+    }
+    return { module, alias };
+  } catch (error) {
+    if (error instanceof AssemblyError || error instanceof RangeError) return undefined;
+    throw error;
+  }
 }
 
 export function writeItemEvent(

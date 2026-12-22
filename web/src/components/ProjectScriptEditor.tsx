@@ -60,15 +60,23 @@ function EventImports({ bundle, script, controls, disabled }: {
 }) {
   const { draft: { imports, text }, change } = controls;
   const modules = useEventModules(bundle, script.target.sourcePath);
+  const [unverified, setUnverified] = useState<string>();
 
   function addImport(name: string) {
     if (!modules.includes(name) || imports.some(({ module }) => module === name)) return;
-    change({ imports: [...imports, proposeEventScriptImport(name, script.seed.fallbackSource ?? "", text, imports)] });
+    const entry = proposeEventScriptImport(name, script.seed.fallbackSource ?? "", text, imports, script.target.binding);
+    if (!entry) {
+      setUnverified(text);
+      return;
+    }
+    setUnverified(undefined);
+    change({ imports: [...imports, entry] });
   }
 
   if (!modules.length && !imports.length) return null;
   return (
     <div className="project-script-editor__imports">
+      {unverified === text && <p role="status">Complete the script before selecting an import. Its alias could not be verified.</p>}
       {modules.length > 0 && (
         <label className="project-script-editor__field">
           <span>Import global script</span>

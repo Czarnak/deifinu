@@ -67,8 +67,39 @@ describe("global script imports on an event", () => {
       batch: { screen: "Pump", operations: [{ op: "setEvent", item: "Main", event: "Tapped", action }] } });
     expect(edited.diagnostics).toMatchObject([{ code: "event_import_alias_conflict" }]);
     expect(edited.eventModule).toBe(previous.eventModule);
-    expect(proposeEventScriptImport("Helpers", 'import * as module_Helpers from "Other";', "", []))
+    expect(proposeEventScriptImport("Helpers", 'import * as module_Helpers from "Other";', "", [], "Tapped"))
       .toEqual({ module: "Helpers", alias: "module_Helpers_2" });
+  });
+
+  it("reuses a namespace reference only when the selected event's parameters allow it", () => {
+    const retained = 'import * as value from "Motor";';
+    expect(proposeEventScriptImport("Motor", retained, "value.notify();", [], "Tapped"))
+      .toEqual({ module: "Motor", alias: "value" });
+    expect(proposeEventScriptImport("Motor", retained, "value.notify();", [], "InputFinished"))
+      .toEqual({ module: "Motor", alias: "module_Motor" });
+    expect(proposeEventScriptImport("Motor", 'import * as item from "Motor";', "", [], "Tapped"))
+      .toEqual({ module: "Motor", alias: "module_Motor" });
+  });
+
+  it("avoids nested bindings, pending aliases and existing body references when offering a fresh alias", () => {
+    const retained = 'import * as motor from "Motor";';
+    const pending = [{ module: "Other", alias: "module_Motor" }];
+    const body = "const run = ({ source: motor }) => motor.notify();\nmodule_Motor_2();";
+    expect(proposeEventScriptImport("Motor", retained, body, pending, "Tapped"))
+      .toEqual({ module: "Motor", alias: "module_Motor_3" });
+    expect(proposeEventScriptImport("Motor", retained + '\nimport * as safe from "Motor";', body, pending, "Tapped"))
+      .toEqual({ module: "Motor", alias: "safe" });
+  });
+
+  it("declines the picker edit if it cannot verify a single complete handler and its imports", () => {
+    const retained = 'import * as motor from "Motor";';
+    for (const body of ["const motor =", "motor.", "}\nfunction other() {"]) {
+      expect(proposeEventScriptImport("Motor", retained, body, [], "Tapped")).toBeUndefined();
+    }
+    expect(proposeEventScriptImport("Motor", "import * as", "", [], "Tapped")).toBeUndefined();
+    expect(proposeEventScriptImport("Motor", retained, "", [], "Unknown")).toBeUndefined();
+    expect(proposeEventScriptImport("Motor", retained, "", [{ module: "Other", alias: "motor" }], "Tapped"))
+      .toBeUndefined();
   });
 });
 

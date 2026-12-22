@@ -126,13 +126,14 @@ export function assembleHandler(input: LocalInput) {
   const start = base + (base && !/[\r\n]$/u.test(base) ? newline : "");
   const source = start + authored;
   return { source, handler, signature, bodyStart: start.length + header.length, authored, newline,
-    headerLength: header.length, program, base };
+    headerLength: header.length, program, base, moduleIdentifiers: identifiers };
 }
 
-/** An isolated handler must own its closing brace. Then check it in the complete module scope. */
-export function validateHandler(assembled: ReturnType<typeof assembleHandler>) {
-  const { authored, headerLength, handler, newline, source, bodyStart } = assembled;
-  const { body } = read(authored, "body", headerLength);
+/** An isolated handler must own its closing brace. */
+export function readIsolatedHandler(assembled: ReturnType<typeof assembleHandler>) {
+  const { authored, headerLength, handler, newline } = assembled;
+  const program = read(authored, "body", headerLength);
+  const { body } = program;
   const statement = body[0];
   if (body.length !== 1 || statement?.type !== "ExportNamedDeclaration" ||
       statement.declaration?.type !== "FunctionDeclaration" || statement.declaration.id?.name !== handler ||
@@ -140,7 +141,12 @@ export function validateHandler(assembled: ReturnType<typeof assembleHandler>) {
     throw new AssemblyError("body", "Supply the JavaScript statements for a single handler body.",
       Math.max(0, (statement?.end ?? 0) - headerLength - 1));
   }
-  read(source, "body", bodyStart);
+  return program;
+}
+
+export function validateHandler(assembled: ReturnType<typeof assembleHandler>) {
+  readIsolatedHandler(assembled);
+  read(assembled.source, "body", assembled.bodyStart);
 }
 
 /** Keep the first export's JSDoc attached when inserting the generated separator. */
