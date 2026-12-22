@@ -18,6 +18,10 @@ Private beta baseline for installation and upgrade acceptance.
 - Align the desktop and web views and synchronize the desktop theme with the embedded viewer.
 - Separate the app's messages from the TIA Portal worker, so later app changes leave the worker untouched. TIA Portal may ask once more whether to allow access.
 
+### Security
+
+- Update YamlDotNet to 18.1.2 to address CVE-2026-142212.
+
 ## [0.1.0-rc.6]
 
 - Private beta candidate for verifying in-app delta updates and full-package fallback from 0.1.0-rc.5.
