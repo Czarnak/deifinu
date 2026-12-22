@@ -76,7 +76,7 @@
   font-weight: 400;
 }
 
-.project-global-scripts__modules .module-separator {
+.project-global-scripts__modules .module-state {
   position: absolute;
   width: 1px;
   height: 1px;

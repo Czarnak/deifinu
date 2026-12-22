@@ -232,11 +232,11 @@ function Modules({ inventory, busy, onApply, onSelect }: {
               <li key={key}>
                 <button type="button" className="btn-ghost" aria-current={active?.key === key || undefined}
                   ref={active?.key === key ? activeButton : undefined}
-                  aria-label={`${title}, ${folder || "Select a directory"}${dirty ? ", unapplied changes" : ""}${errors ? ", " + errors + " errors" : ""}`}
                   title={`${folder}/${title}`} disabled={busy} onClick={() => onSelect(key, [])}>
                   <CodeIcon size={16} />
-                  <span>{title}<small><span className="module-separator">, </span>{folder || "Select a directory"}</small>
+                  <span><span className="module-name">{title}</span> <small>{folder || "Select a directory"}</small>
                     {Boolean(errors) && <span className="language-count">{errors} {errors === 1 ? "error" : "errors"}</span>}
+                    {dirty && <span className="module-state">Unapplied changes</span>}
                   </span>
                   {dirty && <span className="project-global-scripts__dot" aria-hidden="true" />}
                 </button>

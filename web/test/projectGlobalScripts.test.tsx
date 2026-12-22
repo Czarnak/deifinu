@@ -74,7 +74,7 @@ describe("global script workspace", () => {
   }
   function button(label: string) {
     return [...host.querySelectorAll("button")].find((item) =>
-      (item.getAttribute("aria-label") ?? item.textContent.trim()).split(",")[0] === label)!;
+      (item.querySelector(".module-name")?.textContent ?? item.getAttribute("aria-label") ?? item.textContent.trim()) === label)!;
   }
   function click(label: string) {
     act(() => button(label).click());

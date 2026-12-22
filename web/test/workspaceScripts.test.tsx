@@ -126,7 +126,7 @@ describe("ProjectWorkspace script publication", () => {
     enter(source(), second);
     await releaseCreate();
     expect(source().value).toBe(second);
-    expect(host.querySelectorAll('button[aria-label^="Motor,"]')).toHaveLength(1);
+    expect(host.querySelectorAll('button[title$="/Motor"]')).toHaveLength(1);
     expect(button("Apply script").disabled).toBe(false);
     const releaseApply = delayWrite();
     await submit("Apply script", 2);
@@ -176,7 +176,7 @@ describe("ProjectWorkspace script publication", () => {
     checkFresh.mockResolvedValueOnce(incoming);
     await submit("Apply script", 1);
     expect(checkFresh).toHaveBeenCalledTimes(2);
-    expect(host.querySelector('button[aria-label^="Signal,"]')).not.toBeNull();
+    expect(host.querySelector('button[title$="/Signal"]')).not.toBeNull();
     expect(source().value).toContain(second);
     expect(button("Apply script").disabled).toBe(true);
     expect(authorship.recordAuthoredGlobalScript).toHaveBeenCalledTimes(1);
