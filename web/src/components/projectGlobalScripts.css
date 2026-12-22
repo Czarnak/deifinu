@@ -76,6 +76,13 @@
   font-weight: 400;
 }
 
+.project-global-scripts__modules .module-separator {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+
 .project-global-scripts__dot {
   width: 0.5rem;
   height: 0.5rem;

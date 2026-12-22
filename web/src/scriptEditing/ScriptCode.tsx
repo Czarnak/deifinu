@@ -244,10 +244,10 @@ export function ScriptCode({ session, value, label, className, ref, autoFocus, r
           </svg>
           <span>Wrap</span>
         </button>
-        <button type="button" className="btn-ghost script-code__smaller" aria-label="Decrease font size"
+        <button type="button" className="btn-ghost script-code__smaller" aria-label="A− Decrease font size"
           title="Decrease font size (Ctrl+wheel)" disabled={size === minSize} onClick={() => resize(-1)}>A−</button>
         <span aria-live="polite">{size} px</span>
-        <button type="button" className="btn-ghost" aria-label="Increase font size"
+        <button type="button" className="btn-ghost" aria-label="A+ Increase font size"
           title="Increase font size (Ctrl+wheel)" disabled={size === maxSize} onClick={() => resize(1)}>A+</button>
       </div>
       {fallback
