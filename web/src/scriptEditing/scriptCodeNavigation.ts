@@ -20,6 +20,7 @@ export const navigationTools = [
     command("F12", "definition"), command("Alt-F12", "peek"),
     command("Alt-ArrowLeft", "back"), command("Alt-ArrowRight", "forward"),
     command("Mod-g", "line"), command("Mod-Shift-o", "symbols"), command("Mod-p", "modules"),
+    command("Mod-.", "fixes"),
   ])),
   EditorView.domEventHandlers({
     mousedown(event, view) {
