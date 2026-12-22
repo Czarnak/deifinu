@@ -4,6 +4,10 @@ All notable changes to Deifinu are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.1.0-rc.8]
+
+- Private beta candidate for the controlled upgrade from 0.1.0-rc.7 and the clean offline Windows trial. The TIA worker remains at 0.1.4.
+
 ## [0.1.0-rc.7]
 
 Private beta baseline for installation and upgrade acceptance.
