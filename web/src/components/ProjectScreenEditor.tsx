@@ -44,7 +44,6 @@ interface ScreenEditorProps {
   onSelect: (path: string) => void;
   onScreenCommand: (command: ProjectScreenCommand, onDone?: () => void) => void;
   onEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[], onDone?: () => void) => void;
-  onScriptEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[]) => void;
   onPreviewSeries: (target: ScreenSelection, operation: DuplicateSeriesOperation) => Promise<readonly SeriesPreviewRow[]>;
 }
 
@@ -155,7 +154,7 @@ function moveTabFocus(event: KeyboardEvent<HTMLElement>, ids: readonly string[],
 }
 
 export function ProjectScreenEditor({
-  bundle, draftViews, selected, disabled, external, onSelect, onScreenCommand, onEdit, onScriptEdit, onPreviewSeries,
+  bundle, draftViews, selected, disabled, external, onSelect, onScreenCommand, onEdit, onPreviewSeries,
 }: ScreenEditorProps) {
   const [form, setForm] = useState<ScreenForm | null>(null);
   const [leftTab, setLeftTab] = useState<LeftTab>("components");
@@ -311,7 +310,8 @@ export function ProjectScreenEditor({
 
   return (
     <div className="project-editor" onKeyDown={(event) => {
-      if (disabled || (!event.ctrlKey && !event.metaKey) ||
+      if (disabled || event.defaultPrevented || (!event.ctrlKey && !event.metaKey) ||
+          (event.target instanceof Element && event.target.closest(".script-code, [contenteditable=true]")) ||
           event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
           event.target instanceof HTMLSelectElement) return;
       if (event.key.toLowerCase() === "c" && selectedItems.length) {
@@ -758,7 +758,7 @@ export function ProjectScreenEditor({
                 {activeInspectorTab === "events" && object && (
                   <div role="tabpanel" id="inspector-panel-events" aria-labelledby="inspector-tab-events">
                     <ProjectScriptEditor key={`${object.node.id}-script`} bundle={bundle} screen={target.screen} object={object}
-                      disabled={disabled} onEdit={(operations) => onScriptEdit(target, operations)} />
+                      disabled={disabled} />
                   </div>
                 )}
 

@@ -1,8 +1,11 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
 import { inspectProjectGlobalScripts } from "../editor/projectContentEdits";
 import { projectEntries, type ProjectChange, type ProjectSnapshot } from "../editor/projectFiles";
 import { errorMessage } from "../errorMessage";
+import { ScriptCode } from "../scriptEditing/ScriptCode";
+import { useScriptDraft, useScripts, useWorkspace, type ScriptDraft, type ScriptSeed } from "../scriptEditing/drafts";
+import { CodeIcon, PlusIcon } from "./Icons";
 import "./projectGlobalScripts.css";
 
 type Inventory = Awaited<ReturnType<typeof inspectProjectGlobalScripts>>;
@@ -16,44 +19,12 @@ function formText(data: FormData, key: string): string {
   return typeof value === "string" ? value : "";
 }
 
-function CreateScript({ inventory, busy, onApply, onSelect }: {
-  inventory: Inventory; busy: boolean; onApply: Apply; onSelect: SelectScript;
+function ModuleActions({ script, busy, guarded, onApply, onSelect }: {
+  script: Script; busy: boolean; guarded: boolean; onApply: Apply; onSelect: SelectScript;
 }) {
-  const directoriesId = useId();
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const directory = formText(data, "directory").trim();
-    const name = formText(data, "name").trim();
-    const source = formText(data, "source");
-    onApply({ op: "createGlobalScript", directory, name, source }, (notices) =>
-      onSelect(`${directory}/${name}.hmi.yml`, notices));
-  }
-  return (
-    <form className="project-global-scripts__form" onSubmit={submit}>
-      <label>Script name <input name="name" disabled={busy} required /></label>
-      <label>Project directory <input name="directory" list={directoriesId} disabled={busy}
-        defaultValue={inventory.defaultDirectory} placeholder="source/Device/Scripts" required /></label>
-      <datalist id={directoriesId}>
-        {inventory.directories.map((directory) => <option key={directory} value={directory} />)}
-      </datalist>
-      <label>JavaScript module <textarea name="source" className="project-global-scripts__source" spellCheck={false}
-        rows={14} disabled={busy} /></label>
-      <button type="submit" disabled={busy}>Create script</button>
-    </form>
-  );
-}
-
-function EditScript({ script, busy, onApply, onSelect }: {
-  script: Script; busy: boolean; onApply: Apply; onSelect: SelectScript;
-}) {
-  const [source, setSource] = useState(script.source);
-  function saveSource(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    onApply({ op: "setGlobalScript", path: script.path, source }, (notices) => onSelect(script.path, notices));
-  }
   function renameFunction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || guarded) return;
     const data = new FormData(event.currentTarget);
     const from = formText(data, "from");
     const to = formText(data, "to").trim();
@@ -61,47 +32,221 @@ function EditScript({ script, busy, onApply, onSelect }: {
   }
   function renameScript(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || guarded) return;
     const data = new FormData(event.currentTarget);
     const name = formText(data, "name").trim();
     const renamed = script.path.slice(0, script.path.lastIndexOf("/") + 1) + name + ".hmi.yml";
     onApply({ op: "renameGlobalScript", path: script.path, name }, (notices) => onSelect(renamed, notices));
   }
   function deleteScript() {
-    if (!window.confirm(`Delete the local script ${script.name}?`)) return;
+    if (busy || guarded || !window.confirm(`Delete the local script ${script.name}?`)) return;
     onApply({ op: "deleteGlobalScript", path: script.path }, (notices) => onSelect("", notices));
   }
-  const draft = source !== script.source;
+  if (guarded) return <p className="muted">Apply or discard script drafts first. These actions can affect references in other scripts.</p>;
   return (
-    <div className="project-global-scripts__form">
-      <form className="project-global-scripts__form" onSubmit={saveSource}>
-        <label>JavaScript module <textarea className="project-global-scripts__source" spellCheck={false}
-          rows={18} disabled={busy} value={source} onChange={(event) => setSource(event.currentTarget.value)} /></label>
-        <button type="submit" disabled={busy || !draft}>Apply script</button>
-      </form>
+    <>
       {script.functions.length > 0 && (
         <form className="project-actions" onSubmit={renameFunction}>
-          <label>Function <select name="from" disabled={busy || draft}>
+          <label>Function <select name="from" disabled={busy}>
             {script.functions.map((name) => <option key={name}>{name}</option>)}
           </select></label>
-          <label>New function name <input name="to" disabled={busy || draft} required /></label>
-          <button type="submit" disabled={busy || draft}>Rename function</button>
+          <label>New function name <input name="to" disabled={busy} required /></label>
+          <button type="submit" disabled={busy}>Rename function</button>
         </form>
       )}
       {!script.original && (
         <form className="project-actions" onSubmit={renameScript}>
-          <label>New script name <input name="name" disabled={busy || draft} required /></label>
-          <button type="submit" disabled={busy || draft}>Rename script</button>
-          <button type="button" disabled={busy || draft} onClick={deleteScript}>Delete script</button>
+          <label>New script name <input name="name" disabled={busy} required /></label>
+          <button type="submit" disabled={busy}>Rename script</button>
+          <button type="button" className="btn-danger" disabled={busy} onClick={deleteScript}>Delete script</button>
         </form>
       )}
+    </>
+  );
+}
+
+interface ModuleEntry {
+  key: string;
+  name: string;
+  directory: string;
+  dirty: boolean;
+  script?: Script;
+  missing?: ScriptDraft;
+}
+
+function moduleEntries(inventory: Inventory, drafts: readonly ScriptDraft[], selected: string) {
+  const entries = new Map<string, ModuleEntry>();
+  for (const script of inventory.scripts) {
+    const directory = script.path.slice(0, script.path.lastIndexOf("/"));
+    entries.set(script.path, { key: script.path, name: script.name, directory, dirty: false, script });
+  }
+  for (const draft of drafts) {
+    if (draft.target.kind === "global" && draft.dirty) {
+      const key = draft.target.path;
+      const entry = entries.get(key);
+      if (entry) entry.dirty = true;
+      else entries.set(key, { key, name: draft.name, directory: draft.directory, dirty: true, missing: draft });
+    } else if (draft.target.kind === "new" && (draft.dirty || draft.revision > 0)) {
+      const key = draft.target.key;
+      entries.set(key, { key, name: draft.name, directory: draft.directory, dirty: draft.dirty });
+    }
+  }
+  if (!entries.size || (selected.startsWith("new:") && !entries.has(selected))) {
+    const key = selected.startsWith("new:") ? selected : "new:default";
+    entries.set(key, { key, name: "", directory: inventory.defaultDirectory, dirty: false });
+  }
+  return [...entries.values()];
+}
+
+function moduleSeed(entry: ModuleEntry, inventory: Inventory): ScriptSeed {
+  if (entry.missing) return { ...entry.missing, version: "\0missing", readOnly: true };
+  if (!entry.script) return {
+    target: { kind: "new", key: entry.key }, label: "New global script",
+    name: "", directory: inventory.defaultDirectory, source: "", version: "", readOnly: false,
+  };
+  return {
+    target: { kind: "global", path: entry.key },
+    label: `${entry.directory.replace(/^source\//u, "")}/${entry.name}`,
+    name: entry.name, directory: entry.directory,
+    source: entry.script.source, version: entry.script.source, readOnly: false,
+  };
+}
+
+function ModuleEditor({ entry, inventory, busy, guarded, onApply, onSelect }: {
+  entry: ModuleEntry; inventory: Inventory; busy: boolean; guarded: boolean; onApply: Apply; onSelect: SelectScript;
+}) {
+  const { script, missing } = entry;
+  const seed = moduleSeed(entry, inventory);
+  const { draft, change, apply, discard, reconcile, save } = useScriptDraft(seed);
+  const creating = seed.target.kind === "new";
+  const directoriesId = useId();
+  const metadata = useRef<HTMLFormElement>(null);
+  const canApply = !busy && !draft.conflict && !seed.readOnly && (creating || draft.dirty);
+  function submit() {
+    if (!canApply || (creating && !metadata.current?.reportValidity())) return;
+    apply();
+  }
+  return (
+    <div className="project-global-scripts__editor">
+      {creating ? (
+        <form ref={metadata} className="project-global-scripts__metadata" onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}>
+          <label>Script name
+            <input name="name" disabled={busy} required value={draft.name} autoFocus
+              onChange={(event) => change({ name: event.currentTarget.value })} />
+          </label>
+          <label>Project directory
+            <input name="directory" list={directoriesId} disabled={busy} required value={draft.directory}
+              placeholder="source/Device/Scripts" onChange={(event) => change({ directory: event.currentTarget.value })} />
+          </label>
+          <datalist id={directoriesId}>
+            {inventory.directories.map((directory) => <option key={directory} value={directory} />)}
+          </datalist>
+        </form>
+      ) : (
+        <div className="project-global-scripts__header">
+          <code>{script?.scriptPath ?? entry.key}</code>
+          {script && (script.functions.length > 0 || !script.original) && (
+            <details>
+              <summary>Module actions</summary>
+              <ModuleActions script={script} busy={busy} guarded={guarded} onApply={onApply} onSelect={onSelect} />
+            </details>
+          )}
+        </div>
+      )}
+      {missing ? (
+        <p className="project-global-scripts__conflict" role="alert">
+          This module is no longer available. Copy the draft before discarding it.
+        </p>
+      ) : draft.conflict && (
+        <details className="project-global-scripts__conflict">
+          <summary>The module changed. Review the current project source before applying.</summary>
+          <pre tabIndex={0}>{seed.source}</pre>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={reconcile}>Keep my draft</button>
+        </details>
+      )}
+      <ScriptCode session={draft.history} value={draft.text} label="JavaScript module"
+        onChange={(text) => change({ text })} onApply={submit} onSave={save}
+        readOnly={seed.readOnly} autoFocus={!creating} />
+      <div className="project-global-scripts__footer">
+        {draft.error ? <span role="alert">{draft.error}</span> : (
+          <span role="status">{draft.message || (draft.dirty ? "Unapplied changes" : creating ? "New module" : "No changes")}</span>
+        )}
+        {(draft.dirty || (creating && draft.revision > 0)) && (
+          <button type="button" disabled={busy} className="btn-secondary" onClick={discard}>Discard draft</button>
+        )}
+        <button type="button" disabled={!canApply} onClick={submit} title="Ctrl + Enter">
+          {creating ? "Create script" : "Apply script"}
+        </button>
+      </div>
     </div>
+  );
+}
+
+function Modules({ inventory, busy, onApply, onSelect }: {
+  inventory: Inventory; busy: boolean; onApply: Apply; onSelect: SelectScript;
+}) {
+  const { selected, select, drafts } = useScripts();
+  const [query, setQuery] = useState("");
+  const activeButton = useRef<HTMLButtonElement>(null);
+  const entries = moduleEntries(inventory, drafts, selected);
+  const active = entries.find(({ key }) => key === selected) ?? entries[0]!;
+  const pending = entries.filter(({ dirty }) => dirty).length;
+  const filter = query.trim().toLowerCase();
+  const visible = entries.filter(({ name, directory }) => `${directory}/${name}`.toLowerCase().includes(filter));
+  useEffect(() => {
+    if (active.key !== selected) select(active.key);
+  }, [active.key, selected, select]);
+  useEffect(() => {
+    const options = { block: "nearest", inline: "nearest", container: "nearest" } as const;
+    activeButton.current?.scrollIntoView?.(options);
+  }, [active.key]);
+
+  return (
+    <>
+      <nav className="project-global-scripts__modules" aria-label="Global script modules">
+        <h3>Global scripts</h3>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => {
+          setQuery("");
+          const blank = drafts.find((draft) => draft.target.kind === "new" && draft.revision === 0);
+          onSelect(blank?.id ?? `new:${crypto.randomUUID()}`, []);
+        }}><PlusIcon size={15} /> New module</button>
+        <input type="search" aria-label="Filter modules" placeholder="Filter modules" value={query}
+          onChange={(event) => setQuery(event.currentTarget.value)} />
+        <ul>
+          {visible.map(({ key, name, directory, dirty }, index) => {
+            const title = name.trim() || `Untitled module ${index + 1}`;
+            const folder = directory.replace(/^source\//u, "");
+            return (
+              <li key={key}>
+                <button type="button" className="btn-ghost" aria-current={active.key === key || undefined}
+                  ref={active.key === key ? activeButton : undefined}
+                  aria-label={`${title}, ${folder}${dirty ? ", unapplied changes" : ""}`}
+                  title={`${folder}/${title}`} disabled={busy} onClick={() => onSelect(key, [])}>
+                  <CodeIcon size={16} />
+                  <span>{title}<small>{folder || "Select a directory"}</small></span>
+                  {dirty && <span className="project-global-scripts__dot" aria-hidden="true" />}
+                </button>
+              </li>
+            );
+          })}
+          {!visible.length && <li className="muted">No matching modules</li>}
+        </ul>
+        <span className="muted">{pending ? `${pending} ${pending === 1 ? "module" : "modules"} with unapplied changes`
+          : `${entries.length} ${entries.length === 1 ? "module" : "modules"}`}</span>
+      </nav>
+      <ModuleEditor key={active.key} entry={active} inventory={inventory} busy={busy}
+        guarded={drafts.some(({ dirty }) => dirty)} onApply={onApply} onSelect={onSelect} />
+    </>
   );
 }
 
 export function ProjectGlobalScripts({ snapshot, changes, busy, onApply }: {
   snapshot: ProjectSnapshot; changes: readonly ProjectChange[]; busy: boolean; onApply: Apply;
 }) {
-  const [selected, setSelected] = useState("");
+  const { select } = useWorkspace();
   const [notices, setNotices] = useState<readonly ScriptNotice[]>([]);
   const [loaded, setLoaded] = useState<{
     snapshot: ProjectSnapshot; changes: readonly ProjectChange[];
@@ -117,25 +262,11 @@ export function ProjectGlobalScripts({ snapshot, changes, busy, onApply }: {
   }, [snapshot, changes]);
   const current = loaded?.snapshot === snapshot && loaded.changes === changes ? loaded : undefined;
   const inventory = current && "inventory" in current ? current.inventory : undefined;
-  const script = inventory?.scripts.find(({ path }) => path === selected);
-  function select(path: string, messages: readonly ScriptNotice[] = []) {
-    setSelected(path);
-    setNotices(messages);
-  }
   return (
-    <section className="project-global-scripts" aria-labelledby="project-global-scripts-heading">
-      <h3 id="project-global-scripts-heading">Global scripts</h3>
+    <section className="project-global-scripts" aria-label="Global scripts">
       {current && "error" in current ? <p className="alert" role="alert">{current.error}</p> : inventory ? (
-        <>
-          <label className="project-global-scripts__picker">Script <select value={script?.path ?? ""} disabled={busy}
-            onChange={(event) => select(event.currentTarget.value)}>
-            <option value="">New global script</option>
-            {inventory.scripts.map(({ path }) => <option key={path} value={path}>{path.slice("source/".length)}</option>)}
-          </select></label>
-          {script ? <EditScript key={JSON.stringify([script.path, script.source])} script={script} busy={busy}
-            onApply={onApply} onSelect={select} /> : <CreateScript inventory={inventory} busy={busy}
-            onApply={onApply} onSelect={select} />}
-        </>
+        <Modules inventory={inventory} busy={busy} onApply={onApply}
+          onSelect={(key, warnings) => { setNotices(warnings); select(key); }} />
       ) : <p role="status">Loading global scripts…</p>}
       {notices.length > 0 && (
         <section aria-label="Script edit warnings" role="status">
