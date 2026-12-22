@@ -49,6 +49,7 @@ function refreshIsolation(state: IndexHealth, task: Task) {
 // queue without interrupting an unrelated draft or charging it for another stall.
 export class LanguageChannel {
   private worker: Worker | undefined;
+  private acknowledged = false;
   private generation = 0;
   private sequence = 0;
   private disposed = false;
@@ -184,13 +185,19 @@ export class LanguageChannel {
         const index = JSON.stringify([project, revision, device]);
         const overlay = JSON.stringify([index, dependencies, payload.overlays?.map(module => module.source !== undefined)]);
         const request: Request = { ...payload, stamp };
-        if (index === this.index) delete request.facts;
-        if (overlay === this.overlay) delete request.overlays;
-        worker.onerror = event => { event.preventDefault(); cancel(); };
+        if (task.kind === "syntax" || index === this.index) delete request.facts;
+        if (task.kind === "syntax" || overlay === this.overlay) delete request.overlays;
+        worker.onerror = event => {
+          event.preventDefault();
+          // A worker can report a load error asynchronously after its constructor returned.
+          if (!this.acknowledged) started = false;
+          cancel();
+        };
         worker.onmessageerror = cancel;
         worker.onmessage = ({ data }: MessageEvent<Reply>) => {
           if (this.cancel !== cancel || generation !== this.generation || stamp.request !== data?.stamp?.request ||
             generation !== data.stamp.generation || !sameRevision(stamp, data.stamp)) return;
+          this.acknowledged = true;
           if (data.result) {
             if (request.facts) this.index = index;
             if (request.overlays) this.overlay = overlay;
@@ -208,6 +215,7 @@ export class LanguageChannel {
     this.cancel?.();
     this.worker?.terminate();
     this.worker = undefined;
+    this.acknowledged = false;
     this.index = this.overlay = "";
   }
 

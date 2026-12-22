@@ -175,3 +175,19 @@ it("shares the startup budget across drafts and permits a deliberate restart", a
   expect(await restarted.run(task)).toEqual({ problems: [] });
   restarted.channel.dispose();
 });
+
+it("caps asynchronous worker load errors before the first reply per device index", async () => {
+  const create = vi.fn(() => {
+    const worker = { terminate: vi.fn(), postMessage() {
+      worker.onerror?.(new Event("error") as ErrorEvent);
+    } } as unknown as Worker;
+    return Promise.resolve(worker);
+  });
+  const channel = new LanguageChannel(create, 10);
+  expect(await channel.request(task)).toBeUndefined();
+  expect(await channel.request({ ...task, document: "other", draft: 2 })).toBeUndefined();
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(await channel.request({ ...task, device: "b" })).toBeUndefined();
+  expect(create).toHaveBeenCalledTimes(4);
+  channel.dispose();
+});
