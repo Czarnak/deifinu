@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
-import type { OpenedBundle } from "../src/bundle";
+import type { BundleEntry, OpenedBundle } from "../src/bundle";
 import { editGlobalScripts } from "../src/editor/globalScriptEdits";
 import { inspectProjectGlobalScripts, planProjectGlobalScriptEdit } from "../src/editor/projectContentEdits";
 import { projectEntries } from "../src/editor/projectFiles";
 import { projectManifestPath, projectMetadataPath } from "../src/editor/projectScreenLifecycle";
 import { projectVciScreen } from "../src/editor/projection";
 import { checkScriptBytes, MAX_VCI_SOURCE_BYTES } from "../src/editor/sourceBytes";
+import type { Bundle, ScreenView } from "../src/generated/types";
 import { checkSyntax } from "../src/language/syntax";
 import { localScriptSeed } from "../src/scriptEditing/localScriptSeed";
-import { initialDraft, type LocalTarget } from "../src/scriptEditing/scriptDrafts";
+import { initialDraft, ScriptDraftBook, type LocalTarget } from "../src/scriptEditing/scriptDrafts";
 import { planSubmission, syntaxInput } from "../src/scriptEditing/submission";
+import { readScriptCatalog } from "../src/scripts/scriptCatalog";
 
 const sourcePath = "Panel/Screens/Pump.screen.hmi.yml";
 const companion = "source/Panel/Screens/Pump.screen.VirtualEventModule.hmi.js";
@@ -28,12 +30,56 @@ function local(retained?: Uint8Array<ArrayBuffer>) {
   return {
     entries: new Map(entries.map(entry => [entry.path, entry])),
     manifest: { contents: { screens: ["views/001.json"], sources: entries.map(entry => entry.path) } },
-    screens: [projectVciScreen({ sourcePath, source: screen })],
+    screens: [projectVciScreen({ sourcePath, source: screen })], tagTables: [], faceplates: new Map(),
     scriptCatalog: { screens: new Map([[sourcePath, { events: [], dynamizations: [] }]]) },
   } as unknown as OpenedBundle;
 }
 
 describe("retained script limits", () => {
+  it.each(["file", "bundle"])("rejects a preview that omits the submitted handler at the %s limit", async limit => {
+    const before = local();
+    const changes = [
+      { path: "source/" + sourcePath, bytes: encode(screen) },
+      { path: projectManifestPath, bytes: encode(JSON.stringify(before.manifest)) },
+    ];
+    const book = new ScriptDraftBook();
+    const seed = book.open(localScriptSeed(before, target)!);
+    const imports = [{ alias: "motor", module: "Motor" }];
+    book.change(seed.id, { text: "motor.run();", imports });
+    const submitted = book.get(seed.id)!;
+    const plan = await planSubmission({ snapshot, changes }, before, submitted);
+    const entries = new Map(projectEntries(snapshot, [...changes, ...plan.changes]).map(entry => [entry.path, entry]));
+    const manifest = JSON.parse(await entries.get(projectManifestPath)!.read()) as Bundle;
+    const view = JSON.parse(await entries.get("views/001.json")!.read()) as ScreenView;
+    async function candidate(files: Map<string, BundleEntry>, screens: ScreenView[], manifest: Bundle) {
+      return { ...before, entries: files, manifest, screens,
+        scriptCatalog: await readScriptCatalog(manifest, screens, new Map(), files) };
+    }
+    const valid = await candidate(entries, [view], manifest);
+    expect(() => plan.validatePreview!(valid)).not.toThrow();
+
+    const files = new Map(entries);
+    const screens = [view];
+    const size = 16 * 1024 * 1024;
+    const sources = [...manifest.contents.sources!];
+    if (limit === "file") {
+      files.set(companion, { ...files.get(companion)!, byteLength: async () => size + 1 });
+    } else {
+      const padding = "/*" + " ".repeat(size - 4) + "*/";
+      for (let i = 0; i < 4; i++) {
+        const path = companion.replace("Pump", "Other" + i);
+        sources.push(path);
+        files.set(path, { path, read: async () => padding });
+        screens.unshift({ ...before.screens[0]!, sourcePath: sourcePath.replace("Pump", "Other" + i) });
+      }
+    }
+    const rejected = await candidate(files, screens, { ...manifest, contents: { ...manifest.contents, sources } });
+    expect(rejected.scriptCatalog.modules.has(companion)).toBe(false);
+    expect(() => plan.validatePreview!(rejected)).toThrow("draft is intact");
+    expect(() => plan.published(rejected)).toThrow("draft is intact");
+    expect(book.get(seed.id)).toMatchObject({ dirty: true, readOnly: false, text: "motor.run();", imports });
+  }, 20000);
+
   it("distinguishes a new companion from an omitted or unreadable one and blocks a blank replacement", async () => {
     const seed = localScriptSeed(local(), target)!;
     expect(seed.readOnly).toBe(false);

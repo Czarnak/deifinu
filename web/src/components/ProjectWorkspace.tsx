@@ -20,6 +20,7 @@ import {
 import { planProjectScreenChange, type ProjectScreenCommand } from "../editor/projectScreens";
 import { planProjectScreenEdits, previewProjectScreenSeries } from "../editor/projectScreenEdits";
 import { recordAuthoredGlobalScript } from "../editor/projectScripts";
+import type { OpenedBundle } from "../bundle";
 import { ScriptContext, ScriptDraftBook, type ScriptDraft, type ScriptWorkspace } from "../scriptEditing/drafts";
 import { ScriptExpansion, ScriptResolution, type Destination } from "../scriptEditing/ScriptDialogs";
 import { currentSeed, planSubmission } from "../scriptEditing/submission";
@@ -336,11 +337,11 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     selected: string | null,
     undo: readonly UndoEntry[],
     onPublished?: (preview: ProjectPreview) => void,
-    beforeCommit?: () => Promise<void>,
+    beforeCommit?: (candidate: OpenedBundle) => Promise<void>,
   ): Promise<OpenProject> {
     const rendered = await preview(current.snapshot, changes);
     if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
-    await beforeCommit?.();
+    await beforeCommit?.(rendered.bundle);
     let draftId: string | null = null;
     if (changes.length > 0) {
       const reserveCloseWarning = current.draftId === null;
@@ -365,7 +366,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   }
 
   async function applyEdit(current: OpenProject, edits: readonly ProjectChange[], selected = current.selected,
-    onPublished?: (preview: ProjectPreview) => void, beforeCommit?: () => Promise<void>): Promise<OpenProject> {
+    onPublished?: (preview: ProjectPreview) => void, beforeCommit?: (candidate: OpenedBundle) => Promise<void>): Promise<OpenProject> {
     if (!edits.length) return current;
     const changes = await mergeProjectChanges(current.snapshot, current.changes, edits);
     const inverse = await invertProjectChanges(current.snapshot, current.changes, edits);
@@ -563,7 +564,8 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       }
       book.assertCreateAvailable(submitted);
       const plan = await planSubmission(base, bundle, submitted, replacement);
-      const updated = await applyEdit(base, plan.changes, base.selected, undefined, async () => {
+      const updated = await applyEdit(base, plan.changes, base.selected, undefined, async candidate => {
+        plan.validatePreview?.(candidate);
         // Planning and rebuilding the preview can outlive the version checked at Ctrl+Enter.
         if (await base.snapshot.checkFresh?.()) {
           throw new Error("The project changed while checking this edit. Your draft is intact. Retry to review the changes.");

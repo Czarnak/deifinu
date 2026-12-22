@@ -4,7 +4,7 @@ import { inspectProjectGlobalScripts, planProjectGlobalScriptEdit } from "../edi
 import { projectEntries, type ProjectChange, type ProjectSnapshot } from "../editor/projectFiles";
 import { projectSourcePrefix } from "../editor/projectScreenLifecycle";
 import { planProjectScreenEdits } from "../editor/projectScreenEdits";
-import { recordAuthoredGlobalScript, recordAuthoredProjectScript } from "../editor/projectScripts";
+import { recordAuthoredGlobalScript, recordAuthoredProjectScript, submittedScriptBody } from "../editor/projectScripts";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { restoreScriptText } from "../editor/scriptSource";
 import type { SyntaxInput } from "../language/syntax";
@@ -15,6 +15,7 @@ import type { ScriptDraft, ScriptSeed } from "./scriptDrafts";
 interface Submission {
   changes: readonly ProjectChange[];
   message: string;
+  validatePreview?: (after: OpenedBundle) => void;
   // Only called after a validated preview and successful recovery write.
   published: (after: OpenedBundle) => ScriptSeed;
 }
@@ -116,11 +117,27 @@ export async function planSubmission(project: AppliedProject, bundle: OpenedBund
     ? { op: "setEvent", layer, item, event: binding, action: { kind: "script", script, ...(imports.length && { imports }) } }
     : { op: "setPropertyScript", layer, item, property: binding, script });
   const changes = await planProjectScreenEdits(entries, screen, viewPath, [operation], bundle);
+  const expected = submittedScriptBody(operation);
+  let verified: { bundle: OpenedBundle; seed: ScriptSeed } | undefined;
+  // The writer's 32 MiB limit is larger than the preview catalog's per-file and aggregate budgets.
+  // Only accept the candidate if it reopens the exact submitted body, including intentional newlines.
+  const validatePreview = (after: OpenedBundle): ScriptSeed => {
+    if (verified?.bundle === after) return verified.seed;
+    const seed = localScriptSeed(after, target);
+    if (expected !== undefined && (!seed || seed.readOnly || seed.source !== expected)) {
+      throw new Error("Cannot reopen this script in the project preview. Check the complete module size " +
+        "(16 MiB per file, 64 MiB total). Your draft is intact.");
+    }
+    const accepted = seed ?? { target, label: draft.label, version: "\0missing", source: "", readOnly: true };
+    verified = { bundle: after, seed: accepted };
+    return accepted;
+  };
   return {
-    changes, message: "Applied to project.",
+    changes, message: "Applied to project.", validatePreview,
     published(after) {
+      const seed = validatePreview(after);
       if (changes.length) recordAuthoredProjectScript(key, sourcePath, operation, before, after.scriptCatalog);
-      return localScriptSeed(after, target) ?? { target, label: draft.label, version: "\0missing", source: "", readOnly: true };
+      return seed;
     },
   };
 }
