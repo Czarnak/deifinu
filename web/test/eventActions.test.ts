@@ -27,6 +27,27 @@ function module(body: string, parameters = "item, x, y, modifiers, trigger"): st
 describe("global script imports on an event", () => {
   const action = { kind: "script", script: "helpers.notify();", imports: [{ module: "Helpers", alias: "helpers" }] } as const;
 
+  it("round trips only the visible body, keeps imports and skips an identical Apply", () => {
+    const body = "\r\n/** Prędkość 🟢 */\r\nhelpers.notify();\r\n\r\n";
+    const write = (source: string, script: string, eventModule?: string) => editScreen({
+      source, ...(eventModule && { eventModule }), batch: { screen: "Pump", operations: [
+        { op: "setEvent", item: "Main", event: "Tapped", action: { ...action, script, imports: [...action.imports] } },
+      ] },
+    });
+    const first = write(source.replaceAll("\n", "\r\n"), body);
+    expect(first.diagnostics).toEqual([]);
+    expect(readEventExport(first.eventModule!, "VirtualEventModule.Deifinu_Tapped_1", undefined)?.body).toBe(body);
+    const again = write(first.source, body, first.eventModule);
+    expect(again).toEqual(first);
+    const modified = body.replace("notify()", "notify(2)");
+    const next = write(first.source.replaceAll("\r\n", "\n"), modified, first.eventModule);
+    expect(next.diagnostics).toEqual([]);
+    expect(next.eventModule).toContain(`{\r\n${modified}\r\n}\r\n`);
+    expect(next.eventModule?.match(/\bimport \* as helpers\b/gu)).toHaveLength(1);
+    expect(readEventExport(next.eventModule!, "VirtualEventModule.Deifinu_Tapped_2", undefined)?.body).toBe(modified);
+    expect(write(next.source, modified, next.eventModule)).toEqual(next);
+  });
+
   it("puts the static import before the Siemens definition marker and reuses it across handlers", () => {
     const result = JSON.parse(editScreenJson(JSON.stringify({ source, batch: { screen: "Pump", operations: [
       { op: "setEvent", item: "Main", event: "Tapped", action },
@@ -52,6 +73,18 @@ describe("global script imports on an event", () => {
 });
 
 describe("ready-made Set tag event", () => {
+  it("keeps explicit conversion from a ready action to an identical JavaScript body", () => {
+    const action = { kind: "setTag", tag: "PumpCount", value: 7 } as const;
+    const target = { op: "setEvent", item: "Main", event: "Tapped" } as const;
+    const ready = editScreen({ source, batch: { screen: "Pump", operations: [{ ...target, action }] } });
+    const converted = editScreen({ ...ready, batch: { screen: "Pump", operations: [
+      { ...target, action: { kind: "script", script: eventActionBody(action) } },
+    ] } });
+    expect(converted.diagnostics).toEqual([]);
+    expect(converted.source).not.toContain("FunctionList");
+    expect(converted.source).toContain("VirtualEventModule.Deifinu_Tapped_2");
+  });
+
   it("writes the observed FunctionList declaration and an escaped literal call", () => {
     const action = { kind: "setTag", tag: "PumpCount", value: 'state "\n"\u2028next' } as const;
     const result = JSON.parse(editScreenJson(JSON.stringify({

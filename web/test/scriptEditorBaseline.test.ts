@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planProjectGlobalScriptEdit } from "../src/editor/projectContentEdits";
+import { planProjectContentBatch, planProjectGlobalScriptEdit } from "../src/editor/projectContentEdits";
 import { projectEntries } from "../src/editor/projectFiles";
 import { projectManifestPath, projectMetadataPath } from "../src/editor/projectScreenLifecycle";
 
@@ -15,19 +15,23 @@ const metadata = "#Version: 2.0\r\n#DirectExport\n# Prędkość\r\nScriptModules
   "    ObjectType: HmiScriptModule\n    ScriptFile: Shared.hmi.js\r\n";
 const event = 'import * as shared from "Shared";\r\n// Prędkość\nexport function tap() { return shared.speed(); }\r\n';
 
-describe("S0 global script rename byte baseline (F17)", () => {
-  it.each([false, true])("compares the moved files and the in-place reference (BOM %s)", async (bom) => {
+function project(jsPrefix: string, yamlPrefix: string) {
+  const files = {
+    [`${from}.js`]: jsPrefix + script,
+    [`${from}.yml`]: yamlPrefix + metadata,
+    [caller]: jsPrefix + event,
+  };
+  return projectEntries({ name: "Baseline", recoveryKey: "baseline", files: [] }, Object.entries({
+    ...files,
+    [projectManifestPath]: JSON.stringify({ contents: { resources: Object.keys(files), faceplates: [] } }),
+    [projectMetadataPath]: JSON.stringify({ baseline: [] }),
+  }).map(([path, text]) => ({ path, bytes: utf8.encode(text) })));
+}
+
+describe("global script rename byte preservation (F17)", () => {
+  it.each([false, true])("preserves the moved files and the in-place reference (BOM %s)", async (bom) => {
     const prefix = bom ? "\uFEFF" : "";
-    const files = {
-      [`${from}.js`]: prefix + script,
-      [`${from}.yml`]: prefix + metadata,
-      [caller]: prefix + event,
-    };
-    const entries = projectEntries({ name: "Baseline", recoveryKey: "baseline", files: [] }, Object.entries({
-      ...files,
-      [projectManifestPath]: JSON.stringify({ contents: { resources: Object.keys(files), faceplates: [] } }),
-      [projectMetadataPath]: JSON.stringify({ baseline: [] }),
-    }).map(([path, text]) => ({ path, bytes: utf8.encode(text) })));
+    const entries = project(prefix, prefix);
     const { diagnostics, edits } = await planProjectGlobalScriptEdit(entries,
       { op: "renameGlobalScript", path: `${from}.yml`, name: "Renamed" });
     expect(diagnostics).toEqual([]);
@@ -35,8 +39,18 @@ describe("S0 global script rename byte baseline (F17)", () => {
     expect(output.get(`${from}.js`)).toBeNull();
     expect(output.get(`${from}.yml`)).toBeNull();
     expect(output.get(caller)).toEqual(utf8.encode(prefix + event.replace('"Shared"', '"Renamed"')));
-    // F17 at cd18a3f drops the BOM on both moved files. Restore the prefix in these expectations with the S1 fix.
-    expect(output.get(`${to}.js`)).toEqual(utf8.encode(script));
-    expect(output.get(`${to}.yml`)).toEqual(utf8.encode(metadata.replaceAll("Shared", "Renamed")));
+    expect(output.get(`${to}.js`)).toEqual(utf8.encode(prefix + script));
+    expect(output.get(`${to}.yml`)).toEqual(utf8.encode(prefix + metadata.replaceAll("Shared", "Renamed")));
+  });
+
+  it.each([["\uFEFF", ""], ["", "\uFEFF"]])("tracks each original encoding across a batch (%#)", async (js, yaml) => {
+    const { diagnostics, edits } = await planProjectContentBatch(project(js, yaml), [
+      { op: "renameGlobalScript", path: `${from}.yml`, name: "Intermediate" },
+      { op: "renameGlobalScript", path: `${root}/Scripts/Intermediate.hmi.yml`, name: "Renamed" },
+    ]);
+    expect(diagnostics).toEqual([]);
+    const output = new Map(edits.map(({ path, bytes }) => [path, bytes]));
+    expect(output.get(`${to}.js`)).toEqual(utf8.encode(js + script));
+    expect(output.get(`${to}.yml`)).toEqual(utf8.encode(yaml + metadata.replaceAll("Shared", "Renamed")));
   });
 });

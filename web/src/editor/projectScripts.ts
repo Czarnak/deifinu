@@ -6,6 +6,7 @@ import { isolatableScriptHandlers } from "../scripts/scriptIsolation";
 import { eventActionBody } from "./eventActions";
 import type { GlobalScriptOperation } from "./globalScriptEdits";
 import type { ScreenEditOperation } from "./screenEdits";
+import { matchesScriptBody } from "./scriptSource";
 
 type Binding = ScriptEvent | ScriptDynamization;
 type AuthorOperation = Extract<ScreenEditOperation, { op: "setEvent" | "setPropertyScript" }>;
@@ -220,7 +221,7 @@ export function recordAuthoredProjectScript(
   const declaration = exactExport(binding.source, binding.functionName);
   if (!declaration) return;
   const savedBody = binding.source.slice(declaration.body.start + 1, declaration.body.end - 1);
-  if (!["\n", "\r\n", "\r"].some((newline) => savedBody === newline + body + newline)) return;
+  if (!matchesScriptBody(savedBody, body)) return;
   const program = parsedModule(module.source);
   if (!program) return;
   const claims = operation.op === "setEvent" && operation.action?.kind === "script" ? operation.action.imports ?? [] : [];

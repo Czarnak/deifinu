@@ -73,6 +73,21 @@ async function invokeFixture(exports: Readonly<Record<string, unknown>>, name: s
 }
 
 describe("editable project script provenance", () => {
+  it("only credits the exact body with its original line endings and blank lines", async () => {
+    const key = "project-script-provenance-blank-lines";
+    const start = { source: source.replaceAll("\n", "\r\n") };
+    const body = "\r\n/** Prędkość 🟢 */\r\nHMIRuntime.Trace(1);\r\n";
+    const event = (script: string) => ({ ...setTag, action: { kind: "script", script } } as const);
+    const before = await catalog(start);
+    const after = await catalog(authored(event(body), start));
+    for (const script of [body.trim(), body.replaceAll("\r\n", "\n")]) {
+      recordAuthoredProjectScript(key, sourcePath, event(script), before, after);
+      expect(authorizeProjectScripts(after, key).catalog.modules.size).toBe(0);
+    }
+    recordAuthoredProjectScript(key, sourcePath, event(body), before, after);
+    expect(authorizeProjectScripts(after, key).catalog.modules.has(eventPath)).toBe(true);
+  });
+
   it("runs a button's exact static imports only while the whole global dependency chain is authored", async () => {
     const palette = globalsDir + "Palette.hmi.js";
     const helper = globalsDir + "Colors.hmi.js";

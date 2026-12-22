@@ -4,6 +4,7 @@ import { isMap, isScalar, type YAMLMap } from "yaml";
 import { getItemDescription } from "./catalogue";
 import { eventActionBody, functionListMarker } from "./eventActions";
 import type { EventAction, EventScriptImport } from "./objectEditOperations";
+import { hasScriptExport } from "./scriptSource";
 import { entry, mapAt, reject, scalarAt, StructuralYaml } from "./structuralYaml";
 
 export { eventActionBody, readEventExport, type ReadyEventAction } from "./eventActions";
@@ -105,8 +106,8 @@ export function writeItemEvent(
   const existing = (handlers?.items ?? []).filter(({ value }) => isMap(value) && value.get("EventName") === event);
   if (existing.length > 1) return reject("ambiguous_event", `More than one handler is attached to ${event}.`, event);
   const current = existing[0];
-  if (current && (!isMap(current.value) || current.value.get("ObjectType") !== "HmiScriptEventHandler" ||
-      current.value.get("Type") !== "Script")) {
+  const handler = isMap(current?.value) ? current.value : undefined;
+  if (current && (handler?.get("ObjectType") !== "HmiScriptEventHandler" || handler.get("Type") !== "Script")) {
     return reject("unsupported_event_handler", `The existing ${event} handler has an unsupported form.`, event);
   }
   if (action === null) {
@@ -130,6 +131,10 @@ export function writeItemEvent(
   if (Boolean(declaration) !== (eventModule !== undefined)) {
     return reject("missing_event_module", "Keep the declared screen event module with the source file.", "Script");
   }
+  if (handler?.items.some(({ key }) => !isScalar(key) ||
+      !["ObjectType", "EventName", "Type", "Script", "ESOrigin"].includes(String(key.value)))) {
+    return reject("unsupported_event_handler", `The ${event} handler contains metadata that cannot be changed safely.`, event);
+  }
   let script = eventModule ?? moduleHeader.replaceAll("\n", yaml.newline);
   const functionList = action.kind === "changeScreen" || action.kind === "setTag";
   let functionName: string;
@@ -149,6 +154,7 @@ export function writeItemEvent(
     do { functionName = `Deifinu_${event}_${number++}`; }
     while (script.includes(functionName) || yaml.source.includes(functionName));
     const actionBody = action.kind === "script" ? action.script : eventActionBody(action);
+    const newline = script.match(/\r\n|\n|\r/u)?.[0] ?? yaml.newline;
     const lines = [
       ...(functionList ? [
         "/**", ` * ${functionListMarker}`, "*/",
@@ -157,30 +163,29 @@ export function writeItemEvent(
       actionBody,
       "}",
     ];
-    const authored = lines.join(yaml.newline) + yaml.newline;
+    const authored = lines.join(newline) + newline;
     const body = readModule(authored).body;
     const declaration = body[0];
     if (body.length !== 1 || declaration?.type !== "ExportNamedDeclaration" ||
         declaration.declaration?.type !== "FunctionDeclaration" || declaration.declaration.id?.name !== functionName) {
       return reject("invalid_event_script", "Supply the JavaScript statements for a single handler body.", "Script");
     }
-    if (action.kind === "script" && action.imports) script = addEventImports(script, action.imports, yaml.newline);
-    script = yaml.terminated(script) + authored;
+    if (action.kind === "script" && action.imports) script = addEventImports(script, action.imports, newline);
+    if (action.kind === "script" && script === eventModule && handler && !handler.has("ESOrigin") &&
+        hasScriptExport(script, readModule(script), handler.get("Script"), actionBody, parameters, "event")) {
+      return { source: yaml.source, eventModule: script };
+    }
+    script += (script && !/[\r\n]$/u.test(script) ? newline : "") + authored;
     readModule(script);
   }
   const handlerBody = {
     ObjectType: "HmiScriptEventHandler", EventName: event, Type: "Script", Script: `VirtualEventModule.${functionName}`,
-    ...(functionList || (action.kind === "existing" && isMap(current?.value) &&
-      scalarAt(current.value, "Script")?.value === `VirtualEventModule.${functionName}` &&
-      current.value.get("ESOrigin") === "FunctionList") ? { ESOrigin: "FunctionList" } : {}),
+    ...(functionList || (action.kind === "existing" && handler &&
+      scalarAt(handler, "Script")?.value === `VirtualEventModule.${functionName}` &&
+      handler.get("ESOrigin") === "FunctionList") ? { ESOrigin: "FunctionList" } : {}),
   };
   const patches = [];
   if (current && isScalar(current.key)) {
-    const value = current.value;
-    if (!isMap(value) || value.items.some(({ key }) => !isScalar(key) ||
-      !["ObjectType", "EventName", "Type", "Script", "ESOrigin"].includes(String(key.value)))) {
-      return reject("unsupported_event_handler", `The ${event} handler contains metadata that cannot be changed safely.`, event);
-    }
     patches.push({ ...yaml.pairSpan(current), text: yaml.generate({
       [String(current.key.value)]: handlerBody,
     }, yaml.childIndent(item, "EventHandlers")) });

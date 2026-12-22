@@ -148,7 +148,8 @@ export async function planProjectContentBatch(entries: readonly BundleEntry[], o
 }
 
 async function planContentChanges<T extends { severity: "error" | "warning"; message: string; path?: string }>(
-  content: Awaited<ReturnType<typeof loadProjectContent>>, result: { changes: Record<string, string | null>; diagnostics: T[] },
+  content: Awaited<ReturnType<typeof loadProjectContent>>,
+  result: { changes: Record<string, string | null>; diagnostics: T[]; movedFrom?: Record<string, string> },
 ) {
   const errors = result.diagnostics.filter(({ severity }) => severity === "error");
   if (errors.length) throw new Error(errors.map(({ path, message }) => path ? `${path} — ${message}` : message).join("\n"));
@@ -168,7 +169,8 @@ async function planContentChanges<T extends { severity: "error" | "warning"; mes
       resources.add(path);
       manifestChanged = true;
     }
-    edits.push({ path, bytes: source === null ? null : withOriginalEncoding(source, content.sourceBytes.get(path)) });
+    const original = content.sourceBytes.get(result.movedFrom?.[path] ?? path);
+    edits.push({ path, bytes: source === null ? null : withOriginalEncoding(source, original) });
   }
   if (manifestChanged) {
     const manifest = { ...content.manifest, contents: {
