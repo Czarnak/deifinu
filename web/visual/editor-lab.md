@@ -1,6 +1,6 @@
 # Unified JavaScript editor comparison · S0
 
-**Recommendation — CodeMirror 6.** It displayed the correct diagnostic range and hover on both hosts, passed the offline checks under the shipping content security policy (CSP), and met the measured timing targets. Monaco 0.58.0 failed the CSP and feedback checks. Editor selection and S1 are pending.
+**CodeMirror 6 was selected for web and desktop.** It displayed the correct diagnostic range and hover on both hosts, passed the offline checks under the shipping content security policy (CSP), and met the measured timing targets. Monaco 0.58.0 failed the CSP and feedback checks. It remains available in the isolated comparison build.
 
 ## Try both editors
 
