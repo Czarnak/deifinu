@@ -1,4 +1,5 @@
-import { StateEffect, StateField } from "@codemirror/state";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import { StateEffect, StateField, type EditorState } from "@codemirror/state";
 import {
   closeHoverTooltips, EditorView, hasHoverTooltips, hoverTooltip, showTooltip, ViewPlugin,
   type Tooltip, type ViewUpdate,
@@ -35,6 +36,18 @@ const activeSignature = StateField.define<Tooltip | null>({
   provide: field => showTooltip.from(field),
 });
 
+// Inspect only the incremental tree already available. If it lags behind typing, let the worker decide.
+export function needsSignature(state: EditorState, head: number) {
+  if (!head) return false;
+  if (!syntaxTreeAvailable(state, head) || state.sliceDoc(head - 1, head) === "(") return true;
+  let node = syntaxTree(state).resolveInner(head, -1);
+  while (node.parent) {
+    if (node.name === "ArgList") return true;
+    node = node.parent;
+  }
+  return false;
+}
+
 const parameterHelp = ViewPlugin.fromClass(class {
   private timer: number | undefined;
   private generation = 0;
@@ -58,7 +71,7 @@ const parameterHelp = ViewPlugin.fromClass(class {
     if (!docChanged && !selectionSet) return;
     this.cancel();
     const { head, empty } = state.selection.main;
-    if (!empty || !state.sliceDoc(Math.max(0, head - 1024), head).includes("(")) return;
+    if (!empty || !needsSignature(state, head)) return;
     const generation = this.generation;
     this.timer = window.setTimeout(() => {
       if (view.hasFocus) void this.show(view, generation, head);
