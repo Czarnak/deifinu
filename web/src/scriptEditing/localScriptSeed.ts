@@ -4,12 +4,14 @@ import { projectObjects, type EditorObject } from "../components/ProjectObjectTo
 import { getItemDescription } from "../editor/catalogue";
 import { supportsPropertyScript } from "../editor/itemPropertyScripts";
 import { itemEventParameters, readEventExport, type ReadyEventAction } from "../editor/objectEvents";
+import { propertyParameters } from "../editor/scriptAssembly";
 import { visibleScriptBody } from "../editor/scriptSource";
 import { isTypedPropertyDynamic } from "../editor/typedProperties";
 import type { ScreenView } from "../generated/types";
 import { record, stringValue } from "../render/normalize/values";
 import type { ScreenScripts } from "../scripts/scriptCatalog";
 import type { LocalTarget, ScriptSeed } from "./drafts";
+import { companionPath } from "./retainedSource";
 
 export interface LocalScript {
   seed: ScriptSeed;
@@ -56,6 +58,20 @@ function scriptHandler(object: EditorObject, event: string) {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** Match only an existing script binding. Ready-action conversion explicitly creates a new handler. */
+export function currentScriptReference(bundle: OpenedBundle, target: LocalTarget) {
+  const screen = bundle.screens.find(candidate => candidate.sourcePath === target.sourcePath);
+  const object = screen && projectObjects(screen).find(candidate =>
+    candidate.target.layer === target.layer && candidate.target.item === target.item);
+  if (!object) return;
+  if (target.kind === "event") {
+    const handler = scriptHandler(object, target.binding);
+    return handler?.ESOrigin === undefined ? stringValue(handler?.Script) : undefined;
+  }
+  const dynamics = record(object.node.properties.Dynamics);
+  return stringValue(record(dynamics?.[target.binding])?.Script);
+}
+
 function capturedEvent(bundle: OpenedBundle, object: EditorObject, event: string, programs: ScreenScripts | undefined) {
   const target = programs?.events.find((entry) => entry.event === event && entry.itemId === object.node.id);
   if (!target) return undefined;
@@ -89,6 +105,11 @@ export function localScript(bundle: OpenedBundle, screen: ScreenView, object: Ed
   const target: LocalTarget = { ...object.target, sourcePath: screen.sourcePath, kind, binding };
   const label = scriptLabel(screen, target);
   const { node } = object;
+  const module = kind === "event" ? programs?.eventModule : programs?.triggerModule;
+  const moduleName = kind === "event" ? "VirtualEventModule" : "VirtualTriggerModule";
+  const omitted = !module && (companionPath(bundle, target) !== undefined ||
+    record(screen.root.properties.ScriptModules)?.[moduleName] !== undefined);
+  const unavailable = "The retained script module is unreadable, ambiguous or omitted from the catalog. Its source is protected.";
   if (kind === "event") {
     const existing = capturedEvent(bundle, object, binding, programs);
     const fieldMode = node.properties.IOFieldType;
@@ -96,9 +117,11 @@ export function localScript(bundle: OpenedBundle, screen: ScreenView, object: Ed
     const parameters = inputEnabled ? itemEventParameters(binding) : undefined;
     const restriction = !inputEnabled ? "InputFinished requires an input-enabled IO field."
       : !parameters ? "Editing this event requires a verified WinCC handler signature."
-      : existing && existing.body === undefined ? "The current handler source is unavailable." : undefined;
+      : omitted ? unavailable
+      : (existing || scriptHandler(object, binding)) && existing?.body === undefined
+        ? "The current handler source is unavailable." : undefined;
     const version = JSON.stringify([node.objectType, existing?.handler, existing?.moduleId, existing?.name,
-      existing?.declaration, existing?.action, parameters]);
+      existing?.declaration, existing?.action, parameters, omitted]);
     return {
       seed: { target, label, version, source: existing?.body ?? "", readOnly: Boolean(restriction),
         fallbackSource: programs?.eventModule?.source ?? "" },
@@ -110,14 +133,14 @@ export function localScript(bundle: OpenedBundle, screen: ScreenView, object: Ed
     entry.itemId === node.id && entry.propertyPath.length === 1 && entry.property === binding);
   const captured = functionBody(existing?.source);
   const incompatible = existing ? existing.trigger.kind !== "automatic" : isTypedPropertyDynamic(node.properties, [binding]);
-  const restriction = incompatible ? "This property already has a different type of dynamic binding."
+  const restriction = omitted ? unavailable : incompatible ? "This property already has a different type of dynamic binding."
     : existing && !captured ? "The current property script source is unavailable." : undefined;
   const version = JSON.stringify([node.objectType, existing?.moduleId, existing?.functionName, existing?.source,
-    existing?.trigger, incompatible]);
+    existing?.trigger, incompatible, omitted]);
   return {
     seed: { target, label, version, source: captured?.body ?? "", readOnly: Boolean(restriction),
       fallbackSource: programs?.triggerModule?.source ?? "" },
-    target, name: existing?.functionName, action: undefined, parameters: "item, triggerDataSet",
+    target, name: existing?.functionName, action: undefined, parameters: propertyParameters,
     capturedParameters: captured?.parameters, restriction,
   };
 }

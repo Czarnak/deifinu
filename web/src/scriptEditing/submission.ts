@@ -2,11 +2,14 @@ import type { OpenedBundle } from "../bundle";
 import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
 import { inspectProjectGlobalScripts, planProjectGlobalScriptEdit } from "../editor/projectContentEdits";
 import { projectEntries, type ProjectChange, type ProjectSnapshot } from "../editor/projectFiles";
+import { projectSourcePrefix } from "../editor/projectScreenLifecycle";
 import { planProjectScreenEdits } from "../editor/projectScreenEdits";
 import { recordAuthoredGlobalScript, recordAuthoredProjectScript } from "../editor/projectScripts";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { restoreScriptText } from "../editor/scriptSource";
-import { localScriptSeed } from "./localScriptSeed";
+import type { SyntaxInput } from "../language/syntax";
+import { currentScriptReference, localScriptSeed } from "./localScriptSeed";
+import { companionPath, retainedSource } from "./retainedSource";
 import type { ScriptDraft, ScriptSeed } from "./scriptDrafts";
 
 interface Submission {
@@ -19,6 +22,40 @@ interface Submission {
 interface AppliedProject {
   snapshot: ProjectSnapshot;
   changes: readonly ProjectChange[];
+}
+
+function globalDestination(draft: ScriptDraft) {
+  const name = draft.name.trim();
+  const directory = draft.directory.trim().replace(/\/+$/u, "");
+  const path = draft.target.kind === "global" ? draft.target.path : directory + "/" + name + ".hmi.yml";
+  return { name, directory, path };
+}
+
+/** Snapshot only the exact inputs used by the writers. Parsing and source construction run in the worker. */
+export async function syntaxInput(bundle: OpenedBundle, draft: ScriptDraft): Promise<SyntaxInput> {
+  const { target, source: original, text, imports } = draft;
+  const { kind } = target;
+  const base = { kind, text, original };
+  if (kind === "global" || kind === "new") {
+    const { path } = globalDestination(draft);
+    if (kind === "new") return { ...base, path };
+    try {
+      const { bom } = await retainedSource(bundle, path.replace(/\.yml$/u, ".js"));
+      return { ...base, path, bom };
+    } catch { return { ...base, path, unavailable: `Cannot read the retained module for ${path}.` }; }
+  }
+  const { sourcePath: path, layer, item, binding } = target;
+  const returnType = binding === "Visible" ? "boolean" : binding === "Text" ? "string" : binding === "BackColor" ? "number" : "";
+  const local = { ...base, path, layer, item, binding, imports, ...(returnType && { returnType }) };
+  try {
+    const file = companionPath(bundle, target);
+    if (file === null) return { ...local, unavailable: `Several retained script modules match ${path}.` };
+    const { text: yaml } = await retainedSource(bundle, projectSourcePrefix + path);
+    if (file === undefined) return { ...local, yaml };
+    const { text: retained, bom } = await retainedSource(bundle, file);
+    const current = text === draft.baseline ? currentScriptReference(bundle, target) : undefined;
+    return { ...local, yaml, retained, bom, ...(current && { current }) };
+  } catch { return { ...local, unavailable: `Cannot read the retained source for ${path}.` }; }
 }
 
 export async function currentSeed(project: AppliedProject, bundle: OpenedBundle, draft: ScriptDraft): Promise<ScriptSeed> {
@@ -47,9 +84,7 @@ export async function planSubmission(project: AppliedProject, bundle: OpenedBund
   const script = restoreScriptText(text, source, fallbackSource);
   const before = bundle.scriptCatalog;
   if (target.kind === "new" || target.kind === "global") {
-    const name = draft.name.trim();
-    const directory = draft.directory.trim().replace(/\/+$/u, "");
-    const path = target.kind === "new" ? directory + "/" + name + ".hmi.yml" : target.path;
+    const { name, directory, path } = globalDestination(draft);
     const operation: GlobalScriptOperation = target.kind === "new"
       ? { op: "createGlobalScript", directory, name, source: script }
       : { op: "setGlobalScript", path, source: script };
@@ -73,6 +108,9 @@ export async function planSubmission(project: AppliedProject, bundle: OpenedBund
   const screen = bundle.screens[screenIndex];
   const viewPath = bundle.manifest.contents.screens[screenIndex];
   if (!screen || !viewPath) throw new Error("The screen is no longer available. Copy the draft before discarding it.");
+  if (!replacement && localScriptSeed(bundle, target)?.readOnly !== false) {
+    throw new Error("The current script is unavailable for editing. Copy your draft before discarding it.");
+  }
   if (!replacement && !script.trim()) throw new Error("Enter a JavaScript body before applying.");
   const operation: ScreenEditOperation = replacement ?? (kind === "event"
     ? { op: "setEvent", layer, item, event: binding, action: { kind: "script", script, ...(imports.length && { imports }) } }

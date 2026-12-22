@@ -12,6 +12,7 @@ import {
 import { entryBytes, faceplateLinks, withOriginalEncoding } from "./projectScreens";
 import { projectVciScreen } from "./projection";
 import { editScreen, type ScreenEditOperation, type ScreenEditResult } from "./screenEdits";
+import { MAX_VCI_SOURCE_BYTES } from "./sourceBytes";
 import { isGraphicPropertyPath } from "./typedProperties";
 
 const encoder = new TextEncoder();
@@ -113,7 +114,11 @@ export async function planProjectScreenEditBatch(
   function record(path: string, previous: Awaited<ReturnType<typeof sourceFile>>, next: string | undefined) {
     if (next === previous?.text) return;
     if (next === undefined) throw new Error(`The edit would remove ${path}.`);
-    changes.push({ path, bytes: withOriginalEncoding(next, previous?.bytes) });
+    const bytes = withOriginalEncoding(next, previous?.bytes);
+    if ((path === paths.event || path === paths.trigger) && bytes.length > MAX_VCI_SOURCE_BYTES) {
+      throw new Error(`The complete JavaScript module '${path}' exceeds the 32 MiB UTF-8 file limit.`);
+    }
+    changes.push({ path, bytes });
   }
   record(sourcePath, source, edit.source);
   record(paths.text, text, edit.textLibrary);

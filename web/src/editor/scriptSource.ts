@@ -14,17 +14,19 @@ export function matchesScriptBody(raw: string, submitted: string): boolean {
 }
 
 /** Reapplying an unchanged export must not append another function or repoint the binding. */
-export function hasScriptExport(source: string, program: Program, reference: unknown, body: string,
-  parameters: string, kind: "event" | "trigger"): boolean {
+export function matchingScriptExport(source: string, program: Program, reference: unknown, body: string,
+  parameters: string, kind: "event" | "trigger") {
   const moduleName = kind === "event" ? "VirtualEventModule" : "VirtualTriggerModule";
-  return program.body.some((node) => {
-    if (node.type !== "ExportNamedDeclaration" || node.declaration?.type !== "FunctionDeclaration") return false;
+  for (const node of program.body) {
+    if (node.type !== "ExportNamedDeclaration" || node.declaration?.type !== "FunctionDeclaration") continue;
     const fn = node.declaration;
-    if (!fn.id || reference !== `${moduleName}.${fn.id.name}`) return false;
+    if (!fn.id || reference !== `${moduleName}.${fn.id.name}`) continue;
     const header = `export ${kind === "event" ? "async " : ""}function ${fn.id.name}(${parameters}) `;
-    return source.slice(node.start, fn.body.start) === header &&
-      matchesScriptBody(source.slice(fn.body.start + 1, fn.body.end - 1), body);
-  });
+    const raw = source.slice(fn.body.start + 1, fn.body.end - 1);
+    if (source.slice(node.start, fn.body.start) === header && matchesScriptBody(raw, body)) {
+      return { handler: fn.id.name, signature: header.trimEnd(), bodyStart: fn.body.start + 1 + (raw.length - body.length) / 2 };
+    }
+  }
 }
 
 /** CodeMirror and the textarea fallback use LF regardless of the VCI file's original line endings. */
