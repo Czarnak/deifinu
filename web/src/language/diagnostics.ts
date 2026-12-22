@@ -5,6 +5,7 @@ import { Findings, isPromise, methodReference, spelling, ungroup } from "./findi
 import { importFix } from "./importEdits";
 import { projectChecks } from "./projectChecks";
 import { propertyChecks } from "./propertyFlow";
+import { isUnifiedSymbol } from "./unifiedSymbols";
 
 const externalGlobals = new Set([
   "window", "document", "navigator", "localStorage", "sessionStorage", "fetch", "WebSocket", "XMLHttpRequest",
@@ -18,10 +19,6 @@ function nodeAt(file: ts.SourceFile, position: number): ts.Node {
     if (!child) return node;
     node = child;
   }
-}
-
-function unifiedType(type: ts.Type) {
-  return type.symbol?.declarations?.some(decl => decl.getSourceFile().fileName === "/unified.d.ts");
 }
 
 // TypeScript's JS expando inference misses fields initialized inside the
@@ -63,7 +60,7 @@ function memberProblem(findings: Findings, node: ts.Node, message: string, owns:
   // namespace itself has a source file as its symbol declaration.
   if (receiver.symbol?.declarations?.some(decl => ts.isSourceFile(decl) && modules.has(decl.fileName))) {
     findings.report("project.export", node, "The selected module does not export " + access.name.text + ".", fix);
-  } else if (unifiedType(receiver)) {
+  } else if (isUnifiedSymbol(findings.context, receiver.getSymbol())) {
     if (candidate) findings.report("api.member", node, "Unknown member in the local reference. Did you mean " + candidate + "?", fix);
     else findings.report("api.unknown", node, "The local Unified reference does not cover " + access.name.text +
       ". Check your target version before relying on it.");
@@ -87,9 +84,8 @@ function callProblem(findings: Findings, node: ts.Node, message: string, countMi
   const { checker } = findings.context;
   const call = ts.findAncestor(node, ts.isCallExpression);
   if (call && countMismatch && missingContract(checker, call)) return;
-  const receiver = call && ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : undefined;
-  const host = call && (unifiedType(checker.getTypeAtLocation(call.expression)) ||
-    (receiver && unifiedType(checker.getTypeAtLocation(receiver))));
+  const host = call && (isUnifiedSymbol(findings.context, checker.getSymbolAtLocation(call.expression)) ||
+    isUnifiedSymbol(findings.context, checker.getTypeAtLocation(call.expression).getSymbol()));
   findings.report(host ? "api.call" : "js.call", node, message);
 }
 
@@ -125,7 +121,7 @@ function checkTypeScript(findings: Findings) {
         break;
       case 2322: case 2540: {
         const host = ts.isPropertyAccessExpression(node.parent) &&
-          unifiedType(ctx.checker.getTypeAtLocation(node.parent.expression));
+          isUnifiedSymbol(ctx, ctx.checker.getSymbolAtLocation(node.parent.name));
         findings.report(host ? diagnostic.code === 2540 ? "api.readonly" : "api.call" : "js.type", node, message);
         break;
       }

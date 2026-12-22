@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BindingContext, ProjectFacts } from "../src/language/contracts";
 import { diagnostics } from "../src/language/diagnostics";
 import { dependencyProblems, LanguageEngine } from "../src/language/engine";
+import { answer } from "../src/language/intelligence";
 import { enabledRules, filterProblems, rules } from "../src/language/rules";
 
 const engine = new LanguageEngine();
@@ -51,9 +52,9 @@ describe("advisory rule registry", () => {
     for (const rule of rules) {
       const area = rule.origin === "Property" || rule.id === "tags.feedback" ? "property"
         : ["project.export", "project.import", "project.draft", "api.context"].includes(rule.id) ? "global" : "event";
-      const bad = inspect(rule.incorrect, area, rule.id === "project.draft"
       const sample = rule.id === "tags.timing"
         ? { ...project, family: "PcRuntime", engineeringVersion: "V21.1" } : project;
+      const bad = inspect(rule.incorrect, area, rule.id === "project.draft"
         ? { ...sample, modules: [{ ...project.modules[0]!, draftId: "unsaved" }] } : sample);
       const good = inspect(rule.corrected, area, sample);
       expect(bad.map(d => d.id), rule.id).toContain(rule.id);
@@ -74,6 +75,41 @@ describe("scopes and contracts", () => {
     expect(inspect('const Tags = name => ({Read: false}); if (Tags("Missing").Read) {}')
       .filter(d => d.origin === "Project" || d.origin === "Unified API" || d.id === "quality.method")).toEqual([]);
     expect(inspect('const fetch = () => 1; fetch(); // fetch("x")')).toEqual([]);
+  });
+
+  it("uses the reviewed declarations for fixes, hover, signatures, simulation and resource completion", () => {
+    const text = [
+      "class UnifiedTag {",
+      "  /** Read the local value. */",
+      "  Read(required) { return required; }",
+      "}",
+      "class UnifiedTagSet { Add(name) { return name; } }",
+      "class UnifiedFileSystem { ReadFile() {} }",
+      "const local = new UnifiedTag();",
+      "if (local.Read) local.Read(1);",
+      "local.Reed();",
+      'new UnifiedTagSet().Add("Ru");',
+      'Tags.CreateTagSet().Add("Ru");',
+      "new UnifiedFileSystem().ReadFile();",
+      'const live = Tags("Run"); if (live.Read) live.Read();',
+    ].join("\n");
+    const context = engine.context({ kind: "global", path: "source/Panel/Scripts/Test.hmi.yml", original: "", text }, project, {});
+    const findings = diagnostics(context);
+    const references = findings.filter(p => p.id === "quality.method");
+    expect(references).toHaveLength(2);
+    expect(references[0]?.fixes).toBeUndefined();
+    expect(references[1]?.fixes?.[0]?.label).toBe("Call Read()");
+    expect(findings.map(p => p.id)).toContain("js.member");
+    expect(findings.some(p => p.origin === "Simulation" || p.origin === "Unified API")).toBe(false);
+    const localHover = answer(context, "hover", text.indexOf("local.Read") + 7, true);
+    expect(localHover.text).toContain("Read the local value.");
+    const localSignature = answer(context, "signature", text.indexOf("Read(1)") + 5, true);
+    expect(localSignature.text).toContain("Read the local value.");
+    const realHover = answer(context, "hover", text.indexOf("live.Read") + 6, true);
+    expect(realHover.text).toContain("Read the tag");
+    const completion = (offset: number) => answer(context, "complete", offset, true).suggestions;
+    expect(completion(text.indexOf('"Ru"') + 3)).toBeUndefined();
+    expect(completion(text.lastIndexOf('"Ru"') + 3)?.map(item => item.label)).toContain("Run");
   });
 
   it("honors plain JS, optional, defaulted, rest and explicitly documented required additions", () => {

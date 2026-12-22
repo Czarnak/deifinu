@@ -2,6 +2,7 @@ import ts from "typescript";
 import type { AnalysisContext } from "./context";
 import type { Fix, Problem } from "./contracts";
 import { rules, type RuleId } from "./rules";
+import { unifiedMemberPath } from "./unifiedSymbols";
 
 const registry = new Map(rules.map(rule => [rule.id, rule]));
 
@@ -92,8 +93,7 @@ export function methodReference(findings: Findings, expr: ts.Expression): boolea
   const end = findings.range(member)?.to;
   // Only a known zero-argument read has a suitable fix. A write, callback or an
   // arbitrary user-defined function could have very different side effects.
-  const read = ts.isPropertyAccessExpression(member) && member.name.text === "Read" &&
-    findings.context.checker.getTypeAtLocation(member.expression).symbol?.name === "UnifiedTag";
+  const read = ts.isPropertyAccessExpression(member) && unifiedMemberPath(findings.context, member) === "Tag.Read";
   findings.report("quality.method", member, "This refers to a function without calling it. Check whether you need its result.",
     read && end !== undefined ? { label: "Call Read()", changes: [{ from: end, to: end, insert: "()" }] } : undefined);
   return true;

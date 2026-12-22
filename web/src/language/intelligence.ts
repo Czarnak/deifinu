@@ -3,8 +3,9 @@ import type { AnalysisContext } from "./context";
 import type { Answer, Destination, Query, Suggestion } from "./contracts";
 import { importSuggestions } from "./importEdits";
 import { jsDocSnippet, scriptSnippets } from "./languageSnippets";
-import { bestMatches, hostName, moduleTarget, preview, resourceAnswer } from "./resourceHelp";
-import { unifiedPathForType, unifiedReference } from "./unified";
+import { bestMatches, moduleTarget, preview, resourceAnswer } from "./resourceHelp";
+import { unifiedReference } from "./unified";
+import { hostName, unifiedMemberPath } from "./unifiedSymbols";
 
 export { importFix } from "./importEdits";
 
@@ -31,8 +32,7 @@ function api(ctx: AnalysisContext, node: ts.Node) {
   const direct = path && unifiedReference(path);
   if (direct) return direct;
   if (ts.isPropertyAccessExpression(node)) {
-    const type = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(node.expression));
-    const key = unifiedPathForType(type, node.name.text);
+    const key = unifiedMemberPath(ctx, node);
     return key ? unifiedReference(key) : undefined;
   }
 }

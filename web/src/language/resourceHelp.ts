@@ -2,6 +2,7 @@ import ts from "typescript";
 import { canonicalScriptApiPath } from "../scripts/scriptApi";
 import type { AnalysisContext } from "./context";
 import type { Answer, Destination, ModuleFact, Query, Resource, Suggestion } from "./contracts";
+import { hostName, unifiedMemberPath } from "./unifiedSymbols";
 
 // Keep a bounded number of candidates in each tier. Do not sort the project or
 // serialize thousands of tag descriptions on every keystroke.
@@ -57,17 +58,6 @@ function details(resource: Resource): string {
 
 type Category = "tag" | "screen" | "item" | "module";
 
-export function hostName(ctx: AnalysisContext, expr: ts.Expression): string | undefined {
-  if (ts.isPropertyAccessExpression(expr)) {
-    const receiver = hostName(ctx, expr.expression);
-    if (receiver) return receiver + "." + expr.name.text;
-  }
-  if (!ts.isIdentifier(expr)) return undefined;
-  const symbol = ctx.checker.getSymbolAtLocation(expr);
-  // A local variable called Tags, Screen or HMIRuntime is ordinary user code.
-  if (symbol?.declarations?.some(decl => decl.getSourceFile().isDeclarationFile)) return expr.text;
-}
-
 function category(ctx: AnalysisContext, literal: ts.StringLiteralLike): Category | undefined {
   const parent = literal.parent;
   if ((ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) && literal === parent.moduleSpecifier) return "module";
@@ -82,8 +72,8 @@ function category(ctx: AnalysisContext, literal: ts.StringLiteralLike): Category
   }
   if (call.arguments[0] !== arg) return;
   if (!name && ts.isPropertyAccessExpression(call.expression)) {
-    const type = ctx.checker.typeToString(ctx.checker.getTypeAtLocation(call.expression.expression));
-    if (type === "UnifiedTagSet" && ["Add", "Remove", "Item"].includes(call.expression.name.text)) return "tag";
+    const path = unifiedMemberPath(ctx, call.expression);
+    if (path === "TagSet.Add" || path === "TagSet.Remove" || path === "TagSet.Item") return "tag";
   }
   if (arg === parent) return name === "Tags.CreateTagSet" ? "tag" : undefined;
   switch (name) {

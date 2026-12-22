@@ -3,8 +3,9 @@ import type { AnalysisContext } from "./context";
 import type { Resource } from "./contracts";
 import { Findings, spelling, ungroup } from "./findings";
 import { profileFor } from "./profile";
-import { hostName, quoteContent } from "./resourceHelp";
-import { unifiedPathForType, unifiedReference } from "./unified";
+import { quoteContent } from "./resourceHelp";
+import { unifiedReference } from "./unified";
+import { hostName, unifiedMemberPath } from "./unifiedSymbols";
 
 type Capture = readonly Resource[];
 type Lookup = ReadonlyMap<string, Resource | null>;
@@ -86,8 +87,8 @@ function precedingWrite(call: ts.CallExpression, context: AnalysisContext) {
 export function projectChecks(findings: Findings) {
   const { context: ctx } = findings;
   const { checker, binding, facts } = ctx;
-  const reads = new Set<Resource>();
   const profile = profileFor(facts);
+  const reads = new Set<Resource>();
   const writes = new Map<Resource, ts.Node>();
   const isTag = (path?: string) => path === "Tags" || path === "Tags.Item" || path === "HMIRuntime.Tags" ||
     path === "HMIRuntime.Tags.Item";
@@ -160,7 +161,7 @@ export function projectChecks(findings: Findings) {
     checkResource(call, path);
     if (!ts.isPropertyAccessExpression(expr)) return;
     const name = expr.name.text;
-    const key = path ?? unifiedPathForType(checker.typeToString(checker.getTypeAtLocation(expr.expression)), name);
+    const key = path ?? unifiedMemberPath(ctx, expr);
     const operation = key && unifiedReference(key);
     if (operation && (operation.simulation === "not-simulated" || operation.simulation === "gap")) {
       findings.report("simulation.gap", expr.name, operation.path + " is outside the offline simulator’s coverage.");
