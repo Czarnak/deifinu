@@ -1,9 +1,10 @@
 import { parse, type FunctionDeclaration, type Program } from "acorn";
+import { fullAncestor } from "acorn-walk";
 import { compileAppliedModule } from "../scripts/appliedScriptCompiler";
 import { appliedGlobals, indexAppliedGlobals, resolveAppliedImport } from "../scripts/appliedScriptModules";
 import { analyzeScriptApi, buildScriptApiInventory } from "../scripts/scriptApiInventory";
 import type { ScreenScripts, ScriptCatalog, ScriptDynamization, ScriptEvent, ScriptModule } from "../scripts/scriptCatalog";
-import { isolatableScriptHandlers } from "../scripts/scriptIsolation";
+import { isolatableScriptHandlers, scopeApplies, scopes } from "../scripts/scriptIsolation";
 import { eventActionBody } from "./eventActions";
 import type { GlobalScriptOperation } from "./globalScriptEdits";
 import type { ScreenEditOperation } from "./screenEdits";
@@ -178,6 +179,56 @@ function claimImports(available: ReadonlyMap<string, AuthoredImport>, claims: re
   return exact;
 }
 
+function freeHandlerNames(program: Program, functionName: string): ReadonlySet<string> {
+  const handler = program.body.find(statement => exportedFunction(statement)?.id?.name === functionName);
+  const names = new Set<string>();
+  if (!handler) return names;
+  try {
+    const isolated = { ...program, body: [handler] };
+    const { namesByScope, declarationIdentifiers } = scopes(isolated);
+    fullAncestor(isolated, (node, _state, path) => {
+      if (node.type !== "Identifier" || declarationIdentifiers.has(node)) return;
+      if (!path.slice(0, -1).some((owner, index) =>
+        namesByScope.get(owner)?.has(node.name) && scopeApplies(owner, path[index + 1]))) names.add(node.name);
+    });
+  } catch {
+    // If the walker cannot inspect the whole handler, no import can be inherited safely.
+    return new Set<string>();
+  }
+  return names;
+}
+
+/** A second Apply appends a fresh export after clearing the picker. Inherit only the previous
+ * binding's exact, still-used declarations, never imports belonging to other handlers. */
+function retainedEventImports(authored: Authorship, screen: string, before: ScriptCatalog, after: ScriptCatalog,
+  record: AuthoredBinding, program: Program): AuthoredImport[] {
+  const scripts = before.screens.get(screen);
+  const matches = scripts?.events.filter(event => attachment(screen, event) === record.attachment);
+  const previous = matches?.length === 1 ? matches[0] : undefined;
+  if (!scripts || !previous?.source) return [];
+  const prior = bindingModule(before, scripts, previous);
+  const next = after.modules.get(record.moduleId);
+  if (!prior || !next || prior.id !== next.id || prior.path !== next.path || prior.kind !== "event") return [];
+  const expected = { ...record, functionName: previous.functionName, source: previous.source };
+  const claims = authored.bindings.filter(saved => sameBinding(saved, expected));
+  const approved = claims.length === 1 ? claims[0]?.imports : undefined;
+  if (!approved?.length) return [];
+  const oldProgram = parsedModule(prior.source);
+  if (!oldProgram) return [];
+  const original = namespaceImports(oldProgram, prior.source);
+  const current = namespaceImports(program, next.source);
+  const used = freeHandlerNames(program, record.functionName);
+  return approved.filter(({ alias, source, module }) => {
+    if (!used.has(alias) || record.imports?.some(pending => pending.alias === alias) ||
+      original.get(alias)?.source !== source || current.get(alias)?.source !== source ||
+      original.get(alias)?.module !== module || current.get(alias)?.module !== module) return false;
+    const oldTarget = resolveAppliedImport(before, prior, module);
+    const target = resolveAppliedImport(after, next, module);
+    return !!oldTarget && !!target && oldTarget.path === target.path && oldTarget.source === target.source &&
+      authored.revisions.some(revision => matchesRevision(revision, target, module));
+  });
+}
+
 function extendsAuthoredModule(prior: ScriptModule | undefined, next: ScriptModule, program: Program,
   functionName: string, addedImports: readonly AuthoredImport[]): boolean {
   if (!prior || next.source.startsWith(prior.source)) return true;
@@ -193,7 +244,7 @@ function extendsAuthoredModule(prior: ScriptModule | undefined, next: ScriptModu
   });
 }
 
-function submittedBody(operation: ScreenEditOperation): string | undefined {
+export function submittedScriptBody(operation: ScreenEditOperation): string | undefined {
   if (operation.op === "setPropertyScript") return operation.script;
   if (operation.op !== "setEvent" || !operation.action || operation.action.kind === "existing") return undefined;
   return operation.action.kind === "script" ? operation.action.script : eventActionBody(operation.action);
@@ -212,7 +263,7 @@ export function recordAuthoredProjectScript(
   recoveryKey: string, screenSourcePath: string, operation: ScreenEditOperation, before: ScriptCatalog, after: ScriptCatalog,
 ): void {
   if (!recoveryKey || (operation.op !== "setEvent" && operation.op !== "setPropertyScript")) return;
-  const body = submittedBody(operation);
+  const body = submittedScriptBody(operation);
   if (body === undefined) return;
   const scripts = after.screens.get(screenSourcePath);
   if (!scripts) return;
@@ -241,8 +292,12 @@ export function recordAuthoredProjectScript(
   const record: AuthoredBinding = {
     attachment: attachment(screenSourcePath, binding), moduleId: module.id, modulePath: module.path,
     moduleKind: "event" in binding ? "event" : "trigger", functionName: binding.functionName, source: binding.source,
-    ...(imports.length > 0 && { imports }),
   };
+  if (operation.op === "setEvent" && operation.action?.kind === "script") {
+    const retained = retainedEventImports(authored, screenSourcePath, before, after, { ...record, imports }, program);
+    imports.push(...retained);
+  }
+  if (imports.length) record.imports = imports;
   const fresh = !prior || authored.revisions.some((version) => matchesRevision(version, prior));
   const revisions = authored.revisions.filter((version) => !matchesRevision(version, module));
   if (fresh && module.source.length <= maxChars && extendsAuthoredModule(prior, module, program, binding.functionName, imports)) {

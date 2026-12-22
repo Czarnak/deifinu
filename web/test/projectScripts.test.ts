@@ -139,6 +139,57 @@ describe("editable project script provenance", () => {
     expect(authorizeProjectScripts(rebound, key).catalog.screens.get(sourcePath)?.events ?? []).toEqual([]);
   });
 
+  it.each([
+    ["used", "const draw = () => palette.paint(); draw();", ["Palette"]],
+    ["shadowed", "const palette = { paint() {} }; palette.paint();", []],
+    ["unused", "const label = 'palette.paint()';", []],
+  ] as const)("rechecks a %s namespace when applying a second edit to the same event", async (scenario, script, expected) => {
+    const key = "project-script-second-apply-" + scenario;
+    const path = globalsDir + "Palette.hmi.js";
+    const text = "export function paint() {}";
+    const globals = { [path]: text };
+    const before = await catalog({ source }, globals);
+    recordAuthoredGlobalScript(key, globals, await catalog({ source }), before, creation("Palette", text));
+    const pick = { ...setTag, action: { kind: "script" as const, script: "palette.paint();",
+      imports: [{ alias: "palette", module: "Palette" }] } };
+    const first = authored(pick);
+    const applied = await catalog(first, globals);
+    recordAuthoredProjectScript(key, sourcePath, pick, before, applied);
+    expect(authorizeProjectScripts(applied, key).catalog.modules.get(eventPath)?.imports).toEqual(["Palette"]);
+
+    // Apply cleared the pending picker. The next edit submits only the handler body.
+    const second = { ...setTag, action: { kind: "script" as const, script } };
+    const next = authored(second, first);
+    const current = await catalog(next, globals);
+    recordAuthoredProjectScript(key, sourcePath, second, applied, current);
+    const isolated = authorizeProjectScripts(current, key).catalog;
+    expect(isolated.modules.get(eventPath)?.imports).toEqual(expected);
+    expect(isolated.modules.get(eventPath)?.source).toContain(script);
+    if (scenario === "used") {
+      const changed = await catalog(next, { [path]: text + "// external edit" });
+      expect(authorizeProjectScripts(changed, key).catalog.modules.has(eventPath)).toBe(false);
+    }
+  });
+
+  it("does not inherit a rewritten namespace declaration on a subsequent body edit", async () => {
+    const key = "project-script-second-apply-rewritten";
+    const path = globalsDir + "Palette.hmi.js";
+    const text = "export function paint() {}";
+    const globals = { [path]: text };
+    const before = await catalog({ source }, globals);
+    recordAuthoredGlobalScript(key, globals, await catalog({ source }), before, creation("Palette", text));
+    const pick = { ...setTag, action: { kind: "script" as const, script: "palette.paint();",
+      imports: [{ alias: "palette", module: "Palette" }] } };
+    const first = authored(pick);
+    const applied = await catalog(first, globals);
+    recordAuthoredProjectScript(key, sourcePath, pick, before, applied);
+    const second = { ...setTag, action: { kind: "script" as const, script: "palette.paint(); palette.paint();" } };
+    const next = authored(second, first);
+    const current = await catalog({ ...next, eventModule: next.eventModule!.replace("import *", "import  *") }, globals);
+    recordAuthoredProjectScript(key, sourcePath, second, applied, current);
+    expect(authorizeProjectScripts(current, key).catalog.modules.has(eventPath)).toBe(false);
+  });
+
   it("does not grant imported script code trust merely because the user edits another line", async () => {
     const path = globalsDir + "Captured.hmi.js";
     const captured = 'HMIRuntime.Trace("captured");';
