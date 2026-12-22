@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
 import {
@@ -8,6 +8,7 @@ import { projectContentSection } from "../editor/projectContentEdits";
 import { projectEntries, type ProjectChange, type ProjectSnapshot } from "../editor/projectFiles";
 import { projectManifestPath, projectMetadataPath, projectSourcePrefix } from "../editor/projectScreenLifecycle";
 import type { Bundle } from "../generated/types";
+import type { ResourceJump } from "../scriptEditing/resourceNavigation";
 import "./projectInternalTags.css";
 
 type Apply = (operation: InternalTagOperation, done: () => void) => void;
@@ -138,13 +139,24 @@ async function readTable(entry: BundleEntry, baseline?: BundleEntry) {
   return { ...table, original: new Set(original.map(({ name }) => name.toLowerCase())) };
 }
 
-function EditTagTable({ path, inventory, busy, onApply }: { path: string; inventory: Inventory; busy: boolean; onApply: Apply }) {
+function EditTagTable({ path, inventory, busy, onApply, destination }: {
+  path: string; inventory: Inventory; busy: boolean; onApply: Apply; destination?: ResourceJump | undefined;
+}) {
   const [loaded, setLoaded] = useState<{ source: BundleEntry } &
     ({ table: Awaited<ReturnType<typeof readTable>> } | { error: string })>();
   const [action, setAction] = useState<{ kind: "edit" | "rename"; name: string } | { kind: "create" }>();
   const current = inventory.entries.get(path);
   const original = inventory.entries.get(`.editor/baseline/${path}`);
   const missing = inventory.originalPaths.has(path) && !original;
+  const rowTarget = useRef<HTMLTableRowElement>(null);
+  const focused = useRef<ResourceJump | undefined>(undefined);
+  useEffect(() => {
+    const row = rowTarget.current;
+    if (busy || !row || !destination || destination === focused.current) return;
+    focused.current = destination;
+    // Let the existing reader decide which rows are editable.
+    (row.querySelector("button") ?? row).focus();
+  }, [busy, destination, loaded]);
   useEffect(() => {
     if (!current || missing) return;
     let active = true;
@@ -197,7 +209,8 @@ function EditTagTable({ path, inventory, busy, onApply }: { path: string; invent
             <thead><tr><th scope="col">Name</th><th scope="col">Data type</th><th scope="col">Initial value</th>
               <th scope="col">Comment</th><th scope="col">Actions</th></tr></thead>
             <tbody>{table.rows.map((row) => (
-              <tr key={row.name}>
+              <tr key={row.name} tabIndex={-1}
+                ref={destination?.panel === "tags" && destination.tag === row.name ? rowTarget : undefined}>
                 <th scope="row">{row.name}</th><td>{row.dataType}</td><td>{row.initialValue}</td><td>{row.comment}</td>
                 <td>{row.editable ? (
                   <div className="project-actions">
@@ -220,11 +233,19 @@ function EditTagTable({ path, inventory, busy, onApply }: { path: string; invent
   );
 }
 
-export function ProjectInternalTags({ snapshot, changes, busy, onApply }: {
+export function ProjectInternalTags({ snapshot, changes, busy, onApply, resourceJump }: {
   snapshot: ProjectSnapshot; changes: readonly ProjectChange[]; busy: boolean; onApply: Apply;
+  resourceJump?: ResourceJump | undefined;
 }) {
   const heading = useId();
-  const [selected, setSelected] = useState("");
+  const [lastJump, setLastJump] = useState(resourceJump);
+  const [manual, setSelected] = useState<string>();
+  if (lastJump !== resourceJump) {
+    setLastJump(resourceJump);
+    setSelected(undefined);
+  }
+  const destination = manual === undefined && resourceJump?.panel === "tags" ? resourceJump : undefined;
+  const selected = manual ?? destination?.tablePath ?? "";
   const [loaded, setLoaded] = useState<{ snapshot: ProjectSnapshot; changes: readonly ProjectChange[] } &
     ({ inventory: Inventory } | { error: string })>();
   useEffect(() => {
@@ -249,7 +270,8 @@ export function ProjectInternalTags({ snapshot, changes, busy, onApply }: {
             <option value="">New tag table</option>
             {inventory.tablePaths.map((path) => <option key={path} value={path}>{path.slice(projectSourcePrefix.length)}</option>)}
           </select></label>
-          {table ? <EditTagTable key={table} path={table} inventory={inventory} busy={busy} onApply={onApply} /> : (
+          {table ? <EditTagTable key={table} path={table} inventory={inventory} busy={busy} onApply={onApply}
+            destination={destination} /> : (
             <CreateTagTable inventory={inventory} busy={busy} onApply={onApply} onSelect={setSelected} />
           )}
         </>
