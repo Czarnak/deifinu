@@ -11,10 +11,10 @@ const task = {
 function setup() {
   const workers: Worker[] = [];
   const sent: Request[] = [];
-  const create = async () => {
+  const create = () => {
     const worker = { postMessage: (request: Request) => sent.push(request), terminate: vi.fn() } as unknown as Worker;
     workers.push(worker);
-    return worker;
+    return Promise.resolve(worker);
   };
   const channel = new LanguageChannel(create, 40);
   function reply(index: number, generation: number) {
@@ -32,7 +32,7 @@ it("bounds startup and processing retries, ignores old generations and quarantin
   expect(await stalled).toBeUndefined();
   expect(await channel.request(task)).toBeUndefined();
   expect(workers).toHaveLength(2);
-  expect(workers.every(w => vi.mocked(w.terminate).mock.calls.length === 1)).toBe(true);
+  expect(workers.every(w => vi.mocked(w).terminate.mock.calls.length === 1)).toBe(true);
   const next = channel.request({ ...task, document: "other" });
   await vi.advanceTimersByTimeAsync(1);
   expect(sent).toHaveLength(3);

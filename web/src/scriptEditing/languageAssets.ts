@@ -46,11 +46,11 @@ export function languageAssetLoader(load: () => Promise<StartWorker>) {
   return {
     prepare,
     status: () => state,
-    subscribe(listener: () => void) {
+    subscribe(this: void, listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    async create() {
+    async create(this: void) {
       // Only a deliberate retry via prepare() may repeat a failed download.
       if (state === "pending") await prepare();
       if (!start) throw new Error(unavailable);
