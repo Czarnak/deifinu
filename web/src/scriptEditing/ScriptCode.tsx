@@ -4,7 +4,10 @@ import { EditorView, type Command } from "@codemirror/view";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { SearchIcon, UndoIcon } from "../components/Icons";
 import type { ScriptAssistance } from "../language/contracts";
+import { applyAssistedEdit, dismissAssistance, requestCompletion } from "./scriptCodeCompletion";
 import { diagnosticUpdate, selectLocation, validRange } from "./scriptCodeDiagnostics";
+import { pendingImports, replaceImports } from "./scriptCodeEdits";
+import { bindService, disconnectService } from "./scriptCodeService";
 import { markerInsertion, scriptState, updateScriptSettings } from "./scriptCodeState";
 import "./scriptCode.css";
 
@@ -61,8 +64,8 @@ export function ScriptCode({ session, value, label, className, ref, autoFocus, r
   const plain = useRef<HTMLTextAreaElement>(null);
   const editor = useRef<EditorView | null>(null);
   const text = useRef(value);
-  const current = useRef({ label, value, onChange, readOnly, wrap });
-  useLayoutEffect(() => { current.current = { label, value, onChange, readOnly, wrap }; });
+  const current = useRef({ label, value, onChange, readOnly, wrap, assistance });
+  useLayoutEffect(() => { current.current = { label, value, onChange, readOnly, wrap, assistance }; });
   useImperativeHandle(ref, () => ({ focus() { editor.current?.focus(); plain.current?.focus(); } }), []);
 
   // A containing dialog must first run its layout effect to call showModal().
@@ -89,10 +92,14 @@ export function ScriptCode({ session, value, label, className, ref, autoFocus, r
         root, parent: root, state,
         ...(scrollTo ? { scrollTo } : {}),
         dispatchTransactions(transactions, target) {
+          const previous = target.state.field(pendingImports);
           target.update(transactions);
-          if (transactions.some(tr => tr.docChanged)) {
+          const imports = target.state.field(pendingImports);
+          const changed = previous !== imports && !transactions.some(tr => tr.effects.some(e => e.is(replaceImports)));
+          if (transactions.some(tr => tr.docChanged) || changed) {
             text.current = target.state.doc.toString();
-            current.current.onChange(text.current);
+            if (changed && current.current.assistance) current.current.assistance.change(text.current, imports);
+            else current.current.onChange(text.current);
           }
         },
       });
@@ -102,6 +109,7 @@ export function ScriptCode({ session, value, label, className, ref, autoFocus, r
     }
     editor.current = view;
     return () => {
+      disconnectService(view);
       sessions.set(session, { state: view.state, scroll: view.scrollSnapshot() });
       view.destroy();
       editor.current = null;
@@ -123,6 +131,10 @@ export function ScriptCode({ session, value, label, className, ref, autoFocus, r
     editor.current?.dispatch({ effects: updateScriptSettings({ label, readOnly, wrap }) });
   }, [label, readOnly, wrap]);
 
+  useLayoutEffect(() => {
+    if (editor.current) bindService(editor.current, assistance);
+  }, [session, assistance, value]);
+
   const problems = assistance?.problems;
   useLayoutEffect(() => {
     const view = editor.current;
@@ -136,6 +148,8 @@ export function ScriptCode({ session, value, label, className, ref, autoFocus, r
     const textarea = plain.current;
     connect({
       cursor: () => view?.state.selection.main.head ?? textarea?.selectionEnd ?? 0,
+      complete() { if (view) requestCompletion(view); },
+      edit(edit, version) { if (view) applyAssistedEdit(view, edit, version); },
       select(from, to) {
         if (view) {
           const selection = selectLocation(view.state, from, to);
@@ -186,7 +200,7 @@ export function ScriptCode({ session, value, label, className, ref, autoFocus, r
     const view = editor.current;
     const key = event.key.toLowerCase();
     if (key === "escape") {
-      if (!(view && closeSearchPanel(view))) {
+      if (!(view && (dismissAssistance(view) || closeSearchPanel(view)))) {
         if (!onEscape) return;
         onEscape();
       }
