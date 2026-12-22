@@ -22,7 +22,12 @@ export async function paste(editor, text) {
   await editor.evaluate((el, value) => {
     const clipboardData = new DataTransfer();
     clipboardData.setData("text/plain", value);
-    el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData }));
+    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData });
+    // Firefox constructs an empty store for synthetic clipboard events.
+    if (event.clipboardData?.getData("text/plain") !== value) {
+      Object.defineProperty(event, "clipboardData", { value: clipboardData });
+    }
+    el.dispatchEvent(event);
   }, text);
   await editor.filter({ hasText: text.trim().split(/\r?\n/u).at(-1) }).waitFor();
 }
