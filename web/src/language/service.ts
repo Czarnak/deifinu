@@ -2,6 +2,7 @@ import type { ProjectFacts } from "./contracts";
 import { diagnostics } from "./diagnostics";
 import { dependencyProblems, LanguageEngine, overlayProject } from "./engine";
 import { answer } from "./intelligence";
+import { profileFor } from "./profile";
 import type { Request, Result, Stamp } from "./protocol";
 import { checkSyntax } from "./syntax";
 
@@ -34,6 +35,16 @@ export class LanguageService {
     if (kind !== "analysis") return answer(context, kind, request.offset ?? 0, Boolean(request.explicit));
     const partial = [...this.facts.partial];
     if ([...context.dependencies.values()].some(d => d.state !== "resolved")) partial.push("unresolved imports");
-    return { problems: [...dependencyProblems(context), ...diagnostics(context)], partial };
+    const findings = [...dependencyProblems(context), ...diagnostics(context)];
+    const limit = 200;
+    if (findings.length > limit) {
+      partial.push("Showing the first 200 advisory findings. Resolve issues to see more.");
+      // Prioritize correctness over hints in a pathological file.
+      const priority = { error: 0, warning: 1, information: 2, hint: 3 };
+      findings.sort((a, b) => priority[a.severity] - priority[b.severity]);
+      findings.length = limit;
+    }
+    return { problems: findings, partial, profile: profileFor(this.facts).label,
+      imports: [...context.dependencies.keys()] };
   }
 }

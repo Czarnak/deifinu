@@ -73,6 +73,25 @@ function location(text: string, from: number) {
   return lines.length + ":" + (lines.at(-1)!.length + 1);
 }
 
+// Keep offsets only while the corresponding draft is live. A large file with many
+// findings should cost one line scan, regardless of how often the panel rerenders.
+const lines = new WeakMap<ScriptDraft, number[]>();
+function problemLocation(draft: ScriptDraft, from: number) {
+  let starts = lines.get(draft);
+  if (!starts) {
+    starts = [0];
+    for (let i = draft.text.indexOf("\n"); i !== -1; i = draft.text.indexOf("\n", i + 1)) starts.push(i + 1);
+    lines.set(draft, starts);
+  }
+  let low = 0, high = starts.length;
+  while (low + 1 < high) {
+    const mid = (low + high) >>> 1;
+    if (starts[mid]! <= from) low = mid;
+    else high = mid;
+  }
+  return (low + 1) + ":" + (from - starts[low]! + 1);
+}
+
 function fixPreview(fix: Fix, text: string) {
   return [fix.addImport && "Import " + fix.addImport.module + " as " + fix.addImport.alias,
     ...fix.changes.map(c => location(text, c.from) + "   " +
@@ -91,6 +110,7 @@ export function useLanguage(draft: ScriptDraft, visible = true) {
   const commandId = useRef(0);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [all, setAll] = useState(false);
+  const [page, setPage] = useState(0);
   const [message, setMessage] = useState("");
   const scope = useRef<HTMLDivElement>(null);
   const assets = useSyncExternalStore(subscribeLanguageAssets, getLanguageAssetStatus);
@@ -178,6 +198,8 @@ export function useLanguage(draft: ScriptDraft, visible = true) {
   const rows = all && global ? session.book.all().filter(globalDraft).flatMap(d =>
     filter(reports.get(d.id)?.problems ?? none).map(p => ({ d, p }))) : problems.map(p => ({ d: draft, p }));
   const count = (severity: string) => rows.filter(({ p }) => p.severity === severity).length;
+  const last = Math.max(0, Math.ceil(rows.length / 50) - 1);
+  const start = Math.min(page, last) * 50;
   function reveal(d: ScriptDraft, p: Problem) {
     if (d.id !== id || !p.target || p.target === "body") return jump({ id: d.id, from: p.from, to: p.to });
     if (p.target === "imports") {
@@ -195,6 +217,7 @@ export function useLanguage(draft: ScriptDraft, visible = true) {
     <div className="language-row">
       <details className="language-health">
         <summary><span className="language-status">{status}</span></summary>
+        {report?.profile && <p>{report.profile}</p>}
         <p>{assets === "failed" ? "Reconnect and retry. Save edits before reloading." :
           report?.partial?.length ? "Limited checks · " + report.partial.join(", ") :
           "Checks run locally. A clean result cannot guarantee Runtime behavior."}</p>
@@ -212,23 +235,33 @@ export function useLanguage(draft: ScriptDraft, visible = true) {
       <summary>Problems ({rows.length}){rows.length > 0 && " · " + count("error") +
         (count("error") === 1 ? " error · " : " errors · ") + count("warning") +
         (count("warning") === 1 ? " warning" : " warnings")}</summary>
-      {global && <label>Show <select value={all ? "all" : "current"} onChange={event => setAll(event.target.value === "all")}>
+      {global && <label>Show <select value={all ? "all" : "current"} onChange={event => {
+        setPage(0);
+        setAll(event.target.value === "all");
+      }}>
         <option value="current">Current module</option><option value="all">All open modules</option>
       </select></label>}
       {!rows.length && <p>{status === "Ready" && !report?.problems.length && !all ?
         "No issues found in checked code." : "No visible findings for this selection."}</p>}
       <div className="language-list">
-        {rows.map(({ d, p }, i) => <div className="language-issue" key={i}>
+        {rows.slice(start, start + 50).map(({ d, p }, i) => <div className="language-issue" key={start + i}>
           <button type="button" className="btn-ghost language-problem" data-rule={p.id} data-severity={p.severity}
             onClick={() => reveal(d, p)}>
             <strong>{p.severity}</strong> · {p.origin} · {all && d.name + " · "}
-            {p.target && p.target !== "body" ? p.target : location(d.text, p.from)} · {p.message}
+            {p.target && p.target !== "body" ? p.target : problemLocation(d, p.from)} · {p.message}
           </button>
           {d.id === id && Boolean(p.fixes?.length) && <button className="btn-secondary" type="button"
             onClick={() => showFixes([p])}>Fix…</button>}
           <ProblemHelp id={p.id} />
         </div>)}
       </div>
+      {last > 0 && <div className="language-row">
+        <button type="button" className="btn-secondary" disabled={!start}
+          onClick={() => setPage(start / 50 - 1)}>Previous</button>
+        <span>{start + 1}–{Math.min(start + 50, rows.length)} of {rows.length}</span>
+        <button type="button" className="btn-secondary" disabled={page >= last}
+          onClick={() => setPage(page + 1)}>Next</button>
+      </div>}
     </details>
     {message && <p role="status">{message}</p>}
     {menu && <Choices menu={menu} current={current(menu.version)} onClose={() => setMenu(null)} onLine={line => {

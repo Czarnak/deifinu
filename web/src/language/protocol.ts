@@ -22,6 +22,8 @@ export interface Payload {
 export type Task = Revision & Payload;
 export type Request = Payload & { stamp: Stamp };
 export interface Result extends Answer {
+  profile?: string;
+  imports?: readonly string[];
   signature?: string;
   problems?: readonly Problem[];
   partial?: readonly string[];
