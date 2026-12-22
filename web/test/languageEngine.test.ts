@@ -35,6 +35,15 @@ describe("isolated JS language service", () => {
     expect(issues({ ...base, device: "B", modules: [] })).toContain(2307);
     expect(issues(base)).not.toContain(2307);
   });
+  it.each([true, false])("rejects same-device case collisions before offering imports (draft %s)", draft => {
+    const other = { name: "motor", path: "A/other.hmi.yml", source: "export const speed = 0;" };
+    const facts = draft ? overlayProject(base, [{ ...other, draftId: "new:1" }]) :
+      { ...base, modules: [...base.modules, other] };
+    const context = engine.context(caller, facts, {});
+    expect(context.dependencies.get("Motor")?.state).toBe("ambiguous");
+    expect([...context.modules.values()].map(m => m.name)).toEqual(["Relay"]);
+    expect(issues(base, input("import * as m from 'motor'; m.old();"))).toContain(2307);
+  });
   it("keeps module scope, ignores suppression directives and excludes implicit browser and node APIs", () => {
     const facts = { ...base, modules: [{ name: "A", path: "A.hmi.yml", source: "const leaked = 3;" }] };
     for (const directive of ["nocheck", "ignore", "expect-error"]) {

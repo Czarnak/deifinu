@@ -141,18 +141,23 @@ export class LanguageEngine {
     const fileName = "/active.js";
     this.update(fileName, checked(document.source));
     const globals = input.kind === "global" || input.kind === "new";
+    const counts = new Map<string, number>();
+    for (const { name } of facts.modules) {
+      const key = name.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
     let index = 0;
     for (const module of facts.modules) {
       paths.add(module.path);
       const { name } = module;
+      if (counts.get(name.toLowerCase()) !== 1) {
+        available.set(name, { name, state: "ambiguous" });
+        continue;
+      }
       const same = globals && module.path === input.path && (input.kind === "global" || module.draftId !== undefined);
       const source = same ? document.source : module.source === undefined ? undefined : this.moduleSource(module);
       const file = same ? fileName : "/module-" + index++ + ".js";
-      if (available.has(name)) {
-        const prior = available.get(name)!;
-        if (prior.fileName) modules.delete(prior.fileName);
-        available.set(name, { name, state: "ambiguous" });
-      } else if (source === undefined) {
+      if (source === undefined) {
         available.set(name, { name, state: module.source === undefined ? "unavailable" : "broken", module });
       } else {
         const normalized = { ...module, source };
