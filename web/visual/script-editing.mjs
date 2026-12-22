@@ -1,22 +1,33 @@
 // From the repo root, after building web/dist. See script-editing.md for the desktop launcher.
 /* global document, window, requestAnimationFrame, KeyboardEvent */
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { parseArgs, promisify } from "node:util";
-import { chromium } from "playwright";
+import { chromium, firefox, webkit } from "playwright";
 import { preview } from "vite";
 import { scriptPolicy } from "../src/scripts/scriptPolicy.ts";
 import { archiveFixture, makeFixture, projectName, readArchive, scripts, source, writeFixture } from "./script-editing-fixture.mjs";
+import { makeLanguageFixture, scenarios } from "./language-fixture.mjs";
+import { beginChecks, installProbe } from "./language-probe.mjs";
+import { languageChecks, interruptedAssets } from "./language-checks.mjs";
+import { benchmark } from "./language-performance.mjs";
 
 const { values } = parseArgs({ options: {
   desktop: { type: "string" }, app: { type: "string" }, scratch: { type: "string" },
   output: { type: "string" }, theme: { type: "string" },
+  language: { type: "boolean" }, browser: { type: "string", default: "chromium" }, site: { type: "boolean" },
+  scenario: { type: "string" }, smoke: { type: "boolean" },
 } });
 const desktop = Boolean(values.desktop);
-const themes = values.theme ? [values.theme] : ["light", "dark"];
+const language = values.language || Boolean(values.scenario);
+const themes = values.theme ? [values.theme] : values.scenario ? ["light"] : ["light", "dark"];
+if (values.scenario) assert(Object.hasOwn(scenarios, values.scenario), "Unknown S6 scenario");
+const browsers = { chromium, firefox, webkit };
+assert(Object.hasOwn(browsers, values.browser));
+if (desktop) assert(!values.site && values.browser === "chromium");
 assert(themes.every(theme => ["light", "dark"].includes(theme)));
 if (desktop) {
   assert.match(values.desktop, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -25,9 +36,11 @@ if (desktop) {
   assert.match(basename(values.scratch), /^deifinu-lab-[A-Za-z0-9._-]+$/);
 }
 const output = resolve(values.output ?? "web/visual/test-results/script-editing");
-const host = desktop ? "webview2" : "chromium";
-const fixture = await makeFixture();
-const archive = resolve(output, "Script-editing.deifinu.zip");
+const host = desktop ? "webview2" : values.browser;
+const fixture = language ? await makeLanguageFixture(values.scenario) : await makeFixture();
+const suite = values.scenario ?? (language ? "language" : "editing");
+const archive = resolve(output, "Script-" + suite + ".deifinu.zip");
+const base = values.site ? "http://127.0.0.1:4861/deifinu/app/" : "http://127.0.0.1:4861/index.html";
 const eventBody = "module_MotorControl.drive1(); // event check";
 const propertyBody = "return true; // visibility check";
 const createdBody = "export function readSpeed() { return 1440; }";
@@ -53,7 +66,7 @@ async function openProject(page, folder) {
     await button(page, "Open project ZIP").click();
     await (await chooser).setFiles(archive);
   }
-  await page.getByRole("heading", { name: projectName, exact: true }).waitFor();
+  await page.getByRole("heading", { name: projectName, exact: true }).waitFor({ timeout: 120000 });
 }
 
 async function editObject(page, name) {
@@ -172,7 +185,8 @@ async function localEdits(page, folder, shot, mark) {
   await button(page, "Expand property script").click();
   const property = textbox(dialog, "Property JavaScript");
   await insert(page, property, "return (");
-  await dialog.getByText("Syntax error", { exact: true }).waitFor();
+  await dialog.locator(".language-status").filter({ hasText: /syntax error|error/iu }).first()
+    .or(dialog.locator(".language-problem[data-rule]").first()).first().waitFor({ state: "attached" });
   assert(await button(dialog, "Apply property script").isDisabled());
   await insert(page, property, propertyBody);
   await button(dialog, "Apply property script").click();
@@ -184,7 +198,7 @@ async function localEdits(page, folder, shot, mark) {
 }
 
 function moduleButton(page, name) {
-  return button(page.getByRole("navigation", { name: "Global script modules" }), new RegExp("^" + name + ","));
+  return button(page.getByRole("navigation", { name: "Global script modules" }), new RegExp("^" + name + " "));
 }
 
 async function globals(page, shot, mark) {
@@ -211,8 +225,10 @@ async function globals(page, shot, mark) {
   await name.fill("Diagnostics");
   assert.equal(await directory.inputValue(), scripts.slice(0, -1));
   await insert(page, editor, "export function invalid(");
-  await button(page, "Create script").click();
-  await page.locator(".project-global-scripts").getByRole("alert").waitFor();
+  await editor.press("Control+Enter");
+  const globalPanel = page.locator(".project-global-scripts");
+  await globalPanel.getByRole("alert").first().or(globalPanel.locator(".language-problem").first()).first()
+    .waitFor({ state: "attached" });
   await editor.filter({ hasText: "export function invalid(" }).waitFor();
   await insert(page, editor, createdBody);
   await shot("new-module");
@@ -317,9 +333,11 @@ async function externalChange(page, folder, shot, mark) {
 }
 
 async function trial(page, theme, last) {
-  const label = host + "-" + theme;
+  const label = host + "-" + (values.site ? "site-" : "") + (language ? suite + "-" : "") + theme;
   const folder = desktop ? resolve(values.scratch, "s1-" + theme + ".deifinu") : null;
-  const report = { host, version: browser.version(), theme, checks: [], errors: [], workers: [], downloads: 0 };
+  const report = { host, version: browser.version(), theme, suite, site: values.site ?? false,
+    commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+    checks: [], errors: [], workers: [], downloads: 0 };
   const mark = check => { report.checks.push(check); console.log(label, check); };
   const shot = name => page.screenshot({ path: resolve(output, label + "-" + name + ".png"), animations: "disabled" });
   const pageError = error => report.errors.push(error.message.slice(0, 500));
@@ -328,9 +346,10 @@ async function trial(page, theme, last) {
   page.on("pageerror", pageError);
   page.on("worker", worker);
   page.on("download", download);
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(language ? 20000 : 10000);
+  let finishChecks;
   try {
-    if (!desktop) await page.goto("http://127.0.0.1:4861/index.html");
+    if (!desktop) await page.goto(base);
     await page.setViewportSize({ width: 1360, height: 840 });
     if (desktop) {
       await page.waitForFunction(() => document.documentElement.dataset.viewerReady === "true");
@@ -351,22 +370,36 @@ async function trial(page, theme, last) {
       await button(page, "Switch to " + theme + " theme").click();
       await page.locator('html[data-theme="' + theme + '"]').waitFor();
     }
+    if (language) finishChecks = await beginChecks(page, desktop, report);
+    else await page.evaluate(installProbe, "S1Synthetic");
     await openProject(page, folder);
     mark(desktop ? "native project opened via Windows folder picker" : "portable ZIP project opened");
-    await localEdits(page, folder, shot, mark);
-    await globals(page, shot, mark);
-    await resolveDrafts(page, folder, shot, mark);
-    if (desktop && last) await externalChange(page, folder, shot, mark);
+    if (language) {
+      const tools = { page, folder, desktop, fixture, shot, mark, report, editObject, select, insert, button, textbox,
+        frames, theme, scenario: values.scenario, smoke: values.smoke, last };
+      if (values.scenario) await benchmark(tools);
+      else await languageChecks(tools);
+      const finish = finishChecks;
+      finishChecks = undefined;
+      await finish();
+    } else {
+      await localEdits(page, folder, shot, mark);
+      await globals(page, shot, mark);
+      await resolveDrafts(page, folder, shot, mark);
+      if (desktop && last) await externalChange(page, folder, shot, mark);
+      const unknown = await page.evaluate(() => window.languageProbe.unknown);
+      assert.equal(unknown, 0, "Editing should not start a simulator worker");
+    }
     if (desktop && !last) {
       await button(page, "Close project").click();
       await button(page, "Open project").waitFor();
     }
     report.violations = await page.evaluate(() => window.editorViolations);
     assert.deepEqual(report.violations, [], "Content security policy violations");
-    assert.deepEqual(report.workers, [], "Editing should not start script workers");
-    assert.equal(report.downloads, desktop ? 0 : 1, "Unexpected download");
+    assert(report.workers.every(protocol => protocol === "blob"), "Expected local Blob workers");
+    assert.equal(report.downloads, desktop || values.scenario ? 0 : 1, "Unexpected download");
     assert.deepEqual(report.errors, []);
-    mark("production CSP respected, no script workers or unexpected downloads");
+    mark("production CSP respected, no simulator workers or unexpected downloads");
   } catch (error) {
     report.errors.push(error.stack?.slice(0, 1800) ?? String(error));
     report.alerts = await page.getByRole("alert").allTextContents().catch(() => []);
@@ -374,6 +407,7 @@ async function trial(page, theme, last) {
     console.error(label, report.errors, report.alerts);
     process.exitCode = 1;
   } finally {
+    if (finishChecks) await finishChecks().catch(error => report.errors.push(error.message));
     page.off("pageerror", pageError);
     page.off("worker", worker);
     page.off("download", download);
@@ -384,7 +418,7 @@ async function trial(page, theme, last) {
 
 await mkdir(output, { recursive: true });
 if (!desktop) await writeFile(archive, await archiveFixture(fixture));
-const browser = desktop ? await chromium.connectOverCDP(values.desktop, { noDefaults: true }) : await chromium.launch();
+const browser = desktop ? await chromium.connectOverCDP(values.desktop, { noDefaults: true }) : await browsers[values.browser].launch();
 let server;
 try {
   let native;
@@ -394,7 +428,18 @@ try {
     native = pages[0];
     await native.waitForURL("https://app.deifinu.local/index.html");
     assert(await native.evaluate(() => Boolean(window.chrome?.webview?.postMessage)));
-  } else server = await preview({ root: resolve("web"), preview: { host: "127.0.0.1", port: 4861, strictPort: true } });
+  } else {
+    if (values.site) {
+      assert((await readFile("artifacts/site/app/index.html")).equals(await readFile("web/dist/index.html")),
+        "Rebuild the site from the current Web viewer");
+    }
+    server = await preview({
+      ...(values.site ? { root: resolve("artifacts/site"), base: "/deifinu/", configFile: false, build: { outDir: "." } } :
+        { root: resolve("web") }),
+      preview: { host: "127.0.0.1", port: 4861, strictPort: true },
+    });
+    if (values.language && !values.scenario) await interruptedAssets(browser, base, archive, output, host);
+  }
   for (const theme of themes) {
     const page = native ?? await browser.newPage();
     const ok = await trial(page, theme, theme === themes.at(-1));

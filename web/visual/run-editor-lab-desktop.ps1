@@ -5,13 +5,17 @@ param(
     [string]$OutputDirectory,
     [switch]$SkipBuild,
     [switch]$Interactive,
-    [switch]$Workspace
+    [switch]$Workspace,
+    [switch]$Language,
+    [ValidateSet('small','medium','large','stress')][string]$Scenario,
+    [switch]$Smoke
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The desktop editor comparison requires Windows and WebView2.' }
 if ($Workspace -and $Interactive) { throw 'Use -Workspace with -OutputDirectory for the automated workspace checks.' }
+if (($Language -or $Scenario) -and -not $Workspace) { throw 'Use -Workspace when checking language assistance.' }
 if (-not $Interactive -and [string]::IsNullOrWhiteSpace($OutputDirectory)) {
     throw 'Supply -OutputDirectory for measurements or use -Interactive for manual evaluation.'
 }
@@ -81,6 +85,12 @@ function Invoke-LabMeasurements([string]$Port, [string]$Destination) {
         foreach ($argument in '--app', $app.Id.ToString(), '--scratch', $scratch.FullName) {
             $start.ArgumentList.Add($argument)
         }
+        if ($Language) { $start.ArgumentList.Add('--language') }
+        if ($Scenario) {
+            $start.ArgumentList.Add('--scenario')
+            $start.ArgumentList.Add($Scenario)
+        }
+        if ($Smoke) { $start.ArgumentList.Add('--smoke') }
     }
     $runner = [Diagnostics.Process]::Start($start)
     try {

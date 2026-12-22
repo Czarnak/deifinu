@@ -1,4 +1,6 @@
-# Unified script editor acceptance · S1
+# Unified script editor acceptance
+
+## Editing and drafts · S1
 
 Run from the repository root with Node 24, the Web and visual packages installed, and Playwright's Chromium available.
 
@@ -34,3 +36,49 @@ Use `-SkipBuild` only with an up-to-date Release build. The launcher checks the 
 - Native close cancellation with both a draft alone and a draft alongside applied edits. Check the warning, script name and recovery limits, then return to the editor.
 - A desktop source change while the editor has focus. This check appends text only to the generated test project. The conflict screenshot shows the retained local draft.
 - Browser-side error, policy violation, worker and download counts. Update restart behavior requires separate checks.
+
+## Language assistance · S6
+
+Use the same production Web build as above. Run these commands one at a time. For the hosted checks, build the site from that same viewer first and install the matching Playwright browsers.
+
+```powershell
+node web/visual/script-editing.mjs --language --output priv/acceptance/js-s6
+foreach ($engine in 'chromium', 'firefox', 'webkit') {
+    node web/visual/script-editing.mjs --language --site --browser $engine --output priv/acceptance/js-s6-site
+    if ($LASTEXITCODE -ne 0) { throw "Hosted check failed in $engine" }
+}
+pwsh -NoProfile -File web/visual/run-editor-lab-desktop.ps1 -Workspace -Language -OutputDirectory priv/acceptance/js-s6
+```
+
+The hosted test serves the built application at `/deifinu/app/`. The suite generates a separate project with tagged data, linked modules on two devices and inert markup in JSDoc. Browser checks interrupt the assistance download in a fresh page and simulate a failed editor mount. Normal runs disconnect the page after the language assets are ready, before opening the project. They monitor requests, navigation, history, CSP violations and worker commands while exercising the following paths.
+
+- Use the keyboard to jump to a definition and back. Edit an exported function and check the dependent module, switch devices and undo.
+- Try broken and valid module creation. Insert an imported function with a conflicting alias, undo and redo the edit, and inspect signature help.
+- Complete a property tag, inspect its method warning, choose a quick fix and verify undo and redo. Paste multiline text using a synthetic clipboard event.
+- Simulate a crash, stalled replies and a manual restart. Keep editing and verify the resulting ZIP or saved project, including UTF-8 BOM, CRLF, Polish text and JSDoc.
+- Run axe on the global workspace and expanded property dialog in the light theme. Check usable editor dimensions at effective viewport sizes for 100%, 125%, 150% and 200% scaling. Capture emulated forced colors in Chromium and WebView2.
+
+The desktop launcher exercises an isolated Release folder with WebView2. Physical display scaling, Windows high contrast, a completely disconnected machine at startup, the installed package, TIA clipboard interoperability and TIA round trips require separate checks. No system clipboard or display settings change during this suite.
+
+## Performance · S6.4
+
+Use one fresh run per scenario. Start with `--smoke` or `-Smoke` to check the flow with reduced sample counts and timing gates disabled. Omit that switch for measurements.
+
+```powershell
+node web/visual/script-editing.mjs --scenario large --output priv/acceptance/js-s6-performance
+pwsh -NoProfile -File web/visual/run-editor-lab-desktop.ps1 -Workspace -Scenario large -SkipBuild -OutputDirectory priv/acceptance/js-s6-performance
+```
+
+| Scenario | Tags | Modules | Open drafts |
+|---|---:|---:|---:|
+| small | 100 | 2 | 1 |
+| medium | 2,000 | 20 | 5 |
+| large | 10,000 | 100 | 10 |
+| stress | 50,000 | 250 | 20 |
+
+Each JSON report records the machine, engine version, observed refresh rate, asset sizes, module sizes and raw samples in milliseconds. Use the large scenario as the normal benchmark. Keep stress results separate.
+
+- Cold time starts at the **Global scripts** click and ends with the first rendered analysis. Input time starts at keydown. The first matching DOM mutation and the first matching animation frame are separate measures. Frame timing approximates display latency.
+- Completion starts at Ctrl+Space and ends with the expected option appearing. Diagnostics start at the last edit and include the debounce delay. The report separates delay before worker dispatch and time to receive the response when observed. Module and device switch durations include driver overhead.
+- A full run records one cold measurement, the first completion, 20 warm completions, 20 diagnostic edits and 100 additional input samples. Percentiles use nearest rank. Timeouts fail the run. Review any reported deviations from the p95 goals of 16 ms for frame feedback, 150 ms for warm completion and 500 ms for diagnostics, or 2 seconds for cold initialization. A missed goal also returns a nonzero exit code.
+- The test also edits a shared export, checks a dependent module, recovers a failed worker, verifies drafts, completes a tag in an event with no selected tag, applies the event, undoes it and closes the project. Heap samples in Chromium and WebView2 report main-page JavaScript bytes without forced collection. They exclude worker and native memory.
