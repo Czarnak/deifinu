@@ -60,7 +60,7 @@ function prepareSource(source: string, path: string, unchanged = false): string 
   }
 }
 
-function deviceOf(path: string): string | undefined {
+export function deviceOf(path: string): string | undefined {
   const parts = path.split("/");
   const index = parts.findIndex((part, position) => position > 0 && position < parts.length - 1 &&
     /^(?:Scripts|Screens|Faceplates|Faceplate types|HMI tags)$/iu.test(part));

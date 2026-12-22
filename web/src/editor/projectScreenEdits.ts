@@ -77,9 +77,14 @@ export async function planProjectScreenEditBatch(
   const companion = (suffix: string) => companionPaths.get((stem + suffix).toLowerCase()) ?? stem + suffix;
   const paths = { text: companion(screenTextSuffix), font: companion(screenFontSuffix),
     event: companion(screenEventSuffix), trigger: companion(screenTriggerSuffix) };
+  // A single-script edit does not need the other companion's bytes. Mixed and structural
+  // operations still read both so all existing reference checks continue to run.
+  const eventOnly = operations.length > 0 && operations.every(operation => operation.op === "setEvent");
+  const propertyOnly = operations.length > 0 && operations.every(operation => operation.op === "setPropertyScript");
   const [source, text, font, event, trigger] = await Promise.all([
     sourceFile(files.get(sourcePath)), sourceFile(files.get(paths.text)),
-    sourceFile(files.get(paths.font)), sourceFile(files.get(paths.event)), sourceFile(files.get(paths.trigger)),
+    sourceFile(files.get(paths.font)), propertyOnly ? undefined : sourceFile(files.get(paths.event)),
+    eventOnly ? undefined : sourceFile(files.get(paths.trigger)),
   ]);
   if (!source) throw new Error(`The project is missing ${sourcePath}.`);
   const sourceStem = stem.slice(stem.lastIndexOf("/") + 1);
@@ -140,8 +145,8 @@ export async function planProjectScreenEditBatch(
     companions: {
       ...(edit.textLibrary !== undefined && { textLibrary: edit.textLibrary }),
       ...(edit.fontLibrary !== undefined && { fontLibrary: edit.fontLibrary }),
-      eventModule: edit.eventModule !== undefined,
-      triggerModule: edit.triggerModule !== undefined,
+      eventModule: edit.eventModule !== undefined || files.has(paths.event),
+      triggerModule: edit.triggerModule !== undefined || files.has(paths.trigger),
     },
     resolveFaceplate: (token) => {
       const captured = capturedFaceplates.get(token);
