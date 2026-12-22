@@ -1,12 +1,13 @@
 import type { Reply, Request } from "./protocol";
-import { checkSyntax } from "./syntax";
+import { LanguageService } from "./service";
+
+const service = new LanguageService();
 
 self.onmessage = ({ data }: MessageEvent<Request>) => {
   const { stamp } = data;
   let reply: Reply;
   try {
-    const { signature, problems } = checkSyntax(data.input);
-    reply = { stamp, result: { problems, ...(signature && { signature }) } };
+    reply = { stamp, result: service.handle(data) };
   } catch {
     reply = { stamp, error: "Could not check the current script." };
   }
