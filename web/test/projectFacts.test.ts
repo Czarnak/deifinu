@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readSources } from "../src/bundle/readSources";
 import type { BundleEntry, OpenedBundle } from "../src/bundle/types";
 import type { ScreenNode, ScreenView } from "../src/generated/types";
+import { moduleTarget } from "../src/language/resourceHelp";
 import { contextFor, deviceFor, eventModuleNames, projectFacts } from "../src/scriptEditing/projectFacts";
 import { initialDraft, type ScriptTarget } from "../src/scriptEditing/scriptDrafts";
 
@@ -76,12 +77,44 @@ describe("device-scoped language facts", () => {
     expect(root).not.toBe("");
     const facts = await projectFacts(bundle, root);
     expect(eventModuleNames(facts)).toEqual(["Empty"]);
-    expect(facts.modules.find(m => m.name === "Hidden")?.source).toBeUndefined();
+    for (const name of ["Hidden", "Missing"]) {
+      const module = facts.modules.find(m => m.name === name)!;
+      expect(module.source).toBeUndefined();
+      expect(module.readOnly).toBe(true);
+      expect(moduleTarget(module).readOnly).toBe(true);
+    }
     expect(read).not.toHaveBeenCalled();
     expect(facts.partial).toContain("modules");
     const unknown = deviceFor(bundle, draft({ kind: "new", key: "pending" }, ""));
     expect(unknown).toBe("");
     expect((await projectFacts(bundle, unknown)).modules).toEqual([]);
+  });
+
+  it("only opens complete editor packages, preserving the actual source path for read-only definitions", async () => {
+    const root = "source/A/Scripts/";
+    const declaration = (name: string, fields: string) => "ScriptModules:\n  " + name + ":\n" + fields;
+    const bundle = fixture({
+      [root + "Editable.hmi.js"]: "",
+      [root + "Editable.hmi.yml"]: declaration("Editable", "    ObjectType: HmiScriptModule\n    ScriptFile: Editable.hmi.js"),
+      [root + "NoFile.hmi.js"]: "",
+      [root + "NoFile.hmi.yml"]: declaration("NoFile", "    ObjectType: HmiScriptModule"),
+      [root + "NoType.hmi.js"]: "",
+      [root + "NoType.hmi.yml"]: declaration("NoType", "    ScriptFile: NoType.hmi.js"),
+      [root + "MissingSource.hmi.yml"]: declaration("MissingSource", "    ObjectType: HmiScriptModule\n    ScriptFile: MissingSource.hmi.js"),
+      [root + "Case.hmi.js"]: "",
+      [root + "case.hmi.yml"]: declaration("Case", "    ObjectType: HmiScriptModule\n    ScriptFile: Case.hmi.js"),
+      [root + "Captured.hmi.js"]: "export function read() {}",
+    });
+    const facts = await projectFacts(bundle, "a");
+    const get = (name: string) => facts.modules.find(m => m.name === name)!;
+    expect(moduleTarget(get("Editable")).readOnly).toBeUndefined();
+    for (const name of ["NoFile", "NoType", "MissingSource", "Case", "Captured"]) {
+      expect(get(name).readOnly).toBe(true);
+      expect(moduleTarget(get(name)).readOnly).toBe(true);
+    }
+    expect(moduleTarget(get("Captured"), 16, 20)).toMatchObject({
+      path: root + "Captured.hmi.js", from: 16, to: 20, preview: "export function read() {}",
+    });
   });
 
   it("preserves structured paths, integer ranges, precision, bounds and ambiguous table entries", async () => {

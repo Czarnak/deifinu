@@ -20,6 +20,7 @@ export interface ModuleFact {
   path: string;
   source?: string;
   draftId?: string;
+  readOnly?: boolean;
 }
 
 export interface ProjectFacts {

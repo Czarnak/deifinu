@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AssistanceEditor, Command, Destination, Fix, Problem, ScriptAssistance } from "../language/contracts";
 import { getLanguageAssetStatus, subscribeLanguageAssets } from "./languageAssets";
 import { LanguagePreferences, ProblemHelp } from "./LanguagePreferences";
@@ -88,12 +88,14 @@ export function useLanguage(draft: ScriptDraft, visible = true) {
   const filter = useLanguagePreferences();
   const problems = filter(report?.problems ?? none);
   const editor = useRef<AssistanceEditor | null>(null);
+  const commandId = useRef(0);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [all, setAll] = useState(false);
   const [message, setMessage] = useState("");
   const scope = useRef<HTMLDivElement>(null);
   const assets = useSyncExternalStore(subscribeLanguageAssets, getLanguageAssetStatus);
   const { id } = draft;
+  useLayoutEffect(() => () => { commandId.current++; }, [session, id, visible]);
   useEffect(() => visible ? session?.watch(id) : undefined, [id, session, visible]);
   const connect = useCallback((view: AssistanceEditor | null) => {
     editor.current = view;
@@ -126,6 +128,7 @@ export function useLanguage(draft: ScriptDraft, visible = true) {
   }
 
   async function command(action: Command, offset: number) {
+    const request = ++commandId.current;
     setMessage("");
     if (action === "back" || action === "forward") return jump(action, offset);
     if (action === "fixes") {
@@ -137,12 +140,15 @@ export function useLanguage(draft: ScriptDraft, visible = true) {
     let targets: readonly Destination[];
     try {
       targets = action === "modules" ? (await session!.modules(draft)).map(m => ({
-        ...m, name: m.name + (m.draftId ? " · draft" : ""), from: 0, to: 0, detail: m.path,
+        path: m.path, ...(m.draftId && { draftId: m.draftId }),
+        readOnly: Boolean(m.readOnly || m.source === undefined), preview: m.source?.slice(0, 900) ?? "Source unavailable",
+        name: m.name + (m.draftId ? " · draft" : "") + (m.readOnly ? " · read-only" : ""),
+        from: 0, to: 0, detail: m.path,
       })) : (await session!.query(draft, version, kind, offset))?.destinations ?? [];
     } catch { targets = []; }
-    if (!current(version)) return;
+    if (!current(version) || commandId.current !== request) return;
     function open(d: Destination) {
-      if (!current(version)) return;
+      if (!current(version) || commandId.current !== request) return;
       if (d.resource) {
         if (host!.openResource(draft, d, here(offset))) return;
       } else if (!d.readOnly) {
@@ -203,7 +209,9 @@ export function useLanguage(draft: ScriptDraft, visible = true) {
       <LanguagePreferences />
     </div>
     <details className="language-problems" {...(blocked && { open: true })}>
-      <summary>Problems ({rows.length}){rows.length > 0 && " · " + count("error") + " errors · " + count("warning") + " warnings"}</summary>
+      <summary>Problems ({rows.length}){rows.length > 0 && " · " + count("error") +
+        (count("error") === 1 ? " error · " : " errors · ") + count("warning") +
+        (count("warning") === 1 ? " warning" : " warnings")}</summary>
       {global && <label>Show <select value={all ? "all" : "current"} onChange={event => setAll(event.target.value === "all")}>
         <option value="current">Current module</option><option value="all">All open modules</option>
       </select></label>}

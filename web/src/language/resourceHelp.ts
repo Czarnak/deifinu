@@ -93,9 +93,11 @@ function candidates(ctx: AnalysisContext, kind: Category): readonly Resource[] {
 }
 
 export function moduleTarget(module: ModuleFact, from = 0, to = 0): Destination {
+  const readOnly = module.readOnly || module.source === undefined;
   return {
     name: module.name, path: module.path, from, to,
     ...(module.draftId && { draftId: module.draftId, detail: "Unapplied draft" }),
+    ...(readOnly && { readOnly, detail: (module.source === undefined ? "Source unavailable · " : "Read-only · ") + module.path }),
     ...(module.source && { preview: preview(module.source, from) }),
   };
 }

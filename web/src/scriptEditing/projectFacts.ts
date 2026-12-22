@@ -5,6 +5,7 @@ import type { ScreenNode, ScreenView } from "../generated/types";
 import type { BindingContext, ModuleFact, ProjectFacts, Resource } from "../language/contracts";
 import { integerWidth, isRealType, isTextType, numberValue, scalarType } from "../render/bindings/scalarValues";
 import { tagMemberKey, tagMemberPath } from "../render/bindings/tagValues";
+import { scriptDetails } from "../editor/globalScriptEdits";
 import { MAX_VCI_SOURCE_BYTES, vciSourceBytes } from "../editor/sourceBytes";
 import { scriptDevice as scope } from "../scripts/appliedScriptModules";
 import { declaredModuleName } from "../scripts/scriptCatalog";
@@ -192,7 +193,7 @@ async function globalModules(bundle: OpenedBundle, device: string, partial: Set<
     return source;
   }
   for (const { js, yaml } of pairs.values()) {
-    const path = yaml[0] ?? js[0]!.slice(0, -2) + "yml";
+    const path = yaml[0] ?? js[0]!;
     const script = js[0] ?? path.slice(0, -3) + "js";
     try {
       if (yaml.length > 1 || js.length > 1) throw new Error("Ambiguous paths");
@@ -202,7 +203,10 @@ async function globalModules(bundle: OpenedBundle, device: string, partial: Set<
         : script.split("/").at(-1)?.slice(0, -".hmi.js".length);
       if (!name) throw new Error("Unavailable module declaration");
       const source = js[0] ? await read(js[0]).catch(() => undefined) : undefined;
-      modules.push({ name, path, ...(source !== undefined && { source }) });
+      // Analysis accepts captured JS alone. Editing requires the exact package used by the writer.
+      const editable = metadata !== undefined && source !== undefined ? scriptDetails(path, metadata) : undefined;
+      const readOnly = !editable || editable.name !== name || editable.scriptPath !== script;
+      modules.push({ name, path, ...(source !== undefined && { source }), ...(readOnly && { readOnly }) });
       if (source !== undefined) continue;
     } catch {
       // A broken or inaccessible declaration cannot poison unrelated modules or authorize a fallback name.

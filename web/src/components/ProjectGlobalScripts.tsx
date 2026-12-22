@@ -119,6 +119,7 @@ function ModuleEditor({ entry, inventory, busy, guarded, onApply, onSelect }: {
   const { script, missing } = entry;
   const seed = moduleSeed(entry, inventory);
   const { draft, change, apply, discard, reconcile, save } = useScriptDraft(seed);
+  const { book } = useWorkspace();
   const creating = seed.target.kind === "new";
   const directoriesId = useId();
   const metadata = useRef<HTMLFormElement>(null);
@@ -178,7 +179,10 @@ function ModuleEditor({ entry, inventory, busy, guarded, onApply, onSelect }: {
           <span role="status">{draft.message || (draft.dirty ? "Unapplied changes" : creating ? "New module" : "No changes")}</span>
         )}
         {(draft.dirty || (creating && draft.revision > 0)) && (
-          <button type="button" disabled={busy} className="btn-secondary" onClick={discard}>Discard draft</button>
+          <button type="button" disabled={busy} className="btn-secondary" onClick={() => {
+            discard();
+            if (missing && !book.get(draft.id)?.dirty) onSelect("", []);
+          }}>Discard draft</button>
         )}
         <button type="button" disabled={!canApply} onClick={submit} title="Ctrl + Enter">
           {creating ? "Create script" : "Apply script"}
@@ -196,17 +200,17 @@ function Modules({ inventory, busy, onApply, onSelect }: {
   const [query, setQuery] = useState("");
   const activeButton = useRef<HTMLButtonElement>(null);
   const entries = moduleEntries(inventory, drafts, selected);
-  const active = entries.find(({ key }) => key === selected) ?? entries[0]!;
+  const active = selected ? entries.find(({ key }) => key === selected) : entries[0];
   const pending = entries.filter(({ dirty }) => dirty).length;
   const filter = query.trim().toLowerCase();
   const visible = entries.filter(({ name, directory }) => `${directory}/${name}`.toLowerCase().includes(filter));
   useEffect(() => {
-    if (active.key !== selected) select(active.key);
-  }, [active.key, selected, select]);
+    if (active && active.key !== selected) select(active.key);
+  }, [active, selected, select]);
   useEffect(() => {
     const options = { block: "nearest", inline: "nearest", container: "nearest" } as const;
     activeButton.current?.scrollIntoView?.(options);
-  }, [active.key]);
+  }, [active?.key]);
 
   return (
     <>
@@ -226,8 +230,8 @@ function Modules({ inventory, busy, onApply, onSelect }: {
             const folder = directory.replace(/^source\//u, "");
             return (
               <li key={key}>
-                <button type="button" className="btn-ghost" aria-current={active.key === key || undefined}
-                  ref={active.key === key ? activeButton : undefined}
+                <button type="button" className="btn-ghost" aria-current={active?.key === key || undefined}
+                  ref={active?.key === key ? activeButton : undefined}
                   aria-label={`${title}, ${folder || "Select a directory"}${dirty ? ", unapplied changes" : ""}${errors ? ", " + errors + " errors" : ""}`}
                   title={`${folder}/${title}`} disabled={busy} onClick={() => onSelect(key, [])}>
                   <CodeIcon size={16} />
@@ -244,8 +248,9 @@ function Modules({ inventory, busy, onApply, onSelect }: {
         <span className="muted">{pending ? `${pending} ${pending === 1 ? "module" : "modules"} with unapplied changes`
           : `${entries.length} ${entries.length === 1 ? "module" : "modules"}`}</span>
       </nav>
-      <ModuleEditor key={active.key} entry={active} inventory={inventory} busy={busy}
-        guarded={drafts.some(({ dirty }) => dirty)} onApply={onApply} onSelect={onSelect} />
+      {active ? <ModuleEditor key={active.key} entry={active} inventory={inventory} busy={busy}
+        guarded={drafts.some(({ dirty }) => dirty)} onApply={onApply} onSelect={onSelect} /> :
+        <p role="status">This module is no longer available for editing. Choose a module to continue.</p>}
     </>
   );
 }

@@ -74,7 +74,7 @@ export function scriptDirectory(directory: string): boolean {
       !/^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³])(?:\.|$)/iu.test(part));
 }
 
-function scriptDetails(path: string, source: string) {
+export function scriptDetails(path: string, source: string) {
   if (!path.endsWith(yamlSuffix) || !scriptDirectory(path.slice(0, path.lastIndexOf("/"))) ||
       vciSourceBytes(source) > MAX_VCI_SOURCE_BYTES) return undefined;
   const document = parseDocument(source, { schema: "failsafe", keepSourceTokens: true });
