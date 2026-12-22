@@ -36,6 +36,10 @@ test("landing, guide and production viewer work from the site subpath", async ({
     .getByRole("link", { name: "Installation", exact: true }).click();
   await expect(page).toHaveURL(new URL("guide/installation.html", baseURL).href);
   await expect(page.getByRole("heading", { level: 1, name: "Installation" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Guide chapters" })
+    .getByRole("link", { name: "Known limitations", exact: true }).click();
+  await expect(page).toHaveURL(new URL("guide/known-limitations.html", baseURL).href);
+  await expect(page.getByRole("heading", { name: "Saved compiled resources" })).toBeVisible();
 
   await page.goto("./");
   await page.getByRole("link", { name: "Try Deifinu Web", exact: true }).click();

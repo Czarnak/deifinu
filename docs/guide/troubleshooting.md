@@ -13,3 +13,11 @@ Open **System check** in the desktop viewer or run `deifinu-cli doctor` from a n
 ## A bundle does not open
 
 Select the bundle's own folder containing its manifest, or choose the complete bundle archive. For a known local input, try the [synthetic example](installation.md#open-a-bundle-offline). Keep project files and customer identifiers out of public support reports.
+
+If the selected Saved compile folder moved or changed, select the correct folder again. A missing required resource prevents a ZIP export. Review the reported omissions before opening a partial preview. For a separate VCI-only operation, clear the compiled folder selection and start a fresh request.
+
+## An update does not apply
+
+If a restart is blocked, follow the message in **About and updates**. Save unsaved editor work, disconnect from TIA, wait for any active command, or close the other Deifinu window as applicable. Retry **Restart to update** after resolving the blocker.
+
+If the download fails verification, confirm the trusted folder still contains the original feed and package files. Use **Check now** and **Download** again. If the restart helper fails after the app closes, reopen Deifinu from the Start menu and retry from **About and updates**. If the app reports that an update may still be active, let it finish before retrying or running Setup.

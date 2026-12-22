@@ -5,6 +5,8 @@ import { JSDOM } from "jsdom";
 import MarkdownIt from "markdown-it";
 
 const defaultSource = fileURLToPath(new URL("../../docs/guide/", import.meta.url));
+const limitationsFile = new URL("../../docs/known-limitations.md", import.meta.url);
+const repositoryDocs = new URL("https://github.com/Czarnak/deifinu/blob/main/docs/");
 const packageFile = new URL("../package.json", import.meta.url);
 const guideLocation = new URL("https://guide.invalid/deifinu/guide/");
 const safeName = /^[a-z0-9][a-z0-9._-]*$/;
@@ -23,7 +25,7 @@ function chapterTitle(token) {
   return token.children.map((part) => part.content).join("").trim();
 }
 
-function parseChapter(source, name) {
+function parseChapter(source, name, referenceLocation) {
   const environment = {};
   const tokens = markdown.parse(source, environment);
   const usedIds = new Set(["content"]);
@@ -49,7 +51,9 @@ function parseChapter(source, name) {
       if (child.type !== "link_open") continue;
       const href = child.attrGet("href");
       if (href && /^(?:\.\/)?[a-z0-9][a-z0-9-]*\.md(?=$|#)/.test(href)) {
-        child.attrSet("href", href.replace(/\.md(?=$|#)/, ".html"));
+        child.attrSet("href", referenceLocation
+          ? new URL(href, referenceLocation).href
+          : href.replace(/\.md(?=$|#)/, ".html"));
       }
     }
   }
@@ -163,6 +167,11 @@ export function renderGuide({
   for (const name of ["index.md", ...names.filter((chapter) => chapter !== "index.md")]) {
     const outputName = name.replace(/\.md$/, ".html");
     pages.set(outputName, parseChapter(readFileSync(join(source, name), "utf8"), name));
+  }
+  if (source === resolve(defaultSource)) {
+    pages.set("known-limitations.html", parseChapter(
+      readFileSync(limitationsFile, "utf8"), "known-limitations.md", repositoryDocs,
+    ));
   }
 
   const files = new Map(assetFiles(join(source, "assets")));
