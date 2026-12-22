@@ -1184,8 +1184,8 @@
     {
       "id": "nuget/yamldotnet",
       "name": "YamlDotNet",
-      "version": "18.1.0",
-      "origin": "https://github.com/YamlDotNet/YamlDotNet/tree/748334a8fa7c227740018b284b71ad95cc6b7fc7",
+      "version": "18.1.2",
+      "origin": "https://github.com/YamlDotNet/YamlDotNet/tree/96e95091cd4f554fe0e6b5adfdd78032aed87272",
       "spdx": "MIT",
       "ships": [
         "desktop"
@@ -1205,7 +1205,7 @@
       "texts": [
         {
           "kind": "license",
-          "path": "docs/licenses/YamlDotNet-18.1.0-LICENSE.txt"
+          "path": "docs/licenses/YamlDotNet-18.1.2-LICENSE.txt"
         }
       ]
     },
