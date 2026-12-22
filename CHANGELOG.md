@@ -4,8 +4,18 @@ All notable changes to Deifinu are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.1.0-rc.7]
+
+Private beta baseline for installation and upgrade acceptance.
+
+### Added
+
+- Edit screen objects, global scripts and HMI tags. Preview changes and explicitly approve imports back into TIA Portal.
+- Import compiled Saved captures with the native RDF exporter, with explicit handling for missing dependencies and faceplate registration.
+
 ### Changed
 
+- Align the desktop and web views and synchronize the desktop theme with the embedded viewer.
 - Separate the app's messages from the TIA Portal worker, so later app changes leave the worker untouched. TIA Portal may ask once more whether to allow access.
 
 ## [0.1.0-rc.6]
