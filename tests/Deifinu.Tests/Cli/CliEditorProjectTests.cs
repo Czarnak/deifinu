@@ -9,6 +9,7 @@ using Deifinu.Core.Vci;
 using Deifinu.Core.Vci.ImportPlanning;
 using Deifinu.Tests.Core;
 using Xunit;
+using YamlDotNet.RepresentationModel;
 
 namespace Deifinu.Tests.Cli;
 
@@ -729,6 +730,131 @@ public sealed class CliEditorProjectTests : IDisposable
         using var undone = await Run(0, "edit undo", "edit", "undo", project);
         Assert.Equal(initialManifest, File.ReadAllBytes(manifest));
         Assert.False(File.Exists(Path.Combine(project, companionPath)));
+    }
+
+    [Fact]
+    public async Task NewScreenSingleLanguageItemsMatchMultilingualReadback()
+    {
+        var (project, ops, source, companion) = await CreateMultilingualDraft("en-US", "pl-PL");
+        File.WriteAllText(
+            ops,
+            """
+            {"screen":"Overview","operations":[
+              {"op":"addItem","type":"HmiTextItem","name":"Title","text":{"en-US":"Pump station"}},
+              {"op":"addItem","type":"HmiTextItem","name":"State","text":{"en-US":"Ready"}},
+              {"op":"addItem","type":"HmiButton","name":"Start","text":{"en-US":"Start pump"}}]}
+            """
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        var screen = File.ReadAllText(source);
+        var textLibrary = File.ReadAllText(companion);
+        var items = ParseYaml(screen)["Screens"]["Overview"]["Layers"]["Layer_0"]["Items"];
+        string Entry(string item) => items[item]["Text"].ToString()["TextLibrary.".Length..];
+
+        // A fresh export contains every project language, even for untranslated labels.
+        var readback = $$"""
+            #Version: 2.0
+            TextLibraries:
+              TextLibrary:
+                ObjectType: HmiTextLibrary
+                Type: Text
+                Languages: [en-US, pl-PL]
+                DefaultLanguage: en-US
+                Entries:
+                  {{Entry("Title")}}: { ObjectType: HmiText, Text: ["Pump station", ""] }
+                  {{Entry("State")}}: { ObjectType: HmiText, Text: ["Ready", ""] }
+                  {{Entry("Start")}}: { ObjectType: HmiText, Text: ["Start pump", ""] }
+            """;
+        using var comparison = Compare(readback);
+        Assert.Empty(comparison.RootElement.GetProperty("differences").EnumerateArray());
+        Assert.True(comparison.RootElement.GetProperty("equal").GetBoolean());
+        AssertProjectLanguages(project, textLibrary, "en-US", "pl-PL");
+
+        using var translated = Compare(
+            readback.Replace("\"Start pump\", \"\"", "\"Start pump\", \"Uruchom pompę\"", StringComparison.Ordinal)
+        );
+        var difference = Assert.Single(translated.RootElement.GetProperty("differences").EnumerateArray());
+        Assert.Equal("text_changed", difference.GetProperty("code").GetString());
+        Assert.Equal("Start", difference.GetProperty("item").GetString());
+        Assert.Equal("pl-PL", difference.GetProperty("language").GetString());
+
+        JsonDocument Compare(string actual) =>
+            JsonDocument.Parse(
+                EditorScriptHost.VerifyScreen(
+                    JsonSerializer.Serialize(new
+                    {
+                        expected = new { source = screen, textLibrary },
+                        actual = new { source = screen, textLibrary = actual },
+                    })
+                )
+            );
+    }
+
+    [Fact]
+    public async Task NewScreenButtonKeepsExplicitTranslationsInProjectLanguageOrder()
+    {
+        var (project, ops, source, companion) = await CreateMultilingualDraft("pl-PL", "en-US");
+        File.WriteAllText(
+            ops,
+            """
+            {"screen":"Overview","operations":[{"op":"addItem","type":"HmiButton","name":"Pump",
+              "text":{"en-US":"Start pump","pl-PL":"Uruchom pompę"}}]}
+            """
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        var textLibrary = File.ReadAllText(companion);
+        AssertProjectLanguages(project, textLibrary, "pl-PL", "en-US");
+        var library = ParseYaml(textLibrary)["TextLibraries"]["TextLibrary"];
+        var items = ParseYaml(File.ReadAllText(source))["Screens"]["Overview"]["Layers"]["Layer_0"]["Items"];
+        var key = items["Pump"]["Text"].ToString()["TextLibrary.".Length..];
+        var labels = (YamlSequenceNode)library["Entries"][key]["Text"];
+        Assert.Equal(new[] { "Uruchom pompę", "Start pump" }, labels.Children.Select(value => value.ToString()));
+    }
+
+    private async Task<(string Project, string Ops, string Source, string Companion)> CreateMultilingualDraft(
+        string first,
+        string second
+    )
+    {
+        var bundle = CreateFixtureBundle();
+        var manifest = Path.Combine(bundle, "bundle.json");
+        var contents = JsonNode.Parse(File.ReadAllText(manifest))!.AsObject();
+        contents["languages"] = new JsonArray(first, second);
+        File.WriteAllText(manifest, contents.ToJsonString());
+        var project = Path.Combine(_root.FullName, "Bilingual.deifinu");
+        using var created = await Run(0, "project create", "project", "create", project, "--from", bundle);
+        var ops = Path.Combine(_root.FullName, "create.json");
+        File.WriteAllText(
+            ops,
+            """
+            {"operations":[{"op":"createScreen","name":"Overview","width":320,"height":240}]}
+            """
+        );
+        using var added = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        var path = added.RootElement.GetProperty("data").GetProperty("sourcePath").GetString()!;
+        var source = Path.Combine(project, "source", path);
+        var companion = source[..^".hmi.yml".Length] + ".TextLibrary.hmi.yml";
+        Assert.False(File.Exists(companion));
+        return (project, ops, source, companion);
+    }
+
+    private static void AssertProjectLanguages(string project, string textLibrary, string first, string second)
+    {
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(project, "bundle.json")));
+        var languages = manifest.RootElement.GetProperty("languages").EnumerateArray();
+        Assert.Equal(new[] { first, second }, languages.Select(language => language.GetString()));
+        var library = ParseYaml(textLibrary)["TextLibraries"]["TextLibrary"];
+        var slots = (YamlSequenceNode)library["Languages"];
+        Assert.Equal(new[] { first, second }, slots.Children.Select(language => language.ToString()));
+        Assert.Equal(first, library["DefaultLanguage"].ToString());
+    }
+
+    private static YamlNode ParseYaml(string content)
+    {
+        using var reader = new StringReader(content);
+        var stream = new YamlStream();
+        stream.Load(reader);
+        return Assert.Single(stream.Documents).RootNode;
     }
 
     [Fact]

@@ -683,25 +683,35 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             .Select(change => change.Path)
             .ToArray();
 
+    private static bool NeedsProjectLanguages(JsonElement operation)
+    {
+        if (
+            operation.ValueKind != JsonValueKind.Object
+            || !operation.TryGetProperty("op", out var name)
+            || name.ValueKind != JsonValueKind.String
+        )
+        {
+            return false;
+        }
+
+        if (name.GetString() is "setItemTexts" or "setItemFonts")
+            return true;
+        if (!name.ValueEquals("addItem"))
+            return false;
+
+        return operation.TryGetProperty("text", out _)
+            || (
+                operation.TryGetProperty("type", out var type)
+                && type.ValueKind == JsonValueKind.String
+                && type.ValueEquals("HmiCheckBoxGroup")
+            );
+    }
+
     private static string[]? ReadProjectLanguages(EditorProject project, JsonElement operations)
     {
         if (
-            !operations
-                .EnumerateArray()
-                .Any(operation =>
-                    operation.ValueKind == JsonValueKind.Object
-                    && operation.TryGetProperty("op", out var name)
-                    && name.ValueKind == JsonValueKind.String
-                    && (
-                        name.GetString() is "setItemTexts" or "setItemFonts"
-                        || (
-                            name.GetString() == "addItem"
-                            && operation.TryGetProperty("type", out var type)
-                            && type.ValueKind == JsonValueKind.String
-                            && type.GetString() == "HmiCheckBoxGroup"
-                        )
-                    )
-                ) || project.CloneManifest()["languages"] is not JsonArray { Count: > 0 } languages
+            !operations.EnumerateArray().Any(NeedsProjectLanguages)
+            || project.CloneManifest()["languages"] is not JsonArray { Count: > 0 } languages
         )
         {
             return null;

@@ -103,6 +103,11 @@ that will receive changes. After approval, verify the import before saving the T
    present, and the failed item may have changed before its readback failed. Deifinu leaves the
    project unsaved.
 
+If the comparison reports an added or changed translation, inspect the imported object's
+text in that language before retrying. TIA can insert a default label when a screen omits
+a project language. Check [new labels](screen-editor-cli.md#read-and-edit) in each target
+language before import.
+
 | Content | Supported direct routes |
 | --- | --- |
 | Screens | Create or replace at the Screens root. Create in one existing named screen group. |
