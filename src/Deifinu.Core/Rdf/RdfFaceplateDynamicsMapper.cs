@@ -19,11 +19,14 @@ internal static class RdfFaceplateDynamicsMapper
         IReadOnlyDictionary<uint, Dictionary<string, object?>> elements,
         Func<RdfCompiledId, object?> resolveReference,
         Action<string> addDiagnostic,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Action<string, string>? addWarning = null,
+        uint resourceSystemId = RdfDeviceIdentity.LegacyResourceSystemId
     )
     {
         if (faceplate.Dynamics is not { } dynamics)
             return;
+        addWarning ??= (_, message) => addDiagnostic(message);
 
         var perElement = new Dictionary<uint, Dictionary<string, object?>>();
         var ambiguous = new HashSet<(uint ElementId, string Property)>();
@@ -39,6 +42,11 @@ internal static class RdfFaceplateDynamicsMapper
                 continue;
             }
             var property = PropertyName(binding.PropertyId, binding.Name);
+            if (binding.PropertyId == 100 || property == "Authorization")
+            {
+                addDiagnostic($"Dynamic authorization is unsupported on element {binding.ElementId}.");
+                continue;
+            }
             if (string.IsNullOrEmpty(property))
             {
                 addDiagnostic($"An RDF binding uses unsupported property {binding.PropertyId}.");
@@ -91,11 +99,17 @@ internal static class RdfFaceplateDynamicsMapper
                         },
                     };
                     if (tag.Direction == 1)
-                        addDiagnostic("Bidirectional RDF tag writes are unsupported in the offline viewer.");
+                        addWarning(
+                            FaceplateDiagnostic.BidirectionalWriteWarning,
+                            "Bidirectional RDF tag writes are unsupported in the offline viewer."
+                        );
                     else if (tag.Direction > 1)
                         addDiagnostic($"Unsupported RDF tag direction {tag.Direction}.");
                     if (tag.AffectsCurrentQuality)
-                        addDiagnostic("RDF tag quality propagation is unsupported in the offline viewer.");
+                        addWarning(
+                            FaceplateDiagnostic.TagQualityWarning,
+                            "RDF tag quality propagation is unsupported in the offline viewer."
+                        );
                     if (!tag.IsDirect)
                         addDiagnostic("Indirect RDF tag addressing is unsupported.");
                     break;
@@ -154,7 +168,7 @@ internal static class RdfFaceplateDynamicsMapper
             if (converterId.ObjectId is { } id && id != 0)
             {
                 if (dynamics.Converters.TryGetValue(id, out var converter)
-                    && IsLocalConverter(converterId, binding.Source))
+                    && IsLocalConverter(converterId, binding.Source, resourceSystemId))
                 {
                     if (!converterCache.TryGetValue(id, out var cached))
                     {
@@ -263,9 +277,9 @@ internal static class RdfFaceplateDynamicsMapper
         }
     }
 
-    private static bool IsLocalConverter(RdfCompiledId id, RdfDynamicSource source) =>
+    private static bool IsLocalConverter(RdfCompiledId id, RdfDynamicSource source, uint resourceSystemId) =>
         id is { Flags: 7, SystemId: uint.MaxValue, ElementId: 0 }
-        || source is RdfDynamicSource.Expression && id is { Flags: 3, SystemId: 3 };
+        || source is RdfDynamicSource.Expression && id.Flags == 3 && id.SystemId == resourceSystemId;
 
     private static bool Matches(byte kind, RdfConverterCondition condition) => (kind, condition) switch
     {

@@ -56,6 +56,7 @@ const alignVertical = { top: "flex-start", center: "center", bottom: "flex-end" 
 const fontFallback = '"Siemens Sans", Arial, "Liberation Sans", sans-serif';
 
 function inputTag(item: RenderItem) {
+  if (item.processValueReadOnly) return undefined;
   const process = item.bindingResults?.ProcessValue;
   if ((item.kind !== "io" && item.kind !== "symbolic-io")
     || process?.status !== "resolved" || process.strategy !== "direct" || !process.tag?.ref) {
@@ -280,7 +281,7 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
   const { item } = node;
   const { onScriptEvent, onWriteTag } = useContext(SceneInteraction);
   const language = useContext(Language);
-  if (node.placeholder && !(item.kind === "symbolic-io" && inputTag(item))) {
+  if (node.placeholder && !(item.kind === "symbolic-io" && !node.authorizationRequired && inputTag(item))) {
     return <Placeholder issue={node.placeholder} />;
   }
   if (node.embed) return <EmbeddedScreen embed={node.embed} item={item} />;
@@ -289,14 +290,14 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
     case "control": {
       const state = item.bindingResults?.IsAlternateState;
       const ref = item.objectType === "HmiToggleSwitch" && state?.writable ? state.tag?.ref : undefined;
-      return <BasicControls item={item} language={language} running={onScriptEvent !== undefined}
+      return <BasicControls item={item} language={language} running={onScriptEvent !== undefined && !node.authorizationRequired}
         renderToggleGraphic={(image) => <ScreenGraphic image={image} selectionId={node.id} />}
-        {...(ref && onWriteTag && { writeToggle: (value: boolean) => onWriteTag(ref, String(value)).ok })} />;
+        {...(ref && onWriteTag && !node.authorizationRequired && { writeToggle: (value: boolean) => onWriteTag(ref, String(value)).ok })} />;
     }
     case "text":
     case "io":
     case "symbolic-io":
-      return <><ScreenShape item={item} /><ScreenText item={item} nodeId={node.id} /></>;
+      return <><ScreenShape item={item} /><ScreenText item={item} {...(!node.authorizationRequired && { nodeId: node.id })} /></>;
     case "button":
       return <><ScreenShape item={item} /><ButtonGraphics node={node} />
         {item.alternateText ? <>
@@ -325,7 +326,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
   const fallback = highlightFallbacks && Object.values(item.provenance).includes("fallback");
   const canSelect = material && !group;
   const scriptEnabled = scriptNodeOperable(node);
-  const hasEditableInput = item.field && onWriteTag && inputTag(item);
+  const hasEditableInput = item.field && onWriteTag && !node.authorizationRequired && inputTag(item);
   const focusable = onScriptEvent && scriptEnabled && !hasEditableInput;
   const className = [
     "render-item",

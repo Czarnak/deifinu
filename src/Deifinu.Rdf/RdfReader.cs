@@ -70,6 +70,9 @@ internal sealed record RdfDeviceIdentity(
     public string? StationName { get; init; }
     public string? DeviceType { get; init; }
     public bool HasUnsavedCompile { get; init; }
+    // Older captures without general/main.rdf used the original resource namespace.
+    internal const uint LegacyResourceSystemId = 3;
+    internal uint ResourceSystemId { get; init; } = LegacyResourceSystemId;
     public IReadOnlyDictionary<int, string> Faceplates { get; init; } =
         new Dictionary<int, string>();
     public IReadOnlyDictionary<

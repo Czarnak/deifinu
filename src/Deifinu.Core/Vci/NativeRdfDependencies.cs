@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
+using Deifinu.Rdf;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -24,7 +25,8 @@ internal static class NativeRdfDependencies
         GraphicsIndex graphics,
         CompiledListIndex? lists,
         Func<string, FaceplateEntry?> faceplate,
-        NativeFaceplateBundlePlan? plan = null
+        NativeFaceplateBundlePlan? plan = null,
+        uint resourceSystemId = RdfDeviceIdentity.LegacyResourceSystemId
     )
     {
         if (selected.Count == 0)
@@ -79,6 +81,7 @@ internal static class NativeRdfDependencies
                 keys,
                 paths,
                 lookup,
+                resourceSystemId,
                 faceplate,
                 plan,
                 name =>
@@ -126,7 +129,9 @@ internal static class NativeRdfDependencies
     {
         var snapshot = registry?.Snapshot();
         var plan = new NativeFaceplateBundlePlan(token => snapshot?.Resolve(token));
-        var gaps = Resolve(packages, selected, export.Index, export.Lists, _ => null, plan).ToList();
+        var gaps = Resolve(
+            packages, selected, export.Index, export.Lists, _ => null, plan, export.ResourceSystemId
+        ).ToList();
         if (plan.Entries.Any())
             gaps.AddRange(plan.Verify(plan.Catalog(export), hash => snapshot?.GetDependencyEvidence(hash) ?? []));
         return (gaps, plan);
@@ -152,7 +157,8 @@ internal static class NativeRdfDependencies
         if (plan.Plan(entry, message => issues.Add(new("required-faceplate-link", entry.ContainedType, message))))
         {
             var walker = new Walker(
-                entry.ContainedType, [], [], new(export.Lists), _ => null, plan, _ => false, issues
+                entry.ContainedType, [], [], new(export.Lists), export.ResourceSystemId,
+                _ => null, plan, _ => false, issues
             );
             walker.VisitEntry(entry, entry.ContainedType);
         }
@@ -172,6 +178,7 @@ internal static class NativeRdfDependencies
         HashSet<string> graphicKeys,
         HashSet<string> graphicPaths,
         CompiledListLookup lists,
+        uint resourceSystemId,
         Func<string, FaceplateEntry?> faceplate,
         NativeFaceplateBundlePlan? plan,
         Func<string, bool> selectedScreen,
@@ -737,13 +744,17 @@ internal static class NativeRdfDependencies
                 plan.AddRequirement(owner, reference);
         }
 
-        private static bool HasQualifiedListIdentity(JsonElement value) =>
+        private bool HasQualifiedListIdentity(JsonElement value) =>
             JsonField(value, "detailId").ValueKind == JsonValueKind.Undefined
             && MatchesOptionalNumber(value, "flags", 7)
-            && MatchesOptionalNumber(value, "systemId", 3);
+            && MatchesOptionalNumber(value, "systemId", resourceSystemId);
 
-        private static bool MatchesOptionalNumber(JsonElement value, string name, int expected) =>
-            JsonField(value, name).ValueKind == JsonValueKind.Undefined || JsonId(value, name) == expected;
+        private static bool MatchesOptionalNumber(JsonElement value, string name, uint expected)
+        {
+            var field = JsonField(value, name);
+            return field.ValueKind == JsonValueKind.Undefined
+                || (field.ValueKind == JsonValueKind.Number && field.TryGetUInt32(out var id) && id == expected);
+        }
 
         private static int? JsonId(JsonElement owner, string property) =>
             JsonField(owner, property) is { ValueKind: JsonValueKind.Number } number

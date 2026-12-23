@@ -17,7 +17,9 @@ internal static class RdfFaceplateMapper
         CancellationToken cancellationToken,
         Func<RdfCompiledId, object?>? resolveReference = null,
         Action<string>? addDiagnostic = null,
-        Func<RdfCompiledId, string?>? resolveFaceplate = null
+        Func<RdfCompiledId, string?>? resolveFaceplate = null,
+        Action<string, string>? addWarning = null,
+        uint resourceSystemId = RdfDeviceIdentity.LegacyResourceSystemId
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -25,13 +27,16 @@ internal static class RdfFaceplateMapper
             ?? throw new IOException("Definition lacks an exact type and version.");
         if (faceplate.Visual is { } visual)
         {
+            addDiagnostic ??= _ => { };
             return MapNative(
                 faceplate,
                 visual,
                 compiledName,
                 resolveReference ?? MapReference,
                 resolveFaceplate,
-                addDiagnostic ?? (_ => { }),
+                addDiagnostic,
+                addWarning ?? ((_, message) => addDiagnostic(message)),
+                resourceSystemId,
                 cancellationToken
             );
         }
@@ -66,6 +71,8 @@ internal static class RdfFaceplateMapper
         Func<RdfCompiledId, object?> resolveReference,
         Func<RdfCompiledId, string?>? resolveFaceplate,
         Action<string> addDiagnostic,
+        Action<string, string> addWarning,
+        uint resourceSystemId,
         CancellationToken cancellationToken
     )
     {
@@ -106,11 +113,16 @@ internal static class RdfFaceplateMapper
         };
         if (faceplate.InterfaceData is { } interfaceData)
         {
-            RdfFaceplateInterfaceMapper.Map(interfaceData, result, resolveReference, cancellationToken);
+            RdfFaceplateInterfaceMapper.Map(
+                interfaceData, result, resolveReference, cancellationToken, resourceSystemId
+            );
         }
         if (faceplate.Dynamics is not null)
         {
-            RdfFaceplateDynamicsMapper.Map(faceplate, elements, resolveReference, addDiagnostic, cancellationToken);
+            RdfFaceplateDynamicsMapper.Map(
+                faceplate, elements, resolveReference, addDiagnostic, cancellationToken,
+                addWarning, resourceSystemId
+            );
         }
         if (faceplate.Events is { } events && faceplate.ScriptModules is { } modules)
         {
@@ -185,6 +197,31 @@ internal static class RdfFaceplateMapper
 
         object? MapCompiledProperty(uint elementId, RdfCompiledScreenProperty property)
         {
+            // Authorization uses the same identifier layout as text and images. It must
+            // survive as a restriction even when its IDs coincide with a real resource.
+            if (property.Id == 100 || property.OptionalName == "Authorization")
+            {
+                if (property is not
+                    {
+                        Id: 100,
+                        OptionalName: null or "Authorization",
+                        Value: { Type: 26, Value: RdfFaceplateValue.Reference authorization },
+                    })
+                    throw new InvalidDataException($"Unsupported compiled authorization on element {elementId}.");
+
+                var id = authorization.Id;
+                if (id.Flags == 0)
+                    return null;
+                if (id.SystemId == resourceSystemId
+                    && id is { Flags: 7, ObjectId: not null, ElementId: not null, DetailId: null })
+                    addWarning(
+                        FaceplateDiagnostic.AuthorizationWarning,
+                        "Compiled authorization is retained. Protected interactions are disabled offline."
+                    );
+                else
+                    addDiagnostic($"Unsupported compiled authorization reference on element {elementId}.");
+                return MapReference(id);
+            }
             if (property.Id == 7049 && property.Value.Value is RdfFaceplateValue.Reference target)
             {
                 if (resolveFaceplate?.Invoke(target.Id) is { } token)
@@ -199,7 +236,7 @@ internal static class RdfFaceplateMapper
                 property.Value,
                 reference =>
                 {
-                    if (reference.SystemId == 3)
+                    if (reference.SystemId == resourceSystemId)
                     {
                         return resolveReference(reference);
                     }

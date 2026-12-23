@@ -16,6 +16,35 @@ Select the bundle's own folder containing its manifest, or choose the complete b
 
 If the selected Saved compile folder moved or changed, select the correct folder again. A missing required resource prevents a ZIP export. Review the reported omissions before opening a partial preview. For a separate VCI-only operation, clear the compiled folder selection and start a fresh request.
 
+## Review and register compiled faceplates
+
+TIA Portal can stay open while Deifinu reads a stable `Saved` folder. If the project is locked or
+changes during the read, wait for the active operation to finish and review the capture again.
+If the main catalog and manifest identify different HMI software, check the selected device and
+use a complete compile from one save. Keep the files in `general` together.
+
+1. In **Faceplate registry**, choose a registry folder outside the compile and select **Review compiled faceplate capture**. Choose the [matching Saved folder](installation.md#open-a-compiled-capture-offline).
+2. Expand **Simulation warnings** to see which interactions are disabled, which bindings are read-only and where tag quality is unavailable. These warnings allow registration. For conflicting versions, choose the reviewed definition by its content hash.
+3. **Blocking errors** prevent registration of the reviewed capture. If only an unrelated definition failed, enter the exact **Compiled faceplate token** from the screen's `ContainedType`, for example `Motor_V_1_0_2`, and review again. The selected type still needs all its nested definitions and required resources.
+4. Choose **Register reviewed capture**. If the source or registry changed, review the new result before retrying. In the VCI workspace, choose **Open session bundle** with the registry selected to check the resolved instances. Export again to update a previously saved bundle.
+
+For the same single-type review in PowerShell, replace the example paths and type with your own.
+
+```powershell
+deifinu-cli faceplates inspect .\Registry .\Lab\IM\HMI\I\0\Saved --type Motor_V_1_0_2 --json
+```
+
+Check the definitions, dependencies and diagnostics. After reviewing them, put the returned
+`review.token` in `$reviewToken` and use the same registry, source and type.
+
+```powershell
+deifinu-cli faceplates register .\Registry .\Lab\IM\HMI\I\0\Saved --review $reviewToken --type Motor_V_1_0_2
+deifinu-cli faceplates list .\Registry --json
+```
+
+Append `--select <contained-type> <content-hash>` to registration for each required conflict
+choice. Omit `--type` from both commands to review and register the entire capture.
+
 ## Script suggestions or checks are missing
 
 Check the [script editor status](scripts.md#when-something-goes-wrong) before relying on an empty

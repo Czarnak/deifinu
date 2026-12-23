@@ -39,6 +39,8 @@ export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: Rea
     if (embedding) byContainer.set(embedding.containerId, placement);
     function visit(children: readonly ViewNode[]): void {
       for (const node of children) {
+        // A compiled authorization reference cannot establish access in the offline simulator.
+        if (node.authorizationRequired) continue;
         items.push(node);
         byNode.set(node.id, placement);
         visit(node.children);

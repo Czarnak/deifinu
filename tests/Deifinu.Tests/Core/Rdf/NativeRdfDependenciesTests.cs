@@ -205,6 +205,28 @@ public sealed class NativeRdfDependenciesTests
     }
 
     [Fact]
+    public void CompiledListMustBelongToTheSelectedDeviceNamespace()
+    {
+        var entry = Faceplate(
+            "PanelText",
+            """
+            {"type": "HmiText", "dynamics": {"Text": {
+                "dynamicType": "ResourceListDynamic", "resourceListDynamic": {
+                    "resourceList": {"flags": 7, "systemId": 2, "objectId": 521, "elementId": 8}
+                }
+            }}}
+            """
+        );
+        var legacy = new CompiledGraphicsExport(
+            Images(), [], new(0, 0, 0, 0, 0) { SavedContentId = "synthetic" }
+        ) { Lists = Lists() };
+        Assert.NotEmpty(NativeRdfDependencies.CheckCapture(entry, legacy, null, [entry], out _, out _));
+        var panel = legacy with { ResourceSystemId = 2 };
+        Assert.Empty(NativeRdfDependencies.CheckCapture(entry, panel, null, [entry], out var targets, out _));
+        Assert.Equal(FaceplateDependencyKind.TextList, Assert.Single(targets).Kind);
+    }
+
+    [Fact]
     public void WalksNestedFaceplatesAndRequiresProvenanceForExternalLists()
     {
         var screen = Screen(

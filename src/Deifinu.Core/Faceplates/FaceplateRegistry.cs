@@ -124,7 +124,7 @@ public sealed class FaceplateRegistry
     {
         ArgumentNullException.ThrowIfNull(capture);
         ArgumentException.ThrowIfNullOrWhiteSpace(reviewToken);
-        if (capture.Entries.Count == 0 || capture.Diagnostics.Count != 0)
+        if (!capture.CanRegister)
             throw new InvalidDataException("Resolve capture diagnostics before registering definitions.");
 
         lock (_gate)
@@ -195,6 +195,8 @@ public sealed class FaceplateRegistry
         {
             if (entries.TryAdd(entry.ContentHash, entry))
                 added.Add(entry);
+            else if (entry.Warnings.Count != 0)
+                entries[entry.ContentHash] = entries[entry.ContentHash] with { Warnings = entry.Warnings };
         }
 
         var choices = new Dictionary<string, string>(current.Choices, StringComparer.Ordinal);
@@ -277,6 +279,7 @@ public sealed class FaceplateRegistry
             {
                 entry.ContentHash,
                 entry.VersionGuid,
+                entry.Warnings,
                 Files = entry.Files.Select(file => new
                 {
                     file.RelativePath,

@@ -3,8 +3,67 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { FaceplateCaptureReview } from "../src/components/FaceplateCaptureReview";
 import { VciRegistryControls } from "../src/components/VciRegistryControls";
 import type { HostTransport } from "../src/transport";
+
+const warning = {
+  path: "faceplate_12.rdf", message: "Unsupported quality propagation.", containedType: "Outer_V_1_0",
+  code: "rdf-tag-quality", severity: "warning",
+};
+
+it.each([
+  { ...warning, code: "rdf-tag-quality", severity: "error" },
+  { ...warning, code: "rdf-unknown" },
+  { path: warning.path, message: warning.message },
+])("blocks mixed captures with errors, unknown codes or untyped diagnostics", (issue) => {
+  const hash = "ab".repeat(32);
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    flushSync(() => root.render(<FaceplateCaptureReview preview={{
+      reviewId: "review", inspection: {
+        selectedType: null, dependencies: [], differences: [],
+        review: {
+          definitions: [{
+            type: "Outer", version: "1.0", containedType: warning.containedType,
+            contentHash: hash, candidateHashes: [hash], selectedHash: null, requiresSelection: false,
+          }],
+          diagnostics: [warning, issue],
+        },
+      },
+    }} busy={false} register={vi.fn()} discard={vi.fn()} />));
+    expect(container.textContent).toContain("Blocking errors");
+    expect(container.textContent).toContain("Simulation warnings");
+    expect(container.querySelector("button")?.disabled).toBe(true);
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+it("shows stored simulation warnings with the matching hash on registry reopen", async () => {
+  const entry = {
+    type: "Outer", version: "1.0", containedType: warning.containedType,
+    contentHash: "cd".repeat(32), preferred: true, missingGraphics: 0,
+    warnings: [warning, { ...warning, code: "rdf-authorization-restricted", message: "Restricted access." }],
+  };
+  const selection = {
+    notice: null, registry: { registryId: "registry", name: "Synthetic", isDefault: true, canRemember: true, entries: [entry] },
+  };
+  const transport: HostTransport = { mode: "desktop", request: <T,>() => Promise.resolve(selection as T) };
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    flushSync(() => root.render(<VciRegistryControls transport={transport} />));
+    await vi.waitFor(() => expect(container.textContent).toContain("Simulation warnings · 2"));
+    expect(container.textContent).toContain("Restricted access.");
+    expect(container.textContent).toContain(entry.contentHash.slice(0, 12));
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
 
 it("discards a staged capture and registers only after a separate reviewed choice", async () => {
   const registryId = "registry";
@@ -30,7 +89,7 @@ it("discards a staged capture and registers only after a separate reviewed choic
           selectedHash: oldHash,
           requiresSelection: true,
         }],
-        diagnostics: [],
+        diagnostics: [warning],
       },
       dependencies: [],
       differences: [{
@@ -47,7 +106,7 @@ it("discards a staged capture and registers only after a separate reviewed choic
     "host.faceplates.discardCompiledCapture": selection,
     "host.faceplates.registerCompiledCapture": {
       selection,
-      import: { added: 1, existing: 0, conflicts: 1, diagnostics: [] },
+      import: { added: 1, existing: 0, conflicts: 1, diagnostics: [warning] },
     },
   };
   const requestSpy = vi.fn((...[method]: Parameters<HostTransport["request"]>) =>
@@ -75,6 +134,8 @@ it("discards a staged capture and registers only after a separate reviewed choic
     click(inspect);
     await vi.waitFor(() => expect(button(register)?.disabled).toBe(true));
     expect(container.textContent).toContain("Sections changed: events.");
+    expect(container.textContent).toContain("Simulation warnings");
+    expect(container.textContent).toContain(warning.message);
     click("Cancel capture");
     await vi.waitFor(() => expect(button(register)).toBeUndefined());
     expect(requestSpy).toHaveBeenCalledWith(
@@ -94,6 +155,8 @@ it("discards a staged capture and registers only after a separate reviewed choic
     expect(button(register)?.disabled).toBe(false);
     click(register);
     await vi.waitFor(() => expect(container.textContent).toContain("1 added"));
+    expect(container.textContent).toContain("Simulation warnings");
+    expect(container.textContent).toContain(warning.message);
     expect(requestSpy).toHaveBeenCalledWith(
       "host.faceplates.registerCompiledCapture",
       { registryId, reviewId, choices: { [containedType]: newHash } },

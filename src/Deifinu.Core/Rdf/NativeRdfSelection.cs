@@ -537,6 +537,7 @@ internal sealed record NativeRdfSelection(
             var relative in new[]
             {
                 RdfIdentification.DownloadTaskPath,
+                RdfIdentification.MainPath,
                 RdfIdentification.CompileTimestampPath,
                 RdfListLibrary.TextPath,
                 RdfListLibrary.GraphicPath,

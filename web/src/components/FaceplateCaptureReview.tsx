@@ -1,5 +1,9 @@
 import { useState } from "react";
-import type { CompiledFaceplateCapturePreview } from "../transport/faceplateRegistry";
+import {
+  isSimulationWarning,
+  type CompiledFaceplateCapturePreview,
+  type FaceplateDiagnostic,
+} from "../transport/faceplateRegistry";
 
 const dependencyNames: Record<string, string> = {
   textList: "Text list",
@@ -7,6 +11,44 @@ const dependencyNames: Record<string, string> = {
   graphic: "Graphic",
   faceplate: "Faceplate",
 };
+
+export function FaceplateDiagnostics({
+  diagnostics, review = false,
+}: {
+  diagnostics: FaceplateDiagnostic[];
+  review?: boolean;
+}) {
+  const errors = diagnostics.filter((issue) => !isSimulationWarning(issue));
+  const warnings = diagnostics.filter(isSimulationWarning);
+  const list = (issues: FaceplateDiagnostic[]) => (
+    <ul>
+      {issues.map(({ path, message, containedType, code }, index) => (
+        <li key={index}>
+          {containedType && containedType !== path && <><code>{containedType}</code> · </>}
+          {path} · {message}{code && <> · <code>{code}</code></>}
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <>
+      {errors.length > 0 && (
+        <details open={review}>
+          <summary>{review ? "Blocking errors" : "Import diagnostics"} · {errors.length}</summary>
+          {review && <p>Resolve the errors or review a single compiled faceplate token with its dependencies.</p>}
+          {list(errors)}
+        </details>
+      )}
+      {warnings.length > 0 && (
+        <details>
+          <summary>Simulation warnings · {warnings.length}</summary>
+          {review && <p>These offline limitations remain after registration.</p>}
+          {list(warnings)}
+        </details>
+      )}
+    </>
+  );
+}
 
 export function FaceplateCaptureReview({
   preview,
@@ -27,7 +69,7 @@ export function FaceplateCaptureReview({
       .map((definition) => [definition.containedType, definition]),
   );
   const canRegister = review.definitions.length > 0
-    && review.diagnostics.length === 0
+    && review.diagnostics.every(isSimulationWarning)
     && [...conflicts.keys()].every((containedType) => choices.get(containedType));
 
   return (
@@ -81,16 +123,7 @@ export function FaceplateCaptureReview({
           })}
         </ul>
       )}
-      {review.diagnostics.length > 0 && (
-        <div>
-          <p>Resolve these capture diagnostics before registering.</p>
-          <ul>
-            {review.diagnostics.map(({ path, message }, index) => (
-              <li key={index}>{path} · {message}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <FaceplateDiagnostics diagnostics={review.diagnostics} review />
       {[...conflicts].map(([containedType, definition]) => (
         <label key={containedType}>
           <span>Choose a definition for {containedType}</span>

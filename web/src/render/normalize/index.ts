@@ -351,6 +351,7 @@ function normalizeItem(
       return text ? [[key, text] as const] : [];
     }));
   }
+  if (dialect === "faceplate") applyCompiledRestrictions(item, props.diagnostics);
   itemContexts.set(item, context);
   return item;
 }
@@ -703,6 +704,53 @@ export function normalizeScreen(
   };
 }
 
+// Match RdfReadBudget.MaxDepth and RdfCompiledScreenReader.MaximumRecords.
+const maxPartDepth = 8;
+const maxParts = 65_536;
+
+// Keep compiled restrictions independent of Enabled, which bindings or scripts may override.
+function requiresAuthorization(properties: RawProperties, parts: unknown): boolean {
+  let remaining = maxParts;
+  function restricted(value: unknown, children: unknown, depth: number): boolean {
+    if (value != null && value !== "None") return true;
+    if (children == null) return false;
+    // An incomplete or oversized subtree cannot establish that the object is unrestricted.
+    if (!Array.isArray(children) || children.length > remaining) return true;
+    if (depth >= maxPartDepth) return children.length > 0;
+    remaining -= children.length;
+    return children.some((child: unknown) => {
+      const part = record(child);
+      return !part || restricted(record(part.properties)?.Authorization, part.parts, depth + 1);
+    });
+  }
+  return restricted(properties.Authorization, parts, 0);
+}
+
+function applyCompiledRestrictions(item: RenderItem, diagnostics: RenderDiagnostic[]): void {
+  if (requiresAuthorization(item.raw, item.raw.parts)) item.authorizationRequired = true;
+  for (const [property, definition] of Object.entries(record(item.raw.dynamics) ?? {})) {
+    const tag = record(record(definition)?.tagDynamic);
+    if (!tag) continue;
+    const bidirectional = stringValue(tag.direction)?.toLowerCase() === "bidirectional";
+    const quality = booleanValue(tag.affectsCurrentQuality) === true;
+    if (bidirectional) {
+      diagnostics.push({
+        code: "read-only-binding", property,
+        message: "The simulator reads this compiled bidirectional binding but cannot write back to its tag.",
+      });
+    }
+    if (quality) {
+      diagnostics.push({
+        code: "unsupported-tag-quality", property,
+        message: "The simulator displays the value without propagating compiled tag quality.",
+      });
+    }
+    if (property === "ProcessValue" && (bidirectional || quality || tag.twoWay === false)) {
+      item.processValueReadOnly = true;
+    }
+  }
+}
+
 function faceplateItems(
   elements: unknown,
   root: RawProperties,
@@ -869,6 +917,7 @@ export function normalizeFaceplate(
     localTags,
     interfaceDefinitions,
     items: faceplateItems(definition.screenItems, root, context),
+    ...(requiresAuthorization(properties, root.parts) && { authorizationRequired: true }),
     provenance: props.provenance,
   };
 }

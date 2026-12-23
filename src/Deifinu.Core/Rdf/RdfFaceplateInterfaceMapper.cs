@@ -8,7 +8,8 @@ internal static class RdfFaceplateInterfaceMapper
         RdfFaceplateInterfaceData data,
         IDictionary<string, object?> result,
         Func<RdfCompiledId, object?>? resolveReference = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        uint resourceSystemId = RdfDeviceIdentity.LegacyResourceSystemId
     )
     {
         var localNames = data.LocalTags.ToDictionary(tag => tag.ObjectId, tag => tag.Name);
@@ -66,7 +67,7 @@ internal static class RdfFaceplateInterfaceMapper
 
         object? MapValue(RdfCompiledValue value) => RdfFaceplateMapper.MapCompiledValue(
             value,
-            id => id.SystemId == 3 && resolveReference is not null
+                id => id.SystemId == resourceSystemId && resolveReference is not null
                 ? resolveReference(id)
                 : RdfFaceplateMapper.MapReference(id),
             cancellationToken

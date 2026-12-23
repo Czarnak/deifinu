@@ -140,6 +140,59 @@ public sealed class NativeRdfSelectionTests : IDisposable
     }
 
     [Fact]
+    public async Task PinsDeviceResourceIdentityWhenMainCatalogAppearsOrChanges()
+    {
+        var (_, first, _) = MakeSiblings();
+        var path = Path.Combine(first, "general", "main.rdf");
+        var legacy = await NativeRdfSelection.ProbeAsync(_adapter, first, default);
+        Assert.Equal(3u, legacy.Device.ResourceSystemId);
+        File.WriteAllBytes(path, MainCatalog("Software A", 2));
+        await Assert.ThrowsAsync<InvalidDataException>(() => legacy.VerifyUnchangedAsync(default));
+
+        var selected = await NativeRdfSelection.ProbeAsync(_adapter, first, default);
+        Assert.Equal(2u, selected.Device.ResourceSystemId);
+        var originalTime = File.GetLastWriteTimeUtc(path);
+        File.WriteAllBytes(path, MainCatalog("Software A", 1));
+        File.SetLastWriteTimeUtc(path, originalTime);
+        await Assert.ThrowsAsync<InvalidDataException>(() => selected.VerifyUnchangedAsync(default));
+        var refreshed = await NativeRdfSelection.ProbeAsync(_adapter, first, default);
+        Assert.Equal(1u, refreshed.Device.ResourceSystemId);
+    }
+
+    [Theory]
+    [InlineData("foreign-software")]
+    [InlineData("empty-id")]
+    [InlineData("reserved-id")]
+    [InlineData("truncated")]
+    [InlineData("bad-directory")]
+    [InlineData("wrong-layout")]
+    [InlineData("duplicate-identity")]
+    public async Task MalformedOrConflictingMainCatalogCannotFallBackToLegacyIdentity(string defect)
+    {
+        var (_, first, _) = MakeSiblings();
+        var bytes = MainCatalog(
+            defect == "foreign-software" ? "Software B" : "Software A",
+            defect switch { "empty-id" => 0u, "reserved-id" => uint.MaxValue, _ => 1u }
+        );
+        if (defect == "truncated")
+            bytes = bytes[..^1];
+        if (defect == "bad-directory")
+            bytes[65] = 2; // The main directory has one external reference.
+        if (defect == "wrong-layout")
+            bytes[79 + 3] = 1;
+        if (defect == "duplicate-identity")
+        {
+            bytes[53] = 1;
+            bytes[57] = 1;
+            bytes[^8] = 1;
+            bytes[^4] = 1;
+        }
+        File.WriteAllBytes(Path.Combine(first, "general", "main.rdf"), bytes);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => Locate(first, confirm: true));
+    }
+
+    [Fact]
     public async Task FingerprintRejectsSourceChangesWithIdenticalSizeAndSavedTimestamp()
     {
         var (_, first, _) = MakeSiblings();
@@ -381,6 +434,44 @@ public sealed class NativeRdfSelectionTests : IDisposable
             writer.Write(fileHeader + directoryLength + recordHeader + objects.Length);
             WriteCatalog(writer, 0x0418001d, 26, objects);
             WriteCatalog(writer, 0x0318001d, 27, elements);
+        });
+    }
+
+    private static byte[] MainCatalog(string software, uint systemId)
+    {
+        var identity = Bytes(writer =>
+        {
+            writer.Write(software);
+            writer.Write(systemId);
+            writer.Write((byte)0);
+            writer.Write(0L);
+        });
+        const int directoryLength = 4 + 2 * 12 + 4 + 10;
+        const int first = 37 + directoryLength;
+        return Bytes(writer =>
+        {
+            writer.Write(Convert.FromHexString("52444600150002010a090000000300000023000000"));
+            writer.Write(0x01030000u | (uint)(16 + directoryLength));
+            writer.Write(2 * 16 + identity.Length);
+            writer.Write(0L);
+            writer.Write(2);
+            writer.Write(1);
+            writer.Write(0);
+            writer.Write(first);
+            writer.Write(2);
+            writer.Write(0);
+            writer.Write(first + 16 + identity.Length);
+            writer.Write(1);
+            writer.Write(new byte[10]);
+            writer.Write(0x03000010);
+            writer.Write(identity.Length);
+            writer.Write(1);
+            writer.Write(0);
+            writer.Write(identity);
+            writer.Write(0x01000010);
+            writer.Write(0);
+            writer.Write(2);
+            writer.Write(0);
         });
     }
 

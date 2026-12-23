@@ -129,6 +129,45 @@ public sealed class RdfFaceplateDynamicsTests
     }
 
     [Fact]
+    public void SeparatesKnownLimitationsFromDirectionAndAddressingErrors()
+    {
+        var tag = new RdfCompiledId(7, uint.MaxValue, 31, 1, null);
+        var faceplate = new RdfFaceplate("Synthetic", "1.0.0")
+        {
+            Dynamics = new(
+                [
+                    new(14, 12, null, new RdfDynamicSource.Tag(tag, true, true, 1), default),
+                    new(14, 6, null, new RdfDynamicSource.Tag(tag, false, false, 2), default),
+                    new(14, 100, null, new RdfDynamicSource.Tag(tag, true, false, 0), default),
+                ],
+                new Dictionary<uint, RdfValueConverter>()
+            ),
+            InterfaceData = new([], [], [new(31, "LocalTag", 1, false, 0, null)]),
+        };
+        var element = new Dictionary<string, object?>();
+        var errors = new List<string>();
+        var warnings = new List<string>();
+        RdfFaceplateDynamicsMapper.Map(
+            faceplate,
+            new Dictionary<uint, Dictionary<string, object?>> { [14] = element },
+            _ => throw new InvalidOperationException(),
+            errors.Add,
+            CancellationToken.None,
+            (code, _) => warnings.Add(code)
+        );
+
+        Assert.Equal(["rdf-bidirectional-write", "rdf-tag-quality"], warnings);
+        Assert.Contains("Unsupported RDF tag direction 2.", errors);
+        Assert.Contains("Indirect RDF tag addressing is unsupported.", errors);
+        Assert.Contains("Dynamic authorization is unsupported on element 14.", errors);
+        var json = JsonSerializer.SerializeToElement(element["dynamics"], new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var binding = json.GetProperty("Opacity").GetProperty("tagDynamic");
+        Assert.Equal("biDirectional", binding.GetProperty("direction").GetString());
+        Assert.True(binding.GetProperty("affectsCurrentQuality").GetBoolean());
+        Assert.False(binding.GetProperty("twoWay").GetBoolean());
+    }
+
+    [Fact]
     public void RejectsConverterRowThatCrossesItsFrame()
     {
         Assert.Throws<InvalidDataException>(() => ReadConverters(writer =>

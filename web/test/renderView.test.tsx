@@ -4,7 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenNode } from "../src/generated/types";
-import { createAtRestResolver } from "../src/render/bindings";
+import { createAtRestResolver, createLiveResolver } from "../src/render/bindings";
+import { TagStore } from "../src/render/bindings/tagStore";
 import { normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
 import type { RenderItem, RenderModel, RenderScreen } from "../src/render/normalize";
 import { buildViewScene, ScreenScene, type ScreenSceneFocusRequest, type ScriptSceneEvent } from "../src/render/view";
@@ -201,6 +202,111 @@ describe("static screen view", () => {
     act(() => root.unmount());
     host.remove();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { type: "HmiIOField", direction: "biDirectional", quality: false, alias: true },
+    { type: "HmiIOField", direction: "toProperty", quality: true, alias: false },
+    { type: "HmiSymbolicIOField", direction: "biDirectional", quality: true, alias: true },
+  ])("keeps the compiled $direction $type readable without a reverse write", ({ type, direction, quality, alias }) => {
+    const definitionPath = "faceplates/value/definition.json";
+    const sourcePath = "source/Device/Screens/example.screen.hmi.yml";
+    const main = screen("Example", [
+      item("instance", "faceplate", {
+        faceplate: { type: "Value", definitionPath, interface: alias ? { Input: { tag: "Sensor" } } : {} },
+      }),
+    ], { sourcePath });
+    const definition = normalizeFaceplate({
+      interface: [{ name: "Input", localTagName: "Value" }],
+      localTags: [{ name: "Value", dataType: "Int", startValue: "27" }],
+      screenItems: [{ elementId: 1, type, properties: { IOFieldType: "InputOutput" },
+        dynamics: { ProcessValue: { dynamicType: "TagDynamic", tagDynamic: {
+          tag: { name: "Value" }, isDirect: true, direction, affectsCurrentQuality: quality, twoWay: false,
+        } } } }],
+    }, "Value", definitionPath, ["en-US"]);
+    const store = new TagStore([{ path: "source/Device/HMI Tags/Signals.yml", name: "Signals",
+      tags: [{ name: "Sensor", dataType: "Int", startValue: "42", members: [] }] }]);
+    const model = { screens: [main], faceplates: new Map([[definitionPath, definition]]) };
+    const scene = buildViewScene(main, model, new Map(), undefined, undefined, { resolver: createLiveResolver(store) });
+    const field = scene.nodes[0]!.embed!.nodes[0]!;
+    expect(field.item.bindingResults?.ProcessValue).toMatchObject({
+      status: "resolved", strategy: "direct", value: alias ? 42 : 27,
+    });
+    for (const run of [false, true]) {
+      act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+        selectItem={vi.fn()} onWriteTag={(ref, value) => store.write(ref, value, "io-field")}
+        onScriptEvent={run ? vi.fn() : undefined} />));
+      expect(host.querySelector("input")).toBeNull();
+      expect(store.log).toEqual([]);
+    }
+    const codes = scene.issues.filter(issue => issue.selectionId === field.id).map(issue => issue.code);
+    if (direction === "biDirectional") expect(codes).toContain("read-only-binding");
+    if (quality) expect(codes).toContain("unsupported-tag-quality");
+  });
+
+  it.each([
+    { depth: 8, authorization: { $type: "ChromID", flags: 7, systemId: 3, objectId: 19, elementId: 2 }, blocked: true },
+    { depth: 1, authorization: "None", blocked: false },
+    { depth: 8, authorization: "None", blocked: false },
+    { depth: 8, authorization: null, blocked: false },
+    { depth: 9, authorization: null, blocked: true },
+  ])("checks compiled part authorization at depth $depth ($authorization)", ({ depth, authorization, blocked }) => {
+    let parts: unknown[] = [{ properties: { Authorization: authorization } }];
+    for (let level = 1; level < depth; level++) {
+      parts = [{ properties: { Authorization: null } }, { parts }];
+    }
+    const definition = normalizeFaceplate({
+      faceplate: { properties: { Authorization: "None" }, parts },
+      screenItems: [{ type: "HmiButton", properties: { Authorization: null }, parts }],
+    }, "Parts", "faceplates/parts/definition.json", ["en-US"]);
+    expect(Boolean(definition.authorizationRequired)).toBe(blocked);
+    expect(Boolean(definition.items[0]?.authorizationRequired)).toBe(blocked);
+  });
+
+  it("checks compiled part authorization conservatively when the combined part count exceeds the reader limit", () => {
+    const parts = Array.from({ length: 256 }, () => ({ parts: Array.from({ length: 256 }, () => ({})) }));
+    const definition = normalizeFaceplate({ faceplate: { parts } }, "Parts", "faceplates/parts/definition.json", ["en-US"]);
+    expect(definition.authorizationRequired).toBe(true);
+  });
+
+  it.each(["group", "root", "item"])("blocks protected compiled %s interactions without hiding the faceplate", (scope) => {
+    const authorization = { $type: "ChromID", flags: 7, systemId: 3, objectId: 19, elementId: 2 };
+    const properties = (target: string) => ({ Authorization: target === scope ? authorization : null });
+    const definitionPath = "faceplates/test/definition.json";
+    const main = screen("Example", [item("instance", "faceplate", {
+      faceplate: { type: "Test", definitionPath, interface: {} },
+    })]);
+    const definition = normalizeFaceplate({
+      faceplate: { properties: properties("root") },
+      screenItems: [
+        { elementId: 1, type: "HmiGroup", properties: { ...properties("group"), ContainedItems: { item: [2, 3] } } },
+        { elementId: 2, type: "HmiToggleSwitch", properties: properties("item") },
+        { elementId: 3, type: "HmiIOField", properties: { ...properties("item"), IOFieldType: "InputOutput" } },
+        { elementId: 4, type: "HmiButton", properties: { Authorization: null } },
+      ],
+    }, "Test", definitionPath, ["en-US"], undefined, () => ({
+      overrides: { ProcessValue: 20 },
+      results: { ProcessValue: { status: "resolved", strategy: "direct", value: 20, message: "Tag",
+        tag: { name: "Level", dataType: "Byte", source: "start", value: 20, ref: { scope: "local", path: "Level" } } } },
+    }));
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map([[definitionPath, definition]]) }, new Map());
+    const write = vi.fn(() => ({ ok: true as const }));
+    const dispatch = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onWriteTag={write} onScriptEvent={dispatch} />));
+    const control = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(control.disabled).toBe(true);
+    expect(host.querySelector("input")).toBeNull();
+    act(() => {
+      for (const type of ["pointerdown", "pointerup"]) {
+        control.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse" }));
+      }
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-render-kind="button"]')?.getAttribute("data-render-script-enabled"))
+      .toBe(String(scope !== "root"));
+    expect(scene.issues.some(issue => issue.code === "unverified-authorization")).toBe(true);
   });
 
   it.each(["HmiIOField", "HmiSymbolicIOField"])("renders an input when the mode of %s is omitted", (type) => {
