@@ -90,6 +90,9 @@ describe("retained script limits", () => {
     expect(input).toMatchObject({ yaml: screen, retained: "const helper = 1;\r\n", bom: true });
     expect(checkSyntax(input).document?.source).toContain("const helper = 1;");
     await expect(planSubmission({ snapshot, changes: [] }, omitted, draft)).rejects.toThrow("unavailable");
+    await expect(planSubmission({ snapshot, changes: [] }, omitted, draft,
+      { op: "setEvent", layer: target.layer, item: target.item, event: target.binding, action: null }))
+      .rejects.toThrow("unavailable");
     const unreadable = local(Uint8Array.from([0xff, 0xff]));
     expect(localScriptSeed(unreadable, target)?.readOnly).toBe(true);
     expect((await syntaxInput(unreadable, draft)).unavailable).toContain(sourcePath);

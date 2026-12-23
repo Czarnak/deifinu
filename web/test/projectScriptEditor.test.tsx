@@ -6,10 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenedBundle } from "../src/bundle";
 import { projectObjects } from "../src/components/ProjectObjectTools";
 import { ExpandedScript, ProjectScriptEditor } from "../src/components/ProjectScriptEditor";
+import { itemCatalogue } from "../src/editor/catalogue";
+import { applyObjectOperation } from "../src/editor/objectEdits";
+import { itemEventParameters } from "../src/editor/objectEvents";
 import type { EventScriptImport } from "../src/editor/objectEditOperations";
 import type { ScreenNode, ScreenView } from "../src/generated/types";
 import type { LocalTarget, ScriptSeed } from "../src/scriptEditing/drafts";
-import { localScriptSeed } from "../src/scriptEditing/localScriptSeed";
+import { localScriptSeed, scriptBindings } from "../src/scriptEditing/localScriptSeed";
 import { checkSyntax } from "../src/language/syntax";
 
 // Keep the event mode transitions under test independent of the CodeMirror DOM and project persistence.
@@ -119,9 +122,38 @@ describe("local script editor", () => {
     expect(localScriptSeed(bundle, target)?.version).not.toBe(version);
   });
 
+  it.each([
+    ["HmiRectangle", "KeyDown", "item, keyCode, modifiers"],
+    ["HmiScreenWindow", "Activated", "item"],
+    ["HmiFaceplateContainer", "Deactivated", "item"],
+    ["HmiToggleSwitch", "StateChanged", "item, isAlternate"],
+    ["HmiBar", "Tapped", "item, x, y, modifiers, trigger"],
+    ["HmiCheckBoxGroup", "KeyUp", "item, keyCode, modifiers"],
+    ["HmiSlider", "ContextTapped", "item, x, y, modifiers, trigger"],
+    ["HmiClock", "Tapped", "item, x, y, modifiers, trigger"],
+  ])("authors %s %s from the event selector", (type, event, parameters) => {
+    const data = fixture();
+    data.object.node.objectType = type;
+    delete data.object.node.properties.EventHandlers;
+    data.bundle.scriptCatalog.screens.get(sourcePath)!.events = [];
+    act(() => root.render(<ProjectScriptEditor {...data} />));
+    choose("Event", event);
+    expect(localScriptSeed(data.bundle, { ...target, binding: event })?.readOnly).toBe(false);
+    expect(host.querySelector(".project-script-editor__signature code")?.textContent).toBe(`(${parameters})`);
+    const editor = host.querySelector<HTMLTextAreaElement>('[aria-label="Event JavaScript"]')!;
+    expect(editor.readOnly).toBe(false);
+    act(() => {
+      editor.value = "run();";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    click("Apply event");
+    expect(controls.apply).toHaveBeenCalledWith();
+  });
+
   it("protects inaccessible handlers and incompatible property bindings", () => {
     const { bundle, object } = fixture();
-    expect(localScriptSeed(bundle, { ...target, binding: "KeyDown" })?.readOnly).toBe(true);
+    delete bundle.scriptCatalog.screens.get(sourcePath)!.events[0]!.source;
+    expect(localScriptSeed(bundle, target)?.readOnly).toBe(true);
     object.node.properties.Dynamics = { Visible: { ObjectType: "HmiTagDynamic" } };
     const property = { ...target, kind: "property", binding: "Visible" } as const;
     expect(localScriptSeed(bundle, property)?.readOnly).toBe(true);
@@ -130,16 +162,116 @@ describe("local script editor", () => {
     expect(host.textContent).toContain("different type of dynamic binding");
   });
 
-  it("allows explicit removal of an existing event with an unverified editing signature", () => {
+  it("explains how to assign events when a group itself is selected", () => {
+    const data = fixture();
+    data.object.node.objectType = "HmiGroup";
+    act(() => root.render(<ProjectScriptEditor {...data} />));
+    expect(host.textContent).toContain("inside the group");
+    expect(host.querySelector("select")).toBeNull();
+    expect(localScriptSeed(data.bundle, target)).toBeUndefined();
+  });
+
+  it("protects duplicate handlers, including prefixed event names", () => {
+    const data = fixture();
+    data.object.node.properties.EventHandlers = {
+      first: { EventName: "Tapped", Script: "VirtualEventModule.Tap" },
+      second: { EventName: ".Tapped", Script: "VirtualEventModule.Other" },
+    };
+    act(() => root.render(<ProjectScriptEditor {...data} />));
+    expect(localScriptSeed(data.bundle, target)?.readOnly).toBe(true);
+    expect(host.textContent).toContain("Multiple handlers");
+    expect(host.textContent).not.toContain("Remove handler");
+  });
+
+  it("uses only the selected faceplate's exact interface and tracks changes to the declaration", () => {
+    const data = fixture();
+    const path = "faceplates/Test/definition.json";
+    const containedType = "Test_V_1_0";
+    const contentHash = "a".repeat(64);
+    const faceplate = {
+      reference: { path, contentHash, containedType, type: "Test", version: "1.0" },
+      definition: { type: "Test", version: "1.0", compiledName: containedType,
+        interfaceEvents: [{ name: "Pulse", params: [{ name: "Code", typeSpecifier: "Int", isArray: false }] }] },
+    };
+    const { node } = data.object;
+    node.objectType = "HmiFaceplateContainer";
+    node.faceplateType = containedType;
+    node.faceplate = { status: "resolved", path, contentHash };
+    data.bundle.faceplates = new Map([[path, faceplate]]);
+    act(() => root.render(<ProjectScriptEditor {...data} />));
+    choose("Event", "Pulse");
+    const pulse = { ...target, binding: "Pulse" };
+    const seed = localScriptSeed(data.bundle, pulse);
+    expect(seed).toMatchObject({ readOnly: false, eventParameters: "item, Code",
+      interfaceParams: [{ name: "Code", type: "Int", isArray: false }] });
+    expect(host.querySelector(".project-script-editor__signature code")?.textContent).toBe("(item, Code)");
+    faceplate.reference.contentHash = "b".repeat(64);
+    expect(localScriptSeed(data.bundle, pulse)).toBeUndefined();
+    node.faceplate.contentHash = faceplate.reference.contentHash;
+    expect(localScriptSeed(data.bundle, pulse)?.version).not.toBe(seed?.version);
+  });
+
+  it("offers and writes each declared object event with the same handler signature", () => {
+    const data = fixture();
+    delete data.object.node.properties.EventHandlers;
+    data.bundle.scriptCatalog.screens.get(sourcePath)!.events = [];
+    for (const [type, description] of Object.entries(itemCatalogue)) {
+      data.object.node.objectType = type;
+      const { events } = scriptBindings(type);
+      expect(events, type).toEqual(description.events?.map(event => event.name) ?? []);
+      for (const event of events) {
+        const label = `${type}.${event}`;
+        const source = `#Version: 2.0
+Screens:
+  Main:
+    ObjectType: HmiScreen
+    Layers:
+      L:
+        ObjectType: HmiLayerPart
+        Items:
+          Pump:
+            ObjectType: ${type}
+`;
+        const result = applyObjectOperation({ source }, "Main", { op: "setEvent", item: "Pump", layer: "L", event,
+          action: { kind: "script", script: "run();" } });
+        expect(result.diagnostics, label).toEqual([]);
+        expect(result.source, label).toContain(`Script: VirtualEventModule.Deifinu_${event}_1`);
+        expect(result.eventModule, label).toContain(`function Deifinu_${event}_1(${itemEventParameters(event)})`);
+        expect(localScriptSeed(data.bundle, { ...target, binding: event })?.readOnly, label).toBe(false);
+      }
+    }
+  });
+
+  it("protects the binding as well as the source when the arguments do not match", () => {
     const data = fixture();
     data.bundle.scriptCatalog.screens.get(sourcePath)!.events[0]!.event = "KeyDown";
+    data.object.node.properties.EventHandlers = { key: { EventName: "KeyDown", Script: "VirtualEventModule.Tap" } };
     act(() => root.render(<ProjectScriptEditor {...data} />));
     choose("Event", "KeyDown");
     expect(host.querySelector<HTMLTextAreaElement>('[aria-label="Event JavaScript"]')?.readOnly).toBe(true);
+    expect(host.textContent).not.toContain("Remove handler");
+    expect(controls.apply).not.toHaveBeenCalled();
+  });
+
+  it("allows explicit removal of a verified handler", () => {
+    act(() => root.render(<ProjectScriptEditor {...fixture()} />));
     click("Remove handler");
     expect(controls.apply).toHaveBeenCalledWith({
-      op: "setEvent", item: "Pump", layer: "L", event: "KeyDown", action: null,
+      op: "setEvent", item: "Pump", layer: "L", event: "Tapped", action: null,
     });
+  });
+
+  it("offers a compatible existing function without copying its body", () => {
+    const data = fixture();
+    data.bundle.scriptCatalog.screens.get(sourcePath)!.eventModule!.source +=
+      "\nexport function Keyboard(item, keyCode, modifiers) { run(); }";
+    act(() => root.render(<ProjectScriptEditor {...data} />));
+    choose("Event", "KeyDown");
+    choose("Action", "existing");
+    choose("Existing function", "Keyboard");
+    click("Apply event");
+    expect(controls.apply).toHaveBeenCalledWith({ op: "setEvent", item: "Pump", layer: "L", event: "KeyDown",
+      action: { kind: "existing", functionName: "Keyboard" } });
   });
 
   it("keeps the compact editor and its focus target mounted when Apply changes the export name", () => {

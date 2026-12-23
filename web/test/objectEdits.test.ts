@@ -184,6 +184,120 @@ describe("structural edits on VCI objects", () => {
     expect(removed.source).toContain(unmovedItem);
   });
 
+  it.each([
+    ["HmiRectangle", "KeyDown", "item, keyCode, modifiers"],
+    ["HmiTextItem", "KeyUp", "item, keyCode, modifiers"],
+    ["HmiScreenWindow", "Activated", "item"],
+    ["HmiFaceplateContainer", "Deactivated", "item"],
+    ["HmiGraphicView", "ContextTapped", "item, x, y, modifiers, trigger"],
+    ["HmiToggleSwitch", "StateChanged", "item, isAlternate"],
+  ])("round-trips %s %s with its own signature", (type, event, parameters) => {
+    const source = startingSource.replace("HmiButton", type).replaceAll("\n", "\r\n");
+    const operation = { op: "setEvent", item: "Button", event, action: { kind: "script", script: "run();" } } as const;
+    const first = apply(operation, { source });
+    const pair = itemProperty(first.source, "Button", "EventHandlers");
+    expect(pair).toEqual({ EventHandler_0: { ObjectType: "HmiScriptEventHandler", Type: "Script", EventName: event,
+      Script: `VirtualEventModule.Deifinu_${event}_1` } });
+    expect(first.eventModule).toContain(`export async function Deifinu_${event}_1(${parameters})`);
+    const again = apply(operation, first);
+    expect(again.source).toBe(first.source);
+    expect(again.eventModule).toBe(first.eventModule);
+    const removed = apply({ ...operation, action: null }, again);
+    expect(itemProperty(removed.source, "Button", "EventHandlers")).toBeUndefined();
+    expect(removed.eventModule).toBe(first.eventModule);
+  });
+
+  it("binds a grouped circle independently and rejects the group", () => {
+    const grouped = apply({ op: "groupItems", items: ["Center", "Button"], name: "Assembly" });
+    const operation = { op: "setEvent", item: "Center", layer: "Layer_0", event: "KeyUp",
+      action: { kind: "changeScreen", screen: "Overview" } } as const;
+    const edited = apply(operation, grouped);
+    const base = [...itemPath(), "Assembly"];
+    expect(read(edited.source, [...base, "Items", "Center", "EventHandlers", "EventHandler_0", "ESOrigin"])).toBe("FunctionList");
+    expect(read(edited.source, [...base, "EventHandlers"])).toBeUndefined();
+    const denied = applyObjectOperation(edited, "Pump", { ...operation, item: "Assembly" });
+    expect(denied.diagnostics[0]?.code).toBe("unsupported_event");
+    expect(denied.source).toBe(edited.source);
+  });
+
+  it("rejects linking an existing pointer function as a keyboard event", () => {
+    const first = apply({ op: "setEvent", item: "Button", event: "Tapped", action: { kind: "script", script: "run();" } });
+    const result = applyObjectOperation(first, "Pump", { op: "setEvent", item: "Center", event: "KeyDown",
+      action: { kind: "existing", functionName: "Deifinu_Tapped_1" } });
+    expect(result.diagnostics[0]?.code).toBe("incompatible_event_signature");
+    expect(result.source).toBe(first.source);
+    expect(result.eventModule).toBe(first.eventModule);
+  });
+
+  it("keeps an existing export unchanged when linked and refuses ambiguous removal", () => {
+    const first = apply({ op: "setEvent", item: "Button", event: "KeyDown", action: { kind: "script", script: "run();" } });
+    const link = { op: "setEvent", item: "Center", event: "KeyDown",
+      action: { kind: "existing", functionName: "Deifinu_KeyDown_1" } } as const;
+    const edited = apply(link, first);
+    expect(edited.eventModule).toBe(first.eventModule);
+    expect(itemProperty(edited.source, "Center", "EventHandlers")).toMatchObject({
+      EventHandler_0: { EventName: "KeyDown", Script: "VirtualEventModule.Deifinu_KeyDown_1" },
+    });
+    const source = edited.source.replace("EventHandler_0:", "Other: { EventName: .KeyDown }\n              EventHandler_0:");
+    const result = applyObjectOperation({ ...edited, source }, "Pump", { ...link, action: null });
+    expect(result.diagnostics[0]?.code).toBe("ambiguous_event");
+    expect(result.source).toBe(source);
+  });
+
+  it("does not overwrite an existing export with different arguments or strip unknown metadata", () => {
+    const operation = { op: "setEvent", item: "Center", event: "KeyDown",
+      action: { kind: "script", script: "run(keyCode);" } } as const;
+    const before = apply(operation);
+    const eventModule = before.eventModule!.replaceAll("keyCode", "previousName");
+    const replaced = applyObjectOperation({ ...before, eventModule }, "Pump", {
+      ...operation, action: { kind: "script", script: "run(modifiers);" },
+    });
+    expect(replaced.diagnostics[0]?.code).toBe("incompatible_event_signature");
+    expect(replaced.source).toBe(before.source);
+    expect(replaced.eventModule).toBe(eventModule);
+    const source = before.source.replace("Type: Script", "Type: Script\n                Additional: metadata");
+    for (const action of [null, operation.action]) {
+      const result = applyObjectOperation({ ...before, source }, "Pump", { ...operation, action });
+      expect(result.diagnostics[0]?.code).toBe("unsupported_event_handler");
+      expect(result.source).toBe(source);
+      expect(result.eventModule).toBe(before.eventModule);
+    }
+  });
+
+  it("protects an unknown retained event when removal is requested", () => {
+    const before = apply({ op: "setEvent", item: "Center", event: "KeyDown", action: { kind: "script", script: "run();" } });
+    const source = before.source.replace("EventName: KeyDown", "EventName: FutureEvent");
+    const result = applyObjectOperation({ ...before, source }, "Pump",
+      { op: "setEvent", item: "Center", event: "FutureEvent", action: null });
+    expect(result.diagnostics[0]?.code).toBe("unsupported_event");
+    expect(result.source).toBe(source);
+  });
+
+  it("protects a retained binding against removal with an unavailable or incompatible companion", () => {
+    const operation = { op: "setEvent", item: "Center", event: "KeyDown" } as const;
+    const before = apply({ ...operation, action: { kind: "script", script: "run();" } });
+    for (const [files, code] of [
+      [{ source: before.source }, "missing_event_module"],
+      [{ ...before, eventModule: "export function broken(" }, "invalid_event_script"],
+      [{ ...before, eventModule: before.eventModule!.replace("keyCode", "other") }, "incompatible_event_signature"],
+    ] as const) {
+      const result = applyObjectOperation(files, "Pump", { ...operation, action: null });
+      expect(result.diagnostics[0]?.code).toBe(code);
+      expect(result.source).toBe(before.source);
+    }
+  });
+
+  it("preserves comments and the previous function when editing an existing handler", () => {
+    const operation = { op: "setEvent", item: "Center", event: "KeyUp",
+      action: { kind: "script", script: "run();" } } as const;
+    const before = apply(operation);
+    const source = before.source.replace("EventName: KeyUp", "EventName: KeyUp # key released")
+      .replace("Script: VirtualEventModule.Deifinu_KeyUp_1", "Script: VirtualEventModule.Deifinu_KeyUp_1 # target");
+    const next = apply({ ...operation, action: { kind: "script", script: "stop();" } }, { ...before, source });
+    expect(next.source).toBe(source.replace("Deifinu_KeyUp_1", "Deifinu_KeyUp_2"));
+    expect(next.eventModule?.startsWith(before.eventModule!)).toBe(true);
+  });
+
   it("rejects InputFinished on an output-only IO field", () => {
     const source = apply({ op: "addItem", type: "HmiIOField", name: "Display", set: { IOFieldType: "Output" } }).source;
     const result = applyObjectOperation({ source }, "Pump", {

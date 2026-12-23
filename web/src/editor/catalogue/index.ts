@@ -25,8 +25,8 @@ interface ItemEvent {
 
 export interface ItemDescription {
   label: string;
-  group: "base" | "additional-control";
-  vciTypeEvidence: "export";
+  group: "base" | "additional-control" | "event-only";
+  vciTypeEvidence: "export" | "openness";
   properties: readonly ItemProperty[];
   events: readonly ItemEvent[] | null;
 }
@@ -60,6 +60,7 @@ const scaleMode = choice("BarMode", "Segmented", "Unicolor", "SegmentedStatic", 
 const focus = opennessEvents("Activated", "Deactivated");
 const commonEvents = [...focus, ...opennessEvents("Tapped", "KeyDown", "KeyUp", "ContextTapped")];
 const buttonEvents = [...commonEvents, ...opennessEvents("Down", "Up")];
+const commandEvents = [...focus, ...opennessEvents("Initialized", "CommandFired")];
 const inputFinished: ItemEvent = { name: "InputFinished", source: "vci-export" };
 const buttonContent = [
   choice("ContentMode", "GraphicOrText", "GraphicAndText", "Text", "Graphic"),
@@ -75,6 +76,13 @@ function base(label: string, fields: readonly ItemProperty[], events: readonly I
 
 function control(label: string, fields: readonly ItemProperty[], events = commonEvents): ItemDescription {
   return { ...base(label, fields, events), group: "additional-control" };
+}
+
+// The EventHandlers.Create enum establishes a per-type event list, independently
+// of the creation defaults and property mappings needed to edit the item itself.
+function eventOnly(label: string, events: readonly ItemEvent[],
+  vciTypeEvidence: ItemDescription["vciTypeEvidence"] = "openness"): ItemDescription {
+  return { label, group: "event-only", vciTypeEvidence, properties: [], events };
 }
 
 // Engineering field names are kept in SIMATIC SD form. The choices use the installed
@@ -118,6 +126,33 @@ const definitions = {
     ...properties("boolean", "ShowHours", "ShowMinutes", "ShowSeconds", "ShowDate"),
     ...properties("color", "DialBackColor", "DialLabelColor"),
     { ...choice("DialMode", "None", "Labels", "Ticks"), kind: "flags" }]),
+  HmiEllipse: eventOnly("Ellipse", commonEvents, "export"),
+  HmiCircularArc: eventOnly("Circular arc", commonEvents, "export"),
+  HmiCircleSegment: eventOnly("Circle segment", commonEvents, "export"),
+  HmiEllipseSegment: eventOnly("Ellipse segment", commonEvents, "export"),
+  HmiGauge: eventOnly("Gauge", commonEvents),
+  HmiListBox: eventOnly("List box", commonEvents),
+  HmiRadioButtonGroup: eventOnly("Radio button group", commonEvents),
+  HmiTouchArea: eventOnly("Touch area", [
+    ...opennessEvents("GestureDetected"), { name: "Down", source: "vci-export" },
+  ], "export"),
+  HmiAlarmIndicator: eventOnly("Alarm indicator", opennessEvents("AlarmStateTapped")),
+  HmiAlarmLineControl: eventOnly("Alarm line control", focus),
+  HmiAlarmControl: eventOnly("Alarm control", commandEvents, "export"),
+  HmiTrendControl: eventOnly("Trend control", commandEvents, "export"),
+  HmiTrendCompanion: eventOnly("Trend companion", commandEvents),
+  HmiFunctionTrendControl: eventOnly("Function trend control", commandEvents),
+  HmiDetailedParameterControl: eventOnly("Detailed parameter control", commandEvents),
+  HmiWebControl: eventOnly("Web control", commandEvents),
+  HmiProcessControl: eventOnly("Process control", commandEvents),
+  HmiSystemDiagnosisControl: eventOnly("System diagnosis control", commandEvents, "export"),
+  HmiProcessDiagnosisCriteriaAnalysisControl: eventOnly("Process diagnosis criteria analysis", commandEvents),
+  HmiProcessDiagnosisPlcCodeViewerControl: eventOnly("Process diagnosis PLC code viewer", commandEvents),
+  HmiProcessDiagnosisOverviewControl: eventOnly("Process diagnosis overview",
+    [...commandEvents, ...opennessEvents("AlarmViewButtonTapped")]),
+  HmiProcessDiagnosisGraphOverviewControl: eventOnly("Process diagnosis graph overview",
+    [...commandEvents, ...opennessEvents("AlarmViewButtonTapped", "PlcCodeViewerButtonTapped", "TIAPortalButtonTapped")]),
+  HmiMediaControl: eventOnly("Media control", [...commandEvents, ...opennessEvents("Paused", "Playing", "Stopped")]),
 } as const satisfies Readonly<Record<string, ItemDescription>>;
 
 const measuredDefaults: Readonly<Record<string, Readonly<Record<string, CatalogueValue>>>> = pcRuntimeDefaults;

@@ -1,3 +1,4 @@
+import type { InterfaceEventParameter } from "../scripts/faceplateEvents";
 import { canonicalScriptApiPath, classifyScriptApi, type ScriptApiClass } from "../scripts/scriptApi";
 import type { ProjectFacts, Resource } from "./contracts";
 import { unifiedApi, type UnifiedMember } from "./unifiedReference";
@@ -22,9 +23,27 @@ export function itemType(type: string): string {
   return objects.get(type) ?? "UnifiedItem";
 }
 
-export function unifiedHandlerDoc(type: string, binding: string): string {
+function interfaceParameterDocs(declaration: readonly InterfaceEventParameter[]): string[] {
+  const docs: string[] = [];
+  for (const { name, type, isArray } of declaration) {
+    // Applied project metadata must never be able to terminate a generated JSDoc comment.
+    if (typeof name !== "string" || !/^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u.test(name)) continue;
+    let valueType: string;
+    switch (type) {
+      case "Bool": valueType = "boolean"; break;
+      case "String": valueType = "string"; break;
+      case "Int": case "DInt": case "USInt": case "UInt": case "UDInt":
+      case "Real": case "LReal": case "Color": valueType = "number"; break;
+      default: valueType = "any";
+    }
+    docs.push(" * @param {" + valueType + (isArray ? "[]" : "") + "} " + name + " Faceplate event argument.");
+  }
+  return docs;
+}
+
+export function unifiedHandlerDoc(type: string, binding: string, declaration?: readonly InterfaceEventParameter[]): string {
   const event = members.get("Event." + binding);
-  const params = event ? event.parameters.slice(1).map(p =>
+  const params = declaration ? interfaceParameterDocs(declaration) : event ? event.parameters.slice(1).map(p =>
     " * @param {" + p.type + "} " + (p.optional ? "[" + p.name + "]" : p.name) + " " + p.description) :
     [" * @param {UnifiedTriggerDataSet} triggerDataSet Configured trigger values."];
   return ["/**", " * @param {" + itemType(type) + "} item Bound screen object.", ...params, " */", ""].join("\n");

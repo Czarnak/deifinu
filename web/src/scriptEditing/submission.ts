@@ -47,7 +47,9 @@ export async function syntaxInput(bundle: OpenedBundle, draft: ScriptDraft): Pro
   }
   const { sourcePath: path, layer, item, binding } = target;
   const returnType = binding === "Visible" ? "boolean" : binding === "Text" ? "string" : binding === "BackColor" ? "number" : "";
-  const local = { ...base, path, layer, item, binding, imports, ...(returnType && { returnType }) };
+  const local = { ...base, path, layer, item, binding, imports, ...(returnType && { returnType }),
+    ...(kind === "event" && draft.eventParameters && { eventParameters: draft.eventParameters }),
+    ...(kind === "event" && draft.interfaceParams && { interfaceParams: draft.interfaceParams }) };
   try {
     const file = companionPath(bundle, target);
     if (file === null) return { ...local, unavailable: `Several retained script modules match ${path}.` };
@@ -109,7 +111,7 @@ export async function planSubmission(project: AppliedProject, bundle: OpenedBund
   const screen = bundle.screens[screenIndex];
   const viewPath = bundle.manifest.contents.screens[screenIndex];
   if (!screen || !viewPath) throw new Error("The screen is no longer available. Copy the draft before discarding it.");
-  if (!replacement && localScriptSeed(bundle, target)?.readOnly !== false) {
+  if (localScriptSeed(bundle, target)?.readOnly !== false) {
     throw new Error("The current script is unavailable for editing. Copy your draft before discarding it.");
   }
   if (!replacement && !script.trim()) throw new Error("Enter a JavaScript body before applying.");

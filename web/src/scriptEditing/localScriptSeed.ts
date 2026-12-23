@@ -2,12 +2,13 @@ import { parse } from "acorn";
 import type { OpenedBundle } from "../bundle";
 import { projectObjects, type EditorObject } from "../components/ProjectObjectTools";
 import { getItemDescription } from "../editor/catalogue";
+import { faceplateEvents } from "../editor/faceplateEvents";
 import { supportsPropertyScript, targetsProperty } from "../editor/itemPropertyScripts";
 import { itemEventParameters, readEventExport, type ReadyEventAction } from "../editor/objectEvents";
 import { propertyParameters } from "../editor/scriptAssembly";
 import { visibleScriptBody } from "../editor/scriptSource";
 import { isTypedPropertyDynamic } from "../editor/typedProperties";
-import type { ScreenView } from "../generated/types";
+import type { ScreenNode, ScreenView } from "../generated/types";
 import { record, stringValue } from "../render/normalize/values";
 import type { ScreenScripts } from "../scripts/scriptCatalog";
 import type { LocalTarget, ScriptSeed } from "./drafts";
@@ -23,9 +24,15 @@ export interface LocalScript {
   restriction: string | undefined;
 }
 
-export function scriptBindings(type: string): { events: readonly string[]; properties: readonly string[] } {
+export function scriptBindings(type: string, bundle?: OpenedBundle, token?: string | null, resolution?: ScreenNode["faceplate"]):
+  { events: readonly string[]; properties: readonly string[] } {
   const description = getItemDescription(type);
-  const events = description?.group === "base" ? (description.events ?? []).map(({ name }) => name) : [];
+  const events = (description?.events ?? []).map(({ name }) => name);
+  if (type === "HmiFaceplateContainer" && bundle && token) {
+    for (const { name } of faceplateEvents(bundle, token, resolution)) {
+      if (!events.includes(name)) events.push(name);
+    }
+  }
   const properties = (description?.properties ?? []).flatMap(({ vciPath }) =>
     vciPath.length === 1 && supportsPropertyScript(type, vciPath[0]!) ? [vciPath[0]!] : []);
   return { events, properties };
@@ -51,11 +58,12 @@ function functionBody(source: string | undefined): CapturedBody | undefined {
   }
 }
 
-function scriptHandler(object: EditorObject, event: string) {
+function scriptHandlers(object: EditorObject, event: string) {
   const handlers = record(object.node.properties.EventHandlers);
-  const matches = Object.values(handlers ?? {}).map(record)
-    .filter((handler) => stringValue(handler?.EventName)?.replace(/^\./u, "") === event);
-  return matches.length === 1 ? matches[0] : undefined;
+  return Object.entries(handlers ?? {}).flatMap(([name, value]) => {
+    const handler = record(value);
+    return handler && (stringValue(handler.EventName) ?? name).replace(/^\./u, "") === event ? [handler] : [];
+  });
 }
 
 /** Match only an existing script binding. Ready-action conversion explicitly creates a new handler. */
@@ -65,7 +73,8 @@ export function currentScriptReference(bundle: OpenedBundle, target: LocalTarget
     candidate.target.layer === target.layer && candidate.target.item === target.item);
   if (!object) return;
   if (target.kind === "event") {
-    const handler = scriptHandler(object, target.binding);
+    const handlers = scriptHandlers(object, target.binding);
+    const handler = handlers.length === 1 ? handlers[0] : undefined;
     return handler?.ESOrigin === undefined ? stringValue(handler?.Script) : undefined;
   }
   const dynamics = record(object.node.properties.Dynamics);
@@ -74,10 +83,10 @@ export function currentScriptReference(bundle: OpenedBundle, target: LocalTarget
   return matches.length === 1 ? stringValue(record(matches[0]![1])?.Script) : undefined;
 }
 
-function capturedEvent(bundle: OpenedBundle, object: EditorObject, event: string, programs: ScreenScripts | undefined) {
+function capturedEvent(bundle: OpenedBundle, object: EditorObject, event: string, programs: ScreenScripts | undefined,
+  handler: ReturnType<typeof scriptHandlers>[number] | undefined) {
   const target = programs?.events.find((entry) => entry.event === event && entry.itemId === object.node.id);
   if (!target) return undefined;
-  const handler = scriptHandler(object, event);
   const module = target.moduleId ? bundle.scriptCatalog.modules.get(target.moduleId) : programs?.eventModule;
   const reference = stringValue(handler?.Script);
   const ready = module && reference && handler?.ESOrigin === "FunctionList"
@@ -87,7 +96,6 @@ function capturedEvent(bundle: OpenedBundle, object: EditorObject, event: string
     name: target.functionName,
     declaration: target.source,
     moduleId: target.moduleId,
-    handler,
     body: ready?.body ?? captured?.body,
     parameters: captured?.parameters,
     action: ready?.action,
@@ -113,19 +121,25 @@ export function localScript(bundle: OpenedBundle, screen: ScreenView, object: Ed
     record(screen.root.properties.ScriptModules)?.[moduleName] !== undefined);
   const unavailable = "The retained script module is unreadable, ambiguous or omitted from the catalog. Its source is protected.";
   if (kind === "event") {
-    const existing = capturedEvent(bundle, object, binding, programs);
+    const handlers = scriptHandlers(object, binding);
+    const existing = handlers.length > 1 ? undefined : capturedEvent(bundle, object, binding, programs, handlers[0]);
+    const custom = node.objectType === "HmiFaceplateContainer" && node.faceplateType
+      ? faceplateEvents(bundle, node.faceplateType, node.faceplate).find(entry => entry.name === binding) : undefined;
     const fieldMode = node.properties.IOFieldType;
-    const inputEnabled = binding !== "InputFinished" || fieldMode === undefined || fieldMode === "InputOutput";
-    const parameters = inputEnabled ? itemEventParameters(binding) : undefined;
-    const restriction = !inputEnabled ? "InputFinished requires an input-enabled IO field."
+    const inputEnabled = Boolean(custom) || binding !== "InputFinished" || fieldMode === undefined || fieldMode === "InputOutput";
+    const parameters = inputEnabled ? custom?.parameters ?? itemEventParameters(binding) : undefined;
+    const restriction = handlers.length > 1 ? "Multiple handlers are attached to this event. Their sources are protected."
+      : !inputEnabled ? "InputFinished requires an input-enabled IO field."
       : !parameters ? "Editing this event requires a verified WinCC handler signature."
       : omitted ? unavailable
-      : (existing || scriptHandler(object, binding)) && existing?.body === undefined
-        ? "The current handler source is unavailable." : undefined;
-    const version = JSON.stringify([node.objectType, existing?.handler, existing?.moduleId, existing?.name,
-      existing?.declaration, existing?.action, parameters, omitted]);
+      : (existing || handlers.length) && existing?.body === undefined ? "The current handler source is unavailable."
+      : existing && existing.parameters !== parameters ? "The existing handler has a different signature. Its source is protected."
+      : undefined;
+    const version = JSON.stringify([node.objectType, handlers, existing?.moduleId, existing?.name,
+      existing?.declaration, existing?.action, parameters, omitted, custom?.contentHash]);
     return {
       seed: { target, label, version, source: existing?.body ?? "", readOnly: Boolean(restriction),
+        ...(custom && { eventParameters: custom.parameters, interfaceParams: custom.params }),
         fallbackSource: programs?.eventModule?.source ?? "" },
       target, name: existing?.name, action: existing?.action, parameters,
       capturedParameters: existing?.parameters, restriction,
@@ -153,7 +167,7 @@ export function resolveLocalScript(bundle: OpenedBundle, target: LocalTarget) {
   const objects = projectObjects(screen).filter(({ target: item }) => item.layer === target.layer && item.item === target.item);
   if (objects.length !== 1) return undefined;
   const object = objects[0]!;
-  const { events, properties } = scriptBindings(object.node.objectType);
+  const { events, properties } = scriptBindings(object.node.objectType, bundle, object.node.faceplateType, object.node.faceplate);
   if (!(target.kind === "event" ? events : properties).includes(target.binding)) return undefined;
   return { screen, script: localScript(bundle, screen, object, target.kind, target.binding) };
 }

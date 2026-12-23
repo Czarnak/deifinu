@@ -1,5 +1,6 @@
 import { isAlias, isMap, isScalar, isSeq, visit, type Scalar, type YAMLMap } from "yaml";
 import { parseColor } from "../render/normalize/values";
+import type { InterfaceEventResolver } from "./faceplateEvents";
 import type { FaceplateInterfaceBinding } from "./faceplateInterfaceEdits";
 import { isResourceReference, validResourceReference } from "./importDiagnostics";
 import type { ClipboardTagReference } from "./itemClipboard";
@@ -31,6 +32,7 @@ export interface ScreenSourceFiles {
 }
 
 export interface ScreenEditInput extends ScreenSourceFiles {
+  interfaceEvents?: InterfaceEventResolver;
   sourceStem?: string;
   projectLanguages?: readonly string[];
   batch: { screen: string; operations: readonly ScreenEditOperation[] };
@@ -90,7 +92,7 @@ function scalarValue(map: YAMLMap | undefined, key: string): Scalar | undefined 
 }
 
 /** Apply a validated operation batch to the original VCI text. Both files roll back on error. */
-export function editScreen({ batch, sourceStem, projectLanguages, ...originals }: ScreenEditInput): ScreenEditResult {
+export function editScreen({ batch, sourceStem, projectLanguages, interfaceEvents, ...originals }: ScreenEditInput): ScreenEditResult {
   const diagnostics: ScreenEditDiagnostic[] = [];
   const pastedTags: ClipboardTagReference[] = [];
   const localizedLanguages = new Set<string>();
@@ -128,7 +130,7 @@ export function editScreen({ batch, sourceStem, projectLanguages, ...originals }
       return { ...originals, diagnostics };
     }
     scalarOperations = [];
-    if (!accept(applyObjectOperation(current, batch.screen, operation, sourceStem, projectLanguages))) {
+    if (!accept(applyObjectOperation(current, batch.screen, operation, sourceStem, projectLanguages, interfaceEvents))) {
       return { ...originals, diagnostics };
     }
   }

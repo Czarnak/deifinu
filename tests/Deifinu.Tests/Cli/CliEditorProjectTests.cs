@@ -1097,6 +1097,90 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task CapturedFaceplateEventUsesItsOrderedParametersAndRejectsAnUndeclaredEvent()
+    {
+        var (project, ops, _) = await CreateBindingProject(Source);
+        var source = Path.Combine(project, "source", SourcePath);
+        var companion = Path.Combine(Path.GetDirectoryName(source)!, "Test.screen.VirtualEventModule.hmi.js");
+        const string batch = """
+            {"screen":"Test","operations":[
+              {"op":"addItem","type":"HmiFaceplateContainer","name":"Placed",
+                "set":{"ContainedType":"Motor_V_1_0","Width":160,"Height":100}},
+              {"op":"setEvent","item":"Placed","event":"Pulse",
+                "action":{"kind":"script","script":"HMIRuntime.Trace(Code);"}}]}
+            """;
+        File.WriteAllText(ops, batch.Replace("Pulse", "Unknown", StringComparison.Ordinal));
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("unsupported_event", ErrorCode(rejected));
+        Assert.Equal(Source, File.ReadAllText(source));
+        File.WriteAllText(ops, batch);
+        using var preview = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops, "--dry-run");
+        Assert.False(File.Exists(companion));
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("EventName: Pulse", File.ReadAllText(source));
+        Assert.Contains("Deifinu_Pulse_1(item, Code)", File.ReadAllText(companion));
+        File.WriteAllText(
+            ops,
+            """
+            {"screen":"Test","operations":[{"op":"setEvent","item":"Placed","event":"Pulse","action":null}]}
+            """
+        );
+        using var removed = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.DoesNotContain("EventName: Pulse", File.ReadAllText(source));
+        using var restore = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.Contains("EventName: Pulse", File.ReadAllText(source));
+        using var undo = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.Equal(Source, File.ReadAllText(source));
+        Assert.False(File.Exists(companion));
+
+        var definition = Path.Combine(project, "faceplates", "Motor", "definition.json");
+        File.WriteAllText(
+            definition,
+            File.ReadAllText(definition).Replace("Int, 0x3", "String, 0xE", StringComparison.Ordinal)
+        );
+        File.WriteAllText(ops, batch);
+        using var stale = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("stale_faceplate", ErrorCode(stale));
+        Assert.Equal(Source, File.ReadAllText(source));
+        Assert.False(File.Exists(companion));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FaceplateEventFollowsRenameAndCopyInOneBatch(bool alreadyPlaced)
+    {
+        var (project, ops, _) = await CreateBindingProject(Source);
+        const string add = """
+            {"op":"addItem","type":"HmiFaceplateContainer","name":"Placed",
+             "set":{"ContainedType":"Motor_V_1_0","Width":160,"Height":100}}
+            """;
+        if (alreadyPlaced)
+        {
+            File.WriteAllText(ops, $$"""{"screen":"Test","operations":[{{add}}]}""");
+            using var placed = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        }
+        File.WriteAllText(
+            ops,
+            $$$"""
+            {"screen":"Test","operations":[
+              {{{(alreadyPlaced ? "" : add + ",")}}}
+              {"op":"renameItem","item":"Placed","name":"Renamed"},
+              {"op":"copyItem","item":"Renamed","name":"Copied"},
+              {"op":"setEvent","item":"Copied","event":"Pulse",
+                "action":{"kind":"script","script":"HMIRuntime.Trace(Code);"}}]}
+            """
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        var source = Path.Combine(project, "source", SourcePath);
+        var companion = Path.Combine(Path.GetDirectoryName(source)!, "Test.screen.VirtualEventModule.hmi.js");
+        var text = File.ReadAllText(source);
+        Assert.Contains("Renamed:", text);
+        Assert.Contains("EventName: Pulse", text[text.IndexOf("Copied:", StringComparison.Ordinal)..]);
+        Assert.Contains("Deifinu_Pulse_1(item, Code)", File.ReadAllText(companion));
+    }
+
+    [Fact]
     public async Task PropertyScriptCompanionIsPublishedWithTheViewAndRemovedByUndo()
     {
         var rectangle = Source
@@ -1792,7 +1876,8 @@ public sealed class CliEditorProjectTests : IDisposable
             faceplatePath,
             """
             {"type":"Motor","version":"1.0","compiledName":"Motor_V_1_0",
-            "interface":[{"$type":"VCS20FaceplateProperty","name":"Speed","dataType":"Int"}]}
+            "interface":[{"$type":"VCS20FaceplateProperty","name":"Speed","dataType":"Int"}],
+            "interfaceEvents":[{"name":"Pulse","params":[{"name":"Code","typeSpecifier":"Int, 0x3","isArray":false}]}]}
             """
         );
         Write("graphics/index.json", """{"graphics":[]}""");

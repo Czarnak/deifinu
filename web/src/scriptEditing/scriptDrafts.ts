@@ -1,5 +1,6 @@
 import type { EventScriptImport } from "../editor/objectEditOperations";
 import { editorScriptText } from "../editor/scriptSource";
+import type { InterfaceEventParameter } from "../scripts/faceplateEvents";
 import type { ScriptCodeSession } from "./ScriptCode";
 
 export interface LocalTarget {
@@ -17,6 +18,8 @@ export interface ScriptSeed {
   source: string;
   version: string;
   fallbackSource?: string;
+  eventParameters?: string;
+  interfaceParams?: readonly InterfaceEventParameter[];
   name?: string;
   directory?: string;
   readOnly: boolean;

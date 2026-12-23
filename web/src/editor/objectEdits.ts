@@ -2,6 +2,7 @@ import { isMap, isPair, isScalar, parseDocument, visit, type Pair, type Scalar, 
 import { getItemDescription, supportsItemCreation, supportsItemGeometry, type ItemProperty } from "./catalogue";
 import { pcRuntimeCreationValues } from "./catalogue/pcRuntimeDefaults";
 import { defaultCheckboxSelections, defaultThresholdParts, hasNumericControlValue, numericControlValue, type ControlLanguageProfile } from "./controlParts";
+import type { InterfaceEventResolver } from "./faceplateEvents";
 import { editFaceplateInterface, type SetFaceplateInterfaceOperation } from "./faceplateInterfaceEdits";
 import { appendFlowProperty } from "./flowYaml";
 import { validResourceReference, validateTiaName } from "./importDiagnostics";
@@ -71,14 +72,15 @@ function indexLayers(layers: YAMLMap): LocatedItem[] {
   return all;
 }
 
-function findItem(items: readonly LocatedItem[], name: string, layer?: string): LocatedItem {
+function findItem(items: readonly LocatedItem[], name: string, layer?: string, editEvent = false): LocatedItem {
   const matches = items.filter((item) => item.name === name && (layer === undefined || item.layer === layer));
   if (matches.length !== 1) {
     return reject(matches.length ? "ambiguous_item" : "item_not_found",
       matches.length ? `Several items are named ${name}. Supply its layer.` : `No item named ${name} exists in this location.`);
   }
   const item = matches[0]!;
-  if (!supportsItemGeometry(item.type) || item.groupDepth > 1) {
+  const canEditEvent = editEvent && getItemDescription(item.type)?.group === "event-only";
+  if ((!supportsItemGeometry(item.type) && !canEditEvent) || item.groupDepth > 1) {
     return reject("locked_item", `${name} uses an unsupported object type or an unsupported nested group.`);
   }
   return item;
@@ -277,6 +279,7 @@ function deletePatch(yaml: StructuralYaml, location: LocatedItem) {
 export function applyObjectOperation(
   files: ScreenFiles, screenName: string, operation: ObjectEditOperation, sourceStem = screenName,
   projectLanguages?: readonly string[],
+  interfaceEvents?: InterfaceEventResolver,
 ): ScreenEditResult {
   try {
     const main = parseMapping(files.source);
@@ -333,7 +336,7 @@ export function applyObjectOperation(
       ? readLocalizedLanguageProfile(files.textLibrary, "text") ?? readLocalizedLanguageProfile(files.fontLibrary, "font") ??
         { languages: seedLanguages, defaultLanguage: seedLanguages[0]! }
       : undefined;
-    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation, checkboxLanguages);
+    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation, checkboxLanguages, interfaceEvents);
     parseMapping(updated.source);
     if (texts.source !== undefined && texts.source !== files.textLibrary) parseMapping(texts.source);
     return {
@@ -364,6 +367,7 @@ function edit(
   operation: Exclude<ObjectEditOperation,
     { op: "pasteItems" } | DuplicateSeriesOperation | LocalizedItemOperation | SetFaceplateInterfaceOperation | SetPropertyScriptOperation>,
   checkboxLanguages?: ControlLanguageProfile,
+  interfaceEvents?: InterfaceEventResolver,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
   const names = all.map(({ name }) => name);
@@ -409,7 +413,7 @@ function edit(
     const selection = operation.items.map((name) => findItem(all, name, operation.layer));
     return output(group(yaml, screen, eventModule, selection, operation.name));
   }
-  const location = findItem(all, operation.item, operation.layer);
+  const location = findItem(all, operation.item, operation.layer, operation.op === "setEvent");
   const children = location.type === "HmiGroup" ? descendants(all, location) : [];
   requireEditableChildren(children);
   if (operation.op === "moveItemBy" || operation.op === "resizeItem" || operation.op === "setItemPoints") {
@@ -490,7 +494,8 @@ function edit(
       return output(yaml.patch([{ ...yaml.pairSpan(location.pair), text }]));
     }
     case "setEvent":
-      return writeItemEvent(yaml, screen, sourceStem, location.item, location.name, eventModule, operation.event, operation.action);
+      return writeItemEvent(yaml, screen, sourceStem, location.item, location.name, eventModule, operation.event, operation.action,
+        interfaceEvents);
   }
 }
 
