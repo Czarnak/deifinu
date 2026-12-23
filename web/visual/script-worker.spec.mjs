@@ -299,6 +299,76 @@ export function Rect_OnDeactivated(item) { HMIRuntime.Trace("leave " + item.Name
   }
 });
 
+test("Tab keeps a clicked grouped rectangle active until a circle is tapped", async ({ page }, testInfo) => {
+  const folder = testInfo.outputPath("grouped-keyboard");
+  await cp(demoFolder, folder, { recursive: true });
+  const mainPath = join(folder, "screens", "Main.json");
+  const screen = JSON.parse(await readFile(mainPath, "utf8"));
+  const handlers = (name, events) => Object.fromEntries(events.map((event) => [event, {
+    ObjectType: "HmiScriptEventHandler", EventName: event, Type: "Script", Script: `VirtualEventModule.${name}_On${event}`,
+  }]));
+  // Replace one demo row. Like the PC capture, neither shape declares a tab index.
+  const children = screen.root.children;
+  const row = children.findIndex((item) => item.id === "gap");
+  const pad = {
+    ...children[row], id: "pad", name: "Pad", objectType: "HmiRectangle",
+    properties: {
+      Left: 0, Top: 0, Width: 183, Height: 48,
+      EventHandlers: handlers("Pad", ["Activated", "Tapped", "KeyDown", "KeyUp", "Deactivated"]),
+    },
+  };
+  const lamp = {
+    ...children[row + 1], id: "lamp", name: "Lamp", objectType: "HmiCircle",
+    geometry: { kind: "ellipse", x: 379, y: 102, width: 48, height: 48, points: null },
+    properties: { CenterX: 379, CenterY: 24, Radius: 24, EventHandlers: handlers("Lamp", ["Tapped"]) },
+  };
+  children.splice(row, 2, {
+    ...pad, id: "pair", name: "Pair", kind: "group", objectType: "HmiGroup",
+    geometry: { ...pad.geometry, width: 403 }, properties: { Left: 24, Top: 102, Width: 403, Height: 48 },
+    children: [pad, lamp],
+  });
+  await writeFile(mainPath, JSON.stringify(screen));
+  await appendFile(join(folder, "source", "Simulator", "Screens", "Main.screen.VirtualEventModule.hmi.js"), `
+export function Pad_OnActivated(item) { HMIRuntime.Trace(item.Name + " activated"); }
+export function Pad_OnTapped(item, x, y, modifiers, trigger) { HMIRuntime.Trace(item.Name + " tapped"); }
+export function Pad_OnKeyDown(item, keyCode, modifiers) { HMIRuntime.Trace(item.Name + " down " + keyCode); }
+export function Pad_OnKeyUp(item, keyCode, modifiers) { HMIRuntime.Trace(item.Name + " up " + keyCode); }
+export function Pad_OnDeactivated(item) { HMIRuntime.Trace(item.Name + " deactivated"); }
+export function Lamp_OnTapped(item, x, y, modifiers, trigger) { HMIRuntime.Trace(item.Name + " tapped"); }
+`);
+  await openScriptDemo(page, folder);
+  await allowScriptDemo(page);
+  const group = page.locator('[data-render-item="pair"]');
+  const rectangle = group.locator('[data-render-kind="rectangle"]');
+  const trace = page.locator("summary").filter({ hasText: /^Trace \(/ });
+  await trace.click();
+  const messages = page.locator("[data-trace-entry] td:last-child");
+  const bounds = await group.boundingBox();
+  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await expect(trace).toHaveText("Trace (0)");
+  await rectangle.click();
+  await expect(rectangle).toBeFocused();
+  await page.keyboard.press("a");
+  const initial = ["Pad activated", "Pad tapped", "Pad down 65", "Pad up 65"];
+  await expect(messages).toHaveText(initial);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("c");
+  const afterTab = [...initial, "Pad down 67", "Pad up 67"];
+  await expect(messages).toHaveText(afterTab);
+  await expect(rectangle).toBeFocused();
+  const circle = group.locator('[data-render-kind="circle"]');
+  await circle.click();
+  await expect(messages).toHaveText([...afterTab, "Pad deactivated", "Lamp tapped"]);
+  // Tapped alone doesn't make a keyboard interaction. Keep ordinary Tab traversal.
+  await expect(circle).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(circle).not.toBeFocused();
+  await rectangle.click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await expect(circle).toBeFocused();
+});
+
 test("the selected control accepts typed command stimuli only in approved Run mode", async ({ page }, testInfo) => {
   const folder = testInfo.outputPath("alarm-events");
   await cp(demoFolder, folder, { recursive: true });

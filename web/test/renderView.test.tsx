@@ -666,6 +666,91 @@ describe("static screen view", () => {
     ]);
   });
 
+  describe("Tab in Run mode", () => {
+    function renderTargets(withTabSequence = false) {
+      const main = screen("Example", [
+        item("shape", "rectangle", { objectType: "HmiRectangle" }),
+        ...(withTabSequence ? [item("ordered", "rectangle", { objectType: "HmiRectangle", raw: { TabIndex: 2 } })] : []),
+        item("switch", "control", { objectType: "HmiToggleSwitch" }),
+      ]);
+      const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+      const dispatch = vi.fn<(id: string, event: ScriptSceneEvent) => void>();
+      act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+        selectItem={vi.fn()} onScriptEvent={dispatch} isScriptFocusTarget={() => true} />));
+      const shape = host.querySelector<HTMLElement>('[data-render-item="shape"]')!;
+      return { shape, dispatch };
+    }
+
+    function pointerFocus(target: HTMLElement) {
+      const pointer = { bubbles: true, pointerId: 1, pointerType: "mouse", isPrimary: true };
+      act(() => {
+        target.dispatchEvent(new PointerEvent("pointerdown", pointer));
+        target.focus();
+        target.dispatchEvent(new PointerEvent("pointerup", pointer));
+      });
+      expect(document.activeElement).toBe(target);
+    }
+
+    // jsdom does not move focus on Tab. Check whether the browser can perform its default navigation.
+    function pressKey(key: "Tab" | "Escape", shiftKey = false) {
+      const init = { key, keyCode: key === "Tab" ? 9 : 27, shiftKey, bubbles: true, cancelable: true };
+      const down = new KeyboardEvent("keydown", init);
+      act(() => {
+        document.activeElement!.dispatchEvent(down);
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keyup", init));
+      });
+      return down;
+    }
+
+    it("keeps a pointer-focused shape active on Tab without forwarding either key event", () => {
+      const { shape, dispatch } = renderTargets();
+      pointerFocus(shape);
+      dispatch.mockClear();
+      expect(pressKey("Tab").defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(shape);
+      expect(pressKey("Tab", true).defaultPrevented).toBe(false);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("leaves keyboard entry and re-entry after Escape or blur free to tab forward", () => {
+      const { shape } = renderTargets();
+      function enterByPointer() {
+        pointerFocus(shape);
+        expect(pressKey("Tab").defaultPrevented).toBe(true);
+      }
+      expect(shape.tabIndex).toBe(0);
+      act(() => shape.focus());
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      enterByPointer();
+      pressKey("Escape");
+      expect(document.activeElement).toBe(shape);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      enterByPointer();
+      act(() => { shape.blur(); shape.focus(); });
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      enterByPointer();
+      act(() => { window.dispatchEvent(new FocusEvent("blur")); });
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+    });
+
+    it("preserves native control navigation after a click", () => {
+      renderTargets();
+      // The control's padding can take focus before the nested switch does.
+      pointerFocus(host.querySelector<HTMLElement>('[data-render-item="switch"]')!);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      pointerFocus(host.querySelector<HTMLElement>('[role="switch"]')!);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+    });
+
+    it("allows Tab from both the object with a positive TabIndex and its unnumbered sibling", () => {
+      const { shape } = renderTargets(true);
+      pointerFocus(shape);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      pointerFocus(host.querySelector<HTMLElement>('[data-render-item="ordered"]')!);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+    });
+  });
+
   it("activates a focus-only screen window on a focus request without synthesizing pointer or key events", () => {
     const main = screen("Example", [item("window", "window", { objectType: "HmiScreenWindow" })]);
     const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());

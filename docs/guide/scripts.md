@@ -74,6 +74,13 @@ shown in the editor. In Run, trigger each instance separately and check which ha
    32-bit **Command ID** and select **Custom command** for a custom ID. Wait for Run to be ready
    before retrying a rejected input. A queued event still needs an observable result.
 
+To test keyboard events, click an object with a `KeyDown` or `KeyUp` handler. On a screen
+without a positive `TabIndex`, pressing `Tab` keeps that object active for the next key.
+Press `Esc` and then `Tab` to move forward, or `Shift` + `Tab` to move back. Entering by
+keyboard and using native controls keep normal browser navigation. Run reserves `Tab`
+for navigation and does not send it to scripts. For screens with a positive `TabIndex`,
+Run uses browser focus order. Check the configured sequence in Unified Runtime.
+
 Simulator input supplies initialization, command, media and diagnostic button events to the
 handler. It does not initialize a real control, play media or operate TIA Portal. In Deifinu,
 `InputFinished` runs only after a successful change to a directly bound, writable tag on an
