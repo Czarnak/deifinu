@@ -382,7 +382,8 @@ describe("Tier 1 script runtime", () => {
     const burst = context.run(slice, () => {
       for (let i = 0; i < 65; i++) context.globals.Faceplate.RaiseEvent("Pulse");
     });
-    expect(burst).toMatchObject({ ok: false, error: { message: expect.stringContaining("RaiseEvent") } });
+    expect(burst.ok).toBe(false);
+    if (!burst.ok) expect(burst.error).toHaveProperty("message", expect.stringContaining("RaiseEvent"));
     expect(burst.effects.raisedEvents).toHaveLength(64);
     expect(context.run(slice, () => context.globals.Faceplate.RaiseEvent("Pulse")).ok).toBe(true);
   });
