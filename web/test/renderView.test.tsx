@@ -440,6 +440,141 @@ describe("static screen view", () => {
     expect(selectItem).not.toHaveBeenCalled();
   });
 
+  it("routes group children individually, respecting focus, supported events, pointer cancellation and screen teardown", () => {
+    const main = screen("Example", [
+      item("box", "rectangle", { objectType: "HmiRectangle" }),
+      item("group", "group", { objectType: "HmiGroup", children: [
+        item("label", "text", { objectType: "HmiTextItem" }),
+      ] }),
+      item("blocked", "group", { objectType: "HmiGroup", effective: { Enabled: false }, children: [
+        item("blockedChild", "text", { objectType: "HmiTextItem" }),
+      ] }),
+      item("disabled", "rectangle", { objectType: "HmiRectangle", effective: { Enabled: false } }),
+    ]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} isScriptFocusTarget={() => true} />));
+    const get = (id: string) => host.querySelector<HTMLElement>(`[data-render-item="${id}"]`)!;
+    const press = (id: string, type: string, button = 0) => get(id).dispatchEvent(
+      new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 25, clientY: 30, button }),
+    );
+    expect(get("group").hasAttribute("tabindex")).toBe(false);
+    expect(get("label").tabIndex).toBe(0);
+    act(() => {
+      for (const id of ["group", "disabled", "blockedChild"]) {
+        get(id).focus();
+        press(id, "pointerdown");
+        press(id, "pointerup");
+      }
+      get("box").focus();
+      press("box", "pointerdown");
+      press("box", "pointerup");
+      press("box", "pointerdown", 2);
+      press("box", "pointerup", 2);
+      press("box", "contextmenu", 2);
+      press("box", "pointerdown");
+      press("box", "pointercancel");
+      get("label").focus();
+      get("label").dispatchEvent(new KeyboardEvent("keydown", { key: "A", keyCode: 65, bubbles: true }));
+      get("label").dispatchEvent(new KeyboardEvent("keyup", { key: "A", keyCode: 65, bubbles: true }));
+      press("label", "pointerdown");
+      press("label", "pointerup");
+    });
+    act(() => root.render(null));
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["box", { name: "Activated", args: [] }],
+      ["box", { name: "Tapped", args: [25, 30, 0, 16] }],
+      ["box", { name: "ContextTapped", args: [25, 30, 0, 18] }],
+      ["box", { name: "Deactivated", args: [] }],
+      ["label", { name: "Activated", args: [] }],
+      ["label", { name: "KeyDown", args: [65, 0] }],
+      ["label", { name: "KeyUp", args: [65, 0] }],
+      ["label", { name: "Tapped", args: [25, 30, 0, 16] }],
+    ]);
+  });
+
+  it("activates a focus-only screen window on a focus request without synthesizing pointer or key events", () => {
+    const main = screen("Example", [item("window", "window", { objectType: "HmiScreenWindow" })]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} focusRequest={{ nodeId: "window" }} />));
+    const target = host.querySelector<HTMLElement>('[data-render-item="window"]')!;
+    expect(document.activeElement).toBe(target);
+    act(() => {
+      for (const type of ["pointerdown", "pointerup", "contextmenu"]) {
+        target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse" }));
+      }
+      for (const type of ["keydown", "keyup"]) {
+        target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: "Enter" }));
+      }
+      target.blur();
+    });
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["window", { name: "Activated", args: [] }],
+      ["window", { name: "Deactivated", args: [] }],
+    ]);
+  });
+
+  it("keeps a single logical focus across native controls and dispatches a toggle change once", () => {
+    const main = screen("Example", [
+      item("options", "control", { objectType: "HmiCheckBoxGroup", effective: { SelectionItems: {
+        A: { ObjectType: "HmiSelectionItemPart" }, B: { ObjectType: "HmiSelectionItemPart" },
+      } } }),
+      item("switch", "control", { objectType: "HmiToggleSwitch" }),
+    ]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} isScriptFocusTarget={() => true} />));
+    const options = host.querySelectorAll<HTMLButtonElement>('[role="checkbox"]');
+    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle.closest<HTMLElement>("[data-render-item]")!.tabIndex).toBe(-1);
+    act(() => {
+      options[0]!.focus();
+      options[1]!.focus();
+      toggle.focus();
+      toggle.click();
+    });
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["options", { name: "Activated", args: [] }],
+      ["options", { name: "Deactivated", args: [] }],
+      ["switch", { name: "Activated", args: [] }],
+      ["switch", { name: "StateChanged", args: [true] }],
+    ]);
+  });
+
+  it("routes completed touch area swipes and alarm indicator taps to their own event types", () => {
+    const main = screen("Example", [
+      item("touch", "unsupported", { objectType: "HmiTouchArea" }),
+      item("alarm", "unsupported", { objectType: "HmiAlarmIndicator" }),
+    ]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} />));
+    const emit = (id: string, type: string, x: number) => {
+      host.querySelector<HTMLElement>(`[data-render-item="${id}"]`)!.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerId: 2, pointerType: "touch", clientX: x, clientY: 14 }),
+      );
+    };
+    act(() => {
+      emit("touch", "pointerdown", 50);
+      emit("touch", "pointercancel", 12);
+      emit("touch", "pointerdown", 50);
+      emit("touch", "pointerup", 12);
+      emit("alarm", "pointerdown", 50);
+      emit("alarm", "pointerup", 50);
+    });
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["touch", { name: "Down", args: [50, 14, 0, 1] }],
+      ["touch", { name: "Down", args: [50, 14, 0, 1] }],
+      ["touch", { name: "GestureDetected", args: [1] }],
+      ["alarm", { name: "AlarmStateTapped", args: [] }],
+    ]);
+  });
+
   it("uses the physical tap target, sends keys only for the focused item, and excludes badges and disabled items", () => {
     const active = item("active", "button");
     const disabled = item("disabled", "button", { effective: { Enabled: false } });
@@ -502,7 +637,42 @@ describe("static screen view", () => {
     ]);
   });
 
-  it("pairs Enter Down and Up around its ordinary key events even when Enter repeats", () => {
+  it.each([
+    { key: "Enter", code: 13, trigger: 256 },
+    { key: " ", code: 32, trigger: 257 },
+  ])("delivers $key to a rectangle in key order and cancels activation on focus loss", ({ key, code, trigger }) => {
+    const main = screen("Example", [item("rect", "rectangle", { objectType: "HmiRectangle" })]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} isScriptFocusTarget={() => true} />));
+    const target = host.querySelector<HTMLElement>('[data-render-item="rect"]')!;
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(30, 50, 40, 20));
+    const keyEvent = (type: string) => target.dispatchEvent(
+      new KeyboardEvent(type, { bubbles: true, key, keyCode: code }),
+    );
+    act(() => {
+      target.focus();
+      keyEvent("keydown");
+      keyEvent("keyup");
+      keyEvent("keydown");
+      target.blur();
+      target.focus();
+      keyEvent("keyup");
+    });
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["rect", { name: "Activated", args: [] }],
+      ["rect", { name: "KeyDown", args: [code, 0] }],
+      ["rect", { name: "KeyUp", args: [code, 0] }],
+      ["rect", { name: "Tapped", args: [50, 60, 0, trigger] }],
+      ["rect", { name: "KeyDown", args: [code, 0] }],
+      ["rect", { name: "Deactivated", args: [] }],
+      ["rect", { name: "Activated", args: [] }],
+      ["rect", { name: "KeyUp", args: [code, 0] }],
+    ]);
+  });
+
+  it("pairs Enter Down and Up around its ordinary key events with one tap even when Enter repeats", () => {
     const main = screen("Example", [item("button", "button")]);
     const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
     const onScriptEvent = vi.fn();
@@ -532,6 +702,7 @@ describe("static screen view", () => {
       ["button", { name: "KeyDown", args: [13, 1] }],
       ["button", { name: "KeyUp", args: [13, 2] }],
       ["button", { name: "Up", args: [80, 80, 2, 256] }],
+      ["button", { name: "Tapped", args: [80, 80, 2, 256] }],
     ]);
   });
 

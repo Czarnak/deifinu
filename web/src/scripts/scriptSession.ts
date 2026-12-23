@@ -6,6 +6,7 @@ import { createAppliedScriptCompiler } from "./appliedScriptCompiler";
 import type { CompiledScriptModule } from "./compileScriptFactory";
 import type { ScriptApiTarget } from "./scriptApiInventory";
 import type { ScriptCatalog, ScriptDynamization, ScriptEvent } from "./scriptCatalog";
+import { interfaceArguments } from "./scriptInterfaceEvents";
 import { normalizeScriptItemWrite } from "./scriptItemValues";
 import type { ScriptTagSnapshot } from "./scriptTagMirror";
 import { scriptCycleMilliseconds, ScriptTriggerScheduler, type ScriptTriggerTarget } from "./scriptTriggers";
@@ -14,10 +15,10 @@ import {
 } from "./scriptTrust";
 import { ScriptWorker, ScriptWorkerTimeoutError, type ScriptWorkerObserver } from "./scriptWorker";
 import type {
-  ScriptFaceplateProperties, ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemWrite,
+  RaisedInterfaceEvent, ScriptFaceplateProperties, ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemWrite,
   ScriptSliceOrigin, ScriptUiEffect,
 } from "./scriptWorkerProtocol";
-import { isScriptTraceTime, isScriptUiEffect } from "./scriptWorkerProtocol";
+import { isRaisedEventBatch, isScriptTraceTime, isScriptUiEffect } from "./scriptWorkerProtocol";
 
 const text = strings.inspector.scripts.sessionProblems;
 
@@ -39,6 +40,7 @@ export interface ScriptScreenInstance extends ScriptInstanceBase {
 export interface ScriptFaceplateInstance extends ScriptInstanceBase {
   readonly kind: "faceplate";
   readonly tagScope: string;
+  readonly interfaceTarget?: { readonly parentKey: string; readonly itemId: string };
   readonly snapshotProperties?: () => ScriptFaceplateProperties | undefined;
 }
 
@@ -147,6 +149,7 @@ interface AdmittedOwner {
 
 interface InvokeTask {
   readonly kind: "invoke";
+  readonly emitter?: MountedInstance;
   readonly invocation: ScriptInvocation;
   readonly owner: InvocationOwner;
   readonly loaded?: MountedInstance;
@@ -177,6 +180,7 @@ const restartLimit = 3;
 const restartWindowMs = 30_000;
 const problemLimit = 2_000;
 const traceLimit = 2_000;
+const interfaceQueueLimit = 1_024;
 
 const warnings = new Set(["unresolved-tag", "invalid-tag-value", "own-trigger-write", "script-invocations-dropped"]);
 const info = new Set(["not-simulated", "ui-call-ignored", "tag-write-conversion-ignored", "invalid-line-end-write"]);
@@ -367,7 +371,9 @@ export class ScriptSession {
       if (current?.sourcePath === instance.sourcePath && current.rootItemId === instance.rootItemId &&
           current.scene.mountIdentity === instance.mountIdentity &&
           (current.scene.kind ?? "screen") === kind && (instance.kind !== "faceplate" ||
-            (current.scene.kind === "faceplate" && current.scene.tagScope === instance.tagScope))) {
+            (current.scene.kind === "faceplate" && current.scene.tagScope === instance.tagScope &&
+              current.scene.interfaceTarget?.parentKey === instance.interfaceTarget?.parentKey &&
+              current.scene.interfaceTarget?.itemId === instance.interfaceTarget?.itemId))) {
         current.scene = instance;
         this.#rememberUnloadSnapshots(current);
         next.set(instance.key, current);
@@ -417,6 +423,25 @@ export class ScriptSession {
     }
     if (!this.#pauseRequested) this.#queueLoaded();
     this.#schedule();
+  }
+
+  canSimulateEvent(instanceKey: string, itemId: string, event: string): boolean {
+    const { mode, trust, starting, pausing, blocked, disabled } = this.#snapshot;
+    if (mode !== "run" || trust !== "allowed" || starting || pausing || blocked || this.#pauseRequested) return false;
+    const mount = this.#mounts.get(instanceKey);
+    if (!mount) return false;
+    // The full inspector catalogue can include handlers outside the approved Run scope.
+    const matches = mount.events.filter((handler) => handler.itemId === itemId && handler.event === event);
+    if (matches.length !== 1) return false;
+    const task = this.#handler(mount, matches[0]!);
+    return !!task && !disabled.has(stoppedHandlerKey(task.invocation));
+  }
+
+  simulateEvent(instanceKey: string, itemId: string, event: string, args: readonly (number | boolean)[]): boolean {
+    if (!this.canSimulateEvent(instanceKey, itemId, event) || !this.#mounts.get(instanceKey)?.loaded
+      || !this.#worker || this.#worker.current || this.#tasks.length > 0) return false;
+    this.invokeEvent(instanceKey, itemId, event, args);
+    return true;
   }
 
   invokeEvent(instanceKey: string, itemId: string, event: string, args?: readonly unknown[]): void {
@@ -726,7 +751,7 @@ export class ScriptSession {
     return grant;
   }
 
-  async #invoke(state: WorkerState, { invocation, owner, loaded }: InvokeTask): Promise<void> {
+  async #invoke(state: WorkerState, { invocation, owner, loaded, emitter }: InvokeTask): Promise<void> {
     const { trigger } = owner;
     if (this.#snapshot.disabled.has(stoppedHandlerKey(invocation))) {
       if (loaded) loaded.loaded = true;
@@ -760,6 +785,7 @@ export class ScriptSession {
       }
       if (this.#pauseRequested || state !== this.#worker) return;
       const { mount, target } = owner;
+      if (emitter && this.#mounts.get(emitter.key) !== emitter) return;
       const isUnloading = target.event === "Unloaded";
       if (!isUnloading && this.#mounts.get(mount.key) !== mount) return;
       const { scene } = mount;
@@ -837,11 +863,12 @@ export class ScriptSession {
     const { mount, trigger } = owner;
     const itemWrites = this.#prepareItemWrites(owner, itemAccess, report.effects.itemWrites ?? []);
     const uiEffects = this.#prepareUiEffects(owner, report.effects.ui);
-    if (!itemWrites || !uiEffects) {
+    const raised = report.ok ? this.#prepareInterfaceEvents(owner, report.effects.raisedEvents) : [];
+    if (!itemWrites || !uiEffects || !raised) {
       const withheldLogout = Array.isArray(report.effects.ui) && report.effects.ui.some(isLogout);
       if (report.effects.writes.length > 0 || withheldLogout) {
         // The worker has already applied process writes and logout to its mirror.
-        if (!uiEffects || withheldLogout) this.#disable(owner);
+        if (!uiEffects || !raised || withheldLogout) this.#disable(owner);
         this.#resynchronize();
       }
       return false;
@@ -915,6 +942,10 @@ export class ScriptSession {
         if (typeof invalid === "string") this.#problem("script-result-rejected", invalid, owner);
       }
     }
+    if (raised.length && state === this.#worker && !this.#pauseRequested) {
+      for (const task of raised) this.#tasks.push(task);
+      this.#schedule();
+    }
     if (uiEffects.length && state === this.#worker) {
       this.#applyUiBatch(state, owner, uiEffects, source);
     }
@@ -945,6 +976,41 @@ export class ScriptSession {
 
   #noteOwnTriggerWrite(owner: InvocationOwner): void {
     this.#problem("own-trigger-write", text.ownTriggerWrite, owner);
+  }
+
+  #prepareInterfaceEvents(owner: InvocationOwner, events?: readonly RaisedInterfaceEvent[]): InvokeTask[] | undefined {
+    const { mount } = owner;
+    if (!events?.length || this.#pauseRequested || this.#mounts.get(mount.key) !== mount) return [];
+    const reject = () => {
+      this.#problem("script-interface-event-rejected", text.invalidInterfaceEvent, owner);
+      return undefined;
+    };
+    const target = mount.scene.kind === "faceplate" && mount.scene.interfaceTarget;
+    if (!target || !isRaisedEventBatch(events)) return reject();
+    const parent = this.#mounts.get(target.parentKey);
+    const declarations = this.#options.catalog.faceplates.get(mount.sourcePath)?.interfaceEvents;
+    if (!parent || parent === mount || !declarations) return reject();
+
+    // Only the owning container can receive the event. Never use a definition,
+    // a tag scope or the first similarly named item to choose the destination.
+    const tasks: InvokeTask[] = [];
+    for (const event of events) {
+      const declaration = declarations.find(entry => entry.name === event.name);
+      if (!declaration) return reject();
+      const handlers = parent.events.filter(entry => entry.itemId === target.itemId && entry.event === event.name);
+      const handler = handlers[0];
+      const args = interfaceArguments(declaration, event, handler);
+      if (!args || handlers.length > 1) return reject();
+      if (!handler) continue;
+      const task = this.#handler(parent, handler, args);
+      if (!task) return reject();
+      tasks.push({ ...task, emitter: mount });
+    }
+    if (tasks.length && this.#tasks.length + tasks.length > interfaceQueueLimit) {
+      this.#problem("script-interface-queue-full", text.interfaceQueueFull, owner);
+      return undefined;
+    }
+    return tasks;
   }
 
   #prepareUiEffects(owner: InvocationOwner, effects: unknown): readonly ScriptUiEffect[] | undefined {

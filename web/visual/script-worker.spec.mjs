@@ -1,4 +1,4 @@
-import { appendFile, cp } from "node:fs/promises";
+import { appendFile, cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -261,6 +261,76 @@ test("changing a script module requests permission again on the same page", asyn
   await run.click();
   await expect(page.getByRole("dialog", { name: "Allow scripts for this bundle?" })).toContainText(webPermissionLifetime);
   await expect(run).toHaveAttribute("aria-pressed", "false");
+});
+
+test("a rectangle receives a physical click, focus changes and keyboard input once through the approved worker", async ({ page }, testInfo) => {
+  const folder = testInfo.outputPath("rectangle-events");
+  await cp(demoFolder, folder, { recursive: true });
+  const mainPath = join(folder, "screens", "Main.json");
+  const screen = JSON.parse(await readFile(mainPath, "utf8"));
+  const rectangle = screen.root.children.find((item) => item.id === "trace");
+  rectangle.objectType = "HmiRectangle";
+  rectangle.properties.EventHandlers = Object.fromEntries(
+    ["Activated", "Tapped", "KeyDown", "Deactivated"].map((event) => [event, {
+      ObjectType: "HmiScriptEventHandler", EventName: event, Type: "Script", Script: `VirtualEventModule.Rect_On${event}`,
+    }]),
+  );
+  await writeFile(mainPath, JSON.stringify(screen));
+  await appendFile(join(folder, "source", "Simulator", "Screens", "Main.screen.VirtualEventModule.hmi.js"), `
+export function Rect_OnActivated(item) { HMIRuntime.Trace("activate " + item.Name); }
+export function Rect_OnTapped(item, x, y, modifiers, trigger) { HMIRuntime.Trace("tap " + trigger); }
+export function Rect_OnKeyDown(item, keyCode, modifiers) { HMIRuntime.Trace("key " + keyCode); }
+export function Rect_OnDeactivated(item) { HMIRuntime.Trace("leave " + item.Name); }
+`);
+  await openScriptDemo(page, folder);
+  const box = page.locator('[data-render-item="trace"][data-render-kind="rectangle"]');
+  await box.click();
+  await expect(page.locator("[data-trace-entry]")).toHaveCount(0);
+  await allowScriptDemo(page);
+  await box.click();
+  await expect(box).toBeFocused();
+  await page.keyboard.press("a");
+  await page.locator('[data-render-item="setpoint"] input').focus();
+  await page.locator("summary").filter({ hasText: /^Trace \(4\)$/ }).click();
+  const entries = page.locator("[data-trace-entry]");
+  await expect(entries).toHaveCount(4);
+  for (const message of ["activate Trace", "tap 16", "key 65", "leave Trace"]) {
+    await expect(entries.filter({ hasText: message })).toHaveCount(1);
+  }
+});
+
+test("the selected control accepts typed command stimuli only in approved Run mode", async ({ page }, testInfo) => {
+  const folder = testInfo.outputPath("alarm-events");
+  await cp(demoFolder, folder, { recursive: true });
+  const mainPath = join(folder, "screens", "Main.json");
+  const screen = JSON.parse(await readFile(mainPath, "utf8"));
+  const control = screen.root.children.find((item) => item.id === "trace");
+  control.objectType = "HmiAlarmControl";
+  control.properties.EventHandlers = {
+    CommandFired: {
+      ObjectType: "HmiScriptEventHandler", EventName: "CommandFired", Type: "Script", Script: "VirtualEventModule.Alarm_OnCommandFired",
+    },
+  };
+  await writeFile(mainPath, JSON.stringify(screen));
+  await appendFile(join(folder, "source", "Simulator", "Screens", "Main.screen.VirtualEventModule.hmi.js"), `
+export function Alarm_OnCommandFired(item, commandId, custom) {
+  if (commandId === -34 && custom === true) HMIRuntime.Trace("Command delivered to " + item.Name);
+}
+`);
+  await openScriptDemo(page, folder);
+  await page.locator('[data-render-item="trace"]').click();
+  const input = page.getByRole("group", { name: "Simulate control event for Trace" });
+  await expect(input).toHaveCount(0);
+  await allowScriptDemo(page);
+  const send = input.getByRole("button", { name: "Simulate event" });
+  await expect(send).toBeDisabled();
+  await input.getByLabel("Command ID (DInt)").fill("-34");
+  await input.getByLabel("Custom command").check();
+  await send.click();
+  await page.locator("summary").filter({ hasText: /^Trace \(1\)$/ }).click();
+  await expect(page.locator("[data-trace-entry]")).toHaveText(/Command delivered to Trace/);
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(input).toHaveCount(0);
 });
 
 test("the user-visible watchdog disables the looping handler and restarts the script worker", async ({ page }) => {

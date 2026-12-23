@@ -11,6 +11,7 @@ interface ControlProps {
   running: boolean;
   language?: string;
   writeToggle?: (value: boolean) => boolean;
+  onToggleChanged?: (isAlternate: boolean) => void;
   renderToggleGraphic?: (image: RenderImage) => ReactNode;
 }
 
@@ -48,12 +49,21 @@ function valueForLanguage<T>(values: Readonly<Record<string, T>> | undefined, la
   return values[language] ?? candidate?.[1] ?? Object.values(values)[0];
 }
 
-function ToggleSwitch({ item, running, language = "", writeToggle, renderToggleGraphic }: ControlProps) {
+function ToggleSwitch({ item, running, language = "", writeToggle, onToggleChanged, renderToggleGraphic }: ControlProps) {
   const [local, setLocal] = useState<boolean>();
   const source = flag(item, "IsAlternateState");
   const bound = Boolean(writeToggle || item.bindingResults?.IsAlternateState);
   const checked = (!bound && running ? local : undefined) ?? source;
   const operable = running && flag(item, "Enabled", true) && (!bound || Boolean(writeToggle));
+  // Observe the committed value. A rejected tag write or an unchanged refresh isn't a transition.
+  const binding = item.bindingResults?.IsAlternateState;
+  const state = binding && binding.status !== "resolved" ? undefined : checked;
+  const previous = useRef(state);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = state;
+    if (running && before !== undefined && state !== undefined && state !== before) onToggleChanged?.(state);
+  }, [running, state, onToggleChanged]);
   const baseColor = color(property(item, "BackColor"), "#f2f4ff");
   const activeColor = color(property(item, "AlternateBackColor"), "#e6e6eb");
   const label = valueForLanguage(checked ? item.alternateText ?? item.text : item.text, language);
@@ -419,7 +429,7 @@ export function BasicControls(props: ControlProps) {
   const mode = props.running ? "run" : "inspect";
   switch (props.item.objectType) {
     case "HmiToggleSwitch":
-      return <ToggleSwitch key={mode} {...props} />;
+      return <ToggleSwitch key={JSON.stringify([mode, props.item.sourcePath, props.item.id])} {...props} />;
     case "HmiBar":
     case "HmiSlider":
       return <Meter key={mode} {...props} />;

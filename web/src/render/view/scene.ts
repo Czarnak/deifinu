@@ -38,6 +38,7 @@ export interface ViewNode {
   layerId?: string;
   ownVisible: boolean;
   visible: boolean;
+  disabledByParent?: true;
   hiddenByOverride?: true;
   previewOpacity?: number;
   children: readonly ViewNode[];
@@ -55,8 +56,8 @@ export function scriptItemEnabled(item: RenderItem): boolean {
   return booleanValue(item.effective.Enabled ?? (binding?.status === "resolved" ? binding.value : item.raw.Enabled)) !== false;
 }
 
-export function scriptNodeOperable({ visible, item }: ViewNode): boolean {
-  return visible && item.kind !== "group" && scriptItemEnabled(item);
+export function scriptNodeOperable({ visible, item, disabledByParent }: ViewNode): boolean {
+  return visible && !disabledByParent && item.kind !== "group" && scriptItemEnabled(item);
 }
 
 export type ViewPreviewMode = "editor" | "at-rest";
@@ -69,6 +70,7 @@ export interface ViewPreview {
 interface VisibilityGate {
   visible: boolean;
   hiddenByOverride?: true;
+  disabledByParent?: true;
 }
 
 export interface ViewVisibility extends VisibilityGate {
@@ -433,6 +435,8 @@ export function buildViewScene(
       const atRest = layer ? item.ownVisible ?? item.visible : item.visible;
       const state = resolveVisibility(id, atRest, gate, item.provenance.Visible === "script");
       const { own, visible, hiddenByOverride } = state;
+      const childGate: VisibilityGate = parent.disabledByParent || !scriptItemEnabled(item)
+        ? { ...state, disabledByParent: true } : state;
       const previewOpacity = editor && item.style.opacity === 0 && item.provenance.Opacity === "binding"
         ? parseOpacity(item.raw.Opacity) ?? styleDefaults(item.kind).opacity
         : undefined;
@@ -444,9 +448,10 @@ export function buildViewScene(
         ...(layer ? { layerId: layer.id } : {}),
         ownVisible: own,
         visible,
+        ...(parent.disabledByParent && { disabledByParent: true }),
         ...(hiddenByOverride ? { hiddenByOverride } : {}),
         ...(previewOpacity !== undefined ? { previewOpacity } : {}),
-        children: materialize(item.children, instance, id, state),
+        children: materialize(item.children, instance, id, childGate),
       };
       for (const diagnostic of item.diagnostics) issues.push({ selectionId: id, ...diagnostic });
 
@@ -478,7 +483,7 @@ export function buildViewScene(
           }) : undefined;
           node.embed = {
             screen: embedded,
-            nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], nestedRoute, id, state, nestedScope),
+            nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], nestedRoute, id, childGate, nestedScope),
             ...(nestedScope?.metadata && { faceplate: nestedScope.metadata }),
           };
         }
@@ -510,6 +515,7 @@ export function buildViewScene(
         problem("missing-shape-points", item.objectType);
       }
       const unchanged = reusable && node.item === reusable.item && node.children === reusable.children
+        && node.disabledByParent === reusable.disabledByParent
         && node.visible === reusable.visible && node.ownVisible === reusable.ownVisible
         && node.hiddenByOverride === reusable.hiddenByOverride && node.previewOpacity === reusable.previewOpacity
         && node.placeholder?.code === reusable.placeholder?.code && node.placeholder?.detail === reusable.placeholder?.detail

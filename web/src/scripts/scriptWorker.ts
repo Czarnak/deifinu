@@ -2,7 +2,7 @@ import InlineScriptWorker from "./scriptWorkerBootstrap?worker&inline";
 import type { CompiledScriptModule } from "./compileScriptFactory";
 import { normalizeScriptItemWrite } from "./scriptItemValues";
 import type { ScriptTagDelta, ScriptTagSnapshot } from "./scriptTagMirror";
-import { isScriptTraceTime, isScriptUiEffect, scriptWorkerFatalErrorId } from "./scriptWorkerProtocol";
+import { isRaisedEventBatch, isScriptTraceTime, isScriptUiEffect, scriptWorkerFatalErrorId } from "./scriptWorkerProtocol";
 import type {
   ScriptCommand, ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptWorkerRequest,
 } from "./scriptWorkerProtocol";
@@ -118,6 +118,7 @@ function validInvocationReport(value: unknown, origin: Pick<ScriptSliceOrigin, "
       !Array.isArray(effects.traces) || !effects.traces.every(validTrace) ||
       !Array.isArray(effects.problems) || !effects.problems.every(validProblem) ||
       ("itemWrites" in effects && (!Array.isArray(effects.itemWrites) || !effects.itemWrites.every(validItemWrite))) ||
+      ("raisedEvents" in effects && !isRaisedEventBatch(effects.raisedEvents)) ||
       ("ui" in effects && (!Array.isArray(effects.ui) || !effects.ui.every(isScriptUiEffect)))) return false;
   if (value.ok === false) return !("resultState" in value) && typeof value.message === "string";
   if (value.ok !== true || !("value" in value)) return false;

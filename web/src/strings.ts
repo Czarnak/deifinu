@@ -120,6 +120,8 @@ export const strings = {
         faceplateScopeUnavailable: "The faceplate placement's tag scope is unavailable.",
         ownTriggerWrite: "The script wrote to one of its trigger tags. This write did not retrigger the script.",
         faceplateUserChange: "A faceplate script cannot change the simulated user.",
+        invalidInterfaceEvent: "Check the faceplate event declaration, parameter types and owning container handler.",
+        interfaceQueueFull: "The simulator dropped a faceplate event batch because too many script tasks are pending.",
         invalidUiOperation: "A script emitted an invalid UI operation.",
         itemWriteOutsideSnapshot: "A script tried to write an item property outside its snapshot.",
         mirrorDiverged: "A script write disagreed with the simulator. The worker was resynchronized.",

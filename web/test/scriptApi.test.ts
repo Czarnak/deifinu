@@ -38,6 +38,8 @@ describe("the shared script API table", () => {
     expect(classifyScriptApi("Tags().QualityCode", "write").classification).toBe("gap");
     expect(classifyScriptApi("UI.SysFct.ChangeScreenAsync", "call").classification).toBe("gap");
     expect(classifyScriptApi("Faceplate.RaiseEvent", "call").classification).toBe("gap");
+    expect(classifyScriptApi("Faceplate.RaiseEvent", "call", "faceplate").classification).toBe("tier1");
+    expect(classifyScriptApi("Faceplate.RaiseEvent", "call", "screen").classification).toBe("gap");
     expect(classifyScriptApi("Screen.Items().UnrecognizedField", "write")).toMatchObject({
       classification: "unknown", operation: "write",
     });

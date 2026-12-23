@@ -12,6 +12,7 @@ interface ScriptScenePlacementBase {
   readonly rootItemId: string;
   readonly containerId?: string;
   readonly parentKey?: string;
+  readonly interfaceTarget?: { readonly parentKey: string; readonly itemId: string };
   readonly items: readonly ViewNode[];
 }
 
@@ -26,7 +27,7 @@ export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: Rea
   const byNode = new Map<string, ScriptScenePlacement>();
   const byContainer = new Map<string, ScriptScenePlacement>();
   function visitScreen(screen: RenderScreen, nodes: readonly ViewNode[], sources: readonly string[],
-    embedding?: { containerId: string; parentKey: string; faceplate?: FaceplatePlacement }) {
+    embedding?: { containerId: string; itemId: string; parentKey: string; faceplate?: FaceplatePlacement }) {
     const rootItemId = rootIds.get(screen.sourcePath) ?? (embedding?.faceplate ? screen.sourcePath : undefined);
     if (rootItemId === undefined) return;
     const items: ViewNode[] = [];
@@ -34,7 +35,8 @@ export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: Rea
     const key = embedding ? JSON.stringify([rootKey, kind, embedding.containerId, ...sources]) : rootKey;
     const base = { key, screen, rootItemId, items, ...(embedding && { containerId: embedding.containerId, parentKey: embedding.parentKey }) };
     const placement: ScriptScenePlacement = embedding?.faceplate
-      ? { ...base, kind: "faceplate", ...embedding.faceplate } : { ...base, kind: "screen" };
+      ? { ...base, kind: "faceplate", ...embedding.faceplate,
+        interfaceTarget: { parentKey: embedding.parentKey, itemId: embedding.itemId } } : { ...base, kind: "screen" };
     byKey.set(key, placement);
     if (embedding) byContainer.set(embedding.containerId, placement);
     function visit(children: readonly ViewNode[]): void {
@@ -45,7 +47,7 @@ export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: Rea
         if (node.embed && (node.item.kind === "window" || node.embed.faceplate)) {
           const nested = node.embed.screen;
           visitScreen(nested, node.embed.nodes, [...sources, nested.sourcePath], {
-            containerId: node.id, parentKey: key, ...(node.embed.faceplate && { faceplate: node.embed.faceplate }),
+            containerId: node.id, itemId: node.item.id, parentKey: key, ...(node.embed.faceplate && { faceplate: node.embed.faceplate }),
           });
         }
       }

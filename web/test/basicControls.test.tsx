@@ -58,6 +58,33 @@ describe("screen controls", () => {
     expect(host.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
   });
 
+  it("reports only committed toggle transitions while running, including externally changed bindings", () => {
+    const base = control("HmiToggleSwitch");
+    const onToggleChanged = vi.fn();
+    const writeToggle = vi.fn(() => false);
+    const paint = (value: boolean, running = true) => {
+      const item: RenderItem = { ...base, bindingResults: {
+        IsAlternateState: { status: "resolved", value, message: "Tag" },
+      } };
+      act(() => root.render(<BasicControls item={item} running={running} writeToggle={writeToggle}
+        onToggleChanged={onToggleChanged} />));
+    };
+    paint(false, false);
+    paint(true);
+    const click = () => act(() => host.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+    click();
+    writeToggle.mockReturnValue(true);
+    click();
+    paint(true);
+    expect(onToggleChanged).not.toHaveBeenCalled();
+    paint(false);
+    paint(false);
+    paint(true);
+    paint(false, false);
+    paint(false);
+    expect(onToggleChanged.mock.calls).toEqual([[false], [true]]);
+  });
+
   it("renders the normalized label and graphic for each toggle state", () => {
     const item = control("HmiToggleSwitch", {
       Text: { "en-US": "Stopped", "pl-PL": "Zatrzymany" },
