@@ -38,6 +38,7 @@ export interface ViewNode {
   layerId?: string;
   ownVisible: boolean;
   visible: boolean;
+  disabledByParent?: true;
   hiddenByOverride?: true;
   authorizationRequired?: true;
   previewOpacity?: number;
@@ -56,8 +57,8 @@ export function scriptItemEnabled(item: RenderItem): boolean {
   return booleanValue(item.effective.Enabled ?? (binding?.status === "resolved" ? binding.value : item.raw.Enabled)) !== false;
 }
 
-export function scriptNodeOperable({ visible, item, authorizationRequired }: ViewNode): boolean {
-  return visible && !authorizationRequired && item.kind !== "group" && scriptItemEnabled(item);
+export function scriptNodeOperable({ visible, item, authorizationRequired, disabledByParent }: ViewNode): boolean {
+  return visible && !authorizationRequired && !disabledByParent && item.kind !== "group" && scriptItemEnabled(item);
 }
 
 export type ViewPreviewMode = "editor" | "at-rest";
@@ -73,6 +74,7 @@ interface VisibilityGate {
 }
 
 interface AncestorState extends VisibilityGate {
+  disabledByParent?: true;
   authorizationRequired?: true;
 }
 
@@ -445,7 +447,11 @@ export function buildViewScene(
       const definition = definitionPath ? model.faceplates.get(definitionPath) : undefined;
       const protectedHere = item.authorizationRequired || definition?.authorizationRequired;
       const restricted = protectedHere || parent.authorizationRequired;
-      const descendants: AncestorState = restricted ? { ...state, authorizationRequired: true } : state;
+      const descendants: AncestorState = {
+        ...state,
+        ...(restricted && { authorizationRequired: true }),
+        ...((parent.disabledByParent || !scriptItemEnabled(item)) && { disabledByParent: true }),
+      };
       if (protectedHere) {
         issues.push({
           selectionId: id, code: "unverified-authorization", property: "Authorization",
@@ -463,6 +469,7 @@ export function buildViewScene(
         ...(layer ? { layerId: layer.id } : {}),
         ownVisible: own,
         visible,
+        ...(parent.disabledByParent && { disabledByParent: true }),
         ...(hiddenByOverride ? { hiddenByOverride } : {}),
         ...(previewOpacity !== undefined ? { previewOpacity } : {}),
         ...(restricted && { authorizationRequired: true }),
@@ -530,6 +537,7 @@ export function buildViewScene(
       }
       const unchanged = reusable && node.item === reusable.item && node.children === reusable.children
         && node.authorizationRequired === reusable.authorizationRequired
+        && node.disabledByParent === reusable.disabledByParent
         && node.visible === reusable.visible && node.ownVisible === reusable.ownVisible
         && node.hiddenByOverride === reusable.hiddenByOverride && node.previewOpacity === reusable.previewOpacity
         && node.placeholder?.code === reusable.placeholder?.code && node.placeholder?.detail === reusable.placeholder?.detail

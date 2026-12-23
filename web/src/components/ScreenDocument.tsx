@@ -19,7 +19,7 @@ import type { LiveResolver } from "../render/bindings";
 import { useFlashClock } from "../render/bindings/flashClock";
 import type { TagRef, WriteResult } from "../render/bindings/tagStore";
 import type { RenderModel } from "../render/normalize";
-import { retirePopupTagScopes, ScreenScene } from "../render/view";
+import { retirePopupTagScopes, ScreenScene, scriptNodeOperable } from "../render/view";
 import type {
   ScreenSceneFocusRequest,
   ScriptSceneEvent,
@@ -45,6 +45,7 @@ import type {
 } from "../scripts/scriptSession";
 import type { ScriptItemWrite } from "../scripts/scriptWorkerProtocol";
 import { strings } from "../strings";
+import { ControlEventInputs } from "./ControlEventInputs";
 import { LayersIcon, TagIcon } from "./Icons";
 import { ObjectBranch } from "./ObjectBranch";
 import { Properties } from "./Properties";
@@ -218,6 +219,9 @@ export function ScreenDocument({
             ...base,
             kind: "faceplate",
             tagScope: placement.tagScope,
+            ...(placement.interfaceTarget && {
+              interfaceTarget: placement.interfaceTarget,
+            }),
             snapshotProperties: placement.snapshotProperties,
           };
         return {
@@ -374,6 +378,10 @@ export function ScreenDocument({
     selectedPopup?.localIds.get(selected.id) ?? selected.id;
   const selectedScreen = selectedPopup?.popup.screen ?? screen;
   const selectedView = selectedScene?.byId.get(selectedLocalId);
+  const selectedSurface = selectedPopup?.popup.session ?? session;
+  const selectedPlacement = (
+    selectedPopup?.snapshot ?? snapshot
+  ).scriptScenes.byNode.get(selectedLocalId);
   const selectedSource =
     selectedView?.item.sourcePath ?? selectedScreen.sourcePath;
   const sourceScripts =
@@ -608,7 +616,7 @@ export function ScreenDocument({
       const faceplate =
         embed?.faceplate &&
         scriptCatalog?.faceplates.get(embed.screen.sourcePath);
-      function hasKeyHandler(
+      function hasFocusHandler(
         events: readonly ScriptEvent[] | undefined,
         itemId: string,
       ): boolean {
@@ -616,14 +624,18 @@ export function ScreenDocument({
           events?.some(
             (event) =>
               event.itemId === itemId &&
-              (event.event === "KeyDown" || event.event === "KeyUp"),
+              (event.event === "KeyDown" ||
+                event.event === "KeyUp" ||
+                event.event === "Activated" ||
+                event.event === "Deactivated" ||
+                event.event === "Tapped"),
           ) === true
         );
       }
       return (
-        hasKeyHandler(owner?.events, item.id) ||
+        hasFocusHandler(owner?.events, item.id) ||
         (faceplate !== undefined &&
-          hasKeyHandler(faceplate.events, faceplate.rootItemId))
+          hasFocusHandler(faceplate.events, faceplate.rootItemId))
       );
     },
     [scriptCatalog],
@@ -1078,6 +1090,26 @@ export function ScreenDocument({
           aria-label={text.objectProperties}
         >
           <h3>{text.properties}</h3>
+          {scriptRunning && scriptSession && selectedView && selectedPlacement &&
+            scriptNodeOperable(selectedView) && (
+              <ControlEventInputs
+                key={JSON.stringify([selectedPlacement.key, selectedLocalId])}
+                itemName={selectedView.item.name}
+                objectType={selectedView.item.objectType}
+                canSimulate={(event) => scriptSession.canSimulateEvent(
+                  selectedPlacement.key, selectedView.item.id, event,
+                )}
+                simulate={(event, args) => {
+                  const current = selectedSurface.getSnapshot();
+                  const node = current.scene?.byId.get(selectedLocalId);
+                  if (!node || !scriptNodeOperable(node) ||
+                    node.item.sourcePath !== selectedView.item.sourcePath ||
+                    node.item.objectType !== selectedView.item.objectType ||
+                    current.scriptScenes.byNode.get(selectedLocalId)?.key !== selectedPlacement.key) return false;
+                  return scriptSession.simulateEvent(selectedPlacement.key, node.item.id, event, args);
+                }}
+              />
+            )}
           <Properties
             node={selected}
             catalogueSource={catalogueSource}

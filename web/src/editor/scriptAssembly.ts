@@ -11,8 +11,15 @@ Changes to this comment may cause incorrect behavior during document based impor
 export const propertyParameters = "item, triggerDataSet";
 const pointerParameters = "item, x, y, modifiers, trigger";
 const exportedEventParameters = new Map([
-  ["Tapped", pointerParameters], ["Down", pointerParameters], ["Up", pointerParameters],
+  ["Activated", "item"], ["Deactivated", "item"],
+  ["Tapped", pointerParameters], ["ContextTapped", pointerParameters], ["Down", pointerParameters], ["Up", pointerParameters],
+  ["KeyDown", "item, keyCode, modifiers"], ["KeyUp", "item, keyCode, modifiers"],
   ["InputFinished", "item, value"],
+  ["StateChanged", "item, isAlternate"],
+  ["Initialized", "item"], ["CommandFired", "item, commandId, custom"],
+  ["Paused", "item"], ["Playing", "item"], ["Stopped", "item"],
+  ["GestureDetected", "item, gesture"], ["AlarmStateTapped", "item"],
+  ["AlarmViewButtonTapped", "item"], ["PlcCodeViewerButtonTapped", "item"], ["TIAPortalButtonTapped", "item"],
 ]);
 
 export function itemEventParameters(event: string): string | undefined {
@@ -94,10 +101,12 @@ interface LocalInput {
   yaml: string;
   imports?: readonly EventScriptImport[];
   functionList?: boolean;
+  /** Resolved from the selected faceplate definition for a declared interface event. */
+  eventParameters?: string;
 }
 
-export function handlerSignature(kind: LocalInput["kind"], binding: string, name: string) {
-  const parameters = kind === "event" ? itemEventParameters(binding) : propertyParameters;
+export function handlerSignature(kind: LocalInput["kind"], binding: string, name: string, eventParameters?: string) {
+  const parameters = kind === "event" ? eventParameters ?? itemEventParameters(binding) : propertyParameters;
   if (!parameters) throw new AssemblyError("header", `No verified handler signature is available for ${binding}.`);
   return `export ${kind === "event" ? "async " : ""}function ${name}(${parameters})`;
 }
@@ -119,7 +128,7 @@ export function assembleHandler(input: LocalInput) {
   while (identifiers.has(handler) || base.includes(handler) || yaml.includes(handler) || (!event && body.includes(handler))) {
     handler = prefix + ++number;
   }
-  const signature = handlerSignature(kind, binding, handler);
+  const signature = handlerSignature(kind, binding, handler, input.eventParameters);
   const marker = functionList ? ["/**", ` * ${functionListMarker}`, "*/", ""].join(newline) : "";
   const header = marker + signature + " {" + newline;
   const authored = header + body + newline + "}" + newline;

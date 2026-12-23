@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import type { OpenedBundle } from "../bundle";
-import { eventActionBody, itemEventParameters, proposeEventScriptImport, type ReadyEventAction } from "../editor/objectEvents";
+import type { EventAction } from "../editor/objectEditOperations";
+import { compatibleEventExports, eventActionBody, proposeEventScriptImport, type ReadyEventAction } from "../editor/objectEvents";
 import { findProjectBindingTag, projectBindingTags, type ProjectBindingTag } from "../editor/projectBindingInventory";
 import type { ScreenView } from "../generated/types";
 import { integerWidth, isRealType, isTextType, scalarType } from "../render/bindings/scalarValues";
@@ -14,7 +15,7 @@ import { ScriptCode } from "../scriptEditing/ScriptCode";
 import type { EditorObject } from "./ProjectObjectTools";
 import "./projectScriptEditor.css";
 
-type EventMode = "script" | ReadyEventAction["kind"];
+type EventMode = EventAction["kind"];
 type DraftControls = ReturnType<typeof useScriptDraft>;
 interface ScriptEditorProps {
   bundle: OpenedBundle;
@@ -64,7 +65,8 @@ function EventImports({ bundle, script, controls, disabled }: {
 
   function addImport(name: string) {
     if (!modules.includes(name) || imports.some(({ module }) => module === name)) return;
-    const entry = proposeEventScriptImport(name, script.seed.fallbackSource ?? "", text, imports, script.target.binding);
+    const entry = proposeEventScriptImport(name, script.seed.fallbackSource ?? "", text, imports, script.target.binding,
+      script.seed.eventParameters);
     if (!entry) {
       setUnverified(text);
       return;
@@ -174,6 +176,9 @@ function LocalEditor({ bundle, screen, script, onCollapse }: {
   const [screenName, setScreenName] = useState(existing?.kind === "changeScreen" ? existing.screen : "");
   const [tagName, setTagName] = useState(existing?.kind === "setTag" ? existing.tag : "");
   const [value, setValue] = useState(existing?.kind === "setTag" ? String(existing.value) : "");
+  const [functionName, setFunctionName] = useState("");
+  const exports = useMemo(() => mode === "existing" && script.parameters && seed.fallbackSource
+    ? compatibleEventExports(seed.fallbackSource, script.parameters) : [], [mode, script.parameters, seed.fallbackSource]);
   const tags = useMemo(() => mode === "setTag" ? projectBindingTags(bundle, screen.sourcePath).filter(writableTag) : [],
     [mode, bundle, screen.sourcePath]);
   const screens = useMemo(() => mode === "changeScreen" ? knownScreens(bundle, screen) : [], [mode, bundle, screen]);
@@ -184,7 +189,9 @@ function LocalEditor({ bundle, screen, script, onCollapse }: {
     : mode === "setTag" && selectedTag && tagValue !== undefined ? { kind: "setTag", tag: selectedTag.name, value: tagValue } : undefined;
   const bool = selectedTag && scalarType(selectedTag.dataType) === "bool";
   const numeric = selectedTag && (integerWidth(selectedTag.dataType) !== undefined || isRealType(selectedTag.dataType));
-  const canReplace = !disabled && !draft.conflict && ready && JSON.stringify(ready) !== JSON.stringify(existing);
+  const replacement: EventAction | undefined = mode === "existing" && exports.includes(functionName) &&
+    functionName !== script.name ? { kind: "existing", functionName } : ready;
+  const canReplace = !disabled && !draft.conflict && replacement && JSON.stringify(replacement) !== JSON.stringify(existing);
   const scriptMode = mode === "script" || seed.readOnly;
   const showBody = scriptMode && Boolean(script.parameters !== undefined || seed.source || draft.dirty);
 
@@ -192,8 +199,8 @@ function LocalEditor({ bundle, screen, script, onCollapse }: {
     return !draft.dirty || window.confirm(`${operation} This discards the unapplied JavaScript and its pending imports.`);
   }
 
-  function replace(action: ReadyEventAction | null) {
-    if (busy || draft.conflict || (action && !canReplace)) return;
+  function replace(action: EventAction | null) {
+    if (disabled || draft.conflict || (action && !canReplace)) return;
     if (!confirmReplacement(action ? "Apply this action?" : "Remove this handler?")) return;
     apply({ op: "setEvent", item: target.item, layer: target.layer, event: target.binding, action });
   }
@@ -213,7 +220,7 @@ function LocalEditor({ bundle, screen, script, onCollapse }: {
           {draft.message || "Unapplied JavaScript"}
         </span>
       )}
-      {event && script.name && !onCollapse && (
+      {event && script.name && !onCollapse && !seed.readOnly && (
         <button type="button" className="btn-ghost" disabled={busy || draft.conflict}
           onClick={() => replace(null)}>Remove handler</button>
       )}
@@ -237,6 +244,7 @@ function LocalEditor({ bundle, screen, script, onCollapse }: {
             <option value="script">JavaScript</option>
             <option value="changeScreen">Change screen</option>
             <option value="setTag">Set tag</option>
+            {seed.fallbackSource && <option value="existing">Link existing function</option>}
           </select>
         </label>
       )}
@@ -263,6 +271,17 @@ function LocalEditor({ bundle, screen, script, onCollapse }: {
             <option value="" disabled>{screens.length ? "Select a screen" : "No captured screens for this HMI device"}</option>
             {screens.map((name) => <option value={name} key={name}>{name}</option>)}
           </select>
+        </label>
+      )}
+      {!scriptMode && mode === "existing" && (
+        <label className="project-script-editor__field">
+          <span>Existing function</span>
+          <select value={exports.includes(functionName) ? functionName : ""} required disabled={disabled}
+            onChange={(change) => setFunctionName(change.currentTarget.value)}>
+            <option value="" disabled>{exports.length ? "Select a function" : "No function matches this signature"}</option>
+            {exports.map((name) => <option value={name} key={name}>{name}</option>)}
+          </select>
+          <small>Required arguments · {script.parameters}</small>
         </label>
       )}
       {!scriptMode && mode === "setTag" && (
@@ -302,9 +321,9 @@ function LocalEditor({ bundle, screen, script, onCollapse }: {
           {actions}
           {!scriptMode && (
             <>
-              <button type="button" disabled={disabled || !ready || draft.conflict} className="btn-secondary"
-                onClick={convert}>Convert to JavaScript</button>
-              <button type="button" disabled={!canReplace} onClick={() => ready && replace(ready)}>Apply event</button>
+              {mode !== "existing" && <button type="button" disabled={disabled || !ready || draft.conflict} className="btn-secondary"
+                onClick={convert}>Convert to JavaScript</button>}
+              <button type="button" disabled={!canReplace} onClick={() => replacement && replace(replacement)}>Apply event</button>
             </>
           )}
         </div>
@@ -324,8 +343,9 @@ export function ProjectScriptEditor({ bundle, screen, object, disabled }: Script
   const [event, setEvent] = useState("");
   const [property, setProperty] = useState("");
   const { events, properties, eventScript, propertyScript } = useMemo(() => {
-    const { events, properties } = scriptBindings(object.node.objectType);
-    const activeEvent = events.includes(event) ? event : events.find((entry) => itemEventParameters(entry)) ?? events[0];
+    const { objectType, faceplateType, faceplate } = object.node;
+    const { events, properties } = scriptBindings(objectType, bundle, faceplateType, faceplate);
+    const activeEvent = events.includes(event) ? event : events.includes("Tapped") ? "Tapped" : events[0];
     const activeProperty = properties.includes(property) ? property : properties[0];
     return {
       events, properties,
@@ -333,7 +353,11 @@ export function ProjectScriptEditor({ bundle, screen, object, disabled }: Script
       propertyScript: activeProperty ? localScript(bundle, screen, object, "property", activeProperty) : undefined,
     };
   }, [bundle, event, object, property, screen]);
-  if (!eventScript && !propertyScript) return null;
+  if (!eventScript && !propertyScript) return (
+    <p className="muted">{object.node.objectType === "HmiGroup"
+      ? "Select an object inside the group to assign an event."
+      : "This object has no supported events or property scripts."}</p>
+  );
   return (
     <details className="project-script-editor" open>
       <summary>Events and scripts</summary>

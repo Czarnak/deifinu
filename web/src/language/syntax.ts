@@ -6,6 +6,7 @@ import {
 } from "../editor/scriptAssembly";
 import { matchingScriptExport, restoreScriptText } from "../editor/scriptSource";
 import { checkScriptBytes } from "../editor/sourceBytes";
+import type { InterfaceEventParameter } from "../scripts/faceplateEvents";
 import type { Problem } from "./contracts";
 
 /** Worker input. Only data from the applied project and this draft crosses the boundary. */
@@ -18,6 +19,8 @@ export interface SyntaxInput {
   current?: string;
   yaml?: string;
   binding?: string;
+  eventParameters?: string;
+  interfaceParams?: readonly InterfaceEventParameter[];
   item?: string;
   layer?: string;
   returnType?: string;
@@ -39,9 +42,9 @@ export interface SyntaxResult {
   document?: ProspectiveDocument;
 }
 
-export function defaultSignature({ kind, binding }: Pick<SyntaxInput, "kind" | "binding">) {
+export function defaultSignature({ kind, binding, eventParameters }: Pick<SyntaxInput, "kind" | "binding" | "eventParameters">) {
   if (!binding || (kind !== "event" && kind !== "property")) return;
-  try { return handlerSignature(kind, binding, `Deifinu_${binding}${kind === "property" ? "_Trigger" : ""}_1`); }
+  try { return handlerSignature(kind, binding, `Deifinu_${binding}${kind === "property" ? "_Trigger" : ""}_1`, eventParameters); }
   catch { return undefined; }
 }
 
@@ -117,9 +120,10 @@ function analyze(input: SyntaxInput, validate: boolean): SyntaxResult & { docume
     if (input.unavailable) throw new AssemblyError("module", input.unavailable);
     if (local) {
       if (!binding) throw new AssemblyError("header", "The binding is unavailable.");
-      const result = assembleHandler({ kind, binding, yaml, retained, body: raw, ...(imports && { imports }) });
+      const result = assembleHandler({ kind, binding, yaml, retained, body: raw, ...(imports && { imports }),
+        ...(input.eventParameters && { eventParameters: input.eventParameters }) });
       const current = input.current && retained === result.base && matchingScriptExport(result.base, result.program,
-        input.current, raw, kind === "event" ? itemEventParameters(binding)! : propertyParameters,
+        input.current, raw, kind === "event" ? input.eventParameters ?? itemEventParameters(binding)! : propertyParameters,
         kind === "event" ? "event" : "trigger");
       document = mapped(raw, lines, current ? { source: result.base, ...current } : result);
       signature = current ? current.signature : result.signature;

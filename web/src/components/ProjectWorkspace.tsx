@@ -566,8 +566,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       if (base.preview.status !== "ready") throw new Error("The project could not be read.");
       const bundle = base.preview.bundle;
       const seed = await currentSeed(base, bundle, submitted);
-      const removal = replacement?.op === "setEvent" && replacement.action === null;
-      if ((seed.readOnly && !removal) || seed.version !== submitted.version || submitted.conflict) {
+      if (seed.readOnly || seed.version !== submitted.version || submitted.conflict) {
         book.open(seed);
         throw new Error("The script or its binding changed. Compare the current source with your draft before applying.");
       }

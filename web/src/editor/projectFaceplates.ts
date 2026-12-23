@@ -25,11 +25,18 @@ function dimension(raw: unknown, fallback: number): number {
 
 export function projectFaceplateChoices(bundle: OpenedBundle): CapturedFaceplateChoice[] {
   const candidates = new Map<string, CapturedFaceplateChoice>();
-  const ambiguous = new Set<string>();
+  const seen = new Set<string>();
   for (const { reference, definition } of bundle.faceplates.values()) {
     const token = reference.containedType;
-    if (!token || token !== definition.compiledName || !reference.contentHash) continue;
-    if (candidates.has(token)) ambiguous.add(token);
+    if (!token) continue;
+    if (seen.has(token)) {
+      candidates.delete(token);
+      continue;
+    }
+    seen.add(token);
+    if (token !== definition.compiledName || !reference.contentHash ||
+        reference.type !== definition.type || reference.version !== definition.version ||
+        token !== `${definition.type}_V_${definition.version.replaceAll(".", "_")}`) continue;
     candidates.set(token, {
       token, label: `${definition.type} ${definition.version}`, definition,
       path: reference.path, contentHash: reference.contentHash,
@@ -37,8 +44,7 @@ export function projectFaceplateChoices(bundle: OpenedBundle): CapturedFaceplate
       height: dimension(definition.faceplate?.properties?.Height, 100),
     });
   }
-  return [...candidates.values()].filter(({ token }) => !ambiguous.has(token))
-    .sort((left, right) => left.label.localeCompare(right.label));
+  return [...candidates.values()].sort((left, right) => left.label.localeCompare(right.label));
 }
 
 export function interfaceDataType(raw: unknown): string {

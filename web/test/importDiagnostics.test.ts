@@ -128,6 +128,25 @@ describe("SIMATIC SD import preflight", () => {
     })]);
   });
 
+  it("keeps retained Runtime-only alarm events distinct from invalid assignments", () => {
+    const source = screen(`          Alarms:
+            ObjectType: HmiAlarmControl
+            EventHandlers:
+              EventHandler_0: { ObjectType: HmiScriptEventHandler, EventName: CommandFired }
+              EventHandler_1: { ObjectType: HmiScriptEventHandler, EventName: SelectionChanged }
+              EventHandler_2: { ObjectType: HmiScriptEventHandler, EventName: RetainedAction }
+          Label:
+            ObjectType: HmiTextItem
+            EventHandlers:
+              EventHandler_0: { ObjectType: HmiScriptEventHandler, EventName: Down }
+`);
+    expect(checkScreenImport({ source }, { profile: pcRuntime })).toEqual([
+      expect.objectContaining({ code: "unverified_item_event", value: "SelectionChanged", severity: "warning" }),
+      expect.objectContaining({ code: "unverified_item_event", value: "RetainedAction", severity: "warning" }),
+      expect.objectContaining({ code: "unsupported_item_event", value: "Down", severity: "error" }),
+    ]);
+  });
+
   it("reports a short link to a local object and a qualified link whose local object is missing", () => {
     const source = screen(`          SourceLamp:
             ObjectType: HmiRectangle

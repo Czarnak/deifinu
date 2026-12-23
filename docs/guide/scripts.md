@@ -29,9 +29,9 @@ An asynchronous operation that returns a Promise cannot supply that result direc
 
 ## Edit an event
 
-Choose **Event** and **JavaScript** in **Events and scripts**. The parameter list depends
-on the event. The editor supplies an asynchronous handler. An event may finish without
-returning a value. For example, to log the name of the selected object when tapped, enter
+Select a rectangle and open **Events**. In **Events and scripts**, choose **Tapped** under
+**Event** and **JavaScript** under **Action**. The editor supplies an asynchronous handler
+with the [parameters for that event](script-reference.md). Enter the body to log the object name.
 
 ```js
 HMIRuntime.Trace(item.Name);
@@ -44,6 +44,41 @@ already in scope. You cannot insert a module import inside a function.
 Switching to **Set tag** or **Change screen** keeps the JavaScript draft available. Review
 any replacement prompt before applying a different action or removing a handler. Choose
 **Convert to JavaScript** only when you want the generated action as your starting point.
+If the screen has an event module, **Link existing function** lists exports whose parameter
+names and order match the event. **Remove handler** leaves the function in the module.
+
+### Faceplate events
+
+Select the faceplate container on the screen. The editor reads additional interface events
+from the exact captured type and version. If an event is missing, check the project’s embedded
+definition and its declarations. A missing, ambiguous or unsupported declaration cannot supply
+a new handler. The screen editor does not change the faceplate type.
+
+For example, a faceplate script can raise a declared event with
+`Faceplate.RaiseEvent("Pulse", { Code: 17 })`. The owning container’s `Pulse` handler receives
+`item, Code` when the declaration specifies one integer named `Code`. Use the names and order
+shown in the editor. In Run, trigger each instance separately and check which handler ran.
+
+## Test an event in Run
+
+1. Choose **Apply event**, save the project, then open **Inspect and run** and choose **Run**.
+   When isolated handlers are available, Run starts with those. To include imported or
+   faceplate scripts, choose **Run all project scripts** if offered. Review the current code
+   and bindings before choosing **Allow scripts**. Choose **Keep Inspect** to decline.
+   Script approval is separate from TIA import approval.
+2. Click the rectangle from the example or focus it and press Enter or Space. Look for its name
+   in **Trace**. For focus events, move between two objects. For a touch area, swipe across it.
+   Check **Problems** if the expected change is missing.
+3. For an eligible control with an active handler, look in **Properties** for **Simulator input**.
+   Select a **Control event** and choose **Simulate event**. For `CommandFired`, enter a signed
+   32-bit **Command ID** and select **Custom command** for a custom ID. Wait for Run to be ready
+   before retrying a rejected input. A queued event still needs an observable result.
+
+Simulator input supplies initialization, command, media and diagnostic button events to the
+handler. It does not initialize a real control, play media or operate TIA Portal. In Deifinu,
+`InputFinished` runs only after a successful change to a directly bound, writable tag on an
+input-enabled IO field. Unchanged or rejected input does not fire it here. Check these cases
+in Unified Runtime, where input can finish without a value change.
 
 ## Work across global modules
 

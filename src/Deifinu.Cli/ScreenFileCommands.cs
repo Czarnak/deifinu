@@ -355,7 +355,9 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             IReadOnlyList<string>? ProjectLanguages = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-            string? TriggerModule = null
+            string? TriggerModule = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            IReadOnlyDictionary<string, JsonElement>? FaceplateEvents = null
     );
 
     internal sealed record BridgeResult(

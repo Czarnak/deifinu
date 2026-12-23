@@ -1,6 +1,7 @@
 import type { BundleEntry, OpenedBundle } from "../bundle";
 import type { Bundle, ScreenView } from "../generated/types";
 import { validateGraphicsIndex } from "../schema/validate";
+import { projectEventResolver } from "./faceplateEvents";
 import type { DuplicateSeriesOperation, SeriesPreviewRow } from "./itemSeries";
 import { bindingFaceplates, checkFaceplateAssignments } from "./projectBindingChecks";
 import { canUseProjectBindingTag, findProjectBindingTag, projectBindingTags } from "./projectBindingInventory";
@@ -95,6 +96,7 @@ export async function planProjectScreenEditBatch(
     ...(event && { eventModule: event.text }),
     ...(trigger && { triggerModule: trigger.text }),
     ...(manifest.languages?.length && { projectLanguages: manifest.languages }),
+    ...(operations.some(op => op.op === "setEvent") && { interfaceEvents: projectEventResolver(capturedFaceplates, screen.root) }),
     sourceStem,
     batch: { screen: screen.name, operations },
   });

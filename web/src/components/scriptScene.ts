@@ -1,7 +1,9 @@
 import { readScriptItemValue, scriptItemWritableFields } from "../render/normalize";
 import type { RenderItem, RenderScreen } from "../render/normalize";
 import type { ViewNode, ViewScene } from "../render/view";
+import { scriptNodeOperable } from "../render/view/scene";
 import type { ScriptItemValue } from "../scripts/scriptItemValues";
+import type { ScriptFaceplateInstance } from "../scripts/scriptSession";
 import type { ScriptItemsSnapshot, ScriptItemSnapshot } from "../scripts/scriptWorkerProtocol";
 
 export const rootScriptInstance = "root";
@@ -12,6 +14,7 @@ interface ScriptScenePlacementBase {
   readonly rootItemId: string;
   readonly containerId?: string;
   readonly parentKey?: string;
+  readonly interfaceTarget?: ScriptFaceplateInstance["interfaceTarget"];
   readonly items: readonly ViewNode[];
 }
 
@@ -26,17 +29,21 @@ export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: Rea
   const byNode = new Map<string, ScriptScenePlacement>();
   const byContainer = new Map<string, ScriptScenePlacement>();
   function visitScreen(screen: RenderScreen, nodes: readonly ViewNode[], sources: readonly string[],
-    embedding?: { containerId: string; parentKey: string; faceplate?: FaceplatePlacement }) {
+    embedding?: { container: ViewNode; parentKey: string; faceplate?: FaceplatePlacement }) {
     const rootItemId = rootIds.get(screen.sourcePath) ?? (embedding?.faceplate ? screen.sourcePath : undefined);
     if (rootItemId === undefined) return;
     const items: ViewNode[] = [];
     const kind = embedding?.faceplate ? "faceplate" : "screen";
-    const key = embedding ? JSON.stringify([rootKey, kind, embedding.containerId, ...sources]) : rootKey;
-    const base = { key, screen, rootItemId, items, ...(embedding && { containerId: embedding.containerId, parentKey: embedding.parentKey }) };
+    const key = embedding ? JSON.stringify([rootKey, kind, embedding.container.id, ...sources]) : rootKey;
+    const base = { key, screen, rootItemId, items, ...(embedding && { containerId: embedding.container.id, parentKey: embedding.parentKey }) };
     const placement: ScriptScenePlacement = embedding?.faceplate
-      ? { ...base, kind: "faceplate", ...embedding.faceplate } : { ...base, kind: "screen" };
+      ? { ...base, kind: "faceplate", ...embedding.faceplate,
+        interfaceTarget: {
+          parentKey: embedding.parentKey, itemId: embedding.container.item.id,
+          ...(!scriptNodeOperable(embedding.container) && { disabled: true }),
+        } } : { ...base, kind: "screen" };
     byKey.set(key, placement);
-    if (embedding) byContainer.set(embedding.containerId, placement);
+    if (embedding) byContainer.set(embedding.container.id, placement);
     function visit(children: readonly ViewNode[]): void {
       for (const node of children) {
         // A compiled authorization reference cannot establish access in the offline simulator.
@@ -47,7 +54,7 @@ export function scriptScenePlacements(scene: ViewScene | undefined, rootIds: Rea
         if (node.embed && (node.item.kind === "window" || node.embed.faceplate)) {
           const nested = node.embed.screen;
           visitScreen(nested, node.embed.nodes, [...sources, nested.sourcePath], {
-            containerId: node.id, parentKey: key, ...(node.embed.faceplate && { faceplate: node.embed.faceplate }),
+            container: node, parentKey: key, ...(node.embed.faceplate && { faceplate: node.embed.faceplate }),
           });
         }
       }
