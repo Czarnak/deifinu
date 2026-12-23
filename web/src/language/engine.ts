@@ -36,12 +36,12 @@ export function overlayProject(project: ProjectFacts, drafts: readonly ModuleFac
   return { ...project, modules: [...project.modules.filter(m => !paths.has(m.path)), ...drafts] };
 }
 
-function withItem(document: ProspectiveDocument, binding: BindingContext, name: string): ProspectiveDocument {
+function withItem(document: ProspectiveDocument, binding: BindingContext, input: SyntaxInput): ProspectiveDocument {
   if (!document.handler || !binding.itemType) return document;
   const before = document.source.slice(0, document.toSource(0));
   const position = before.lastIndexOf("export ");
   if (position < 0) return document;
-  const annotation = unifiedHandlerDoc(binding.itemType, name);
+  const annotation = unifiedHandlerDoc(binding.itemType, input.binding ?? "", input.interfaceParams);
   return {
     ...document, source: before.slice(0, position) + annotation + document.source.slice(position),
     toSource: offset => document.toSource(offset) + annotation.length,
@@ -135,7 +135,7 @@ export class LanguageEngine {
 
   context(input: SyntaxInput, facts: ProjectFacts, binding: BindingContext,
     prospective = buildDocument(input)): AnalysisContext {
-    const document = withItem(prospective, binding, input.binding ?? "");
+    const document = withItem(prospective, binding, input);
     const screen = binding.screen ?? "";
     const { tags, screens } = facts;
     if (!this.declarations || this.declarations.tags !== tags || this.declarations.screens !== screens ||

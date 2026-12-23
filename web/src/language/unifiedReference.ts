@@ -201,16 +201,30 @@ const triggerMembers = [
   field("Trigger.TimeStamp", "Date", undefined, "Time stamp attached to the trigger value.", triggers, "", ["property"]),
 ];
 
+const eventItem = arg("item", "UnifiedItem", "Screen object receiving this event.");
+const modifiers = arg("modifiers", "number", "Keyboard modifier flags.");
+const keyParameters = [eventItem, arg("keyCode", "number", "Key code supplied by the Runtime."), modifiers];
 const pointerParameters = [
-  arg("item", "UnifiedItem", "Screen object receiving this event."),
+  eventItem,
   arg("x", "number", "Horizontal coordinate of the input point."),
   arg("y", "number", "Vertical coordinate of the input point."),
-  arg("modifiers", "number", "Keyboard modifier flags."),
+  modifiers,
   arg("trigger", "number", "Runtime event trigger code."),
 ];
+const graphOverview = item + "processdiagnosisgraphoverviewcontrol/processdiagnosisgraphoverviewcontrol_on";
 const handlers = [
-  method("Event.Tapped", pointerParameters, "void", "Handle activation of a screen item.",
+  method("Event.Activated", [eventItem], "void", "Handle focus entering the object.",
+    reference(item + "rectangle/rectangle_onactivated", "V21.1"), "", ["event"]),
+  method("Event.Deactivated", [eventItem], "void", "Handle focus leaving the object.",
+    reference(item + "rectangle/rectangle_ondeactivated", "V21.1"), "Closing the screen does not trigger this event.", ["event"]),
+  method("Event.Tapped", pointerParameters, "void", "Handle a tap on a screen item.",
     reference(item + "rectangle/rectangle_ontapped", "V21.1"), "", ["event"]),
+  method("Event.ContextTapped", pointerParameters, "void", "Handle a right-click or long touch.",
+    reference(item + "rectangle/rectangle_oncontexttapped", "V21.1"), "", ["event"]),
+  method("Event.KeyDown", keyParameters, "void", "Handle a key press while the object has focus.",
+    reference(item + "rectangle/rectangle_onkeydown", "V21.1"), "", ["event"]),
+  method("Event.KeyUp", keyParameters, "void", "Handle a key release while the object has focus.",
+    reference(item + "rectangle/rectangle_onkeyup", "V21.1"), "", ["event"]),
   method("Event.Down", pointerParameters, "void", "Handle the start of a press.",
     reference(item + "button/button_ondown", "V21.1"), "", ["event"]),
   method("Event.Up", pointerParameters, "void", "Handle release after a press.",
@@ -218,6 +232,32 @@ const handlers = [
   method("Event.InputFinished", [arg("item", "UnifiedIOField", "IO field receiving the input."),
     arg("value", "any", "Entered value, if available.", true)], "void", "Handle the end of input.",
     reference(item + "iofield/iofield_oninputfinished", "V21.1"), "Input may finish without changing the value.", ["event"]),
+  method("Event.StateChanged", [eventItem, arg("isAlternate", "boolean", "Whether the alternate state is active.")],
+    "void", "Handle a toggle switch changing state.",
+    reference(item + "toggleswitch/toggleswitch_onstatechanged", "V21.1"), "", ["event"]),
+  method("Event.Initialized", [eventItem], "void", "Handle completion of control initialization.",
+    reference(item + "alarmcontrol/alarmcontrol_oninitialized", "V21.1"), "", ["event"]),
+  method("Event.CommandFired", [eventItem, arg("commandId", "number", "Command identifier."),
+    arg("custom", "boolean", "Whether the command uses a custom identifier.")],
+    "void", "Handle a toolbar or information bar command.",
+    reference(item + "alarmcontrol/alarmcontrol_oncommandfired", "V21.1"), "", ["event"]),
+  method("Event.Paused", [eventItem], "void", "Handle a pause in media playback.",
+    reference(item + "mediacontrol/mediacontrol_onpaused", "V21.1"), "", ["event"]),
+  method("Event.Playing", [eventItem], "void", "Handle media playback starting or resuming.",
+    reference(item + "mediacontrol/mediacontrol_onplaying", "V21.1"), "", ["event"]),
+  method("Event.Stopped", [eventItem], "void", "Handle media playback stopping.",
+    reference(item + "mediacontrol/mediacontrol_onstopped", "V21.1"), "", ["event"]),
+  method("Event.GestureDetected", [eventItem, arg("gesture", "number", "HmiGesture code supplied by the touch area.")],
+    "void", "Handle a gesture on a touch area.",
+    reference(item + "toucharea/toucharea_ongesturedetected", "V21.1"), "", ["event"]),
+  method("Event.AlarmStateTapped", [eventItem], "void", "Handle a tap on the alarm indicator.",
+    reference(item + "alarm-indicator/alarmindicator_onalarmstatetapped", "V21.1"), "", ["event"]),
+  method("Event.AlarmViewButtonTapped", [eventItem], "void", "Handle a tap on the alarm view button.",
+    reference(graphOverview + "alarmviewbuttontapped", "V21.1"), "", ["event"]),
+  method("Event.PlcCodeViewerButtonTapped", [eventItem], "void", "Handle a tap on the PLC code viewer button.",
+    reference(graphOverview + "plccodeviewerbuttontapped", "V21.1"), "", ["event"]),
+  method("Event.TIAPortalButtonTapped", [eventItem], "void", "Handle a tap on the TIA Portal button.",
+    reference(graphOverview + "tiaportalbuttontapped", "V21.1"), "", ["event"]),
 ];
 
 export const unifiedApi: readonly UnifiedMember[] = [

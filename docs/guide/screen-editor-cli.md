@@ -16,7 +16,8 @@ deifinu-cli describe item-type HmiButton
 Start with a SIMATIC SD export or a retained Deifinu bundle. You can also omit `--from` to create an
 empty project. For a captured screen, copy its `hash` from `project inspect --kind screens` into
 `expectHash`. Use the source path if more than one screen has the same name. The object catalogue
-reports measured properties and events for WinCC Unified PC Runtime V21.1.
+reports known properties and events for WinCC Unified PC Runtime V21.1. An `event-only` group
+allows event edits on an existing object. It does not enable creation or geometry edits.
 
 For example, write this batch to `edit.json`. Replace the placeholder hash with the current value.
 
@@ -47,11 +48,26 @@ Use a separate batch to create or copy a screen. For example,
 `{"operations":[{"op":"createScreen","name":"Overview","width":640,"height":360}]}`.
 Apply object edits to that draft in a following batch. Use `addItem` to place an object,
 `copyItem`, `renameItem` or `deleteItem` to change the object list, and `setEvent` to bind a
-supported event. See `describe item-type` for an object’s allowed properties and event names.
+supported event. See `describe item-type` for an object’s allowed properties and fixed event
+names. Target a child by its own name inside a group. Include `layer` when names repeat.
 
 Use `setEvent` with an `action` such as `{"kind":"changeScreen","screen":"Overview"}` or
 `{"kind":"setTag","tag":"PumpEnabled","value":true}`. The tag must be captured on the screen's HMI
 device. A script action uses `{"kind":"script","script":"..."}` with the JavaScript handler body.
+To reuse a compatible export from the screen’s event module, pass
+`{"kind":"existing","functionName":"Lamp_OnTapped"}`. Use `"action":null` to detach a handler
+and keep its function. Review both the screen YAML and its JavaScript companion in the diff.
+
+For [custom faceplate events](scripts.md#faceplate-events), use `edit apply` on a project
+containing the exact captured definition. A standalone `edit screen-file` operation lacks
+the declarations needed to verify the event. For example, if the captured `Motor` instance
+declares `Pulse` with one integer named `Code`, include this operation in the batch.
+
+```json
+{ "op": "setEvent", "item": "Motor", "event": "Pulse",
+  "action": { "kind": "script", "script": "HMIRuntime.Trace(String(Code));" } }
+```
+
 `setPropertyScript` takes `item`, `property`, and `script`, with an optional `layer` for ambiguous
 item names. Its body returns the property's value using the `item` and `triggerDataSet` parameters.
 The first supported Automatic script properties are rectangle `BackColor` and `Visible`, and text

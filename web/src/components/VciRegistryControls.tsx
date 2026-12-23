@@ -8,6 +8,7 @@ import {
   getFaceplateRegistry,
   importFaceplateCapture,
   inspectCompiledFaceplateCapture,
+  isSimulationWarning,
   pickFaceplateRegistry,
   registerCompiledFaceplateCapture,
   rememberFaceplateRegistry,
@@ -16,7 +17,7 @@ import {
   type FaceplateRegistryEntry,
   type FaceplateRegistrySelection,
 } from "../transport/faceplateRegistry";
-import { FaceplateCaptureReview } from "./FaceplateCaptureReview";
+import { FaceplateCaptureReview, FaceplateDiagnostics } from "./FaceplateCaptureReview";
 
 export function VciRegistryControls({
   transport,
@@ -67,6 +68,11 @@ export function VciRegistryControls({
     else byType.set(entry.containedType, [entry]);
   }
   const groups = [...byType].filter(([, entries]) => entries.length > 1);
+  const storedWarnings = registry?.entries.flatMap((entry) =>
+    (entry.warnings ?? []).map((warning) => ({
+      ...warning, path: `${warning.path} · ${entry.contentHash.slice(0, 12)}`,
+    }))) ?? [];
+  const reported = report?.diagnostics ?? [];
 
   return (
     <details className="vci-registry">
@@ -169,15 +175,10 @@ export function VciRegistryControls({
           <p>{report.added} added · {report.existing} already present · {report.conflicts} conflicts</p>
         )}
       </div>
-      {report && report.diagnostics.length > 0 && (
-        <details>
-          <summary>{report.diagnostics.length} import diagnostics</summary>
-          <ul>
-            {report.diagnostics.map((diagnostic, index) => (
-              <li key={index}>{diagnostic.path} · {diagnostic.message}</li>
-            ))}
-          </ul>
-        </details>
+      {!preview && registry && (
+        <FaceplateDiagnostics diagnostics={storedWarnings.length > 0
+          ? [...reported.filter((issue) => !isSimulationWarning(issue)), ...storedWarnings]
+          : reported} />
       )}
       {registry && preview && (
         <FaceplateCaptureReview

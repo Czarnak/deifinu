@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { readBundle } from "../src/bundle";
+import { scriptScenePlacements, snapshotScriptItems } from "../src/components/scriptScene";
 import type { ScreenNode } from "../src/generated/types";
 import { createLiveResolver, type ScriptResult } from "../src/render/bindings";
 import { scenarioInstanceScope, TagStore } from "../src/render/bindings/tagStore";
@@ -284,6 +285,44 @@ describe("live scene dependency updates", () => {
     expect(first.faceplate!.snapshotProperties()).toMatchObject({ Linked: true, Bound: 14 });
     expect(before).toMatchObject({ Linked: false, Bound: 7 });
     expect(buildViewScene(screen, model, new Map()).byId.get("first")?.embed?.faceplate).toBeUndefined();
+  });
+
+  it("keeps a protected nested faceplate visible but out of the script scope, even with Enabled overridden", () => {
+    const sourcePath = "source/Device/Screens/Main.screen.hmi.yml";
+    const outerPath = "faceplates/Outer/1.0/definition.json";
+    const innerPath = "faceplates/Inner/1.0/definition.json";
+    const main = normalizeScreen({ name: "Main", sourcePath, width: 640, height: 480,
+      root: node("root", { kind: "screen", children: [
+        node("container", { objectType: "HmiFaceplateContainer", faceplateType: "Outer",
+          faceplate: { status: "resolved", path: outerPath, contentHash: null } }),
+      ] }), diagnostics: [] }, ["en-US"]);
+    const outer = normalizeFaceplate({
+      screenItems: [
+        { elementId: 1, type: "HmiFaceplateContainer", properties: { Name: "Protected",
+          Authorization: { $type: "ChromID", flags: 7, systemId: 3, objectId: 55, elementId: 1 } } },
+        { elementId: 2, type: "HmiFaceplateContainer", properties: { Name: "Public" } },
+      ],
+    }, "Outer", outerPath, ["en-US"], undefined, undefined, undefined, ["1", "2"].map(itemId => ({
+      itemId, type: "Inner", version: "1.0", containedType: "Inner_V_1_0", contentHash: "a".repeat(64), path: innerPath,
+    })));
+    const inner = normalizeFaceplate({
+      screenItems: [{ elementId: 3, type: "HmiButton" }],
+    }, "Inner", innerPath, ["en-US"]);
+    const model = { screens: [main], faceplates: new Map([[outerPath, outer], [innerPath, inner]]) };
+    const scene = buildViewScene(main, model, new Map(), undefined, undefined, {
+      resolver: createLiveResolver(new TagStore([])),
+      scriptOverrides: new Map([[JSON.stringify(["container", "1"]), { sourcePath: outerPath, values: { Enabled: true } }]]),
+    });
+    const [closed, open] = scene.byId.get("container")!.embed!.nodes;
+    expect(closed!.embed!.nodes[0]).toMatchObject({ visible: true, authorizationRequired: true });
+    const placements = scriptScenePlacements(scene, new Map([[sourcePath, "root"]]));
+    expect(placements.byContainer.has(closed!.id)).toBe(false);
+    expect(placements.byNode.has(closed!.embed!.nodes[0]!.id)).toBe(false);
+    expect(placements.byContainer.has(open!.id)).toBe(true);
+    expect(placements.byNode.has(open!.embed!.nodes[0]!.id)).toBe(true);
+    const snapshot = snapshotScriptItems(placements.byContainer.get("container")!, "1", "en-US");
+    expect(snapshot.itemId).toBeUndefined();
+    expect(snapshot.items.map(entry => entry.name)).toEqual(["Public"]);
   });
 
   it("isolates popup faceplate locals through nested aliases and saves only the root placement", () => {

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
+using Deifinu.Rdf;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -24,7 +25,8 @@ internal static class NativeRdfDependencies
         GraphicsIndex graphics,
         CompiledListIndex? lists,
         Func<string, FaceplateEntry?> faceplate,
-        NativeFaceplateBundlePlan? plan = null
+        NativeFaceplateBundlePlan? plan = null,
+        uint resourceSystemId = RdfDeviceIdentity.LegacyResourceSystemId
     )
     {
         if (selected.Count == 0)
@@ -79,6 +81,7 @@ internal static class NativeRdfDependencies
                 keys,
                 paths,
                 lookup,
+                resourceSystemId,
                 faceplate,
                 plan,
                 name =>
@@ -126,7 +129,9 @@ internal static class NativeRdfDependencies
     {
         var snapshot = registry?.Snapshot();
         var plan = new NativeFaceplateBundlePlan(token => snapshot?.Resolve(token));
-        var gaps = Resolve(packages, selected, export.Index, export.Lists, _ => null, plan).ToList();
+        var gaps = Resolve(
+            packages, selected, export.Index, export.Lists, _ => null, plan, export.ResourceSystemId
+        ).ToList();
         if (plan.Entries.Any())
             gaps.AddRange(plan.Verify(plan.Catalog(export), hash => snapshot?.GetDependencyEvidence(hash) ?? []));
         return (gaps, plan);
@@ -152,7 +157,8 @@ internal static class NativeRdfDependencies
         if (plan.Plan(entry, message => issues.Add(new("required-faceplate-link", entry.ContainedType, message))))
         {
             var walker = new Walker(
-                entry.ContainedType, [], [], new(export.Lists), _ => null, plan, _ => false, issues
+                entry.ContainedType, [], [], new(export.Lists), export.ResourceSystemId,
+                _ => null, plan, _ => false, issues
             );
             walker.VisitEntry(entry, entry.ContainedType);
         }
@@ -172,6 +178,7 @@ internal static class NativeRdfDependencies
         HashSet<string> graphicKeys,
         HashSet<string> graphicPaths,
         CompiledListLookup lists,
+        uint resourceSystemId,
         Func<string, FaceplateEntry?> faceplate,
         NativeFaceplateBundlePlan? plan,
         Func<string, bool> selectedScreen,
@@ -181,6 +188,7 @@ internal static class NativeRdfDependencies
         private const string GraphicPrefix = "GraphicCollection.";
         private readonly HashSet<string> _visiting = new(StringComparer.Ordinal);
         private readonly HashSet<string> _visited = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, FaceplatePorts> _ports = new(StringComparer.Ordinal);
         private FaceplateEntry? _owner;
 
         public void VisitVci(YamlMappingNode node, YamlMappingNode? converters, string location)
@@ -562,8 +570,12 @@ internal static class NativeRdfDependencies
                 if (plan is not null)
                 {
                     CheckNamedParts(JsonField(root, "faceplate"), location);
+                    var children = plan.Children(entry).ToDictionary(child => child.ItemId, child => child.Entry);
                     foreach (var element in Array(JsonField(root, "screenItems")))
-                        CheckNamedParts(element, location);
+                    {
+                        var id = JsonField(element, "elementId").ToString();
+                        CheckNamedParts(element, location, root, children.GetValueOrDefault(id));
+                    }
                 }
                 foreach (var module in Array(JsonField(root, "scriptModules")))
                 {
@@ -585,17 +597,33 @@ internal static class NativeRdfDependencies
             }
         }
 
-        private void CheckNamedParts(JsonElement owner, string location)
+        private void CheckNamedParts(
+            JsonElement owner,
+            string location,
+            JsonElement definition = default,
+            FaceplateEntry? child = null
+        )
         {
+            var targets = new HashSet<string>(StringComparer.Ordinal);
             foreach (var part in Array(JsonField(owner, "parts")))
             {
                 var events = JsonField(part, "events");
                 var dynamics = JsonField(part, "dynamics");
+                var aliases = Array(JsonField(part, "parts"))
+                    .Where(nested => JsonText(JsonField(nested, "type")) == "HmiTagInterfacePart");
+                var hasBindings = (dynamics.ValueKind == JsonValueKind.Object && dynamics.EnumerateObject().Any())
+                    || aliases.Any();
                 if (
                     events.ValueKind == JsonValueKind.Object
                     || Array(events).Any()
-                    || (dynamics.ValueKind == JsonValueKind.Object && dynamics.EnumerateObject().Any())
+                    || dynamics.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null or JsonValueKind.Object)
                     || JsonText(JsonField(part, "type")) == "HmiFaceplateContainer"
+                    || (hasBindings && (
+                        child is null
+                        || JsonText(JsonField(owner, "type")) != "HmiFaceplateContainer"
+                        || !IsInterfacePart(part)
+                        || !CanReplayInterface(definition, owner, child, dynamics, aliases, targets)
+                    ))
                 )
                 {
                     Gap(
@@ -605,6 +633,137 @@ internal static class NativeRdfDependencies
                     );
                 }
                 CheckNamedParts(part, location);
+            }
+        }
+
+        private static bool IsInterfacePart(JsonElement part) =>
+            JsonText(JsonField(part, "type")) == "HmiDynamicPropertyPart" && JsonId(part, "property") == 52;
+
+        // Only a direct child container can receive a link from the containing
+        // faceplate's own interface. Other parts still go through the full guard.
+        private bool CanReplayInterface(
+            JsonElement definition,
+            JsonElement container,
+            FaceplateEntry child,
+            JsonElement dynamics,
+            IEnumerable<JsonElement> aliases,
+            HashSet<string> targets
+        )
+        {
+            var parent = Ports(_owner!, definition);
+            var nested = Ports(child);
+            var custom = JsonField(JsonField(container, "properties"), ".CustomProperties");
+            if (dynamics.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in dynamics.EnumerateObject())
+                {
+                    var target = property.Name;
+                    var binding = property.Value;
+                    var link = JsonField(binding, "propertyLinkDynamic");
+                    if (
+                        !targets.Add(target) || string.IsNullOrWhiteSpace(target)
+                        || JsonField(custom, "." + target).ValueKind != JsonValueKind.Undefined
+                        || JsonText(JsonField(binding, "dynamicType")) != "PropertyLinkDynamic"
+                        || JsonId(binding, "flags") != 1
+                        || JsonText(JsonField(JsonField(binding, "optionalName"), "name")) != target
+                        || JsonField(binding, "valueConverter").ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
+                        || JsonText(JsonField(link, "sourcePropertyId")) != "_NAMED_PROPERTY_"
+                        || JsonId(link, "flags") != 1
+                        || JsonId(link, "sourceScreenItemElemtId") is not { } id
+                        || !parent.InterfaceParts.Contains(id)
+                        || JsonText(JsonField(JsonField(link, "optionalName"), "name")) is not { Length: > 0 } source
+                        || parent.ScalarType(source) is not { } type
+                        || nested.ScalarType(target) != type
+                    )
+                        return false;
+                }
+            }
+            foreach (var alias in aliases)
+            {
+                var reference = JsonField(JsonField(alias, "properties"), "Tag");
+                if (
+                    JsonId(alias, "property") != 0
+                    || JsonText(JsonField(alias, "propertyName")) is not { Length: > 0 } target
+                    || !targets.Add(target)
+                    || JsonText(JsonField(JsonField(custom, "." + target), "Tag")) is not { Length: > 0 } source
+                    || !IsLocalTagReference(reference)
+                    || parent.LocalType(source, JsonId(reference, "objectId")) is not { } type
+                    || nested.TagType(target) != type
+                )
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool IsLocalTagReference(JsonElement reference) =>
+            JsonText(JsonField(reference, "$type")) == "ChromID"
+            && JsonId(reference, "flags") == 7
+            && JsonField(reference, "systemId") is { ValueKind: JsonValueKind.Number } system
+            && system.TryGetUInt32(out var id) && id == uint.MaxValue
+            && JsonId(reference, "elementId") == 1
+            && JsonField(reference, "detailId").ValueKind == JsonValueKind.Undefined;
+
+        // A definition can be instantiated many times. Retain only its port
+        // metadata, keyed by the exact entry resolved in the nested bundle plan.
+        private FaceplatePorts Ports(FaceplateEntry entry, JsonElement definition = default)
+        {
+            if (_ports.TryGetValue(entry.ContentHash, out var ports))
+                return ports;
+            if (definition.ValueKind == JsonValueKind.Object)
+                return _ports[entry.ContentHash] = new(definition);
+            var file = entry.Files.First(item => item.RelativePath == FaceplateEntry.DefinitionPath);
+            using var document = FaceplatePackage.Parse(file.Content);
+            return _ports[entry.ContentHash] = new(document.RootElement);
+        }
+
+        private sealed class FaceplatePorts(JsonElement root)
+        {
+            private readonly Dictionary<string, JsonElement> _properties = Named(root, "interface");
+            private readonly Dictionary<string, JsonElement> _tags = Named(root, "localTags");
+
+            public HashSet<int> InterfaceParts { get; } = Array(JsonField(JsonField(root, "faceplate"), "parts"))
+                .GroupBy(part => JsonId(part, "elementId"))
+                .Where(group => group.Key.HasValue && group.Count() == 1 && IsInterfacePart(group.First()))
+                .Select(group => group.Key!.Value).ToHashSet();
+
+            private static Dictionary<string, JsonElement> Named(JsonElement definition, string field) =>
+                Array(JsonField(definition, field))
+                    .GroupBy(item => JsonText(JsonField(item, "name")), StringComparer.Ordinal)
+                    .Where(group => !string.IsNullOrWhiteSpace(group.Key) && group.Count() == 1)
+                    .ToDictionary(group => group.Key!, group => group.Single().Clone(), StringComparer.Ordinal);
+
+            public string? ScalarType(string name)
+            {
+                var property = _properties.GetValueOrDefault(name);
+                var type = JsonText(JsonField(property, "typeSpecifier"));
+                return JsonText(JsonField(property, "$type")) == "VCS20FaceplateProperty"
+                    && JsonField(property, "isArray").ValueKind == JsonValueKind.False
+                    && type is "Bool, 0x1" or "Int, 0x3" or "DInt, 0x4" or "USInt, 0x6" or "UInt, 0x7"
+                        or "UDInt, 0x8" or "Real, 0xA" or "LReal, 0xB" or "String, 0xE" or "Color, 0x502"
+                    ? type : null;
+            }
+
+            public string? LocalType(string name, int? id)
+            {
+                var tag = _tags.GetValueOrDefault(name);
+                var type = JsonText(JsonField(tag, "dataType"));
+                return id.HasValue && JsonId(tag, "objectId") == id
+                    && JsonText(JsonField(tag, "$type")) == "VCS20LocalSimpleTag"
+                    && type is "ChromDataType_Bool" or "ChromDataType_Int" or "ChromDataType_DInt"
+                        or "ChromDataType_USInt" or "ChromDataType_UInt" or "ChromDataType_UDInt"
+                        or "ChromDataType_Real" or "ChromDataType_LReal" or "ChromDataType_String"
+                    ? type : null;
+            }
+
+            public string? TagType(string name)
+            {
+                var property = _properties.GetValueOrDefault(name);
+                return JsonText(JsonField(property, "$type")) == "VCS20FaceplateTagProperty"
+                    && JsonText(JsonField(property, "tagPropertyType")) == "SimpleTag"
+                    && JsonText(JsonField(property, "localTagName")) is { Length: > 0 } local
+                    && JsonText(JsonField(property, "tagType")) is { Length: > 0 } type
+                    && LocalType(local, JsonId(property, "localTag")) == type
+                    ? type : null;
             }
         }
 
@@ -737,13 +896,17 @@ internal static class NativeRdfDependencies
                 plan.AddRequirement(owner, reference);
         }
 
-        private static bool HasQualifiedListIdentity(JsonElement value) =>
+        private bool HasQualifiedListIdentity(JsonElement value) =>
             JsonField(value, "detailId").ValueKind == JsonValueKind.Undefined
             && MatchesOptionalNumber(value, "flags", 7)
-            && MatchesOptionalNumber(value, "systemId", 3);
+            && MatchesOptionalNumber(value, "systemId", resourceSystemId);
 
-        private static bool MatchesOptionalNumber(JsonElement value, string name, int expected) =>
-            JsonField(value, name).ValueKind == JsonValueKind.Undefined || JsonId(value, name) == expected;
+        private static bool MatchesOptionalNumber(JsonElement value, string name, uint expected)
+        {
+            var field = JsonField(value, name);
+            return field.ValueKind == JsonValueKind.Undefined
+                || (field.ValueKind == JsonValueKind.Number && field.TryGetUInt32(out var id) && id == expected);
+        }
 
         private static int? JsonId(JsonElement owner, string property) =>
             JsonField(owner, property) is { ValueKind: JsonValueKind.Number } number

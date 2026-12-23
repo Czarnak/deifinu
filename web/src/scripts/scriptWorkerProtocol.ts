@@ -29,6 +29,18 @@ export interface ScriptItemWrite {
   readonly value: ScriptItemValue;
 }
 
+type InterfaceScalar = string | number | boolean;
+
+// A single script slice can otherwise expand into an unbounded number of
+// separate parent invocations, each with a fresh worker timeout.
+export const raisedEventLimit = 64;
+
+/** Source and destination are supplied by the session, never by the script. */
+export interface RaisedInterfaceEvent {
+  readonly name: string;
+  readonly params: Readonly<Record<string, InterfaceScalar | readonly InterfaceScalar[]>>;
+}
+
 export type ScriptUiEffect =
   | { readonly kind: "changeScreen"; readonly screen: string; readonly window: string }
   | { readonly kind: "openPopup"; readonly name: string; readonly screen: string; readonly toggleOpen: boolean;
@@ -44,6 +56,8 @@ const own = Object.hasOwn;
 const keys = Reflect.ownKeys;
 const isArray = Array.isArray;
 const isInteger = Number.isInteger;
+const isFiniteNumber = Number.isFinite;
+const prototypeOf = Object.getPrototypeOf;
 const popupFields = ["kind", "name", "screen", "toggleOpen", "caption", "left", "top", "hideCloseButton"];
 
 function exactKeys(value: object, required: readonly string[], optional?: string): boolean {
@@ -57,6 +71,36 @@ function exactKeys(value: object, required: readonly string[], optional?: string
 
 function integerBetween(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && isInteger(value) && value >= min && value <= max;
+}
+
+function interfaceScalar(value: unknown): boolean {
+  return typeof value === "boolean" || typeof value === "string" ||
+    (typeof value === "number" && isFiniteNumber(value));
+}
+
+export function isRaisedInterfaceEvent(effect: unknown): effect is RaisedInterfaceEvent {
+  if (!effect || typeof effect !== "object" || !exactKeys(effect, ["name", "params"])) return false;
+  const { name, params } = effect as Record<string, unknown>;
+  if (typeof name !== "string" || !name || !params || typeof params !== "object" ||
+      (prototypeOf(params) !== Object.prototype && prototypeOf(params) !== null)) return false;
+  for (const key of keys(params)) {
+    if (typeof key !== "string") return false;
+    const value = (params as Record<string, unknown>)[key];
+    if (isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        if (!own(value, i) || !interfaceScalar(value[i])) return false;
+      }
+    } else if (!interfaceScalar(value)) return false;
+  }
+  return true;
+}
+
+export function isRaisedEventBatch(value: unknown): value is RaisedInterfaceEvent[] {
+  if (!isArray(value) || value.length > raisedEventLimit) return false;
+  for (let i = 0; i < value.length; i++) {
+    if (!own(value, i) || !isRaisedInterfaceEvent(value[i])) return false;
+  }
+  return true;
 }
 
 export function isScriptUiEffect(effect: unknown): effect is ScriptUiEffect {

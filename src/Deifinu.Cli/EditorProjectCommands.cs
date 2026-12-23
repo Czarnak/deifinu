@@ -235,6 +235,10 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 );
             }
 
+            var guards = new List<EditorProjectGuard>
+            {
+                new(EditorProject.MetadataFile, project.MetadataBytes),
+            };
             var request = new BridgeRequest(
                 files.Source.Text,
                 files.Library?.Text,
@@ -243,7 +247,8 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 Path.GetFileName(files.Stem),
                 FontLibrary: files.FontLibrary?.Text,
                 ProjectLanguages: ReadProjectLanguages(project, operations),
-                TriggerModule: files.TriggerModule?.Text
+                TriggerModule: files.TriggerModule?.Text,
+                FaceplateEvents: ReadFaceplateEvents(project, target, operations, guards)
             );
             var result = Edit(request);
             if (result.Diagnostics?.Any(diagnostic => diagnostic.Severity == "error") == true)
@@ -264,10 +269,6 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             }
 
             var changes = new List<EditorProjectChange>();
-            var guards = new List<EditorProjectGuard>
-            {
-                new(EditorProject.MetadataFile, project.MetadataBytes),
-            };
             var names = new List<string>();
             var source = files.Source.WithText(result.Source, names);
             var library = CompanionOutput(
@@ -1060,13 +1061,6 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 JsonSerializer.SerializeToElement(value),
                 "Choose an existing resource from project inspect."
             );
-
-        static string? ReadString(JsonElement element, string property) =>
-            element.ValueKind == JsonValueKind.Object
-            && element.TryGetProperty(property, out var value)
-            && value.ValueKind == JsonValueKind.String
-                ? value.GetString()
-                : null;
 
         static string? DirectTypedPath(JsonElement operation) =>
             operation.TryGetProperty("path", out var path)

@@ -32,7 +32,8 @@ internal sealed class NativeRdfFaceplateResources(
         RdfFaceplate faceplate,
         HashSet<string> diagnostics,
         Func<RdfCompiledId, string?> resolveFaceplate,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Action<string, string>? addWarning = null
     )
     {
         var referencedAssets = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
@@ -41,7 +42,9 @@ internal sealed class NativeRdfFaceplateResources(
             cancellationToken,
             resolveReference: ResolveReference,
             addDiagnostic: message => diagnostics.Add(message),
-            resolveFaceplate: resolveFaceplate
+            resolveFaceplate: resolveFaceplate,
+            addWarning: addWarning,
+            resourceSystemId: device.ResourceSystemId
         );
         return FaceplatePackage.Create(JsonSerializer.SerializeToUtf8Bytes(mapped), referencedAssets);
 
@@ -50,10 +53,10 @@ internal sealed class NativeRdfFaceplateResources(
             if (reference.Flags == 0 || reference.SystemId == 0)
                 return null;
             if (
-                reference is
+                reference.SystemId == device.ResourceSystemId
+                && reference is
                 {
                     Flags: 7,
-                    SystemId: 3,
                     ObjectId: <= int.MaxValue and { } owner,
                     ElementId: <= int.MaxValue and { } element,
                 }

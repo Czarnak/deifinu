@@ -20,6 +20,7 @@ internal sealed record RdfIdentification(
     private const int MaximumMetadataBytes = 2 * 1024 * 1024;
     private const int MaximumTimestampBytes = 128;
     public const string CatalogPath = "general/ChromIdentification.rdf";
+    public const string MainPath = "general/main.rdf";
     public const string DownloadTaskPath = "DownloadTask.xml";
     public const string CompileTimestampPath = "config/CompileTimestamp.txt";
 
@@ -79,6 +80,8 @@ internal sealed record RdfIdentification(
         elements.RequireEnd();
 
         var metadata = await ReadManifestAsync(savedDirectory, budget).ConfigureAwait(false);
+        var resourceSystemId = await ReadResourceSystemIdAsync(savedDirectory, metadata, budget)
+            .ConfigureAwait(false);
         var compiledAt = await ReadTimestampAsync(savedDirectory, budget).ConfigureAwait(false);
         var deviceNumber = Directory.GetParent(savedDirectory)?.Name;
         var device = new RdfDeviceIdentity(
@@ -90,6 +93,7 @@ internal sealed record RdfIdentification(
         )
         {
             Faceplates = new ReadOnlyDictionary<int, string>(faceplates),
+            ResourceSystemId = resourceSystemId,
             ProjectId = metadata?.RuntimeProjectId,
             ProjectName = metadata?.ProjectName,
             SoftwareName = metadata?.SoftwareName,
@@ -100,6 +104,31 @@ internal sealed record RdfIdentification(
             device,
             [new(26, "object-map", objectCount), new(27, "element-map", collectionCount)]
         );
+    }
+
+    private static async ValueTask<uint> ReadResourceSystemIdAsync(
+        string savedDirectory,
+        RdfCompileManifest? manifest,
+        RdfReadBudget budget
+    )
+    {
+        var path = Path.Combine(savedDirectory, MainPath);
+        if (!File.Exists(path))
+        {
+            budget.VerifyMissing?.Invoke(path);
+            return RdfDeviceIdentity.LegacyResourceSystemId;
+        }
+        var bytes = await budget.ReadFileAsync(path, MaximumMetadataBytes).ConfigureAwait(false);
+        var identity = RdfCatalogFile.ParseMainIdentity(bytes, budget).PayloadReader();
+        var software = identity.ReadString();
+        var systemId = identity.ReadUInt32();
+        identity.Skip(9); // Trailing metadata in the observed catalog 1 layout.
+        identity.RequireEnd();
+        if (string.IsNullOrWhiteSpace(software) || systemId is 0 or uint.MaxValue)
+            throw new InvalidDataException("The Saved main catalog has an invalid resource system identity.");
+        if (manifest?.SoftwareName is { } expected && !string.Equals(software, expected, StringComparison.Ordinal))
+            throw new InvalidDataException("The Saved main catalog and manifest identify different HMI software.");
+        return systemId;
     }
 
     public static async ValueTask<RdfCompileManifest?> ReadManifestAsync(

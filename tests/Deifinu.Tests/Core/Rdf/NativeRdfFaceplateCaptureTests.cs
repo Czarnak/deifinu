@@ -1,7 +1,10 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using Deifinu.Cli;
+using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using Deifinu.Rdf;
@@ -12,6 +15,125 @@ namespace Deifinu.Tests.Core.Rdf;
 public sealed class NativeRdfFaceplateCaptureTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("deifinu-faceplate-stage-").FullName;
+
+    [Fact]
+    public async Task CliReportsWarningsDuringInspectionRegistrationAndListing()
+    {
+        const string token = "Gauge_V_1_0";
+        var saved = await CreateMixedCapture(token);
+        var registry = Path.Combine(_root, "registry");
+        using var workers = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var app = new CliApp(
+            () => new(), workers, output, error,
+            workspaces: new TemporaryWorkspaceStore(Path.Combine(_root, "temp"))
+        );
+        Assert.Equal(1, await app.RunAsync(["faceplates", "inspect", registry, saved]));
+        Assert.Contains("faceplate_18.rdf", error.ToString());
+        Assert.Contains("rdf-tag-quality", error.ToString());
+        Assert.False(Directory.Exists(registry));
+        output.GetStringBuilder().Clear();
+        error.GetStringBuilder().Clear();
+        Assert.Equal(0, await app.RunAsync(["faceplates", "inspect", registry, saved, "--type", token, "--json"]));
+        using var inspection = JsonDocument.Parse(output.ToString());
+        var review = inspection.RootElement.GetProperty("review");
+        Assert.Equal(2, review.GetProperty("diagnostics").GetArrayLength());
+        Assert.Equal("", error.ToString());
+        Assert.Equal(0, await app.RunAsync([
+            "faceplates", "register", registry, saved,
+            "--review", review.GetProperty("token").GetString()!, "--type", token,
+        ]));
+        Assert.Contains("rdf-bidirectional-write", error.ToString());
+        output.GetStringBuilder().Clear();
+        Assert.Equal(0, await app.RunAsync(["faceplates", "list", registry, "--json"]));
+        using var listing = JsonDocument.Parse(output.ToString());
+        var entry = Assert.Single(listing.RootElement.GetProperty("entries").EnumerateArray());
+        Assert.Equal(2, entry.GetProperty("warnings").GetArrayLength());
+    }
+
+    private async Task<string> CreateMixedCapture(string token)
+    {
+        var saved = Path.Combine(_root, "project", "IM", "HMI", "I", "0", "Saved");
+        var catalog = Directory.CreateDirectory(Path.Combine(saved, "general")).FullName;
+        var definitions = Directory.CreateDirectory(Path.Combine(saved, "faceplates")).FullName;
+        await File.WriteAllBytesAsync(
+            Path.Combine(catalog, "ChromIdentification.rdf"),
+            NativeRdfSelectionTests.Catalog("Marker", (17, token), (18, "Missing_V_1_0"))
+        );
+        await File.WriteAllBytesAsync(
+            Path.Combine(definitions, "faceplate_17.rdf"),
+            Fixture(17, token, withBehavior: true, binding: TagBinding())
+        );
+        return saved;
+    }
+
+    [Fact]
+    public async Task ReviewsKnownSimulationWarningsButBlocksMixedOrStaleCaptures()
+    {
+        const string token = "Gauge_V_1_0";
+        var saved = await CreateMixedCapture(token);
+        var directory = Path.Combine(_root, "registry");
+        var registry = FaceplateRegistry.Open(directory);
+        var full = await NativeRdfFaceplateCapture.StageAsync(saved, CancellationToken.None);
+        var fullReview = registry.Review(full.Capture, full.Dependencies);
+        Assert.Single(fullReview.Definitions);
+        Assert.Contains(fullReview.Diagnostics, issue => issue.Path == "faceplate_18.rdf");
+        Assert.Throws<InvalidDataException>(() =>
+            registry.Register(full.Capture, fullReview.Token, dependencies: full.Dependencies)
+        );
+        Assert.False(Directory.Exists(directory));
+
+        var scoped = await NativeRdfFaceplateCapture.StageAsync(saved, CancellationToken.None, token);
+        var review = registry.Review(scoped.Capture, scoped.Dependencies, token);
+        Assert.Equal(2, review.Diagnostics.Count);
+        using var wire = JsonDocument.Parse(ProtocolJson.Serialize(review));
+        var warnings = wire.RootElement.GetProperty("diagnostics").EnumerateArray().ToArray();
+        Assert.All(warnings, issue =>
+        {
+            Assert.Equal("warning", issue.GetProperty("severity").GetString());
+            Assert.Equal(token, issue.GetProperty("containedType").GetString());
+        });
+        Assert.Equal(
+            ["rdf-bidirectional-write", "rdf-tag-quality"],
+            warnings.Select(issue => issue.GetProperty("code").GetString()).Order(StringComparer.Ordinal)
+        );
+        var changed = new FaceplateCapture(scoped.Capture.Entries, [review.Diagnostics[0]]);
+        Assert.Throws<InvalidDataException>(() =>
+            registry.Register(changed, review.Token, dependencies: scoped.Dependencies, selectedType: token)
+        );
+        var warning = review.Diagnostics[0];
+        foreach (var blocking in new[]
+        {
+            new FaceplateDiagnostic(warning.Path, warning.Message),
+            warning with { Code = "rdf-new-warning" },
+            warning with { Severity = FaceplateDiagnosticSeverity.Error },
+        })
+        {
+            var rejected = new FaceplateCapture(scoped.Capture.Entries, [blocking]);
+            Assert.Throws<InvalidDataException>(() => registry.Register(rejected, registry.Review(rejected).Token));
+        }
+        var result = registry.Register(
+            scoped.Capture, review.Token, dependencies: scoped.Dependencies, selectedType: token
+        );
+        Assert.Equal(1, result.Added);
+        Assert.Equal(review.Diagnostics, result.Diagnostics);
+        var reopened = FaceplateRegistry.Open(directory);
+        var stored = Assert.Single(reopened.Entries);
+        Assert.Equal(token, stored.ContainedType);
+        Assert.Equal(review.Diagnostics, stored.Warnings);
+        var index = Path.Combine(directory, "catalog.json");
+        var original = File.ReadAllText(index);
+        var retry = reopened.Review(scoped.Capture, scoped.Dependencies, token);
+        var repeated = reopened.Register(
+            scoped.Capture, retry.Token, dependencies: scoped.Dependencies, selectedType: token
+        );
+        Assert.Equal(0, repeated.Added);
+        Assert.Equal(1, repeated.Existing);
+        Assert.Equal(original, File.ReadAllText(index));
+        File.WriteAllText(index, original.Replace("rdf-tag-quality", "rdf-unknown", StringComparison.Ordinal));
+        Assert.Throws<IOException>(() => FaceplateRegistry.Open(directory));
+    }
 
     [Fact]
     public async Task StagesSelectedTypeAndNestedChildWithoutConverterOrRegistryWrites()
@@ -108,7 +230,9 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
             .GetProperty("default").GetProperty("text").GetProperty("en-US").GetString());
     }
 
-    private static byte[] Fixture(uint id, string name, uint? child = null, bool withBehavior = false)
+    private static byte[] Fixture(
+        uint id, string name, uint? child = null, bool withBehavior = false, byte[]? binding = null
+    )
     {
         var items = Bytes(writer =>
         {
@@ -147,7 +271,7 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
         var screenChildren = new List<(uint Kind, uint Layout, byte[] Payload)>
         {
             (274u, 0x06000010u, items),
-            (275u, 0x0b000010u, withBehavior ? ListBinding() : zero),
+            (275u, 0x0b000010u, binding ?? (withBehavior ? ListBinding() : zero)),
             (288u, 0x06000010u, zero),
             (293u, 0x04000010u, zero),
         };
@@ -223,6 +347,22 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
             writer.Write(0u);
         })),
     ];
+
+    private static byte[] TagBinding() => Bytes(writer =>
+    {
+        writer.Write(1u);
+        writer.Write(6u);
+        writer.Write(12u);
+        writer.Write((byte)0);
+        writer.Write((byte)1);
+        writer.Write((byte)1);
+        WriteReference(writer, uint.MaxValue, 31, 1);
+        writer.Write(true);
+        writer.Write(true);
+        writer.Write((byte)1);
+        writer.Write((byte)1);
+        writer.Write(uint.MaxValue);
+    });
 
     private static byte[] ListBinding() => Bytes(writer =>
     {

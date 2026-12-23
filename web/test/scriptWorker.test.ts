@@ -153,6 +153,21 @@ describe("ScriptWorker", () => {
     expect(onBackgroundReport).toHaveBeenCalledExactlyOnceWith(background, completed);
   });
 
+  it.each([
+    { raisedEvents: [{ name: "Pulse", params: { Code: 17 }, parentKey: "other" }] },
+    { raisedEvents: [{ name: "Pulse", params: { Code: Number.NaN } }] },
+    { raisedEvents: [{ name: "Pulse", params: { Code: [[1]] } }] },
+    { raisedEvents: Array.from({ length: 65 }, () => ({ name: "Pulse", params: {} })) },
+  ])("rejects malformed, excessive or redirected interface events", ({ raisedEvents }) => {
+    const { port, onBackgroundReport, onStopped } = fixture();
+    port.reply({ kind: "slice-begin", origin: timerOrigin });
+    port.reply({ kind: "slice-done", id: timerOrigin.id, report: {
+      ...completed, effects: { ...completed.effects, raisedEvents },
+    } });
+    expect(onBackgroundReport).not.toHaveBeenCalled();
+    expect(onStopped).toHaveBeenCalledExactlyOnceWith(new Error("Script worker sent an invalid invocation result."), timerOrigin);
+  });
+
   it.each(["pending", "settled"])("does not accept a %s trigger result from a timer", (resultState) => {
     const { port, onBackgroundReport, onStopped } = fixture();
     port.reply({ kind: "slice-begin", origin: timerOrigin });

@@ -2,12 +2,13 @@ import {
   createContext, memo, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode,
 } from "react";
+import { getItemDescription } from "../../editor/catalogue";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
 import { BasicControls } from "./BasicControls";
 import { formatIoOutput, parseIoInput } from "./formatIo";
 import type { ViewIssue, ViewNode, ViewScene } from "./scene";
-import { scriptItemEnabled, scriptNodeOperable, viewIssueText } from "./scene";
+import { scriptNodeOperable, viewIssueText } from "./scene";
 import { ScreenShape } from "./shapes";
 import { useImages, type Images } from "./useImages";
 import "./screenScene.css";
@@ -33,6 +34,9 @@ type PointerArgs = readonly [x: number, y: number, modifiers: number, trigger: n
 export type ScriptSceneEvent =
   | { name: "Down" | "Up" | "Tapped" | "ContextTapped"; args: PointerArgs }
   | { name: "KeyDown" | "KeyUp"; args: readonly [keyCode: number, modifiers: number] }
+  | { name: "Activated" | "Deactivated" | "AlarmStateTapped"; args: readonly [] }
+  | { name: "GestureDetected"; args: readonly [gesture: 1 | 2 | 3 | 4] }
+  | { name: "StateChanged"; args: readonly [isAlternate: boolean] }
   | { name: "InputFinished"; ref: TagRef };
 type DispatchScriptEvent = (id: string, event: ScriptSceneEvent) => void;
 
@@ -56,6 +60,7 @@ const alignVertical = { top: "flex-start", center: "center", bottom: "flex-end" 
 const fontFallback = '"Siemens Sans", Arial, "Liberation Sans", sans-serif';
 
 function inputTag(item: RenderItem) {
+  if (item.processValueReadOnly) return undefined;
   const process = item.bindingResults?.ProcessValue;
   if ((item.kind !== "io" && item.kind !== "symbolic-io")
     || process?.status !== "resolved" || process.strategy !== "direct" || !process.tag?.ref) {
@@ -133,9 +138,9 @@ function IoFieldInput({ id, name, formatted, display, format, language, unit, di
   );
 }
 
-const ScreenText = memo(function ScreenText({ item, nodeId }: { item: RenderItem; nodeId?: string }) {
+const ScreenText = memo(function ScreenText({ item, node }: { item: RenderItem; node?: ViewNode }) {
   const language = useContext(Language);
-  const { onWriteTag, onScriptEvent } = useContext(SceneInteraction);
+  const { onWriteTag } = useContext(SceneInteraction);
   const { field, style } = item;
   const { trim, padding, wrap, multiline } = style;
   const font = localized(item.fonts, language) ?? style.font;
@@ -147,7 +152,7 @@ const ScreenText = memo(function ScreenText({ item, nodeId }: { item: RenderItem
   const localizedLabel = localized(item.text, language);
   const value = item.kind === "symbolic-io" || !field ? localizedLabel ?? formatted : formatted;
   const text = unit ? `${value} ${unit}` : value;
-  const writable = field && nodeId && onWriteTag ? inputTag(item) : undefined;
+  const writable = field && node && !node.authorizationRequired && onWriteTag ? inputTag(item) : undefined;
   const whiteSpace = wrap ? (multiline ? "pre-wrap" : "normal") : (multiline ? "pre" : "nowrap");
   const clamp = trim === "ellipsis" && (wrap || multiline);
   const lines = Math.max(1, Math.floor((item.box.height - padding[0] - padding[2]) / (font.size * 1.2)));
@@ -167,10 +172,10 @@ const ScreenText = memo(function ScreenText({ item, nodeId }: { item: RenderItem
         overflow: writable || trim === "none" ? "visible" : "hidden",
       }}
     >
-      {writable && writable.ref && nodeId && field ? (
+      {writable && writable.ref && node && field ? (
         <IoFieldInput key={JSON.stringify([writable.ref.scope, writable.ref.path, field.format, language])}
-          id={nodeId} name={item.name} formatted={formatted} display={value} format={field.format}
-          language={language} unit={unit} disabled={onScriptEvent !== undefined && !scriptItemEnabled(item)} tag={writable} />
+          id={node.id} name={item.name} formatted={formatted} display={value} format={field.format}
+          language={language} unit={unit} disabled={!scriptNodeOperable(node)} tag={writable} />
       ) : <div
         className="render-text__value"
         style={{
@@ -280,7 +285,7 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
   const { item } = node;
   const { onScriptEvent, onWriteTag } = useContext(SceneInteraction);
   const language = useContext(Language);
-  if (node.placeholder && !(item.kind === "symbolic-io" && inputTag(item))) {
+  if (node.placeholder && !(item.kind === "symbolic-io" && !node.authorizationRequired && inputTag(item))) {
     return <Placeholder issue={node.placeholder} />;
   }
   if (node.embed) return <EmbeddedScreen embed={node.embed} item={item} />;
@@ -289,14 +294,16 @@ const ItemBody = memo(function ItemBody({ node }: { node: ViewNode }) {
     case "control": {
       const state = item.bindingResults?.IsAlternateState;
       const ref = item.objectType === "HmiToggleSwitch" && state?.writable ? state.tag?.ref : undefined;
-      return <BasicControls item={item} language={language} running={onScriptEvent !== undefined}
+      const running = onScriptEvent !== undefined && scriptNodeOperable(node);
+      return <BasicControls item={item} language={language} running={running}
+        onToggleChanged={(value) => onScriptEvent?.(node.id, { name: "StateChanged", args: [value] })}
         renderToggleGraphic={(image) => <ScreenGraphic image={image} selectionId={node.id} />}
-        {...(ref && onWriteTag && { writeToggle: (value: boolean) => onWriteTag(ref, String(value)).ok })} />;
+        {...(ref && onWriteTag && running && { writeToggle: (value: boolean) => onWriteTag(ref, String(value)).ok })} />;
     }
     case "text":
     case "io":
     case "symbolic-io":
-      return <><ScreenShape item={item} /><ScreenText item={item} nodeId={node.id} /></>;
+      return <><ScreenShape item={item} /><ScreenText item={item} node={node} /></>;
     case "button":
       return <><ScreenShape item={item} /><ButtonGraphics node={node} />
         {item.alternateText ? <>
@@ -325,8 +332,11 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
   const fallback = highlightFallbacks && Object.values(item.provenance).includes("fallback");
   const canSelect = material && !group;
   const scriptEnabled = scriptNodeOperable(node);
-  const hasEditableInput = item.field && onWriteTag && inputTag(item);
+  const hasEditableInput = item.field && onWriteTag && scriptEnabled && inputTag(item);
   const focusable = onScriptEvent && scriptEnabled && !hasEditableInput;
+  const hasControlFocus = item.kind === "control" &&
+    (item.objectType === "HmiToggleSwitch" || item.objectType === "HmiCheckBoxGroup" || item.objectType === "HmiSlider");
+  const tabStop = focusable && !hasControlFocus && (item.kind === "button" || isScriptFocusTarget?.(node));
   const className = [
     "render-item",
     group && "render-item--group",
@@ -343,6 +353,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
     minWidth: !group && width === 0 ? 1 : undefined,
     minHeight: !group && height === 0 ? 1 : undefined,
     opacity: visible ? node.previewOpacity ?? item.style.opacity : undefined,
+    touchAction: focusable && item.objectType === "HmiTouchArea" ? "none" : undefined,
     transform: item.transform ? `rotate(${item.transform.angle}deg)` : undefined,
     transformOrigin: item.transform ? `${item.transform.pivotX}px ${item.transform.pivotY}px` : undefined,
   };
@@ -358,7 +369,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
       data-render-visible={visible}
       data-render-selected={selected}
       data-render-script-enabled={onScriptEvent ? scriptEnabled : undefined}
-      tabIndex={focusable ? (item.kind === "button" || isScriptFocusTarget?.(node) ? 0 : -1) : undefined}
+      tabIndex={focusable ? (tabStop ? 0 : -1) : undefined}
       style={style}
       onClick={canSelect && selectItem ? onClick : undefined}
     >
@@ -392,6 +403,14 @@ function pointerArgs(event: MouseEvent, screen: HTMLElement, trigger: number): P
   return [...screenPoint(screen, event.clientX, event.clientY), modifiers(event), trigger];
 }
 
+function swipeGesture(start: PointerArgs, end: PointerArgs): 1 | 2 | 3 | 4 | undefined {
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  // Simulator dead zone in screen coordinates. HmiGesture uses left/right/up/down = 1/2/3/4.
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return undefined;
+  return Math.abs(dx) >= Math.abs(dy) ? (dx < 0 ? 1 : 2) : (dy < 0 ? 3 : 4);
+}
+
 function scriptHit(surface: HTMLElement, target: EventTarget | null) {
   if (!(target instanceof Element) || target.closest("[data-script-badge]")) return undefined;
   const element = target.closest<HTMLElement>("[data-render-item]");
@@ -402,20 +421,36 @@ function scriptHit(surface: HTMLElement, target: EventTarget | null) {
   return { id, element };
 }
 
-function useScriptSceneEvents(screenPath: string, onScriptEvent: DispatchScriptEvent | undefined) {
+function useScriptSceneEvents(scene: ViewScene, onScriptEvent: DispatchScriptEvent | undefined) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const enabled = onScriptEvent !== undefined;
-  const dispatch = useEffectEvent((id: string, event: ScriptSceneEvent) => {
+  const screenPath = scene.screen.sourcePath;
+  const dispatch = useEffectEvent((id: string, event: ScriptSceneEvent, start?: PointerArgs) => {
+    const node = scene.byId.get(id);
+    if (!node || !scriptNodeOperable(node)) return;
+    const type = node.item.objectType;
+    if (event.name === "Tapped" && type === "HmiAlarmIndicator") event = { name: "AlarmStateTapped", args: [] };
+    if (event.name === "Tapped" && type === "HmiTouchArea" && start) {
+      const direction = swipeGesture(start, event.args);
+      if (!direction) return;
+      event = { name: "GestureDetected", args: [direction] };
+    }
+    const description = getItemDescription(type);
+    // A hit on an embedded faceplate can also target the compiled root's own handlers.
+    if (description && !node.embed?.faceplate && !description.events?.some(({ name }) => name === event.name)) return;
+    if (!description && (event.name === "Activated" || event.name === "Deactivated")) return;
     onScriptEvent?.(id, event);
   });
-  useEffect(() => {
+  useLayoutEffect(() => {
     const surface = surfaceRef.current;
     const browser = surface?.ownerDocument.defaultView;
     if (!enabled || !surface || !browser) return;
     const root = surface;
     const document = root.ownerDocument;
-    const presses = new Map<number, { id: string; element: HTMLElement; screen: HTMLElement; args: PointerArgs }>();
-    let enterPress: { id: string; args: PointerArgs } | undefined;
+    const presses = new Map<number, {
+      id: string; element: HTMLElement; screen: HTMLElement; args: PointerArgs; contextTapped?: boolean;
+    }>();
+    let keyPress: { id: string; key: string; args: PointerArgs } | undefined;
 
     function owningScreen(element: HTMLElement) {
       return element.closest<HTMLElement>("[data-render-embed], [data-render-screen]") ?? root;
@@ -423,9 +458,8 @@ function useScriptSceneEvents(screenPath: string, onScriptEvent: DispatchScriptE
 
     function down(event: PointerEvent) {
       const hit = scriptHit(root, event.target);
-      if (!hit) return;
-      const trigger = event.pointerType === "touch" ? 1 : event.button === 0 ? 16 : event.button === 2 ? 18 : undefined;
-      if (trigger === undefined) return;
+      if (!hit || event.button !== 0) return;
+      const trigger = event.pointerType === "touch" ? 1 : 16;
       const screen = owningScreen(hit.element);
       const args = pointerArgs(event, screen, trigger);
       presses.set(event.pointerId, { ...hit, screen, args });
@@ -438,24 +472,27 @@ function useScriptSceneEvents(screenPath: string, onScriptEvent: DispatchScriptE
       presses.delete(event.pointerId);
       const args = press.screen.isConnected ? pointerArgs(event, press.screen, press.args[3]) : press.args;
       dispatch(press.id, { name: "Up", args });
-      if (event.type !== "pointerup") return;
+      if (event.type !== "pointerup" || press.contextTapped) return;
       // Touch capture can leave event.target on the original node after the pointer has moved away.
       const target = typeof document.elementFromPoint === "function"
         ? document.elementFromPoint(event.clientX, event.clientY) : event.target;
-      if (scriptHit(root, target)?.element === press.element) dispatch(press.id, { name: "Tapped", args });
+      if (scriptHit(root, target)?.element === press.element) dispatch(press.id, { name: "Tapped", args }, press.args);
     }
 
     function releaseOnBlur() {
       const active = [...presses.values()];
       presses.clear();
       for (const press of active) dispatch(press.id, { name: "Up", args: press.args });
-      releaseEnter();
+      releaseKey();
     }
 
     function contextTapped(event: MouseEvent) {
       const hit = scriptHit(root, event.target);
       if (!hit) return;
       const trigger = "pointerType" in event && event.pointerType === "touch" ? 1 : 18;
+      for (const press of presses.values()) {
+        if (press.element === hit.element && press.args[3] === 1) press.contextTapped = true;
+      }
       dispatch(hit.id, { name: "ContextTapped", args: pointerArgs(event, owningScreen(hit.element), trigger) });
       if (!(event.target instanceof HTMLInputElement)) event.preventDefault();
     }
@@ -464,36 +501,52 @@ function useScriptSceneEvents(screenPath: string, onScriptEvent: DispatchScriptE
       return event.target === document.activeElement ? scriptHit(root, event.target) : undefined;
     }
 
+    function focusChanged(event: FocusEvent) {
+      const hit = scriptHit(root, event.target);
+      if (!hit || hit.element === scriptHit(root, event.relatedTarget)?.element) return;
+      if (event.type === "focusout" && keyPress?.id === hit.id) releaseKey();
+      dispatch(hit.id, { name: event.type === "focusin" ? "Activated" : "Deactivated", args: [] });
+    }
+
     function keyDown(event: KeyboardEvent) {
       const hit = focusedHit(event);
       if (!hit) return;
-      if (event.key === "Enter" && !event.repeat && !event.isComposing && !enterPress
+      if ((event.key === "Enter" || event.key === " ") && !event.isComposing
         && !(event.target instanceof HTMLInputElement)) {
-        const { left, top, width, height } = hit.element.getBoundingClientRect();
-        const args: PointerArgs = [
-          ...screenPoint(owningScreen(hit.element), left + width / 2, top + height / 2), modifiers(event), 256,
-        ];
-        enterPress = { id: hit.id, args };
-        dispatch(hit.id, { name: "Down", args });
+        // Keep native button activation, but don't scroll the canvas or auto-repeat an action.
+        if (event.repeat || !(event.target instanceof HTMLButtonElement)) event.preventDefault();
+        if (!event.repeat && !keyPress) {
+          const { left, top, width, height } = hit.element.getBoundingClientRect();
+          const args: PointerArgs = [
+            ...screenPoint(owningScreen(hit.element), left + width / 2, top + height / 2),
+            modifiers(event), event.key === "Enter" ? 256 : 257,
+          ];
+          keyPress = { id: hit.id, key: event.key, args };
+          dispatch(hit.id, { name: "Down", args });
+        }
       }
       dispatch(hit.id, { name: "KeyDown", args: [event.keyCode, modifiers(event)] });
     }
 
-    function releaseEnter(releaseModifiers?: number) {
-      const press = enterPress;
-      enterPress = undefined;
+    function releaseKey(releaseModifiers?: number, activeId?: string) {
+      const press = keyPress;
+      keyPress = undefined;
       if (!press) return;
       const [x, y, downModifiers, trigger] = press.args;
-      dispatch(press.id, { name: "Up", args: [x, y, releaseModifiers ?? downModifiers, trigger] });
+      const args: PointerArgs = [x, y, releaseModifiers ?? downModifiers, trigger];
+      dispatch(press.id, { name: "Up", args });
+      if (activeId === press.id) dispatch(press.id, { name: "Tapped", args });
     }
 
     function keyUp(event: KeyboardEvent) {
       const hit = focusedHit(event);
       if (hit) dispatch(hit.id, { name: "KeyUp", args: [event.keyCode, modifiers(event)] });
-      if (event.key === "Enter") releaseEnter(modifiers(event));
+      if (event.key === keyPress?.key) releaseKey(modifiers(event), hit?.id);
     }
 
     root.addEventListener("pointerdown", down);
+    root.addEventListener("focusin", focusChanged);
+    root.addEventListener("focusout", focusChanged);
     root.addEventListener("contextmenu", contextTapped);
     root.addEventListener("keydown", keyDown);
     browser.addEventListener("keyup", keyUp, true);
@@ -502,6 +555,8 @@ function useScriptSceneEvents(screenPath: string, onScriptEvent: DispatchScriptE
     browser.addEventListener("blur", releaseOnBlur);
     return () => {
       root.removeEventListener("pointerdown", down);
+      root.removeEventListener("focusin", focusChanged);
+      root.removeEventListener("focusout", focusChanged);
       root.removeEventListener("contextmenu", contextTapped);
       root.removeEventListener("keydown", keyDown);
       browser.removeEventListener("keyup", keyUp, true);
@@ -538,7 +593,7 @@ export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
   onImageIssues, onImagesSettled, onWriteTag, onScriptEvent, isScriptFocusTarget, focusRequest, renderScriptBadge,
 }: ScreenSceneProps) {
-  const surfaceRef = useScriptSceneEvents(scene.screen.sourcePath, onScriptEvent);
+  const surfaceRef = useScriptSceneEvents(scene, onScriptEvent);
   const handledFocus = useRef<ScreenSceneFocusRequest>(undefined);
   const running = onScriptEvent !== undefined;
   useLayoutEffect(() => {
@@ -549,8 +604,10 @@ export function ScreenScene({
       (node) => node.dataset.renderItem === focusRequest.nodeId && node.closest("[data-render-screen]") === surface,
     );
     if (!item) return;
-    const input = Array.from(item.querySelectorAll<HTMLInputElement>("input:not(:disabled)")).find(
-      (node) => node.closest("[data-render-item]") === item,
+    const input = Array.from(item.querySelectorAll<HTMLElement>(
+      'input:enabled, button:enabled, [role="slider"][tabindex="0"]',
+    )).find(
+      (node) => !node.closest("[data-script-badge]") && node.closest("[data-render-item]") === item,
     );
     (input ?? item).focus({ preventScroll: true });
   }, [focusRequest, running, surfaceRef]);

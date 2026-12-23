@@ -98,6 +98,7 @@ internal static class NativeRdfGraphics
         var export = NativeRdfLists.Attach(graphics, device, read, cancellationToken);
         return export with
         {
+            ResourceSystemId = device.ResourceSystemId,
             Report = export.Report with
             {
                 Identity = selection.IdentityLabel,

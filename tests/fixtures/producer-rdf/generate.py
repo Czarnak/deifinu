@@ -84,6 +84,7 @@ def identification():
         object_row(8, 82, "GraphicCollection"),
         object_row(17, 7, "Outer_V_1_0"),
         object_row(18, 7, "Inner_V_1_1"),
+        object_row(19, 7, "Outer_V_2_0"),
     )
     elements = table(
         element_group(8, 7, "Marker"),
@@ -111,27 +112,53 @@ def list_row(id, resources, resource):
     return words(id, resources) + bytes(9) + words(4 + len(value_entry), 1) + value_entry
 
 
-def faceplate(id, name, child=None):
+def pulse_interface(code_type):
+    parameter = string("Code") + words(code_type, 0) + string("") + b"\0"
+    event = string("Pulse") + string("Relay the selected code.") + words(1) + parameter
+    return Catalog(321, 0, 0x02000010, words(0, 1) + event)
+
+
+def event_catalogs(element, event_id, event_name, function_name, parameters, code):
+    # Reuse module 73 and function 2 across definitions to catch accidental global lookup.
+    reference = b"\x07" + words(0xFFFFFFFF, 73, 2)
+    event = words(element, 0) + b"\0" + words(event_id) + string(event_name) + b"\x01" + reference
+    source = f'export function {function_name}({parameters}) {{\r\n  Faceplate.RaiseEvent("Pulse", {{Code: {code}}});\r\n}}'
+    function = words(2) + string(function_name) + b"\x01" + string(source)
+    module = words(73) + string("Handler") + b"\x01" + string("") + words(1) + function + words(0, 0)
+    return (
+        Catalog(276, 0, 0x03000010, words(1) + event),
+        Catalog(277, 0, 0x01000010, words(1) + module),
+    )
+
+
+def faceplate(id, name, child=None, string_code=False):
     def item_name(value):
         return words(2) + b"\x0e" + string(value) + b"\0"
 
-    def size(property_id, value):
+    def number(property_id, value):
         return words(property_id) + b"\x08" + words(value) + b"\0"
 
-    items = words(2 if child else 1, 20001) + b"\0" + words(0, 3)
-    items += item_name(name) + size(4, 240) + size(5, 120)
+    items = words(2, 20001) + b"\0" + words(0, 3)
+    items += item_name(name) + number(4, 240) + number(5, 120)
     if child:
-        items += words(100004) + b"\0" + words(5, 2) + item_name("Child")
+        items += words(100004) + b"\0" + words(5, 4) + item_name("Child")
+        items += number(4, 240) + number(5, 120)
         items += words(7049) + b"\x1a\x03" + words(1, child) + b"\0"
+        behavior = event_catalogs(5, 0, "Pulse", "Child_OnPulse", "item, Code", "String(Code)" if string_code else "Code")
+    else:
+        items += words(10011) + b"\0" + words(6, 6) + item_name("Trigger")
+        items += number(98, 24) + number(99, 24) + number(4, 192) + number(5, 72) + number(101, 0xFF18765D)
+        behavior = event_catalogs(6, 1003, "", "Trigger_OnTapped", "item, x, y, modifiers, trigger", "17")
     catalogs = (
         Catalog(274, 0, 0x06000010, items),
         Catalog(275, 0, 0x0B000010, words(0)),
+        *behavior,
         Catalog(288, 0, 0x06000010, words(0)),
         Catalog(293, 0, 0x04000010, words(0)),
     )
     return rdf(
         Catalog(273, id, 0, children=catalogs),
-        Catalog(321, 0, 0x02000010, words(0, 0)),
+        pulse_interface(14 if string_code else 3),
         Catalog(322, 0, 0x01000010, words(0)),
     )
 
@@ -146,6 +173,7 @@ def main():
         "graphics/imageLibrary_127.rdf": image_library(),
         "faceplates/faceplate_17.rdf": faceplate(17, "Outer_V_1_0", 18),
         "faceplates/faceplate_18.rdf": faceplate(18, "Inner_V_1_1"),
+        "faceplates/faceplate_19.rdf": faceplate(19, "Outer_V_2_0", 18, string_code=True),
     }
     for relative, content in files.items():
         target = SAVED / relative

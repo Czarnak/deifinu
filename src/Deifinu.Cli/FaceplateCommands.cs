@@ -60,12 +60,11 @@ internal sealed class FaceplateCommands(
                 staged.Dependencies,
                 options.ContainedType
             );
-            var review = inspection.Review;
             if (json)
                 output.WriteLine(ProtocolJson.Serialize(inspection));
             else
                 WriteInspection(inspection);
-            return review.Definitions.Count > 0 && review.Diagnostics.Count == 0 ? Success : Failure;
+            return staged.Capture.CanRegister ? Success : Failure;
         }
         catch (Exception exception) when (IsFileError(exception) || exception is TimeoutException)
         {
@@ -92,6 +91,7 @@ internal sealed class FaceplateCommands(
             output.WriteLine(
                 $"Registry {registry.Name}: {result.Added} added, {result.Existing} already present, {result.Conflicts} conflicts."
             );
+            WriteDiagnostics(result.Diagnostics);
             return Success;
         }
         catch (Exception exception) when (IsFileError(exception) || exception is TimeoutException)
@@ -141,8 +141,17 @@ internal sealed class FaceplateCommands(
                 output.WriteLine($"  {reference.Kind} {name}  {dependency.Sha256}");
             }
         }
-        foreach (var diagnostic in review.Diagnostics)
-            error.WriteLine($"{diagnostic.Path}: {diagnostic.Message}");
+        WriteDiagnostics(review.Diagnostics);
+    }
+
+    private void WriteDiagnostics(IEnumerable<FaceplateDiagnostic> diagnostics)
+    {
+        foreach (var issue in diagnostics)
+        {
+            var level = issue.IsSimulationWarning ? "Warning" : "Error";
+            var type = issue.ContainedType is { } token && token != issue.Path ? $" ({token})" : "";
+            error.WriteLine($"{level} [{issue.Code}] {issue.Path}{type}: {issue.Message}");
+        }
     }
 
     public int ListFaceplates(FaceplateRegistry registry, bool json)
@@ -156,6 +165,7 @@ internal sealed class FaceplateCommands(
                 entry.ContentHash,
                 entry.VersionGuid,
                 entry.MissingGraphics,
+                entry.Warnings,
             })
             .ToArray();
         if (json)
@@ -168,6 +178,7 @@ internal sealed class FaceplateCommands(
         foreach (var entry in entries)
         {
             output.WriteLine($"{entry.ContainedType}  {entry.ContentHash}");
+            WriteDiagnostics(entry.Warnings);
         }
         return Success;
     }

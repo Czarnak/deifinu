@@ -20,7 +20,13 @@ internal sealed class RdfCatalogFile
     internal static async Task<RdfCatalogFile> ReadAsync(string path, RdfReadBudget budget) =>
         Parse(await budget.ReadFileAsync(path).ConfigureAwait(false), budget);
 
-    internal static RdfCatalogFile Parse(ReadOnlyMemory<byte> data, RdfReadBudget budget)
+    internal static RdfCatalogFile Parse(ReadOnlyMemory<byte> data, RdfReadBudget budget) =>
+        Parse(data, budget, mainDirectory: false);
+
+    internal static RdfCatalogRecord ParseMainIdentity(ReadOnlyMemory<byte> data, RdfReadBudget budget) =>
+        Parse(data, budget, mainDirectory: true).RequireRoot(1);
+
+    private static RdfCatalogFile Parse(ReadOnlyMemory<byte> data, RdfReadBudget budget, bool mainDirectory)
     {
         var header = new RdfBinaryReader(data, budget);
         if (!header.ReadBytes(4).Span.SequenceEqual("RDF\0"u8))
@@ -39,7 +45,7 @@ internal sealed class RdfCatalogFile
         var directoryLayoutOffset = header.Position;
         var directoryLayout = header.ReadUInt32();
         var declaredContentLength = header.ReadUInt32();
-        if (directoryLayout >> 16 != 0x0101 || header.ReadUInt64() != 0)
+        if (directoryLayout >> 16 != (mainDirectory ? 0x0103u : 0x0101u) || header.ReadUInt64() != 0)
             throw new InvalidDataException("RDF file uses an unsupported directory layout.");
         if (declaredContentLength > data.Length - FileHeaderSize)
             throw new InvalidDataException("RDF content length exceeds the file bounds.");
@@ -50,7 +56,7 @@ internal sealed class RdfCatalogFile
         var remainingEntries = RdfReadBudget.MaxTableEntries;
         var records = ReadDirectory(
             data, FileHeaderSize, data.Length, recordStart, budget,
-            parentCatalogId: null, ref remainingEntries
+            parentCatalogId: null, ref remainingEntries, mainDirectory
         );
         return new(records);
     }
@@ -62,7 +68,8 @@ internal sealed class RdfCatalogFile
         int declaredRecordStart,
         RdfReadBudget budget,
         uint? parentCatalogId,
-        ref int remainingEntries
+        ref int remainingEntries,
+        bool mainDirectory = false
     )
     {
         var depth = parentCatalogId.HasValue ? 1 : 0;
@@ -71,10 +78,18 @@ internal sealed class RdfCatalogFile
         if (count == 0)
             throw new InvalidDataException("RDF directory is empty.");
         remainingEntries -= count;
-        var firstRecord = directoryOffset + sizeof(uint) + count * EntrySize;
+        var entries = directory.ReadSlice(count * EntrySize);
+        if (mainDirectory)
+        {
+            // main.rdf follows the root offsets with fixed-width external references.
+            const int referenceSize = 10;
+            var references = directory.ReadCount(Math.Min(MaxDirectoryEntries, remainingEntries), referenceSize);
+            remainingEntries -= references;
+            directory.Skip(references * referenceSize);
+        }
+        var firstRecord = directoryOffset + directory.Position;
         if (declaredRecordStart != firstRecord)
             throw new InvalidDataException("RDF directory bounds disagree with the declared header length.");
-        var entries = directory.ReadSlice(count * EntrySize);
         var (key, offset) = ReadEntry(entries);
         if (offset != firstRecord)
             throw new InvalidDataException("RDF first record does not immediately follow its directory.");
@@ -100,12 +115,16 @@ internal sealed class RdfCatalogFile
                 || recordHeaderSize > raw.Length || payloadLength != raw.Length - recordHeaderSize)
                 throw new InvalidDataException("RDF record header disagrees with its directory bounds or key.");
 
-            var supported = IsSupportedLayout(key.CatalogId, layout, parentCatalogId);
-            if (!supported && parentCatalogId is null)
+            // Other main-directory roots are bounded descriptors, not embedded resources.
+            // They are never exposed by ParseMainIdentity or traversed as child directories.
+            var supported = mainDirectory
+                ? key is { CatalogId: 1, InstanceId: 0 } && layout == 0x03000010
+                : IsSupportedLayout(key.CatalogId, layout, parentCatalogId);
+            if (!mainDirectory && !supported && parentCatalogId is null)
                 throw new InvalidDataException($"RDF root catalog {key.CatalogId} uses an unsupported layout.");
 
             var children = NoChildren;
-            if (parentCatalogId is null && key.CatalogId is 273 or 512)
+            if (!mainDirectory && parentCatalogId is null && key.CatalogId is 273 or 512)
             {
                 children = ReadDirectory(
                     data, (int)offset + RdfCatalogRecord.PrefixSize, (int)nextOffset,

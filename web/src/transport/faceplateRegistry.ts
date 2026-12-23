@@ -1,5 +1,21 @@
 import type { HostTransport } from "./types";
 
+export interface FaceplateDiagnostic {
+  path: string;
+  message: string;
+  code?: string;
+  severity?: string;
+  containedType?: string | null;
+}
+
+// Missing severity from an older host and unknown codes both stay blocking.
+export function isSimulationWarning(issue: FaceplateDiagnostic): boolean {
+  return issue.severity === "warning" && (
+    issue.code === "rdf-tag-quality" || issue.code === "rdf-bidirectional-write" ||
+    issue.code === "rdf-authorization-restricted"
+  );
+}
+
 export interface FaceplateRegistryEntry {
   type: string;
   version: string;
@@ -7,6 +23,7 @@ export interface FaceplateRegistryEntry {
   contentHash: string;
   missingGraphics: number;
   preferred: boolean;
+  warnings?: FaceplateDiagnostic[];
 }
 
 export interface FaceplateRegistrySelection {
@@ -24,7 +41,7 @@ export interface FaceplateImportReport {
   added: number;
   existing: number;
   conflicts: number;
-  diagnostics: { path: string; message: string }[];
+  diagnostics: FaceplateDiagnostic[];
 }
 
 export interface CompiledFaceplateCapturePreview {

@@ -5,6 +5,7 @@ import type { Bundle, ScreenView } from "../generated/types";
 import { record, stringValue } from "../render/normalize/values";
 import { indexAppliedGlobals, resolveAppliedImport, type GlobalDeclaration } from "./appliedScriptModules";
 import { normalizeFaceplateScripts } from "./faceplateScripts";
+import { isSceneEvent, readInterfaceEvents, type InterfaceEvent } from "./faceplateEvents";
 import {
   analyzeScriptApi, buildScriptApiInventory, scriptTagDependencyLookup, type ScriptApiInventory, type ScriptApiReport,
 } from "./scriptApiInventory";
@@ -61,6 +62,7 @@ export interface ScreenScripts {
 export interface FaceplateScripts {
   module?: ScriptModule;
   rootItemId: string;
+  interfaceEvents?: readonly InterfaceEvent[];
   events: readonly ScriptEvent[];
   dynamizations?: readonly ScriptDynamization[];
 }
@@ -217,6 +219,10 @@ function screenScripts(screen: ScreenView, eventModule: ScriptModule | undefined
 
 function compiledEventName(event: { eventName?: string | null; eventId?: string | null; propertyId?: string | null },
   functionName: string, fallback: string): string {
+  // Named RDF events are identifiers, including any leading "On". Only legacy
+  // captures without an authoritative ID may rely on a handler naming convention.
+  if (event.eventId === "Unknown" && event.eventName) return event.eventName;
+  if (event.eventId && isSceneEvent(event.eventId)) return event.eventId;
   const named = event.eventName?.replace(/^\.?On/, "");
   const suffix = /_On([A-Za-z]+)$/.exec(functionName)?.[1];
   return named || suffix || event.eventId || event.propertyId || fallback;
@@ -231,7 +237,7 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
   const sections = new Set<string>();
   const declared = new Set<string>();
   const bySource = new Map<string, string>();
-  const byIdentity = new Map<string, string>();
+  const byIdentity = new Map<string, string | undefined>();
 
   for (const module of modules) {
     if (module.globalSection) sections.add(module.globalSection.trim());
@@ -241,7 +247,7 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
       declared.add(code);
       bySource.set(code, script.functionName);
       const key = identityKey(module.objectID, script.elementID);
-      if (key) byIdentity.set(key, script.functionName);
+      if (key) byIdentity.set(key, byIdentity.has(key) ? undefined : script.functionName);
     }
   }
 
@@ -254,11 +260,28 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
       (typeof id === "string" && id !== "" || typeof id === "number" && Number.isSafeInteger(id) ? String(id) : `item-${index}`);
     const name = stringValue(record(element.properties)?.Name) ?? itemId;
     const itemPath = index === null ? [faceplate.reference.type] : [faceplate.reference.type, name];
-    for (const event of events) {
+    const supported = events.filter((event) => {
+      const handler = event.eventHandler;
+      // Unsupported RDF events retain their handler ID but omit the inline copy.
+      const unsupportedLink = event.eventType === null && handler;
+      if (event.eventType !== "Script" && !event.script && !unsupportedLink) return false;
+      const key = identityKey(handler?.objectId, handler?.elementId);
+      // The RDF producer emits unmapped IDs as decimal strings. Never recover
+      // an unsupported event or a broken module link from a function suffix.
+      if ((event.eventType !== undefined && event.eventType !== "Script") ||
+          /^\d+$/.test(event.eventId ?? "") ||
+          (event.eventId === "Unknown" && (!event.eventName || isSceneEvent(event.eventName))) ||
+          (event.flags !== undefined && event.flags !== 0) ||
+          (handler && (!key || !byIdentity.get(key) || (handler.flags !== undefined && handler.flags !== 7) ||
+            (handler.systemId !== undefined && handler.systemId !== 0xffff_ffff)))) {
+        diagnostics.push({ code: "missing-script-function", path,
+          message: `Unsupported compiled event or invalid handler link for ${itemPath.join(" / ")}.` });
+        return false;
+      }
       const code = event.script?.trim();
-      const key = identityKey(event.eventHandler?.objectId, event.eventHandler?.elementId);
-      if (code && !(key && byIdentity.has(key)) && !declared.has(code)) inline.add(code);
-    }
+      if (code && !key && !declared.has(code)) inline.add(code);
+      return true;
+    });
     for (const [property, raw] of Object.entries(element.dynamics ?? {})) {
       const definition = record(raw);
       if (definition?.dynamicType !== "ScriptDynamic" && definition?.dynamicType !== "HmiScriptDynamic") continue;
@@ -269,7 +292,7 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
       if (code && !(handlerKey && byIdentity.has(handlerKey)) && !declared.has(code)) inline.add(code);
       dynamizationSources.push({ itemId, itemPath, property, binding, handlerKey, source: code });
     }
-    return { itemId, itemPath, events };
+    return { itemId, itemPath, events: supported };
   });
   const source = [...sections, ...declared, ...inline].join("\n");
   const module = source ? parseModule(path, path, "faceplate", source, diagnostics) : undefined;
@@ -277,7 +300,6 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
 
   const events = eventSources.flatMap(({ itemId, itemPath, events }) => {
     return events.flatMap((event, eventIndex): ScriptEvent[] => {
-      if (event.eventType !== "Script" && !event.script) return [];
       const key = identityKey(event.eventHandler?.objectId, event.eventHandler?.elementId);
       const functionName = (key ? byIdentity.get(key) : undefined) ??
         bySource.get(event.script?.trim() ?? "") ?? "";
@@ -290,7 +312,9 @@ function faceplateScripts(path: string, faceplate: BundleFaceplate, diagnostics:
     return { property, propertyPath: [property], trigger: triggerOf(binding),
       ...target(path, itemId, itemPath, functionName, module, diagnostics, source) };
   });
-  return { rootItemId: path, events, dynamizations, ...(module ? { module } : {}) };
+  const interfaceEvents = readInterfaceEvents(faceplate.definition.interfaceEvents);
+  return { rootItemId: path, events, dynamizations, ...(module ? { module } : {}),
+    ...(interfaceEvents.length && { interfaceEvents }) };
 }
 
 export function declaredModuleName(source: string, scriptPath?: string): string | undefined {

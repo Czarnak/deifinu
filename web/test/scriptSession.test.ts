@@ -10,11 +10,12 @@ import {
   ScriptSession, scriptHandlerKey, type ScriptFaceplateInstance, type ScriptUiOrigin, type ScriptUiProblem,
 } from "../src/scripts/scriptSession";
 import { createScriptRuntime } from "../src/scripts/scriptRuntime";
+import { interfaceArguments } from "../src/scripts/scriptInterfaceEvents";
 import { hashScriptModules, type ScriptTrustDecision, type ScriptTrustStore } from "../src/scripts/scriptTrust";
 import { ScriptTagMirror, type ScriptTagDelta, type ScriptTagSnapshot } from "../src/scripts/scriptTagMirror";
 import { ScriptWorkerTimeoutError, type ScriptWorkerObserver } from "../src/scripts/scriptWorker";
 import type {
-  ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemWrite, ScriptSliceOrigin, ScriptUiEffect,
+  RaisedInterfaceEvent, ScriptInvocation, ScriptInvocationReport, ScriptItemsSnapshot, ScriptItemWrite, ScriptSliceOrigin, ScriptUiEffect,
 } from "../src/scripts/scriptWorkerProtocol";
 import { readExampleJson } from "./helpers";
 
@@ -777,6 +778,26 @@ describe("script session lifetime", () => {
     session.disconnect();
   });
 
+  it("admits simulator inputs only on an approved, mounted, idle handler", async () => {
+    const { session, workers } = fixture({ desktopProduced: true });
+    expect(session.simulateEvent("root", "button", "Down", [])).toBe(false);
+    await enter(session);
+    const worker = workers[0]!;
+    await vi.waitFor(() => expect(worker.invocations()).toEqual(["Loaded"]));
+    expect(session.canSimulateEvent("root", "button", "Missing")).toBe(false);
+    expect(session.canSimulateEvent("missing", "button", "Down")).toBe(false);
+    expect(session.canSimulateEvent("root", "button", "Down")).toBe(true);
+    worker.delay = "Down";
+    expect(session.simulateEvent("root", "button", "Down", [17, true])).toBe(true);
+    await vi.waitFor(() => expect(worker.pending).toBeDefined());
+    expect(worker.invokeScript.mock.calls.at(-1)![0].args).toEqual([17, true]);
+    expect(session.simulateEvent("root", "button", "Up", [])).toBe(false);
+    worker.finish(result());
+    session.setInstances([]);
+    expect(session.canSimulateEvent("root", "button", "Down")).toBe(false);
+    session.disconnect();
+  });
+
   it("ignores Inspect clicks and accepts a previously begun continuation and timer only on its private slices", async () => {
     const { session, store, workers } = fixture({ desktopProduced: true });
     session.invokeEvent("root", "button", "Down");
@@ -1500,6 +1521,108 @@ describe("item effects in a script session", () => {
 });
 
 describe("faceplate placements in a script session", () => {
+  it("requires the receiver's exact declaration and type-safe ordered values", () => {
+    const declaration = { name: "Pulse", params: [
+      { name: "Code", type: "Int", isArray: false }, { name: "Inputs", type: "UInt", isArray: true },
+    ] };
+    const event = { name: "Pulse", params: { Inputs: [1, 2], Code: 17 } };
+    const handler = { itemId: "a", itemPath: ["a"], event: "Pulse", functionName: "Receive",
+      source: "export function Receive(item, Code, Inputs) {}" };
+    expect(interfaceArguments(declaration, event, handler)).toEqual([17, [1, 2]]);
+    for (const source of ["export function Receive(item, Inputs, Code) {}", "export function Receive(item, ...args) {}",
+      "export function Receive(item, Code) {}", "invalid"]) {
+      expect(interfaceArguments(declaration, event, { ...handler, source })).toBeUndefined();
+    }
+    const invalid: RaisedInterfaceEvent["params"][] = [
+      { Inputs: [1] }, { Inputs: [1], Code: 32768 }, { Inputs: [-1], Code: 1 },
+      { Inputs: 1, Code: 1 }, { Inputs: [1], Code: 1, Extra: true }, { inputs: [1], Code: 1 },
+    ];
+    for (const params of invalid) {
+      expect(interfaceArguments(declaration, { ...event, params }, handler)).toBeUndefined();
+    }
+  });
+
+  it("rejects a raised event when the emitting definition has no interface metadata", async () => {
+    const mounted = { ...faceplate("a"), interfaceTarget: { parentKey: "root", itemId: "button" } };
+    const { session, store } = fixture({ scriptCatalog: faceplateCatalog(), report: ({ exportName }) => {
+      if (exportName !== "Down") return result();
+      return { ...result(), effects: { ...result().effects, raisedEvents: [{ name: "Pulse", params: {} }] } };
+    } });
+    store.registerInstance(mounted.tagScope, [], "");
+    session.setInstances([instance, mounted]);
+    try {
+      await enter(session);
+      session.invokeEvent("a", "control", "Down");
+      await vi.waitFor(() => expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-interface-event-rejected"));
+    } finally { session.disconnect(); }
+  });
+
+  it("relays declared events through only the raising placement in declaration order", async () => {
+    const scripts = faceplateCatalog();
+    const params = [{ name: "Code", type: "Int", isArray: false }, { name: "Ready", type: "Bool", isArray: false }];
+    const relay = "export function Relay(item, Code, Ready) { Faceplate.RaiseEvent('Pulse', { Code, Ready }); }";
+    const receive = "export function Receive(item, Code, Ready) {}";
+    const inner = scripts.faceplates.get(faceplateType)!;
+    const outer = scripts.faceplates.get(faceplateVersion)!;
+    const outerModule = { ...outer.module!, source: relay, functions: new Map([["Relay", relay]]) };
+    const receiver = { ...scripts.modules.get(moduleId)!, source: receive, functions: new Map([["Receive", receive]]) };
+    const scriptCatalog: ScriptCatalog = {
+      ...scripts, modules: new Map([...scripts.modules, [faceplateVersion, outerModule], [moduleId, receiver]]),
+      screens: new Map([[path, { events: ["a", "b"].map((itemId) => ({
+        itemId, itemPath: [itemId], event: "Pulse", moduleId, functionName: "Receive", source: receive,
+      })), dynamizations: [] }]]),
+      faceplates: new Map<string, FaceplateScripts>([
+        [faceplateType, { ...inner, interfaceEvents: [{ name: "Pulse", params }] }],
+        [faceplateVersion, { ...outer, module: outerModule, interfaceEvents: [{ name: "Pulse", params }], events: [{
+          itemId: "nested", itemPath: ["nested"], event: "Pulse", moduleId: faceplateVersion,
+          functionName: "Relay", source: relay,
+        }] }],
+      ]),
+    };
+    const instances = ["a", "b"].flatMap((key) => [
+      { ...faceplate(key, faceplateVersion), interfaceTarget: { parentKey: "root", itemId: key } },
+      { ...faceplate(key + "/inner"), interfaceTarget: { parentKey: key, itemId: "nested" } },
+    ]);
+    let code: number | string = 17;
+    const { session, store, workers } = fixture({ scriptCatalog, report: ({ exportName }) => {
+      if (exportName !== "Down" && exportName !== "Relay") return result();
+      return { ...result(), effects: { ...result().effects, raisedEvents: [{ name: "Pulse", params: { Ready: true, Code: code } }] } };
+    } });
+    for (const mount of instances) store.registerInstance(mount.tagScope, [{ name: "Local", dataType: "Int" }], "");
+    session.setInstances([instance, ...instances]);
+    try {
+      session.invokeEvent("b/inner", "control", "Down");
+      expect(workers).toHaveLength(0);
+      await enter(session);
+      session.invokeEvent("b/inner", "control", "Down");
+      const invocations = () => workers[0]!.invokeScript.mock.calls.map(([call]) => call);
+      await vi.waitFor(() => expect(invocations().filter((call) => call.exportName === "Receive")).toHaveLength(1));
+      expect(invocations().filter((call) => call.exportName === "Relay")).toMatchObject([
+        { scope: "scope:b", args: [17, true] },
+      ]);
+      expect(invocations().find((call) => call.exportName === "Receive")).toMatchObject({
+        targetId: JSON.stringify(["b", "Pulse"]), args: [17, true],
+      });
+      code = "17";
+      session.invokeEvent("a/inner", "control", "Down");
+      await vi.waitFor(() => expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-interface-event-rejected"));
+      expect(invocations().filter((call) => call.exportName === "Relay")).toHaveLength(1);
+
+      // Fill the queue while a valid event is in flight. Its relay must not add
+      // more tasks until the pending work has drained.
+      const worker = workers[0]!;
+      worker.delay = "Down";
+      session.invokeEvent("b/inner", "control", "Down");
+      await vi.waitFor(() => expect(worker.pending?.origin.exportName).toBe("Down"));
+      for (let i = 0; i < 1024; i++) session.invokeEvent("a/inner", "control", "Down");
+      worker.finish({ ...result(), effects: { ...result().effects, raisedEvents: [
+        { name: "Pulse", params: { Code: 17, Ready: true } },
+      ] } });
+      await vi.waitFor(() => expect(session.getSnapshot().problems.at(-1)?.code).toBe("script-interface-queue-full"));
+      expect(invocations().filter((call) => call.exportName === "Relay")).toHaveLength(1);
+    } finally { session.disconnect(); }
+  });
+
   it("holds compiled event handlers until approval and schedules them on the selected instance", async () => {
     const pressed = 'export function Press() { Tags("Local").Write(5); }';
     const released = 'export function Release() { throw new Error("Synthetic release error"); }';

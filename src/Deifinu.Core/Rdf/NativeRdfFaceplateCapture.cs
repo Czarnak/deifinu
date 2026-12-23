@@ -30,7 +30,10 @@ internal static class NativeRdfFaceplateCapture
         var identities = selection.Device.Faceplates;
         if (identities.Count == 0)
         {
-            diagnostics.Add(new(".", "The Saved identification catalog contains no faceplates."));
+            diagnostics.Add(new(".", "The Saved identification catalog contains no faceplates.")
+            {
+                Code = "rdf-no-faceplates",
+            });
             return Result();
         }
         var sourceIds = identities
@@ -40,7 +43,11 @@ internal static class NativeRdfFaceplateCapture
             .ToArray();
         if (sourceIds.Length == 0)
         {
-            diagnostics.Add(new(".", "The requested exact faceplate type and version are absent from this Saved compile."));
+            diagnostics.Add(new(".", "The requested exact faceplate type and version are absent from this Saved compile.")
+            {
+                Code = "rdf-type-absent",
+                ContainedType = containedType,
+            });
             return Result();
         }
 
@@ -60,7 +67,11 @@ internal static class NativeRdfFaceplateCapture
             var file = FormattableString.Invariant($"faceplate_{id}.rdf");
             if (sourceTypes[token].Skip(1).Any() || !TryIdentity(token, out var type, out var version))
             {
-                diagnostics.Add(new(file, "The faceplate lacks a unique exact compiled identity."));
+                diagnostics.Add(new(file, "The faceplate lacks a unique exact compiled identity.")
+                {
+                    Code = "rdf-faceplate-identity",
+                    ContainedType = token,
+                });
                 continue;
             }
 
@@ -68,11 +79,16 @@ internal static class NativeRdfFaceplateCapture
             if (!File.Exists(input))
             {
                 budget.VerifyMissing?.Invoke(input);
-                diagnostics.Add(new(file, "The faceplate identified by the Saved catalog is missing."));
+                diagnostics.Add(new(file, "The faceplate identified by the Saved catalog is missing.")
+                {
+                    Code = "rdf-faceplate-missing",
+                    ContainedType = token,
+                });
                 continue;
             }
 
             var issues = new HashSet<string>(StringComparer.Ordinal);
+            var warnings = new HashSet<FaceplateDiagnostic>();
             try
             {
                 var read = await adapter
@@ -89,14 +105,25 @@ internal static class NativeRdfFaceplateCapture
                     )
                     .ConfigureAwait(false);
                 foreach (var issue in read.Diagnostics)
-                    issues.Add(issue.Message);
+                    diagnostics.Add(new(file, issue.Message) { Code = issue.Code, ContainedType = token });
                 if (read.Snapshot?.Faceplates is not [var faceplate])
                 {
                     issues.Add("The native reader could not decode this faceplate.");
                     continue;
                 }
 
-                var entry = assets.Map(faceplate, issues, ResolveFaceplate, cancellationToken);
+                var entry = assets.Map(
+                    faceplate,
+                    issues,
+                    ResolveFaceplate,
+                    cancellationToken,
+                    (code, message) => warnings.Add(new(file, message)
+                    {
+                        Code = code,
+                        ContainedType = token,
+                        Severity = FaceplateDiagnosticSeverity.Warning,
+                    })
+                );
                 var size = entry.Files.Sum(asset => (long)asset.Content.Length);
                 if (
                     size > remaining
@@ -107,7 +134,10 @@ internal static class NativeRdfFaceplateCapture
                     continue;
                 }
                 remaining -= size;
-                entries.Add(entry);
+                var ordered = warnings.OrderBy(issue => issue.Code, StringComparer.Ordinal)
+                    .ThenBy(issue => issue.Message, StringComparer.Ordinal).ToArray();
+                diagnostics.AddRange(ordered);
+                entries.Add(entry with { Warnings = Array.AsReadOnly(ordered) });
             }
             catch (InvalidDataException exception)
             {
@@ -120,7 +150,11 @@ internal static class NativeRdfFaceplateCapture
             finally
             {
                 diagnostics.AddRange(
-                    issues.Order(StringComparer.Ordinal).Select(issue => new FaceplateDiagnostic(file, issue))
+                    issues.Order(StringComparer.Ordinal).Select(issue => new FaceplateDiagnostic(file, issue)
+                    {
+                        Code = "rdf-faceplate-invalid",
+                        ContainedType = token,
+                    })
                 );
             }
         }
@@ -129,13 +163,21 @@ internal static class NativeRdfFaceplateCapture
         {
             budget.Check();
             var gaps = NativeRdfDependencies.CheckCapture(entry, export, null, entries, out var requirements, out var catalog);
-            diagnostics.AddRange(gaps.Select(gap => new FaceplateDiagnostic(entry.ContainedType, gap.Message)));
+            diagnostics.AddRange(gaps.Select(gap => new FaceplateDiagnostic(entry.ContainedType, gap.Message)
+            {
+                Code = gap.Code,
+                ContainedType = entry.ContainedType,
+            }));
             if (gaps.Count != 0)
                 continue;
 
             var record = FaceplateDependencyReuse.Capture(entry.ContentHash, catalog, requirements);
             if (record is null)
-                diagnostics.Add(new(entry.ContainedType, "A captured dependency could not be verified."));
+                diagnostics.Add(new(entry.ContainedType, "A captured dependency could not be verified.")
+                {
+                    Code = "rdf-dependency-unverified",
+                    ContainedType = entry.ContainedType,
+                });
             else
                 evidence.Add(record);
         }

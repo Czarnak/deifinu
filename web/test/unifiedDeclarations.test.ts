@@ -1,5 +1,7 @@
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import { itemCatalogue } from "../src/editor/catalogue";
+import { itemEventParameters } from "../src/editor/scriptAssembly";
 import type { ProjectFacts } from "../src/language/contracts";
 import {
   itemType, unifiedApi, unifiedDeclarations, unifiedHandlerDoc, unifiedPathForType, unifiedReference,
@@ -102,6 +104,43 @@ describe("offline Unified contracts", () => {
     expect(unifiedHandlerDoc("HmiRectangle", "Tapped")).toContain("@param {number} modifiers");
     expect(unifiedHandlerDoc("HmiIOField", "InputFinished")).toContain("@param {any} [value]");
     expect(unifiedHandlerDoc("HmiTextItem", "Text")).toContain("@param {UnifiedTriggerDataSet}");
+  });
+
+  it.each([
+    ["Activated", []], ["Deactivated", []],
+    ["KeyDown", ["{number} keyCode", "{number} modifiers"]],
+    ["KeyUp", ["{number} keyCode", "{number} modifiers"]],
+    ["ContextTapped", ["{number} x", "{number} y", "{number} modifiers", "{number} trigger"]],
+    ["StateChanged", ["{boolean} isAlternate"]],
+  ] as const)("documents %s as an event with its ordered Runtime arguments", (event, parameters) => {
+    const doc = unifiedHandlerDoc(event === "StateChanged" ? "HmiToggleSwitch" : "HmiRectangle", event);
+    expect(doc).not.toContain("triggerDataSet");
+    expect(doc.match(/@param \{\w+\} \w+/gu)?.slice(1)).toEqual(parameters.map(p => "@param " + p));
+  });
+
+  it("uses the same parameter names for event authoring and the Runtime reference", () => {
+    const names = new Set(Object.values(itemCatalogue).flatMap(type => type.events?.map(e => e.name) ?? []));
+    for (const name of names) {
+      const event = unifiedReference("Event." + name);
+      expect(event?.contexts, name).toEqual(["event"]);
+      expect(event?.parameters.map(p => p.name).join(", "), name).toBe(itemEventParameters(name));
+    }
+  });
+
+  it("maps declared faceplate arguments without inserting untrusted declarations into comments", () => {
+    const doc = unifiedHandlerDoc("HmiFaceplateContainer", "Pulse", [
+      { name: "Code", type: "Int", isArray: false },
+      { name: "Ready", type: "Bool", isArray: true },
+      { name: "Label", type: "String", isArray: false },
+      { name: "*/ injected", type: "Int", isArray: false },
+      { name: "Other", type: "*/ injected", isArray: false },
+    ]);
+    expect(doc).toContain("@param {number} Code");
+    expect(doc).toContain("@param {boolean[]} Ready");
+    expect(doc).toContain("@param {string} Label");
+    expect(doc).not.toContain("injected");
+    expect(doc).not.toContain("triggerDataSet");
+    expect(unifiedHandlerDoc("HmiFaceplateContainer", "Pulse", [])).not.toContain("triggerDataSet");
   });
 
   it("quotes project names and never inserts untrusted type expressions, labels or descriptions", () => {

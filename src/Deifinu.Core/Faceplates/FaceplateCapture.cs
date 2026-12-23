@@ -18,9 +18,31 @@ public sealed record FaceplateEntry(
 )
 {
     public const string DefinitionPath = "definition.json";
+
+    internal IReadOnlyList<FaceplateDiagnostic> Warnings { get; init; } = [];
 }
 
-public sealed record FaceplateDiagnostic(string Path, string Message);
+public enum FaceplateDiagnosticSeverity
+{
+    Error,
+    Warning,
+}
+
+public sealed record FaceplateDiagnostic(string Path, string Message)
+{
+    internal const string AuthorizationWarning = "rdf-authorization-restricted";
+    internal const string TagQualityWarning = "rdf-tag-quality";
+    internal const string BidirectionalWriteWarning = "rdf-bidirectional-write";
+
+    public string Code { get; init; } = "capture-error";
+    public string? ContainedType { get; init; }
+    public FaceplateDiagnosticSeverity Severity { get; init; } = FaceplateDiagnosticSeverity.Error;
+
+    // Unknown diagnostics, including new warning codes, require explicit support before registration.
+    internal bool IsSimulationWarning =>
+        Severity == FaceplateDiagnosticSeverity.Warning
+        && Code is TagQualityWarning or BidirectionalWriteWarning or AuthorizationWarning;
+}
 
 /// <summary>Reads faceplate definitions and referenced graphics from an existing decoded capture.</summary>
 public sealed class FaceplateCapture
@@ -37,6 +59,8 @@ public sealed class FaceplateCapture
     public IReadOnlyList<FaceplateEntry> Entries { get; }
 
     public IReadOnlyList<FaceplateDiagnostic> Diagnostics { get; }
+
+    internal bool CanRegister => Entries.Count > 0 && Diagnostics.All(issue => issue.IsSimulationWarning);
 
     public static FaceplateCapture Read(string directory)
     {

@@ -483,6 +483,37 @@ describe("render models", () => {
     expect(model.items[4]?.provenance.EndType).toBeUndefined();
   });
 
+  it("keeps named nested property links separate from tag aliases and rejects unrelated sources", () => {
+    const container = (sourceId: number, valueConverter: unknown = null) => ({
+      type: "HmiFaceplateContainer",
+      properties: { ContainedType: "Cell_V_1_0", ".CustomProperties": { ".State": { Tag: "Running" } } },
+      parts: [{
+        type: "HmiDynamicPropertyPart", property: 52,
+        dynamics: {
+          Fill: {
+            flags: 1, optionalName: { name: "Fill" }, dynamicType: "PropertyLinkDynamic", valueConverter,
+            propertyLinkDynamic: {
+              sourceScreenItemElemtId: sourceId, sourcePropertyId: "_NAMED_PROPERTY_",
+              flags: 1, optionalName: { name: "PanelColor" },
+            },
+          },
+        },
+      }],
+    });
+    const { items } = normalizeFaceplate({
+      interface: [{ $type: "VCS20FaceplateProperty", name: "PanelColor", typeSpecifier: "Color, 0x502", isArray: false }],
+      faceplate: { parts: [{ type: "HmiDynamicPropertyPart", property: 52, elementId: 11 }] },
+      screenItems: [container(11), container(12), container(11, {})],
+    }, "Panel", "faceplates/Panel/definition.json", languages);
+    const expected = { interface: { State: { tag: "Running" } }, interfaceLinks: { Fill: "PanelColor" } };
+    expect(items[0]?.faceplate).toMatchObject(expected);
+    expect(applyRenderProperties(items[0]!, { Adaption: 0 }).faceplate).toMatchObject(expected);
+    for (const other of items.slice(1)) {
+      expect(other.faceplate).not.toHaveProperty("interfaceLinks");
+      expect(other.diagnostics).toContainEqual(expect.objectContaining({ code: "unsupported-interface-link" }));
+    }
+  });
+
   it("preserves numeric compiled line ends and gives omitted ends documented provenance", () => {
     const definition = normalizeFaceplate({
       faceplate: { properties: { Width: 40, Height: 20 } },
