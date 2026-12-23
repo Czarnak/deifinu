@@ -357,6 +357,14 @@ internal sealed class EditorProject(
             );
         }
 
+        if (String(manifest["schemaVersion"]) == "0.6")
+        {
+            EditorFaceplateLinks.Validate(
+                contents["faceplates"],
+                path => ReadProjectJsonVersion(path, ResolveBundleEntry(root, path), pending)
+            );
+        }
+
         var sourceFiles = Paths(contents["sources"], SourcePrefix);
         var resources = OptionalPaths(contents, "resources");
         var views = Paths(contents["screens"]);

@@ -1640,8 +1640,7 @@ public sealed class CliEditorProjectTests : IDisposable
         Assert.Equal("invalid-yaml", ErrorCode(result));
     }
 
-    [Fact]
-    public async Task CreatePreservesNativeFaceplateEventsAndSchemaAcrossEdits()
+    private async Task<(string Bundle, string Screen, string Companion, string Fixture)> CreateNativeFaceplateBundle()
     {
         const string screen = "Demo/Panel/Screens/Overview.screen.hmi.yml";
         const string companion = "Overview.screen.VirtualEventModule.hmi.js";
@@ -1659,6 +1658,64 @@ public sealed class CliEditorProjectTests : IDisposable
         var options = new VciCompiledGraphicsOptions(saved) { ConfirmUnverified = true };
         var document = VciSessionDocument.Read(workspace);
         Assert.False(document.Write(bundle, [screen], [], registry, options).Incomplete);
+        return (bundle, screen, companion, fixture);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("hash")]
+    [InlineData("cycle")]
+    [InlineData("remapping")]
+    public async Task CreateAndInspectRejectBrokenNativeFaceplateLinks(string problem)
+    {
+        var (bundle, _, _, _) = await CreateNativeFaceplateBundle();
+        var project = Path.Combine(_root.FullName, "copy.deifinu");
+        using var created = await Run(0, "project create", "project", "create", project, "--from", bundle);
+        var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(bundle, "bundle.json")))!;
+        var faceplates = manifest["contents"]!["faceplates"]!.AsArray();
+        var parent = faceplates.Single(node => node!["children"] is JsonArray)!.AsObject();
+        var child = parent["children"]![0]!.AsObject();
+        switch (problem)
+        {
+            case "missing":
+                parent.Remove("children");
+                break;
+            case "hash":
+                child["contentHash"] = new string('0', 64);
+                break;
+            case "cycle":
+                foreach (var key in new[] { "type", "version", "containedType", "path", "contentHash" })
+                    child[key] = parent[key]!.DeepClone();
+                var path = parent["path"]!.GetValue<string>();
+                var definition = JsonNode.Parse(File.ReadAllText(Path.Combine(bundle, path)))!;
+                var container = definition["screenItems"]!.AsArray()
+                    .Single(item => item!["type"]?.GetValue<string>() == "HmiFaceplateContainer")!;
+                container["properties"]!["ContainedType"] = parent["containedType"]!.DeepClone();
+                foreach (var root in new[] { bundle, project })
+                    File.WriteAllText(Path.Combine(root, path), definition.ToJsonString());
+                break;
+            case "remapping":
+                var mapping = JsonNode.Parse(
+                    """{"kind":"text","source":{"elementId":1},"target":{"elementId":2}}"""
+                )!;
+                parent["listRemappings"] = new JsonArray(mapping, mapping.DeepClone());
+                break;
+        }
+        foreach (var root in new[] { bundle, project })
+            File.WriteAllText(Path.Combine(root, "bundle.json"), manifest.ToJsonString());
+
+        var destination = Path.Combine(_root.FullName, "rejected.deifinu");
+        using var rejected = await Run(1, "project create", "project", "create", destination, "--from", bundle);
+        Assert.Equal("file_error", ErrorCode(rejected));
+        Assert.False(Directory.Exists(destination));
+        using var inspected = await Run(1, "project inspect", "project", "inspect", project);
+        Assert.Equal("file_error", ErrorCode(inspected));
+    }
+
+    [Fact]
+    public async Task CreatePreservesNativeFaceplateEventsAndSchemaAcrossEdits()
+    {
+        var (bundle, screen, companion, fixture) = await CreateNativeFaceplateBundle();
         var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(bundle, "bundle.json")))!;
         Assert.Equal("0.6", manifest["schemaVersion"]!.GetValue<string>());
 
