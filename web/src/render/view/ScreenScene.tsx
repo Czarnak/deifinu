@@ -5,6 +5,7 @@ import {
 import { getItemDescription } from "../../editor/catalogue";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
+import { numberValue } from "../normalize/values";
 import { BasicControls } from "./BasicControls";
 import { formatIoOutput, parseIoInput } from "./formatIo";
 import type { ViewIssue, ViewNode, ViewScene } from "./scene";
@@ -25,7 +26,7 @@ type Interaction = {
   stretchEmbeds: boolean;
   onWriteTag?: WriteTag;
   onScriptEvent?: DispatchScriptEvent;
-  isScriptFocusTarget?: (node: ViewNode) => boolean;
+  isScriptFocusTarget?: (node: ViewNode, purpose?: "navigation" | "keyboard") => boolean;
   renderScriptBadge?: (node: ViewNode) => ReactNode;
 };
 
@@ -421,10 +422,27 @@ function scriptHit(surface: HTMLElement, target: EventTarget | null) {
   return { id, element };
 }
 
-function useScriptSceneEvents(scene: ViewScene, onScriptEvent: DispatchScriptEvent | undefined) {
+function isTab(event: KeyboardEvent): boolean {
+  return event.key === "Tab" || event.keyCode === 9;
+}
+
+function useScriptSceneEvents(
+  scene: ViewScene, onScriptEvent: DispatchScriptEvent | undefined, isScriptFocusTarget: Interaction["isScriptFocusTarget"],
+) {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const enabled = onScriptEvent !== undefined;
   const screenPath = scene.screen.sourcePath;
+  const retainPointerFocus = useEffectEvent((id: string) => {
+    const node = scene.byId.get(id);
+    if (!node || !scriptNodeOperable(node) || !isScriptFocusTarget?.(node, "keyboard")) return false;
+    // TabIndex is static and scoped to the owning screen, including its grouped children.
+    for (const { item } of scene.byId.values()) {
+      if (item.sourcePath === node.item.sourcePath && (numberValue(item.effective.TabIndex ?? item.raw.TabIndex) ?? 0) > 0) {
+        return false;
+      }
+    }
+    return true;
+  });
   const dispatch = useEffectEvent((id: string, event: ScriptSceneEvent, start?: PointerArgs) => {
     const node = scene.byId.get(id);
     if (!node || !scriptNodeOperable(node)) return;
@@ -451,14 +469,17 @@ function useScriptSceneEvents(scene: ViewScene, onScriptEvent: DispatchScriptEve
       id: string; element: HTMLElement; screen: HTMLElement; args: PointerArgs; contextTapped?: boolean;
     }>();
     let keyPress: { id: string; key: string; args: PointerArgs } | undefined;
+    let pointerFocus: HTMLElement | undefined;
 
     function owningScreen(element: HTMLElement) {
       return element.closest<HTMLElement>("[data-render-embed], [data-render-screen]") ?? root;
     }
 
     function down(event: PointerEvent) {
+      if (event.button !== 0) return;
       const hit = scriptHit(root, event.target);
-      if (!hit || event.button !== 0) return;
+      pointerFocus = hit?.element;
+      if (!hit) return;
       const trigger = event.pointerType === "touch" ? 1 : 16;
       const screen = owningScreen(hit.element);
       const args = pointerArgs(event, screen, trigger);
@@ -470,6 +491,9 @@ function useScriptSceneEvents(scene: ViewScene, onScriptEvent: DispatchScriptEve
       const press = presses.get(event.pointerId);
       if (!press) return;
       presses.delete(event.pointerId);
+      if (pointerFocus === press.element && (event.type === "pointercancel" || document.activeElement !== press.element)) {
+        pointerFocus = undefined;
+      }
       const args = press.screen.isConnected ? pointerArgs(event, press.screen, press.args[3]) : press.args;
       dispatch(press.id, { name: "Up", args });
       if (event.type !== "pointerup" || press.contextTapped) return;
@@ -480,6 +504,7 @@ function useScriptSceneEvents(scene: ViewScene, onScriptEvent: DispatchScriptEve
     }
 
     function releaseOnBlur() {
+      pointerFocus = undefined;
       const active = [...presses.values()];
       presses.clear();
       for (const press of active) dispatch(press.id, { name: "Up", args: press.args });
@@ -502,6 +527,7 @@ function useScriptSceneEvents(scene: ViewScene, onScriptEvent: DispatchScriptEve
     }
 
     function focusChanged(event: FocusEvent) {
+      if (event.type === "focusout" && event.target === pointerFocus) pointerFocus = undefined;
       const hit = scriptHit(root, event.target);
       if (!hit || hit.element === scriptHit(root, event.relatedTarget)?.element) return;
       if (event.type === "focusout" && keyPress?.id === hit.id) releaseKey();
@@ -511,6 +537,17 @@ function useScriptSceneEvents(scene: ViewScene, onScriptEvent: DispatchScriptEve
     function keyDown(event: KeyboardEvent) {
       const hit = focusedHit(event);
       if (!hit) return;
+      if (event.key === "Escape") pointerFocus = undefined;
+      if (isTab(event)) {
+        // PC Runtime retains the clicked item without a configured sequence. Escape or
+        // modified Tab resumes browser navigation. Keyboard entry and native inputs stay native.
+        if (modifiers(event) || event.metaKey) pointerFocus = undefined;
+        if (pointerFocus === hit.element && event.target === hit.element &&
+          hit.element.tabIndex === 0 && retainPointerFocus(hit.id)) {
+          event.preventDefault();
+        }
+        return;
+      }
       if ((event.key === "Enter" || event.key === " ") && !event.isComposing
         && !(event.target instanceof HTMLInputElement)) {
         // Keep native button activation, but don't scroll the canvas or auto-repeat an action.
@@ -539,6 +576,7 @@ function useScriptSceneEvents(scene: ViewScene, onScriptEvent: DispatchScriptEve
     }
 
     function keyUp(event: KeyboardEvent) {
+      if (isTab(event)) return;
       const hit = focusedHit(event);
       if (hit) dispatch(hit.id, { name: "KeyUp", args: [event.keyCode, modifiers(event)] });
       if (event.key === keyPress?.key) releaseKey(modifiers(event), hit?.id);
@@ -584,7 +622,7 @@ export interface ScreenSceneProps {
   onImagesSettled?: () => void;
   onWriteTag?: WriteTag | undefined;
   onScriptEvent?: DispatchScriptEvent | undefined;
-  isScriptFocusTarget?: ((node: ViewNode) => boolean) | undefined;
+  isScriptFocusTarget?: Interaction["isScriptFocusTarget"];
   focusRequest?: ScreenSceneFocusRequest | undefined;
   renderScriptBadge?: ((node: ViewNode) => ReactNode) | undefined;
 }
@@ -593,7 +631,7 @@ export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
   onImageIssues, onImagesSettled, onWriteTag, onScriptEvent, isScriptFocusTarget, focusRequest, renderScriptBadge,
 }: ScreenSceneProps) {
-  const surfaceRef = useScriptSceneEvents(scene, onScriptEvent);
+  const surfaceRef = useScriptSceneEvents(scene, onScriptEvent, isScriptFocusTarget);
   const handledFocus = useRef<ScreenSceneFocusRequest>(undefined);
   const running = onScriptEvent !== undefined;
   useLayoutEffect(() => {

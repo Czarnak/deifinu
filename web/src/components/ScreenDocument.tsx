@@ -607,7 +607,7 @@ export function ScreenDocument({
     [dispatchScriptEvent, session],
   );
   const isScriptFocusTarget = useCallback(
-    ({ item, embed }: ViewNode): boolean => {
+    ({ item, embed }: ViewNode, purpose: "navigation" | "keyboard" = "navigation"): boolean => {
       const owner = (
         item.dialect === "faceplate"
           ? scriptCatalog?.faceplates
@@ -626,9 +626,10 @@ export function ScreenDocument({
               event.itemId === itemId &&
               (event.event === "KeyDown" ||
                 event.event === "KeyUp" ||
-                event.event === "Activated" ||
-                event.event === "Deactivated" ||
-                event.event === "Tapped"),
+                (purpose === "navigation" &&
+                  (event.event === "Activated" ||
+                    event.event === "Deactivated" ||
+                    event.event === "Tapped"))),
           ) === true
         );
       }
