@@ -625,7 +625,7 @@ internal sealed record NativeRdfSelection(
             Path.GetFileName(path)
         );
 
-    private static bool IsProjectFile(string path)
+    internal static bool IsProjectFile(string path)
     {
         var extension = Path.GetExtension(path);
         return extension.Length > 3

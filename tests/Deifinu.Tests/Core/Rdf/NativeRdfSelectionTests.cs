@@ -109,6 +109,37 @@ public sealed class NativeRdfSelectionTests : IDisposable
     }
 
     [Fact]
+    public async Task OpenTiaProjectAllowsStableInspectionAndStillDetectsChangedBytes()
+    {
+        var (project, first, _) = MakeSiblings();
+        using var tia = File.Open(project, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+        var verify = await VciSessionDocument.PinCompiledSelectionAsync(first, default);
+        var selected = await NativeRdfSelection.ProbeAsync(_adapter, first, default);
+        await verify(default);
+        await selected.VerifyUnchangedAsync(default);
+
+        // TIA can keep its handle open, so the timestamp alone cannot establish stability.
+        tia.WriteByte((byte)'X');
+        tia.Flush();
+        await Assert.ThrowsAsync<InvalidDataException>(() => verify(default));
+        await Assert.ThrowsAsync<InvalidDataException>(() => selected.VerifyUnchangedAsync(default));
+    }
+
+    [Fact]
+    public async Task ExclusiveProjectLockFailsWithARetryAndDoesNotSkipTheProject()
+    {
+        var (project, first, _) = MakeSiblings();
+        using (File.Open(project, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var failure = await Assert.ThrowsAsync<IOException>(() =>
+                NativeRdfSelection.ProbeAsync(_adapter, first, default)
+            );
+            Assert.Contains("retry", failure.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        await NativeRdfSelection.ProbeAsync(_adapter, first, default);
+    }
+
+    [Fact]
     public async Task FingerprintRejectsSourceChangesWithIdenticalSizeAndSavedTimestamp()
     {
         var (_, first, _) = MakeSiblings();

@@ -226,14 +226,7 @@ internal sealed class NativeRdfInputFingerprint(
             }
             var length = file.Length;
             var lastWrite = file.LastWriteTimeUtc;
-            using var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 64 * 1024,
-                useAsync: true
-            );
+            using var stream = OpenForFingerprint(path);
             if (length > remaining)
             {
                 throw new InvalidDataException(
@@ -251,6 +244,31 @@ internal sealed class NativeRdfInputFingerprint(
         }
         cancellationToken.ThrowIfCancellationRequested();
         return files;
+    }
+
+    private static FileStream OpenForFingerprint(string path)
+    {
+        // TIA holds the project file open for writing. Keep hashing it on every
+        // verification, without extending writer sharing to RDF or VCI sources.
+        var project = NativeRdfSelection.IsProjectFile(path);
+        try
+        {
+            return new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                project ? FileShare.ReadWrite : FileShare.Read,
+                bufferSize: 64 * 1024,
+                useAsync: true
+            );
+        }
+        catch (IOException ex) when (project && ex.HResult == unchecked((int)0x80070020))
+        {
+            throw new IOException(
+                "The TIA project file is locked. Wait for the operation to finish and retry.",
+                ex
+            );
+        }
     }
 
     internal static async Task<byte[]> DigestAsync(
