@@ -167,6 +167,8 @@ export interface RenderItem {
     definitionPath?: string;
     adaption?: unknown;
     interface: RawProperties;
+    /** Child property name to the containing faceplate's source property name. */
+    interfaceLinks?: Readonly<Record<string, string>>;
   };
   window?: { screenName: string; adaption?: unknown };
   raw: RawProperties;

@@ -81,9 +81,10 @@ internal static class RdfFaceplateMapper
         {
             elements.Add(item.ElementId, MapCompiledItem(item));
         }
+        var localTagParts = ProjectTagAliases(visual, faceplate.InterfaceData, elements, cancellationToken);
         foreach (var part in visual.Parts)
         {
-            var item = MapCompiledItem(part.Item);
+            var item = MapCompiledItem(part.Item, localTagParts.Contains(part.Item.ElementId));
             item.Add("property", part.ParentPropertyId);
             if (part.ParentPropertyName is { } name)
             {
@@ -146,7 +147,7 @@ internal static class RdfFaceplateMapper
         FaceplateDefinitionContract.Validate(definition);
         return definition;
 
-        Dictionary<string, object?> MapCompiledItem(RdfCompiledScreenItem item)
+        Dictionary<string, object?> MapCompiledItem(RdfCompiledScreenItem item, bool localTagPart = false)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var type = RdfFaceplatePropertyNames.ItemType(item.TypeId);
@@ -171,7 +172,10 @@ internal static class RdfFaceplateMapper
                 {
                     label = propertyName;
                 }
-                if (!properties.TryAdd(label, MapCompiledProperty(item.ElementId, property)))
+                var value = localTagPart
+                    ? MapCompiledValue(property.Value, MapReference, cancellationToken)
+                    : MapCompiledProperty(item.ElementId, property);
+                if (!properties.TryAdd(label, value))
                 {
                     throw new InvalidDataException($"Ambiguous compiled property {property.Id} on element {item.ElementId}.");
                 }
@@ -249,6 +253,58 @@ internal static class RdfFaceplateMapper
                 cancellationToken
             );
         }
+    }
+
+    // A named child interface part links a property on the child to a local tag on
+    // its owner. Keep its ChromID and also project the container alias used by VCI.
+    private static HashSet<uint> ProjectTagAliases(
+        RdfCompiledFaceplateVisual visual,
+        RdfFaceplateInterfaceData? data,
+        IReadOnlyDictionary<uint, Dictionary<string, object?>> elements,
+        CancellationToken cancellationToken
+    )
+    {
+        var projected = new HashSet<uint>();
+        if (!visual.Parts.Any(part => part.Item.TypeId == 4710))
+            return projected;
+
+        var parents = visual.Parts.Where(part => part.Item.TypeId == 900)
+            .ToDictionary(part => part.Item.ElementId);
+        var localTags = (data?.LocalTags ?? []).ToDictionary(tag => tag.ObjectId);
+        foreach (var part in visual.Parts.Where(part => part.Item.TypeId == 4710))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (
+                part.ParentPropertyId != 0
+                || string.IsNullOrWhiteSpace(part.ParentPropertyName)
+                || !parents.TryGetValue(part.ParentItemId, out var parent)
+                || parent is not { ParentPropertyId: 52, ParentPropertyName: null }
+                || !elements.TryGetValue(parent.ParentItemId, out var container)
+                || container["type"] is not "HmiFaceplateContainer"
+                || container["properties"] is not Dictionary<string, object?> properties
+                || properties.GetValueOrDefault("ContainedType") is not string
+            )
+                throw new InvalidDataException($"Invalid compiled tag interface owner on element {part.Item.ElementId}.");
+
+            if (
+                part.Item.Properties is not [{ Id: 76, OptionalName: null, Value: { Type: 26, Value: RdfFaceplateValue.Reference target } }]
+                || target.Id is not { Flags: 7, SystemId: uint.MaxValue, ObjectId: { } id, ElementId: 1, DetailId: null }
+                || !localTags.TryGetValue(id, out var tag)
+                || tag.Members is not null
+            )
+                throw new InvalidDataException($"Unresolved compiled tag interface on element {part.Item.ElementId}.");
+
+            if (!properties.TryGetValue(".CustomProperties", out var custom))
+            {
+                custom = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+                properties.Add(".CustomProperties", custom);
+            }
+            if (custom is not Dictionary<string, Dictionary<string, string>> aliases
+                || !aliases.TryAdd("." + part.ParentPropertyName, new() { ["Tag"] = tag.Name }))
+                throw new InvalidDataException($"Ambiguous compiled tag interface on element {part.Item.ElementId}.");
+            projected.Add(part.Item.ElementId);
+        }
+        return projected;
     }
 
     internal static object? MapReference(RdfCompiledId id)

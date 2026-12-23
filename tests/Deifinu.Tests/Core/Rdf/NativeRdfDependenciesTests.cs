@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Graphics;
 using Deifinu.Core.Vci;
@@ -224,6 +225,108 @@ public sealed class NativeRdfDependenciesTests
         var panel = legacy with { ResourceSystemId = 2 };
         Assert.Empty(NativeRdfDependencies.CheckCapture(entry, panel, null, [entry], out var targets, out _));
         Assert.Equal(FaceplateDependencyKind.TextList, Assert.Single(targets).Kind);
+    }
+
+    [Fact]
+    public void NestedContainerAcceptsNamedPropertyLinksAndResolvedLocalTagAliases()
+    {
+        Assert.Empty(CheckNestedInterfaces());
+    }
+
+    [Theory]
+    [InlineData("wrong-source-owner")]
+    [InlineData("missing-source")]
+    [InlineData("missing-target")]
+    [InlineData("duplicate-target")]
+    [InlineData("wrong-scalar-type")]
+    [InlineData("converted")]
+    [InlineData("other-part")]
+    [InlineData("nested-event")]
+    [InlineData("missing-tag")]
+    [InlineData("wrong-tag-type")]
+    [InlineData("external-tag")]
+    [InlineData("array-tag")]
+    public void NestedContainerRequiresExactInterfacesAndReplayableParts(string defect)
+    {
+        Assert.Contains(CheckNestedInterfaces(defect), issue => issue.Code == "required-faceplate-part");
+    }
+
+    private static IReadOnlyList<VciDiagnostic> CheckNestedInterfaces(string? defect = null)
+    {
+        var parent = JsonNode.Parse(
+            """
+            {
+              "type":"Outer","version":"1.0","compiledName":"Outer_V_1_0",
+              "interface":[{"$type":"VCS20FaceplateProperty","name":"PanelColor","typeSpecifier":"Color, 0x502","isArray":false}],
+              "localTags":[{"$type":"VCS20LocalSimpleTag","name":"Running","objectId":7,"dataType":"ChromDataType_Bool"}],
+              "faceplate":{"parts":[{"type":"HmiDynamicPropertyPart","property":52,"elementId":11}]},
+              "screenItems":[{
+                "type":"HmiFaceplateContainer","elementId":12,
+                "properties":{"ContainedType":"Inner_V_1_0",".CustomProperties":{".State":{"Tag":"Running"}}},
+                "parts":[{
+                  "type":"HmiDynamicPropertyPart","property":52,"elementId":13,
+                  "dynamics":{"Fill":{
+                    "dynamicType":"PropertyLinkDynamic","flags":1,"optionalName":{"name":"Fill"},
+                    "propertyLinkDynamic":{"sourceScreenItemElemtId":11,"sourcePropertyId":"_NAMED_PROPERTY_",
+                      "flags":1,"optionalName":{"name":"PanelColor"}},
+                    "valueConverter":null
+                  }},
+                  "parts":[{"type":"HmiTagInterfacePart","property":0,"propertyName":"State",
+                    "properties":{"Tag":{"$type":"ChromID","flags":7,"systemId":4294967295,"objectId":7,"elementId":1}}}]
+                }]
+              }]
+            }
+            """
+        )!;
+        var child = JsonNode.Parse(
+            """
+            {
+              "type":"Inner","version":"1.0","compiledName":"Inner_V_1_0",
+              "interface":[
+                {"$type":"VCS20FaceplateProperty","name":"Fill","typeSpecifier":"Color, 0x502","isArray":false},
+                {"$type":"VCS20FaceplateTagProperty","name":"State","tagPropertyType":"SimpleTag","tagType":"ChromDataType_Bool","localTagName":"Enabled","localTag":1}
+              ],
+              "localTags":[{"$type":"VCS20LocalSimpleTag","name":"Enabled","objectId":1,"dataType":"ChromDataType_Bool"}],
+              "screenItems":[]
+            }
+            """
+        )!;
+        var part = parent["screenItems"]![0]!["parts"]![0]!;
+        var binding = part["dynamics"]!["Fill"]!;
+        var targets = child["interface"]!.AsArray();
+        switch (defect)
+        {
+            case "wrong-source-owner": binding["propertyLinkDynamic"]!["sourceScreenItemElemtId"] = 12; break;
+            case "missing-source": parent["interface"]!.AsArray().Clear(); break;
+            case "missing-target": targets.RemoveAt(0); break;
+            case "duplicate-target": targets.Add(targets[0]!.DeepClone()); break;
+            case "wrong-scalar-type": targets[0]!["typeSpecifier"] = "DInt, 0x4"; break;
+            case "converted": binding["valueConverter"] = new JsonObject(); break;
+            case "other-part": part["property"] = 53; break;
+            case "nested-event": part["parts"]![0]!["events"] = new JsonObject(); break;
+            case "missing-tag": targets.RemoveAt(1); break;
+            case "wrong-tag-type": targets[1]!["tagType"] = "ChromDataType_Int"; break;
+            case "external-tag":
+                part.AsObject().Remove("dynamics");
+                part["parts"]![0]!["properties"]!["Tag"]!["systemId"] = 1;
+                break;
+            case "array-tag":
+                parent["localTags"]![0]!["dataType"] = "ChromDataType_BoolArray";
+                child["localTags"]![0]!["dataType"] = "ChromDataType_BoolArray";
+                targets[1]!["tagType"] = "ChromDataType_BoolArray";
+                break;
+        }
+        static FaceplateEntry Entry(string name, JsonNode definition) =>
+            Faceplate(name, "") with
+            {
+                Files = [new(FaceplateEntry.DefinitionPath, Encoding.UTF8.GetBytes(definition.ToJsonString()))],
+            };
+        var outer = Entry("Outer", parent);
+        var inner = Entry("Inner", child);
+        var export = new CompiledGraphicsExport(
+            Images(), [], new(0, 0, 0, 0, 0) { SavedContentId = "synthetic" }
+        ) { Lists = Lists() };
+        return NativeRdfDependencies.CheckCapture(outer, export, null, [outer, inner], out _, out _);
     }
 
     [Fact]

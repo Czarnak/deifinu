@@ -216,8 +216,9 @@ function retainScriptWrites(writes: RawProperties, former: RenderItem, item: Ren
 
 function faceplateScope(definition: RenderScreen, container: RenderItem, owner: RenderScreen,
   live?: { resolver: LiveResolver; address: ScenarioInstanceAddress; upstreamScope?: string | undefined;
-    instanceNamespace?: string | undefined }): FaceplateScope {
+    instanceNamespace?: string | undefined }, parent?: FaceplateScope): FaceplateScope {
   const { interfaceValues, aliases: tagAliases, dataTypes } = faceplateInterface(definition, container);
+  const links = container.faceplate?.interfaceLinks;
   if (live) {
     const store = live.resolver.store;
     const upstream = live.upstreamScope ?? store.screenScope(owner.sourcePath);
@@ -228,16 +229,33 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
     store.registerInstance(scope, definition.localTags ?? [], upstream, tagAliases,
       namespaced ? undefined : live.address, live.instanceNamespace);
     const input = bindingInput(container);
-    const read: ReadInterface = (name, onRead) => live.resolver.readInterface(input, upstream, name,
-      Object.hasOwn(interfaceValues, name) ? interfaceValues[name] : undefined, dataTypes.get(name), onRead);
+    const read: ReadInterface = (name, onRead) => {
+      // Forward the dependency callback so a change on the owning screen also
+      // invalidates a nested item that reads a linked interface property.
+      if (links && Object.hasOwn(links, name)) return parent?.read?.(links[name]!, onRead);
+      return live.resolver.readInterface(input, upstream, name,
+        Object.hasOwn(interfaceValues, name) ? interfaceValues[name] : undefined, dataTypes.get(name), onRead);
+    };
     return { interfaceValues, read, metadata: { tagScope: scope, snapshotProperties: () => snapshotInterface(definition, read) },
       tags: { localTags: definition.localTags ?? [], context: { sourcePath: owner.sourcePath, scope, tagAliases } } };
   }
-  if (!definition.localTags?.length || !Object.keys(tagAliases).length) return { interfaceValues };
-  return {
-    interfaceValues,
-    tags: { localTags: definition.localTags, context: { sourcePath: owner.sourcePath, tagAliases } },
-  };
+  const scope: FaceplateScope = { interfaceValues };
+  if (links) {
+    const values = new Map(Object.entries(interfaceValues));
+    for (const [target, source] of Object.entries(links)) {
+      const value = parent && Object.hasOwn(parent.interfaceValues, source) ? parent.interfaceValues[source] : undefined;
+      if (typeof value === "boolean" || typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) {
+        values.set(target, value);
+      } else values.delete(target);
+    }
+    scope.interfaceValues = Object.fromEntries(values);
+  }
+  if (definition.localTags?.length && Object.keys(tagAliases).length) {
+    const upstream = parent && { localTags: owner.localTags ?? [], ...(parent.tags && { context: parent.tags.context }) };
+    scope.tags = { localTags: definition.localTags,
+      context: { sourcePath: owner.sourcePath, tagAliases, ...(upstream && { upstream }) } };
+  }
+  return scope;
 }
 
 export function retirePopupTagScopes(store: TagStore, namespace: string): void {
@@ -501,7 +519,7 @@ export function buildViewScene(
           const nestedScope = item.kind === "faceplate" ? faceplateScope(embedded, item, owner, live && {
             resolver: live.resolver, address: { rootScreen: screen.sourcePath, route: nestedRoute }, upstreamScope: tagScope,
             instanceNamespace: live.instanceNamespace,
-          }) : undefined;
+          }, scope) : undefined;
           node.embed = {
             screen: embedded,
             nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], nestedRoute, id, descendants, nestedScope),

@@ -8,6 +8,89 @@ namespace Deifinu.Tests.Core.Rdf;
 public sealed class RdfFaceplateMapperTests
 {
     [Fact]
+    public void ProjectsNestedTagAliasesByParentLocalIdAndKeepsSourceReferences()
+    {
+        var faceplate = WithNestedTags();
+        var mapped = RdfFaceplateMapper.Map(
+            faceplate,
+            CancellationToken.None,
+            resolveReference: _ => throw new InvalidOperationException(),
+            addDiagnostic: message => throw new InvalidDataException(message),
+            resolveFaceplate: _ => "Child_V_1_0_0"
+        );
+
+        var container = mapped.GetProperty("screenItems")[0];
+        var aliases = container.GetProperty("properties").GetProperty(".CustomProperties");
+        Assert.Equal("Running", aliases.GetProperty(".Status").GetProperty("Tag").GetString());
+        Assert.Equal("Cycles", aliases.GetProperty(".Total").GetProperty("Tag").GetString());
+        var nested = container.GetProperty("parts")[0].GetProperty("parts")[0];
+        Assert.Equal("Status", nested.GetProperty("propertyName").GetString());
+        var tag = nested.GetProperty("properties").GetProperty("Tag");
+        using var expected = JsonDocument.Parse(
+            """{"$type":"ChromID","flags":7,"systemId":4294967295,"objectId":51,"elementId":1}"""
+        );
+        Assert.True(JsonElement.DeepEquals(expected.RootElement, tag));
+    }
+
+    [Theory]
+    [InlineData("foreign-system")]
+    [InlineData("missing-tag")]
+    [InlineData("unsupported-member")]
+    [InlineData("wrong-owner")]
+    [InlineData("wrong-parent-property")]
+    [InlineData("unexpected-label")]
+    [InlineData("duplicate-alias")]
+    [InlineData("missing-alias")]
+    [InlineData("reserved-property")]
+    public void RejectsUnprovenOrAmbiguousNestedTagAliases(string defect)
+    {
+        Assert.Throws<InvalidDataException>(() =>
+            RdfFaceplateMapper.Map(
+                WithNestedTags(defect),
+                CancellationToken.None,
+                resolveFaceplate: _ => "Child_V_1_0_0"
+            )
+        );
+    }
+
+    private static RdfFaceplate WithNestedTags(string? defect = null)
+    {
+        var reference = new RdfCompiledId(
+            7, defect == "foreign-system" ? 3u : uint.MaxValue,
+            defect == "missing-tag" ? 99u : 51u, defect == "unsupported-member" ? 2u : 1u, null
+        );
+        var properties = new List<RdfCompiledScreenProperty>
+        {
+            new(7049, new(26, new RdfFaceplateValue.Reference(new(3, 1, 21, null, null))), null),
+        };
+        if (defect == "reserved-property")
+            properties.Add(new(0, new(14, new RdfFaceplateValue.Text("invalid")), ".CustomProperties"));
+        return new("Wrapper", "1.0.0")
+        {
+            InterfaceData = new([], [], [
+                new(51, "Running", 1, true, 0, null),
+                new(52, "Cycles", 1, true, 0, null),
+            ]),
+            Visual = new(
+                [new(20001, 0, 0, []), new(100004, 0, 2, properties)],
+                [
+                    new(3, 0, defect == "missing-alias" ? null : "Status",
+                        new(4710, 0, 4, [
+                            new(76, new(26, new RdfFaceplateValue.Reference(reference)),
+                                defect == "unexpected-label" ? "Other" : null),
+                        ])),
+                    new(3, 0, defect == "duplicate-alias" ? "Status" : "Total",
+                        new(4710, 0, 5, [
+                            new(76, new(26, new RdfFaceplateValue.Reference(new(7, uint.MaxValue, 52, 1, null))), null),
+                        ])),
+                    new(defect == "wrong-owner" ? 0u : 2u, defect == "wrong-parent-property" ? 1u : 52u,
+                        null, new(900, 0, 3, [])),
+                ]
+            ),
+        };
+    }
+
+    [Fact]
     public void PreservesAuthorizationWithoutResolvingItAsGraphicsOrText()
     {
         var resources = EmptyResources();

@@ -30,7 +30,10 @@ export function normalizeContainer(
   props: RenderProperties, template: NonNullable<RenderItem["faceplate"]>,
 ): NonNullable<RenderItem["faceplate"]> {
   const type = props.take("ContainedType", stringValue, template.type, props.raw.ContainedType ?? template.type);
-  const reference = { type, adaption: adaption(props), interface: template.interface };
+  const reference = {
+    type, adaption: adaption(props), interface: template.interface,
+    ...(template.interfaceLinks && type === template.type && { interfaceLinks: template.interfaceLinks }),
+  };
   if (type !== template.type && template.definitionPath) {
     props.diagnostics.push({
       code: "faceplate-reference-changed", property: "ContainedType",
