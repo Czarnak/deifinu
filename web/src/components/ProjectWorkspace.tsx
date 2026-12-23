@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { entriesFromFileList, readBundle } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
 import { createNativeProject, pickNativeProject } from "../editor/nativeProject";
@@ -8,7 +8,8 @@ import { planProjectGlobalScriptEdit, planProjectInternalTagEdit } from "../edit
 import { rebaseProjectChanges } from "../editor/projectExternalChanges";
 import { planLiveProjectEdit } from "../editor/projectLiveEdits";
 import {
-  invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, type ProjectChange, type ProjectSnapshot,
+  invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, sameProjectFiles,
+  type ProjectChange, type ProjectSnapshot,
 } from "../editor/projectFiles";
 import {
   clearProjectRecovery, readProjectRecovery, writeProjectRecovery, type StoredProjectRecovery,
@@ -18,7 +19,14 @@ import {
 } from "../editor/projectStorage";
 import { planProjectScreenChange, type ProjectScreenCommand } from "../editor/projectScreens";
 import { planProjectScreenEdits, previewProjectScreenSeries } from "../editor/projectScreenEdits";
-import { recordAuthoredGlobalScript, recordAuthoredProjectScript } from "../editor/projectScripts";
+import { recordAuthoredGlobalScript } from "../editor/projectScripts";
+import type { OpenedBundle } from "../bundle";
+import { ScriptContext, ScriptDraftBook, type ScriptDraft, type ScriptWorkspace } from "../scriptEditing/drafts";
+import { ScriptExpansion, ScriptResolution, type Destination } from "../scriptEditing/ScriptDialogs";
+import { LanguageHost } from "../scriptEditing/LanguageTools";
+import { LanguageSession, type Location } from "../scriptEditing/languageSession";
+import { resourceJump, type ResourceJump } from "../scriptEditing/resourceNavigation";
+import { currentSeed, planSubmission } from "../scriptEditing/submission";
 import type { ScreenEditOperation } from "../editor/screenEdits";
 import { errorMessage } from "../errorMessage";
 import type { ScreenView } from "../generated/types";
@@ -75,7 +83,7 @@ interface OpenProject {
   selected: string | null;
   recovery: { state: "available" | "conflict"; draft: StoredProjectRecovery } | null;
   external?: ProjectRebase;
-  review?: { snapshot: ProjectSnapshot; conflicts: ProjectRebase["conflicts"] } | undefined;
+  review?: { snapshot: ProjectSnapshot; conflicts: ProjectRebase["conflicts"]; revision: number } | undefined;
 }
 
 async function rebaseUndo(current: OpenProject, next: ProjectSnapshot, rebased: ProjectRebase, choices?: ConflictChoices) {
@@ -123,6 +131,16 @@ async function preview(snapshot: ProjectSnapshot, changes?: readonly ProjectChan
 const editorWidth = "(min-width: 960px)";
 const emptyDraftViews = new Set<string>();
 
+function closeWarning(snapshot: ProjectSnapshot) {
+  if (snapshot.recoveryKey.startsWith("new:")) {
+    return "This new project cannot be recovered after closing. Check that you downloaded the latest ZIP. Close anyway?";
+  }
+  if (snapshot.recoveryKey.startsWith("portable:")) {
+    return "Close this project? Reopen the same original files in this browser to recover applied changes. Check your ZIP download first.";
+  }
+  return "Close this project with unsaved changes? The recovery copy of applied changes will be kept.";
+}
+
 function isEditorWide(): boolean {
   return window.matchMedia?.(editorWidth).matches ?? false;
 }
@@ -149,7 +167,23 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const [error, setError] = useState("");
   const [liveLink, setLiveLink] = useState<LiveLinkState>("off");
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
+  const [book] = useState(() => new ScriptDraftBook());
+  const [language] = useState(() => new LanguageSession(book));
+  const [resource, setResource] = useState<{ jump: ResourceJump; back: Location }>();
+  const languageBundle = project?.preview.status === "ready" ? project.preview.bundle : undefined;
+  useLayoutEffect(() => language.start(), [language]);
+  useLayoutEffect(() => language.update(languageBundle), [language, languageBundle]);
+  const [moduleKey, selectModule] = useState("");
+  const [expanded, setExpanded] = useState("");
+  const [destination, setDestination] = useState<Destination | null>(null);
+  const draftButton = useRef<HTMLButtonElement>(null);
+  const expandButton = useRef<HTMLElement | null>(null);
+  // Only subscribe the canvas to changes in the list of drafts, never to the script text.
+  const draftLabels = useSyncExternalStore(book.subscribe, book.pendingLabels);
+  const draftCount = draftLabels.length;
+  const hasSessions = useSyncExternalStore(book.subscribe, () => book.all().length > 0);
   const dirty = Boolean(project?.changes.length);
+  const unsaved = dirty || draftCount > 0;
   const blocked = busy || Boolean(project?.review);
   const zipRequired = !desktop && Boolean(project?.snapshot.save && project.changes.some(({ bytes }) => bytes === null));
 
@@ -157,14 +191,20 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   useEffect(() => { if (review) conflictHeading.current?.focus(); }, [review]);
 
   useEffect(() => {
-    if (desktop || !dirty) return;
+    if (!desktop) return;
+    void transport.request("host.editor.dirty", { drafts: draftLabels })
+      .catch((cause: unknown) => setError(errorMessage(cause)));
+  }, [desktop, transport, draftLabels]);
+
+  useEffect(() => {
+    if (desktop || !unsaved) return;
     function beforeUnload(event: BeforeUnloadEvent): void {
       event.preventDefault();
       event.returnValue = "";
     }
     window.addEventListener("beforeunload", beforeUnload);
     return () => window.removeEventListener("beforeunload", beforeUnload);
-  }, [desktop, dirty]);
+  }, [desktop, unsaved]);
 
   useEffect(() => {
     function releasePointer(event: PointerEvent): void {
@@ -180,7 +220,8 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
 
   function interacting(): boolean {
     const focused = document.activeElement;
-    return canvasPointer.current !== null || Boolean(focused && workspace.current?.contains(focused)
+    return canvasPointer.current !== null || Boolean(focused?.closest(".script-code, .script-dialog")) ||
+      Boolean(focused && workspace.current?.contains(focused)
       && focused.matches("textarea, select, [contenteditable=true], input:not([type=button],[type=checkbox],[type=radio],[type=submit])"));
   }
 
@@ -260,7 +301,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     if (desktop) await transport.request("host.editor.dirty", { dirty: value });
   }
 
-  function run(action: () => Promise<void>): void {
+  function run(action: () => Promise<unknown>): void {
     if (active.current) return;
     active.current = true;
     operationRevision.current++;
@@ -304,9 +345,12 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     selected: string | null,
     undo: readonly UndoEntry[],
     onPublished?: (preview: ProjectPreview) => void,
-  ): Promise<void> {
+    beforeCommit?: (candidate: OpenedBundle) => Promise<void>,
+  ): Promise<OpenProject> {
     const rendered = await preview(current.snapshot, changes);
     if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
+    if (rendered.status !== "ready") throw new Error("The project preview is unavailable. Your changes are intact.");
+    await beforeCommit?.(rendered.bundle);
     let draftId: string | null = null;
     if (changes.length > 0) {
       const reserveCloseWarning = current.draftId === null;
@@ -325,22 +369,25 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       await setNativeDirty(false);
     }
     onPublished?.(rendered);
-    setProject({ ...current, changes, draftId, preview: rendered, selected, undo });
+    const updated = { ...current, changes, draftId, preview: rendered, selected, undo };
+    setProject(updated);
+    return updated;
   }
 
   async function applyEdit(current: OpenProject, edits: readonly ProjectChange[], selected = current.selected,
-    onPublished?: (preview: ProjectPreview) => void): Promise<void> {
-    if (!edits.length) return;
+    onPublished?: (preview: ProjectPreview) => void, beforeCommit?: (candidate: OpenedBundle) => Promise<void>): Promise<OpenProject> {
+    if (!edits.length) return current;
     const changes = await mergeProjectChanges(current.snapshot, current.changes, edits);
     const inverse = await invertProjectChanges(current.snapshot, current.changes, edits);
     const undo = [...current.undo.slice(-49), { changes: inverse, selected: current.selected }];
-    await publishChanges(current, changes, selected, undo, onPublished);
+    return publishChanges(current, changes, selected, undo, onPublished, beforeCommit);
   }
 
-  async function applyExternal(current: OpenProject, next: ProjectSnapshot, choices?: ConflictChoices): Promise<void> {
+  async function applyExternal(current: OpenProject, next: ProjectSnapshot, choices?: ConflictChoices): Promise<OpenProject | undefined> {
     const rebased = await rebaseProjectChanges(current.snapshot, next, current.changes, choices);
     if (rebased.conflicts.length) {
-      setProject({ ...current, review: { snapshot: next, conflicts: rebased.conflicts } });
+      setProject({ ...current, review: { snapshot: next, conflicts: rebased.conflicts, revision: operationRevision.current } });
+      if (current.review && !choices) setMessage("The files changed again. Review the latest versions before continuing.");
       return;
     }
     const rendered = await preview(next, rebased.changes);
@@ -367,6 +414,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       setMessage("The project changed again. Checking the latest disk version.");
       return;
     }
+    let updated: OpenProject;
     try {
       if (!rebased.changes.length && draftId) {
         await clearProjectRecovery(snapshot.recoveryKey, draftId);
@@ -376,11 +424,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     } finally {
       // The desktop has accepted this version. Stay on that session even if recovery storage reports an error.
       if (panel === "export") setPanel("edit");
-      setProject({ ...current, snapshot, changes: rebased.changes, draftId, preview: rendered, undo, external: rebased, review: undefined });
+      updated = { ...current, snapshot, changes: rebased.changes, draftId, preview: rendered, undo, external: rebased, review: undefined };
+      setProject(updated);
     }
     setMessage(undo.length < current.undo.length
       ? "Agent changes loaded. Some earlier undo steps overlap the disk changes."
       : "Agent changes loaded.");
+    return updated;
   }
 
   function resolveExternal(event: FormEvent<HTMLFormElement>, current: OpenProject): void {
@@ -395,8 +445,12 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       choices.set(conflict.id, value);
     }
     run(async () => {
-      const latest = await current.snapshot.reload?.() ?? snapshot;
-      await applyExternal(current, latest, latest.nativeSessionId === snapshot.nativeSessionId ? choices : undefined);
+      const latest = current.snapshot.checkFresh ? await current.snapshot.checkFresh() : await current.snapshot.reload?.();
+      if (!latest) {
+        setProject({ ...current, review: undefined });
+        return;
+      }
+      await applyExternal(current, latest, sameProjectFiles(latest, snapshot) ? choices : undefined);
     });
   }
 
@@ -420,17 +474,12 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
 
   function editScreen(
     current: OpenProject, screen: ScreenView, viewPath: string, operations: readonly ScreenEditOperation[],
-    onDone?: () => void, authoredInPanel = false,
+    onDone?: () => void,
   ): void {
     run(async () => {
       const bundle = current.preview.status === "ready" ? current.preview.bundle : undefined;
       const edits = await planProjectScreenEdits(projectEntries(current.snapshot, current.changes), screen, viewPath, operations, bundle);
-      await applyEdit(current, edits, viewPath, (rendered) => {
-        if (authoredInPanel && bundle && rendered.status === "ready" && operations.length === 1) {
-          recordAuthoredProjectScript(current.snapshot.recoveryKey, screen.sourcePath, operations[0]!,
-            bundle.scriptCatalog, rendered.bundle.scriptCatalog);
-        }
-      });
+      await applyEdit(current, edits, viewPath);
       onDone?.();
     });
   }
@@ -439,11 +488,17 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     done: (notices: readonly { message: string; path?: string }[]) => void,
   ): void {
     run(async () => {
+      if (book.dirty().length) throw new Error("Resolve unapplied scripts before changing module references.");
+      if (await freshProject(current) !== current) throw new Error("Files changed on disk. Review them before retrying this action.");
       const before = current.preview.status === "ready" ? current.preview.bundle.scriptCatalog : undefined;
       const result = await planProjectGlobalScriptEdit(projectEntries(current.snapshot, current.changes), operation);
       await applyEdit(current, result.edits, current.selected, (rendered) => {
         if (before && rendered.status === "ready" && operation.op !== "deleteGlobalScript") {
           recordAuthoredGlobalScript(current.snapshot.recoveryKey, result.sources, before, rendered.bundle.scriptCatalog, operation);
+        }
+      }, async () => {
+        if (await current.snapshot.checkFresh?.() || book.dirty().length) {
+          throw new Error("The project changed. Review the current scripts before retrying this action.");
         }
       });
       done(result.diagnostics);
@@ -497,30 +552,164 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     });
   }
 
-  function save(current: OpenProject): void {
-    run(async () => {
-      const snapshot = await current.snapshot.save?.(current.changes);
-      if (!snapshot) return;
-      const rendered = await preview(snapshot);
-      if (panel === "export") setPanel("edit");
-      setProject({ ...current, snapshot, changes: [], draftId: null, preview: rendered, recovery: null });
-      setMessage("Project saved.");
-      if (current.draftId) {
-        await setNativeDirty(false);
-        await clearProjectRecovery(snapshot.recoveryKey, current.draftId);
+  async function freshProject(current: OpenProject): Promise<OpenProject> {
+    const disk = await current.snapshot.checkFresh?.();
+    if (!disk) return current;
+    const updated = await applyExternal(current, disk);
+    if (!updated) throw new Error("Return to the workspace to review the disk changes. Your script is still in memory.");
+    return updated;
+  }
+
+  async function submitScript(current: OpenProject, submitted: ScriptDraft, replacement?: ScreenEditOperation) {
+    try {
+      const base = await freshProject(current);
+      if (base.preview.status !== "ready") throw new Error("The project could not be read.");
+      const bundle = base.preview.bundle;
+      const seed = await currentSeed(base, bundle, submitted);
+      const removal = replacement?.op === "setEvent" && replacement.action === null;
+      if ((seed.readOnly && !removal) || seed.version !== submitted.version || submitted.conflict) {
+        book.open(seed);
+        throw new Error("The script or its binding changed. Compare the current source with your draft before applying.");
       }
+      book.assertCreateAvailable(submitted);
+      const plan = await planSubmission(base, bundle, submitted, replacement);
+      const updated = await applyEdit(base, plan.changes, base.selected, undefined, async candidate => {
+        plan.validatePreview?.(candidate);
+        // Planning and rebuilding the preview can outlive the version checked at Ctrl+Enter.
+        if (await base.snapshot.checkFresh?.()) {
+          throw new Error("The project changed while checking this edit. Your draft is intact. Retry to review the changes.");
+        }
+        book.assertCreateAvailable(submitted);
+      });
+      if (updated.preview.status !== "ready") throw new Error("The project could not be read.");
+      const accepted = book.accept(submitted, plan.published(updated.preview.bundle), plan.message);
+      if (submitted.target.kind === "new") {
+        selectModule(key => key === submitted.id || key === "" ? accepted.id : key);
+      }
+      return updated;
+    } catch (cause) {
+      book.fail(submitted, errorMessage(cause));
+      // The active draft or the resolver owns the error. A second workspace alert
+      // would outlive the failed revision when the engineer continues typing.
+      return null;
+    }
+  }
+
+  function collapse() {
+    setExpanded("");
+    const previous = expandButton.current;
+    requestAnimationFrame(() => {
+      if (previous?.isConnected) previous.focus();
+      if (!previous?.isConnected || document.activeElement !== previous) draftButton.current?.focus();
     });
   }
 
-  function closeProject(action: () => void): void {
-    if (dirty && !window.confirm("Close this project with unsaved changes? The recovery copy will be kept.")) return;
+  function showDraft(draft: ScriptDraft) {
+    setDestination(null);
+    if (draft.target.kind === "new" || draft.target.kind === "global") {
+      setExpanded("");
+      selectModule(draft.id);
+      setPanel("scripts");
+    } else {
+      expandButton.current = draftButton.current;
+      setExpanded(draft.id);
+    }
+  }
+
+  function openDocument(id: string) {
+    setResource(undefined);
+    const draft = book.get(id);
+    if (draft) showDraft(draft);
+    else {
+      setExpanded("");
+      selectModule(id);
+      setPanel("scripts");
+    }
+  }
+
+  function discardScript(draft: ScriptDraft, confirm = true) {
+    if (confirm && draft.dirty && !window.confirm(`Discard your unapplied edits to ${draft.label}?`)) return;
+    if (draft.target.kind === "new" && moduleKey === draft.id) selectModule("");
+    book.discard(draft.id);
+  }
+
+  async function save(current: OpenProject) {
+    const snapshot = await current.snapshot.save?.(current.changes);
+    if (!snapshot) throw new Error("This project needs to be downloaded as a ZIP.");
+    const rendered = await preview(snapshot);
+    if (panel === "export") setPanel("edit");
+    setProject({ ...current, snapshot, changes: [], draftId: null, preview: rendered, recovery: null });
+    setMessage("Project saved.");
+    if (current.draftId) {
+      await setNativeDirty(false);
+      await clearProjectRecovery(snapshot.recoveryKey, current.draftId);
+    }
+  }
+
+  function finish(target: Destination, action?: "discard" | "apply") {
+    if (target === "list" || busy) return;
+    const pending = book.dirty();
+    if (pending.length && !action) {
+      setError("");
+      setDestination(target);
+      return;
+    }
+    if (action === "discard" && !window.confirm("Discard all listed script drafts? This cannot be undone.")) return;
     run(async () => {
-      await project?.snapshot.close?.();
-      setLiveLink("off");
-      if (dirty) await setNativeDirty(false);
-      action();
+      let current = project;
+      if (action === "apply" && current) {
+        for (const draft of pending) {
+          if (draft.revision !== book.get(draft.id)?.revision) throw new Error("A draft changed. Review the latest edits.");
+          const updated = await submitScript(current, draft);
+          if (!updated) return;
+          current = updated;
+        }
+        if (book.dirty().length) throw new Error("There are newer edits. Resolve them before continuing.");
+      }
+      if (target === "close" || target === "back") {
+        if (current?.changes.length && !window.confirm(closeWarning(current.snapshot))) return;
+        await current?.snapshot.close?.();
+        if (desktop) await transport.request("host.editor.dirty", { dirty: false, drafts: [] });
+        setLiveLink("off");
+        setExpanded("");
+        selectModule("");
+        setProject(null);
+        book.reset();
+        if (target === "back") onBack();
+      } else if (current) {
+        if (target === "zip") {
+          const name = current.preview.status === "ready" ? current.preview.bundle.manifest.name : current.snapshot.name;
+          await downloadProjectZip({ ...current.snapshot, name }, current.changes);
+          setMessage("ZIP download requested. Check your downloads before closing.");
+        } else {
+          await save(current);
+        }
+        if (action === "discard") {
+          for (const draft of pending) {
+            if (book.get(draft.id)?.revision === draft.revision) discardScript(draft, false);
+          }
+        }
+      }
+      setDestination(null);
     });
   }
+
+  const scripts: ScriptWorkspace = {
+    book, busy: blocked, selected: moduleKey, select: selectModule, expanded,
+    expand(id) {
+      expandButton.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setExpanded(id);
+    },
+    apply(draft, replacement) {
+      if (!blocked && project && !project.recovery) run(() => submitScript(project, draft, replacement));
+    },
+    discard: draft => { if (!busy) discardScript(draft); },
+    save() {
+      if (!blocked && project && !project.recovery && !destination) {
+        finish(project.snapshot.save && !zipRequired ? "save" : "zip");
+      }
+    },
+  };
 
   function changeLiveLink(state: LiveLinkState): void {
     run(async () => {
@@ -533,10 +722,28 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const projectName = project?.preview.status === "ready" ? project.preview.bundle.manifest.name : project?.snapshot.name;
 
   return (
+    <LanguageHost.Provider value={{ session: language, open: openDocument, openResource(draft, target, back) {
+      if (!languageBundle || !project || blocked) return false;
+      const jump = resourceJump(languageBundle, draft, target);
+      if (!jump || (jump.panel === "edit" && !editorWide)) return false;
+      setExpanded("");
+      setPanel(jump.panel);
+      if (jump.viewPath) setProject({ ...project, selected: jump.viewPath });
+      setResource({ jump, back });
+      return true;
+    } }}>
+    <ScriptContext.Provider value={scripts}>
     <section ref={workspace} aria-labelledby="editor-heading" className="project-workspace" onPointerDownCapture={(event) => {
       if (event.target instanceof Element && event.target.closest(".project-canvas")) canvasPointer.current = event.pointerId;
     }} onKeyDown={(event) => {
-      if (!project || blocked || (!event.ctrlKey && !event.metaKey) || event.shiftKey || event.key.toLowerCase() !== "z" ||
+      if (!project || event.defaultPrevented || (!event.ctrlKey && !event.metaKey) || event.shiftKey) return;
+      if (event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        scripts.save();
+        return;
+      }
+      if (blocked || event.key.toLowerCase() !== "z" ||
+          (event.target instanceof Element && event.target.closest(".script-code, .script-dialog, [contenteditable=true]")) ||
           event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       if (project.undo.length) {
         event.preventDefault();
@@ -545,12 +752,23 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     }}>
       <div className="project-studio-bar">
         <div className="project-studio-bar__left">
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => closeProject(onBack)}>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => finish("back")}>
             <ArrowLeftIcon size={14} />
             Back to viewer
           </button>
           <h2 id="editor-heading">{project ? projectName : "Screen editor"}</h2>
+          {resource && book.get(resource.back.id) && <button type="button" className="btn-secondary"
+            disabled={busy} onClick={() => {
+              language.reveal(resource.back);
+              openDocument(resource.back.id);
+            }}>Back to script</button>}
           {project && dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
+          {project && hasSessions && (
+            <button type="button" ref={draftButton} className="btn-secondary" disabled={busy}
+              title="Review scripts held in memory" onClick={() => { setError(""); setDestination("list"); }}>
+              Script drafts ({draftCount})
+            </button>
+          )}
         </div>
         {project && (
           <>
@@ -604,7 +822,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
                 </button>
               )}
               {project.snapshot.save && (
-                <button type="button" disabled={blocked || zipRequired || Boolean(project.recovery)} onClick={() => save(project)}>
+                <button type="button" disabled={blocked || zipRequired || Boolean(project.recovery)} onClick={() => finish("save")}>
                   <SaveIcon size={14} />
                   Save project
                 </button>
@@ -622,15 +840,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
                 </>
               ))}
               {!desktop && (
-                <button type="button" className="btn-secondary" disabled={busy} onClick={() => run(() => downloadProjectZip({
-                  ...project.snapshot,
-                  name: projectName ?? project.snapshot.name,
-                }, project.changes))}>
+                <button type="button" className="btn-secondary" disabled={blocked || Boolean(project.recovery)}
+                  onClick={() => finish("zip")}>
                   <DownloadIcon size={14} />
                   Download project ZIP
                 </button>
               )}
-              <button type="button" className="btn-ghost" disabled={busy} onClick={() => closeProject(() => setProject(null))}>
+              <button type="button" className="btn-ghost" disabled={busy} onClick={() => finish("close")}>
                 Close project
               </button>
             </div>
@@ -640,9 +856,9 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       {project ? (
         <>
           {project.review && (
-            <form key={project.review.snapshot.nativeSessionId} className="project-recovery" aria-labelledby="agent-conflict-heading"
+            <form key={project.review.revision} className="project-recovery" aria-labelledby="agent-conflict-heading"
               onSubmit={(event) => resolveExternal(event, project)}>
-              <h3 ref={conflictHeading} id="agent-conflict-heading" tabIndex={-1}>Resolve agent changes</h3>
+              <h3 ref={conflictHeading} id="agent-conflict-heading" tabIndex={-1}>Resolve changes on disk</h3>
               <p>Choose which version to keep for each conflict.</p>
               {project.review.conflicts.map(({ id, label }, index) => (
                 <fieldset key={id} disabled={busy}>
@@ -661,6 +877,9 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             </details>
           )}
           {zipRequired && <p role="status">Download the project ZIP to keep these renames or deletions.</p>}
+          {!project.snapshot.checkFresh && hasSessions && (panel === "edit" || panel === "scripts") && (
+            <p className="muted project-snapshot-note">This project is a snapshot. Changes to the original files cannot be detected.</p>
+          )}
           {editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery && !project.review && (
             <details className="project-name-settings">
               <summary>Project settings</summary>
@@ -687,20 +906,19 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             <ProjectGlobalScripts snapshot={project.snapshot} changes={project.changes} busy={blocked}
               onApply={(operation, done) => editGlobalScript(project, operation, done)} />
           ) : panel === "tags" && project.preview.status === "ready" && !project.recovery ? (
-            <ProjectInternalTags snapshot={project.snapshot} changes={project.changes} busy={blocked}
+            <ProjectInternalTags resourceJump={resource?.jump} snapshot={project.snapshot} changes={project.changes} busy={blocked}
               onApply={(operation, done) => editInternalTags(project, operation, done)} />
           ) : panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectProblems bundle={project.preview.bundle} />
           ) : panel === "export" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectImportPanel transport={transport} bundle={project.preview.bundle} snapshot={project.snapshot}
-              unsaved={dirty} busy={blocked} run={run} />
+              unsaved={unsaved} busy={blocked} run={run} />
           ) : editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery ? (
-            <ProjectScreenEditor bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
+            <ProjectScreenEditor resourceJump={resource?.jump} bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
               selected={project.selected} disabled={blocked} external={project.external?.external}
               onSelect={(selected) => setProject({ ...project, selected })}
               onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
               onEdit={({ screen, viewPath }, operations, onDone) => editScreen(project, screen, viewPath, operations, onDone)}
-              onScriptEdit={({ screen, viewPath }, operations) => editScreen(project, screen, viewPath, operations, undefined, true)}
               onPreviewSeries={({ screen, viewPath }, operation) => previewProjectScreenSeries(
                 projectEntries(project.snapshot, project.changes), screen, viewPath, operation,
                 project.preview.status === "ready" ? project.preview.bundle : undefined)} />
@@ -756,6 +974,15 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       )}
       {error && <p className="alert" role="alert">{error}</p>}
       <p className="muted" role="status">{busy ? "Working…" : message}</p>
+      {expanded && project?.preview.status === "ready" && (
+        <ScriptExpansion bundle={project.preview.bundle} onCollapse={collapse} status={message} error={error} />
+      )}
+      {destination && <ScriptResolution destination={destination} applied={dirty} error={error}
+        newProject={Boolean(project?.snapshot.recoveryKey.startsWith("new:"))}
+        onDismiss={() => { if (!busy) setDestination(null); }} onEdit={showDraft}
+        onContinue={action => finish(destination, action)} />}
     </section>
+    </ScriptContext.Provider>
+    </LanguageHost.Provider>
   );
 }

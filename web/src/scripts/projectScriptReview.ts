@@ -1,3 +1,4 @@
+import { appliedGlobals } from "./appliedScriptModules";
 import type { ScriptCatalog, ScriptDynamization, ScriptEvent, ScriptTrigger } from "./scriptCatalog";
 import { desktopScriptTrustStore, hashScriptModules, type ScriptTrustStore } from "./scriptTrust";
 
@@ -94,11 +95,12 @@ function entriesFor(catalog: ScriptCatalog): ReviewEntry[] {
     });
   }
 
-  if (catalog.globals.size) {
+  const globals = appliedGlobals(catalog);
+  if (globals.length) {
     entries.push({
       identity: ["global imports"],
       path: "Global script imports",
-      source: JSON.stringify(canonicalRows([...catalog.globals].map(([alias, module]) => ({
+      source: JSON.stringify(canonicalRows(globals.map(([alias, module]) => ({
         alias, moduleId: module.id,
       }))), null, 2),
     });

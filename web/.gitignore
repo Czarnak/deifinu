@@ -2,5 +2,6 @@
 src/generated/
 node_modules/
 dist/
+dist-editor-lab/
 coverage/
 *.tsbuildinfo

@@ -145,7 +145,8 @@ export function editProjectContent(request: ProjectContentRequest) {
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
-  return { changes, diagnostics, eventImports: Object.fromEntries(eventImports) };
+  return { changes, diagnostics, eventImports: Object.fromEntries(eventImports),
+    ...(scripts.movedFrom && { movedFrom: scripts.movedFrom }) };
 }
 
 export function verifyScreenJson(input: string): string {

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Deifinu.App;
 using Deifinu.App.Bridge;
 using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
@@ -45,6 +46,75 @@ public sealed class EditorProjectBridgeTests : IDisposable
         Assert.Equal(HostRestartBlocker.None, allowed.Blocker);
         Assert.False(Call(host, method, new { dirty = true }).Ok);
         Assert.False(host.HasUnsavedEditorChanges);
+    }
+
+    [Fact]
+    public async Task ScriptDraftsGuardCloseRestartAndImportIndependentlyOfRecovery()
+    {
+        using var host = Host();
+        const string method = "host.editor.dirty";
+        string[] labels = ["HMI_1 / Run / Tapped", "HMI_1 / MotorControl"];
+        Assert.True(Call(host, method, new { drafts = labels }).Ok);
+        Assert.True(host.HasUnsavedEditorChanges);
+        Assert.False(host.EditorChanges.Applied);
+        Assert.Contains("cannot be recovered", host.EditorChanges.CloseWarning);
+        Assert.DoesNotContain("recovery copy", host.EditorChanges.CloseWarning);
+        Assert.All(labels, label => Assert.Contains(label, host.EditorChanges.RestartWarning));
+        Assert.Equal(HostRestartBlocker.EditorUnsaved, (await host.TryReserveRestartAsync(default)).Blocker);
+        foreach (var import in new[] { "host.editor.pickImportTarget", "host.editor.reviewDirectImport" })
+        {
+            var result = Call(host, import);
+            Assert.Equal("editor_project_unsaved", result.Error?.Code);
+            Assert.Contains("script drafts", result.Error!.Message);
+        }
+
+        // A recovery reservation and its rollback (or the final project undo) leave the scripts intact.
+        Assert.True(Call(host, method, new { dirty = true }).Ok);
+        Assert.Contains("recovery copy", host.EditorChanges.CloseWarning);
+        Assert.Contains("cannot be recovered", host.EditorChanges.CloseWarning);
+        Assert.True(Call(host, method, new { dirty = false }).Ok);
+        Assert.True(host.HasUnsavedEditorChanges);
+        Assert.Equal(labels, host.EditorChanges.Drafts);
+        Assert.True(Call(host, method, new { drafts = Array.Empty<string>() }).Ok);
+        Assert.False(host.HasUnsavedEditorChanges);
+
+        // Applying the last script or discarding a draft cannot clear an applied change.
+        Assert.True(Call(host, method, new { dirty = true, drafts = labels }).Ok);
+        Assert.True(Call(host, method, new { drafts = Array.Empty<string>() }).Ok);
+        Assert.True(host.HasUnsavedEditorChanges);
+        Assert.Equal(DesktopText.Get("EditorCloseUnsaved"), host.EditorChanges.CloseWarning);
+        Assert.True(Call(host, method, new { dirty = false }).Ok);
+        var allowed = await host.TryReserveRestartAsync(default);
+        using var reservation = allowed.Reservation;
+        Assert.NotNull(reservation);
+        Assert.False(Call(host, method, new { drafts = labels }).Ok);
+    }
+
+    [Fact]
+    public void InvalidOrForeignScriptDraftReportsCannotClearProtection()
+    {
+        using var host = Host();
+        const string method = "host.editor.dirty";
+        Assert.True(Call(host, method, new { dirty = true, drafts = new[] { "A\nB\0C" } }).Ok);
+        Assert.False(Call(host, method, new { }).Ok);
+        Assert.False(Call(host, method, new { dirty = false, drafts = true }).Ok);
+        Assert.False(Call(host, method, new { dirty = false, drafts = new[] { 1 } }).Ok);
+        Assert.False(Call(host, method, new { dirty = 1, drafts = Array.Empty<string>() }).Ok);
+        var request = RpcRequest.Create("editor", method, new { dirty = false, drafts = Array.Empty<string>() });
+        Assert.Null(host.Handle("https://example.test", ProtocolJson.SerializeLine(request)));
+        Assert.True(host.EditorChanges.Applied);
+        Assert.Equal("A B C", Assert.Single(host.EditorChanges.Drafts));
+    }
+
+    [Fact]
+    public void OnlyDraftReportsRunSynchronouslyOnTheDispatcher()
+    {
+        const string method = "host.editor.dirty";
+        var update = RpcRequest.Create("editor", method, new { drafts = new[] { "Module" } });
+        var other = RpcRequest.Create("editor", "host.editor.save", new { content = method });
+        Assert.True(HostBridge.IsEditorChangeReport(ProtocolJson.SerializeLine(update)));
+        Assert.False(HostBridge.IsEditorChangeReport(ProtocolJson.SerializeLine(other)));
+        Assert.False(HostBridge.IsEditorChangeReport("{\"method\":\"host.editor.dirty\","));
     }
 
     [Fact]
@@ -231,6 +301,31 @@ public sealed class EditorProjectBridgeTests : IDisposable
         Assert.Equal("project_changed", declined.Error?.Code);
         Assert.Equal("Draft", EditorProject.Open(Project).Name);
         Assert.Equal(after, File.ReadAllBytes(source));
+    }
+
+    [Fact]
+    public void ScriptSubmissionChecksDiskEvenWhenTheWatcherIsQuietOrDebouncing()
+    {
+        using var host = Host();
+        var opened = Descriptor(Call(host, "host.editor.create"));
+        var sessionId = opened.GetProperty("sessionId").GetString();
+        const string method = "host.editor.reload";
+        var check = new { sessionId, force = true };
+        Assert.False(Call(host, method, new { sessionId, force = "true" }).Ok);
+        Assert.Equal(JsonValueKind.Null, Descriptor(Call(host, method, check)).ValueKind);
+        using (var competing = EditorProjectTransaction.Open(Project))
+        {
+            Assert.Equal("editor_reload_stale", Call(host, method, check).Error?.Code);
+            var before = File.ReadAllBytes(Path.Combine(Project, "bundle.json"));
+            var after = Convert.FromBase64String(ManifestNamed("External"));
+            competing.Commit([new("bundle.json", before, after)]);
+        }
+        var candidate = Descriptor(Call(host, method, check));
+        Assert.Equal("External", candidate.GetProperty("name").GetString());
+        var candidateId = candidate.GetProperty("sessionId").GetString();
+        Assert.NotEqual(sessionId, candidateId);
+        Assert.Equal(candidateId, Descriptor(Call(host, method, check)).GetProperty("sessionId").GetString());
+        Assert.True(Call(host, "host.editor.acceptReload", new { sessionId = candidateId }).Ok);
     }
 
     [Fact]

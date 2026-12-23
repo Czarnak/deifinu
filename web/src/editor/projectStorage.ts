@@ -1,6 +1,8 @@
 import type { BundleEntry } from "../bundle/types";
 import { isProjectPath, isTransientProjectPath, readProjectDirectory, saveProjectDirectory } from "./projectDirectory";
-import { projectEntries, projectVersion, type ProjectChange, type ProjectFile, type ProjectSnapshot } from "./projectFiles";
+import {
+  projectEntries, projectVersion, sameProjectFiles, type ProjectChange, type ProjectFile, type ProjectSnapshot,
+} from "./projectFiles";
 import { directoryRecoveryKey } from "./projectRecovery";
 import { createProjectZip } from "./projectZip";
 
@@ -47,8 +49,27 @@ export async function pickBrowserProject(): Promise<ProjectSnapshot | null> {
   const name = await projectName(files);
   const key = await directoryRecoveryKey(directory);
   function snapshot(currentName: string, entries: readonly ProjectFile[]): ProjectSnapshot {
+    const current = { name: currentName, recoveryKey: key, files: entries };
     return {
-      name: currentName, recoveryKey: key, files: entries,
+      ...current,
+      async checkFresh() {
+        const files = await readProjectDirectory(directory);
+        const candidate = { name: await projectName(files), recoveryKey: key, files };
+        if (sameProjectFiles(current, candidate)) return null;
+        return {
+          ...candidate,
+          async acceptReload() {
+            // Conflict resolution and rebuilding the preview can outlive the version the user reviewed.
+            const latest = await readProjectDirectory(directory);
+            if (!sameProjectFiles(candidate, { ...candidate, files: latest })) {
+              throw Object.assign(new Error("The project changed again. Check the latest disk version."), {
+                code: "editor_reload_stale",
+              });
+            }
+            return snapshot(candidate.name, latest);
+          },
+        };
+      },
       async save(changes) {
         const saved = await saveProjectDirectory(directory, key, entries, changes);
         return snapshot(await projectName(saved), saved);

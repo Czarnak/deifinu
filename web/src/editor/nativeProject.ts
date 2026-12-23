@@ -32,6 +32,12 @@ function snapshot(
   cachedFiles?: ProjectSnapshot["files"],
 ): ProjectSnapshot {
   const { sessionId, recoveryKey, name, files } = project;
+  async function reload(force: boolean): Promise<ProjectSnapshot | null> {
+    const { project: latest } = await transport.request<NativeProjectResponse>("host.editor.reload", {
+      sessionId, ...(force && { force }),
+    });
+    return latest && snapshot(transport, latest, true);
+  }
   const projectFiles = cachedFiles ?? files.map((file) => {
     let bytes: Promise<Uint8Array<ArrayBuffer>> | undefined;
     return {
@@ -67,10 +73,8 @@ function snapshot(
         if (!saved) throw new Error("The desktop app did not return the saved project.");
         return snapshot(transport, saved);
       },
-      reload: async () => {
-        const { project: latest } = await transport.request<NativeProjectResponse>("host.editor.reload", { sessionId });
-        return latest && snapshot(transport, latest, true);
-      },
+      reload: () => reload(false),
+      checkFresh: () => reload(true),
       close: async () => {
         await transport.request("host.editor.close", { sessionId });
       },

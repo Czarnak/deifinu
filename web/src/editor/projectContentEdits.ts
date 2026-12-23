@@ -1,11 +1,12 @@
 import type { BundleEntry } from "../bundle";
 import type { Bundle } from "../generated/types";
 import { editProjectContent } from "./cliBridge";
-import { editGlobalScripts, globalScriptInventory, type GlobalScriptOperation } from "./globalScriptEdits";
+import { deviceOf, editGlobalScripts, globalScriptInventory, type GlobalScriptOperation } from "./globalScriptEdits";
 import { editInternalTags, type InternalTagOperation } from "./internalTagEdits";
 import type { ProjectChange } from "./projectFiles";
 import { projectManifestPath, projectMetadataPath, projectSourcePrefix, ProjectScreenError } from "./projectScreenLifecycle";
 import { entryBytes, withOriginalEncoding } from "./projectScreens";
+import { MAX_VCI_SOURCE_BYTES } from "./sourceBytes";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const maximumBatchSourceBytes = 64 * 1024 * 1024;
@@ -42,7 +43,7 @@ function isGlobalScriptFile(path: string): boolean {
 }
 
 async function loadProjectContent(entries: readonly BundleEntry[], includeSource: (path: string) => boolean,
-  includeFaceplates = false, maximumBytes = Infinity) {
+  includeFaceplates = false, maximumBytes = Infinity, unavailable?: string[]) {
   const indexed = new Map(entries.map((entry) => [entry.path, entry]));
   const manifestFile = requireEntry(indexed, projectManifestPath);
   const manifest = JSON.parse(await manifestFile.read()) as Bundle;
@@ -58,11 +59,20 @@ async function loadProjectContent(entries: readonly BundleEntry[], includeSource
   for (const path of new Set([...paths, ...faceplatePaths])) {
     files[path] = "";
     if (!includeSource(path)) continue;
-    const entry = requireEntry(indexed, path);
-    const bytes = await readBatchBytes(entry, remainingBytes);
-    remainingBytes -= bytes.length;
-    files[path] = decoder.decode(bytes);
-    sourceBytes.set(path, bytes);
+    try {
+      const entry = requireEntry(indexed, path);
+      if (unavailable && (await entry.byteLength?.() ?? 0) > MAX_VCI_SOURCE_BYTES) throw new RangeError();
+      const bytes = await readBatchBytes(entry, remainingBytes);
+      if (unavailable && bytes.length > MAX_VCI_SOURCE_BYTES) throw new RangeError();
+      remainingBytes -= bytes.length;
+      files[path] = decoder.decode(bytes);
+      sourceBytes.set(path, bytes);
+    } catch (error) {
+      if (!unavailable) throw error;
+      // Only inventory can skip a failed read. Never offer an empty script in its place.
+      delete files[path];
+      unavailable.push(path);
+    }
   }
   return { indexed, manifest, manifestFile, baseline, paths, files, sourceBytes, remainingBytes };
 }
@@ -76,7 +86,8 @@ async function readBatchBytes(entry: BundleEntry, remaining: number): Promise<Ui
 }
 
 export async function inspectProjectGlobalScripts(entries: readonly BundleEntry[]) {
-  const { files, paths, baseline } = await loadProjectContent(entries, isGlobalScriptFile);
+  const unavailable: string[] = [];
+  const { files, paths, baseline } = await loadProjectContent(entries, isGlobalScriptFile, false, Infinity, unavailable);
   const scripts = globalScriptInventory(files);
   const roots = new Set<string>();
   for (const path of paths) {
@@ -88,6 +99,7 @@ export async function inspectProjectGlobalScripts(entries: readonly BundleEntry[
   const directories = [...new Set([...roots, ...scripts.map(({ path }) => path.slice(0, path.lastIndexOf("/")))])].sort();
   const originals = new Set(baseline.map((path) => path.toLowerCase()));
   return {
+    unavailable,
     scripts: scripts.map((script) => ({ ...script,
       original: originals.has(script.path.toLowerCase()) || originals.has(script.scriptPath.toLowerCase()),
     })).sort((left, right) => left.path.localeCompare(right.path)),
@@ -99,8 +111,17 @@ export async function inspectProjectGlobalScripts(entries: readonly BundleEntry[
 export async function planProjectGlobalScriptEdit(entries: readonly BundleEntry[], operation: GlobalScriptOperation) {
   const checksReferences = operation.op === "renameGlobalFunction" || operation.op === "renameGlobalScript" ||
     operation.op === "deleteGlobalScript";
-  const content = await loadProjectContent(entries, (path) => isGlobalScriptFile(path) ||
-    (checksReferences && /(?:\.hmi\.js|\.xml|\/definition\.json)$/iu.test(path)), checksReferences);
+  const destination = operation.op === "createGlobalScript" ? deviceOf(`${operation.directory}/${operation.name}.hmi.yml`) : undefined;
+  const content = await loadProjectContent(entries, (path) => {
+    if (operation.op === "setGlobalScript") {
+      return path === operation.path || path === operation.path.replace(/\.yml$/u, ".js");
+    }
+    // Keep every path reserved, but only names on the destination device can conflict.
+    if (operation.op === "createGlobalScript") {
+      return isGlobalScriptFile(path) && path.endsWith(".hmi.yml") && deviceOf(path) === destination;
+    }
+    return isGlobalScriptFile(path) || /(?:\.hmi\.js|\.xml|\/definition\.json)$/iu.test(path);
+  }, checksReferences);
   const result = editGlobalScripts({ files: content.files, baseline: content.baseline, operations: [operation] });
   return planContentChanges(content, result);
 }
@@ -148,7 +169,8 @@ export async function planProjectContentBatch(entries: readonly BundleEntry[], o
 }
 
 async function planContentChanges<T extends { severity: "error" | "warning"; message: string; path?: string }>(
-  content: Awaited<ReturnType<typeof loadProjectContent>>, result: { changes: Record<string, string | null>; diagnostics: T[] },
+  content: Awaited<ReturnType<typeof loadProjectContent>>,
+  result: { changes: Record<string, string | null>; diagnostics: T[]; movedFrom?: Record<string, string> },
 ) {
   const errors = result.diagnostics.filter(({ severity }) => severity === "error");
   if (errors.length) throw new Error(errors.map(({ path, message }) => path ? `${path} — ${message}` : message).join("\n"));
@@ -168,7 +190,12 @@ async function planContentChanges<T extends { severity: "error" | "warning"; mes
       resources.add(path);
       manifestChanged = true;
     }
-    edits.push({ path, bytes: source === null ? null : withOriginalEncoding(source, content.sourceBytes.get(path)) });
+    const original = content.sourceBytes.get(result.movedFrom?.[path] ?? path);
+    const bytes = source === null ? null : withOriginalEncoding(source, original);
+    if (bytes && /\.hmi\.js$/iu.test(path) && bytes.length > MAX_VCI_SOURCE_BYTES) {
+      throw new Error(`The complete JavaScript module '${path}' exceeds the 32 MiB UTF-8 file limit.`);
+    }
+    edits.push({ path, bytes });
   }
   if (manifestChanged) {
     const manifest = { ...content.manifest, contents: {

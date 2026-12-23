@@ -152,6 +152,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Stage') {
     $guidePaths = @($guideFiles | ForEach-Object path)
     $approvedGuidePaths = @(
         'index.html', 'installation.html', 'screen-editor.html', 'screen-editor-cli.html',
+        'scripts.html', 'script-reference.html', 'script-diagnostics.html',
         'troubleshooting.html', 'known-limitations.html', 'assets/guide.css'
     )
     foreach ($name in $approvedGuidePaths) {

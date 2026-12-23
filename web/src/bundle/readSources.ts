@@ -1,4 +1,4 @@
-import { parseDocument } from "yaml";
+import { isScalar, parseDocument, visit } from "yaml";
 import type { Bundle, ScreenView } from "../generated/types";
 import type {
   BundleEntry,
@@ -6,6 +6,7 @@ import type {
   BundleSourceDiagnostic,
   BundleTag,
   BundleTagTable,
+  BundleTagType,
 } from "./types";
 
 const MIB = 1024 * 1024;
@@ -13,15 +14,41 @@ const MAX_YAML_FILE_SIZE = 16 * MIB;
 const MAX_YAML_SOURCE_SIZE = 64 * MIB;
 const SCREEN_SUFFIX = ".screen.hmi.yml";
 const TAG_GROUPS = ["SimpleTags", "StructureTags", "ArrayTags"] as const;
+const TAG_METADATA = new Set(["Description", "Comment", "Connection", "StructureType", "Length", "LowerBound",
+  "UpperBound", "MinValue", "MaxValue", "Precision"]);
 const utf8 = new TextEncoder();
 
 interface SourceLibraries {
   screenLibraries: ReadonlyMap<string, BundleScreenLibraries>;
   tagTables: readonly BundleTagTable[];
+  tagTypes?: readonly BundleTagType[];
   sourceDiagnostics: readonly BundleSourceDiagnostic[];
 }
 
 type YamlMap = ReadonlyMap<string, unknown>;
+
+function parseSourceMap(raw: string): YamlMap | undefined {
+  // The parser's default duplicate check compares each key to every earlier
+  // key. A single SimpleTags map can contain tens of thousands of entries.
+  const document = parseDocument(raw, {
+    schema: "failsafe", stringKeys: true, prettyErrors: false, uniqueKeys: false,
+  });
+  if (document.errors.length || document.warnings.length) throw new Error("Could not read YAML syntax.");
+  // Check decoded keys before toJS can overwrite a duplicate, including in
+  // nested flow maps and sequences. This reader accepts string keys only.
+  visit(document, {
+    Map(_, map) {
+      const seen = new Set<string>();
+      for (const { key } of map.items) {
+        if (!isScalar(key) || typeof key.value !== "string" || seen.has(key.value)) {
+          throw new Error("Invalid or duplicate YAML key.");
+        }
+        seen.add(key.value);
+      }
+    },
+  });
+  return mapping(document.toJS({ mapAsMap: true, maxAliasCount: 0 }));
+}
 
 function mapping(value: unknown): YamlMap | undefined {
   return value instanceof Map ? value as YamlMap : undefined;
@@ -77,9 +104,11 @@ function tag(name: string, value: unknown): BundleTag | undefined {
   const fields = mapping(value);
   if (!fields) return undefined;
   const members = new Map<string, unknown>(mapping(fields.get("Members")));
+  let metadata: Record<string, string> | undefined;
   for (const [key, member] of fields) {
     // The exported StructureTags/ArrayTags tables encode children as .Name or .Index.
     if (key.startsWith(".") && key.length > 1) members.set(key.slice(1), member);
+    if (TAG_METADATA.has(key) && typeof member === "string") (metadata ??= {})[key] = member;
   }
   const children: BundleTag[] = [];
   for (const [key, member] of members) {
@@ -91,6 +120,7 @@ function tag(name: string, value: unknown): BundleTag | undefined {
     name,
     dataType: scalarAt(fields, "DataType") ?? scalarAt(fields, "StructureType") ?? "Unknown",
     ...(startValue === undefined ? {} : { startValue }),
+    ...(metadata && { metadata }),
     members: children,
   };
 }
@@ -123,6 +153,7 @@ export async function readSources(
 ): Promise<SourceLibraries> {
   const screenLibraries = new Map<string, BundleScreenLibraries>();
   const tagTables: BundleTagTable[] = [];
+  const tagTypes: BundleTagType[] = [];
   const sourceDiagnostics: BundleSourceDiagnostic[] = [];
   if (manifest.schemaVersion === "0.1") return { screenLibraries, tagTables, sourceDiagnostics };
 
@@ -143,11 +174,7 @@ export async function readSources(
       if (bytes > limit) throw new Error(sizeError);
       remaining -= bytes;
 
-      const document = parseDocument(raw, { schema: "failsafe", stringKeys: true, prettyErrors: false });
-      if (document.errors.length > 0 || document.warnings.length > 0) {
-        throw new Error("Could not read YAML syntax.");
-      }
-      return mapping(document.toJS({ mapAsMap: true, maxAliasCount: 0 }));
+      return parseSourceMap(raw);
     } catch (error) {
       const message = error instanceof Error && error.message.startsWith("YAML exceeds")
         ? error.message
@@ -195,7 +222,12 @@ export async function readSources(
   for (const path of new Set(manifest.contents.resources ?? [])) {
     if (!path.startsWith("source/") || !path.toLowerCase().endsWith(".hmi.yml")) continue;
     const document = await loadYaml(path);
-    if (document) tagTables.push(...tagTablesIn(document, path));
+    if (!document) continue;
+    tagTables.push(...tagTablesIn(document, path));
+    for (const [name, rawType] of mapping(document.get("StructureTagTypes")) ?? []) {
+      const type = tag(name, rawType);
+      if (type) tagTypes.push({ path, name, members: type.members });
+    }
   }
-  return { screenLibraries, tagTables, sourceDiagnostics };
+  return { screenLibraries, tagTables, ...(tagTypes.length && { tagTypes }), sourceDiagnostics };
 }

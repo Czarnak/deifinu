@@ -3,6 +3,11 @@
   margin-inline: auto;
 }
 
+.project-snapshot-note {
+  margin: 0 0 0.6rem;
+  font-size: 0.8125rem;
+}
+
 /* Studio Top Bar */
 .project-studio-bar {
   display: flex;

@@ -18,6 +18,8 @@ export interface ProjectSnapshot {
   nativeSessionId?: string;
   files: readonly ProjectFile[];
   save?(changes: readonly ProjectChange[]): Promise<ProjectSnapshot>;
+  /** Rescan before a script submission, even when there is no watcher event. */
+  checkFresh?(): Promise<ProjectSnapshot | null>;
   reload?(): Promise<ProjectSnapshot | null>;
   acceptReload?(): Promise<ProjectSnapshot>;
   close?(): Promise<void>;
@@ -40,6 +42,10 @@ export function projectVersions(project: ProjectSnapshot): Record<string, string
 function sameVersions(project: ProjectSnapshot, expected: Record<string, string>): boolean {
   return project.files.length === Object.keys(expected).length &&
     project.files.every(({ path, version }) => Object.hasOwn(expected, path) && expected[path] === version);
+}
+
+export function sameProjectFiles(left: ProjectSnapshot, right: ProjectSnapshot): boolean {
+  return left.recoveryKey === right.recoveryKey && sameVersions(left, projectVersions(right));
 }
 
 export async function projectRecoveryState(project: ProjectSnapshot, recovery: ProjectRecovery) {

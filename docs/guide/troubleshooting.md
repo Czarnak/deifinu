@@ -16,6 +16,13 @@ Select the bundle's own folder containing its manifest, or choose the complete b
 
 If the selected Saved compile folder moved or changed, select the correct folder again. A missing required resource prevents a ZIP export. Review the reported omissions before opening a partial preview. For a separate VCI-only operation, clear the compiled folder selection and start a fresh request.
 
+## Script suggestions or checks are missing
+
+Check the [script editor status](scripts.md#when-something-goes-wrong) before relying on an empty
+problem list. A missing capture, an interrupted Web download or an unsupported binding can each
+limit assistance. Look up a [diagnostic by ID](script-diagnostics.md) or check the
+[Unified API reference](script-reference.md) for the operation.
+
 ## An update does not apply
 
 If a restart is blocked, follow the message in **About and updates**. Save unsaved editor work, disconnect from TIA, wait for any active command, or close the other Deifinu window as applicable. Retry **Restart to update** after resolving the blocker.

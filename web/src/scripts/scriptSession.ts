@@ -2,7 +2,8 @@ import type { BundleTagTable } from "../bundle/types";
 import { coerceTagInput, type ScalarTagValue } from "../render/bindings/tagInput";
 import { tagRefKey, type SimulatedUser, type TagRef, type TagStore } from "../render/bindings/tagStore";
 import { strings } from "../strings";
-import { compileScriptModule, type CompiledScriptModule } from "./compileScriptFactory";
+import { createAppliedScriptCompiler } from "./appliedScriptCompiler";
+import type { CompiledScriptModule } from "./compileScriptFactory";
 import type { ScriptApiTarget } from "./scriptApiInventory";
 import type { ScriptCatalog, ScriptDynamization, ScriptEvent } from "./scriptCatalog";
 import { normalizeScriptItemWrite } from "./scriptItemValues";
@@ -236,7 +237,7 @@ export class ScriptSession {
   readonly #now: () => number;
   readonly #trustStore: ScriptTrustStore;
   readonly #listeners = new Set<() => void>();
-  readonly #compilations = new Map<string, CompiledScriptModule>();
+  readonly #programs: ReturnType<typeof createAppliedScriptCompiler>;
   readonly #refs = new Map<string, TagRef>();
   readonly #activeStops = new Map<string, { problemId: string; contextId: string; placementId?: string }>();
   readonly #triggers: ScriptTriggerScheduler;
@@ -260,6 +261,7 @@ export class ScriptSession {
 
   constructor(options: SessionOptions) {
     this.#options = options;
+    this.#programs = createAppliedScriptCompiler(options.catalog);
     this.#now = options.now ?? Date.now;
     this.#trustStore = options.trustStore ?? pageScriptTrustStore;
     this.#triggers = new ScriptTriggerScheduler(options.store, () => this.#schedule());
@@ -707,31 +709,6 @@ export class ScriptSession {
     state.user = user;
     for (const scope of removedScopes) state.registeredScopes.delete(scope);
     for (const { scope } of registrations) state.registeredScopes.add(scope);
-  }
-
-  #compile(moduleId: string): CompiledScriptModule {
-    let program = this.#compilations.get(moduleId);
-    if (program) return program;
-    const { catalog } = this.#options;
-    const module = catalog.modules.get(moduleId);
-    if (!module) throw new Error(text.moduleUnavailable);
-    program = compileScriptModule(module.source, (name) => catalog.globals.get(name)?.id, { instrumentAwait: true });
-    this.#compilations.set(moduleId, program);
-    return program;
-  }
-
-  #programs(moduleId: string) {
-    const programs = new Map<string, CompiledScriptModule>();
-    const pending = [moduleId];
-    while (pending.length > 0) {
-      const id = pending.pop()!;
-      if (programs.has(id)) continue;
-      const program = this.#compile(id);
-      programs.set(id, program);
-      for (const dependency of program.dependencies) pending.push(dependency);
-      for (const dependency of program.dynamicDependencies) pending.push(dependency);
-    }
-    return programs;
   }
 
   #grantItems(state: WorkerState, instanceKey: string, snapshot: ScriptItemsSnapshot): ItemGrant {

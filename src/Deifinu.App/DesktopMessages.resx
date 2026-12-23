@@ -135,10 +135,37 @@
     <value>Choose a Deifinu bundle folder or WinCC Unified VCI export</value>
   </data>
   <data name="EditorDirtyParameters" xml:space="preserve">
-    <value>The editor's dirty state must be a Boolean.</value>
+    <value>Report a Boolean for applied changes or a list of script draft names.</value>
   </data>
   <data name="EditorCloseUnsaved" xml:space="preserve">
-    <value>Close Deifinu with unsaved editor changes? You can restore the recovery copy when you reopen the project.</value>
+    <value>Close Deifinu with unsaved project changes? Only applied changes in a completed recovery copy can be restored when you reopen the project.</value>
+  </data>
+  <data name="EditorCloseDrafts" xml:space="preserve">
+    <value>These unapplied script drafts exist only in memory and cannot be recovered after closing. Return to the editor to apply and save them.</value>
+  </data>
+  <data name="EditorCloseMixed" xml:space="preserve">
+    <value>These unapplied script drafts exist only in memory and cannot be recovered after closing. Only applied project changes in a completed recovery copy can be restored. Return to the editor to apply and save the drafts.</value>
+  </data>
+  <data name="EditorDrafts" xml:space="preserve">
+    <value>Unapplied script drafts</value>
+  </data>
+  <data name="EditorUnnamedDraft" xml:space="preserve">
+    <value>Untitled script</value>
+  </data>
+  <data name="EditorReturn" xml:space="preserve">
+    <value>Return to editor</value>
+  </data>
+  <data name="EditorDiscardAndClose" xml:space="preserve">
+    <value>Discard drafts and close</value>
+  </data>
+  <data name="EditorImportDrafts" xml:space="preserve">
+    <value>Apply or discard your script drafts and save the project before exporting it to TIA Portal.</value>
+  </data>
+  <data name="EditorImportUnsaved" xml:space="preserve">
+    <value>Save the editable project before exporting it to TIA Portal.</value>
+  </data>
+  <data name="EditorReloadUnsaved" xml:space="preserve">
+    <value>Reload cancelled. Resolve any script drafts and save your project changes first. Unapplied scripts exist only in memory.</value>
   </data>
   <data name="PrivacyInformation" xml:space="preserve">
     <value>Privacy information</value>
@@ -322,6 +349,9 @@
   </data>
   <data name="UpdateRestartEditorUnsaved" xml:space="preserve">
     <value>Save the open editor project before restarting to update.</value>
+  </data>
+  <data name="UpdateRestartEditorDrafts" xml:space="preserve">
+    <value>These unapplied scripts exist only in memory. Apply or discard each draft and save your project before restarting to update.&#10;{0}</value>
   </data>
   <data name="UpdateRestartOtherProcess" xml:space="preserve">
     <value>Deifinu could not confirm that this installation is idle. Close any other Deifinu sessions or wait for their commands to finish before restarting.</value>

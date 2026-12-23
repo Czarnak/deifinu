@@ -23,6 +23,9 @@ In Deifinu Web, choose **Download project ZIP** to keep an editable copy. Chrome
 offer **Open project for in-place saving** for folders. Download a ZIP when the browser asks for
 one after a rename or removal. Open the resulting project in the desktop app to approve an import.
 
+The [script editor](scripts.md) keeps each open script in memory until you apply or discard it.
+Use **Script drafts** to review them before saving. Project recovery covers applied changes only.
+
 ### Keyboard controls
 
 | Task | Keys |

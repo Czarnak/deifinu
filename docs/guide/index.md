@@ -5,5 +5,8 @@ Deifinu opens WinCC Unified screen bundles so you can inspect and edit screens a
 - [Install, update and remove Deifinu](installation.md)
 - [Open bundles and compiled captures offline](installation.md#open-a-bundle-offline)
 - [Edit WinCC Unified projects in the desktop app](screen-editor.md)
+- [Write and check Unified JavaScript](scripts.md)
+- [Unified API reference](script-reference.md)
+- [Script diagnostic reference](script-diagnostics.md)
 - [Edit WinCC Unified screens with the CLI](screen-editor-cli.md)
 - [Troubleshooting](troubleshooting.md)

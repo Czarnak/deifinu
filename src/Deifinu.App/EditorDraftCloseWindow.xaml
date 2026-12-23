@@ -1,0 +1,46 @@
+<Window
+  x:Class="Deifinu.App.EditorDraftCloseWindow"
+  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+  Style="{StaticResource DesktopWindowStyle}"
+  Width="540"
+  Height="390"
+  MinWidth="420"
+  MinHeight="300"
+  ShowInTaskbar="False"
+  WindowStartupLocation="CenterOwner"
+  FocusManager.FocusedElement="{Binding ElementName=ReturnToEditor}"
+>
+  <Grid Margin="24,20">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <TextBlock x:Name="Warning" Style="{StaticResource DesktopMutedTextStyle}" TextWrapping="Wrap" />
+    <TextBox
+      x:Name="Scripts"
+      Grid.Row="1"
+      Style="{StaticResource DesktopTextBoxStyle}"
+      Background="{DynamicResource DesktopSubtleBrush}"
+      Margin="0,16"
+      Padding="12"
+      TextWrapping="Wrap"
+      IsReadOnly="True"
+      VerticalScrollBarVisibility="Auto"
+    />
+    <WrapPanel Grid.Row="2" HorizontalAlignment="Right">
+      <Button
+        x:Name="Discard"
+        Style="{StaticResource DesktopButtonStyle}"
+        Margin="0,0,8,0"
+        Click="DiscardAndClose"
+      />
+      <Button
+        x:Name="ReturnToEditor"
+        Style="{StaticResource DesktopPrimaryButtonStyle}"
+        IsCancel="True"
+      />
+    </WrapPanel>
+  </Grid>
+</Window>

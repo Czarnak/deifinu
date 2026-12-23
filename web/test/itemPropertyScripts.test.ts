@@ -30,6 +30,17 @@ function edit(files: ScreenSourceFiles, change = operation()) {
 }
 
 describe("VCI property scripts", () => {
+  it("keeps intentional blank lines and leaves the binding untouched when the script is unchanged", () => {
+    const body = "\r\n/** Prędkość 🟢 */\r\nreturn 42;\r\n\r\n";
+    const first = edit({ source: source("Height: 40").replaceAll("\n", "\r\n") }, operation(body));
+    expect(first.diagnostics).toEqual([]);
+    expect(first.triggerModule).toContain(`{\r\n${body}\r\n}\r\n`);
+    expect(edit(first, operation(body))).toEqual(first);
+    const second = edit(first, operation(body.replace("42", "12")));
+    expect(second.triggerModule).toContain(`{\r\n${body.replace("42", "12")}\r\n}\r\n`);
+    expect(edit(second, operation(body.replace("42", "12")))).toEqual(second);
+  });
+
   it("writes the captured trigger package and preserves the event companion through the CLI bridge", () => {
     const yaml = source([
       "Width: 100", "Height: 40", "Dynamics:", "  Visible:", "    ObjectType: HmiTagDynamic",

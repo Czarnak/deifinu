@@ -1,0 +1,164 @@
+button.language-control {
+  font-size: 0.78rem;
+  line-height: 1.3;
+  padding: 0.25rem 0.5rem;
+  white-space: nowrap;
+}
+
+.language-preferences {
+  box-sizing: border-box;
+  width: min(44rem, 94vw);
+  max-width: 96vw;
+  max-height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  font: 0.875rem/1.45 var(--font-sans);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.language-preferences[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.language-preferences::backdrop {
+  background: rgb(10 18 32 / 55%);
+}
+
+.language-preferences > header,
+.language-preferences__actions,
+.language-preferences__rule {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.language-preferences > header {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.language-preferences :where(h2, h3, p, fieldset, pre) {
+  margin: 0;
+}
+
+.language-preferences h2 {
+  font-size: 1.05rem;
+}
+
+.language-preferences h3,
+.language-preferences legend {
+  font-size: 0.9rem;
+  font-weight: 650;
+  padding: 0;
+}
+
+.language-preferences__body {
+  padding: 1rem;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.language-preferences__body > * + * {
+  margin-top: 1rem;
+}
+
+.language-preferences section > * + * {
+  margin-top: 0.4rem;
+}
+
+.language-preferences :is(pre, code) {
+  font-family: var(--font-mono);
+}
+
+.language-preferences pre {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.75rem;
+  white-space: pre-wrap;
+}
+
+.language-preferences fieldset {
+  padding: 0.35rem 0 0;
+  border: 0;
+  min-width: 0;
+}
+
+.language-preferences label {
+  display: flex;
+  gap: 0.45rem;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.language-preferences label > span {
+  display: grid;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.language-preferences input:is([type="radio"], [type="checkbox"]) {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0.15rem 0;
+  accent-color: var(--accent);
+}
+
+.language-preferences input[type="search"] {
+  width: 100%;
+}
+
+.language-preferences__profiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.5rem;
+}
+
+.language-preferences__profiles label {
+  padding: 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.language-preferences__profiles label:has(input:checked) {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.language-preferences__filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1rem;
+}
+
+.language-preferences__actions {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.75rem;
+}
+
+.language-preferences__actions p,
+.language-preferences__profiles label span span,
+.language-preferences__rule label span span:first-child {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.language-preferences__rule {
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.language-preferences__rule code {
+  color: var(--accent-text);
+}
