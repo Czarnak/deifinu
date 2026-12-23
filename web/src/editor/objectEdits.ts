@@ -11,7 +11,7 @@ import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } f
 import { editItemGeometry } from "./itemGeometryEdits";
 import { duplicateItemSeries, type DuplicateSeriesOperation } from "./itemSeries";
 import { editPropertyScript, type SetPropertyScriptOperation } from "./itemPropertyScripts";
-import { editLocalizedItem, readLocalizedLanguageProfile, type LocalizedItemOperation } from "./localizedItemEdits";
+import { editLocalizedItem, newItemTextProfile, newItemTranslations, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
 import { writeItemEvent } from "./objectEvents";
 import { ObjectText } from "./objectText";
@@ -160,7 +160,7 @@ function valueMatches(property: ItemProperty, value: EditValue | readonly string
 }
 
 function newItemFields(
-  operation: Extract<ObjectEditOperation, { op: "addItem" }>, texts: ObjectText, checkboxLanguages?: ControlLanguageProfile,
+  operation: Extract<ObjectEditOperation, { op: "addItem" }>, texts: ObjectText, textProfile?: ControlLanguageProfile,
 ): object {
   const { type } = operation;
   const description = getItemDescription(type);
@@ -176,8 +176,8 @@ function newItemFields(
   if (type === "HmiFaceplateContainer") fields.Adaption = "ScreenToWindow";
   if (type === "HmiIOField" || hasNumericControlValue(type)) fields.Thresholds = defaultThresholdParts();
   if (type === "HmiCheckBoxGroup") {
-    if (!checkboxLanguages) return reject("invalid_text_language", "The checkbox requires a language for its choices.", "SelectionItems");
-    fields.SelectionItems = defaultCheckboxSelections(texts, checkboxLanguages);
+    if (!textProfile) return reject("invalid_text_language", "The checkbox requires a language for its choices.", "SelectionItems");
+    fields.SelectionItems = defaultCheckboxSelections(texts, textProfile);
   }
   for (const [name, value] of Object.entries(operation.set ?? {})) {
     const property = description.properties.find((candidate) => candidate.vciPath.length === 1 && candidate.vciPath[0] === name);
@@ -211,7 +211,8 @@ function newItemFields(
     if (!description.properties.some(({ name }) => name === "Text")) {
       return reject("invalid_item_property", `${type} does not have a Text property.`, "Text");
     }
-    fields.Text = texts.add(operation.text);
+    if (!textProfile) return reject("invalid_text_language", "Supply the item's text languages.", "Text");
+    fields.Text = texts.add(newItemTranslations(operation.text, textProfile), textProfile.defaultLanguage);
   }
   return fields;
 }
@@ -331,19 +332,17 @@ export function applyObjectOperation(
       return { ...files, ...result, diagnostics: [] };
     }
     const texts = new ObjectText(files.textLibrary, files.source);
-    const seedLanguages = projectLanguages?.length ? projectLanguages : ["en-US"];
-    const checkboxLanguages = operation.op === "addItem" && operation.type === "HmiCheckBoxGroup"
-      ? readLocalizedLanguageProfile(files.textLibrary, "text") ?? readLocalizedLanguageProfile(files.fontLibrary, "font") ??
-        { languages: seedLanguages, defaultLanguage: seedLanguages[0]! }
+    const textProfile = operation.op === "addItem" && (operation.text !== undefined || operation.type === "HmiCheckBoxGroup")
+      ? newItemTextProfile(files, projectLanguages, operation.text)
       : undefined;
-    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation, checkboxLanguages, interfaceEvents);
+    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation, textProfile, interfaceEvents);
     parseMapping(updated.source);
     if (texts.source !== undefined && texts.source !== files.textLibrary) parseMapping(texts.source);
     return {
       ...files,
       ...updated,
       ...(texts.source === undefined ? {} : { textLibrary: texts.source }),
-      ...(checkboxLanguages ? { localizedLanguages: checkboxLanguages.languages } : {}),
+      ...(textProfile ? { localizedLanguages: textProfile.languages } : {}),
       diagnostics: [],
     };
   } catch (error) {
@@ -366,7 +365,7 @@ function edit(
   texts: ObjectText, eventModule: string | undefined,
   operation: Exclude<ObjectEditOperation,
     { op: "pasteItems" } | DuplicateSeriesOperation | LocalizedItemOperation | SetFaceplateInterfaceOperation | SetPropertyScriptOperation>,
-  checkboxLanguages?: ControlLanguageProfile,
+  textProfile?: ControlLanguageProfile,
   interfaceEvents?: InterfaceEventResolver,
 ): ScreenFiles {
   const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
@@ -374,7 +373,7 @@ function edit(
   if (operation.op === "addItem") {
     requireNewName(operation.name, names);
     const layer = layerAt(layers, operation.layer ?? "Layer_0");
-    const newFields = newItemFields(operation, texts, checkboxLanguages);
+    const newFields = newItemFields(operation, texts, textProfile);
     const items = mapAt(layer, "Items");
     if (layer.flow || items?.flow) {
       if (!items && layer.has("Items")) return reject("unsupported_yaml_layout", "The Items entry is not a mapping.");

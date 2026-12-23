@@ -79,6 +79,23 @@ For checkbox labels, pass the choice key such as `SelectionItems_0` as `selectio
 `["SelectionItems", "SelectionItems_0", "IsSelected"]`. A toggle can use `setItemBinding` on
 `IsAlternateState` with a captured Bool tag.
 
+For an object with a `Text` property, pass translations in `addItem.text`. Deifinu uses the
+language order and default of the screen's text library, or its font library if there is no
+text library. Include a translation for that default language.
+
+On a screen with neither library, Deifinu keeps the project language order and makes the
+first language in that order with a supplied translation the default for subsequent labels.
+If there are no project languages, the supplied keys set the order and the default is
+`en-US` when present, otherwise the first key.
+
+For example, on a new screen in an English-first project with Polish as its second language,
+this operation creates an English label and an empty Polish translation. Use `setItemTexts`
+to fill the Polish translation later without replacing the English text.
+
+```json
+{ "op": "addItem", "type": "HmiButton", "name": "StartPump", "text": { "en-US": "Start pump" } }
+```
+
 Duplicate a motor template with a single `duplicateSeries` operation. The template shown here
 is `Motor01`, with an existing binding to `Motor01Ready`.
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isMap, parseDocument } from "yaml";
 import { editScreenJson } from "../src/editor/cliBridge";
 import type { LocalizedItemOperation } from "../src/editor/localizedItemEdits";
 import { editScreen, type ScreenEditResult } from "../src/editor/screenEdits";
@@ -48,6 +49,119 @@ FontDescLibraries:
         ObjectType: HmiFont
         FontDescription: ["Arial;26;0;0;0;700", "Segoe UI;20;0;0;0;400"]
 `;
+
+describe("localized text on newly created items", () => {
+  const empty = source.slice(0, source.indexOf("        Items:"));
+  const add = (name: string, text: Record<string, string>) => ({ op: "addItem", type: "HmiButton", name, text } as const);
+  const library = (result: ScreenEditResult): unknown => {
+    expect(result.diagnostics).toEqual([]);
+    const document = parseDocument(result.textLibrary!);
+    expect(document.errors).toEqual([]);
+    const text = document.getIn(["TextLibraries", "TextLibrary"], true);
+    if (!isMap(text)) throw new Error("Missing TextLibrary mapping.");
+    return text.toJSON() as unknown;
+  };
+
+  it("creates every project-language slot on an empty screen through the CLI bridge", () => {
+    const projectLanguages = ["en-US", "pl-PL"];
+    const result = JSON.parse(editScreenJson(JSON.stringify({
+      source: empty, projectLanguages, batch: { screen: "Pump", operations: [
+        add("First", { "en-US": "Start" }),
+      ] },
+    }))) as ScreenEditResult;
+    expect(library(result)).toMatchObject({
+      Languages: projectLanguages, DefaultLanguage: "en-US", Entries: { Text_1: { Text: ["Start", ""] } },
+    });
+    expect(result.localizedLanguages).toEqual(projectLanguages);
+    expect(result.source).toContain("Text: TextLibrary.Text_1");
+  });
+
+  it("creates an English label when the project's sorted language list starts with German", () => {
+    const projectLanguages = ["de-DE", "en-US"];
+    const result = editScreen({ source: empty, projectLanguages, batch: { screen: "Pump", operations: [
+      add("First", { "en-us": "Start" }),
+    ] } });
+    expect(library(result)).toMatchObject({
+      Languages: projectLanguages, DefaultLanguage: "en-US", Entries: { Text_1: { Text: ["", "Start"] } },
+    });
+    expect(result.localizedLanguages).toEqual(projectLanguages);
+  });
+
+  it("uses the first supplied locale in project order and keeps it as the default on later items", () => {
+    const projectLanguages = ["de-DE", "en-US", "pl-PL"];
+    const first = editScreen({ source: empty, projectLanguages, batch: { screen: "Pump", operations: [
+      add("First", { "pl-PL": "Pompa", "en-US": "Pump" }),
+    ] } });
+    expect(library(first)).toMatchObject({
+      Languages: projectLanguages, DefaultLanguage: "en-US", Entries: { Text_1: { Text: ["", "Pump", "Pompa"] } },
+    });
+    const second = editScreen({ source: first.source, textLibrary: first.textLibrary!, projectLanguages,
+      batch: { screen: "Pump", operations: [add("Second", { "de-DE": "Druck" })] },
+    });
+    expect(second).toMatchObject({
+      source: first.source, textLibrary: first.textLibrary, diagnostics: [{ code: "invalid_text_language" }],
+    });
+  });
+
+  it("uses project order and the first language even when translations are supplied in reverse order", () => {
+    const projectLanguages = ["pl-PL", "en-US", "de-DE"];
+    const result = editScreen({ source: empty, projectLanguages, batch: { screen: "Pump", operations: [
+      add("First", { "de-DE": "Druck", "en-US": "Pressure", "pl-pl": "Ciśnienie" }),
+      add("Second", { "pl-PL": "Pompa" }),
+    ] } });
+    expect(library(result)).toMatchObject({
+      Languages: projectLanguages, DefaultLanguage: "pl-PL",
+      Entries: { Text_1: { Text: ["Ciśnienie", "Pressure", "Druck"] }, Text_2: { Text: ["Pompa", "", ""] } },
+    });
+  });
+
+  it("uses a captured font library's order and default before the project seed", () => {
+    const result = editScreen({ source: empty, fontLibrary: fonts, projectLanguages: ["de-DE", "pl-PL", "en-US"],
+      batch: { screen: "Pump", operations: [add("First", { "en-US": "Pump" })] },
+    });
+    expect(library(result)).toMatchObject({
+      Languages: ["pl-PL", "en-US"], DefaultLanguage: "en-US", Entries: { Text_1: { Text: ["", "Pump"] } },
+    });
+    expect(result.fontLibrary).toBe(fonts);
+  });
+
+  it("appends in the existing text library's order without rewriting previous entries", () => {
+    const result = editScreen({ source, textLibrary: texts, fontLibrary: fonts.replace("[pl-PL, en-US]", "[en-US, pl-PL]"),
+      projectLanguages: ["en-US", "de-DE"], batch: { screen: "Pump", operations: [
+        add("Next", { "en-US": "Stop", "pl-PL": "Zatrzymaj" }),
+      ] },
+    });
+    expect(library(result)).toMatchObject({
+      Languages: ["pl-PL", "en-US"], DefaultLanguage: "en-US", Entries: { Text_1: { Text: ["Zatrzymaj", "Stop"] } },
+    });
+    expect(result.textLibrary?.startsWith(texts)).toBe(true);
+  });
+
+  it("keeps supplied language order and the English fallback when there is no captured profile", () => {
+    const result = editScreen({ source: empty, batch: { screen: "Pump", operations: [
+      add("First", { "de-DE": "Pumpe", "en-US": "Pump" }),
+    ] } });
+    expect(library(result)).toMatchObject({
+      Languages: ["de-DE", "en-US"], DefaultLanguage: "en-US", Entries: { Text_1: { Text: ["Pumpe", "Pump"] } },
+    });
+  });
+
+  const invalidInputs: { languages: string[]; text: Record<string, string>; code: string }[] = [
+    { languages: ["pl-PL", "en-US"], text: {}, code: "invalid_text_language" },
+    { languages: ["pl-PL", "en-US"], text: { "de-DE": "Pumpe" }, code: "unknown_localized_language" },
+    { languages: ["en-US", "pl-PL"], text: { "en-US": "Pump", "de-DE": "Pumpe" }, code: "unknown_localized_language" },
+    { languages: ["en-US", "pl-PL"], text: { "en-US": "Pump", "en-us": "Other" }, code: "unknown_localized_language" },
+    { languages: ["en-US", "en-US"], text: { "en-US": "Pump" }, code: "invalid_localized_languages" },
+    { languages: ["en-US", "bad_locale"], text: { "en-US": "Pump" }, code: "invalid_localized_languages" },
+  ];
+  it.each(invalidInputs)(
+    "rejects invalid language input and leaves the empty screen untouched ($code, %#)", ({ languages, text, code }) => {
+      const result = editScreen({ source: empty, projectLanguages: languages,
+        batch: { screen: "Pump", operations: [add("First", text)] } });
+      expect(result).toMatchObject({ source: empty, diagnostics: [{ severity: "error", code }] });
+      expect(result.textLibrary).toBeUndefined();
+    });
+});
 
 describe("localized screen object editing", () => {
   it("rebinds only the selected object and preserves the other locale and shared entries", () => {

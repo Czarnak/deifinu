@@ -154,6 +154,18 @@ describe("semantic SIMATIC SD import verification", () => {
     expect(result.equal).toBe(true);
   });
 
+  it("reports additional translations even when their new language slot is empty", () => {
+    for (const translation of ["", "Starten"]) {
+      const textLibrary = text.replace("[en-US, pl-PL]", "[en-US, pl-PL, de-DE]")
+        .replace("[Start, Uruchom]", `[Start, Uruchom, ${JSON.stringify(translation)}]`);
+      const result = verifyScreenImport(withCompanions, { ...withCompanions, textLibrary });
+      expect(result.equal).toBe(false);
+      expect(result.differences).toContainEqual(expect.objectContaining({
+        code: "text_added", item: "Start", property: "Text", language: "de-DE", actual: translation,
+      }));
+    }
+  });
+
   it("reports a reordered overlapping pair without treating all YAML map order as semantic", () => {
     const first = "          One:\n            ObjectType: HmiRectangle\n            Width: 70\n            Height: 40\n";
     const second = "          Two:\n            ObjectType: HmiRectangle\n            Left: 20\n            Width: 70\n            Height: 40\n";
