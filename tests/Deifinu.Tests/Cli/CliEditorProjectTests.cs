@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Faceplates;
+using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Vci.ImportPlanning;
 using Deifinu.Tests.Core;
@@ -1637,6 +1638,79 @@ public sealed class CliEditorProjectTests : IDisposable
         using var result = await Run(1, "check", "check", project, "--screen", "Test");
 
         Assert.Equal("invalid-yaml", ErrorCode(result));
+    }
+
+    [Fact]
+    public async Task CreatePreservesNativeFaceplateEventsAndSchemaAcrossEdits()
+    {
+        const string screen = "Demo/Panel/Screens/Overview.screen.hmi.yml";
+        const string companion = "Overview.screen.VirtualEventModule.hmi.js";
+        var fixture = Path.Combine(AppContext.BaseDirectory, "producer-rdf");
+        var saved = Path.Combine(fixture, "project", "IM", "HMI", "I", "1", "Saved");
+        var workspace = _root.CreateSubdirectory("workspace").FullName;
+        var screens = Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(workspace, screen))!);
+        File.Copy(Path.Combine(fixture, "faceplate-screen.hmi.yml"), Path.Combine(workspace, screen));
+        File.Copy(Path.Combine(fixture, companion), Path.Combine(screens.FullName, companion));
+        var staged = await NativeRdfFaceplateCapture.StageAsync(saved, CancellationToken.None, "Outer_V_1_0");
+        var registry = FaceplateRegistry.Open(Path.Combine(_root.FullName, "registry"));
+        var review = registry.Review(staged.Capture, staged.Dependencies);
+        registry.Register(staged.Capture, review.Token, dependencies: staged.Dependencies);
+        var bundle = Path.Combine(_root.FullName, "native.deifinu");
+        var options = new VciCompiledGraphicsOptions(saved) { ConfirmUnverified = true };
+        var document = VciSessionDocument.Read(workspace);
+        Assert.False(document.Write(bundle, [screen], [], registry, options).Incomplete);
+        var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(bundle, "bundle.json")))!;
+        Assert.Equal("0.6", manifest["schemaVersion"]!.GetValue<string>());
+
+        var project = Path.Combine(_root.FullName, "copy.deifinu");
+        using var created = await Run(0, "project create", "project", "create", project, "--from", bundle);
+        var source = Path.Combine(project, "source", screen);
+        var module = Path.Combine(Path.GetDirectoryName(source)!, companion);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(fixture, companion)), File.ReadAllBytes(module));
+        var ops = Path.Combine(_root.FullName, "edit.json");
+        File.WriteAllText(
+            ops,
+            """
+            {"screen":"Overview","operations":[{"op":"setEvent","item":"Valve","event":"Pulse",
+              "action":{"kind":"script","script":"HMIRuntime.Trace(Code + 1);"}}]}
+            """
+        );
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        using var reopened = await Run(0, "project inspect", "project", "inspect", project);
+        Assert.Contains("VirtualEventModule.Deifinu_Pulse_1", File.ReadAllText(source));
+        Assert.Contains("VirtualEventModule.Pump_OnPulse", File.ReadAllText(source));
+        Assert.Contains("Deifinu_Pulse_1(item, Code)", File.ReadAllText(module));
+        Assert.Contains("HMIRuntime.Trace(Code + 1);", File.ReadAllText(module));
+        var copy = JsonNode.Parse(File.ReadAllText(Path.Combine(project, "bundle.json")))!;
+        Assert.Equal("0.6", copy["schemaVersion"]!.GetValue<string>());
+        var faceplates = copy["contents"]!["faceplates"]!.AsArray();
+        Assert.Equal(2, faceplates.Count);
+        Assert.True(JsonNode.DeepEquals(manifest["contents"]!["faceplates"], faceplates));
+        foreach (var faceplate in faceplates)
+        {
+            var path = faceplate!["path"]!.GetValue<string>();
+            Assert.Equal(File.ReadAllBytes(Path.Combine(bundle, path)), File.ReadAllBytes(Path.Combine(project, path)));
+        }
+
+        using var undo = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(bundle, "source", screen)), File.ReadAllBytes(source));
+        Assert.Equal(File.ReadAllBytes(Path.Combine(fixture, companion)), File.ReadAllBytes(module));
+    }
+
+    [Fact]
+    public async Task CreateRejectsAnUnsupportedBundleVersion()
+    {
+        var bundle = CreateFixtureBundle();
+        var manifestPath = Path.Combine(bundle, "bundle.json");
+        var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!.AsObject();
+        manifest["schemaVersion"] = "99.0";
+        File.WriteAllText(manifestPath, manifest.ToJsonString());
+        var project = Path.Combine(_root.FullName, "copy.deifinu");
+
+        using var rejected = await Run(1, "project create", "project", "create", project, "--from", bundle);
+
+        Assert.Equal("file_error", ErrorCode(rejected));
+        Assert.False(Directory.Exists(project));
     }
 
     [Fact]

@@ -345,7 +345,7 @@ internal sealed class EditorProject(
         );
         var manifest = ReadJsonContent<JsonObject>(manifestBytes);
         if (
-            String(manifest["schemaVersion"]) is not ("0.2" or "0.3" or "0.4" or "0.5")
+            String(manifest["schemaVersion"]) is not ("0.2" or "0.3" or "0.4" or "0.5" or "0.6")
             || manifest["source"] is not JsonObject source
             || String(source["tiaVersion"]) != "V21.1"
             || String(manifest["name"]) is not { Length: > 0 } name
