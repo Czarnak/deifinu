@@ -12,6 +12,7 @@ import type {
   BundleEntry,
   BundleFaceplate,
   BundleScenario,
+  BundleSourceDiagnostic,
   BundleTagTable,
 } from "../bundle";
 import type { CatalogueSourceProfile } from "../editor/catalogue";
@@ -57,7 +58,7 @@ const noScenarios: readonly BundleScenario[] = [];
 function hasBasicControls(items: RenderScreen["items"]): boolean {
   return items.some((item) => item.kind === "control" || hasBasicControls(item.children));
 }
-const noSourceIssues: readonly { path: string; message: string }[] = [];
+const noSourceIssues: readonly BundleSourceDiagnostic[] = [];
 const text = strings.inspector;
 const absentScriptState = () => undefined;
 const absentScriptSubscription = () => () => undefined;
@@ -104,7 +105,7 @@ export function ScreenInspector({
   faceplates?: ReadonlyMap<string, BundleFaceplate>;
   model?: RenderModel;
   entries?: ReadonlyMap<string, BundleEntry>;
-  sourceIssues?: readonly { path: string; message: string }[];
+  sourceIssues?: readonly BundleSourceDiagnostic[];
   scriptCatalog?: ScriptCatalog;
   desktopProduced?: boolean;
   persistScriptDecisions?: boolean;

@@ -107,6 +107,34 @@ it("keeps Continue available while static checking runs and remembers the comple
   finally { anotherProfile.dispose(); }
 });
 
+it("opens the offline example directly from first run without starting TIA or granting script permission", async () => {
+  const startingUrl = window.location.href;
+  const checks = [
+    { id: "os", title: "Windows", status: "pass", detail: "Windows 11", fix: null },
+    { id: "webview2", title: "WebView2", status: "pass", detail: "Installed", fix: null },
+    blockedLiveCheck,
+  ];
+  const view = renderViewer((method) => method === "host.doctor" ? Promise.resolve({ checks }) : normalReply(method));
+  try {
+    await vi.waitFor(() => expect(view.dialog?.textContent).toContain("Ready for offline use."));
+    expect(view.dialog?.textContent).toContain("without Siemens software");
+    const example = [...view.dialog!.querySelectorAll("button")].find((item) => item.textContent === "Open example");
+    expect(example).toBeDefined();
+    flushSync(() => example!.click());
+    expect(view.dialog?.open).toBe(false);
+    expect(localStorage.getItem(marker)).toBe("1");
+    expect(window.location.hash).toBe("#example=demo");
+    await vi.waitFor(() => expect(useAppStore.getState().bundle.status).toBe("ready"));
+    expect(useAppStore.getState().bundle).not.toHaveProperty("desktopProduced");
+    expect(view.request.mock.calls.every(([method]) => Object.hasOwn(normalResponses, method))).toBe(true);
+    view.click("System check");
+    expect(view.dialog?.textContent).not.toContain("Open example");
+  } finally {
+    view.dispose();
+    window.history.replaceState(null, "", startingUrl);
+  }
+});
+
 it("dismisses with Escape without recording completion and restores menu focus", () => {
   const view = renderViewer();
   try {

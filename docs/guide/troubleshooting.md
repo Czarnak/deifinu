@@ -8,11 +8,15 @@ If the installation or extraction is incomplete, use a fresh copy from a trusted
 
 ## Check prerequisites
 
-Open **System check** in the desktop viewer or run `deifinu-cli doctor` from a new shell for an installed copy. Use the [explicit CLI path](installation.md#portable-copy) for a portable copy. The check reports local prerequisites. Loading a local bundle does not require TIA Portal to be running.
+Open **System check** in the desktop viewer or run `deifinu-cli doctor --json` from a new shell for an installed copy. Use the [explicit CLI path](installation.md#portable-copy) for a portable copy. Exit code `1` means at least one check failed. Read the individual results. If Windows and WebView2 pass, missing TIA Portal or Openness access affects live integration only. You can still [try the built-in example](installation.md#try-the-built-in-example).
+
+If PowerShell cannot find the installed CLI, open a new window and run `Get-Command deifinu-cli.exe -All` to look for conflicting copies. You can invoke the installed CLI directly with `& "$env:LOCALAPPDATA\DeifinuDesktop\current\deifinu-cli.exe" doctor`.
+
+Review diagnostics before sharing. **Open GitHub draft** sends the displayed diagnostics to GitHub when the draft opens. Use **Copy diagnostics** to review and redact details locally. Keep project files, paths, customer identifiers and private captures out of support reports.
 
 ## A bundle does not open
 
-Select the bundle's own folder containing its manifest, or choose the complete bundle archive. For a known local input, try the [synthetic example](installation.md#open-a-bundle-offline). Keep project files and customer identifiers out of public support reports.
+Select the bundle's own folder containing its manifest, or choose the complete bundle archive. For a known local input, try the [built-in example](installation.md#try-the-built-in-example).
 
 If the selected Saved compile folder moved or changed, select the correct folder again. A missing required resource prevents a ZIP export. Review the reported omissions before opening a partial preview. For a separate VCI-only operation, clear the compiled folder selection and start a fresh request.
 
@@ -53,6 +57,8 @@ limit assistance. Look up a [diagnostic by ID](script-diagnostics.md) or check t
 [Unified API reference](script-reference.md) for the operation.
 
 ## An update does not apply
+
+If the source is unavailable, you can continue offline. Reconnect and use **Check now**, or [use a trusted folder](installation.md#install-an-update-from-a-trusted-folder). An unavailable source leaves the latest version unknown.
 
 If a restart is blocked, follow the message in **About and updates**. Save unsaved editor work, disconnect from TIA, wait for any active command, or close the other Deifinu window as applicable. Retry **Restart to update** after resolving the blocker.
 

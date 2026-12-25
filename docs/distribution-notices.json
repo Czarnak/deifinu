@@ -770,8 +770,8 @@
     {
       "id": "npm/markdown-it",
       "name": "markdown-it",
-      "version": "15.1.0",
-      "origin": "https://github.com/markdown-it/markdown-it/tree/15.1.0",
+      "version": "15.2.0",
+      "origin": "https://github.com/markdown-it/markdown-it/tree/15.2.0",
       "spdx": "MIT",
       "ships": [],
       "contributions": [
@@ -1059,7 +1059,7 @@
     {
       "id": "npm/typescript-eslint",
       "name": "typescript-eslint",
-      "version": "8.76.0",
+      "version": "8.77.0",
       "origin": "https://github.com/typescript-eslint/typescript-eslint",
       "spdx": "MIT",
       "ships": [],

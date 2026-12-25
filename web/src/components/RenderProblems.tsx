@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { BundleSourceDiagnostic } from "../bundle";
 import { viewIssueText } from "../render/view";
 import type { ViewIssue, ViewScene } from "../render/view";
 import type { ScriptProblem, ScriptProblemSeverity } from "../scripts/scriptSession";
@@ -53,7 +54,7 @@ export function RenderProblems({
 }: {
   scene: ViewScene;
   imageIssues: readonly ViewIssue[];
-  sourceIssues: readonly { path: string; message: string }[];
+  sourceIssues: readonly BundleSourceDiagnostic[];
   selectItem: (id: string) => void;
   scriptProblems?: readonly ScriptProblemRow[];
   problemRequest?: ProblemRequest;
@@ -99,9 +100,9 @@ export function RenderProblems({
       selectId: selectionId,
       label: text.fallbackCount(property, count),
     } as const)),
-    ...sourceIssues.map(({ path, message }, index) => ({
+    ...sourceIssues.map(({ path, message, severity = "error" }, index) => ({
       key: `source-${index}`,
-      severity: "error",
+      severity,
       selectId: undefined,
       label: `${path} · ${message}`,
     } as const)),

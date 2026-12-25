@@ -16,6 +16,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Authors>Deifinu contributors</Authors>
     <Product>Deifinu</Product>
-    <Copyright>Copyright (c) 2026 Łukasz Czarnacki</Copyright>
+    <Copyright>Copyright (c) 2026 Łukasz Czarnacki and Contributors</Copyright>
   </PropertyGroup>
 </Project>

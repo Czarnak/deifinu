@@ -10,6 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'release-notes.ps1')
+. (Join-Path $PSScriptRoot 'release-channel.ps1')
 
 if ($EventName -cne 'workflow_dispatch' -or $Ref -cne 'refs/heads/main') {
     throw 'Release candidates must be dispatched from main.'
@@ -91,11 +92,7 @@ try {
     $properties = [xml](Get-Content -LiteralPath 'Version.props' -Raw)
     $versions = $properties.SelectNodes('/Project/PropertyGroup/Version')
     $version = if ($versions.Count -eq 1) { $versions[0].InnerText.Trim() } else { '' }
-    if ($version -cnotmatch '\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-rc\.(?:0|[1-9][0-9]*)\z') {
-        throw 'M5 releases require a canonical major.minor.patch-rc.N product version.'
-    }
-    try { $null = [System.Management.Automation.SemanticVersion]::new($version) }
-    catch { throw 'The M5 release candidate version exceeds the supported range.' }
+    $channel = Get-ReleaseChannel $version
     $null = Get-ReleaseNotes (Join-Path $repoRoot 'CHANGELOG.md') $version
     $tag = "v$version"
 
@@ -108,7 +105,7 @@ try {
 
     $outputs = @(
         "sha=$ExpectedSha", "baseline=$baseline", "version=$version", "tag=$tag",
-        'channel=beta', 'package_id=DeifinuDesktop'
+        "channel=$channel", 'package_id=DeifinuDesktop'
     )
     [IO.File]::AppendAllText($OutputPath, ($outputs -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
     Write-Host "Validated $tag at $ExpectedSha."

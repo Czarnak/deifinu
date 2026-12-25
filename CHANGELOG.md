@@ -4,6 +4,20 @@ All notable changes to Deifinu are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.1.0]
+
+### Get started on Windows x64
+
+- Choose `DeifinuDesktop-stable-Setup.exe` for a per-user installation or extract `DeifinuDesktop-stable-Portable.zip` to a writable folder. This release is unsigned. Check the file against `SHA256SUMS.txt` from the trusted distribution.
+- The desktop viewer needs Microsoft Edge WebView2 Evergreen. You can try the built-in example, open bundles and work with exported projects without Siemens software. Choose **Open example** → **Dynamics** and switch **Scenario** from **All OK** to **Faulted**.
+- Fresh installations check GitHub for stable updates at startup. Existing preferences are preserved. In **About and updates**, use **Download**, then **Restart to update** when ready. This release uses a full package only.
+
+### Work with Unified projects
+
+- Inspect screens, simulate tags and run supported scripts locally. Import an exported VCI workspace with its matching Saved compile to include graphics, lists and reviewed faceplates.
+- Edit supported screens, global scripts and internal tags. Review script permissions and TIA import plans separately. Live access requires TIA Portal V21.1 and Openness. Worker 0.1.5 may prompt you to allow access again.
+- The editor targets Unified PC Runtime V21.1. Offline comparisons include compiled data from PC targets 21.0.1.0 and 21.1.0.0 and Unified Basic 21.0.1.0. Full Runtime behavior on both PC versions and physical Basic and Comfort panels remains unverified. See **Known limitations** in the guide.
+
 ## [0.1.0-rc.8]
 
 - Private beta candidate for the controlled upgrade from 0.1.0-rc.7 and the clean offline Windows trial. The TIA worker remains at 0.1.4.
