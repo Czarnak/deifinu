@@ -69,6 +69,63 @@ public sealed class NativeRdfListExportTests : IDisposable
     private VciCompiledGraphicsOptions Compiled => new(Saved) { ConfirmUnverified = true };
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PreviewRechecksInputsWhenAReaderDelaysTheDirectoryMove(bool changed)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        PrepareSaved();
+        Put(Workspace, ScreenPath, TextScreen);
+        var document = VciSessionDocument.Read(Workspace);
+        var output = Path.Combine(_root.FullName, "viewer");
+        FileStream? reader = null;
+        var checkedAgain = false;
+        var options = Compiled with
+        {
+            VerifySelectedInput = _ =>
+            {
+                var stage = _root.GetDirectories(".deifinu-*").SingleOrDefault();
+                if (stage is null)
+                    return Task.CompletedTask;
+                Assert.False(Directory.Exists(output));
+                if (reader is null)
+                    reader = File.OpenRead(Path.Combine(stage.FullName, "bundle.json"));
+                else
+                {
+                    reader.Dispose();
+                    checkedAgain = true;
+                    if (changed)
+                        throw new InvalidDataException("Selection changed during retry.");
+                }
+                return Task.CompletedTask;
+            },
+        };
+        try
+        {
+            VciSessionBundle Preview() =>
+                document.WritePreview(output, ["Overview"], [], null, options, allowIncomplete: false);
+            if (changed)
+            {
+                Assert.Throws<InvalidDataException>(Preview);
+                Assert.False(Directory.Exists(output));
+            }
+            else
+            {
+                Assert.Equal(output, Preview().DirectoryPath);
+                Assert.True(File.Exists(Path.Combine(output, "bundle.json")));
+            }
+            Assert.True(checkedAgain);
+            Assert.Empty(_root.GetDirectories(".deifinu-*"));
+        }
+        finally
+        {
+            reader?.Dispose();
+        }
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(null)]

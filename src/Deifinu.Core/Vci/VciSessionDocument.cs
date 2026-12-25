@@ -36,6 +36,32 @@ public sealed record VciSessionBundle(string DirectoryPath, IReadOnlyList<string
     public bool Incomplete => RequiredGaps.Count > 0;
     public IReadOnlyList<VciDiagnostic> RequiredGaps { get; init; } = [];
     internal Func<CancellationToken, Task>? VerifyCompiledInputs { get; init; }
+
+    internal void VerifyAndFinishStage(CancellationToken token, Action finish)
+    {
+        // Windows reports access denied for a directory rename blocked by an open
+        // child, and sharing or lock violations for cleanup. Retry only the file
+        // operation, never a failed input check, and revalidate after each wait.
+        for (var delay = 25; ; delay *= 2)
+        {
+            token.ThrowIfCancellationRequested();
+            VerifyCompiledInputs?.Invoke(token).GetAwaiter().GetResult();
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                finish();
+                return;
+            }
+            catch (IOException error) when (
+                OperatingSystem.IsWindows()
+                && delay <= 200
+                && (error.HResult & 0xFFFF) is 5 or 32 or 33
+            )
+            {
+                token.WaitHandle.WaitOne(delay);
+            }
+        }
+    }
 }
 
 public sealed class VciIncompleteSelectionException(IReadOnlyList<VciDiagnostic> requiredGaps)
@@ -344,10 +370,6 @@ public sealed class VciSessionDocument
         VciSessionBundle WritePayload(string directory)
         {
             var entries = WriteBundle(directory, selection, registry, graphics);
-            if (graphics?.VerifyInputs is { } verify && compiled is not null)
-            {
-                verify(compiled.CancellationToken).GetAwaiter().GetResult();
-            }
             return new VciSessionBundle(output, entries)
             {
                 Graphics = graphics?.Report,
@@ -358,8 +380,13 @@ public sealed class VciSessionDocument
 
         // The archive owns and cleans its private stage. Renaming a populated directory
         // there can fail on Windows while a reader has one of its files open.
+        var token = compiled?.CancellationToken ?? CancellationToken.None;
         if (insideArchiveStage)
-            return WritePayload(Directory.CreateDirectory(output).FullName);
+        {
+            var payload = WritePayload(Directory.CreateDirectory(output).FullName);
+            payload.VerifyCompiledInputs?.Invoke(token).GetAwaiter().GetResult();
+            return payload;
+        }
 
         var parent = Path.GetDirectoryName(output)!;
         Directory.CreateDirectory(parent);
@@ -367,7 +394,7 @@ public sealed class VciSessionDocument
         try
         {
             var bundle = WritePayload(stage.FullName);
-            Directory.Move(stage.FullName, output);
+            bundle.VerifyAndFinishStage(token, () => Directory.Move(stage.FullName, output));
             return bundle;
         }
         finally
