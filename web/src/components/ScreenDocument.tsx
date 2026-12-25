@@ -11,6 +11,7 @@ import type {
   BundleEntry,
   BundleFaceplate,
   BundleScenario,
+  BundleSourceDiagnostic,
   BundleTagTable,
 } from "../bundle";
 import type { CatalogueSourceProfile } from "../editor/catalogue";
@@ -109,7 +110,7 @@ export function ScreenDocument({
   faceplates: ReadonlyMap<string, BundleFaceplate>;
   model: RenderModel | undefined;
   entries: ReadonlyMap<string, BundleEntry>;
-  sourceIssues: readonly { path: string; message: string }[];
+  sourceIssues: readonly BundleSourceDiagnostic[];
   scriptCatalog: ScriptCatalog | undefined;
   scriptSession: ScriptSession | undefined;
   scriptRunning: boolean;

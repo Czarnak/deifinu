@@ -80,6 +80,7 @@ export interface BundleTagType {
 export interface BundleSourceDiagnostic {
   path: string;
   message: string;
+  severity?: "warning" | "error";
 }
 
 export interface OpenedBundle {

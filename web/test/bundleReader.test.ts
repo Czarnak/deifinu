@@ -34,6 +34,23 @@ function listsBundle() {
 }
 
 describe("readBundle", () => {
+  it("keeps a user-confirmed Saved pairing visible as a warning alongside real errors", async () => {
+    const files = listsBundle();
+    const manifest = JSON.parse(files["bundle.json"]!) as Bundle;
+    manifest.contents.inventory = "reports/inventory.json";
+    files["bundle.json"] = JSON.stringify(manifest);
+    const path = "graphics/index.json";
+    files["reports/inventory.json"] = JSON.stringify({ diagnostics: [
+      { code: "compiled-identity-user-confirmed", path, message: "Confirmed." },
+      { code: "missing-image", path, message: "Missing." },
+    ] });
+
+    const result = await readBundle(memoryEntries(files));
+    if (!result.ok) throw new Error(result.errors.join("\n"));
+    expect(result.bundle.sourceDiagnostics).toContainEqual({ path, message: "Confirmed.", severity: "warning" });
+    expect(result.bundle.sourceDiagnostics).toContainEqual({ path, message: "Missing." });
+  });
+
   it.each(["live-compiled-device-unconfirmed", "compiled-freshness-unverified"])(
     "shows %s from inventory without a graphics index",
     async (code) => {

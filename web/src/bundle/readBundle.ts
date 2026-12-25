@@ -407,7 +407,9 @@ export async function readBundle(
       else {
         inventory = summarizeInventory(result.value);
         inventoryDiagnostics = (result.value.diagnostics ?? [])
-          .map(({ path, message }) => ({ path, message }));
+          .map(({ code, path, message }) => code === "compiled-identity-user-confirmed"
+            ? { path, message, severity: "warning" }
+            : { path, message });
       }
     }
   }
