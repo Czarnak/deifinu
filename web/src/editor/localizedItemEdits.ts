@@ -89,6 +89,30 @@ function profile(languages: readonly string[], primary: unknown): LocalizedLangu
   return { languages, defaultLanguage: selected };
 }
 
+function newProfile(languages: readonly string[], primary: string | undefined, property: string): LocalizedLanguageProfile {
+  if (!languages.every((locale) => cultureName.test(locale))) {
+    return reject("invalid_localized_languages", "Use canonical culture names such as en-US or pl-PL for a new companion.", property);
+  }
+  return profile(languages, primary);
+}
+
+function requestedValues<T>(
+  values: Readonly<Record<string, T>>, profile: LocalizedLanguageProfile, kind: CompanionKind, property: string,
+): Map<string, T> {
+  const entries = Object.entries(values);
+  const requested = new Map(entries.map(([locale, value]) => [locale.toLowerCase(), value]));
+  const unsupported = entries.find(([locale]) =>
+    !profile.languages.some((captured) => captured.toLowerCase() === locale.toLowerCase()));
+  if (unsupported) {
+    return reject("unknown_localized_language",
+      `'${unsupported[0]}' is outside the captured ${kinds[kind].name} languages. Use ${profile.languages.join(", ")}.`, property);
+  }
+  if (requested.size !== entries.length) {
+    return reject("unknown_localized_language", "List each language once.", property);
+  }
+  return requested;
+}
+
 function readLibrary(source: string, kind: CompanionKind) {
   const document = sourceDocument(source);
   const spec = kinds[kind];
@@ -105,10 +129,37 @@ function readLibrary(source: string, kind: CompanionKind) {
   return { library, profile: profile(languages, library.get("DefaultLanguage")) };
 }
 
-export function readLocalizedLanguageProfile(
+function readLocalizedLanguageProfile(
   source: string | undefined, kind: CompanionKind,
 ): LocalizedLanguageProfile | undefined {
   return source === undefined ? undefined : readLibrary(source, kind).profile;
+}
+
+export function newItemTextProfile(
+  files: ScreenSourceFiles, projectLanguages: readonly string[] | undefined, translations: Readonly<Record<string, string>> | undefined,
+): LocalizedLanguageProfile {
+  const captured = readLocalizedLanguageProfile(files.textLibrary, "text")
+    ?? readLocalizedLanguageProfile(files.fontLibrary, "font");
+  if (captured) return captured;
+  if (projectLanguages?.length) {
+    // The manifest combines languages from several libraries and carries no screen default.
+    const supplied = new Set(Object.keys(translations ?? {}).map((locale) => locale.toLowerCase()));
+    const primary = projectLanguages.find((locale) => supplied.has(locale.toLowerCase()));
+    return newProfile(projectLanguages, primary, "Text");
+  }
+  const supplied = translations ? Object.keys(translations) : ["en-US"];
+  return newProfile(supplied, supplied.includes("en-US") ? "en-US" : undefined, "Text");
+}
+
+export function newItemTranslations(
+  translations: Readonly<Record<string, string>>, profile: LocalizedLanguageProfile,
+): Record<string, string> {
+  const requested = requestedValues(translations, profile, "text", "Text");
+  if (!requested.has(profile.defaultLanguage.toLowerCase())) {
+    return reject("invalid_text_language", `Supply a translation for the default language ${profile.defaultLanguage}.`, "Text");
+  }
+  // An absent language slot lets TIA insert its own label on import.
+  return Object.fromEntries(profile.languages.map((locale) => [locale, requested.get(locale.toLowerCase()) ?? ""] as const));
 }
 
 interface ExistingEntry {
@@ -240,20 +291,8 @@ export function editLocalizedItem(
     return reject("unknown_localized_language", "Choose seed languages already captured by the project.", property);
   }
   const seed = projectSeed ?? operation.languages ?? Object.keys(operation.values);
-  if (!companion && !peer && !seed.every((locale) => cultureName.test(locale))) {
-    return reject("invalid_localized_languages", "Use canonical culture names such as en-US or pl-PL for a new companion.", property);
-  }
-  const languages = companion?.profile ?? peer ?? profile(seed, operation.defaultLanguage);
-  const requestedValues = Object.entries<string | ItemFontEdit>(operation.values);
-  const requested = new Map(requestedValues.map(([locale, value]) => [locale.toLowerCase(), value]));
-  const unsupported = requestedValues.find(([locale]) =>
-    !languages.languages.some((captured) => captured.toLowerCase() === locale.toLowerCase()));
-  if (unsupported) {
-    return reject("unknown_localized_language", `'${unsupported[0]}' is outside the captured ${spec.name} languages. Use ${languages.languages.join(", ")}.`, property);
-  }
-  if (requested.size !== requestedValues.length) {
-    return reject("unknown_localized_language", "List each language once.", property);
-  }
+  const languages = companion?.profile ?? peer ?? newProfile(seed, operation.defaultLanguage, property);
+  const requested = requestedValues<string | ItemFontEdit>(operation.values, languages, kind, property);
   const previous = existingValue?.startsWith(`${spec.name}.`)
     ? readEntry(companion?.library, kind, existingValue, languages.languages.length) : undefined;
   const before = languages.languages.map((_locale, index) => previous?.values[index]?.value ?? (previous ? "" : existingValue ?? ""));

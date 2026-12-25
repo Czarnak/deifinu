@@ -1,0 +1,54 @@
+body, main, header, .workspace, .settings, section, aside, .toolbar, .bar { box-sizing: border-box }
+body { margin: 0; color: #172941; background: #edf2f6; font: 15px/1.5 "Segoe UI", sans-serif }
+header, .settings, .switch, nav, .toolbar, .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+header { background: #10243b; padding: 14px 4%; color: #f1f7ff; gap: 20px }
+header b { font-size: 19px; letter-spacing: -.5px }
+header small { margin-left: auto; color: #cddbee }
+.settings, .workspace { width: min(94%, 1430px); margin: 24px auto }
+.settings { color: #43566c; font-size: 14px }
+[role=status] { margin-left: auto; font-weight: 600; color: #006451; overflow-wrap: anywhere; max-width: 46vw }
+.switch { gap: 0 }
+.switch button:first-child { border-radius: 6px 0 0 6px }
+.switch button:last-child { border-radius: 0 6px 6px 0 }
+.switch [aria-pressed=true], button.primary { color: white; background: #075797; border-color: #075797 }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) 300px; align-items: start; gap: 20px }
+section, aside { background: white; border: 1px solid #c9d4df; border-radius: 8px; min-width: 0 }
+main button:not(.mount *) { font: 600 14px/1.45 "Segoe UI", sans-serif; padding: 7px 13px; border-radius: 5px; cursor: pointer }
+main button:not(.mount *, .primary, [aria-pressed=true]) { border: 1px solid #c3cfda; background: white; color: #224869 }
+main button:not(.mount *):disabled { opacity: .56; cursor: default }
+main button:not(.mount *):enabled:hover { filter: brightness(.93) }
+main button:not(.mount *):focus-visible, summary:focus-visible { outline: 3px solid #ed9225; outline-offset: 2px }
+main nav { padding: 6px 12px 0; border-bottom: 1px solid #d5dee6; gap: 4px }
+main nav button:not(.mount *) { border: none; border-bottom: 3px solid transparent; border-radius: 0; padding-block: 11px; background: white; color: #314760 }
+main nav button[aria-pressed=true] { border-color: #0965ac; color: #075797 }
+.toolbar, .bar { padding: 11px 16px; background: #f7f9fb }
+.toolbar code { font-size: 14px; color: #40546b }
+.toolbar button, .bar button:last-child { margin-left: auto }
+.field { background: #101b2b; color: white; position: relative; height: clamp(210px, 30vh, 360px) }
+.mount, .intro { position: absolute; inset: 0 }
+.mount { overflow: hidden }
+.intro { text-align: center; display: grid; justify-items: center; align-content: center }
+.intro h1, h2 { margin: 0; font-size: 21px }
+.intro p { margin: 6px 0 18px; color: #c4d5e7 }
+.intro button.primary { background: #86d6ed; color: #10243b }
+.results { border-top: 1px solid #d5dee6; padding: 16px 20px; font-size: 14px; overflow-wrap: anywhere }
+.results p { margin: 6px 0 0; color: #495e75 }
+.results .outcome { color: #075797; margin-bottom: 12px }
+.issue b { color: #af3226; margin-right: 10px }
+aside { padding: 20px 22px; color: #40546b; font-size: 14px }
+aside h2 { font-size: 17px; color: #162a41 }
+aside ol { padding-left: 20px }
+aside li { margin: 14px 0; padding-left: 4px }
+aside li::marker { color: #075797; font-weight: bold }
+aside details { padding-block: 14px; border-block: 1px solid #d5dee6 }
+aside summary { color: #075797; font-weight: 600; cursor: pointer }
+aside > p { margin-bottom: 0; font-size: 13px }
+kbd { padding: 1px 5px; border: 1px solid #c3cfda; border-radius: 3px }
+.expanded :is(header, aside, .settings, nav) { display: none }
+.expanded .workspace { width: 100%; margin: 0; display: block }
+.expanded .field { height: max(260px, calc(100dvh - 220px)) }
+@media (max-width: 970px) {
+  .workspace { grid-template-columns: minmax(0, 1fr) }
+  header small { display: none }
+  .settings, .workspace { margin-block: 12px }
+}

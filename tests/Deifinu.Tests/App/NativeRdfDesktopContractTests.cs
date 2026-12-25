@@ -29,6 +29,8 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
     public void SharedBinaryFixtureProducesTheSameAssetsListsAndLinksInPreviewAndZip()
     {
         CopyInputs("faceplate-screen.hmi.yml");
+        const string companion = "Overview.screen.VirtualEventModule.hmi.js";
+        File.Copy(Path.Combine(Fixture, companion), Path.Combine(Workspace, "Demo/Panel/Screens", companion));
         using var bridge = Bridge();
         var registry = Result(bridge.PickRegistry(RpcRequest.Create("registry", HostMethods.PickFaceplateRegistry)));
         var registryId = registry.GetProperty("registry").GetProperty("registryId").GetGuid();
@@ -75,6 +77,13 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
                 using var childZip = JsonDocument.Parse(archivedChild);
                 Assert.Equal("Inner_V_1_1", childPreview.RootElement.GetProperty("compiledName").GetString());
                 Assert.True(JsonElement.DeepEquals(childPreview.RootElement, childZip.RootElement));
+                VerifyPulse(childPreview.RootElement, "Tapped", 6, "Trigger_OnTapped");
+                var outerPath = outer.GetProperty("path").GetString()!;
+                using var outerPreview = ReadJson(bridge, sessionId, outerPath);
+                using var archivedOuter = archive.GetEntry(outerPath)!.Open();
+                using var outerZip = JsonDocument.Parse(archivedOuter);
+                Assert.True(JsonElement.DeepEquals(outerPreview.RootElement, outerZip.RootElement));
+                VerifyPulse(outerPreview.RootElement, "Pulse", 5, "Child_OnPulse");
                 continue;
             }
 
@@ -151,6 +160,28 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
         Assert.Contains(index.GetProperty("diagnostics").EnumerateArray(), item =>
             item.GetProperty("code").GetString() == "compiled-identity-user-confirmed"
         );
+    }
+
+    private static void VerifyPulse(JsonElement definition, string eventName, int elementId, string functionName)
+    {
+        var declaration = Assert.Single(definition.GetProperty("interfaceEvents").EnumerateArray());
+        Assert.Equal("Pulse", declaration.GetProperty("name").GetString());
+        var parameter = Assert.Single(declaration.GetProperty("params").EnumerateArray());
+        Assert.Equal("Code", parameter.GetProperty("name").GetString());
+        Assert.Equal("Int, 0x3", parameter.GetProperty("typeSpecifier").GetString());
+        Assert.False(parameter.GetProperty("isArray").GetBoolean());
+
+        var element = Assert.Single(definition.GetProperty("screenItems").EnumerateArray());
+        Assert.Equal(elementId, element.GetProperty("elementId").GetInt32());
+        var binding = Assert.Single(element.GetProperty("events").EnumerateArray());
+        Assert.Equal(eventName, binding.GetProperty(eventName == "Pulse" ? "eventName" : "eventId").GetString());
+        var handler = binding.GetProperty("eventHandler");
+        var module = Assert.Single(definition.GetProperty("scriptModules").EnumerateArray());
+        var function = module.GetProperty("scripts");
+        Assert.Equal(module.GetProperty("objectID").GetUInt32(), handler.GetProperty("objectId").GetUInt32());
+        Assert.Equal(function.GetProperty("elementID").GetUInt32(), handler.GetProperty("elementId").GetUInt32());
+        Assert.Equal(functionName, function.GetProperty("functionName").GetString());
+        Assert.Equal(function.GetProperty("code").GetString(), binding.GetProperty("script").GetString());
     }
 
     private static void VerifyLists(JsonElement index, bool expectGraphics)

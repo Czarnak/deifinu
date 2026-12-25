@@ -38,7 +38,9 @@ export interface ViewNode {
   layerId?: string;
   ownVisible: boolean;
   visible: boolean;
+  disabledByParent?: true;
   hiddenByOverride?: true;
+  authorizationRequired?: true;
   previewOpacity?: number;
   children: readonly ViewNode[];
   embed?: { screen: RenderScreen; nodes: readonly ViewNode[]; faceplate?: ViewFaceplateMetadata };
@@ -55,8 +57,8 @@ export function scriptItemEnabled(item: RenderItem): boolean {
   return booleanValue(item.effective.Enabled ?? (binding?.status === "resolved" ? binding.value : item.raw.Enabled)) !== false;
 }
 
-export function scriptNodeOperable({ visible, item }: ViewNode): boolean {
-  return visible && item.kind !== "group" && scriptItemEnabled(item);
+export function scriptNodeOperable({ visible, item, authorizationRequired, disabledByParent }: ViewNode): boolean {
+  return visible && !authorizationRequired && !disabledByParent && item.kind !== "group" && scriptItemEnabled(item);
 }
 
 export type ViewPreviewMode = "editor" | "at-rest";
@@ -69,6 +71,11 @@ export interface ViewPreview {
 interface VisibilityGate {
   visible: boolean;
   hiddenByOverride?: true;
+}
+
+interface AncestorState extends VisibilityGate {
+  disabledByParent?: true;
+  authorizationRequired?: true;
 }
 
 export interface ViewVisibility extends VisibilityGate {
@@ -209,8 +216,9 @@ function retainScriptWrites(writes: RawProperties, former: RenderItem, item: Ren
 
 function faceplateScope(definition: RenderScreen, container: RenderItem, owner: RenderScreen,
   live?: { resolver: LiveResolver; address: ScenarioInstanceAddress; upstreamScope?: string | undefined;
-    instanceNamespace?: string | undefined }): FaceplateScope {
+    instanceNamespace?: string | undefined }, parent?: FaceplateScope): FaceplateScope {
   const { interfaceValues, aliases: tagAliases, dataTypes } = faceplateInterface(definition, container);
+  const links = container.faceplate?.interfaceLinks;
   if (live) {
     const store = live.resolver.store;
     const upstream = live.upstreamScope ?? store.screenScope(owner.sourcePath);
@@ -221,16 +229,33 @@ function faceplateScope(definition: RenderScreen, container: RenderItem, owner: 
     store.registerInstance(scope, definition.localTags ?? [], upstream, tagAliases,
       namespaced ? undefined : live.address, live.instanceNamespace);
     const input = bindingInput(container);
-    const read: ReadInterface = (name, onRead) => live.resolver.readInterface(input, upstream, name,
-      Object.hasOwn(interfaceValues, name) ? interfaceValues[name] : undefined, dataTypes.get(name), onRead);
+    const read: ReadInterface = (name, onRead) => {
+      // Forward the dependency callback so a change on the owning screen also
+      // invalidates a nested item that reads a linked interface property.
+      if (links && Object.hasOwn(links, name)) return parent?.read?.(links[name]!, onRead);
+      return live.resolver.readInterface(input, upstream, name,
+        Object.hasOwn(interfaceValues, name) ? interfaceValues[name] : undefined, dataTypes.get(name), onRead);
+    };
     return { interfaceValues, read, metadata: { tagScope: scope, snapshotProperties: () => snapshotInterface(definition, read) },
       tags: { localTags: definition.localTags ?? [], context: { sourcePath: owner.sourcePath, scope, tagAliases } } };
   }
-  if (!definition.localTags?.length || !Object.keys(tagAliases).length) return { interfaceValues };
-  return {
-    interfaceValues,
-    tags: { localTags: definition.localTags, context: { sourcePath: owner.sourcePath, tagAliases } },
-  };
+  const scope: FaceplateScope = { interfaceValues };
+  if (links) {
+    const values = new Map(Object.entries(interfaceValues));
+    for (const [target, source] of Object.entries(links)) {
+      const value = parent && Object.hasOwn(parent.interfaceValues, source) ? parent.interfaceValues[source] : undefined;
+      if (typeof value === "boolean" || typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) {
+        values.set(target, value);
+      } else values.delete(target);
+    }
+    scope.interfaceValues = Object.fromEntries(values);
+  }
+  if (definition.localTags?.length && Object.keys(tagAliases).length) {
+    const upstream = parent && { localTags: owner.localTags ?? [], ...(parent.tags && { context: parent.tags.context }) };
+    scope.tags = { localTags: definition.localTags,
+      context: { sourcePath: owner.sourcePath, tagAliases, ...(upstream && { upstream }) } };
+  }
+  return scope;
 }
 
 export function retirePopupTagScopes(store: TagStore, namespace: string): void {
@@ -347,9 +372,12 @@ export function buildViewScene(
 
   function materializeScreen(
     current: RenderScreen, owners: readonly RenderScreen[], path: readonly string[],
-    route: ScenarioInstanceAddress["route"], parentId: string | null, parent: VisibilityGate, scope?: FaceplateScope,
+    route: ScenarioInstanceAddress["route"], parentId: string | null, parent: AncestorState, scope?: FaceplateScope,
   ) {
-    const gate = { ...parent, visible: parent.visible && (editor || current.rootVisible !== false) };
+    const gate: AncestorState = {
+      ...parent, visible: parent.visible && (editor || current.rootVisible !== false),
+      ...(current.authorizationRequired && { authorizationRequired: true }),
+    };
     const instanceLayers = new Map<string, ViewLayer>();
     for (const layer of current.layers ?? []) {
       const id = viewLayerId(screen.id, layer.id, path);
@@ -368,7 +396,7 @@ export function buildViewScene(
   }
 
   function materialize(
-    items: readonly RenderItem[], instance: ScreenInstance, parentId: string | null, parent: VisibilityGate,
+    items: readonly RenderItem[], instance: ScreenInstance, parentId: string | null, parent: AncestorState,
   ): readonly ViewNode[] {
     const { owners, path, route, layers: instanceLayers, scope } = instance;
     const tagScope = scope?.tags?.context.scope;
@@ -433,6 +461,21 @@ export function buildViewScene(
       const atRest = layer ? item.ownVisible ?? item.visible : item.visible;
       const state = resolveVisibility(id, atRest, gate, item.provenance.Visible === "script");
       const { own, visible, hiddenByOverride } = state;
+      const definitionPath = item.faceplate?.definitionPath;
+      const definition = definitionPath ? model.faceplates.get(definitionPath) : undefined;
+      const protectedHere = item.authorizationRequired || definition?.authorizationRequired;
+      const restricted = protectedHere || parent.authorizationRequired;
+      const descendants: AncestorState = {
+        ...state,
+        ...(restricted && { authorizationRequired: true }),
+        ...((parent.disabledByParent || !scriptItemEnabled(item)) && { disabledByParent: true }),
+      };
+      if (protectedHere) {
+        issues.push({
+          selectionId: id, code: "unverified-authorization", property: "Authorization",
+          message: "The simulator cannot verify this authorization. Interaction is disabled for this object and its contents.",
+        });
+      }
       const previewOpacity = editor && item.style.opacity === 0 && item.provenance.Opacity === "binding"
         ? parseOpacity(item.raw.Opacity) ?? styleDefaults(item.kind).opacity
         : undefined;
@@ -444,9 +487,11 @@ export function buildViewScene(
         ...(layer ? { layerId: layer.id } : {}),
         ownVisible: own,
         visible,
+        ...(parent.disabledByParent && { disabledByParent: true }),
         ...(hiddenByOverride ? { hiddenByOverride } : {}),
         ...(previewOpacity !== undefined ? { previewOpacity } : {}),
-        children: materialize(item.children, instance, id, state),
+        ...(restricted && { authorizationRequired: true }),
+        children: materialize(item.children, instance, id, descendants),
       };
       for (const diagnostic of item.diagnostics) issues.push({ selectionId: id, ...diagnostic });
 
@@ -461,10 +506,9 @@ export function buildViewScene(
       };
       if (item.kind === "faceplate" || item.kind === "window") {
         const owner = owners.at(-1) ?? screen;
-        const definitionPath = item.faceplate?.definitionPath;
         const windowName = item.window?.screenName ?? "";
         const embedded = item.kind === "faceplate"
-          ? (definitionPath ? model.faceplates.get(definitionPath) : undefined)
+          ? definition
           : resolveScreen(model.screens, owner, windowName);
         const detail = item.faceplate?.type || windowName;
         if (!embedded) problem(item.kind === "faceplate" ? "missing-faceplate" : "missing-screen", detail);
@@ -475,10 +519,10 @@ export function buildViewScene(
           const nestedScope = item.kind === "faceplate" ? faceplateScope(embedded, item, owner, live && {
             resolver: live.resolver, address: { rootScreen: screen.sourcePath, route: nestedRoute }, upstreamScope: tagScope,
             instanceNamespace: live.instanceNamespace,
-          }) : undefined;
+          }, scope) : undefined;
           node.embed = {
             screen: embedded,
-            nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], nestedRoute, id, state, nestedScope),
+            nodes: materializeScreen(embedded, [...owners, embedded], [...path, item.id], nestedRoute, id, descendants, nestedScope),
             ...(nestedScope?.metadata && { faceplate: nestedScope.metadata }),
           };
         }
@@ -510,6 +554,8 @@ export function buildViewScene(
         problem("missing-shape-points", item.objectType);
       }
       const unchanged = reusable && node.item === reusable.item && node.children === reusable.children
+        && node.authorizationRequired === reusable.authorizationRequired
+        && node.disabledByParent === reusable.disabledByParent
         && node.visible === reusable.visible && node.ownVisible === reusable.ownVisible
         && node.hiddenByOverride === reusable.hiddenByOverride && node.previewOpacity === reusable.previewOpacity
         && node.placeholder?.code === reusable.placeholder?.code && node.placeholder?.detail === reusable.placeholder?.detail

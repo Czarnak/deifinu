@@ -3,6 +3,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { JSDOM } from "jsdom";
 import MarkdownIt from "markdown-it";
+import { referencePages, scriptReference } from "./scriptGuide.ts";
 
 const defaultSource = fileURLToPath(new URL("../../docs/guide/", import.meta.url));
 const limitationsFile = new URL("../../docs/known-limitations.md", import.meta.url);
@@ -169,6 +170,11 @@ export function renderGuide({
     pages.set(outputName, parseChapter(readFileSync(join(source, name), "utf8"), name));
   }
   if (source === resolve(defaultSource)) {
+    for (const name of referencePages) {
+      const chapter = pages.get(name);
+      if (!chapter) throw new Error("Missing script reference chapter for " + name);
+      chapter.body += scriptReference(name, JSDOM.fragment("").ownerDocument);
+    }
     pages.set("known-limitations.html", parseChapter(
       readFileSync(limitationsFile, "utf8"), "known-limitations.md", repositoryDocs,
     ));

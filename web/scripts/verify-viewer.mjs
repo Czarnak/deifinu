@@ -133,24 +133,39 @@ function verifyNotices(dist) {
     notices.startsWith("Deifinu Web third-party notices\n\n") && notices.includes("\nOrigin: https://"),
     "Viewer third-party notices are missing the generated web edition.",
   );
+  assert(
+    notices.includes("\n  inline-language-service-worker\n") && notices.includes("\n  lib.es2022.d.ts\n"),
+    "Viewer notices are missing the TypeScript service or ECMAScript declarations.",
+  );
 }
 
 export function verifyViewer(dist) {
   const paths = viewerPaths(dist);
   const version = readVersion();
   const allowedPaths = new Set(paths);
-  verifyHtml(readFileSync(join(dist, "index.html"), "utf8"), allowedPaths, version, scriptPolicy);
+  const index = readFileSync(join(dist, "index.html"), "utf8");
+  verifyHtml(index, allowedPaths, version, scriptPolicy);
+  const lab = index.includes('name="deifinu-editor-lab"');
+  const worker = lab ? "analysis.worker" : "service.worker";
+  assert(
+    paths.filter(path => path.startsWith("assets/" + worker + "-") && path.endsWith(".js")).length === 1,
+    "Viewer must contain the local " + worker + " script for offline assistance.",
+  );
   verifyHtml(readFileSync(join(dist, "render.html"), "utf8"), allowedPaths, version, capturePolicy);
   verifyNotices(dist);
   return { paths, version };
 }
 
 function main(args) {
+  const editorLab = args[0] === "--editor-lab";
+  if (editorLab) args = args.slice(1);
   assert(
     args.length === 2 && args[0] === "--inventory" && isAbsolute(args[1]),
-    "Usage: node web/scripts/verify-viewer.mjs --inventory <absolute-output-path>",
+    "Usage: node web/scripts/verify-viewer.mjs [--editor-lab] --inventory <absolute-output-path>",
   );
-  const dist = join(repo, "web", "dist");
+  const dist = join(repo, "web", editorLab ? "dist-editor-lab" : "dist");
+  assert(readFileSync(join(dist, "index.html"), "utf8").includes('name="deifinu-editor-lab"') === editorLab,
+    "Wrong viewer selected for this distribution.");
   const { paths, version } = verifyViewer(dist);
   const inventoryDirectory = realpathSync(dirname(args[1]));
   const relativeOutput = relative(realpathSync(dist), inventoryDirectory);

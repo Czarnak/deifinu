@@ -5,6 +5,7 @@ import { isArrayTag, type PlannedScalarWrite, type StoreTagSample, type TagRef, 
 import { canonicalScriptApiPath, classifyScriptApi, type ScriptApiContext, type ScriptApiOperation } from "./scriptApi";
 import { normalizeScriptItemWrite, scriptItemFields, type ScriptItemValue } from "./scriptItemValues";
 import {
+  isRaisedInterfaceEvent, raisedEventLimit, type RaisedInterfaceEvent,
   isScriptUiEffect, type ScriptFaceplateProperties, type ScriptItemsSnapshot, type ScriptItemWrite, type ScriptTriggerTag,
   type ScriptUiEffect,
 } from "./scriptWorkerProtocol";
@@ -106,6 +107,7 @@ export interface ScriptRuntimeEffects {
   readonly problems: { code: string; message: string }[];
   readonly itemWrites?: ScriptItemWrite[];
   readonly ui?: ScriptUiEffect[];
+  readonly raisedEvents?: RaisedInterfaceEvent[];
 }
 
 type ActiveScriptEffects = ScriptRuntimeEffects & { readonly ui: ScriptUiEffect[] };
@@ -199,7 +201,11 @@ export interface ScriptRuntimeContext {
     readonly UI: ScriptUi;
     readonly HMIRuntime: ScriptHmiRuntime;
     readonly Screen: unknown;
-    readonly Faceplate: { readonly Properties: ScriptFaceplateProperties; readonly Items: unknown };
+    readonly Faceplate: {
+      readonly Properties: ScriptFaceplateProperties;
+      readonly Items: unknown;
+      RaiseEvent(name: string, params?: RaisedInterfaceEvent["params"]): void;
+    };
     readonly Item: unknown;
   };
   itemArgument(nodeId: string): unknown;
@@ -745,6 +751,18 @@ export function createScriptRuntime(options: RuntimeOptions) {
         "Screen.Items.Item": (name) => namedItem("Screen.Items()", name),
         "Faceplate.Items": (name) => namedItem("Faceplate.Items()", name),
         "Faceplate.Items.Item": (name) => namedItem("Faceplate.Items()", name),
+        "Faceplate.RaiseEvent": (name, params = {}) => {
+          const events = current().effects.raisedEvents!;
+          if (events.length >= raisedEventLimit) {
+            throw new Error(`Faceplate.RaiseEvent exceeded the limit of ${raisedEventLimit} events per script slice.`);
+          }
+          const event: unknown = { name, params: clone(params) };
+          if (!isRaisedInterfaceEvent(event)) {
+            trackProblem("invalid-interface-event", "Faceplate.RaiseEvent received invalid arguments.");
+            return;
+          }
+          append(events, event);
+        },
       }, write: {
         "HMIRuntime.UI.RootWindow.InteractiveZooming": (value) => {
           if (typeof value !== "boolean") {
@@ -758,6 +776,7 @@ export function createScriptRuntime(options: RuntimeOptions) {
       function begin(slice: ScriptRuntimeSlice): ScriptRuntimeLease {
         if (active) throw new Error("A script invocation is already active.");
         const effects: ActiveScriptEffects = { reads: [], writes: [], traces: [], problems: [], ui: [],
+          ...(kind === "faceplate" && { raisedEvents: [] }),
           ...(slice.items ? { itemWrites: [] } : {}) };
         const lease: ActiveScriptLease = { slice, effects, pendingWrites: [], pendingValues: new PendingValues() };
         active = lease;

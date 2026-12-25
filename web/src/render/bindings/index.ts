@@ -19,6 +19,8 @@ export type { Binding, BindingEvaluation, ScriptResult, TagLookup, TagSample, Ta
 export interface FaceplateTagContext {
   sourcePath: string;
   tagAliases: Readonly<Record<string, string>>;
+  /** At rest a child resolves names against its wrapper, including unaliased local tags. */
+  upstream?: { localTags: readonly unknown[]; context?: FaceplateTagContext };
   scope?: string;
 }
 
@@ -232,24 +234,28 @@ export function createAtRestResolver(tables: readonly BundleTagTable[]): AtRestR
   const instanceTags = new WeakMap<FaceplateTagContext, WeakMap<readonly unknown[], TagLookup>>();
   const noLocalTags: readonly unknown[] = [];
 
+  function localValues(localTags: readonly unknown[], instance?: FaceplateTagContext): TagLookup {
+    let cache = faceplateTags;
+    if (instance) {
+      cache = instanceTags.get(instance) ?? new WeakMap();
+      instanceTags.set(instance, cache);
+    }
+    const cached = cache.get(localTags);
+    if (cached) return cached;
+    // Follow the same placement chain as TagStore.resolve. A faceplate definition
+    // path is not a screen path and cannot identify the device's tag table.
+    const parent = instance?.upstream;
+    const upstream = parent ? localValues(parent.localTags, parent.context) : instance && screenTags(instance.sourcePath);
+    const tags = createFaceplateTagValues(localTags, upstream, instance?.tagAliases);
+    cache.set(localTags, tags);
+    return tags;
+  }
+
   return (input, instance) => {
     const { dialect, sourcePath, localTags = noLocalTags } = input;
-    const compiled = dialect === "faceplate";
     const properties = compile(input);
     if (!properties.length) return { overrides: {} };
-
-    let tags = screenTags(sourcePath);
-    if (compiled) {
-      let cache = faceplateTags;
-      if (instance) {
-        cache = instanceTags.get(instance) ?? new WeakMap();
-        instanceTags.set(instance, cache);
-      }
-      const cached = cache.get(localTags);
-      tags = cached ?? createFaceplateTagValues(localTags, instance && screenTags(instance.sourcePath), instance?.tagAliases);
-      if (!cached) cache.set(localTags, tags);
-    }
-
+    const tags = dialect === "faceplate" ? localValues(localTags, instance) : screenTags(sourcePath);
     return resolveCompiled(properties, tags);
   };
 }

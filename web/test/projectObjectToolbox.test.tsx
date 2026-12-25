@@ -2,11 +2,13 @@
 
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenedBundle } from "../src/bundle";
 import {
   COMPONENT_DRAG_MIME, ProjectObjectTools, resolveDroppedPlacement, type Placement,
 } from "../src/components/ProjectObjectTools";
+import { ProjectTextFontEditor } from "../src/components/ProjectTextFontEditor";
 import type { ScreenView } from "../src/generated/types";
 import type { RenderPoint } from "../src/render/normalize";
 
@@ -82,6 +84,27 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   if (descriptor?.set) descriptor.set.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
+
+describe("ProjectTextFontEditor language choices", () => {
+  it.each(["fonts", "texts"])("uses the only captured library (%s) before the project languages", (captured) => {
+    const { bundle, screen } = createFixtureBundle();
+    const texts = new Map<string, Record<string, string>>();
+    const fonts = new Map<string, Record<string, string>>();
+    if (captured === "fonts") fonts.set("FontLibrary.Face", { "pl-PL": "Arial;26;0;0;0;400" });
+    else texts.set("TextLibrary.Caption", { "pl-PL": "Pompa" });
+    const screenLibraries = new Map([[screen.sourcePath, { texts, fonts }]]);
+    const container = document.createElement("div");
+    container.innerHTML = renderToStaticMarkup(
+      <ProjectTextFontEditor bundle={{ ...bundle, screenLibraries }} screen={screen} disabled={false}
+        selected={[{
+          node: { ...screen.root, id: "pump", name: "Pump", objectType: "HmiButton", kind: "item", children: [] },
+          target: { item: "Pump", layer: "Layer_0" }, depth: 0, parent: "layer-0",
+        }]} onEdit={vi.fn()} />,
+    );
+    expect(container.querySelector('form[aria-label="Text"] label')?.textContent).toBe("Text · pl-PL");
+    expect(container.querySelector("legend")?.textContent).toBe("pl-PL");
+  });
+});
 
 describe("ProjectObjectTools visual component toolbox", () => {
   it("renders categorized components, filters by search, and resets empty state", () => {

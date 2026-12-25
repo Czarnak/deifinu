@@ -1,15 +1,19 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Properties } from "../src/components/Properties";
-import { catalogueTarget, getItemDescription, itemCatalogue, type CatalogueSourceProfile } from "../src/editor/catalogue";
+import {
+  catalogueTarget, getItemDescription, itemCatalogue, supportsItemCreation, supportsItemGeometry,
+  type CatalogueSourceProfile,
+} from "../src/editor/catalogue";
 import { pcRuntimeCreationValues, pcRuntimeDefaults } from "../src/editor/catalogue/pcRuntimeDefaults";
 import { describeItemTypeJson } from "../src/editor/cliBridge";
+import { applyObjectOperation } from "../src/editor/objectEdits";
 import type { ScreenNode } from "../src/generated/types";
 import { strings } from "../src/strings";
 
 describe("item catalogue", () => {
-  it("covers the 20 planned VCI discriminators", () => {
-    expect(Object.keys(itemCatalogue)).toEqual([
+  it("keeps the original set of editable object types separate from event-only items", () => {
+    expect(Object.keys(itemCatalogue).filter(type => supportsItemGeometry(type))).toEqual([
       "HmiRectangle", "HmiCircle", "HmiLine", "HmiPolyline", "HmiPolygon", "HmiEllipticalArc", "HmiTextItem",
       "HmiTextBox", "HmiIOField", "HmiSymbolicIOField", "HmiButton", "HmiGraphicView", "HmiFaceplateContainer",
       "HmiGroup", "HmiScreenWindow", "HmiToggleSwitch", "HmiBar", "HmiSlider", "HmiCheckBoxGroup", "HmiClock",
@@ -18,6 +22,68 @@ describe("item catalogue", () => {
       expect(new Set(item.properties.map(({ vciPath }) => vciPath.join("."))).size).toBe(item.properties.length);
       expect(item.events?.map(({ name }) => name) ?? []).not.toContain("None");
     }
+  });
+
+  it("exposes additional V21.1 event lists without enabling creation or geometry edits", () => {
+    const types = Object.keys(itemCatalogue).filter(type => itemCatalogue[type]?.group === "event-only");
+    expect(types).toHaveLength(23);
+    for (const type of types) {
+      expect(supportsItemCreation(type)).toBe(false);
+      expect(supportsItemGeometry(type)).toBe(false);
+      expect(getItemDescription(type)?.properties).toEqual([]);
+      expect(JSON.parse(describeItemTypeJson(type))).toMatchObject({ type, ...getItemDescription(type) });
+    }
+    expect(getItemDescription("HmiEllipse")?.vciTypeEvidence).toBe("export");
+    expect(getItemDescription("HmiSystemDiagnosisControl")?.vciTypeEvidence).toBe("export");
+    expect(getItemDescription("HmiTrendCompanion")?.vciTypeEvidence).toBe("openness");
+    const events = (name: string) => getItemDescription(name)?.events?.map(({ name }) => name);
+    for (const type of ["HmiEllipse", "HmiCircularArc", "HmiCircleSegment", "HmiEllipseSegment",
+      "HmiGauge", "HmiListBox", "HmiRadioButtonGroup"]) {
+      expect(events(type)).toEqual(events("HmiRectangle"));
+    }
+    for (const type of ["HmiAlarmControl", "HmiTrendControl", "HmiFunctionTrendControl", "HmiWebControl"]) {
+      expect(events(type)).toEqual(["Activated", "Deactivated", "Initialized", "CommandFired"]);
+    }
+    expect(events("HmiAlarmLineControl")).toEqual(["Activated", "Deactivated"]);
+    expect(events("HmiAlarmIndicator")).toEqual(["AlarmStateTapped"]);
+    expect(events("HmiMediaControl")).toContain("Playing");
+    expect(events("HmiProcessDiagnosisGraphOverviewControl")).toContain("TIAPortalButtonTapped");
+    expect(getItemDescription("HmiTouchArea")?.events).toEqual([
+      { name: "GestureDetected", source: "openness" }, { name: "Down", source: "vci-export" },
+    ]);
+  });
+
+  it.each([
+    ["HmiCircularArc", "Tapped"], ["HmiAlarmControl", "Activated"], ["HmiTrendControl", "Deactivated"],
+    ["HmiTouchArea", "Down"],
+  ])("allows only event edits on an existing %s", (type, event) => {
+    const source = `#Version: 2.0
+#DirectExport
+
+Screens:
+  Pump:
+    ObjectType: HmiScreen
+    Layers:
+      Layer_0:
+        ObjectType: HmiLayerPart
+        Items:
+          Sensor:
+            ObjectType: ${type}
+            Custom: 17 # keep
+`;
+    const result = applyObjectOperation({ source }, "Pump", { op: "setEvent", item: "Sensor",
+      event, action: { kind: "script", script: 'HMIRuntime.Trace("test");' } });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.source).toContain("Custom: 17 # keep");
+    expect(result.source).toContain("EventName: " + event);
+    expect(result.eventModule).toContain('HMIRuntime.Trace("test");');
+    const rejected = applyObjectOperation({ source }, "Pump", { op: "deleteItem", item: "Sensor" });
+    expect(rejected.source).toBe(source);
+    expect(rejected.diagnostics[0]?.code).toBe("locked_item");
+    const unsupported = applyObjectOperation({ source }, "Pump", { op: "setEvent", item: "Sensor",
+      event: "Up", action: { kind: "script", script: "return;" } });
+    expect(unsupported.diagnostics[0]?.code).toBe("unsupported_event");
+    expect(unsupported.source).toBe(source);
   });
 
   it("returns the same descriptions to the CLI and the inspector", () => {

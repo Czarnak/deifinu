@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Deifinu.Core.Faceplates;
 
@@ -174,7 +175,12 @@ internal sealed class FaceplateRegistryStore(string root)
                     ),
                     Json
                 ),
-                OrderEvidence(state.Evidence)
+                OrderEvidence(state.Evidence),
+                state.Entries.Any(entry => entry.Warnings.Count > 0)
+                    ? state.Entries.Where(entry => entry.Warnings.Count > 0)
+                        .OrderBy(entry => entry.ContentHash, StringComparer.Ordinal)
+                        .ToDictionary(entry => entry.ContentHash, entry => entry.Warnings.ToArray(), StringComparer.Ordinal)
+                    : null
             ),
             Json
         );
@@ -223,8 +229,21 @@ internal sealed class FaceplateRegistryStore(string root)
         if (index.FormatVersion != 1 || index.Entries is null || index.Evidence is null)
             throw new IOException("Unsupported faceplate registry catalog version.");
         ValidateHashes(index.Entries);
-        ValidateEvidence(index.Evidence, index.Entries.ToHashSet(StringComparer.Ordinal));
-        var entries = Array.AsReadOnly(index.Entries.Select(hash => ReadEntry(reader, hash)).ToArray());
+        var hashes = index.Entries.ToHashSet(StringComparer.Ordinal);
+        ValidateEvidence(index.Evidence, hashes);
+        if (index.Warnings is not null && !hashes.IsSupersetOf(index.Warnings.Keys))
+            throw new IOException("Faceplate registry warning does not match an entry.");
+        var entries = Array.AsReadOnly(index.Entries.Select(hash =>
+        {
+            var entry = ReadEntry(reader, hash);
+            if (index.Warnings is null || !index.Warnings.TryGetValue(hash, out var warnings))
+                return entry;
+            if (warnings is null || warnings.Any(issue =>
+                issue is null || !issue.IsSimulationWarning || issue.ContainedType != entry.ContainedType
+                || string.IsNullOrWhiteSpace(issue.Path) || string.IsNullOrWhiteSpace(issue.Message)))
+                throw new IOException("Invalid faceplate registry warning.");
+            return entry with { Warnings = Array.AsReadOnly(warnings) };
+        }).ToArray());
         var choices = ParseChoices(index.Choices);
         foreach (var (token, hash) in choices)
         {
@@ -398,7 +417,9 @@ internal sealed class FaceplateRegistryStore(string root)
         int FormatVersion,
         string[] Entries,
         JsonElement Choices,
-        FaceplateDependencyEvidence[] Evidence
+        FaceplateDependencyEvidence[] Evidence,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        Dictionary<string, FaceplateDiagnostic[]>? Warnings = null
     );
 
     private sealed record StorageMetadata(int FormatVersion, Guid? VersionGuid);

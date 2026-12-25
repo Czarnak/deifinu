@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { verifyScreenImport, type ScreenVerificationFiles } from "./editor/verifyScreenImport";
+import { getLanguageAssetStatus, prepareLanguageAssets, subscribeLanguageAssets } from "./scriptEditing/languageAssets";
 import "./styles.css";
 import { createTransport } from "./transport";
 
@@ -25,3 +26,12 @@ createRoot(root).render(
     <App transport={transport} />
   </StrictMode>,
 );
+
+// Start the local asset download without creating a worker or delaying the UI.
+// The editor subscribes to the same status and handles failures in place.
+function reportLanguageAssets() {
+  document.documentElement.dataset.languageAssets = getLanguageAssetStatus();
+}
+subscribeLanguageAssets(reportLanguageAssets);
+reportLanguageAssets();
+void prepareLanguageAssets().catch(() => undefined);

@@ -2,8 +2,12 @@
 Screens:
   Overview:
     ObjectType: HmiScreen
-    Width: 240
+    Width: 504
     Height: 120
+    ScriptModules:
+      VirtualEventModule:
+        ObjectType: HmiScriptModule
+        ScriptFile: Overview.screen.VirtualEventModule.hmi.js
     Layers:
       Main:
         ObjectType: HmiLayerPart
@@ -11,3 +15,26 @@ Screens:
           Valve:
             ObjectType: HmiFaceplateContainer
             ContainedType: Outer_V_1_0
+            Left: 0
+            Top: 0
+            Width: 240
+            Height: 120
+            EventHandlers:
+              EventHandler_0:
+                ObjectType: HmiScriptEventHandler
+                EventName: Pulse
+                Type: Script
+                Script: VirtualEventModule.Valve_OnPulse
+          Pump:
+            ObjectType: HmiFaceplateContainer
+            ContainedType: Outer_V_1_0
+            Left: 264
+            Top: 0
+            Width: 240
+            Height: 120
+            EventHandlers:
+              EventHandler_0:
+                ObjectType: HmiScriptEventHandler
+                EventName: Pulse
+                Type: Script
+                Script: VirtualEventModule.Pump_OnPulse

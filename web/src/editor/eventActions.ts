@@ -1,5 +1,6 @@
 import { parse, type Comment, type Expression, type Program, type SpreadElement, type Super } from "acorn";
 import type { EventAction } from "./objectEditOperations";
+import { visibleScriptBody } from "./scriptSource";
 import type { EditValue } from "./sourcePatches";
 
 export type ReadyEventAction = Extract<EventAction, { kind: "changeScreen" | "setTag" }>;
@@ -76,10 +77,10 @@ export function readEventExport(
     if (statement.type !== "ExportNamedDeclaration" || statement.declaration?.type !== "FunctionDeclaration"
       || statement.declaration.id?.name !== functionName) continue;
     const handler = statement.declaration;
-    const body = moduleSource.slice(handler.body.start + 1, handler.body.end - 1);
+    const body = visibleScriptBody(moduleSource.slice(handler.body.start + 1, handler.body.end - 1));
     const marker = comments.findLast(({ end }) => end <= statement.start);
     const marked = marker?.type === "Block" && !moduleSource.slice(marker.end, statement.start).trim()
-      && marker.value.split(/\r?\n/u).map((line) => line.trim().replace(/^\* ?/u, "")).filter(Boolean).join(" ") === functionListMarker;
+      && marker.value.split(/\r\n?|\n/u).map((line) => line.trim().replace(/^\* ?/u, "")).filter(Boolean).join(" ") === functionListMarker;
     const single = handler.body.body[0];
     const plainParameters = handler.params.every((parameter) => parameter.type === "Identifier" && parameter.name !== "HMIRuntime");
     const action = esOrigin === "FunctionList" && marked && handler.async && !handler.generator && plainParameters

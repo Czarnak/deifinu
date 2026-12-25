@@ -124,6 +124,7 @@ internal sealed class VciRegistrySelection(
                 entry.ContainedType,
                 entry.ContentHash,
                 MissingGraphics = entry.MissingGraphics.Count,
+                entry.Warnings,
                 Preferred = selected[entry.ContainedType] == entry.ContentHash,
             })
             .ToArray();

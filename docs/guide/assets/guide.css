@@ -58,6 +58,27 @@ pre {
   border: 1px solid;
 }
 
+.guide-reference-index {
+  align-items: start;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  margin-block: 1.5rem;
+}
+
+.guide-reference {
+  border-block-start: 1px solid;
+  padding-block-end: 1.5rem;
+}
+
+.guide-reference :target {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.guide-reference pre {
+  white-space: pre-wrap;
+}
+
 .skip-link:not(:focus) {
   position: absolute;
   clip-path: inset(50%);

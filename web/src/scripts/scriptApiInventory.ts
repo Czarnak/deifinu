@@ -1,5 +1,6 @@
 import type { AnyNode, Pattern, Program } from "acorn";
 import { fullAncestor } from "acorn-walk";
+import { resolveAppliedImport } from "./appliedScriptModules";
 import { classifyScriptApi, type ScriptApiClass, type ScriptApiContext, type ScriptApiOperation } from "./scriptApi";
 import type { ScriptCatalog, ScriptModule } from "./scriptCatalog";
 
@@ -538,7 +539,14 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
   });
 }
 
-type InventorySources = Pick<ScriptCatalog, "screens" | "faceplates" | "modules" | "globals">;
+type InventoryModules = Pick<ScriptCatalog, "modules" | "globals" | "globalsByDevice">;
+type InventorySources = InventoryModules & Pick<ScriptCatalog, "screens" | "faceplates">;
+
+// Standalone API reports can be built from synthetic, unscoped module sets. Every applied catalog
+// supplies the scoped index, including when there are no eligible globals.
+function inventoryImport(catalog: InventoryModules, module: ScriptModule, name: string) {
+  return catalog.globalsByDevice ? resolveAppliedImport(catalog, module, name) : catalog.globals.get(name);
+}
 
 function callLookups(modules: InventorySources["modules"]) {
   return new Map([...modules.values()].map(({ id, api }) => [id, {
@@ -548,7 +556,7 @@ function callLookups(modules: InventorySources["modules"]) {
 }
 
 function calledScripts(module: ScriptModule, report: ScriptApiReport, lookups: ReturnType<typeof callLookups>,
-  globals: InventorySources["globals"]): { module: ScriptModule; report: ScriptApiReport }[] {
+  catalog: InventoryModules): { module: ScriptModule; report: ScriptApiReport }[] {
   if (!report.callInfo) return [];
   const result: { module: ScriptModule; report: ScriptApiReport }[] = [];
   const local = lookups.get(module.id)?.indexed;
@@ -557,14 +565,15 @@ function calledScripts(module: ScriptModule, report: ScriptApiReport, lookups: R
     if (called) result.push({ module, report: called });
   }
   for (const { specifier, exportName } of report.callInfo.importedCalls) {
-    const imported = globals.get(specifier);
+    const imported = inventoryImport(catalog, module, specifier);
     const called = imported && lookups.get(imported.id)?.exported.get(exportName);
     if (imported && called) result.push({ module: imported, report: called });
   }
   return result;
 }
 
-export function scriptTagDependencyLookup(modules: InventorySources["modules"], globals: InventorySources["globals"]) {
+export function scriptTagDependencyLookup(catalog: InventoryModules) {
+  const { modules } = catalog;
   const lookups = callLookups(modules);
   return (moduleId: string, functionName: string): readonly string[] => {
     const module = modules.get(moduleId);
@@ -578,13 +587,14 @@ export function scriptTagDependencyLookup(modules: InventorySources["modules"], 
       if (visited.has(entry.report)) continue;
       visited.add(entry.report);
       for (const tag of entry.report.tagNames ?? []) tags.add(tag);
-      for (const called of calledScripts(entry.module, entry.report, lookups, globals)) pending.push(called);
+      for (const called of calledScripts(entry.module, entry.report, lookups, catalog)) pending.push(called);
     }
     return [...tags];
   };
 }
 
-function awaitingScripts({ modules, globals }: InventorySources): ReadonlySet<ScriptApiReport> {
+function awaitingScripts(catalog: InventorySources): ReadonlySet<ScriptApiReport> {
+  const { modules } = catalog;
   const lookups = callLookups(modules);
   type Node = ScriptModule | ScriptApiReport;
   const edges = new Map<Node, Node[]>();
@@ -594,12 +604,12 @@ function awaitingScripts({ modules, globals }: InventorySources): ReadonlySet<Sc
     const moduleReport = local?.get(0);
     if (moduleReport) initialization.push(moduleReport);
     for (const specifier of module.imports) {
-      const imported = globals.get(specifier);
+      const imported = inventoryImport(catalog, module, specifier);
       if (imported) initialization.push(imported);
     }
     edges.set(module, initialization);
     for (const report of module.api) {
-      const calls = calledScripts(module, report, lookups, globals);
+      const calls = calledScripts(module, report, lookups, catalog);
       edges.set(report, [module, ...calls.map(({ report }) => report)]);
     }
   }

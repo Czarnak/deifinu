@@ -115,17 +115,28 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (_bridge.HasUnsavedEditorChanges)
+            var changes = _bridge.EditorChanges;
+            if (changes.Drafts.Count > 0)
+            {
+                var dialog = new EditorDraftCloseWindow(changes) { Owner = this };
+                args.Cancel = dialog.ShowDialog() != true;
+            }
+            else if (changes.Applied)
             {
                 args.Cancel =
                     MessageBox.Show(
                         this,
-                        DesktopText.Get("EditorCloseUnsaved"),
+                        changes.CloseWarning,
                         Title,
                         MessageBoxButton.YesNo,
                         MessageBoxImage.Warning,
                         MessageBoxResult.No
                     ) != MessageBoxResult.Yes;
+            }
+            // An asynchronous Apply can finish while a modal window is open.
+            if (changes != _bridge.EditorChanges && _bridge.HasUnsavedEditorChanges)
+            {
+                args.Cancel = true;
             }
         };
         Closed += (_, _) =>
@@ -216,6 +227,7 @@ public partial class MainWindow : Window
 
         DesktopRestartResult result;
         _restartRequestRunning = true;
+        BrowserHost.IsEnabled = false;
         try
         {
             result = await Task.Run(
@@ -235,11 +247,14 @@ public partial class MainWindow : Window
         finally
         {
             _restartRequestRunning = false;
+            BrowserHost.IsEnabled = true;
         }
 
         if (result.Reservation is not { } reservation)
         {
-            return DesktopText.Get(result.MessageResource ?? "UpdateRestartStartFailed");
+            return result.MessageResource == "UpdateRestartEditorUnsaved"
+                ? _bridge.EditorChanges.RestartWarning
+                : DesktopText.Get(result.MessageResource ?? "UpdateRestartStartFailed");
         }
 
         _restartReservation = reservation;
@@ -375,6 +390,30 @@ public partial class MainWindow : Window
         CoreWebView2NavigationStartingEventArgs e
     ) => e.Cancel = !AppOrigin.IsAppUri(e.Uri);
 
+    private void GuardViewerNavigation(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        BlockForeignNavigation(sender, e);
+        if (e.Cancel || !_bridge.HasUnsavedEditorChanges)
+        {
+            return;
+        }
+        e.Cancel = true;
+        // Avoid opening a nested message loop during a WebView2 callback.
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (!_closed)
+            {
+                MessageBox.Show(
+                    this,
+                    DesktopText.Get("EditorReloadUnsaved"),
+                    Title,
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning
+                );
+            }
+        });
+    }
+
     private async void OnWebMessageReceived(
         object? sender,
         CoreWebView2WebMessageReceivedEventArgs e
@@ -391,8 +430,11 @@ public partial class MainWindow : Window
         var source = e.Source;
         var message = e.WebMessageAsJson;
 
-        // Keep the system check and offline session file access off the UI thread.
-        var response = await Task.Run(() => _bridge.Handle(source, message));
+        // Publish draft protection in receipt order, before another message or a close request
+        // can overtake it. Keep system checks and offline file access on worker threads.
+        var response = HostBridge.IsEditorChangeReport(message)
+            ? _bridge.Handle(source, message)
+            : await Task.Run(() => _bridge.Handle(source, message));
         if (response is not null && !_closed && ReferenceEquals(_browser?.CoreWebView2, web))
         {
             web.PostWebMessageAsJson(response);

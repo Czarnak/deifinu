@@ -167,10 +167,14 @@ export interface RenderItem {
     definitionPath?: string;
     adaption?: unknown;
     interface: RawProperties;
+    /** Child property name to the containing faceplate's source property name. */
+    interfaceLinks?: Readonly<Record<string, string>>;
   };
   window?: { screenName: string; adaption?: unknown };
   raw: RawProperties;
   effective: RawProperties;
+  authorizationRequired?: true;
+  processValueReadOnly?: true;
   bindings: readonly unknown[];
   bindingResults?: Readonly<Record<string, RenderBindingResult>>;
   provenance: Readonly<Record<string, Provenance>>;
@@ -197,6 +201,7 @@ export interface RenderScreen {
   items: readonly RenderItem[];
   layers?: readonly RenderLayer[];
   rootVisible?: boolean;
+  authorizationRequired?: true;
   provenance: Readonly<Record<string, Provenance>>;
   interfaceDefaults?: RawProperties;
   interfaceDefinitions?: readonly unknown[];

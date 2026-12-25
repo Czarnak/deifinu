@@ -1,4 +1,4 @@
-import { appendFile, cp } from "node:fs/promises";
+import { appendFile, cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -261,6 +261,146 @@ test("changing a script module requests permission again on the same page", asyn
   await run.click();
   await expect(page.getByRole("dialog", { name: "Allow scripts for this bundle?" })).toContainText(webPermissionLifetime);
   await expect(run).toHaveAttribute("aria-pressed", "false");
+});
+
+test("a rectangle receives a physical click, focus changes and keyboard input once through the approved worker", async ({ page }, testInfo) => {
+  const folder = testInfo.outputPath("rectangle-events");
+  await cp(demoFolder, folder, { recursive: true });
+  const mainPath = join(folder, "screens", "Main.json");
+  const screen = JSON.parse(await readFile(mainPath, "utf8"));
+  const rectangle = screen.root.children.find((item) => item.id === "trace");
+  rectangle.objectType = "HmiRectangle";
+  rectangle.properties.EventHandlers = Object.fromEntries(
+    ["Activated", "Tapped", "KeyDown", "Deactivated"].map((event) => [event, {
+      ObjectType: "HmiScriptEventHandler", EventName: event, Type: "Script", Script: `VirtualEventModule.Rect_On${event}`,
+    }]),
+  );
+  await writeFile(mainPath, JSON.stringify(screen));
+  await appendFile(join(folder, "source", "Simulator", "Screens", "Main.screen.VirtualEventModule.hmi.js"), `
+export function Rect_OnActivated(item) { HMIRuntime.Trace("activate " + item.Name); }
+export function Rect_OnTapped(item, x, y, modifiers, trigger) { HMIRuntime.Trace("tap " + trigger); }
+export function Rect_OnKeyDown(item, keyCode, modifiers) { HMIRuntime.Trace("key " + keyCode); }
+export function Rect_OnDeactivated(item) { HMIRuntime.Trace("leave " + item.Name); }
+`);
+  await openScriptDemo(page, folder);
+  const box = page.locator('[data-render-item="trace"][data-render-kind="rectangle"]');
+  await box.click();
+  await expect(page.locator("[data-trace-entry]")).toHaveCount(0);
+  await allowScriptDemo(page);
+  await box.click();
+  await expect(box).toBeFocused();
+  await page.keyboard.press("a");
+  await page.locator('[data-render-item="setpoint"] input').focus();
+  await page.locator("summary").filter({ hasText: /^Trace \(4\)$/ }).click();
+  const entries = page.locator("[data-trace-entry]");
+  await expect(entries).toHaveCount(4);
+  for (const message of ["activate Trace", "tap 16", "key 65", "leave Trace"]) {
+    await expect(entries.filter({ hasText: message })).toHaveCount(1);
+  }
+});
+
+test("Tab keeps a clicked grouped rectangle active until a circle is tapped", async ({ page }, testInfo) => {
+  const folder = testInfo.outputPath("grouped-keyboard");
+  await cp(demoFolder, folder, { recursive: true });
+  const mainPath = join(folder, "screens", "Main.json");
+  const screen = JSON.parse(await readFile(mainPath, "utf8"));
+  const handlers = (name, events) => Object.fromEntries(events.map((event) => [event, {
+    ObjectType: "HmiScriptEventHandler", EventName: event, Type: "Script", Script: `VirtualEventModule.${name}_On${event}`,
+  }]));
+  // Replace one demo row. Like the PC capture, neither shape declares a tab index.
+  const children = screen.root.children;
+  const row = children.findIndex((item) => item.id === "gap");
+  const pad = {
+    ...children[row], id: "pad", name: "Pad", objectType: "HmiRectangle",
+    properties: {
+      Left: 0, Top: 0, Width: 183, Height: 48,
+      EventHandlers: handlers("Pad", ["Activated", "Tapped", "KeyDown", "KeyUp", "Deactivated"]),
+    },
+  };
+  const lamp = {
+    ...children[row + 1], id: "lamp", name: "Lamp", objectType: "HmiCircle",
+    geometry: { kind: "ellipse", x: 379, y: 102, width: 48, height: 48, points: null },
+    properties: { CenterX: 379, CenterY: 24, Radius: 24, EventHandlers: handlers("Lamp", ["Tapped"]) },
+  };
+  children.splice(row, 2, {
+    ...pad, id: "pair", name: "Pair", kind: "group", objectType: "HmiGroup",
+    geometry: { ...pad.geometry, width: 403 }, properties: { Left: 24, Top: 102, Width: 403, Height: 48 },
+    children: [pad, lamp],
+  });
+  await writeFile(mainPath, JSON.stringify(screen));
+  await appendFile(join(folder, "source", "Simulator", "Screens", "Main.screen.VirtualEventModule.hmi.js"), `
+export function Pad_OnActivated(item) { HMIRuntime.Trace(item.Name + " activated"); }
+export function Pad_OnTapped(item, x, y, modifiers, trigger) { HMIRuntime.Trace(item.Name + " tapped"); }
+export function Pad_OnKeyDown(item, keyCode, modifiers) { HMIRuntime.Trace(item.Name + " down " + keyCode); }
+export function Pad_OnKeyUp(item, keyCode, modifiers) { HMIRuntime.Trace(item.Name + " up " + keyCode); }
+export function Pad_OnDeactivated(item) { HMIRuntime.Trace(item.Name + " deactivated"); }
+export function Lamp_OnTapped(item, x, y, modifiers, trigger) { HMIRuntime.Trace(item.Name + " tapped"); }
+`);
+  await openScriptDemo(page, folder);
+  await allowScriptDemo(page);
+  const group = page.locator('[data-render-item="pair"]');
+  const rectangle = group.locator('[data-render-kind="rectangle"]');
+  const trace = page.locator("summary").filter({ hasText: /^Trace \(/ });
+  await trace.click();
+  const messages = page.locator("[data-trace-entry] td:last-child");
+  const bounds = await group.boundingBox();
+  await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await expect(trace).toHaveText("Trace (0)");
+  await rectangle.click();
+  await expect(rectangle).toBeFocused();
+  await page.keyboard.press("a");
+  const initial = ["Pad activated", "Pad tapped", "Pad down 65", "Pad up 65"];
+  await expect(messages).toHaveText(initial);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("c");
+  const afterTab = [...initial, "Pad down 67", "Pad up 67"];
+  await expect(messages).toHaveText(afterTab);
+  await expect(rectangle).toBeFocused();
+  const circle = group.locator('[data-render-kind="circle"]');
+  await circle.click();
+  await expect(messages).toHaveText([...afterTab, "Pad deactivated", "Lamp tapped"]);
+  // Tapped alone doesn't make a keyboard interaction. Keep ordinary Tab traversal.
+  await expect(circle).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(circle).not.toBeFocused();
+  await rectangle.click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await expect(circle).toBeFocused();
+});
+
+test("the selected control accepts typed command stimuli only in approved Run mode", async ({ page }, testInfo) => {
+  const folder = testInfo.outputPath("alarm-events");
+  await cp(demoFolder, folder, { recursive: true });
+  const mainPath = join(folder, "screens", "Main.json");
+  const screen = JSON.parse(await readFile(mainPath, "utf8"));
+  const control = screen.root.children.find((item) => item.id === "trace");
+  control.objectType = "HmiAlarmControl";
+  control.properties.EventHandlers = {
+    CommandFired: {
+      ObjectType: "HmiScriptEventHandler", EventName: "CommandFired", Type: "Script", Script: "VirtualEventModule.Alarm_OnCommandFired",
+    },
+  };
+  await writeFile(mainPath, JSON.stringify(screen));
+  await appendFile(join(folder, "source", "Simulator", "Screens", "Main.screen.VirtualEventModule.hmi.js"), `
+export function Alarm_OnCommandFired(item, commandId, custom) {
+  if (commandId === -34 && custom === true) HMIRuntime.Trace("Command delivered to " + item.Name);
+}
+`);
+  await openScriptDemo(page, folder);
+  await page.locator('[data-render-item="trace"]').click();
+  const input = page.getByRole("group", { name: "Simulate control event for Trace" });
+  await expect(input).toHaveCount(0);
+  await allowScriptDemo(page);
+  const send = input.getByRole("button", { name: "Simulate event" });
+  await expect(send).toBeDisabled();
+  await input.getByLabel("Command ID (DInt)").fill("-34");
+  await input.getByLabel("Custom command").check();
+  await send.click();
+  await page.locator("summary").filter({ hasText: /^Trace \(1\)$/ }).click();
+  await expect(page.locator("[data-trace-entry]")).toHaveText(/Command delivered to Trace/);
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await expect(input).toHaveCount(0);
 });
 
 test("the user-visible watchdog disables the looping handler and restarts the script worker", async ({ page }) => {

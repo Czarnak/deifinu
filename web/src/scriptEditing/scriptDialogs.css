@@ -1,0 +1,79 @@
+.script-dialog {
+  box-sizing: border-box;
+  width: min(45rem, 94vw);
+  max-width: 96vw;
+  max-height: 94dvh;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  padding: clamp(0.65rem, 2vw, 1.25rem);
+  overscroll-behavior: contain;
+}
+
+.script-dialog::backdrop {
+  background: rgb(10 18 32 / 55%);
+}
+
+.script-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.script-dialog--expanded {
+  width: 94vw;
+  height: 92dvh;
+  min-width: min(32rem, 90vw);
+  min-height: min(25rem, 86dvh);
+  resize: both;
+  overflow: auto;
+}
+
+.script-dialog > header, .script-dialog > ul > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.script-dialog > header h3, .script-dialog > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.script-dialog > header h3 {
+  flex: 1;
+  font-size: 1rem;
+}
+
+.script-dialog > ul {
+  padding: 0;
+  margin: 0;
+  overflow-y: auto;
+  min-height: 5rem;
+}
+
+.script-dialog > ul > li {
+  padding-block: 0.7rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.script-dialog > ul > li > div:first-child {
+  min-width: 0;
+  display: grid;
+  gap: 0.2rem;
+  overflow-wrap: anywhere;
+}
+
+.script-dialog > textarea {
+  flex: 1;
+  font-family: monospace;
+}
+
+.script-dialog [role=alert] {
+  color: var(--error);
+  overflow-wrap: anywhere;
+}

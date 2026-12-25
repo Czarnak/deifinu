@@ -215,11 +215,21 @@ function checkOneScreen(
       located("nested_group_import_loss", `TIA skips nested group "${item.name}" inside group "${item.parentGroup}".${lost}`);
     }
     // Faceplate instances can expose events declared by their library type, such as a custom relay.
-    const events = item.type && item.type !== "HmiFaceplateContainer" && getItemDescription(item.type)?.events;
+    const description = item.type && item.type !== "HmiFaceplateContainer" ? getItemDescription(item.type) : undefined;
+    const events = description?.events;
     if ((pcRuntime && events) || item.type === "HmiGroup") {
       for (const [handler, data] of entries(mappingAt(item.data, "EventHandlers"))) {
         const value = scalarAt(data, "EventName");
         if (value && !(events && events.some((event) => event.name === value))) {
+          // For event-only items the engineering enum can omit a retained Runtime event.
+          // Keep the source intact without allowing this handler to be authored or replaced.
+          if (description?.group === "event-only") {
+            result.push({
+              severity: "warning", code: "unverified_item_event", screen, item: item.name, property: "EventName", value,
+              message: `Event "${value}" in "${handler}" is unverified for ${item.type}. Review it in TIA Portal.`,
+            });
+            continue;
+          }
           located("unsupported_item_event", `Event "${value}" in "${handler}" is not supported on ${item.type} for this profile.`, {
             property: "EventName", value,
           });

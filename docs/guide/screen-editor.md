@@ -23,6 +23,25 @@ In Deifinu Web, choose **Download project ZIP** to keep an editable copy. Chrome
 offer **Open project for in-place saving** for folders. Download a ZIP when the browser asks for
 one after a rename or removal. Open the resulting project in the desktop app to approve an import.
 
+The [script editor](scripts.md) keeps each open script in memory until you apply or discard it.
+Use **Script drafts** to review them before saving. Project recovery covers applied changes only.
+
+### Assign an event to an object
+
+1. In **Edit screens**, select one object on the canvas or in the object list. For a grouped
+   rectangle, select the rectangle inside the group. A group itself cannot receive an event.
+   A checkbox group is an interactive control and has its own events.
+2. Open **Events** and choose an **Event** available for that object. For example, choose
+   `Tapped` on a rectangle or `StateChanged` on a toggle switch. Select the **Action**, then
+   choose **Apply event** and **Save project**.
+3. Reopen the project and [exercise the handler in Run](scripts.md#test-an-event-in-run).
+   Confirm the same object and event still have the expected action.
+
+The editor can assign events to 23 additional types already present on a screen, including
+circular arcs, alarm controls and trend controls. These types remain locked for creation,
+movement and other edits. Select them from the object list if their full appearance is unavailable.
+For a faceplate, the event list depends on the [captured type and version](scripts.md#faceplate-events).
+
 ### Keyboard controls
 
 | Task | Keys |
@@ -84,6 +103,11 @@ that will receive changes. After approval, verify the import before saving the T
    present, and the failed item may have changed before its readback failed. Deifinu leaves the
    project unsaved.
 
+If the comparison reports an added or changed translation, inspect the imported object's
+text in that language before retrying. TIA can insert a default label when a screen omits
+a project language. Check [new labels](screen-editor-cli.md#read-and-edit) in each target
+language before import.
+
 | Content | Supported direct routes |
 | --- | --- |
 | Screens | Create or replace at the Screens root. Create in one existing named screen group. |
@@ -117,8 +141,9 @@ tag packages cannot remove added rows or clear values set by a merge.
 
 ## Editor limits
 
-- The measured object catalogue covers PC Runtime V21.1. The editor preserves other elements and
-  shows them as locked objects. SIMATIC SD can omit details such as the layout of responsive grids.
+- The catalogue targets PC Runtime V21.1. Unsupported items stay locked. SIMATIC SD can omit
+  details such as the layout of responsive grids. Check the applied bindings after import and
+  verify their behavior on your target. Live verification is incomplete across the catalogue.
 - The editor can create screens, global scripts and internal tags. PLC tags, text and graphic
   lists, graphics, user data types and faceplate types must already exist in TIA Portal.
 - Rename or delete resources that already exist in TIA Portal in TIA itself, then open a fresh

@@ -124,6 +124,49 @@ describe("readScriptCatalog", () => {
     ]);
   });
 
+  it("preserves explicit interface names and trusts compiled event IDs before handler suffixes", async () => {
+    const path = "faceplates/Wrapper/1.0.json";
+    const source = "export function Wrapper_OnTapped(item) {}";
+    const event = { eventType: "Script", eventHandler: { objectId: 1, elementId: 2 }, script: source };
+    const definition: BundleFaceplate = {
+      reference: { path, type: "Wrapper", version: "1.0" },
+      definition: { type: "Wrapper", version: "1.0", compiledName: "Wrapper_V_1_0",
+        scriptModules: [{ objectID: 1, scripts: [{ elementID: 2, functionName: "Wrapper_OnTapped", code: source }] }],
+        screenItems: [{ elementId: 7, events: [
+          { ...event, eventId: "Unknown", eventName: "OnPulse" },
+          { ...event, eventId: "Unknown", eventName: "OnTapped" },
+          { ...event, eventId: "Down", eventName: null },
+        ] }],
+      },
+    };
+    const catalog = await readScriptCatalog(manifest(), [], new Map([[path, definition]]), new Map());
+    expect(catalog.faceplates.get(path)?.events.map(handler => handler.event)).toEqual(["OnPulse", "OnTapped", "Down"]);
+  });
+
+  it("retains interface declarations but refuses to guess numeric event IDs or broken handler links", async () => {
+    const path = "faceplates/Control/1.0.json";
+    const source = "export function Control_OnTapped(item) {}";
+    const definition: BundleFaceplate = {
+      reference: { path, type: "Control", version: "1.0" },
+      definition: { type: "Control", version: "1.0", compiledName: "Control_V_1_0",
+        interfaceEvents: [{ name: "Pulse", params: [{ name: "Code", typeSpecifier: "Int, 0x3", isArray: false }] }],
+        scriptModules: [{ objectID: 1, scripts: [{ elementID: 2, functionName: "Control_OnTapped", code: source }] }],
+        screenItems: [{ elementId: 7, events: [
+          { eventType: null, eventId: "99999", eventHandler: { objectId: 1, elementId: 2 } },
+          { eventType: "Script", eventId: "Unknown", eventName: "Tapped", eventHandler: { objectId: 1, elementId: 2 } },
+          { eventType: "Script", eventName: "Pulse", eventHandler: { objectId: 1, elementId: 3 }, script: source },
+        ] }],
+      },
+    };
+    const catalog = await readScriptCatalog(manifest(), [], new Map([[path, definition]]), new Map());
+    const scripts = catalog.faceplates.get(path);
+    expect(scripts?.events).toEqual([]);
+    expect(scripts?.interfaceEvents).toEqual([{ name: "Pulse", params: [{ name: "Code", type: "Int", isArray: false }] }]);
+    expect(catalog.diagnostics.map(({ code }) => code)).toEqual([
+      "missing-script-function", "missing-script-function", "missing-script-function", "orphan-script-module",
+    ]);
+  });
+
   it("includes dormant literal reads and called helpers, but skips direct write-only references", async () => {
     const input = screen({ Dynamics: { Text: {
       ObjectType: "HmiScriptDynamic", Script: "VirtualTriggerModule.ChangeText", TagTriggerMode: "Automatic",

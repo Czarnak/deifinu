@@ -167,6 +167,9 @@ export function classifyScriptApi(
   input: string, operation: ScriptApiOperation, context?: ScriptApiContext,
 ): ScriptApiRule {
   const path = canonicalScriptApiPath(input).replace(/^Faceplate\.Properties\.[^.]+$/, "Faceplate.Properties.*");
+  if (context === "faceplate" && operation === "call" && path === "Faceplate.RaiseEvent") {
+    return { path, operation, classification: "tier1" };
+  }
   if (context === "faceplate" && (path === "Tags.SysFct.ChangeDBName" ||
       /^HMIRuntime\.UI\.(?:SysFct|UserManagement\.SysFct)(?:\.|$)/.test(path))) {
     const focusNamespace = operation === "read" && path === "HMIRuntime.UI.SysFct";

@@ -1,14 +1,21 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
+import { pickNativeProject } from "../src/editor/nativeProject";
 import { readProjectDirectory, saveProjectDirectory } from "../src/editor/projectDirectory";
-import { projectEntries } from "../src/editor/projectFiles";
-import { browserProjectFromEntries, createBrowserProject } from "../src/editor/projectStorage";
+import { projectEntries, sameProjectFiles } from "../src/editor/projectFiles";
+import * as recovery from "../src/editor/projectRecovery";
+import { browserProjectFromEntries, createBrowserProject, pickBrowserProject } from "../src/editor/projectStorage";
 import { createProjectZip } from "../src/editor/projectZip";
 
 const encode = new TextEncoder();
 
 describe("editable project persistence", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
   it("reopens a project ZIP without losing binary resources or editor metadata", async () => {
     const project = await createBrowserProject("Łódź");
     const bytes = Uint8Array.of(0xff, 0x00, 0x10, 0x40);
@@ -19,6 +26,8 @@ describe("editable project persistence", () => {
       { path: ".editor/history.json", read: readHistory },
     ]);
     const opened = await browserProjectFromEntries(await entriesFromArchive(zip));
+    expect(project).not.toHaveProperty("checkFresh");
+    expect(opened).not.toHaveProperty("checkFresh");
     expect(opened.name).toBe("Łódź");
     expect(opened.files.some(({ path }) => path === ".editor/project.json")).toBe(true);
     expect(opened.files.some(({ path }) => path === ".editor/history.json")).toBe(false);
@@ -60,7 +69,7 @@ describe("editable project persistence", () => {
     expect(await exported.find(({ path }) => path === newPath)?.read()).toBe("Name: After");
   });
 
-  it("stops a directory save before writing if a CLI edit changed another file", async () => {
+  function folderFixture() {
     const write = vi.fn();
     const onDisk = new Map([
       ["bundle.json", '{ "name": "Lab", "contents": { "screens": [] } }'],
@@ -74,7 +83,15 @@ describe("editable project persistence", () => {
       if (current === undefined) throw new DOMException("Missing", "NotFoundError");
       return {
         kind: "file",
-        getFile: () => Promise.resolve(new File([current], path)),
+        getFile: () => {
+          const file = new File([current], path);
+          const read = file.arrayBuffer.bind(file);
+          file.arrayBuffer = async () => {
+            if (current !== onDisk.get(path)) throw new DOMException("Modified file", "NotReadableError");
+            return read();
+          };
+          return Promise.resolve(file);
+        },
         createWritable: write,
       };
     }
@@ -98,7 +115,11 @@ describe("editable project persistence", () => {
         },
       } as unknown as FileSystemDirectoryHandle;
     }
-    const root = directory("");
+    return { root: directory(""), onDisk, write };
+  }
+
+  it("stops a directory save before writing if a CLI edit changed another file", async () => {
+    const { root, onDisk, write } = folderFixture();
     const snapshot = await readProjectDirectory(root);
     expect(snapshot.some(({ path }) => path === ".editor/history.json")).toBe(true);
     onDisk.set("source/Other.screen.hmi.yml", "Name: Updated by the CLI");
@@ -108,5 +129,55 @@ describe("editable project persistence", () => {
     }])).rejects.toThrow("source/Other.screen.hmi.yml changed on disk");
     expect(write).not.toHaveBeenCalled();
     expect(onDisk.get("source/Edited.screen.hmi.yml")).toBe("Name: Edited");
+  });
+
+  it("checks an editable folder on demand, preserves the rebase source and rejects a raced reload", async () => {
+    const { root, onDisk, write } = folderFixture();
+    vi.stubGlobal("window", { showDirectoryPicker: () => Promise.resolve(root) });
+    vi.spyOn(recovery, "directoryRecoveryKey").mockResolvedValue("folder:fixture");
+    const path = "source/Edited.screen.hmi.yml";
+    const opened = (await pickBrowserProject())!;
+    expect(opened).not.toHaveProperty("reload");
+    expect(await opened.checkFresh!()).toBeNull();
+    onDisk.set(path, "Name: Agent1");
+    const first = (await opened.checkFresh!())!;
+    expect(sameProjectFiles(opened, first)).toBe(false);
+    expect(sameProjectFiles(first, { ...first, files: first.files.toReversed() })).toBe(true);
+    expect(sameProjectFiles(first, { ...first, recoveryKey: "other" })).toBe(false);
+    expect(await opened.files.find((file) => file.path === path)?.readBytes()).toEqual(encode.encode("Name: Edited"));
+    onDisk.set(path, "Name: Agent2");
+    await expect(first.acceptReload!()).rejects.toMatchObject({ code: "editor_reload_stale" });
+    const latest = (await opened.checkFresh!())!;
+    const accepted = await latest.acceptReload!();
+    expect(accepted.recoveryKey).toBe(opened.recoveryKey);
+    expect(typeof accepted.save).toBe("function");
+    expect(await accepted.checkFresh!()).toBeNull();
+    expect(await accepted.files.find((file) => file.path === path)?.readBytes()).toEqual(encode.encode("Name: Agent2"));
+    onDisk.delete(path);
+    expect(await accepted.checkFresh!()).not.toBeNull();
+    onDisk.set(".editor/transaction/new", "pending");
+    await expect(accepted.checkFresh!()).rejects.toThrow("save is in progress");
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("requests a fresh desktop scan separately from a watcher poll and waits for candidate acceptance", async () => {
+    const project = { sessionId: "session", recoveryKey: "desktop:fixture", name: "Lab", files: [] };
+    const next = { ...project, sessionId: "next" };
+    const request = vi.fn()
+      .mockResolvedValueOnce({ project })
+      .mockResolvedValueOnce({ project: null })
+      .mockResolvedValueOnce({ project: next })
+      .mockResolvedValueOnce({ project: next })
+      .mockRejectedValueOnce(new Error("locked"));
+    const opened = (await pickNativeProject({ mode: "desktop", request }))!;
+    expect(await opened.reload!()).toBeNull();
+    expect(request).toHaveBeenLastCalledWith("host.editor.reload", { sessionId: "session" });
+    const candidate = (await opened.checkFresh!())!;
+    expect(request).toHaveBeenLastCalledWith("host.editor.reload", { sessionId: "session", force: true });
+    expect(candidate).not.toHaveProperty("save");
+    const accepted = await candidate.acceptReload!();
+    expect(request).toHaveBeenLastCalledWith("host.editor.acceptReload", { sessionId: "next" });
+    await expect(accepted.checkFresh!()).rejects.toThrow("locked");
+    expect(request).toHaveBeenLastCalledWith("host.editor.reload", { sessionId: "next", force: true });
   });
 });

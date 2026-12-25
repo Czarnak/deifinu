@@ -89,9 +89,9 @@ function LocalizedTextFields({ bundle, screen, selected, disabled, onEdit, prope
 const fontStyles = ["italic", "underline", "strikeout"] as const;
 const initialLocales = ["en-US"];
 
-function libraryLocales(values: ReadonlyMap<string, Readonly<Record<string, string>>> | undefined, manifest: readonly string[]) {
+function libraryLocales(values: ReadonlyMap<string, Readonly<Record<string, string>>> | undefined) {
   const captured = [...new Set([...(values?.values() ?? [])].flatMap((entry) => Object.keys(entry)))];
-  return captured.length ? captured : manifest.length ? manifest : initialLocales;
+  return captured.length ? captured : undefined;
 }
 
 function LocalizedFontFields({ bundle, screen, selected, disabled, onEdit, languages }: LocalizedProps & {
@@ -176,8 +176,11 @@ export function ProjectTextFontEditor(props: LocalizedProps) {
   });
   if (!selected.length || (!properties.length && !font && !choices.length)) return null;
   const libraries = bundle.screenLibraries.get(screen.sourcePath);
-  const textLanguages = libraryLocales(libraries?.texts, bundle.manifest.languages);
-  const fontLanguages = libraryLocales(libraries?.fonts, bundle.manifest.languages);
+  const texts = libraryLocales(libraries?.texts);
+  const fonts = libraryLocales(libraries?.fonts);
+  const projectLanguages = bundle.manifest.languages.length ? bundle.manifest.languages : initialLocales;
+  const textLanguages = texts ?? fonts ?? projectLanguages;
+  const fontLanguages = fonts ?? texts ?? projectLanguages;
   function textKey(property: TextProperty): string {
     return JSON.stringify([screen.sourcePath, property, textLanguages, selected.map((object) => [
       object.node.id, textLanguages.map((language) => textValue(bundle, screen, object, property, language)),

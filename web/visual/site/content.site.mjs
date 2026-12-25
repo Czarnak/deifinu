@@ -49,6 +49,24 @@ test("landing, guide and production viewer work from the site subpath", async ({
   await expect(page.getByRole("button", { name: "Open example", exact: true })).toBeVisible();
 });
 
+test("the script guide links to local service definitions and diagnostic examples", async ({ page, baseURL }) => {
+  await page.goto("guide/");
+  const main = page.getByRole("main");
+  await main.getByRole("link", { name: "Write and check Unified JavaScript" }).click();
+  await expect(page).toHaveURL(new URL("guide/scripts.html", baseURL).href);
+  await main.getByRole("link", { name: "Unified API reference" }).click();
+  await page.getByRole("navigation", { name: "API members" }).getByRole("link", { name: "Tag.Read", exact: true }).click();
+  await expect(page).toHaveURL(new URL("guide/script-reference.html#tag-read", baseURL).href);
+  await expect(main.locator("#tag-read + pre")).toContainText("Tag.Read(");
+  await page.getByRole("navigation", { name: "Guide chapters" })
+    .getByRole("link", { name: "Script diagnostic reference" }).click();
+  await page.getByRole("navigation", { name: "Diagnostic IDs" }).getByRole("link", { name: "quality.method" }).click();
+  await expect(page).toHaveURL(new URL("guide/script-diagnostics.html#quality-method", baseURL).href);
+  const examples = main.locator("section").filter({ has: page.locator("#quality-method") }).locator("pre");
+  await expect(examples).toHaveCount(2);
+  await expect(examples.last()).toContainText(".Read()");
+});
+
 test("all eight schema identifier paths serve the exact source and missing routes return 404", async ({ request }) => {
   const names = (await readdir(new URL("schema/", repo))).filter((name) => name.endsWith(".schema.json"));
   expect(names).toHaveLength(8);

@@ -235,6 +235,10 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 );
             }
 
+            var guards = new List<EditorProjectGuard>
+            {
+                new(EditorProject.MetadataFile, project.MetadataBytes),
+            };
             var request = new BridgeRequest(
                 files.Source.Text,
                 files.Library?.Text,
@@ -243,7 +247,8 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 Path.GetFileName(files.Stem),
                 FontLibrary: files.FontLibrary?.Text,
                 ProjectLanguages: ReadProjectLanguages(project, operations),
-                TriggerModule: files.TriggerModule?.Text
+                TriggerModule: files.TriggerModule?.Text,
+                FaceplateEvents: ReadFaceplateEvents(project, target, operations, guards)
             );
             var result = Edit(request);
             if (result.Diagnostics?.Any(diagnostic => diagnostic.Severity == "error") == true)
@@ -264,10 +269,6 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             }
 
             var changes = new List<EditorProjectChange>();
-            var guards = new List<EditorProjectGuard>
-            {
-                new(EditorProject.MetadataFile, project.MetadataBytes),
-            };
             var names = new List<string>();
             var source = files.Source.WithText(result.Source, names);
             var library = CompanionOutput(
@@ -682,25 +683,35 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             .Select(change => change.Path)
             .ToArray();
 
+    private static bool NeedsProjectLanguages(JsonElement operation)
+    {
+        if (
+            operation.ValueKind != JsonValueKind.Object
+            || !operation.TryGetProperty("op", out var name)
+            || name.ValueKind != JsonValueKind.String
+        )
+        {
+            return false;
+        }
+
+        if (name.GetString() is "setItemTexts" or "setItemFonts")
+            return true;
+        if (!name.ValueEquals("addItem"))
+            return false;
+
+        return operation.TryGetProperty("text", out _)
+            || (
+                operation.TryGetProperty("type", out var type)
+                && type.ValueKind == JsonValueKind.String
+                && type.ValueEquals("HmiCheckBoxGroup")
+            );
+    }
+
     private static string[]? ReadProjectLanguages(EditorProject project, JsonElement operations)
     {
         if (
-            !operations
-                .EnumerateArray()
-                .Any(operation =>
-                    operation.ValueKind == JsonValueKind.Object
-                    && operation.TryGetProperty("op", out var name)
-                    && name.ValueKind == JsonValueKind.String
-                    && (
-                        name.GetString() is "setItemTexts" or "setItemFonts"
-                        || (
-                            name.GetString() == "addItem"
-                            && operation.TryGetProperty("type", out var type)
-                            && type.ValueKind == JsonValueKind.String
-                            && type.GetString() == "HmiCheckBoxGroup"
-                        )
-                    )
-                ) || project.CloneManifest()["languages"] is not JsonArray { Count: > 0 } languages
+            !operations.EnumerateArray().Any(NeedsProjectLanguages)
+            || project.CloneManifest()["languages"] is not JsonArray { Count: > 0 } languages
         )
         {
             return null;
@@ -1060,13 +1071,6 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 JsonSerializer.SerializeToElement(value),
                 "Choose an existing resource from project inspect."
             );
-
-        static string? ReadString(JsonElement element, string property) =>
-            element.ValueKind == JsonValueKind.Object
-            && element.TryGetProperty(property, out var value)
-            && value.ValueKind == JsonValueKind.String
-                ? value.GetString()
-                : null;
 
         static string? DirectTypedPath(JsonElement operation) =>
             operation.TryGetProperty("path", out var path)

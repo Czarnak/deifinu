@@ -4,7 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenNode } from "../src/generated/types";
-import { createAtRestResolver } from "../src/render/bindings";
+import { createAtRestResolver, createLiveResolver } from "../src/render/bindings";
+import { TagStore } from "../src/render/bindings/tagStore";
 import { normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
 import type { RenderItem, RenderModel, RenderScreen } from "../src/render/normalize";
 import { buildViewScene, ScreenScene, type ScreenSceneFocusRequest, type ScriptSceneEvent } from "../src/render/view";
@@ -201,6 +202,177 @@ describe("static screen view", () => {
     act(() => root.unmount());
     host.remove();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { type: "HmiIOField", direction: "biDirectional", quality: false, alias: true },
+    { type: "HmiIOField", direction: "toProperty", quality: true, alias: false },
+    { type: "HmiSymbolicIOField", direction: "biDirectional", quality: true, alias: true },
+  ])("keeps the compiled $direction $type readable without a reverse write", ({ type, direction, quality, alias }) => {
+    const definitionPath = "faceplates/value/definition.json";
+    const sourcePath = "source/Device/Screens/example.screen.hmi.yml";
+    const main = screen("Example", [
+      item("instance", "faceplate", {
+        faceplate: { type: "Value", definitionPath, interface: alias ? { Input: { tag: "Sensor" } } : {} },
+      }),
+    ], { sourcePath });
+    const definition = normalizeFaceplate({
+      interface: [{ name: "Input", localTagName: "Value" }],
+      localTags: [{ name: "Value", dataType: "Int", startValue: "27" }],
+      screenItems: [{ elementId: 1, type, properties: { IOFieldType: "InputOutput" },
+        dynamics: { ProcessValue: { dynamicType: "TagDynamic", tagDynamic: {
+          tag: { name: "Value" }, isDirect: true, direction, affectsCurrentQuality: quality, twoWay: false,
+        } } } }],
+    }, "Value", definitionPath, ["en-US"]);
+    const store = new TagStore([{ path: "source/Device/HMI Tags/Signals.yml", name: "Signals",
+      tags: [{ name: "Sensor", dataType: "Int", startValue: "42", members: [] }] }]);
+    const model = { screens: [main], faceplates: new Map([[definitionPath, definition]]) };
+    const scene = buildViewScene(main, model, new Map(), undefined, undefined, { resolver: createLiveResolver(store) });
+    const field = scene.nodes[0]!.embed!.nodes[0]!;
+    expect(field.item.bindingResults?.ProcessValue).toMatchObject({
+      status: "resolved", strategy: "direct", value: alias ? 42 : 27,
+    });
+    for (const run of [false, true]) {
+      act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+        selectItem={vi.fn()} onWriteTag={(ref, value) => store.write(ref, value, "io-field")}
+        onScriptEvent={run ? vi.fn() : undefined} />));
+      expect(host.querySelector("input")).toBeNull();
+      expect(store.log).toEqual([]);
+    }
+    const codes = scene.issues.filter(issue => issue.selectionId === field.id).map(issue => issue.code);
+    if (direction === "biDirectional") expect(codes).toContain("read-only-binding");
+    if (quality) expect(codes).toContain("unsupported-tag-quality");
+  });
+
+  it.each([
+    { depth: 8, authorization: { $type: "ChromID", flags: 7, systemId: 3, objectId: 19, elementId: 2 }, blocked: true },
+    { depth: 1, authorization: "None", blocked: false },
+    { depth: 8, authorization: "None", blocked: false },
+    { depth: 8, authorization: null, blocked: false },
+    { depth: 9, authorization: null, blocked: true },
+  ])("checks compiled part authorization at depth $depth ($authorization)", ({ depth, authorization, blocked }) => {
+    let parts: unknown[] = [{ properties: { Authorization: authorization } }];
+    for (let level = 1; level < depth; level++) {
+      parts = [{ properties: { Authorization: null } }, { parts }];
+    }
+    const definition = normalizeFaceplate({
+      faceplate: { properties: { Authorization: "None" }, parts },
+      screenItems: [{ type: "HmiButton", properties: { Authorization: null }, parts }],
+    }, "Parts", "faceplates/parts/definition.json", ["en-US"]);
+    expect(Boolean(definition.authorizationRequired)).toBe(blocked);
+    expect(Boolean(definition.items[0]?.authorizationRequired)).toBe(blocked);
+  });
+
+  it("checks compiled part authorization conservatively when the combined part count exceeds the reader limit", () => {
+    const parts = Array.from({ length: 256 }, () => ({ parts: Array.from({ length: 256 }, () => ({})) }));
+    const definition = normalizeFaceplate({ faceplate: { parts } }, "Parts", "faceplates/parts/definition.json", ["en-US"]);
+    expect(definition.authorizationRequired).toBe(true);
+  });
+
+  it.each(["group", "root", "item"])("blocks protected compiled %s interactions without hiding the faceplate", (scope) => {
+    const authorization = { $type: "ChromID", flags: 7, systemId: 3, objectId: 19, elementId: 2 };
+    const properties = (target: string) => ({ Authorization: target === scope ? authorization : null });
+    const definitionPath = "faceplates/test/definition.json";
+    const main = screen("Example", [item("instance", "faceplate", {
+      faceplate: { type: "Test", definitionPath, interface: {} },
+    })]);
+    const definition = normalizeFaceplate({
+      faceplate: { properties: properties("root") },
+      screenItems: [
+        { elementId: 1, type: "HmiGroup", properties: { ...properties("group"), ContainedItems: { item: [2, 3] } } },
+        { elementId: 2, type: "HmiToggleSwitch", properties: properties("item") },
+        { elementId: 3, type: "HmiIOField", properties: { ...properties("item"), IOFieldType: "InputOutput" } },
+        { elementId: 4, type: "HmiButton", properties: { Authorization: null } },
+      ],
+    }, "Test", definitionPath, ["en-US"], undefined, () => ({
+      overrides: { ProcessValue: 20 },
+      results: { ProcessValue: { status: "resolved", strategy: "direct", value: 20, message: "Tag",
+        tag: { name: "Level", dataType: "Byte", source: "start", value: 20, ref: { scope: "local", path: "Level" } } } },
+    }));
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map([[definitionPath, definition]]) }, new Map());
+    const write = vi.fn(() => ({ ok: true as const }));
+    const dispatch = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onWriteTag={write} onScriptEvent={dispatch} />));
+    const control = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(control.disabled).toBe(true);
+    expect(host.querySelector("input")).toBeNull();
+    act(() => {
+      for (const type of ["pointerdown", "pointerup"]) {
+        control.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse" }));
+      }
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-render-kind="button"]')?.getAttribute("data-render-script-enabled"))
+      .toBe(String(scope !== "root"));
+    expect(scene.issues.some(issue => issue.code === "unverified-authorization")).toBe(true);
+  });
+
+  it.each([false, true])("guards nested I/O and controls independently of script callbacks (Run=%s)", (run) => {
+    const definitionPath = "faceplates/controls/definition.json";
+    const main = screen("Example", [item("instance", "faceplate", {
+      faceplate: { type: "Controls", definitionPath, interface: {} },
+    })]);
+    const names = ["Protected", "Disabled", "Active"];
+    const definition = normalizeFaceplate({
+      localTags: names.map(name => ({ name, dataType: "Int", startValue: "27" })),
+      screenItems: names.flatMap((name, index) => {
+        const id = 10 * (index + 1);
+        return [
+          { elementId: id, type: "HmiGroup", properties: {
+            ContainedItems: { item: [id + 1] }, Enabled: name !== "Disabled",
+            Authorization: name === "Protected" ? { $type: "ChromID", flags: 7, systemId: 3, objectId: 19, elementId: 2 } : null,
+          } },
+          { elementId: id + 1, type: "HmiGroup", properties: {
+            ContainedItems: { item: [id + 2, id + 3] }, Enabled: true,
+          } },
+          { elementId: id + 2, type: "HmiIOField", properties: { Name: name, IOFieldType: "InputOutput" },
+            dynamics: { ProcessValue: { dynamicType: "TagDynamic", tagDynamic: { tag: { name }, isDirect: true } } } },
+          { elementId: id + 3, type: "HmiToggleSwitch", properties: { Name: name + " toggle" } },
+        ];
+      }),
+    }, "Controls", definitionPath, ["en-US"]);
+    const store = new TagStore([]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map([[definitionPath, definition]]) },
+      new Map(), undefined, undefined, { resolver: createLiveResolver(store) });
+    const dispatch = vi.fn<(id: string, event: ScriptSceneEvent) => void>();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={vi.fn()}
+      onWriteTag={(ref, value) => ({ ...store.write(ref, value, "io-field"), changed: true })}
+      onScriptEvent={run ? dispatch : undefined} />));
+    const fields = host.querySelectorAll<HTMLElement>('[data-render-kind="io"]');
+    const toggles = host.querySelectorAll<HTMLButtonElement>('[role="switch"]');
+    expect(fields).toHaveLength(3);
+    expect(toggles).toHaveLength(3);
+    for (const [index, name] of names.entries()) {
+      const field = fields[index]!;
+      const toggle = toggles[index]!;
+      const input = field.querySelector("input");
+      const active = name === "Active";
+      expect(Boolean(input && !input.disabled)).toBe(active);
+      expect(toggle.disabled).toBe(!run || !active);
+      act(() => {
+        for (const target of [field, toggle]) {
+          for (const type of ["pointerdown", "pointerup"]) {
+            target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse" }));
+          }
+        }
+        toggle.click();
+        if (input) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "42");
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        }
+      });
+      if (!active) {
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(store.log).toEqual([]);
+      }
+    }
+    expect(store.log).toMatchObject([{ ref: { path: "Active" }, newValue: 42, source: "io-field" }]);
+    const events = dispatch.mock.calls.map(([, event]) => event.name);
+    expect(events.filter(name => name === "StateChanged")).toHaveLength(run ? 1 : 0);
+    expect(events.filter(name => name === "InputFinished")).toHaveLength(run ? 1 : 0);
   });
 
   it.each(["HmiIOField", "HmiSymbolicIOField"])("renders an input when the mode of %s is omitted", (type) => {
@@ -440,6 +612,226 @@ describe("static screen view", () => {
     expect(selectItem).not.toHaveBeenCalled();
   });
 
+  it("routes group children individually, respecting focus, supported events, pointer cancellation and screen teardown", () => {
+    const main = screen("Example", [
+      item("box", "rectangle", { objectType: "HmiRectangle" }),
+      item("group", "group", { objectType: "HmiGroup", children: [
+        item("label", "text", { objectType: "HmiTextItem" }),
+      ] }),
+      item("blocked", "group", { objectType: "HmiGroup", effective: { Enabled: false }, children: [
+        item("blockedChild", "text", { objectType: "HmiTextItem" }),
+      ] }),
+      item("disabled", "rectangle", { objectType: "HmiRectangle", effective: { Enabled: false } }),
+    ]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} isScriptFocusTarget={() => true} />));
+    const get = (id: string) => host.querySelector<HTMLElement>(`[data-render-item="${id}"]`)!;
+    const press = (id: string, type: string, button = 0) => get(id).dispatchEvent(
+      new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse", clientX: 25, clientY: 30, button }),
+    );
+    expect(get("group").hasAttribute("tabindex")).toBe(false);
+    expect(get("label").tabIndex).toBe(0);
+    act(() => {
+      for (const id of ["group", "disabled", "blockedChild"]) {
+        get(id).focus();
+        press(id, "pointerdown");
+        press(id, "pointerup");
+      }
+      get("box").focus();
+      press("box", "pointerdown");
+      press("box", "pointerup");
+      press("box", "pointerdown", 2);
+      press("box", "pointerup", 2);
+      press("box", "contextmenu", 2);
+      press("box", "pointerdown");
+      press("box", "pointercancel");
+      get("label").focus();
+      get("label").dispatchEvent(new KeyboardEvent("keydown", { key: "A", keyCode: 65, bubbles: true }));
+      get("label").dispatchEvent(new KeyboardEvent("keyup", { key: "A", keyCode: 65, bubbles: true }));
+      press("label", "pointerdown");
+      press("label", "pointerup");
+    });
+    act(() => root.render(null));
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["box", { name: "Activated", args: [] }],
+      ["box", { name: "Tapped", args: [25, 30, 0, 16] }],
+      ["box", { name: "ContextTapped", args: [25, 30, 0, 18] }],
+      ["box", { name: "Deactivated", args: [] }],
+      ["label", { name: "Activated", args: [] }],
+      ["label", { name: "KeyDown", args: [65, 0] }],
+      ["label", { name: "KeyUp", args: [65, 0] }],
+      ["label", { name: "Tapped", args: [25, 30, 0, 16] }],
+    ]);
+  });
+
+  describe("Tab in Run mode", () => {
+    function renderTargets(withTabSequence = false) {
+      const main = screen("Example", [
+        item("shape", "rectangle", { objectType: "HmiRectangle" }),
+        ...(withTabSequence ? [item("ordered", "rectangle", { objectType: "HmiRectangle", raw: { TabIndex: 2 } })] : []),
+        item("switch", "control", { objectType: "HmiToggleSwitch" }),
+      ]);
+      const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+      const dispatch = vi.fn<(id: string, event: ScriptSceneEvent) => void>();
+      act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+        selectItem={vi.fn()} onScriptEvent={dispatch} isScriptFocusTarget={() => true} />));
+      const shape = host.querySelector<HTMLElement>('[data-render-item="shape"]')!;
+      return { shape, dispatch };
+    }
+
+    function pointerFocus(target: HTMLElement) {
+      const pointer = { bubbles: true, pointerId: 1, pointerType: "mouse", isPrimary: true };
+      act(() => {
+        target.dispatchEvent(new PointerEvent("pointerdown", pointer));
+        target.focus();
+        target.dispatchEvent(new PointerEvent("pointerup", pointer));
+      });
+      expect(document.activeElement).toBe(target);
+    }
+
+    // jsdom does not move focus on Tab. Check whether the browser can perform its default navigation.
+    function pressKey(key: "Tab" | "Escape", shiftKey = false) {
+      const init = { key, keyCode: key === "Tab" ? 9 : 27, shiftKey, bubbles: true, cancelable: true };
+      const down = new KeyboardEvent("keydown", init);
+      act(() => {
+        document.activeElement!.dispatchEvent(down);
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keyup", init));
+      });
+      return down;
+    }
+
+    it("keeps a pointer-focused shape active on Tab without forwarding either key event", () => {
+      const { shape, dispatch } = renderTargets();
+      pointerFocus(shape);
+      dispatch.mockClear();
+      expect(pressKey("Tab").defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(shape);
+      expect(pressKey("Tab", true).defaultPrevented).toBe(false);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("leaves keyboard entry and re-entry after Escape or blur free to tab forward", () => {
+      const { shape } = renderTargets();
+      function enterByPointer() {
+        pointerFocus(shape);
+        expect(pressKey("Tab").defaultPrevented).toBe(true);
+      }
+      expect(shape.tabIndex).toBe(0);
+      act(() => shape.focus());
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      enterByPointer();
+      pressKey("Escape");
+      expect(document.activeElement).toBe(shape);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      enterByPointer();
+      act(() => { shape.blur(); shape.focus(); });
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      enterByPointer();
+      act(() => { window.dispatchEvent(new FocusEvent("blur")); });
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+    });
+
+    it("preserves native control navigation after a click", () => {
+      renderTargets();
+      // The control's padding can take focus before the nested switch does.
+      pointerFocus(host.querySelector<HTMLElement>('[data-render-item="switch"]')!);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      pointerFocus(host.querySelector<HTMLElement>('[role="switch"]')!);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+    });
+
+    it("allows Tab from both the object with a positive TabIndex and its unnumbered sibling", () => {
+      const { shape } = renderTargets(true);
+      pointerFocus(shape);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+      pointerFocus(host.querySelector<HTMLElement>('[data-render-item="ordered"]')!);
+      expect(pressKey("Tab").defaultPrevented).toBe(false);
+    });
+  });
+
+  it("activates a focus-only screen window on a focus request without synthesizing pointer or key events", () => {
+    const main = screen("Example", [item("window", "window", { objectType: "HmiScreenWindow" })]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} focusRequest={{ nodeId: "window" }} />));
+    const target = host.querySelector<HTMLElement>('[data-render-item="window"]')!;
+    expect(document.activeElement).toBe(target);
+    act(() => {
+      for (const type of ["pointerdown", "pointerup", "contextmenu"]) {
+        target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: "mouse" }));
+      }
+      for (const type of ["keydown", "keyup"]) {
+        target.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: "Enter" }));
+      }
+      target.blur();
+    });
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["window", { name: "Activated", args: [] }],
+      ["window", { name: "Deactivated", args: [] }],
+    ]);
+  });
+
+  it("keeps a single logical focus across native controls and dispatches a toggle change once", () => {
+    const main = screen("Example", [
+      item("options", "control", { objectType: "HmiCheckBoxGroup", effective: { SelectionItems: {
+        A: { ObjectType: "HmiSelectionItemPart" }, B: { ObjectType: "HmiSelectionItemPart" },
+      } } }),
+      item("switch", "control", { objectType: "HmiToggleSwitch" }),
+    ]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} isScriptFocusTarget={() => true} />));
+    const options = host.querySelectorAll<HTMLButtonElement>('[role="checkbox"]');
+    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle.closest<HTMLElement>("[data-render-item]")!.tabIndex).toBe(-1);
+    act(() => {
+      options[0]!.focus();
+      options[1]!.focus();
+      toggle.focus();
+      toggle.click();
+    });
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["options", { name: "Activated", args: [] }],
+      ["options", { name: "Deactivated", args: [] }],
+      ["switch", { name: "Activated", args: [] }],
+      ["switch", { name: "StateChanged", args: [true] }],
+    ]);
+  });
+
+  it("routes completed touch area swipes and alarm indicator taps to their own event types", () => {
+    const main = screen("Example", [
+      item("touch", "unsupported", { objectType: "HmiTouchArea" }),
+      item("alarm", "unsupported", { objectType: "HmiAlarmIndicator" }),
+    ]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} />));
+    const emit = (id: string, type: string, x: number) => {
+      host.querySelector<HTMLElement>(`[data-render-item="${id}"]`)!.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerId: 2, pointerType: "touch", clientX: x, clientY: 14 }),
+      );
+    };
+    act(() => {
+      emit("touch", "pointerdown", 50);
+      emit("touch", "pointercancel", 12);
+      emit("touch", "pointerdown", 50);
+      emit("touch", "pointerup", 12);
+      emit("alarm", "pointerdown", 50);
+      emit("alarm", "pointerup", 50);
+    });
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["touch", { name: "Down", args: [50, 14, 0, 1] }],
+      ["touch", { name: "Down", args: [50, 14, 0, 1] }],
+      ["touch", { name: "GestureDetected", args: [1] }],
+      ["alarm", { name: "AlarmStateTapped", args: [] }],
+    ]);
+  });
+
   it("uses the physical tap target, sends keys only for the focused item, and excludes badges and disabled items", () => {
     const active = item("active", "button");
     const disabled = item("disabled", "button", { effective: { Enabled: false } });
@@ -502,7 +894,42 @@ describe("static screen view", () => {
     ]);
   });
 
-  it("pairs Enter Down and Up around its ordinary key events even when Enter repeats", () => {
+  it.each([
+    { key: "Enter", code: 13, trigger: 256 },
+    { key: " ", code: 32, trigger: 257 },
+  ])("delivers $key to a rectangle in key order and cancels activation on focus loss", ({ key, code, trigger }) => {
+    const main = screen("Example", [item("rect", "rectangle", { objectType: "HmiRectangle" })]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const onScriptEvent = vi.fn();
+    act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+      selectItem={vi.fn()} onScriptEvent={onScriptEvent} isScriptFocusTarget={() => true} />));
+    const target = host.querySelector<HTMLElement>('[data-render-item="rect"]')!;
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(30, 50, 40, 20));
+    const keyEvent = (type: string) => target.dispatchEvent(
+      new KeyboardEvent(type, { bubbles: true, key, keyCode: code }),
+    );
+    act(() => {
+      target.focus();
+      keyEvent("keydown");
+      keyEvent("keyup");
+      keyEvent("keydown");
+      target.blur();
+      target.focus();
+      keyEvent("keyup");
+    });
+    expect(onScriptEvent.mock.calls).toEqual([
+      ["rect", { name: "Activated", args: [] }],
+      ["rect", { name: "KeyDown", args: [code, 0] }],
+      ["rect", { name: "KeyUp", args: [code, 0] }],
+      ["rect", { name: "Tapped", args: [50, 60, 0, trigger] }],
+      ["rect", { name: "KeyDown", args: [code, 0] }],
+      ["rect", { name: "Deactivated", args: [] }],
+      ["rect", { name: "Activated", args: [] }],
+      ["rect", { name: "KeyUp", args: [code, 0] }],
+    ]);
+  });
+
+  it("pairs Enter Down and Up around its ordinary key events with one tap even when Enter repeats", () => {
     const main = screen("Example", [item("button", "button")]);
     const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
     const onScriptEvent = vi.fn();
@@ -532,6 +959,7 @@ describe("static screen view", () => {
       ["button", { name: "KeyDown", args: [13, 1] }],
       ["button", { name: "KeyUp", args: [13, 2] }],
       ["button", { name: "Up", args: [80, 80, 2, 256] }],
+      ["button", { name: "Tapped", args: [80, 80, 2, 256] }],
     ]);
   });
 

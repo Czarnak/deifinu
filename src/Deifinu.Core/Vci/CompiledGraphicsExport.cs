@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Deifinu.Core.Graphics;
+using Deifinu.Rdf;
 
 namespace Deifinu.Core.Vci;
 
@@ -45,6 +46,7 @@ internal sealed record CompiledGraphicsExport(
 )
 {
     public CompiledListIndex? Lists { get; init; }
+    internal uint ResourceSystemId { get; init; } = RdfDeviceIdentity.LegacyResourceSystemId;
     public IReadOnlyList<VciDiagnostic> ListDiagnostics { get; init; } = [];
     internal IReadOnlyList<VciDiagnostic> InventoryDiagnostics { get; init; } = [];
     internal IReadOnlyList<VciDiagnostic> RequiredGaps { get; init; } = [];

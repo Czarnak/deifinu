@@ -1,5 +1,6 @@
 import { parse } from "acorn";
 import { catalogueTarget, getItemDescription } from "./catalogue";
+import { interfaceEventResolver } from "./faceplateEvents";
 import { checkScreenImport, checkScriptImport, checkTagTableImport } from "./importDiagnostics";
 import { isObjectOperationName, parseObjectOperation } from "./objectEdits";
 import { editGlobalScripts } from "./globalScriptEdits";
@@ -72,6 +73,8 @@ export function editScreenJson(input: string): string {
   }
   return JSON.stringify(editScreen({ ...files, ...(sourceStem === undefined ? {} : { sourceStem }),
     ...(projectLanguages === undefined ? {} : { projectLanguages }),
+    ...(isRecord(request.faceplateEvents) &&
+      { interfaceEvents: interfaceEventResolver(new Map(Object.entries(request.faceplateEvents))) }),
     batch: { screen: batch.screen, operations } }));
 }
 
@@ -145,7 +148,8 @@ export function editProjectContent(request: ProjectContentRequest) {
       if (!(error instanceof SyntaxError)) throw error;
     }
   }
-  return { changes, diagnostics, eventImports: Object.fromEntries(eventImports) };
+  return { changes, diagnostics, eventImports: Object.fromEntries(eventImports),
+    ...(scripts.movedFrom && { movedFrom: scripts.movedFrom }) };
 }
 
 export function verifyScreenJson(input: string): string {

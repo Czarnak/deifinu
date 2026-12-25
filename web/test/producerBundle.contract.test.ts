@@ -255,7 +255,7 @@ async function withCompiledFixture(
   expect((await stat(executable)).isFile()).toBe(true);
   for (const file of [
     "general/ChromIdentification.rdf", textLists, graphicLists, "general/textLibrary_2_1033.rdf",
-    imageLibrary, "faceplates/faceplate_17.rdf", "faceplates/faceplate_18.rdf",
+    imageLibrary, "faceplates/faceplate_17.rdf", "faceplates/faceplate_18.rdf", "faceplates/faceplate_19.rdf",
   ]) {
     const bytes = await readFile(join(compiledFixture, savedPath, file));
     expect(bytes.subarray(0, 4), file).toEqual(Buffer.from([82, 68, 70, 0]));
@@ -281,7 +281,13 @@ async function withCompiledFixture(
     await cp(join(compiledFixture, savedPath), saved, { recursive: true });
     await test({
       root, saved, cliArgs,
-      useScreen: (name) => cp(join(compiledFixture, name), join(workspace, screenPath)),
+      useScreen: async (name) => {
+        await cp(join(compiledFixture, name), join(workspace, screenPath));
+        if (name === "faceplate-screen.hmi.yml") {
+          const companion = "Overview.screen.VirtualEventModule.hmi.js";
+          await cp(join(compiledFixture, companion), join(workspace, dirname(screenPath), companion));
+        }
+      },
       run: (...args) => execFileSync("dotnet", [executable, ...args], { encoding: "utf8", timeout: 15_000 }),
       open,
       bundle: (output, archive) => {
@@ -425,9 +431,10 @@ it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in 
     const registry = join(root, "registry");
     await useScreen("faceplate-screen.hmi.yml");
     const inspection = JSON.parse(run("faceplates", "inspect", registry, saved, "--type", "Outer_V_1_0", "--json")) as {
-      review: { token: string; diagnostics: unknown[] };
+      review: { token: string; diagnostics: unknown[]; definitions: { containedType: string }[] };
     };
     expect(inspection.review.diagnostics).toEqual([]);
+    expect(inspection.review.definitions.map(entry => entry.containedType).sort()).toEqual(["Inner_V_1_1", "Outer_V_1_0"]);
     expect(inspection.review.token).toMatch(/^[a-f0-9]{64}$/u);
     run("faceplates", "register", registry, saved, "--review", inspection.review.token, "--type", "Outer_V_1_0");
     const folderPath = join(root, "faceplates-folder");
@@ -439,22 +446,90 @@ it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in 
     const folder = await open(folderPath, false, "0.6");
     const archive = await open(archivePath, true, "0.6");
     for (const compiled of [folder, archive]) {
-      const valve = compiled.screens[0]?.root.children[0]?.children[0];
-      expect(valve?.faceplate?.status).toBe("resolved");
+      const instances = compiled.screens[0]?.root.children[0]?.children ?? [];
+      expect(instances.map(node => node.name)).toEqual(["Valve", "Pump"]);
       expect(compiled.faceplates.size).toBe(2);
       const outer = [...compiled.faceplates.values()].find(({ definition }) => definition.type === "Outer");
       const inner = [...compiled.faceplates.values()].find(({ definition }) => definition.type === "Inner");
-      expect(outer?.definition).toMatchObject({ compiledName: "Outer_V_1_0" });
-      expect(inner?.definition).toMatchObject({ compiledName: "Inner_V_1_1" });
-      expect(valve?.faceplate?.path).toBe(outer?.reference.path);
-      expect(valve?.faceplate?.contentHash).toBe(outer?.reference.contentHash);
-      expect(outer?.reference.children).toEqual([expect.objectContaining({
-        containedType: "Inner_V_1_1", contentHash: inner?.reference.contentHash, path: inner?.reference.path,
+      if (!outer || !inner) throw new Error("Missing compiled wrapper or child.");
+      const interfaceEvents = [{
+        name: "Pulse", description: "Relay the selected code.",
+        params: [{ name: "Code", typeSpecifier: "Int, 0x3", typeDescriptorId: 0, isArray: false }],
+      }];
+      const handler = { flags: 7, systemId: 4294967295, objectId: 73, elementId: 2 };
+      expect(outer.definition).toMatchObject({
+        compiledName: "Outer_V_1_0", interfaceEvents,
+        screenItems: [{
+          elementId: 5, type: "HmiFaceplateContainer", properties: { Name: "Child", ContainedType: "Inner_V_1_1" },
+          events: [{ eventName: "Pulse", eventType: "Script", eventHandler: handler }],
+        }],
+      });
+      expect(inner.definition).toMatchObject({
+        compiledName: "Inner_V_1_1", interfaceEvents,
+        screenItems: [{
+          elementId: 6, type: "HmiRectangle", properties: { Name: "Trigger", Width: 192, Height: 72 },
+          events: [{ eventId: "Tapped", eventType: "Script", eventHandler: handler }],
+        }],
+      });
+      const catalog = compiled.scriptCatalog;
+      expect(catalog.diagnostics).toEqual([]);
+      const childEvents = catalog.faceplates.get(inner.reference.path)?.events;
+      expect(childEvents).toMatchObject([{
+        event: "Tapped", itemId: "6", functionName: "Trigger_OnTapped",
+      }]);
+      expect(childEvents?.[0]?.source).toContain('Faceplate.RaiseEvent("Pulse", {Code: 17})');
+      const wrapperEvents = catalog.faceplates.get(outer.reference.path)?.events;
+      expect(wrapperEvents).toMatchObject([{
+        event: "Pulse", itemId: "5", functionName: "Child_OnPulse",
+      }]);
+      expect(wrapperEvents?.[0]?.source).toContain('Faceplate.RaiseEvent("Pulse", {Code: Code})');
+      const handlers = catalog.screens.get(screenPath)?.events;
+      expect(handlers).toHaveLength(2);
+      for (const instance of instances) {
+        expect(instance.faceplate).toMatchObject({
+          status: "resolved", path: outer.reference.path, contentHash: outer.reference.contentHash,
+        });
+        const binding = handlers?.find(event => event.itemId === instance.id);
+        expect(binding).toMatchObject({ event: "Pulse", functionName: `${instance.name}_OnPulse` });
+        expect(binding?.source).toContain(`HMIRuntime.Trace("${instance.name} " + Code)`);
+      }
+      expect(outer.reference.children).toEqual([expect.objectContaining({
+        containedType: "Inner_V_1_1", contentHash: inner.reference.contentHash, path: inner.reference.path,
       })]);
       await expectGraphics(compiled);
       expectLists(compiled, true);
     }
     expect(folder.faceplates).toEqual(archive.faceplates);
     expect(folder.sourceDiagnostics).toEqual(archive.sourceDiagnostics);
+  });
+}, 35_000);
+
+it.skipIf(skipProducer)("keeps distinct interface event signatures for two versions on the same screen", async () => {
+  await withCompiledFixture(async ({ root, saved, useScreen, cliArgs, run, open }) => {
+    const registry = join(root, "registry");
+    await useScreen("faceplate-screen.hmi.yml");
+    const source = join(root, "workspace", screenPath);
+    // Only the first instance changes version. Both expose Pulse(Code) via the same child.
+    await writeFile(source, (await readFile(source, "utf8")).replace("Outer_V_1_0", "Outer_V_2_0"));
+    const inspection = JSON.parse(run("faceplates", "inspect", registry, saved, "--json")) as {
+      review: { token: string; diagnostics: unknown[] };
+    };
+    expect(inspection.review.diagnostics).toEqual([]);
+    run("faceplates", "register", registry, saved, "--review", inspection.review.token);
+    const output = join(root, "two-versions.deifinu");
+    run(...cliArgs(output, true).slice(1));
+    const compiled = await open(output, true, "0.6");
+    const instances = compiled.screens[0]?.root.children[0]?.children ?? [];
+    expect(instances).toHaveLength(2);
+    expect(compiled.faceplates.size).toBe(3);
+    for (const { name, faceplate } of instances) {
+      const wrapper = compiled.faceplates.get(faceplate?.path ?? "");
+      expect(wrapper?.definition).toMatchObject({
+        compiledName: name === "Valve" ? "Outer_V_2_0" : "Outer_V_1_0",
+        interfaceEvents: [{
+          name: "Pulse", params: [{ name: "Code", typeSpecifier: name === "Valve" ? "String, 0xE" : "Int, 0x3" }],
+        }],
+      });
+    }
   });
 }, 35_000);

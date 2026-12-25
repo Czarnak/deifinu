@@ -194,7 +194,12 @@ internal sealed class NativeFaceplateBundlePlan(Func<string, FaceplateResolution
             ?? throw new IOException("The faceplate definition is missing.");
         using var document = FaceplatePackage.Parse(file.Content);
         FaceplateDefinitionContract.Validate(document.RootElement);
-        if (!document.RootElement.TryGetProperty("screenItems", out var items))
+        return ReadChildren(document.RootElement);
+    }
+
+    internal static IReadOnlyList<(string Id, string Token)> ReadChildren(JsonElement definition)
+    {
+        if (!definition.TryGetProperty("screenItems", out var items))
             return [];
         var ids = items.EnumerateArray().Select(ItemId).ToLookup(id => id, StringComparer.Ordinal);
         var result = new List<(string, string)>();

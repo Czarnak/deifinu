@@ -59,16 +59,36 @@ public sealed class HostBridge(
     private int _activeHostRequests;
     private int _activeTiaRequests;
     private bool _restartReserved;
-    private bool _editorDirty;
+    private EditorChangeState _editorChanges = new(false, []);
     private bool _disposed;
 
-    internal bool HasUnsavedEditorChanges
+    internal bool HasUnsavedEditorChanges => EditorChanges.Unsaved;
+
+    internal static bool IsEditorChangeReport(string message)
+    {
+        // WebView2Transport posts { id, method, params }. Avoid parsing large file payloads
+        // on the dispatcher, and never select a method from a match in the payload alone.
+        if (!message.AsSpan(0, Math.Min(message.Length, 256)).Contains(EditorDirtyMethod, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        try
+        {
+            return ProtocolJson.ParseRequest(message).Method == EditorDirtyMethod;
+        }
+        catch (ProtocolException)
+        {
+            return false;
+        }
+    }
+
+    internal EditorChangeState EditorChanges
     {
         get
         {
             lock (_workspaceGate)
             {
-                return _editorDirty;
+                return _editorChanges;
             }
         }
     }
@@ -164,11 +184,7 @@ public sealed class HostBridge(
             }
             if (request.Method == EditorDirtyMethod && _editor is not null)
             {
-                if (
-                    request.Params is not { ValueKind: JsonValueKind.Object } parameters
-                    || !parameters.TryGetProperty("dirty", out var dirty)
-                    || dirty.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
-                )
+                if (_editorChanges.Update(request.Params) is not { } changes)
                 {
                     return RpcResponse.Failure(
                         request.Id,
@@ -177,15 +193,17 @@ public sealed class HostBridge(
                     );
                 }
 
-                _editorDirty = dirty.GetBoolean();
-                return RpcResponse.Success(request.Id, new { dirty = _editorDirty });
+                _editorChanges = changes;
+                return RpcResponse.Success(request.Id, new { dirty = changes.Unsaved });
             }
-            if (_editorDirty && EditorProjectBridge.IsImportPlanMethod(request.Method))
+            if (_editorChanges.Unsaved && EditorProjectBridge.IsImportPlanMethod(request.Method))
             {
                 return RpcResponse.Failure(
                     request.Id,
                     "editor_project_unsaved",
-                    "Save the editable project before exporting it to TIA Portal."
+                    DesktopText.Get(
+                        _editorChanges.Drafts.Count > 0 ? "EditorImportDrafts" : "EditorImportUnsaved"
+                    )
                 );
             }
             if (changesWorkspace && _workspaceBusy)
@@ -499,7 +517,7 @@ public sealed class HostBridge(
             {
                 return (null, HostRestartBlocker.HostOperation);
             }
-            if (_editorDirty)
+            if (_editorChanges.Unsaved)
             {
                 return (null, HostRestartBlocker.EditorUnsaved);
             }

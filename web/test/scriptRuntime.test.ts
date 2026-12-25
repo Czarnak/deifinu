@@ -358,6 +358,36 @@ describe("Tier 1 script runtime", () => {
     } });
   });
 
+  it("captures interface arguments at RaiseEvent time without exposing a destination", () => {
+    const { store } = fixture();
+    const runtime = createScriptRuntime({ store });
+    const context = runtime.createContext("faceplate");
+    const report = context.run(slice, () => {
+      const params = { Code: 17, Samples: [1, 2] };
+      context.globals.Faceplate.RaiseEvent("Pulse", params);
+      params.Code = 23;
+      params.Samples.push(3);
+      context.globals.Faceplate.RaiseEvent("Reset");
+    });
+    expect(report).toMatchObject({ ok: true, effects: { raisedEvents: [
+      { name: "Pulse", params: { Code: 17, Samples: [1, 2] } }, { name: "Reset", params: {} },
+    ] } });
+    const screen = runtime.createContext("screen");
+    expect(screen.run(slice, () => screen.globals.Faceplate.RaiseEvent("Pulse", { Code: 17 })).ok).toBe(false);
+  });
+
+  it("limits event bursts per invocation and admits later independent events", () => {
+    const { store } = fixture();
+    const context = createScriptRuntime({ store }).createContext("faceplate");
+    const burst = context.run(slice, () => {
+      for (let i = 0; i < 65; i++) context.globals.Faceplate.RaiseEvent("Pulse");
+    });
+    expect(burst.ok).toBe(false);
+    if (!burst.ok) expect(burst.error).toHaveProperty("message", expect.stringContaining("RaiseEvent"));
+    expect(burst.effects.raisedEvents).toHaveLength(64);
+    expect(context.run(slice, () => context.globals.Faceplate.RaiseEvent("Pulse")).ok).toBe(true);
+  });
+
   it("uses the current faceplate instance for shared handles, aliases, local tags and named items", () => {
     const { store } = fixture();
     store.registerInstance("first", [{ name: "Local", dataType: "Int", startValue: "2" }], "", { Member: "Source" });

@@ -1,6 +1,7 @@
 import type { BundleEntry, OpenedBundle } from "../bundle";
 import type { Bundle, ScreenView } from "../generated/types";
 import { validateGraphicsIndex } from "../schema/validate";
+import { projectEventResolver } from "./faceplateEvents";
 import type { DuplicateSeriesOperation, SeriesPreviewRow } from "./itemSeries";
 import { bindingFaceplates, checkFaceplateAssignments } from "./projectBindingChecks";
 import { canUseProjectBindingTag, findProjectBindingTag, projectBindingTags } from "./projectBindingInventory";
@@ -12,6 +13,7 @@ import {
 import { entryBytes, faceplateLinks, withOriginalEncoding } from "./projectScreens";
 import { projectVciScreen } from "./projection";
 import { editScreen, type ScreenEditOperation, type ScreenEditResult } from "./screenEdits";
+import { MAX_VCI_SOURCE_BYTES } from "./sourceBytes";
 import { isGraphicPropertyPath } from "./typedProperties";
 
 const encoder = new TextEncoder();
@@ -76,9 +78,14 @@ export async function planProjectScreenEditBatch(
   const companion = (suffix: string) => companionPaths.get((stem + suffix).toLowerCase()) ?? stem + suffix;
   const paths = { text: companion(screenTextSuffix), font: companion(screenFontSuffix),
     event: companion(screenEventSuffix), trigger: companion(screenTriggerSuffix) };
+  // A single-script edit does not need the other companion's bytes. Mixed and structural
+  // operations still read both so all existing reference checks continue to run.
+  const eventOnly = operations.length > 0 && operations.every(operation => operation.op === "setEvent");
+  const propertyOnly = operations.length > 0 && operations.every(operation => operation.op === "setPropertyScript");
   const [source, text, font, event, trigger] = await Promise.all([
     sourceFile(files.get(sourcePath)), sourceFile(files.get(paths.text)),
-    sourceFile(files.get(paths.font)), sourceFile(files.get(paths.event)), sourceFile(files.get(paths.trigger)),
+    sourceFile(files.get(paths.font)), propertyOnly ? undefined : sourceFile(files.get(paths.event)),
+    eventOnly ? undefined : sourceFile(files.get(paths.trigger)),
   ]);
   if (!source) throw new Error(`The project is missing ${sourcePath}.`);
   const sourceStem = stem.slice(stem.lastIndexOf("/") + 1);
@@ -89,6 +96,7 @@ export async function planProjectScreenEditBatch(
     ...(event && { eventModule: event.text }),
     ...(trigger && { triggerModule: trigger.text }),
     ...(manifest.languages?.length && { projectLanguages: manifest.languages }),
+    ...(operations.some(op => op.op === "setEvent") && { interfaceEvents: projectEventResolver(capturedFaceplates, screen.root) }),
     sourceStem,
     batch: { screen: screen.name, operations },
   });
@@ -113,7 +121,11 @@ export async function planProjectScreenEditBatch(
   function record(path: string, previous: Awaited<ReturnType<typeof sourceFile>>, next: string | undefined) {
     if (next === previous?.text) return;
     if (next === undefined) throw new Error(`The edit would remove ${path}.`);
-    changes.push({ path, bytes: withOriginalEncoding(next, previous?.bytes) });
+    const bytes = withOriginalEncoding(next, previous?.bytes);
+    if ((path === paths.event || path === paths.trigger) && bytes.length > MAX_VCI_SOURCE_BYTES) {
+      throw new Error(`The complete JavaScript module '${path}' exceeds the 32 MiB UTF-8 file limit.`);
+    }
+    changes.push({ path, bytes });
   }
   record(sourcePath, source, edit.source);
   record(paths.text, text, edit.textLibrary);
@@ -135,8 +147,8 @@ export async function planProjectScreenEditBatch(
     companions: {
       ...(edit.textLibrary !== undefined && { textLibrary: edit.textLibrary }),
       ...(edit.fontLibrary !== undefined && { fontLibrary: edit.fontLibrary }),
-      eventModule: edit.eventModule !== undefined,
-      triggerModule: edit.triggerModule !== undefined,
+      eventModule: edit.eventModule !== undefined || files.has(paths.event),
+      triggerModule: edit.triggerModule !== undefined || files.has(paths.trigger),
     },
     resolveFaceplate: (token) => {
       const captured = capturedFaceplates.get(token);

@@ -232,6 +232,10 @@ snapshots before exposing a folder or archive. The desktop also rechecks before 
 changed or inaccessible selection stops the request. Start a new VCI-only request by clearing the selection in
 the app or passing `--vci-only` on the CLI.
 
+Fingerprinting opens the TIA project file read-only with `FileShare.ReadWrite`, allowing TIA Portal to
+keep a writer open. RDF and VCI files retain read sharing only. The project file remains part of the
+snapshot. A sharing violation or failed digest check stops the operation and requires a fresh read.
+
 For offline and live `vci bundle`, `--json` writes one result to standard output. Progress and human-readable
 diagnostic messages go to standard error. The exit code records success (`0`), operation failure (`1`) or
 usage error (`2`). Structured failures include diagnostic codes that callers can use without parsing messages.
@@ -272,8 +276,16 @@ pass allows up to 8,192 files, 512 MiB and 30 seconds.
 
 Published bundles use a 64 MiB total UTF-8 budget for projections, faceplate definitions, inventory, and graphics
 and list indexes. Renderer-consumed YAML is limited to 16 MiB per file and 64 MiB total. Raw VCI ingestion still
-allows files up to 32 MiB. Archive-only sources are subject to the separate archive limits. Registry import keeps
-valid faceplate definitions in a mixed capture, and bundle publication rejects an invalid linked legacy definition.
+allows files up to 32 MiB. Archive-only sources are subject to the separate archive limits. Importing an existing
+decoded capture keeps valid definitions from a mixed capture. [Reviewed Saved registration](#faceplate-registry)
+requires the entire reviewed selection to pass. Bundle publication rejects an invalid linked legacy definition.
+
+The reader takes the device's resource system ID from catalog 1 in `general/main.rdf` when present.
+It checks the software name against `DownloadTask.xml` when the manifest supplies one. A malformed
+identity or conflicting name blocks the read. Older captures without `main.rdf` use the legacy ID 3.
+The Saved fingerprint includes `main.rdf` when present. Faceplate graphic and localized text references
+must belong to the device's resource system. Property 100 (`Authorization`) retains its identifier as a
+restriction, even if the same numeric IDs could resolve to an image or text.
 
 The neutral image library supplies PNG and SVG payloads. The writer validates each image and limits entries to
 8,192, individual images to 32 MiB and total expanded image data to 128 MiB. It uses saved names where available
@@ -300,6 +312,7 @@ Further qualification requires independent evidence for each target and panel mo
 
 | Catalog | Compared or projected | Parse-only or unsupported |
 | --- | --- | --- |
+| Main identity (1) | HMI software name and resource system ID from the observed layout | Other main directory entries are checked for bounds and skipped. |
 | Identification (26, 27) | Object and element IDs, names and device pairing | Identification translations and extra element properties are consumed for layout validation. |
 | Images (512, 517) | Neutral PNG and SVG IDs and bytes. Names are resolved through identification and screen references. | Localized image libraries are inspected for affected IDs. Localized image projection and other image formats are unsupported. |
 | Resource lists (514, 521) and text libraries | Supported range and bit modes, defaults, localized text entries and resolved graphics | Unreadable records, unsupported modes and unresolved references produce diagnostics. |
@@ -393,8 +406,8 @@ evaluated with no matching entry at the current value. The report keeps tag name
   separate validation step.
 - **Faceplate types** are read from the HMI device's Saved compile. A Saved capture can supply definitions for
   the current bundle or be reviewed for explicit registry registration.
-- **Instances** reference their type through `ContainedType`, in the format `V<version>\<TypeName>` (for example
-  `V1.0.2\Motor`).
+- **Instances** reference a compiled type and exact version through `ContainedType`. For example,
+  `Motor_V_1_0_2` identifies `Motor` version `1.0.2`.
 - Faceplate types are **read-only** for Deifinu for now; editing them is planned after the first public version. The user's faceplate library is assumed to exist in the TIA project.
 
 ## Faceplate registry
@@ -402,18 +415,29 @@ evaluated with no matching entry at the current value. The report keeps tag name
 Faceplate libraries are shared across many projects, so decoded faceplate types are stored once in a **registry**
 and reused.
 
-- **Several named registries**; one is created by default. Each lives in a **folder the user chooses** (default
-  `Documents\Deifinu\Libraries\`), so it can be shared through a network share or a private Git repository.
+- **Registry selection** uses a local folder chosen by the user. The desktop app can remember one explicitly
+  selected default. The registry must be outside the Saved source folder.
 - **Identity** uses the contained type (name and version) and the semantic content hash. A library version GUID, when
   available, is retained as metadata. Its stability across projects is pending live verification.
 - **Conflicts** (same name and version, different content) are kept, not overwritten. The conflict is flagged and the
   user picks which variant screens resolve to.
-- **Compatibility:** each type records the device types it was "seen on". A static compatibility check against device
-  profiles comes later.
-- **Capture review** shows the Saved definitions, dependencies and registry differences before registration.
-  CLI users run `faceplates inspect` and apply the reviewed token with `faceplates register`. Changes to the
-  selected capture or registry invalidate the review. Existing captures can be imported with `faceplates add`.
+- **Capture review** shows the Saved definitions, dependencies, diagnostics and registry differences.
+  `faceplates inspect` reviews all types by default. With `--type`, review includes the exact type and its
+  nested dependencies. `faceplates register` stages the same scope again and verifies the review token against
+  the registry location and state, selected type, definition files, diagnostics and dependency evidence. Required
+  conflict choices must identify reviewed candidates. A blocking error prevents the entire reviewed write.
+  Existing decoded captures use the separate `faceplates add` path.
+- **Simulation warnings** allow registration only when the severity is `warning` and the code is
+  `rdf-tag-quality`, `rdf-bidirectional-write` or `rdf-authorization-restricted`. Unknown and untyped
+  diagnostics block registration. The version 1 registry index stores optional warnings by definition hash.
+  Reopening a registry exposes them in the desktop app and in `faceplates list --json`.
 - A bundle names the registry it resolves against (`registry` in `bundle.json`).
+
+The viewer derives restrictions from the compiled properties and bindings packaged with each definition.
+The simulator reads values without propagating compiled tag quality and disables write-back through
+bidirectional bindings. It treats affected `ProcessValue` bindings as read-only. Protected items and their
+descendants cannot receive simulated user interaction, even when a binding enables the object. Registry
+selection and script approval grant no authorization. See the [review and recovery steps](guide/troubleshooting.md#review-and-register-compiled-faceplates).
 
 ## Renderer and debugger
 

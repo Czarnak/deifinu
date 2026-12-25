@@ -12,6 +12,7 @@ import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenView } from "../generated/types";
 import type { RenderPoint } from "../render/normalize";
 import { parseColor } from "../render/normalize/values";
+import type { ResourceJump } from "../scriptEditing/resourceNavigation";
 import {
   CloseIcon, CopyIcon, EditIcon, ItemTypeIcon, LayersIcon, PlusIcon, SearchIcon, SettingsIcon, ShapesIcon, TrashIcon,
 } from "./Icons";
@@ -39,12 +40,12 @@ interface ScreenEditorProps {
   bundle: OpenedBundle;
   draftViews: ReadonlySet<string>;
   selected: string | null;
+  resourceJump?: ResourceJump | undefined;
   disabled: boolean;
   external?: readonly string[] | undefined;
   onSelect: (path: string) => void;
   onScreenCommand: (command: ProjectScreenCommand, onDone?: () => void) => void;
   onEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[], onDone?: () => void) => void;
-  onScriptEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[]) => void;
   onPreviewSeries: (target: ScreenSelection, operation: DuplicateSeriesOperation) => Promise<readonly SeriesPreviewRow[]>;
 }
 
@@ -155,7 +156,7 @@ function moveTabFocus(event: KeyboardEvent<HTMLElement>, ids: readonly string[],
 }
 
 export function ProjectScreenEditor({
-  bundle, draftViews, selected, disabled, external, onSelect, onScreenCommand, onEdit, onScriptEdit, onPreviewSeries,
+  bundle, draftViews, selected, resourceJump, disabled, external, onSelect, onScreenCommand, onEdit, onPreviewSeries,
 }: ScreenEditorProps) {
   const [form, setForm] = useState<ScreenForm | null>(null);
   const [leftTab, setLeftTab] = useState<LeftTab>("components");
@@ -172,6 +173,24 @@ export function ProjectScreenEditor({
   const [pointMode, setPointMode] = useState<{ viewPath: string; item: EditorItemTarget } | null>(null);
   const [grid, setGrid] = useState(10);
   const [snap, setSnap] = useState(true);
+  const [lastJump, setLastJump] = useState<ResourceJump>();
+  const destination = useRef<HTMLButtonElement>(null);
+  // Apply the jump once. A later selection or edit stays under the user's control.
+  if (resourceJump !== lastJump) {
+    setLastJump(resourceJump);
+    if (resourceJump?.panel === "edit") {
+      setLeftTab("layers");
+      setInspectorTab("design");
+      setForm(null);
+      setPlacement(null);
+      setPointMode(null);
+      setObjectQuery("");
+      setSelection(resourceJump.object ? { viewPath: resourceJump.viewPath, items: [resourceJump.object] } : null);
+    }
+  }
+  useEffect(() => {
+    if (resourceJump?.panel === "edit") destination.current?.focus();
+  }, [resourceJump]);
   const { screens, target, scene } = useMemo(() => {
     const screens = bundle.screens.flatMap((screen, index): ScreenSelection[] => {
       const viewPath = bundle.manifest.contents.screens[index];
@@ -311,7 +330,8 @@ export function ProjectScreenEditor({
 
   return (
     <div className="project-editor" onKeyDown={(event) => {
-      if (disabled || (!event.ctrlKey && !event.metaKey) ||
+      if (disabled || event.defaultPrevented || (!event.ctrlKey && !event.metaKey) ||
+          (event.target instanceof Element && event.target.closest(".script-code, [contenteditable=true]")) ||
           event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
           event.target instanceof HTMLSelectElement) return;
       if (event.key.toLowerCase() === "c" && selectedItems.length) {
@@ -456,6 +476,8 @@ export function ProjectScreenEditor({
                   {screens.map(({ screen, viewPath }) => (
                     <li key={viewPath}>
                       <button type="button" disabled={disabled} aria-pressed={target?.viewPath === viewPath} title={screen.sourcePath}
+                        ref={resourceJump?.panel === "edit" && resourceJump.viewPath === viewPath && !resourceJump.object
+                          ? destination : undefined}
                         onClick={() => { setForm(null); setPlacement(null); onSelect(viewPath); }}>
                         <span className="project-editor__item-name">{screen.name}</span>
                         <span className="project-editor__item-meta">{screen.width}×{screen.height}</span>
@@ -487,6 +509,8 @@ export function ProjectScreenEditor({
                   {visibleObjects.map(({ node, target: item, depth }) => (
                     <li key={node.id} style={{ marginInlineStart: `${depth * 0.6}rem` }}>
                       <button type="button" disabled={disabled} aria-pressed={selectedItems.some((entry) => sameItem(entry, item))}
+                        ref={resourceJump?.panel === "edit" && resourceJump.viewPath === target?.viewPath &&
+                          resourceJump.object && sameItem(resourceJump.object, item) ? destination : undefined}
                         title={`${item.layer} · ${node.objectType}`}
                         onClick={(event) => { selectObject(item, event.shiftKey); focusCanvas(); }}>
                         <ItemTypeIcon type={node.objectType} size={14} className="project-editor__object-icon" />
@@ -758,7 +782,7 @@ export function ProjectScreenEditor({
                 {activeInspectorTab === "events" && object && (
                   <div role="tabpanel" id="inspector-panel-events" aria-labelledby="inspector-tab-events">
                     <ProjectScriptEditor key={`${object.node.id}-script`} bundle={bundle} screen={target.screen} object={object}
-                      disabled={disabled} onEdit={(operations) => onScriptEdit(target, operations)} />
+                      disabled={disabled} />
                   </div>
                 )}
 
