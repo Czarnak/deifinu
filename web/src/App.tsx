@@ -247,6 +247,10 @@ export function App({ transport }: { transport: HostTransport }) {
               firstRun={systemCheck.firstRun}
               onRerun={() => void runSystemCheck(transport)}
               onContinue={() => closeSystemCheck(true)}
+              onExample={() => {
+                closeSystemCheck(true);
+                navigateExample({ example: "demo" });
+              }}
             />
           )}
         </dialog>

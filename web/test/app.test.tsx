@@ -59,7 +59,10 @@ describe("SystemCheck", () => {
     for (const title of [".NET Framework 4.8", "TIA Portal V21.1", "Openness assemblies", "Openness access"]) {
       expect(group("live")).toContain(title);
     }
-    expect(group("live")).toContain(">Problem<");
+    expect(group("live")).toContain("Live TIA integration (optional)");
+    expect(group("live")).toContain(">Check requirements<");
+    expect(html).toContain('<p role="status">System check finished. Ready for offline use.</p>');
+    expect(html).not.toContain("Problems:");
   });
 
   it("does not claim readiness when prerequisite results are missing", () => {
@@ -140,13 +143,16 @@ describe("SystemCheck", () => {
     expect(
       region({
         status: "ready",
-        checks: [check("a", "fail"), check("b", "warn"), check("c", "warn")],
+        checks: [check("os", "pass"), check("webview2", "fail"), check("tia-v21", "warn")],
       }),
     ).toEqual([
-      '<p role="status">System check finished. Problems: 1, warnings: 2.</p>',
+      '<p role="status">System check finished. Open Desktop viewing to fix a failed check.</p>',
     ]);
-    expect(region({ status: "ready", checks: [check("a", "pass")] })).toEqual([
-      '<p role="status">System check finished. Problems: 0, warnings: 0.</p>',
+    expect(region({ status: "ready", checks: [check("os", "pass"), check("webview2", "warn")] })).toEqual([
+      '<p role="status">System check finished. Open Desktop viewing to review warnings.</p>',
+    ]);
+    expect(region({ status: "ready", checks: [check("os", "pass")] })).toEqual([
+      '<p role="status">System check finished. Desktop checks are incomplete. Choose Re-run to try again.</p>',
     ]);
     expect(region({ status: "error", message: "No answer." })).toEqual([
       '<p role="status"></p>',

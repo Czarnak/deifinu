@@ -288,7 +288,7 @@ export const strings = {
   systemCheck: {
     heading: "System check",
     menu: "Application menu",
-    welcome: "Check which features are ready, then continue to the viewer.",
+    welcome: "Explore a working example without Siemens software. On the Dynamics screen, switch between All OK and Faulted.",
     rerun: "Re-run",
     continue: "Continue",
     help: "Help",
@@ -297,13 +297,18 @@ export const strings = {
     helpUnavailable: "The offline guide could not be opened.",
     checkLiveRequirements: "Check TIA requirements",
     running: "Checking this computer…",
-    finished: (problems: number, warnings: number) =>
-      `System check finished. Problems: ${String(problems)}, warnings: ${String(warnings)}.`,
+    finished: {
+      pass: "System check finished. Ready for offline use.",
+      warn: "System check finished. Open Desktop viewing to review warnings.",
+      fail: "System check finished. Open Desktop viewing to fix a failed check.",
+      incomplete: "System check finished. Desktop checks are incomplete. Choose Re-run to try again.",
+    },
     failed: (detail: string) => `The system check could not run. ${detail}`,
     invalidReport: "The desktop app sent a report this version cannot read.",
     status: { pass: "OK", warn: "Warning", fail: "Problem" },
     readiness: {
       pass: "Ready", warn: "Warning", fail: "Problem", incomplete: "Check incomplete", checking: "Checking…",
+      optional: "Check requirements",
     },
     groups: {
       desktop: {
@@ -315,7 +320,7 @@ export const strings = {
         description: "The desktop viewer opens bundles, imports VCI workspaces and reads Saved compiled resources.",
       },
       live: {
-        heading: "Live TIA integration",
+        heading: "Live TIA integration (optional)",
         description: "Reading from a running TIA Portal requires V21.1, the .NET Framework 4.8 worker, and Openness access.",
       },
     },

@@ -32,25 +32,24 @@ export function hasLivePrerequisiteIssue(checks: readonly DoctorCheck[]): boolea
     isDoctorCheck(check) && liveChecks.some((id) => id === check.id) && check.status !== "pass");
 }
 
-function statusMessage(state: DoctorState, checks: readonly DoctorCheck[]): string {
-  if (state.status === "error") return ""; // the alert covers it
-  if (state.status !== "ready") return text.running;
-  const count = (status: "fail" | "warn") =>
-    checks.filter((check) => check.status === status).length;
-  return text.finished(count("fail"), count("warn"));
-}
-
-function readinessStatus(checks: readonly DoctorCheck[], expectedCount: number): DoctorStatus | "incomplete" {
+function readinessStatus(checks: readonly DoctorCheck[], required: readonly string[]): DoctorStatus | "incomplete" {
   if (checks.some(({ status }) => status === "fail")) return "fail";
-  if (checks.length < expectedCount) return "incomplete";
+  if (!required.every((id) => checks.some((check) => check.id === id))) return "incomplete";
   return checks.some(({ status }) => status === "warn") ? "warn" : "pass";
 }
 
+function statusMessage(state: DoctorState, checks: readonly DoctorCheck[]): string {
+  if (state.status === "error") return ""; // the alert covers it
+  if (state.status !== "ready") return text.running;
+  const desktop = checks.filter((check) => desktopChecks.some((id) => id === check.id));
+  return text.finished[readinessStatus(desktop, desktopChecks)];
+}
+
 function ReadinessGroups({ checks, checking }: { checks: readonly DoctorCheck[]; checking: boolean }) {
-  const byId = new Map(checks.map((check) => [check.id, check]));
   return readinessGroups.map(({ name, checkIds }) => {
-    const featureChecks = checkIds.map((id) => byId.get(id)).filter((check) => check !== undefined);
-    const status = checking ? "checking" : readinessStatus(featureChecks, checkIds.length);
+    const featureChecks = checks.filter((check) => checkIds.some((id) => id === check.id));
+    const result = checking ? "checking" : readinessStatus(featureChecks, checkIds);
+    const status = name === "live" && (result === "fail" || result === "warn") ? "optional" : result;
     const headingId = `system-check-${name}-heading`;
     const { heading, description } = text.groups[name];
     return (
@@ -166,7 +165,7 @@ function TiaIntegrationProbe({ transport }: { transport: HostTransport }) {
       <h3 id="tia-integration-probe-heading">{probeText.heading}</h3>
       <p>{probeText.description}</p>
       <div className="system-check-actions">
-        <button type="button" disabled={running} onClick={() => void start()}>{probeText.check}</button>
+        <button type="button" className="btn-secondary" disabled={running} onClick={() => void start()}>{probeText.check}</button>
         {running && (
           <button type="button" disabled={status.cancel === "requested"} onClick={() => void cancel()}>{probeText.cancel}</button>
         )}
@@ -214,11 +213,11 @@ function DiagnosticActions({ transport }: { transport: HostTransport }) {
   return (
     <>
       <div className="system-check-actions">
-        <button type="button" disabled={pending} onClick={() => void run("copy")}>
+        <button type="button" className="btn-secondary" disabled={pending} onClick={() => void run("copy")}>
           {text.copyDiagnostics}
         </button>
         {reportingHost === transport && (
-          <button type="button" disabled={pending} onClick={() => void run("report")}>
+          <button type="button" className="btn-secondary" disabled={pending} onClick={() => void run("report")}>
             {text.reportProblem}
           </button>
         )}
@@ -228,11 +227,12 @@ function DiagnosticActions({ transport }: { transport: HostTransport }) {
   );
 }
 
-function SystemCheckActions({ transport, checking, onRerun, onContinue }: {
+function SystemCheckActions({ transport, checking, onRerun, onContinue, onExample }: {
   transport: HostTransport;
   checking: boolean;
   onRerun: () => void;
   onContinue: () => void;
+  onExample?: (() => void) | undefined;
 }) {
   const [openingHelp, setOpeningHelp] = useState(false);
   const [helpStatus, setHelpStatus] = useState("");
@@ -252,9 +252,12 @@ function SystemCheckActions({ transport, checking, onRerun, onContinue }: {
   return (
     <>
       <div className="system-check-actions">
-        <button id="system-check-continue" type="button" onClick={onContinue}>{text.continue}</button>
-        <button type="button" disabled={checking} onClick={onRerun}>{text.rerun}</button>
-        <button type="button" disabled={openingHelp} onClick={() => void help()}>{text.help}</button>
+        <button id="system-check-continue" type="button" className={onExample ? "btn-secondary" : undefined} onClick={onContinue}>
+          {text.continue}
+        </button>
+        {onExample && <button type="button" onClick={onExample}>{strings.open.exampleButton}</button>}
+        <button type="button" className="btn-secondary" disabled={checking} onClick={onRerun}>{text.rerun}</button>
+        <button type="button" className="btn-secondary" disabled={openingHelp} onClick={() => void help()}>{text.help}</button>
       </div>
       <div role="status">{helpStatus}</div>
     </>
@@ -262,12 +265,13 @@ function SystemCheckActions({ transport, checking, onRerun, onContinue }: {
 }
 
 /** The desktop app's `host.doctor` results: what this computer is ready for and how to fix the rest. */
-export function SystemCheck({ state, transport, firstRun = false, onRerun, onContinue }: {
+export function SystemCheck({ state, transport, firstRun = false, onRerun, onContinue, onExample }: {
   state: DoctorState;
   transport?: HostTransport;
   firstRun?: boolean;
   onRerun?: () => void;
   onContinue?: () => void;
+  onExample?: () => void;
 }) {
   const checks = state.status === "ready" ? state.checks.filter(isDoctorCheck) : [];
   const checking = state.status === "idle" || state.status === "loading";
@@ -283,7 +287,8 @@ export function SystemCheck({ state, transport, firstRun = false, onRerun, onCon
         </p>
       )}
       {transport?.mode === "desktop" && onRerun && onContinue && (
-        <SystemCheckActions transport={transport} checking={checking} onRerun={onRerun} onContinue={onContinue} />
+        <SystemCheckActions transport={transport} checking={checking} onRerun={onRerun} onContinue={onContinue}
+          onExample={firstRun ? onExample : undefined} />
       )}
       <ReadinessGroups checks={checks} checking={checking} />
       {transport?.mode === "desktop" && (

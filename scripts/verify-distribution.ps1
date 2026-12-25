@@ -141,6 +141,12 @@ if ($PSCmdlet.ParameterSetName -eq 'Stage') {
     }
 
     $version = Read-DistributionInventory $ViewerInventory 'wwwroot/'
+    $runtime = Get-Content -LiteralPath (Join-Path $AppPublish 'Deifinu.runtimeconfig.json') -Raw |
+        ConvertFrom-Json -AsHashtable
+    $switch = $runtime.runtimeOptions.configProperties['Deifinu.PublicUpdates']
+    if (($null -ne $switch -and $switch -isnot [bool]) -or ([bool]$switch -ne (-not $version.Contains('-')))) {
+        throw "The desktop update defaults do not match the release channel for $version."
+    }
     $manifestPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'worker.lock'
     $lockedWorker = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
     Add-ExpectedFile 'worker.lock' (Get-Digest $manifestPath) (Get-Item -LiteralPath $manifestPath).Length
