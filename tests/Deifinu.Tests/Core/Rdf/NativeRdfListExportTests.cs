@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Deifinu.Cli;
@@ -66,6 +67,91 @@ public sealed class NativeRdfListExportTests : IDisposable
     private string Project => Path.Combine(_root.FullName, "project", "Plant.ap21_1");
     private string Saved => Path.Combine(_root.FullName, "project", "IM", "HMI", "I", "2", "Saved");
     private VciCompiledGraphicsOptions Compiled => new(Saved) { ConfirmUnverified = true };
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(null)]
+    public void ZipPublishesOnlyWhenThePrivatePayloadCanBeReleased(int? releaseOnAttempt)
+    {
+        if (releaseOnAttempt != 1 && !OperatingSystem.IsWindows())
+            return;
+        PrepareSaved();
+        Put(Workspace, ScreenPath, TextScreen);
+        var document = VciSessionDocument.Read(Workspace);
+        var output = Path.Combine(_root.FullName, "inspection.deifinu");
+        FileStream? reader = null;
+        var attempts = 0;
+        var options = Compiled with
+        {
+            VerifySelectedInput = _ =>
+            {
+                var stage = Assert.Single(_root.GetDirectories(".deifinu-archive-*"));
+                var manifest = stage.GetFiles("bundle.json", SearchOption.AllDirectories).SingleOrDefault();
+                if (manifest is null)
+                    return Task.CompletedTask;
+
+                if (reader is null)
+                {
+                    // A concurrent reader allows compression but can block a directory rename on Windows.
+                    reader = File.OpenRead(manifest.FullName);
+                }
+                else
+                {
+                    Assert.Equal(reader.Name, manifest.FullName);
+                    attempts++;
+                    if (attempts == releaseOnAttempt)
+                        reader.Dispose();
+                    Assert.False(File.Exists(output));
+                }
+                return Task.CompletedTask;
+            },
+        };
+        try
+        {
+            if (releaseOnAttempt is null)
+            {
+                Assert.ThrowsAny<IOException>(() =>
+                    VciBundleArchive.WriteWithReceipt(document, output, ["Overview"], [], null, options)
+                );
+                Assert.True(attempts > 1);
+                Assert.False(File.Exists(output));
+                return;
+            }
+            var receipt = VciBundleArchive.WriteWithReceipt(document, output, ["Overview"], [], null, options);
+            Assert.Equal(releaseOnAttempt, attempts);
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(output))), receipt.ArchiveSha256);
+            Assert.Empty(_root.GetDirectories(".deifinu-archive-*"));
+        }
+        finally
+        {
+            reader?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void ZipPreservesACompetingDestinationCreatedDuringFinalVerification()
+    {
+        PrepareSaved();
+        Put(Workspace, ScreenPath, TextScreen);
+        var document = VciSessionDocument.Read(Workspace);
+        var output = Path.Combine(_root.FullName, "inspection.deifinu");
+        var options = Compiled with
+        {
+            VerifySelectedInput = _ =>
+            {
+                if (_root.EnumerateFiles("archive.tmp", SearchOption.AllDirectories).Any())
+                    File.WriteAllText(output, "keep this file");
+                return Task.CompletedTask;
+            },
+        };
+
+        Assert.Throws<IOException>(() =>
+            VciBundleArchive.WriteWithReport(document, output, ["Overview"], [], null, options)
+        );
+        Assert.Equal("keep this file", File.ReadAllText(output));
+        Assert.Empty(_root.GetDirectories(".deifinu-archive-*"));
+    }
 
     [Fact]
     public void ExportsAListOnlyFolderAndZipWithNoImageLibrary()

@@ -294,13 +294,30 @@ public sealed class VciSessionDocument
         bool allowIncomplete
     ) => WriteSession(outputDirectory, selected, excluded, registry, compiled, allowIncomplete);
 
+    internal VciSessionBundle WriteArchivePayload(
+        DirectoryInfo archiveStage,
+        IReadOnlyList<string> selected,
+        IReadOnlyList<string> excluded,
+        FaceplateRegistry? registry,
+        VciCompiledGraphicsOptions? compiled
+    ) => WriteSession(
+        Path.Combine(archiveStage.FullName, "bundle"),
+        selected,
+        excluded,
+        registry,
+        compiled,
+        allowIncomplete: false,
+        insideArchiveStage: true
+    );
+
     private VciSessionBundle WriteSession(
         string outputDirectory,
         IReadOnlyList<string> selected,
         IReadOnlyList<string> excluded,
         FaceplateRegistry? registry,
         VciCompiledGraphicsOptions? compiled,
-        bool allowIncomplete
+        bool allowIncomplete,
+        bool insideArchiveStage = false
     )
     {
         var selection = Select(selected, excluded);
@@ -324,23 +341,34 @@ public sealed class VciSessionDocument
                 VerifyCompiledInputs = graphics.VerifyInputs,
             };
         }
-        var parent = Path.GetDirectoryName(output)!;
-        Directory.CreateDirectory(parent);
-        var stage = Directory.CreateDirectory(Path.Combine(parent, $".deifinu-{Guid.NewGuid():N}"));
-        try
+        VciSessionBundle WritePayload(string directory)
         {
-            var entries = WriteBundle(stage.FullName, selection, registry, graphics);
+            var entries = WriteBundle(directory, selection, registry, graphics);
             if (graphics?.VerifyInputs is { } verify && compiled is not null)
             {
                 verify(compiled.CancellationToken).GetAwaiter().GetResult();
             }
-            Directory.Move(stage.FullName, output);
             return new VciSessionBundle(output, entries)
             {
                 Graphics = graphics?.Report,
                 RequiredGaps = gaps,
                 VerifyCompiledInputs = graphics?.VerifyInputs,
             };
+        }
+
+        // The archive owns and cleans its private stage. Renaming a populated directory
+        // there can fail on Windows while a reader has one of its files open.
+        if (insideArchiveStage)
+            return WritePayload(Directory.CreateDirectory(output).FullName);
+
+        var parent = Path.GetDirectoryName(output)!;
+        Directory.CreateDirectory(parent);
+        var stage = Directory.CreateDirectory(Path.Combine(parent, $".deifinu-{Guid.NewGuid():N}"));
+        try
+        {
+            var bundle = WritePayload(stage.FullName);
+            Directory.Move(stage.FullName, output);
+            return bundle;
         }
         finally
         {

@@ -101,16 +101,10 @@ public static class VciBundleArchive
         var stage = Directory.CreateDirectory(stagePath);
         try
         {
-            var bundle = document.Write(
-                Path.Combine(stage.FullName, "bundle"),
-                selected,
-                excluded,
-                registry,
-                compiled
-            );
+            var bundle = document.WriteArchivePayload(stage, selected, excluded, registry, compiled);
             var archive = Path.Combine(stage.FullName, "archive.tmp");
             var archiveSha256 = WriteArchive(bundle, archive, includeReceipt, cancellationToken);
-            bundle.VerifyCompiledInputs?.Invoke(cancellationToken).GetAwaiter().GetResult();
+            VerifyAndReleasePayload(bundle, cancellationToken);
             // The stage and destination share a parent volume, and a competing destination wins.
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(archive, output);
@@ -126,6 +120,30 @@ public static class VciBundleArchive
             )
             {
                 stage.Delete(recursive: true);
+            }
+        }
+    }
+
+    private static void VerifyAndReleasePayload(VciSessionBundle bundle, CancellationToken token)
+    {
+        // A locked payload must fail before the ZIP becomes visible. Give a transient
+        // Windows reader a short grace period, rechecking the inputs after any wait.
+        for (var delay = 25; ; delay *= 2)
+        {
+            token.ThrowIfCancellationRequested();
+            bundle.VerifyCompiledInputs?.Invoke(token).GetAwaiter().GetResult();
+            try
+            {
+                Directory.Delete(bundle.DirectoryPath, recursive: true);
+                return;
+            }
+            catch (IOException error) when (
+                OperatingSystem.IsWindows()
+                && delay <= 200
+                && (error.HResult & 0xFFFF) is 32 or 33
+            )
+            {
+                token.WaitHandle.WaitOne(delay);
             }
         }
     }
