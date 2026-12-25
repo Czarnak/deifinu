@@ -20,7 +20,7 @@ export interface ControlLanguageProfile {
   defaultLanguage: string;
 }
 
-/** The S1 checkbox constructor produces three initially unselected choices. */
+/** A new checkbox has three initially unselected choices. */
 export function defaultCheckboxSelections(texts: ObjectText, { languages, defaultLanguage }: ControlLanguageProfile): object {
   return Object.fromEntries([1, 2, 3].map((number) => {
     const labels = Object.fromEntries(languages.map((locale) => [

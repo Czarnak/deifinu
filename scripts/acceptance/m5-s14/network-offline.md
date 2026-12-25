@@ -1,6 +1,6 @@
-# S14f network and offline acceptance
+# Network and offline checks for rc.5
 
-Run this on the primary PC as the designated disposable account after the other S14 runs. Use the same verified rc.5 installation in both network conditions, with no pending update or live TIA session. Install while connected if a fresh test installation is needed. Leave Microsoft Defender SmartScreen, WebView2 SmartScreen, and policy settings as you found them.
+Run this on the primary PC as the designated disposable account after the other kit checks. Use the same verified rc.5 installation in both network conditions, with no pending update or live TIA session. Install while connected if a fresh test installation is needed. Leave Microsoft Defender SmartScreen, WebView2 SmartScreen, and policy settings as you found them.
 
 ## Set up the run
 
@@ -25,7 +25,7 @@ $registry = Join-Path $run 'synthetic-registry'
 $null = New-Item -ItemType Directory -Path $registry -ErrorAction Stop
 ```
 
-If the test installation is absent, verify that the existing kit inventory reports a clean profile before installing. Verify the setup file against the kit manifest before launching it. Record any installer or SmartScreen prompt in the S14b evidence, outside the viewer observation windows. Record an absent prompt as unobserved. Capture any S17 installer images separately under the account prescribed by S14b.
+If the test installation is absent, verify that the existing kit inventory reports a clean profile before installing. Verify the setup file against the kit manifest before launching it. Record any installer or SmartScreen prompt separately from the viewer observations in the [lifecycle evidence](lifecycle.md). If no prompt appeared, record that observation.
 
 ```powershell
 .\powershell\pwsh.exe -NoProfile -File .\test-upgrade.ps1
@@ -131,8 +131,8 @@ This simulates a missing filesystem path. An actual unavailable SMB share and it
 
 ## Evidence and limits
 
-Return the `S14f-*.jsonl` files together with `$run` and any private captures. Record the online or offline network condition, exact visible preferences, approximate launch and render durations, and action-level result for each trial. Compare app and CLI hashes across all phases and report any observed runtime version change. Keep installer, updater, default browser and viewer activity distinct.
+Keep the `S14f-*.jsonl` files with `$run` and any captures in local storage. Record the online or offline network condition, exact visible preferences, approximate launch and render durations, and action-level result for each trial. Compare app and CLI hashes across all phases and report any observed runtime version change. Keep installer, updater, default browser and viewer activity distinct.
 
 The collector stores sampled numeric sockets belonging to the installed app, CLI, updater, worker and attributable WebView2 descendants in the test session. Record any worker appearing unexpectedly and any remote endpoints affecting the results. Sampling can miss transient sockets. Treat names, URLs, request contents, bytes transferred, failed attempts and SmartScreen attribution as unmeasured. A phase with no sampled socket is recorded as no socket observed when `numericTableVisible` is true. When `parentQueryAvailable` is false, the samples cover the installed Deifinu executables and WebView2 attribution remains pending. If the socket table was unavailable, leave the phase's network evidence inconclusive. The functional local-viewer and offline observations can be evaluated from the standard-user runs independently.
 
-Record clean-machine installation, offline installation, and installation with WebView2 absent as untested under Q120. This run measures the installed app with its existing WebView2 runtime.
+This run measures the installed app with its existing WebView2 runtime. Clean-machine installation, offline installation and installation with WebView2 absent require separate checks.

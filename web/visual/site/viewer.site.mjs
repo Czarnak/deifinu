@@ -56,6 +56,27 @@ test("the lazy example renders PNG and SVG and responds to a simulated tag write
   await expect(range).toHaveCSS("fill", "rgb(41, 132, 94)");
 });
 
+test("the Dynamics link opens the example and both scenarios work offline", async ({ page, context }) => {
+  await page.goto("app/#example=demo&screen=Dynamics");
+  await expect(screenPicker(page).locator("option:checked")).toHaveText("Dynamics");
+  const scene = mainScene(page);
+  const indicator = scene.locator('[data-render-item="4"] rect');
+  await expect(indicator).toBeVisible();
+  await context.setOffline(true);
+  const scenario = page.getByRole("combobox", { name: "Scenario", exact: true });
+  for (const [label, status, color] of [
+    ["All OK", "Ready", "rgb(41, 132, 94)"],
+    ["Faulted", "Needs attention", "rgb(182, 53, 74)"],
+    ["All OK", "Ready", "rgb(41, 132, 94)"],
+  ]) {
+    await scenario.selectOption({ label });
+    await expect(scene.getByText(status, { exact: true }).first()).toBeVisible();
+    await expect(indicator).toHaveCSS("fill", color);
+  }
+  await indicator.click();
+  await expect(page.getByText("Bindings", { exact: true })).toBeVisible();
+});
+
 test("a keyboard-opened parent folder resolves its nested bundle and faceplate image", async ({ page }, testInfo) => {
   // Keep the fixture in a short directory so the test stays within Windows picker path limits.
   await mkdir(testInfo.project.outputDir, { recursive: true });

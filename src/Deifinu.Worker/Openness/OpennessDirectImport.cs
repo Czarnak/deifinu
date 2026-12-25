@@ -12,7 +12,7 @@ using Siemens.Engineering.HmiUnified.UI.Screens;
 
 namespace Deifinu.Worker.Openness;
 
-/// <summary>Uses the V21.1 native import routes exercised in the M6 S1 disposable project.</summary>
+/// <summary>Imports reviewed screen packages through the native TIA Portal V21.1 APIs.</summary>
 internal static class OpennessDirectImport
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);

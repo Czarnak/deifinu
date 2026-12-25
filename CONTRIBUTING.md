@@ -1,22 +1,37 @@
 # Contributing to Deifinu
 
-Deifinu is not open for outside contributions yet. This guide is for the maintainer and invited collaborators: how
-to build, test and keep the repository clean. The design is described in [`docs/architecture.md`](docs/architecture.md).
+## Report a problem or suggest a feature
+
+We welcome [bug reports and feature requests](https://github.com/Czarnak/deifinu/issues/new/choose).
+For a bug, include the version, how you ran Deifinu, the steps you took, what you expected and what happened.
+Start with **Open example** or describe a small synthetic project. For a feature request, explain the task
+and what would make it easier.
+
+Issues are public. Leave out customer files, exports, screenshots, identifiers, personal paths, credentials
+and raw logs. Review any copied diagnostics locally and remove sensitive details before sharing.
+Follow the [security policy](SECURITY.md) for suspected vulnerabilities and the
+[code of conduct](.github/CODE_OF_CONDUCT.md) for behavior concerns.
+
+## Code changes
+
+Only maintainers and invited collaborators should open pull requests. Start with an issue if you would
+like to propose a change. Dependabot opens dependency updates separately for maintainer review.
+See the [architecture guide](docs/architecture.md) for the component boundaries.
 
 ## Prerequisites
 
 | Tool                                                 | Needed for                                                                     |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Windows 10/11 x64                                    | The .NET parts (worker, desktop app, CLI).                                     |
-| [.NET 10 SDK](https://dotnet.microsoft.com/download) | Building and testing the .NET parts. `global.json` asks for 10.0.400 or newer. |
+| [.NET 10 SDK](https://dotnet.microsoft.com/download) | Install the exact SDK version in [global.json](global.json). |
 | [Node.js 24](https://nodejs.org/) (with npm)         | Building the web UI and the CLI editor, and running web tests.                |
 | PowerShell 7 (`pwsh`)                                | The repository scripts in `scripts/`.                                          |
 | TIA Portal V21.1 with Openness _(optional)_          | Building against the installed API and verifying the live integration.        |
 
 ## Build and test
 
-All commands run from the repository root unless noted. CI runs the stub build, the web commands and the private-data
-guard with exactly these commands.
+Run the commands from the repository root unless noted. The [CI workflow](.github/workflows/ci.yml)
+includes the stub build, web checks, worker verification and private-data guard.
 
 ### .NET without TIA Portal (reference stubs)
 
@@ -27,7 +42,9 @@ software is needed.
 dotnet build reference-stubs/Deifinu.ReferenceStubs.slnx -c Release
 pwsh -NoProfile -File scripts/verify-reference-stubs.ps1 -Configuration Release
 npm --prefix web ci
+npm --prefix web run build
 dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
+pwsh -NoProfile -File scripts/verify-worker-lock.ps1
 dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
 ```
 
@@ -40,6 +57,7 @@ to its `PublicAPI\V21.1\net48` directory.
 
 ```powershell
 npm --prefix web ci
+npm --prefix web run build
 dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=false
 dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
 ```
@@ -81,17 +99,18 @@ The visual workflow renders that synthetic bundle in the pinned Playwright Linux
 `npm --prefix web/visual ci` and `npm --prefix web/visual test` from the repository root.
 Update the committed screenshots when an intended visual change warrants it.
 
-The private corpus checks are opt-in. Run them separately because they use different fixtures. From `web/`:
+Optional local replay checks use separate fixtures. From `web/`, set the path to your own authorized
+test data for each run. Keep these files outside the tracked tree.
 
 ```powershell
-$env:DEIFINU_PRIVATE_CORPUS = (Resolve-Path ../priv/acceptance/m1.deifinu).Path
+$env:DEIFINU_PRIVATE_CORPUS = (Resolve-Path 'C:\fixtures\render.deifinu').Path
 npm test -- test/privateRenderCorpus.test.ts
-$env:DEIFINU_PRIVATE_CORPUS = (Resolve-Path ../priv/acceptance/m3/compiled-bundle-v04).Path
+$env:DEIFINU_PRIVATE_CORPUS = (Resolve-Path 'C:\fixtures\compiled-bundle-v04').Path
 npm test -- test/privateLiveCorpus.test.ts
 Remove-Item Env:DEIFINU_PRIVATE_CORPUS
 ```
 
-The first check opens the M1 archive. The second evaluates the M3 live bindings from a complete local 0.4
+The first check opens the render archive. The second evaluates bindings from a complete local 0.4
 bundle folder or archive. Both report aggregate results. Keep fixture files and private diagnostics local.
 
 ## The private-data rule

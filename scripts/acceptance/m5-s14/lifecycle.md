@@ -1,4 +1,4 @@
-# S14b installation and data lifecycle
+# Installation and data lifecycle for rc.5 and rc.6
 
 Use the designated disposable account in an ordinary PowerShell window. Run these checkpoints in order and record the actual outcome at each one. Stop on a failed check, unexpected existing state, account mismatch, or unexpected Windows prompt. Keep Windows protections enabled. Keep the evidence in the test profile.
 
@@ -123,7 +123,7 @@ $LASTEXITCODE
 5. Reopen each bundle. The allowed fixture should enter Run after you request it without a permission prompt. The denied fixture should offer **Review script permission** instead of Run. Keep the saved deny decision.
 6. Go to **VCI workspace** and verify that the synthetic installed registry is still the default. Run the rc.6 App and CLI observations in [worker.md](worker.md).
 
-Archive receipts and the remembered **Save the project after compiling** checkbox need an approved synthetic live **Read from TIA Portal** on the TIA machine. After the read, export the actual archive and record whether reopening the exact archive supplies provenance. To exercise the remembered checkbox, open the compile confirmation, change the checkbox and cancel the confirmation before any compile or save. Repeat both observations across the update. A separately approved post-S15 uninstall/reinstall or clean test profile can then prove the checkbox resets and the receipt is absent. Use the same archive bytes and a script hash with no explicit allow decision for the receipt check.
+Archive receipts and the remembered **Save the project after compiling** checkbox need an approved synthetic live **Read from TIA Portal** on the TIA machine. After the read, export the actual archive and record whether reopening the exact archive supplies provenance. To exercise the remembered checkbox, open the compile confirmation, change the checkbox and cancel the confirmation before any compile or save. Repeat both observations across the update. A separately approved uninstall and reinstall or a clean test profile can then prove the checkbox resets and the receipt is absent. Use the same archive bytes and a script hash with no explicit allow decision for the receipt check.
 
 ## 3. Repair, uninstall and reinstall with retained settings
 

@@ -1,6 +1,6 @@
-# S14c update channels and version ordering
+# Update channels and version ordering for rc.5 and rc.6
 
-Run on the primary PC as the designated test account in an ordinary PowerShell window. Use a fresh rc.5 installation for defaults, ordering and the rc.6 upgrade. Reset the test profile between that session and the local final upgrade. See the [S14 kit instructions](README.md) for kit verification and profile reset.
+Run on the primary PC as the designated test account in an ordinary PowerShell window. Use a fresh rc.5 installation for defaults, ordering and the rc.6 upgrade. Reset the test profile between that session and the local final upgrade. See the [test kit instructions](README.md) for kit verification and profile reset.
 
 ## Set up the evidence and install rc.5
 
@@ -63,7 +63,7 @@ Use the fresh rc.5 installation with **Include prereleases** checked. These thre
 
 ## Real local final and higher prerelease upgrades
 
-After the first session, close Deifinu, uninstall and reset the verified test profile using the [S14 kit instructions](README.md). Run the setup block again using `$run = 'LocalFinal'`. The local feed was built for these tests from the same source with versioned local packages. Keep it separate from the verified RC pair used for the TIA acceptance.
+After the first session, close Deifinu, uninstall and reset the verified test profile using the [test kit instructions](README.md). Run the setup block again using `$run = 'LocalFinal'`. This case requires local packages built from the same source at different versions. Keep this feed separate from the verified rc.5 and rc.6 pair.
 
 1. Open **About and updates** and leave **Include prereleases** cleared. Select **Trusted folder or network share** and choose `C:\Users\Public\DeifinuAcceptance-rc5-rc6\feeds\local-channels`. Select **Check now**. Expect **Version 0.1.0 is available**. Select **Download** and wait for the ready status. Run `Save-ChannelState 'final-ready' '0.1.0-rc.5' | Out-Null`. Select **Restart to update** and run `Save-ChannelState 'after-final-restart' '0.1.0' | Out-Null` after relaunch.
 2. Leave prereleases off and select **Check now**. Expect up to date at `0.1.0`, without a prerelease offer. Select **Include prereleases**, then **Check now**. Expect **Prerelease 0.2.0-rc.1 is available**. Select **Download**, wait for the ready status and run `Save-ChannelState 'higher-prerelease-ready' '0.1.0' | Out-Null`. Select **Restart to update** and run `Save-ChannelState 'after-higher-prerelease-restart' '0.2.0-rc.1' | Out-Null` after relaunch.
