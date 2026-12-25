@@ -2,35 +2,50 @@
 
 ## Requirements
 
-The desktop distribution targets Windows x64. Keep the application files together. The viewer needs the Microsoft Edge WebView2 Evergreen Runtime. For an offline PC, prepare the **x64 Evergreen Standalone Installer** on a connected PC using the [official Microsoft download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section). Your organization may manage this runtime centrally.
+Use Windows 10 or 11 x64 with the Microsoft Edge WebView2 Evergreen Runtime. Deifinu includes the .NET runtime for the app and CLI. You can try the example, use the editor, open bundles and import exported VCI and Saved files without installing any Siemens software.
+
+**Before going offline**, check that WebView2 Evergreen is installed. If needed, bring the **x64 Evergreen Standalone Installer** from the [Microsoft download page](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) and install it first. Your organization may manage this runtime centrally.
+
+Choose **Setup** for Start menu access and a CLI on your user PATH. Choose the **portable ZIP** to keep the application and its settings together in a folder.
+
+Deifinu 0.1.0 is unsigned. Obtain your file and `SHA256SUMS.txt` from a trusted distribution. In PowerShell, run `Get-FileHash .\DeifinuDesktop-stable-Setup.exe -Algorithm SHA256` or substitute the portable ZIP filename. Compare the hash with the line for that file. Stop if they differ. If Windows SmartScreen prompts you, check the source and follow your organization's installation policy.
+
+The desktop viewer uses Microsoft Defender SmartScreen. Microsoft can receive information about site and download activity for reputation checks. See the [Microsoft Privacy Statement](https://aka.ms/privacy) and [SmartScreen privacy details](https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen).
 
 ## Installed copy
 
-Run the Setup file from a trusted Deifinu distribution. If Windows SmartScreen prompts you, check that the package came from the expected source and follow your organization's installation policy. Deifinu uses Microsoft Defender SmartScreen. Microsoft can receive information about site and download activity for reputation checks. See the [Microsoft Privacy Statement](https://aka.ms/privacy) and [SmartScreen privacy details](https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#smartscreen).
+Run `DeifinuDesktop-stable-Setup.exe` under the account that will use Deifinu. Start **Deifinu** from the Start menu and [try the example](#try-the-built-in-example).
 
-Start **Deifinu** from the Start menu. In a new PowerShell window, run `Get-Command deifinu-cli` to confirm that the command resolves to `%LocalAppData%\DeifinuDesktop\current\deifinu-cli.exe`, then run `deifinu-cli doctor` to check prerequisites. In the desktop app, open **System check** and choose **Help** to open this guide offline.
+To use the CLI, open a **new** PowerShell window. Run `(Get-Command deifinu-cli.exe).Source` and check that it points to `%LocalAppData%\DeifinuDesktop\current\deifinu-cli.exe`. Run `deifinu-cli doctor` to [check prerequisites](troubleshooting.md#check-prerequisites).
 
 ## Portable copy
 
-Extract the entire ZIP into a writable folder and start `Deifinu.exe` at its root. Keep the `current` folder and the other extracted files together. The portable copy uses its own data folder and makes no PATH changes. To use the portable CLI from a shell opened in the extracted folder, run `.\current\deifinu-cli.exe doctor`.
+Extract all of `DeifinuDesktop-stable-Portable.zip` into a writable folder and start `Deifinu.exe` at its root. Keep the `current` folder and the other extracted files together. The portable copy stores settings in its own `data` folder and leaves PATH unchanged. To use its CLI, open PowerShell in the extracted folder and run `.\current\deifinu-cli.exe doctor`.
+
+## Try the built-in example
+
+1. Look for **Ready for offline use** in **System check**. Live TIA integration is optional. If a desktop check fails, [resolve it](troubleshooting.md#the-desktop-viewer-cannot-start) and check again.
+2. Choose **Open example** and select **Dynamics** in the **Screen** list.
+3. Set **Scenario** to **All OK**, then **Faulted**. In English, **Ready** changes to **Needs attention** and a green indicator turns red. Switch back to **All OK** to reset those values.
+
+Open **System check** → **Help** to return to this guide offline. **Licence** and **Third-party notices** in the viewer footer open the viewer documents. The files beside the guide folder include notices for the full desktop distribution.
 
 ## Open a bundle offline
 
-Before disconnecting, prepare a local bundle or copy the project's synthetic `examples/render-demo.deifinu` folder to your PC. Open Deifinu, choose **Open bundle**, then select the copied bundle folder or archive. Select a screen to inspect it. Reading an open TIA Portal project is a separate workflow.
-
-Use **Licence** and **Third-party notices** in the viewer footer to read the viewer documents offline.
-The files beside the guide folder include the notices for the entire desktop distribution.
+Choose **Open bundle** for the folder containing `bundle.json` or **Open ZIP bundle** for a `.deifinu` or `.zip` archive. Select a screen to inspect it. For a bundle that includes editable sources, choose **Screen editor** → **New project from bundle** to [make an editable copy](screen-editor.md#open-and-edit-a-project). Review the code before [allowing scripts to run](scripts.md#test-an-event-in-run).
 
 ### Open a compiled capture offline
 
 1. Choose **Open VCI workspace** and select an exported WinCC Unified workspace. Under **Saved compile folder**, choose the matching device's `IM\HMI\I\<device>\Saved` folder. If Deifinu cannot verify the device, check the workspace and compile and explicitly confirm the pairing only if they belong together.
 2. If a screen uses an unseen faceplate, expand **Faceplate registry**, choose an empty registry folder, then choose **Review compiled faceplate capture**. Check the type, version and dependencies, and choose **Register reviewed capture** to approve it. You can enter the exact compiled faceplate token to review one type.
 3. Select the screens and choose **Open session bundle**. If a required resource is missing, review the omissions before choosing **Open partial preview**. Missing required resources block export.
-4. Choose **Save as .deifinu ZIP** and save to a new `.deifinu` file. Choose **Use no registry this session** if a registry is selected, then reopen the ZIP with **Open bundle** to check the captured screens and resources.
+4. Choose **Save as .deifinu ZIP** and save to a new `.deifinu` file. Choose **Use no registry this session** if a registry is selected, then reopen the ZIP with **Open ZIP bundle** to check the captured screens and resources.
 
 ### Read a screen from TIA Portal
 
-Open the intended project in TIA Portal. In Deifinu, choose **Read from TIA Portal**, confirm the intended instance, project and device in the prompts, then select and read the screens. If TIA Portal asks for Openness access, verify the request in its own dialog. Choose **Disconnect from TIA** when you finish the live read.
+Live access needs TIA Portal V21.1, .NET Framework 4.8 and Openness permissions. Open the intended project in TIA Portal. In Deifinu, choose **Read from TIA Portal**, confirm the instance, project and device, then select and read the screens. Verify any Openness request in TIA Portal, including a renewed prompt after a worker update. Choose **Disconnect from TIA** when finished. [Importing changes](screen-editor.md#import-into-tia-portal) requires separate review and approval.
+
+The editor targets Unified PC Runtime V21.1. Offline checks cover selected compiled resources from Unified PC targets 21.0.1.0 and 21.1.0.0 and Unified Basic 21.0.1.0. Full Runtime behavior on both PC versions and physical Basic and Comfort panels remains unverified. See **Known limitations** in the guide.
 
 ### Keep the web viewer open while offline
 
@@ -39,12 +54,18 @@ After both are loaded, keep the page open to continue with the example or open a
 connection. Browser script decisions last until the page closes or reloads. Desktop decisions are saved
 in the current desktop profile.
 
-## Install an update from a trusted folder
+## Update Deifinu
 
-1. In the installed app, open **About and updates**. Select **Trusted folder or network share** for **Update source**, then choose the folder containing the verified feed files and packages.
-2. Leave **Include prereleases** clear for stable updates. A private RC feed offers an update only after you select **Include prereleases**. Choose **Check now** and confirm the offered version.
-3. Choose **Download**. After verification, the current version stays open until you choose **Restart to update**. Save editor work and disconnect from TIA before restarting. If restart is blocked, [resolve the reported blocker](troubleshooting.md#an-update-does-not-apply), then retry.
-4. After the app reopens, confirm the installed version in **About and updates** and check `deifinu-cli doctor` in a new shell.
+A fresh installation checks **GitHub** for stable updates at startup. Deifinu keeps saved preferences, including disabled checks and folder sources. In **About and updates**, clear **Check for updates at startup** for manual checks only or select **None** as the **Update source** to disable checks.
+
+1. Select **GitHub** or [choose a trusted folder](#install-an-update-from-a-trusted-folder). Leave **Include prereleases** clear for stable updates.
+2. Choose **Check now**. Review the offered version and choose **Download**. You can keep using the current version while the verified update waits.
+3. Save your work, disconnect from TIA, finish CLI commands and close other Deifinu windows. Choose **Restart to update**. If restart is blocked, [resolve the reported blocker](troubleshooting.md#an-update-does-not-apply) and retry.
+4. After the app reopens, confirm the new version in **About and updates**. For an installed copy, check `deifinu-cli doctor` in a new shell.
+
+### Install an update from a trusted folder
+
+For an offline PC, copy `releases.stable.json`, `deifinu-updates.stable.json` and the full `.nupkg` package for 0.1.0 together from the same trusted distribution. Check their hashes against `SHA256SUMS.txt`. Select **Trusted folder or network share** in **About and updates** and choose the folder. Keep it accessible until the update finishes. Follow steps 2–4 above.
 
 ## Remove the installed copy
 

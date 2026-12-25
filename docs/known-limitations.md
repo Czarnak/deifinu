@@ -1,6 +1,13 @@
 # Known limitations
 
-The Saved RDF observations come from archived inputs and synthetic fixtures. The rendering and scripting observations come from WinCC Unified V21.1 simulation and replay of the same screen exports in Deifinu.
+## What has been checked
+
+| Area | Evidence and limits |
+| --- | --- |
+| Offline reading | Archived Saved compiles include Unified PC Runtime targets 21.0.1.0 and 21.1.0.0 and Unified Basic panel target 21.0.1.0. Comparisons cover selected graphics, list entries and faceplate fields. Synthetic fixtures exercise additional cases. |
+| Live engineering | Checks in TIA Portal V21.1 cover attachment, selected reads and reviewed imports on test projects. The editor targets Unified PC Runtime V21.1. Some objects or properties remain locked. |
+| Simulation | Selected screen exports have been replayed in Deifinu and compared with WinCC Unified V21.1 simulation. Differences are listed below. Script diagnostics check the captured code and available definitions. |
+| Target hardware | Full Runtime behavior remains unverified for both PC target versions. No physical Unified Basic or Comfort panel model has independent qualification for this release. Check each intended device, software version and workflow before commissioning. |
 
 ## Saved compiled resources
 
