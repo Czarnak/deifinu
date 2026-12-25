@@ -101,16 +101,14 @@ public static class VciBundleArchive
         var stage = Directory.CreateDirectory(stagePath);
         try
         {
-            var bundle = document.Write(
-                Path.Combine(stage.FullName, "bundle"),
-                selected,
-                excluded,
-                registry,
-                compiled
-            );
+            var bundle = document.WriteArchivePayload(stage, selected, excluded, registry, compiled);
             var archive = Path.Combine(stage.FullName, "archive.tmp");
             var archiveSha256 = WriteArchive(bundle, archive, includeReceipt, cancellationToken);
-            bundle.VerifyCompiledInputs?.Invoke(cancellationToken).GetAwaiter().GetResult();
+            // A locked payload must fail before the ZIP becomes visible.
+            bundle.VerifyAndFinishStage(
+                cancellationToken,
+                () => Directory.Delete(bundle.DirectoryPath, recursive: true)
+            );
             // The stage and destination share a parent volume, and a competing destination wins.
             cancellationToken.ThrowIfCancellationRequested();
             File.Move(archive, output);
