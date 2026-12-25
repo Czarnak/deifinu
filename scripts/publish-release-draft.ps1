@@ -1,26 +1,25 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+\z')][string]$Repo,
+    [ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+\z')][string]$Repo,
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z', Options = 'CultureInvariant')][string]$CommitSha,
-    [Parameter(Mandatory)][ValidatePattern('\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-rc\.(?:0|[1-9][0-9]*)\z', Options = 'CultureInvariant')][string]$Version,
+    [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$AssetDirectory,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
-    [switch]$ConfirmDraftUpload
+    [switch]$ConfirmDraftUpload,
+    [switch]$VerifyOnly
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-if (-not $ConfirmDraftUpload) { throw 'Private draft upload requires explicit confirmation.' }
-if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) { throw 'A GitHub token with release permissions is required.' }
-if (($Repo -split '/')[1] -in '.', '..') { throw 'Invalid release repository name.' }
+. (Join-Path $PSScriptRoot 'release-channel.ps1')
+if ($VerifyOnly -and $ConfirmDraftUpload) { throw 'Verification and draft upload cannot be combined.' }
+if (-not $VerifyOnly -and -not $ConfirmDraftUpload) { throw 'Draft upload requires explicit confirmation.' }
 
-$token = ConvertTo-SecureString -String $env:GH_TOKEN -AsPlainText
-$baseUri = "https://api.github.com/repos/$Repo"
-$uploadUri = "https://uploads.github.com/repos/$Repo/releases"
 $tag = "v$Version"
 $product = 'DeifinuDesktop'
-$channel = 'beta'
+$channel = Get-ReleaseChannel $Version
+$prerelease = $channel -ceq 'beta'
 $runtimeIdentifier = 'win-x64'
 $title = "Deifinu $Version"
 $feedName = "releases.$channel.json"
@@ -77,7 +76,8 @@ function Assert-ReleaseIndex([string]$Path, $Packages) {
     foreach ($entry in $document.Assets) {
         if ($entry -isnot [Collections.IDictionary] -or
             -not (Test-DraftStrings $entry @('FileName', 'PackageId', 'Version', 'Type', 'SHA1', 'SHA256')) -or
-            ($null -ne $entry['NotesMarkdown'] -and $entry['NotesMarkdown'] -isnot [string]) -or
+            $entry['NotesMarkdown'] -isnot [string] -or $entry.NotesMarkdown.Trim() -cne $notes.Trim() -or
+            ($entry['Type'] -ceq 'Full' -and $entry.Contains('DeifinuDelta')) -or
             ($null -ne $entry['NotesHTML'] -and $entry['NotesHTML'] -isnot [string]) -or
             -not $Packages.ContainsKey($entry.FileName) -or -not $names.Add($entry.FileName)) {
             throw 'The release index contains an unexpected or duplicate package.'
@@ -159,9 +159,9 @@ function Assert-ExactDraft($Draft, [long]$ReleaseId) {
         -not (Test-DraftStrings $Draft @('tag_name', 'target_commitish', 'name', 'body')) -or
         $Draft['tag_name'] -cne $tag -or $Draft['target_commitish'] -cne $CommitSha -or
         $Draft['draft'] -isnot [bool] -or -not $Draft.draft -or
-        $Draft['prerelease'] -isnot [bool] -or -not $Draft.prerelease -or
+        $Draft['prerelease'] -isnot [bool] -or $Draft.prerelease -ne $prerelease -or
         $Draft['name'] -cne $title -or $Draft['body'] -cne $notes) {
-        throw "Release $ReleaseId does not match the exact private prerelease draft."
+        throw "Release $ReleaseId does not match the exact $channel draft."
     }
 }
 
@@ -177,7 +177,7 @@ function Assert-RemoteAssetDigest($Expected, [long]$AssetId, [switch]$VerifyInde
     } finally { [IO.File]::Delete($temporary) }
 }
 
-function Assert-RemoteAsset($Asset, $Expected, [switch]$VerifyIndex) {
+function Assert-RemoteAsset($Asset, $Expected, [switch]$VerifyIndex, [switch]$Download) {
     if ($Asset -isnot [Collections.IDictionary] -or $Asset['id'] -isnot [long] -or $Asset.id -le 0 -or
         -not (Test-DraftStrings $Asset @('name', 'state')) -or
         $Asset['name'] -cne $Expected.Name -or $Asset['state'] -cne 'uploaded' -or
@@ -188,16 +188,16 @@ function Assert-RemoteAsset($Asset, $Expected, [switch]$VerifyIndex) {
         ($Asset.digest -cne '' -and $Asset.digest -ine "sha256:$($Expected.Sha256)"))) {
         throw "Remote release asset '$($Expected.Name)' has a conflicting digest."
     }
-    if ($VerifyIndex -or -not $Asset['digest']) { Assert-RemoteAssetDigest $Expected $Asset.id -VerifyIndex:$VerifyIndex }
+    if ($Download -or $VerifyIndex -or -not $Asset['digest']) { Assert-RemoteAssetDigest $Expected $Asset.id -VerifyIndex:$VerifyIndex }
 }
 
-function Get-VerifiedRemoteAssets([long]$ReleaseId, [switch]$VerifyIndex) {
+function Get-VerifiedRemoteAssets([long]$ReleaseId, [switch]$FinalCheck) {
     $found = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($asset in @(Get-DraftPages "$baseUri/releases/$ReleaseId/assets" "listing assets on release $ReleaseId")) {
         if ($asset['name'] -isnot [string] -or -not $assets.ContainsKey($asset.name) -or -not $found.Add($asset.name)) {
             throw "Release $ReleaseId contains an unexpected or duplicate asset."
         }
-        Assert-RemoteAsset $asset $assets[$asset.name] -VerifyIndex:($VerifyIndex -and $asset.name -ceq $feedName)
+        Assert-RemoteAsset $asset $assets[$asset.name] -VerifyIndex:($FinalCheck -and $asset.name -ceq $feedName) -Download:($FinalCheck -and -not $prerelease)
     }
     return ,$found
 }
@@ -230,6 +230,7 @@ $expected = [ordered]@{
     $setupName = 'Setup'; $portableName = 'Portable'; $fullName = 'Full'; $deltaName = 'Delta'
     $feedName = 'ReleaseIndex'; $updateName = 'UpdateManifest'; $checksumsName = 'Checksums'
 }
+if (-not $prerelease) { $expected.Remove($deltaName) }
 $assets = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
 $packages = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
 $checksumLines = foreach ($record in $manifest.files) {
@@ -266,12 +267,23 @@ if ($update -isnot [Collections.IDictionary] -or $update['schemaVersion'] -isnot
     $update['packageId'] -cne $product -or $update['channel'] -cne $channel -or $update['runtimeIdentifier'] -cne $runtimeIdentifier -or
     $update['indexSha256'] -cne $assets[$feedName].Sha256) { throw 'The update manifest does not match the intended release index.' }
 
-$repository = Read-DraftJson (Invoke-DraftRequest -Uri $baseUri -Stage 'checking private repository').Content 'repository'
+if ($VerifyOnly) {
+    return [pscustomobject]@{ Tag = $tag; Channel = $channel; Prerelease = $prerelease; AssetCount = $assets.Count }
+}
+
+if (-not $Repo -or ($Repo -split '/')[1] -in '.', '..') { throw 'Invalid release repository name.' }
+if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) { throw 'A GitHub token with release permissions is required.' }
+$token = ConvertTo-SecureString -String $env:GH_TOKEN -AsPlainText
+$baseUri = "https://api.github.com/repos/$Repo"
+$uploadUri = "https://uploads.github.com/repos/$Repo/releases"
+$repository = Read-DraftJson (Invoke-DraftRequest -Uri $baseUri -Stage 'checking repository').Content 'repository'
 if ($repository -isnot [Collections.IDictionary] -or -not (Test-DraftStrings $repository @('full_name', 'visibility')) -or
     $repository['full_name'] -ine $Repo -or
-    $repository['private'] -isnot [bool] -or -not $repository.private -or $repository['visibility'] -cne 'private') {
-    throw 'M5 draft upload requires the intended private repository.'
+    $repository['private'] -isnot [bool] -or $repository['visibility'] -cnotin 'private', 'public' -or
+    $repository.private -ne ($repository.visibility -ceq 'private')) {
+    throw 'The target repository identity or visibility does not match.'
 }
+if ($prerelease -and -not $repository.private) { throw 'Beta drafts require a private repository.' }
 Assert-PendingTagAbsent
 $matchingReleases = @(foreach ($release in Get-DraftPages "$baseUri/releases" 'checking release conflicts') {
     if ($release['tag_name'] -isnot [string]) { throw 'GitHub returned an invalid release tag.' }
@@ -284,7 +296,7 @@ if ($matchingReleases.Count -eq 1) {
     Assert-PendingTagAbsent
     $body = [ordered]@{
         tag_name = $tag; target_commitish = $CommitSha; name = $title; body = $notes
-        draft = $true; prerelease = $true; generate_release_notes = $false; make_latest = 'false'
+        draft = $true; prerelease = $prerelease; generate_release_notes = $false; make_latest = 'false'
     } | ConvertTo-Json -Compress
     $response = Invoke-DraftRequest -Uri "$baseUri/releases" -Stage "creating draft '$tag'" -Method Post -ExpectedStatus 201 -JsonBody $body
     $draft = Read-DraftJson $response.Content 'created release'
@@ -312,6 +324,6 @@ foreach ($name in $expected.Keys) {
 Assert-PendingTagAbsent
 $final = Read-DraftJson (Invoke-DraftRequest -Uri "$baseUri/releases/$releaseId" -Stage "reconciling draft $releaseId").Content 'final draft release'
 Assert-ExactDraft $final $releaseId
-$verified = Get-VerifiedRemoteAssets $releaseId -VerifyIndex
+$verified = Get-VerifiedRemoteAssets $releaseId -FinalCheck
 if ($verified.Count -ne $assets.Count) { throw "Release $releaseId is missing one or more verified assets." }
 return [pscustomobject][ordered]@{ ReleaseId = $releaseId; Tag = $tag; UploadedCount = $uploadedCount; AlreadyComplete = ($uploadedCount -eq 0) }

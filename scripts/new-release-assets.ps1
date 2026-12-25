@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 . (Join-Path $PSScriptRoot 'package-payload-digest.ps1')
+. (Join-Path $PSScriptRoot 'release-channel.ps1')
 
 function Get-ReleaseInput([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
@@ -40,11 +41,11 @@ function Write-ReleaseJson([string]$Path, $Value) {
 
 $product = 'DeifinuDesktop'
 $runtimeIdentifier = 'win-x64'
-$versionPattern = '\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-rc\.(?:0|[1-9][0-9]*)\z'
 $version = $Context.Version
-$channel = $Context.Channel
-if ($channel -cne 'beta' -or $version -cnotmatch $versionPattern) {
-    throw 'Only the verified M5 beta release candidate may be assembled for upload.'
+$channel = Get-ReleaseChannel $version
+if ($Context.Channel -cne $channel) { throw 'The verified version and release channel do not agree.' }
+if ($channel -ceq 'stable' -and ($Context.Artifacts.Delta -or $Context.Artifacts.OlderFull)) {
+    throw 'Stable releases require a full package without a delta or predecessor.'
 }
 
 $build = Read-ReleaseJson $Context.BuildManifest
@@ -107,7 +108,8 @@ if ($feed.Assets.Count -ne $expectedRecords) { throw 'Unexpected number of recor
 $included = [ordered]@{}
 $olderEntry = $null
 foreach ($entry in $feed.Assets) {
-    if ($entry -isnot [Collections.IDictionary] -or $entry['PackageId'] -cne $product -or $entry['Version'] -cnotmatch $versionPattern -or
+    if ($entry -isnot [Collections.IDictionary] -or $entry['PackageId'] -cne $product -or
+        $entry['Version'] -isnot [string] -or (Get-ReleaseChannel $entry.Version) -cne $channel -or
         $entry['Type'] -cnotin 'Full', 'Delta' -or $entry['Size'] -isnot [long] -or
         ($entry.Type -ceq 'Full' -and $entry.Contains('DeifinuDelta')) -or
         $entry['SHA256'] -notmatch '\A[0-9a-f]{64}\z' -or $entry['SHA1'] -notmatch '\A[0-9a-f]{40}\z') {

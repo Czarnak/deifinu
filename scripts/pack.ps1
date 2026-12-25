@@ -87,6 +87,7 @@ try {
     try { $null = [System.Management.Automation.SemanticVersion]::new($version) }
     catch { throw 'Version.props declares a package version outside the supported numeric range.' }
     $channel = if ($versionMatch.Groups['prerelease'].Success) { 'beta' } else { 'stable' }
+    if ($Predecessor -and $channel -ceq 'stable') { throw 'Stable releases are full-only. Omit the predecessor.' }
     $notes = Get-ReleaseNotes (Join-Path $repoRoot 'CHANGELOG.md') $version
 
     Assert-CommittedFile 'worker.lock'
