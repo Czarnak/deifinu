@@ -69,7 +69,8 @@ internal sealed class EditorProjectTransaction : IDisposable
     public void Commit(
         IReadOnlyList<EditorProjectChange> changes,
         IReadOnlyList<EditorProjectGuard>? guards = null,
-        IReadOnlyDictionary<string, string>? snapshotVersions = null
+        IReadOnlyDictionary<string, string>? snapshotVersions = null,
+        Action<string, int>? checkpoint = null
     )
     {
         if (changes.Count == 0)
@@ -161,11 +162,15 @@ internal sealed class EditorProjectTransaction : IDisposable
             var pending = JournalPath(PendingJournal);
             var preparing = JournalPath(PreparingJournal);
             WriteDurable(preparing, JsonSerializer.SerializeToUtf8Bytes(items));
+            // Observe the durable marker and completed write count for deterministic interruption tests.
+            checkpoint?.Invoke(PreparingJournal, 0);
             File.Move(preparing, pending);
+            checkpoint?.Invoke(PendingJournal, 0);
 
             for (var index = 0; index < items.Length; index++)
             {
                 Apply(index, EditorProjectPaths.Resolve(_root, items[index].Path), items[index]);
+                checkpoint?.Invoke(PendingJournal, index + 1);
             }
 
             // Hold the checked outputs and unchanged inputs through the commit point.
@@ -194,6 +199,7 @@ internal sealed class EditorProjectTransaction : IDisposable
                 }
 
                 File.Move(pending, JournalPath(CommittedJournal));
+                checkpoint?.Invoke(CommittedJournal, items.Length);
             }
             finally
             {
