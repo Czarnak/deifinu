@@ -384,7 +384,8 @@ internal sealed partial class TiaLiveBridge(
     {
         _offlineWorkspaceId = vci.ReleaseLiveAttachment() ?? _offlineWorkspaceId;
         _attached = null;
-        _importRequiresReconciliation = false;
+        if (state == TiaAttachmentState.Disconnected)
+            _importRequiresReconciliation = false;
         _attachment = Guid.Empty;
         SetAttachmentState(state);
     }

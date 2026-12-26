@@ -93,6 +93,12 @@ internal sealed class DirectImportBatch(Guid id, string root, DirectImportTarget
         return result;
     }
 
+    public void Release(Action release)
+    {
+        _phase = Phase.Stopped;
+        release();
+    }
+
     private void Require(Phase expected)
     {
         var previous = _phase;

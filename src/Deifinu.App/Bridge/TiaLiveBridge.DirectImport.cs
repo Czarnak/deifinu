@@ -20,10 +20,14 @@ internal sealed record DirectImportTarget(
 internal sealed partial class TiaLiveBridge
 {
     private static readonly TimeSpan ImportTimeout = TimeSpan.FromMinutes(5);
-    private const string UncertainImport = "Disconnect, reconcile the import in TIA Portal, then attach again.";
+    private const string UncertainImport = "Disconnect and reconcile the import in TIA Portal before attaching again. "
+        + "If the connection was lost or disconnect fails, close and reopen Deifinu.";
     private bool _importRequiresReconciliation;
-    private static readonly JsonSerializerOptions ComparisonJson = new(JsonSerializerDefaults.Web)
+    private static readonly JsonSerializerOptions ImportJson = new()
     {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
         RespectRequiredConstructorParameters = true,
     };
 
@@ -119,6 +123,15 @@ internal sealed partial class TiaLiveBridge
 
         using var run = _workspaces.Open();
         var workerAttachment = target.Project.WorkerAttachmentId;
+        async Task<T> CallImportAsync<T>(string method, object parameters) where T : class
+        {
+            using var reply = await _client.CallAttachedAsync<JsonDocument>(
+                workerAttachment, method, parameters, ImportTimeout
+            ).ConfigureAwait(false);
+            return reply.RootElement.Deserialize<T>(ImportJson)
+                ?? throw new InvalidDataException("The worker returned no direct import result.");
+        }
+
         var completed = new List<string>();
         string? active = null;
         string? error = null;
@@ -127,8 +140,7 @@ internal sealed partial class TiaLiveBridge
         EditorImportApprovalReceipt? published = null;
         try
         {
-            var begin = await _client.CallAttachedAsync<DirectImportBegin>(
-                workerAttachment,
+            var begin = await CallImportAsync<DirectImportBegin>(
                 "hmi.import.begin",
                 new
                 {
@@ -139,8 +151,7 @@ internal sealed partial class TiaLiveBridge
                     ExpectedSoftwareName = device.Device.SoftwareName,
                     WorkFolder = run.Payload.FullName,
                     Items = items.Select(item => new { item.Kind, item.Name, item.Group, item.Replace }),
-                },
-                ImportTimeout
+                }
             ).ConfigureAwait(false);
             if (begin.ImportId != importId)
                 throw new InvalidDataException("The TIA worker did not confirm the direct import session.");
@@ -166,8 +177,7 @@ internal sealed partial class TiaLiveBridge
                 return (Item: item, Source: source, Files: files, Comparison: comparison, Inventory: inventory);
             }).ToArray();
 
-            var preflight = await _client.CallAttachedAsync<DirectImportPreflight>(
-                workerAttachment,
+            var preflight = await CallImportAsync<DirectImportPreflight>(
                 "hmi.import.preflight",
                 new
                 {
@@ -180,8 +190,7 @@ internal sealed partial class TiaLiveBridge
                         WorkFolder = entry.Files,
                         Files = entry.Inventory,
                     }),
-                },
-                ImportTimeout
+                }
             ).ConfigureAwait(false);
             var receipts = new HashSet<Guid>();
             if (preflight.ImportId != importId || preflight.Receipts is null
@@ -205,8 +214,7 @@ internal sealed partial class TiaLiveBridge
                 await EditorImportComparison.ValidateDirectHandoffAsync(output, receipt, onlyPath: item.SourcePath)
                     .ConfigureAwait(false);
                 active = item.SourcePath;
-                var read = await _client.CallAttachedAsync<DirectImportReadback>(
-                    workerAttachment,
+                var read = await CallImportAsync<DirectImportReadback>(
                     "hmi.import.item",
                     new
                     {
@@ -218,8 +226,7 @@ internal sealed partial class TiaLiveBridge
                         item.Replace,
                         SourceFolder = source,
                         WorkFolder = files,
-                    },
-                    ImportTimeout
+                    }
                 ).ConfigureAwait(false);
                 EditorDirectImport.StageReadback(item, files, readback,
                     read.Files ?? throw new InvalidDataException("The worker response omitted the exported files."));
@@ -238,8 +245,8 @@ internal sealed partial class TiaLiveBridge
             // Begin may have acquired exclusive access before its reply was lost.
             try
             {
-                var end = await _client.CallAttachedAsync<DirectImportEnd>(
-                    workerAttachment, "hmi.import.end", new { ImportId = importId }, ImportTimeout
+                var end = await CallImportAsync<DirectImportEnd>(
+                    "hmi.import.end", new { ImportId = importId }
                 ).ConfigureAwait(false);
                 if (!end.Ended || end.ImportId != importId)
                     throw new InvalidDataException("The worker returned no confirmation for this import.");
@@ -276,7 +283,7 @@ internal sealed partial class TiaLiveBridge
                     NotStarted = unstarted,
                     Error = error,
                     ReleaseError = endError,
-                }, ComparisonJson);
+                }, ImportJson);
             }
             catch (Exception exception) when (EditorProjectPaths.IsFileError(exception))
             {

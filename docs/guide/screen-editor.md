@@ -121,8 +121,10 @@ The report identifies the approved `plan.json` by its plan ID and digest. The in
 can differ after you choose replacements. A failed readback leaves the item's state uncertain.
 If the worker cannot confirm release or the outcome of an import is uncertain, Deifinu blocks
 further work on that attachment. Compare the project with the backup in TIA Portal and reconcile
-any partial changes. Disconnect and attach again before preparing another review. If the result
-file could not be written, keep the on-screen status alongside the backup.
+any partial changes. Disconnect and attach again before preparing another review. If the connection
+was lost or disconnection fails, close and reopen Deifinu. Confirm that TIA Portal has released
+exclusive access before you attach again. If the result file could not be written, keep the
+on-screen status alongside the backup.
 
 If the comparison reports an added or changed translation, inspect the imported object's
 text in that language before retrying. TIA can insert a default label when a screen omits

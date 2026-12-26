@@ -70,8 +70,10 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     [InlineData(false, "lost begin")]
     [InlineData(false, "malformed begin")]
     [InlineData(false, "wrong begin id")]
+    [InlineData(false, "duplicate begin")]
     [InlineData(false, "failed end")]
     [InlineData(false, "wrong end id")]
+    [InlineData(false, "duplicate end")]
     [InlineData(false, "report failure")]
     [InlineData(false, "worker loss")]
     [InlineData(false, "changed readback")]
@@ -180,6 +182,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             if (failure == "lost begin") throw new WorkerRequestException(ErrorCodes.InternalError, "Begin reply lost.");
             if (failure == "malformed begin") return new { ImportId = "malformed" };
             if (failure == "wrong begin id") return new { ImportId = Guid.NewGuid() };
+            if (failure == "duplicate begin")
+                return JsonSerializer.Deserialize<JsonElement>($$"""{"importId":"{{Guid.Empty}}","importId":"{{run}}"}""");
             return new { ImportId = run };
         };
         if (failure != "preflight unsupported")
@@ -233,6 +237,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             calls.Enqueue("end");
             Assert.Equal(run, ProtocolJson.ReadParams<DirectImportEndParams>(request).ImportId);
             if (failure == "report failure") File.WriteAllText(Path.Combine(backup, "direct-result.json"), "preserve");
+            if (failure == "duplicate end")
+                return JsonSerializer.Deserialize<JsonElement>($$"""{"ended":false,"ended":true,"importId":"{{run}}"}""");
             return new { Ended = failure != "failed end", ImportId = failure == "wrong end id" ? Guid.NewGuid() : run };
         };
 
@@ -334,7 +340,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Null(closeAtEnd);
         else
             Assert.Equal(HostRestartBlocker.TiaOperation, closeAtEnd);
-        if (failure is "lost begin" or "malformed begin" or "wrong begin id")
+        if (failure is "lost begin" or "malformed begin" or "wrong begin id" or "duplicate begin")
         {
             Assert.Equal(new[] { "capture", "begin", "end" }, calls.ToArray());
             Assert.False(Directory.Exists(backup));
@@ -343,7 +349,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
             return;
         }
-        if (failure is "failed end" or "wrong end id" or "report failure" or "worker loss")
+        if (failure is "failed end" or "wrong end id" or "duplicate end" or "report failure" or "worker loss")
         {
             var report = Path.Combine(backup, "direct-result.json");
             Assert.Equal(Original, File.ReadAllText(Path.Combine(backup, "backup", Screen)));
@@ -359,6 +365,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             }
             Assert.Contains("could not confirm", status, StringComparison.Ordinal);
             Assert.False(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
+            Assert.False(Call(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+            Assert.Contains("close and reopen Deifinu", status, StringComparison.Ordinal);
             using var file = JsonDocument.Parse(File.ReadAllBytes(report));
             var saved = file.RootElement;
             Assert.NotEqual(JsonValueKind.Null, saved.GetProperty("releaseError").ValueKind);
@@ -373,7 +381,6 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             {
                 Assert.Equal(2, saved.GetProperty("completed").GetArrayLength());
                 Assert.Contains("reconcile", status, StringComparison.Ordinal);
-                Assert.False(Call(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
             }
             Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
             return;

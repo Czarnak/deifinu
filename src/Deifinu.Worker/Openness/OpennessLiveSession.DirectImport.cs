@@ -182,7 +182,8 @@ internal sealed partial class OpennessLiveSession
 
     private void CloseDirectImport()
     {
-        _directImport?.Access.Dispose();
+        if (_directImport is { } import)
+            import.Batch.Release(import.Access.Dispose);
         _directImport = null;
     }
 

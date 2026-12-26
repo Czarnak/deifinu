@@ -113,6 +113,16 @@ public sealed class DirectImportBatchTests : IDisposable
     }
 
     [Fact]
+    public void FailedExclusiveReleaseStillStopsTheBatch()
+    {
+        Capture();
+        Prepare();
+        Assert.Throws<IOException>(() => _batch.Release(() => throw new IOException("Access still held.")));
+        Assert.Throws<WorkerRequestException>(() => Apply(0));
+        Assert.Empty(_writes);
+    }
+
+    [Fact]
     public void CompleteCaptureAndPreflightAllowEachItemOnlyOnce()
     {
         Capture();
