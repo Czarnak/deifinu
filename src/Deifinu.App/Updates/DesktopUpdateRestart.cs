@@ -50,6 +50,30 @@ internal static class DesktopUpdateRestart
             return new(null, "UpdateRestartUnavailable");
         }
 
+        return await TryStartHandoffCoreAsync(
+            updates, download, gate, hostLease, reserveHost,
+            () => HasOtherInstallationProcess(root, Environment.ProcessId),
+            start =>
+            {
+                using var helper = Process.Start(start)
+                    ?? throw new IOException("Could not start the update coordinator.");
+                return InstallationProcessIdentity.Capture(helper);
+            },
+            cancellationToken
+        ).ConfigureAwait(false);
+    }
+
+    internal static async Task<DesktopRestartResult> TryStartHandoffCoreAsync(
+        DesktopUpdateService updates,
+        DownloadedDesktopUpdate download,
+        InstallationActivityGate gate,
+        InstallationHostLease hostLease,
+        Func<CancellationToken, Task<(IDisposable? Reservation, HostRestartBlocker Blocker)>> reserveHost,
+        Func<bool> hasOtherProcess,
+        Func<ProcessStartInfo, InstallationProcessIdentity> startHelper,
+        CancellationToken cancellationToken
+    )
+    {
         var (reservation, blocker) = await reserveHost(cancellationToken).ConfigureAwait(false);
         if (reservation is null)
         {
@@ -66,7 +90,7 @@ internal static class DesktopUpdateRestart
                 return new(null, InstallationMessage(status));
             }
 
-            if (HasOtherInstallationProcess(root, Environment.ProcessId))
+            if (hasOtherProcess())
             {
                 return new(null, "UpdateRestartOtherProcess");
             }
@@ -77,9 +101,7 @@ internal static class DesktopUpdateRestart
             cancellationToken.ThrowIfCancellationRequested();
             var start = CreateHelperStart(download, handoff.Nonce);
             handoff.ArmLaunch();
-            using var helper = Process.Start(start)
-                ?? throw new IOException("Could not start the update coordinator.");
-            handoff.RecordHelper(InstallationProcessIdentity.Capture(helper));
+            handoff.RecordHelper(startHelper(start));
             restarting = true;
             return new(reservation, null);
         }

@@ -11,7 +11,7 @@ using Xunit;
 
 namespace Deifinu.Tests.App;
 
-public sealed class DesktopUpdateServiceTests : IDisposable
+public sealed partial class DesktopUpdateServiceTests : IDisposable
 {
     private readonly DirectoryInfo _cache = Directory.CreateTempSubdirectory("deifinu-updates-");
     private UpdatePreferences _preferences = new(UpdateSourceKind.GitHub, null, true, false);
