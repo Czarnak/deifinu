@@ -35,12 +35,13 @@ describe("global script edits", () => {
     const operation = { op: "createGlobalScript", directory, name: "shared", source: "export function run() {}" };
     const create = (files: Record<string, string>) => editGlobalScripts({ files, baseline: [], operations: [operation] });
     const alias = directory + "/Area/Core.hmi.yml";
-    for (const files of [
+    const occupied: Record<string, string>[] = [
       { [path]: "ScriptModules: [" }, { [scriptPath]: "" },
       { [alias]: definition.replace("Shared.hmi.js", "Core.hmi.js") },
       { [alias]: "ScriptModules:\n  Shared: {}" },
       { [directory + "/Area/Shared.hmi.js"]: "" },
-    ]) {
+    ];
+    for (const files of occupied) {
       expect(create(files)).toMatchObject({ changes: {}, diagnostics: [{ code: "global_script_exists" }] });
     }
     expect(create({ ["source/Other/Scripts/Shared.hmi.js"]: "" }).diagnostics).toEqual([]);
