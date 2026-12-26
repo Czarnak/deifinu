@@ -3,7 +3,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ScreenNode } from "../src/generated/types";
+import { ScreenDocument } from "../src/components/ScreenDocument";
+import { sceneSession } from "../src/components/sceneSession";
+import type { ScreenNode, ScreenView } from "../src/generated/types";
 import { createAtRestResolver, createLiveResolver } from "../src/render/bindings";
 import { TagStore } from "../src/render/bindings/tagStore";
 import { normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
@@ -12,6 +14,7 @@ import { buildViewScene, ScreenScene, type ScreenSceneFocusRequest, type ScriptS
 import { embedTransform } from "../src/render/view/ScreenScene";
 import { formatIoOutput, supportsIoFormat } from "../src/render/view/formatIo";
 import { ellipticalPath } from "../src/render/view/shapes";
+import { ScriptSession } from "../src/scripts/scriptSession";
 
 function item(id: string, kind: RenderItem["kind"], values: Partial<RenderItem> = {}): RenderItem {
   return {
@@ -373,6 +376,70 @@ describe("static screen view", () => {
     const events = dispatch.mock.calls.map(([, event]) => event.name);
     expect(events.filter(name => name === "StateChanged")).toHaveLength(run ? 1 : 0);
     expect(events.filter(name => name === "InputFinished")).toHaveLength(run ? 1 : 0);
+  });
+
+  it.each([false, true])("commits a scientific edit once, dispatching its stored value only in Run (Run=%s)", (run) => {
+    const tables = [{ path: "Demo.hmi.yml", name: "Demo",
+      tags: [{ name: "Level", dataType: "Real", startValue: "1230", members: [] }] }];
+    const store = new TagStore(tables, "de-DE");
+    const live = createLiveResolver(store);
+    const source: ScreenView = {
+      name: "Example", sourcePath: "Example.screen.hmi.yml", width: 400, height: 260, diagnostics: [],
+      root: {
+        id: "root", name: "Example", kind: "screen", objectType: "HmiScreen", visible: true,
+        properties: {}, geometry: null, faceplateType: null, children: [{
+          id: "setpoint", name: "Setpoint", kind: "item", objectType: "HmiIOField", visible: true,
+          geometry: { kind: "box", x: 8, y: 12, width: 120, height: 40, points: null },
+          faceplateType: null, children: [], properties: {
+            IOFieldType: "InputOutput", OutputFormat: "{E2}",
+            Dynamics: { ProcessValue: { ObjectType: "HmiTagDynamic", Tag: "Level" } },
+          },
+        }],
+      },
+    };
+    const main = normalizeScreen(source, ["de-DE"]);
+    const model = { screens: [main], faceplates: new Map() };
+    const session = sceneSession(main, model, new Map(), new Map([[source.sourcePath, "root"]]), undefined, live);
+    const catalog = {
+      screens: new Map(), faceplates: new Map(), modules: new Map(), globals: new Map(), diagnostics: [], roleNames: [],
+      apiInventory: { scripts: [], totals: [], willStopBySource: new Map() },
+    };
+    const scripts = new ScriptSession({ catalog, store, tables });
+    const invoke = vi.spyOn(scripts, "invokeEvent");
+    const write = vi.spyOn(store, "write");
+    act(() => root.render(<ScreenDocument screen={source} session={session} model={model}
+      faceplates={new Map()} entries={new Map()} sourceIssues={[]} scriptCatalog={catalog}
+      scriptSession={scripts} scriptRunning={run} scriptPausing={false} scriptProblems={[]}
+      stoppedProblemIds={new Set()} scriptTrace={undefined} navigateToScript={vi.fn()} live={live}
+      tagTables={tables} popups={[]} onClosePopup={vi.fn()} scriptFocus={undefined} loginRequest={undefined}
+      onDismissLogin={vi.fn()} previewMode="editor" setPreviewMode={vi.fn()} paused={false}
+      setPaused={vi.fn()} scenarios={[]} schemaVersion="0.5" catalogueSource={null} navigate={vi.fn()} />));
+    const input = host.querySelector<HTMLInputElement>('.render-io-input input')!;
+    const finish = (value: string) => {
+      act(() => input.focus());
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      act(() => input.blur());
+    };
+    const finished = () => invoke.mock.calls.filter(([, , event]) => event === "InputFinished");
+    expect(input.value).toBe("1,23E+3");
+    finish("1,24E+3");
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(store.log).toMatchObject([{ ref: { path: "Level" }, newValue: 1240, source: "io-field" }]);
+    expect(finished()).toEqual(run ? [["root", "setpoint", "InputFinished", [1240]]] : []);
+    finish("1,24E+3");
+    expect(write).toHaveBeenCalledTimes(1);
+    finish("1,240E+3");
+    expect(input.value).toBe("1,24E+3");
+    write.mockClear();
+    finish("1,24E++3");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(store.read(store.log[0]!.ref)?.value).toBe(1240);
+    expect(write).not.toHaveBeenCalled();
+    expect(finished()).toHaveLength(run ? 1 : 0);
   });
 
   it.each(["HmiIOField", "HmiSymbolicIOField"])("renders an input when the mode of %s is omitted", (type) => {
@@ -772,6 +839,28 @@ describe("static screen view", () => {
       ["window", { name: "Activated", args: [] }],
       ["window", { name: "Deactivated", args: [] }],
     ]);
+  });
+
+  it("does not replay a local StateChanged after disabling and re-enabling a switch", () => {
+    const dispatch = vi.fn<(id: string, event: ScriptSceneEvent) => void>();
+    const paint = (enabled: boolean) => {
+      const main = screen("Example", [
+        item("switch", "control", { objectType: "HmiToggleSwitch", effective: { Enabled: enabled } }),
+      ]);
+      const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+      act(() => root.render(<ScreenScene scene={scene} language="en-US" selection={null}
+        selectItem={vi.fn()} onScriptEvent={dispatch} />));
+      const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
+      expect(toggle.disabled).toBe(!enabled);
+      return toggle;
+    };
+    const toggle = paint(true);
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    paint(false);
+    paint(true);
+    expect(dispatch.mock.calls.filter(([, event]) => event.name === "StateChanged"))
+      .toEqual([["switch", { name: "StateChanged", args: [true] }]]);
   });
 
   it("keeps a single logical focus across native controls and dispatches a toggle change once", () => {

@@ -25,8 +25,7 @@ describe.each([
       { format: "{E0}", value: 0, display: "0E+0", stored: 0, edit: "9E2", changed: 900 },
     ];
     for (const { format, value, display, stored, edit, changed } of cases) {
-      const currentDisplay = format.includes("E") ? display.replace(decimal, ".") : display;
-      expect(formatIoOutput(value, format, locale, dataType), format).toBe(currentDisplay);
+      expect(formatIoOutput(value, format, locale, dataType), format).toBe(display);
       expect(typed(display, format, dataType), display).toBe(stored);
       expect(typed(edit, format, dataType), edit).toBe(changed);
     }
@@ -51,10 +50,12 @@ describe.each([
   });
 });
 
-it("reproduces the rejected German scientific edit from 1.23E+3 to 1.24E+3", () => {
-  const display = formatIoOutput(1230, "{E2}", "de-DE", "Real");
-  expect(display).toBe("1.23E+3");
-  expect(parseIoInput(display.replace("23", "24"), "{E2}", "de-DE", "Real")).toMatchObject({ ok: false });
+it("accepts the German scientific edit from 1.23E+3 to 1.24E+3 without relaxing grouping", () => {
+  expect(parseIoInput("1.24E+3", "{E2}", "de-DE", "Real")).toEqual({ ok: true, value: "1.24E+3" });
+  expect(parseIoInput("1.234E+3", "{E3}", "de-DE", "LReal")).toEqual({ ok: true, value: "1.234E+3" });
+  expect(parseIoInput("1.24", "{E2}", "de-DE", "Real")).toMatchObject({ ok: false });
+  expect(parseIoInput("1.24E+3", "{N2}", "de-DE", "Real")).toMatchObject({ ok: false });
+  expect(parseIoInput("1.2.3E+3", "{E2}", "de-DE", "Real")).toMatchObject({ ok: false });
 });
 
 it("preserves hexadecimal values beyond JavaScript's safe integer range", () => {

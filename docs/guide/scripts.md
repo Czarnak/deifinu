@@ -87,6 +87,11 @@ handler. It does not initialize a real control, play media or operate TIA Portal
 input-enabled IO field. Unchanged or rejected input does not fire it here. Check these cases
 in Unified Runtime, where input can finish without a value change.
 
+For a `Real` or `LReal` field with a scientific format such as `{E2}`, use the display
+language's decimal separator. For example, enter `1,24E+3` in German or Polish to store
+`1240`. These fields also accept `1.24E+3` with an explicit exponent. Integer tags reject
+exponent input.
+
 ## Work across global modules
 
 Open **Global scripts**. Select a module or choose **New module**, enter a unique script
