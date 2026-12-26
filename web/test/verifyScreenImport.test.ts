@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { verifyScreenImport } from "../src/editor/verifyScreenImport";
+import { validateExpectedScreen, verifyScreenImport } from "../src/editor/verifyScreenImport";
 
 const header = "#Version: 2.0\n#DirectExport\n\n";
 const screen = (body: string) => header + `Screens:
@@ -132,6 +132,45 @@ describe("renumbered event exports", () => {
     expect.soft(verifyScreenImport(updated, original).equal).toBe(true);
     expect.soft(verifyScreenImport(original, { ...updated, eventModule: updated.eventModule.replace("{stop1()", "{run1()") }).equal)
       .toBe(false);
+  });
+
+  it.each([
+    ["literal", "return 'run'", "return 'run1'"],
+    ["shorthand", "return {run}", "return {run1}"],
+    ["observed name", "return run.name", "return run1.name"],
+    ["indirect observation", "const f = run; return f.name", "const f = run1; return f.name"],
+    ["eval", "return eval('run()')", "return eval('run()')"],
+    ["computed access", "return globalThis[key]()", "return globalThis[key]()"],
+    ["changed behavior", "return 1", "return 2"],
+  ])("does not erase %s during a rename", (_, before, after) => {
+    const original = handlers(`export function run() { ${before} }`);
+    const renamed = handlers(`export function run1() { ${after} }`, "run1");
+    expect(verifyScreenImport(original, renamed).equal).toBe(false);
+    expect(verifyScreenImport(renamed, original).equal).toBe(false);
+  });
+
+  it("isolates module namespaces and ignores unrelated local names and ordinary property keys", () => {
+    const pair = handlers("export function run(){ run() } function helper(){ { const run = 1; return obj.run + run } }");
+    const original = { ...pair, source: pair.source + `    Dynamics:
+      Visibility:
+        Property: Visible
+        Script: VirtualTriggerModule.run
+`, triggerModule: "export function run() { return run() }" };
+    const renamed = { ...original, source: original.source.replace("VirtualEventModule.run", "VirtualEventModule.run1"),
+      eventModule: pair.eventModule.replaceAll("run()", "run1()") };
+    expect(verifyScreenImport(original, renamed).equal).toBe(true);
+    expect(verifyScreenImport(original, { ...renamed, triggerModule: "export function run() { return run1() }" }).equal).toBe(false);
+  });
+
+  it("validates the expected package alone and rejects ambiguous bindings without executing code", () => {
+    const original = handlers("throw Error('must never run'); export function run() {}", "run", "run");
+    expect(validateExpectedScreen(original)).toEqual({ screen: "Main", equal: true, differences: [] });
+    const duplicate = { ...original, source: original.source.replace("Released", "Tapped") };
+    for (const invalid of [duplicate, { ...original, eventModule: "" }]) {
+      expect(validateExpectedScreen(invalid).differences).toContainEqual(
+        expect.objectContaining({ code: "expected_verification_unavailable" }));
+      expect(verifyScreenImport(invalid, invalid).equal).toBe(false);
+    }
   });
 });
 

@@ -129,6 +129,11 @@ names or unsupported export content can block approval. Prepare a new plan if yo
    device and use **Compare fresh export after import**. Check any differences before you save
    in TIA Portal.
 
+The comparison reads JavaScript without running it. It can match a renumbered handler when the
+same events or properties still share that function and all direct calls follow the rename. A
+stale call, ambiguous binding or change to an observable name can prevent verification. Check
+the screen's event and trigger modules against the approved copies before saving.
+
 ### Discard or restore an import
 
 If the import is still unsaved, close the TIA project without saving and reopen the saved version.
