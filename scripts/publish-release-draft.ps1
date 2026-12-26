@@ -69,10 +69,11 @@ function Test-DraftStrings($Record, [string[]]$Names) {
 }
 
 function Assert-DraftReports([IO.DirectoryInfo]$Directory, $Reports) {
-    $remaining = [Collections.Generic.HashSet[string]]::new([string[]]@(
+    $paths = [string[]]@(
         'current-build.json', 'distribution-inventory.json', 'viewer-inventory.json',
         'full-supplemental.json', 'portable-supplemental.json'
-    ), [StringComparer]::Ordinal)
+    )
+    $remaining = [Collections.Generic.HashSet[string]]::new($paths, [StringComparer]::Ordinal)
     if ($Reports -isnot [array]) { throw 'Missing release report bindings.' }
     foreach ($record in $Reports) {
         if ($record -isnot [Collections.IDictionary] -or -not (Test-DraftStrings $record @('path', 'sha256')) -or
@@ -87,6 +88,11 @@ function Assert-DraftReports([IO.DirectoryInfo]$Directory, $Reports) {
         }
     }
     if ($remaining.Count) { throw 'Incomplete release report bindings.' }
+    foreach ($entry in $Directory.EnumerateFileSystemInfos()) {
+        if ($entry.Name -cnotin $paths -and $entry.Name -cnotin 'release-manifest.json', 'release-notes.md') {
+            throw 'Unexpected evidence entry.'
+        }
+    }
 }
 
 function Assert-ReleaseIndex([string]$Path, $Packages) {
@@ -227,22 +233,28 @@ $assetRoot = Get-Item -LiteralPath $AssetDirectory -Force -ErrorAction SilentlyC
 $evidenceRoot = Get-Item -LiteralPath $EvidenceDirectory -Force -ErrorAction SilentlyContinue
 foreach ($directory in $assetRoot, $evidenceRoot) {
     if ($directory -isnot [IO.DirectoryInfo] -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw 'Artifact and evidence directories must be ordinary directories.'
+        throw 'Artifact and evidence directories must be ordinary directories. Regenerate the complete release set.'
     }
 }
-$manifestFile = Get-DraftFile (Join-Path $evidenceRoot.FullName 'release-manifest.json') 'release manifest'
-$notesFile = Get-DraftFile (Join-Path $evidenceRoot.FullName 'release-notes.md') 'release notes'
-$manifest = Read-DraftJson ([IO.File]::ReadAllText($manifestFile.FullName, $utf8)) 'release manifest'
-$notes = [IO.File]::ReadAllText($notesFile.FullName, $utf8)
-if ($manifest -isnot [Collections.IDictionary] -or $manifest['schemaVersion'] -isnot [long] -or $manifest.schemaVersion -ne 2 -or
-    -not (Test-DraftStrings $manifest @('packageId', 'version', 'tag', 'channel', 'runtimeIdentifier', 'commitSha', 'notesSha256')) -or
+try {
+    $manifestFile = Get-DraftFile (Join-Path $evidenceRoot.FullName 'release-manifest.json') 'release manifest'
+    $notesFile = Get-DraftFile (Join-Path $evidenceRoot.FullName 'release-notes.md') 'release notes'
+    $manifest = Read-DraftJson ([IO.File]::ReadAllText($manifestFile.FullName, $utf8)) 'release manifest'
+    $notes = [IO.File]::ReadAllText($notesFile.FullName, $utf8)
+    if ($manifest -isnot [Collections.IDictionary] -or $manifest['schemaVersion'] -isnot [long] -or $manifest.schemaVersion -ne 2) {
+        throw 'Invalid or outdated release manifest.'
+    }
+    Assert-DraftReports $evidenceRoot $manifest['reports']
+} catch {
+    throw "$($_.Exception.Message) Regenerate the complete release set."
+}
+if (-not (Test-DraftStrings $manifest @('packageId', 'version', 'tag', 'channel', 'runtimeIdentifier', 'commitSha', 'notesSha256')) -or
     $manifest['packageId'] -cne $product -or $manifest['version'] -cne $Version -or $manifest['tag'] -cne $tag -or
     $manifest['channel'] -cne $channel -or $manifest['runtimeIdentifier'] -cne $runtimeIdentifier -or
     $manifest['commitSha'] -cne $CommitSha -or $manifest['files'] -isnot [array] -or
     [string]::IsNullOrWhiteSpace($notes) -or $manifest['notesSha256'] -cne (Get-DraftDigest $notesFile.FullName)) {
     throw 'Build evidence does not match the intended draft release or its notes.'
 }
-Assert-DraftReports $evidenceRoot $manifest['reports']
 
 $setupName = "$product-$channel-Setup.exe"
 $portableName = "$product-$channel-Portable.zip"

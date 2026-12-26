@@ -710,6 +710,16 @@ Only stable desktop packages enable the `Deifinu.PublicUpdates` runtime switch. 
 
 Use `scripts/publish-release-draft.ps1 -VerifyOnly` with the version, commit SHA, assets and evidence directories to recheck a retained artifact offline. Keep the same files through acceptance and staging. With separate approval, supply `-Repo` and `-ConfirmDraftUpload` in place of `-VerifyOnly` to stage the retained bytes. Dispatching with `dry_run` set to `false` builds a new candidate and stages it as an unpublished draft. Beta drafts require a private repository. Stable drafts have the prerelease flag off. Publication is a separate action.
 
+Keep the `assets/` and `evidence/` directories together. Only the files in `assets/` go into the draft. The version 2 `evidence/release-manifest.json` binds the release notes by SHA-256 and each of the following reports by its unique relative path, byte count and SHA-256 digest.
+
+- `current-build.json`
+- `distribution-inventory.json`
+- `viewer-inventory.json`
+- `full-supplemental.json`
+- `portable-supplemental.json`
+
+If evidence is missing, duplicated, changed or from an older manifest, stop staging. Regenerate the complete set from the verified build and repeat offline verification and acceptance. Keep any unrelated files outside both directories. To exercise the producer and verifier with disposable inputs, run `pwsh -NoProfile -File tests/release/Test-ReleaseDraft.ps1` on Windows with the .NET Framework compiler installed. This check runs in both Windows CI and the release workflow without upload credentials.
+
 If Upload is interrupted, rerun the failed job against its original Build artifact and use the logged release ID to identify the draft. Upload resumes only missing assets after verifying the pending tag, draft identity, target commit, release notes, and digests of the existing assets. An identical completed draft passes verification without another upload. A conflict requires inspection of the original artifact and draft before another attempt.
 
 The desktop verifies the pairing before showing a full-package offer. It trusts the folder the user selected or the fixed GitHub repository. Downloads go into a separate cache and are checked against the selected index entry and the package's own manifest. Before an update can be applied, the desktop rechecks the cached file and the current source, prerelease preference and installed version.

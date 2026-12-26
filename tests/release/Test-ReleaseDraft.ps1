@@ -111,6 +111,140 @@ class Fixture { static void Main() {} }
     return $context
 }
 
+# Regenerate for every mutation. No previous failure can mask the one under test.
+function Assert-CandidateRejected($Context, [scriptblock]$Change, [string]$Expected) {
+    $directory = Join-Path $Context.Artifacts.FullPayload ([Guid]::NewGuid().ToString('N'))
+    $set = & $assemble -Context $Context -CommitSha $sha -OutputDirectory $directory
+    $data = Get-Content -LiteralPath $set.Manifest -Raw | ConvertFrom-Json -AsHashtable
+    & $Change $set $data
+    Assert-Rejected {
+        & $publish -Version $Context.Version -CommitSha $sha -AssetDirectory $set.AssetDirectory `
+            -EvidenceDirectory $set.EvidenceDirectory -VerifyOnly
+    } $Expected
+}
+
+function Test-ReportFailures($Context) {
+    for ($i = 0; $i -lt $reportNames.Count; $i++) {
+        $name = $reportNames[$i]
+        $other = $reportNames[($i + 1) % $reportNames.Count]
+        Assert-CandidateRejected $Context {
+            param($set)
+            [IO.File]::Delete((Join-Path $set.EvidenceDirectory $name))
+        } "Missing or invalid release report '$name'. Regenerate"
+        Assert-CandidateRejected $Context {
+            param($set)
+            $path = Join-Path $set.EvidenceDirectory $name
+            # Keep the byte count and JSON content equivalent. Only the digest can catch this.
+            [IO.File]::WriteAllText($path, [IO.File]::ReadAllText($path).Replace("`n", ' '))
+        } "Release report '$name' differs"
+        Assert-CandidateRejected $Context {
+            param($set)
+            $first = Join-Path $set.EvidenceDirectory $name
+            $second = Join-Path $set.EvidenceDirectory $other
+            $bytes = [IO.File]::ReadAllBytes($first)
+            [IO.File]::Copy($second, $first, $true)
+            [IO.File]::WriteAllBytes($second, $bytes)
+        } 'differs from the verified artifact'
+        Assert-CandidateRejected $Context {
+            param($set, $data)
+            $duplicate = $data.reports | Where-Object path -CEQ $name
+            $data.reports = @($data.reports | Where-Object path -CNE $other) + $duplicate
+            Write-FixtureJson $set.Manifest $data
+        } 'duplicate or invalid release report binding'
+        Assert-CandidateRejected $Context {
+            param($set)
+            [IO.File]::Copy((Join-Path $set.EvidenceDirectory $name), (Join-Path $set.EvidenceDirectory "copy-$name"))
+        } 'unexpected evidence entry'
+        Assert-CandidateRejected $Context {
+            param($set, $data)
+            $data.reports = @($data.reports | Where-Object path -CNE $name)
+            Write-FixtureJson $set.Manifest $data
+        } 'Incomplete release report bindings. Regenerate'
+        Assert-CandidateRejected $Context {
+            param($set, $data)
+            $record = $data.reports | Where-Object path -CEQ $name
+            $record.size++
+            Write-FixtureJson $set.Manifest $data
+        } "Release report '$name' differs"
+    }
+    Assert-CandidateRejected $Context {
+        param($set, $data)
+        $data.Remove('reports')
+        Write-FixtureJson $set.Manifest $data
+    } 'Missing release report bindings. Regenerate'
+    Assert-CandidateRejected $Context {
+        param($set, $data)
+        $data.schemaVersion = 1
+        $data.Remove('reports')
+        Write-FixtureJson $set.Manifest $data
+    } 'release manifest. Regenerate'
+    Assert-CandidateRejected $Context {
+        param($set, $data)
+        $data.reports[0].path = '../current-build.json'
+        Write-FixtureJson $set.Manifest $data
+    } 'invalid release report binding'
+    Assert-CandidateRejected $Context {
+        param($set, $data)
+        $data.reports[0].Remove('sha256')
+        Write-FixtureJson $set.Manifest $data
+    } 'invalid release report binding'
+    Assert-CandidateRejected $Context {
+        param($set)
+        [IO.File]::Delete($set.Manifest)
+    } 'Missing or invalid release manifest. Regenerate'
+}
+
+# Update outer file hashes after an intentional edit so the semantic checks must run.
+function Update-FixtureAsset($Set, $Record) {
+    $file = Get-Item -LiteralPath (Join-Path $Set.AssetDirectory $Record.name)
+    $Record.size = $file.Length
+    $Record.sha256 = Get-FixtureDigest $file.FullName
+}
+
+function Test-AssetFailures($Context) {
+    Assert-CandidateRejected $Context {
+        param($set)
+        [IO.File]::AppendAllText($set.ReleaseIndex, ' ')
+    } 'differs from the verified artifact'
+    Assert-CandidateRejected $Context {
+        param($set)
+        [IO.File]::AppendAllText((Join-Path $set.EvidenceDirectory 'release-notes.md'), 'changed')
+    } 'evidence does not match'
+    Assert-CandidateRejected $Context {
+        param($set, $data)
+        $data.version = '0.1.1'
+        Write-FixtureJson $set.Manifest $data
+    } 'evidence does not match'
+    Assert-CandidateRejected $Context {
+        param($set, $data)
+        $data.commitSha = '2' * 40
+        Write-FixtureJson $set.Manifest $data
+    } 'evidence does not match'
+    Assert-CandidateRejected $Context {
+        param($set, $data)
+        [IO.File]::AppendAllText($set.Checksums, ' ')
+        Update-FixtureAsset $set ($data.files | Where-Object type -CEQ 'Checksums')
+        Write-FixtureJson $set.Manifest $data
+    } 'SHA256SUMS.txt does not match'
+    Assert-CandidateRejected $Context {
+        param($set, $data)
+        $index = Get-Content -LiteralPath $set.ReleaseIndex -Raw | ConvertFrom-Json -AsHashtable
+        $index.Assets[0].SHA1 = '0' * 40
+        Write-FixtureJson $set.ReleaseIndex $index
+        Update-FixtureAsset $set ($data.files | Where-Object type -CEQ 'ReleaseIndex')
+        $update = Get-Content -LiteralPath $set.UpdateManifest -Raw | ConvertFrom-Json -AsHashtable
+        $update.indexSha256 = Get-FixtureDigest $set.ReleaseIndex
+        Write-FixtureJson $set.UpdateManifest $update
+        Update-FixtureAsset $set ($data.files | Where-Object type -CEQ 'UpdateManifest')
+        $lines = foreach ($record in $data.files) {
+            if ($record.type -cne 'Checksums') { "$($record.sha256)  $($record.name)" }
+        }
+        [IO.File]::WriteAllText($set.Checksums, ($lines -join "`n") + "`n")
+        Update-FixtureAsset $set ($data.files | Where-Object type -CEQ 'Checksums')
+        Write-FixtureJson $set.Manifest $data
+    } 'Release index metadata does not match'
+}
+
 function Test-Draft([string]$Version, [string]$Channel, [bool]$Delta) {
     $root = [IO.Directory]::CreateTempSubdirectory('deifinu-release-')
     try {
@@ -150,19 +284,22 @@ function Test-Draft([string]$Version, [string]$Channel, [bool]$Delta) {
         }
         Assert-Rejected { & $publish @arguments } 'explicit confirmation'
         Assert-Rejected { & $publish @arguments -VerifyOnly -ConfirmDraftUpload } 'cannot be combined'
-        $manifest.channel = if ($Channel -ceq 'beta') { 'stable' } else { 'beta' }
-        Write-FixtureJson $candidate.Manifest $manifest
-        Assert-Rejected { & $publish @arguments -VerifyOnly } 'evidence does not match'
-        $manifest.channel = $Channel
+        Assert-CandidateRejected $context {
+            param($set, $data)
+            $data.channel = if ($Channel -ceq 'beta') { 'stable' } else { 'beta' }
+            Write-FixtureJson $set.Manifest $data
+        } 'evidence does not match'
         if ($Channel -ceq 'stable') {
-            $manifest.files += @{ type = 'Delta'; name = "DeifinuDesktop-$Version-stable-delta.nupkg"; size = 1; sha256 = 'a' * 64 }
-            Write-FixtureJson $candidate.Manifest $manifest
-            Assert-Rejected { & $publish @arguments -VerifyOnly } 'invalid manifest asset'
-            $manifest.files = @($manifest.files | Where-Object type -CNE 'Delta')
+            Assert-CandidateRejected $context {
+                param($set, $data)
+                $data.files += @{
+                    type = 'Delta'; name = "DeifinuDesktop-$Version-stable-delta.nupkg"; size = 1; sha256 = 'a' * 64
+                }
+                Write-FixtureJson $set.Manifest $data
+            } 'invalid manifest asset'
+            Test-ReportFailures $context
+            Test-AssetFailures $context
         }
-        Write-FixtureJson $candidate.Manifest $manifest
-        [IO.File]::AppendAllText($candidate.ReleaseIndex, ' ')
-        Assert-Rejected { & $publish @arguments -VerifyOnly } 'differs from the verified artifact'
     } finally {
         $root.Delete($true)
     }
