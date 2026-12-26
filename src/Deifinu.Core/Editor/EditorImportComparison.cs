@@ -100,6 +100,7 @@ internal sealed class EditorImportComparison
     private static readonly JsonSerializerOptions PlanJson = new(JsonSerializerDefaults.Web)
     {
         RespectRequiredConstructorParameters = true,
+        AllowDuplicateProperties = false,
         Converters =
         {
             new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false),
@@ -428,6 +429,7 @@ internal sealed class EditorImportComparison
                     && (row.Edited.Kind == EditorTagImport.Kind
                         ? EditorTagImport.SameCapturedIdentity(row.Edited, row.Baseline)
                         : EditorImportAssets.SameIdentity(row.Edited, row.Baseline)
+                            && !EditorImportAssets.SameFiles(row.Edited, row.Baseline)
                             && EditorImportAssets.SameFiles(row.Target, row.Baseline)),
                 _ => false,
             };

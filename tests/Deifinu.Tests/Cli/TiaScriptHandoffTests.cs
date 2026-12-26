@@ -157,6 +157,12 @@ public sealed class TiaScriptHandoffTests : IDisposable
             plan => plan["assets"]![0]!["changes"] = new JsonArray((JsonNode?)null),
             plan => plan["assets"]![0]!["action"] = "create",
             plan => plan["assets"]![0]!["baseline"] = null,
+            plan =>
+            {
+                var asset = plan["assets"]![0]!;
+                asset["target"] = asset["edited"]!.DeepClone();
+                asset["baseline"] = asset["edited"]!.DeepClone();
+            },
         })
         {
             var plan = JsonNode.Parse(original)!;

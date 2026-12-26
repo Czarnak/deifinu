@@ -172,6 +172,20 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     }
 
     [Fact]
+    public void RepeatedJsonPropertyCannotConcealAnInvalidCollection()
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+        var path = Path.Combine(handoff, "plan.json");
+        var json = File.ReadAllText(path);
+        File.WriteAllText(path, json.Insert(1, "\"screens\":[null],"));
+
+        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+        var diagnostic = Assert.Single(report.RootElement.GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal("tia_verify_failed", diagnostic.GetProperty("code").GetString());
+    }
+
+    [Fact]
     public void PreparedComparisonDistinguishesAMissingScreenAndScopesReadsToApprovedRows()
     {
         var (handoff, fresh) = CreatePlan();
