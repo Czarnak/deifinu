@@ -324,6 +324,25 @@ describe("faceplate scenario replay", () => {
     expect(reopened.store.read(local)?.value).toBe(12);
   });
 
+  it("keeps an explicit logout ready and a cleared user dormant after save and reopen", async () => {
+    const { store, scope, replay } = await open(files("0.5"));
+    const name = { scope, path: "@UserName" };
+    expect(store.isTriggerReady(name)).toBe(false);
+    for (const user of [{ name: "", roles: [] }, { name: "Operator", roles: ["Start"] }, undefined]) {
+      store.setSimulatedUser(user);
+      const saved = await replay.save(scope, "Identity", "0.5", []);
+      if (!saved.ok) throw new Error(saved.error);
+      expect(saved.scenario.values).toEqual({});
+      expect(saved.scenario.user).toEqual(user);
+      const reopened = await reopenScenario(saved.scenario);
+      expect(await reopened.replay.apply(scope, reopened.scenario)).toEqual({ ok: true });
+      for (const active of [store, reopened.store]) {
+        expect(active.isTriggerReady(name)).toBe(user !== undefined);
+        expect(active.read(name)?.value).toBe(user?.name ?? "");
+      }
+    }
+  });
+
   it("reopens an explicit logout with guarded instance values as 0.6", async () => {
     const { store, scope, replay } = await open(files("0.5"));
     const user = { name: "", roles: [] };

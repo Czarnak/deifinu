@@ -355,7 +355,11 @@ describe("simulator tag store", () => {
     expect(store.isTriggerReady(bit)).toBe(false);
     expect(store.isTriggerReady(configured)).toBe(true);
     expect(store.write(other, false).ok).toBe(true);
+    const changed = vi.fn<(refs: readonly TagRef[]) => void>();
+    const unsubscribe = store.subscribe(changed);
     expect(store.write(bit, false).ok).toBe(true);
+    unsubscribe();
+    expect(changed).toHaveBeenCalledExactlyOnceWith([bit, ref("Motor")]);
     expect(store.isTriggerReady(bit)).toBe(true);
     expect(store.isTriggerReady(ref("Motor"))).toBe(true);
     expect(store.scenarioValues(scope)).toEqual({ "Motor.Ready": false });

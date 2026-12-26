@@ -335,6 +335,23 @@ describe("script dynamization scheduling", () => {
     }
   });
 
+  function readReplayState(mirror: ScriptTagMirror) {
+    const context = createScriptRuntime({ store: mirror.store, timestampOf: mirror.timestampOf,
+      commitWrites: mirror.commitWrites }).createContext("screen");
+    const observed = context.run({ scope: "", startTime: mirror.startTime }, () => {
+      const { Tags, HMIRuntime } = context.globals;
+      const read = (path: string) => {
+        const sample = Tags(path);
+        const value = sample.Read();
+        return [value, Number(sample.TimeStamp)];
+      };
+      return { bit: read("Bit"), other: read("OtherBit"), omitted: read("Untouched"),
+        language: read("@CurrentLanguage"), user: read("@UserName"), role: HMIRuntime.UserManagement.HasUserRole("Stop") };
+    });
+    if (!observed.ok) throw observed.error;
+    return observed;
+  }
+
   it("replays the same mounted A/B schedule, reads and cyclic deadlines after a prior run", async () => {
     async function replay(reuse: boolean) {
       vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
@@ -351,19 +368,7 @@ describe("script dynamization scheduling", () => {
         ]),
         observeMirror: (active) => { mirror = active; },
         report: ({ exportName, triggerData }) => {
-          const context = createScriptRuntime({ store: mirror.store, timestampOf: mirror.timestampOf,
-            commitWrites: mirror.commitWrites }).createContext("screen");
-          const observed = context.run({ scope: "", startTime: mirror.startTime }, () => {
-            const { Tags, HMIRuntime } = context.globals;
-            const read = (path: string) => {
-              const sample = Tags(path);
-              const value = sample.Read();
-              return [value, Number(sample.TimeStamp)];
-            };
-            return { bit: read("Bit"), other: read("OtherBit"), omitted: read("Untouched"),
-              language: read("@CurrentLanguage"), user: read("@UserName"), role: HMIRuntime.UserManagement.HasUserRole("Stop") };
-          });
-          if (!observed.ok) throw observed.error;
+          const observed = readReplayState(mirror);
           trace.push({ name: exportName, time: performance.now(), data: triggerData, reads: observed.value });
           return completed(undefined, observed.effects.reads);
         },
@@ -415,7 +420,24 @@ describe("script dynamization scheduling", () => {
         expect(worker.invocations().slice(-3)).toEqual(["A", "B", "A"]);
         expect(trace.at(-1)?.data?.[0]).toEqual({ name: "Bit", changed: true, value: false, timeStamp: 1_060 });
 
-        await vi.advanceTimersByTimeAsync(89);
+        // A same-value write must not move one clock without the other or
+        // retrigger A. Its next invocation reads the unchanged Bit as a peer.
+        const beforeRepeat = trace.length;
+        await vi.advanceTimersByTimeAsync(5);
+        store.write(tag, false);
+        await flush();
+        expect(trace).toHaveLength(beforeRepeat);
+        await vi.advanceTimersByTimeAsync(5);
+        store.write({ scope: "", path: "Untouched" }, true);
+        await flush();
+        expect(trace.at(-1)).toMatchObject({
+          name: "A", data: [
+            { name: "Bit", changed: false, value: false, timeStamp: 1_060 },
+            { name: "Untouched", changed: true, value: true, timeStamp: 1_070 },
+          ],
+          reads: { bit: [false, 1_060], omitted: [true, 1_070] },
+        });
+        await vi.advanceTimersByTimeAsync(79);
         expect(worker.invocations()).not.toContain("Clock");
         await vi.advanceTimersByTimeAsync(1);
         expect(trace.at(-1)).toMatchObject({ name: "Clock", time: 150 });

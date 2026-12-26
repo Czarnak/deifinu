@@ -419,7 +419,7 @@ export class TagStore {
       }
       // Only a calendar tag with no captured start uses the numeric zero
       // sentinel. It is never a valid user, scenario or script input.
-      if (!entry.inferenceConflict && entry.sample.source === "zero" && value === 0 && entry.start === value
+      if (reset === true && !entry.inferenceConflict && entry.sample.source === "zero" && value === 0
         && isCalendarType(entry.sample.dataType)) {
         writes.set(entry, value);
       } else {
@@ -575,8 +575,11 @@ export class TagStore {
     const entry = this.entry({ scope: SYSTEM_SCOPE, path: USER_NAME })!;
     const name = simulatedUser?.name ?? entry.start;
     const writes = new Map<Entry, TagValue>();
-    if (entry.current !== name) writes.set(entry, name);
+    // Logout explicitly supplies the empty name. Clearing simulation returns
+    // to the implicit default even if the visible text was already empty.
+    if (entry.current !== name || this.supplied.has(entry) !== (simulatedUser !== undefined)) writes.set(entry, name);
     this.update(writes, source, [], {
+      ...(simulatedUser === undefined && { supplied: new Set<Entry>() }),
       userChanged: this.replaceSimulatedUser(simulatedUser), ...(scriptName !== undefined && { scriptName }),
     });
   }
@@ -735,15 +738,22 @@ export class TagStore {
     const parents = new Set<Entry>();
     const time = Date.now();
     for (const [entry, value] of writes) {
-      entry.timestamp = metadata?.timestamps?.get(entry) ?? time;
-      const wasSupplied = this.supplied.has(entry);
-      if (metadata?.supplied && !metadata.supplied.has(entry)) this.supplied.delete(entry);
+      const timestamp = metadata?.timestamps?.get(entry);
+      const supplied = metadata?.supplied?.has(entry) ?? true;
+      if (entry.current === value && supplied === this.supplied.has(entry)) {
+        // A no-op is not sent to subscribers. Keep both clocks aligned, but
+        // always accept an authoritative timestamp from a mirror snapshot.
+        if (timestamp !== undefined) entry.timestamp = timestamp;
+        continue;
+      }
+      entry.timestamp = timestamp ?? time;
+      if (!supplied) this.supplied.delete(entry);
       else if (typeof value !== "object") this.supplied.set(entry, value);
-      if (wasSupplied !== this.supplied.has(entry)) refs.add(entry.ref);
-      if (entry.current === value) continue;
-      this.logEntries.push({ time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value, source,
-        ...(metadata?.scriptName !== undefined && { scriptName: metadata.scriptName }) });
-      entry.current = value;
+      if (entry.current !== value) {
+        this.logEntries.push({ time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value, source,
+          ...(metadata?.scriptName !== undefined && { scriptName: metadata.scriptName }) });
+        entry.current = value;
+      }
       refs.add(entry.ref);
       for (let parent = entry.parent; parent; parent = parent.parent) parents.add(parent);
     }

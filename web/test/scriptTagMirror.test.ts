@@ -100,7 +100,7 @@ describe("replay validation", () => {
     expect(store.write(ref, 0).ok).toBe(false);
     expect(store.planScalarWrite(ref, 0).ok).toBe(false);
     expect(store.applyScenario("", { Until: 0 }).ok).toBe(false);
-    for (const value of ["0", 1, false]) {
+    for (const value of ["0", 0, 1, false]) {
       expect(store.applyScriptValues([{ ref, value, timestamp: 1 }]).ok).toBe(false);
     }
     expect(store.tagTimestamp(ref)).toBeUndefined();
