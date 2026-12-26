@@ -167,9 +167,14 @@ public sealed partial class HostBridge(
         var tiaRequest = request.Method.StartsWith("host.tia.", StringComparison.Ordinal);
         var liveRequest = tiaRequest && request.Method != HostMethods.TiaStatus;
         var protect = request.Method is HostMethods.TiaCompile or EditorProjectBridge.ReviewDirectImportMethod;
+        // A rejected command can also lose its reply. Preserve recovery guidance without
+        // acquiring a reservation for a rejected command or a cancellable read.
+        if (delivery is not null && (protect || request.Method == HostMethods.TiaRead))
+            delivery.Method = request.Method;
         lock (_workspaceGate)
         {
-            if (_disposed || _closeReserved || delivery is not null && delivery.Document != _document)
+            if (_disposed || _closeReserved || delivery is not null &&
+                (delivery.Document != _document || protect && delivery.Navigating))
             {
                 return RpcResponse.Failure(
                     request.Id,

@@ -811,7 +811,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryReserveClose(bridge.EditorChanges));
-            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate());
+            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate(1));
             Assert.Equal(HostRestartBlocker.TiaOperation, (await bridge.TryReserveRestartAsync(default)).Blocker);
             Assert.False(_workers.Current.HasExited);
         }
@@ -822,7 +822,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
         var reply = await posted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(Result(ProtocolJson.ParseResponse(reply)).GetProperty("saved").GetBoolean());
         Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryReserveClose(bridge.EditorChanges));
-        Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate());
+        Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate(2));
         Assert.Equal(HostRestartBlocker.TiaOperation, (await bridge.TryReserveRestartAsync(default)).Blocker);
         Assert.False(_workers.Current.HasExited);
         Assert.False(Result(Send(bridge, HostBridge.ResultDisplayedMethod, new { requestId = "old" }))
@@ -833,7 +833,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
         await dispatch.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(1, compiles);
         Assert.Empty(_exports);
-        Assert.Equal(HostRestartBlocker.None, bridge.TryNavigate());
+        Assert.Equal(HostRestartBlocker.None, bridge.TryNavigate(3));
         Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
         bridge.Dispose();
         Assert.True(_workers.Current.HasExited);
@@ -861,7 +861,7 @@ public sealed class TiaLiveBridgeTests : IDisposable
         await bridge.HandleWebMessageAsync(Source, CompileRequest(), reply =>
         {
             Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryReserveClose(bridge.EditorChanges));
-            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate());
+            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate(1));
             Assert.Equal(saved, Result(ProtocolJson.ParseResponse(reply)).GetProperty("saved").GetBoolean());
             return posted;
         }, message =>
@@ -876,6 +876,64 @@ public sealed class TiaLiveBridgeTests : IDisposable
         Assert.False(Result(Send(bridge, HostBridge.ResultDisplayedMethod, new { requestId = "save" }))
             .GetProperty("confirmed").GetBoolean());
         Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
+    }
+
+    [Fact]
+    public async Task UndeliveredReadOffersRecoveryWithoutASecondSave()
+    {
+        using var bridge = Bridge();
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+        var read = ProtocolJson.SerializeLine(RpcRequest.Create("refresh", HostMethods.TiaRead,
+            new { device = "TH-1", screens = new[] { "Main" }, allScreens = false }));
+        var reports = new List<string>();
+        await bridge.HandleWebMessageAsync(Source, read, response =>
+        {
+            Assert.True(ProtocolJson.ParseResponse(response).Ok);
+            return false;
+        }, reports.Add);
+        Assert.Contains("read the screens again", Assert.Single(reports));
+        Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CloseOrNavigationCanWinBetweenReceiptAndDispatch(bool close)
+    {
+        using var bridge = Bridge();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var posted = new List<string>();
+        var queued = bridge.HandleWebMessageAsync(Source, CompileRequest(), Record, Assert.Fail,
+            dispatchAsync: async dispatch =>
+            {
+                await release.Task;
+                return dispatch();
+            });
+        Assert.False(queued.IsCompleted);
+        var blocker = close ? bridge.TryReserveClose(bridge.EditorChanges) : bridge.TryNavigate(1);
+        release.SetResult();
+        await queued.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(HostRestartBlocker.None, blocker);
+        Assert.Empty(posted);
+        if (!close)
+        {
+            bridge.NavigationCompleted(2);
+            await bridge.HandleWebMessageAsync(Source, CompileRequest(), Record, Assert.Fail);
+            Assert.Equal(ErrorCodes.Cancelled, ProtocolJson.ParseResponse(Assert.Single(posted)).Error?.Code);
+            posted.Clear();
+            bridge.NavigationCompleted(1);
+            var info = ProtocolJson.SerializeLine(RpcRequest.Create("info", HostMethods.Info));
+            await bridge.HandleWebMessageAsync(Source, info, Record, Assert.Fail);
+            Assert.True(ProtocolJson.ParseResponse(Assert.Single(posted)).Ok);
+        }
+        Assert.Equal(0, _workers.Starts);
+        Assert.Empty(_exports);
+
+        bool Record(string reply)
+        {
+            posted.Add(reply);
+            return true;
+        }
     }
 
     [Fact]
@@ -895,6 +953,9 @@ public sealed class TiaLiveBridgeTests : IDisposable
             }, Assert.Fail);
             Assert.Equal(HostErrorCodes.WorkspaceBusy,
                 ProtocolJson.ParseResponse(Assert.Single(replies)).Error?.Code);
+            var undelivered = new List<string>();
+            await bridge.HandleWebMessageAsync(Source, captured, _ => false, undelivered.Add);
+            Assert.Contains("No save is confirmed", Assert.Single(undelivered));
             Assert.Equal(0, _workers.Starts);
             Assert.Empty(_exports);
         }

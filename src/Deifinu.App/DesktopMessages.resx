@@ -89,6 +89,9 @@
   <data name="CompileDeliveryFailed" xml:space="preserve">
     <value>The viewer did not confirm showing the compile result. No save is confirmed. Check the project in TIA Portal before retrying. Reload the viewer if necessary.</value>
   </data>
+  <data name="ReadDeliveryFailed" xml:space="preserve">
+    <value>The viewer could not receive the TIA Portal read result. Reload the viewer and read the screens again. A previously confirmed save remains valid and does not need to be repeated.</value>
+  </data>
   <data name="DirectImportDeliveryFailed" xml:space="preserve">
     <value>The viewer could not receive the direct import result. Check the native import review, backup and target in TIA Portal before retrying.</value>
   </data>

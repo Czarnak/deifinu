@@ -286,6 +286,7 @@ export function OpenVciWorkspace({
       <ReadFromTia
         transport={transport}
         disabled={busy !== null}
+        workspaceId={workspace?.workspaceId}
         liveTarget={workspace?.liveTarget ?? null}
         onBusyChange={liveActivity}
         onWorkspaceOffline={makeWorkspaceOffline}

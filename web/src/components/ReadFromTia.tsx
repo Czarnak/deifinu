@@ -23,6 +23,7 @@ interface ReadFromTiaProps {
   transport: HostTransport;
   /** True while the surrounding workspace view is busy. */
   disabled: boolean;
+  workspaceId?: string | undefined;
   /** The live device the current workspace was read from, if any: a save after compiling re-reads it. */
   liveTarget?: { projectPath: string; deviceName: string } | null;
   onWorkspaceOffline?: (workspaceId: string) => void;
@@ -52,7 +53,8 @@ type Stage =
   | ({ kind: "compiling" } & DeviceView);
 
 interface LastRead {
-  projectPath: string;
+  attachment: TiaAttachment;
+  workspaceId: string;
   deviceName: string;
   screens: "all" | string[];
 }
@@ -61,6 +63,8 @@ interface LastRead {
 const shownMessages = 10;
 const saveChoiceKey = "deifinu.tia.saveAfterCompile";
 const tiaStatusRefreshMs = 5_000;
+const refreshLost =
+  "The connection to TIA Portal was lost. Deifinu could not refresh the screens. Read them again after reconnecting.";
 
 /** The last "save after compiling" choice; off the first time (Q65d). */
 function rememberedSaveChoice(): boolean {
@@ -112,6 +116,7 @@ function stepText(progress: HostProgress | null, waiting: string): string {
 export function ReadFromTia({
   transport,
   disabled,
+  workspaceId,
   liveTarget = null,
   onWorkspaceOffline,
   onBusyChange,
@@ -136,6 +141,7 @@ export function ReadFromTia({
     save: boolean;
   } | null>(null);
   const [displayedRequest, setDisplayedRequest] = useState<string | null>(null);
+  const receivedOutcome = useRef(false);
 
   // WebView2 posting succeeds before React has committed the outcome. Keep the desktop
   // reservation until this effect runs, including for a refusal or a failed compile.
@@ -147,6 +153,9 @@ export function ReadFromTia({
   const activeRead = useRef<string | null>(null);
   const liveAction = useRef<"compiling" | "refreshing" | null>(null);
   const interruptedCompile = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    interruptedCompile.current = null;
+  }, [workspaceId]);
   const pendingOfflineRead = useRef<{ requestId: string; workspaceId: string } | null>(null);
   const lastRead = useRef<LastRead | null>(null);
   const lifetime = useRef(0);
@@ -178,7 +187,7 @@ export function ReadFromTia({
     connection.current = { revision: status.revision, attached: isAttached };
     setAttached(isAttached);
     if (status.offlineWorkspaceId !== null) {
-      lastRead.current = null;
+      if (lastRead.current?.workspaceId === status.offlineWorkspaceId) lastRead.current = null;
       onWorkspaceOffline?.(status.offlineWorkspaceId);
     }
     if (isAttached || (!previous.attached && status.attachment !== "lost")) return;
@@ -190,9 +199,11 @@ export function ReadFromTia({
     const interrupted = liveAction.current;
     if (interrupted === "compiling") interruptedCompile.current = lifetime.current;
     lifetime.current++;
-    const saved = interrupted === "refreshing" || (status.attachment === "lost" && compiled?.result.saved);
+    // A reply may be queued in React but not committed when the loss arrives.
+    const retainOutcome = status.attachment === "lost" && receivedOutcome.current;
     liveAction.current = null;
-    if (activeRead.current !== null && status.offlineWorkspaceId !== null && interrupted !== "refreshing") {
+    if (activeRead.current !== null && status.offlineWorkspaceId !== null &&
+        (interrupted !== "refreshing" || status.offlineWorkspaceId !== workspaceId)) {
       pendingOfflineRead.current = {
         requestId: activeRead.current,
         workspaceId: status.offlineWorkspaceId,
@@ -206,7 +217,7 @@ export function ReadFromTia({
     setFilter("");
     setProgress(null);
     setCancelling(false);
-    if (!saved) setCompiled(null);
+    if (!retainOutcome) setCompiled(null);
     setConfirmingCompile(false);
     setWarnings([]);
     const lost = status.attachment === "lost";
@@ -215,11 +226,13 @@ export function ReadFromTia({
       setNotice(null);
       return;
     }
-    if (saved) {
-      setProblem(interrupted === "refreshing"
-        ? "The connection to TIA Portal was lost. Deifinu could not refresh the screens. Read them again after reconnecting."
-        : problem ?? "The connection to TIA Portal was lost.");
-      setNotice(notice ?? "Compiled and saved.");
+    if (interrupted === "refreshing") {
+      setProblem(refreshLost);
+      setNotice("Compiled and saved.");
+      return;
+    }
+    if (retainOutcome) {
+      setProblem((current) => current ?? "The connection to TIA Portal was lost.");
       return;
     }
     setProblem(lost ? "The connection to TIA Portal was lost." : null);
@@ -283,6 +296,7 @@ export function ReadFromTia({
     const owner = lifetime.current;
     const request = ++screenLoad.current;
     setStage({ kind: "attached", attachment, device, screens: null });
+    receivedOutcome.current = false;
     setChosen(new Set());
     setFilter("");
     setConfirmingCompile(false);
@@ -306,7 +320,21 @@ export function ReadFromTia({
     }
   };
 
-  const attach = async (processId: number): Promise<void> => {
+  const matchesWorkspace = (last: LastRead): boolean =>
+    (workspaceId === undefined || last.workspaceId === workspaceId) &&
+    liveTarget?.projectPath === last.attachment.projectPath &&
+    liveTarget.deviceName === last.deviceName;
+
+  const attach = async (processId: number, projectPath: string | null | undefined): Promise<void> => {
+    // Attaching again demotes the previous export to an offline workspace, even for
+    // the same portal. Reuse its active session but always reload the screen list.
+    const last = lastRead.current;
+    if (last && matchesWorkspace(last) && connection.current.attached &&
+        !last.attachment.isModified && last.attachment.processId === processId &&
+        last.attachment.projectPath === projectPath) {
+      await loadScreens(last.attachment, last.deviceName);
+      return;
+    }
     const owner = lifetime.current;
     screenLoad.current++;
     setStage({ kind: "attaching" });
@@ -332,6 +360,7 @@ export function ReadFromTia({
   };
 
   const start = async (): Promise<void> => {
+    receivedOutcome.current = false;
     interruptedCompile.current = null;
     const owner = lifetime.current;
     screenLoad.current++;
@@ -352,7 +381,7 @@ export function ReadFromTia({
         );
         setStage({ kind: "idle" });
       } else if (portals.length === 1) {
-        await attach(first.processId);
+        await attach(first.processId, first.projectPath);
       } else {
         setStage({
           kind: "choosing-portal",
@@ -398,12 +427,14 @@ export function ReadFromTia({
         const published = pendingOfflineRead.current;
         if (published?.requestId === requestId && published.workspaceId === result.workspace.workspaceId) {
           onRead({ ...result, workspace: { ...result.workspace, liveTarget: null } });
+          if (before) setProblem("The connection to TIA Portal was lost. The refreshed screens are available offline.");
         }
         return;
       }
       onRead(result);
       lastRead.current = {
-        projectPath: from.attachment.projectPath,
+        attachment: from.attachment,
+        workspaceId: result.workspace.workspaceId,
         deviceName: result.deviceName,
         screens,
       };
@@ -446,10 +477,10 @@ export function ReadFromTia({
   ): LastRead | null => {
     const last = lastRead.current;
     return last &&
-      last.projectPath === from.attachment.projectPath &&
+      last.attachment.processId === from.attachment.processId &&
+      last.attachment.projectPath === from.attachment.projectPath &&
       last.deviceName === compiledDevice &&
-      liveTarget?.projectPath === last.projectPath &&
-      liveTarget.deviceName === last.deviceName
+      matchesWorkspace(last)
       ? last
       : null;
   };
@@ -476,6 +507,7 @@ export function ReadFromTia({
     setProgress(null);
     setStage({ kind: "compiling", ...from });
     liveAction.current = "compiling";
+    receivedOutcome.current = false;
     try {
       const result = await compileInTia(
         transport,
@@ -486,8 +518,22 @@ export function ReadFromTia({
           if (lifetime.current === owner) setProgress(progress);
         },
       );
-      if (lifetime.current !== owner) return;
+      const disconnected = lifetime.current !== owner;
+      if (disconnected && interruptedCompile.current !== owner) return;
       liveAction.current = null;
+      setCompiled({ result, save });
+      receivedOutcome.current = true;
+      setDisplayedRequest(requestId);
+      setWarnings(result.warnings);
+      if (disconnected) {
+        // A worker can exit after saving and post loss before its final response.
+        // Report the result in the interrupted view without reattaching it.
+        setNotice(result.saved ? "Compiled and saved." : null);
+        setProblem(result.saved
+          ? refreshLost
+          : "The connection to TIA Portal was lost.");
+        return;
+      }
       const after: DeviceView = {
         ...from,
         attachment: {
@@ -497,11 +543,11 @@ export function ReadFromTia({
             : result.isModified || result.becameModified,
         },
       };
-      setCompiled({ result, save });
-      setDisplayedRequest(requestId);
-      setWarnings(result.warnings);
       setStage({ kind: "attached", ...after });
-      if (!result.saved) return;
+      if (!result.saved) {
+        if (after.attachment.isModified) lastRead.current = null;
+        return;
+      }
       const again = readAgain(after, result.deviceName);
       if (again) await runRead(after, again.screens, "Compiled and saved.");
       else setNotice("Compiled and saved.");
@@ -513,6 +559,7 @@ export function ReadFromTia({
         return;
       }
       liveAction.current = null;
+      receivedOutcome.current = true;
       const uncertain = error instanceof HostError &&
         (error.code.startsWith("worker_") || ["session_lost", "timeout", "disposed", "internal_error"].includes(error.code));
       setProblem(uncertain
@@ -521,6 +568,7 @@ export function ReadFromTia({
       setDisplayedRequest(requestId);
       const refused =
         error instanceof HostError && error.code === "project_modified";
+      if (refused || uncertain) lastRead.current = null;
       setStage({
         kind: "attached",
         ...from,
@@ -704,7 +752,8 @@ export function ReadFromTia({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void attach(stage.processId)}
+            onClick={() => void attach(stage.processId,
+              stage.portals.find((portal) => portal.processId === stage.processId)?.projectPath)}
           >
             Connect
           </button>

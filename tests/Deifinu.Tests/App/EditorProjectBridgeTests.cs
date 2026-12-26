@@ -32,7 +32,7 @@ public sealed class EditorProjectBridgeTests : IDisposable
         var reviewed = host.EditorChanges;
         Assert.True(Call(host, HostBridge.EditorDirtyMethod, new { drafts = new[] { "New script" } }).Ok);
         Assert.Equal(HostRestartBlocker.EditorUnsaved, host.TryReserveClose(reviewed));
-        Assert.Equal(HostRestartBlocker.EditorUnsaved, host.TryNavigate());
+        Assert.Equal(HostRestartBlocker.EditorUnsaved, host.TryNavigate(1));
         Assert.Equal(HostRestartBlocker.None, host.TryReserveClose(host.EditorChanges));
         Assert.Equal(HostRestartBlocker.HostClosed, (await host.TryReserveRestartAsync(default)).Blocker);
         Assert.False(Call(host, HostBridge.EditorDirtyMethod, new { dirty = false }).Ok);
@@ -66,7 +66,7 @@ public sealed class EditorProjectBridgeTests : IDisposable
         Assert.NotNull(reservation);
         Assert.Equal(HostRestartBlocker.None, allowed.Blocker);
         Assert.Equal(HostRestartBlocker.RestartInProgress, host.TryReserveClose(host.EditorChanges));
-        Assert.Equal(HostRestartBlocker.RestartInProgress, host.TryNavigate());
+        Assert.Equal(HostRestartBlocker.RestartInProgress, host.TryNavigate(1));
         Assert.False(Call(host, method, new { dirty = true }).Ok);
         Assert.False(host.HasUnsavedEditorChanges);
     }

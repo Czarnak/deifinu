@@ -9,6 +9,7 @@ public sealed partial class HostBridge
     internal const string ResultDisplayedMethod = "host.tia.resultDisplayed";
     private bool _closeReserved;
     private int _document;
+    private ulong? _navigation;
     private WebDelivery? _pendingLive;
 
     // Called after any modal close prompt. The dispatcher can receive messages while it is open.
@@ -26,7 +27,7 @@ public sealed partial class HostBridge
         }
     }
 
-    internal HostRestartBlocker TryNavigate()
+    internal HostRestartBlocker TryNavigate(ulong navigationId)
     {
         lock (_workspaceGate)
         {
@@ -36,13 +37,23 @@ public sealed partial class HostBridge
             if (_editorChanges.Unsaved) return HostRestartBlocker.EditorUnsaved;
             // Invalidate queued requests received in the document we are leaving.
             _document++;
+            _navigation = navigationId;
             return HostRestartBlocker.None;
         }
     }
 
-    private sealed class WebDelivery(int document)
+    internal void NavigationCompleted(ulong navigationId)
+    {
+        lock (_workspaceGate)
+        {
+            if (_navigation == navigationId) _navigation = null;
+        }
+    }
+
+    private sealed class WebDelivery(int document, bool navigating = false)
     {
         internal int Document { get; } = document;
+        internal bool Navigating { get; } = navigating;
         internal string? Method { get; set; }
         internal string? Id { get; set; }
         internal TaskCompletionSource? Displayed { get; set; }
@@ -66,21 +77,23 @@ public sealed partial class HostBridge
         string message,
         Func<string, bool> postResponse,
         Action<string> reportUndelivered,
-        TimeSpan? displayTimeout = null
+        TimeSpan? displayTimeout = null,
+        Func<Func<string?>, Task<string?>>? dispatchAsync = null
     )
     {
         WebDelivery delivery;
-        lock (_workspaceGate) delivery = new WebDelivery(_document);
+        lock (_workspaceGate) delivery = new WebDelivery(_document, _navigation.HasValue);
+        dispatchAsync ??= work => Task.Run(work);
         try
         {
             var response = IsEditorChangeReport(message)
                 ? Handle(source, message, delivery)
-                : await Task.Run(() => Handle(source, message, delivery));
+                : await dispatchAsync(() => Handle(source, message, delivery));
             if (response is null) return;
             lock (_workspaceGate)
             {
                 if (_disposed || _closeReserved || delivery.Document != _document) return;
-                if (delivery.Method == HostMethods.TiaCompile)
+                if (_pendingLive == delivery && delivery.Method == HostMethods.TiaCompile)
                     delivery.Displayed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             }
             if (postResponse(response))
@@ -107,6 +120,8 @@ public sealed partial class HostBridge
 
     private static string UndeliveredResult(string method, string response)
     {
+        if (method == HostMethods.TiaRead)
+            return DesktopText.Get("ReadDeliveryFailed");
         if (method == EditorProjectBridge.ReviewDirectImportMethod)
             return DesktopText.Get("DirectImportDeliveryFailed");
         var reply = ProtocolJson.ParseResponse(response);

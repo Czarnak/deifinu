@@ -398,7 +398,7 @@ public partial class MainWindow : Window
     {
         BlockForeignNavigation(sender, e);
         if (e.Cancel) return;
-        var blocker = _bridge.TryNavigate();
+        var blocker = _bridge.TryNavigate(e.NavigationId);
         if (blocker == HostRestartBlocker.None) return;
         e.Cancel = true;
         // Avoid opening a nested message loop during a WebView2 callback.
