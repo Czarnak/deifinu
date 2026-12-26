@@ -75,6 +75,12 @@ The browser checks an editable folder for changes when applying script edits. If
 detects a stale folder, use **Download project ZIP** to keep your draft, then reopen the folder to
 review the latest disk version. Downloading a ZIP leaves the original folder untouched.
 
+### Recover after saving in the desktop app
+
+If you see **Project saved** and the preview is unavailable, the desktop app has confirmed the
+write. Choose **Refresh preview**. This checks for newer files and reads the project again without
+repeating the save. Editing resumes when the preview is ready.
+
 ### Live link
 
 The live link starts off. Open the editable project and choose **Enable live link** to let a CLI

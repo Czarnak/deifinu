@@ -22,6 +22,8 @@ export interface ProjectSnapshot {
   checkFresh?(): Promise<ProjectSnapshot | null>;
   reload?(): Promise<ProjectSnapshot | null>;
   acceptReload?(): Promise<ProjectSnapshot>;
+  /** Retry reads without reusing a failed preview's cached bytes or changing the accepted session. */
+  resetPreviewCache?(): ProjectSnapshot;
   close?(): Promise<void>;
 }
 
