@@ -4,6 +4,7 @@ using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Vci.ImportPlanning;
 using Deifinu.Worker.Dispatch;
+using Deifinu.Worker.Export;
 using Xunit;
 
 namespace Deifinu.Tests.Cli;
@@ -151,9 +152,14 @@ public sealed class TiaTagHandoffTests : IDisposable
         DirectImportRequest.CheckSource(new DirectImportTarget { Kind = "tagTable", Name = "Probe" }, stage);
         Write(fresh, TablePath, Edit(expectedEmpty ? original : WithField("''")));
         using var success = RunVerify(handoff, fresh, 0);
+        var native = "#Version: 2.0\n#DirectExport\nSimpleTags:\n  Connection:\n    ObjectType: HmiSimpleTag\n"
+            + "    DataType: DInt\n    InitialValue: 23\n  Omit:\n    ObjectType: HmiSimpleTag\n"
+            + "    DataType: Bool\n    InitialValue: True\n";
         foreach (var bad in new[]
         {
             Edit(WithField("PLC")), Edit(WithField("{}")),
+            VciTagTableText.ToVciForm(native + binding + ": PLC\n", "Probe"),
+            Edit(original) + "\nSimpleTags: {}\n",
             Edit(original).Replace("        DataType: DInt", "        DataType: DInt\n        Other: ''", StringComparison.Ordinal),
         })
         {

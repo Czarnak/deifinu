@@ -105,5 +105,18 @@ public sealed class DirectImportBatchTests : IDisposable
         Assert.Equal(["First", "Second"], _writes);
     }
 
+    [Fact]
+    public void RecheckStopsAChangedSecondItemBeforeInvokingTheWrite()
+    {
+        Capture();
+        Prepare();
+        Apply(0);
+        var item = _items[1];
+        var path = Path.Combine(item.SourceFolder, item.MainFile);
+        File.WriteAllText(path, File.ReadAllText(path).Replace("2.0", "2.1", StringComparison.Ordinal));
+        Assert.Throws<WorkerRequestException>(() => Apply(1));
+        Assert.Equal(["First"], _writes);
+    }
+
     public void Dispose() => _root.Delete(recursive: true);
 }

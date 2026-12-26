@@ -169,7 +169,8 @@ internal sealed class EditorImportComparison
     public static async Task ValidateDirectHandoffAsync(
         string handoff,
         EditorImportApprovalReceipt receipt,
-        Func<string, EditorImportVerificationFiles, Task>? validateScreen = null
+        Func<string, EditorImportVerificationFiles, Task>? validateScreen = null,
+        string? onlyPath = null
     )
     {
         var plan = ReadApprovedPlan(handoff, receipt);
@@ -177,6 +178,7 @@ internal sealed class EditorImportComparison
         var backup = EditorProjectPaths.Resolve(handoff, "backup");
         foreach (var asset in plan.Assets ?? [])
         {
+            if (onlyPath is not null && onlyPath != asset.Edited.SourcePath) continue;
             var files = ReadAssetFiles(approved, asset.Edited);
             if (asset.Edited.Kind == EditorTagImport.Kind)
                 EditorTagImport.RequireApprovedRows(files[0], asset.Edited.Name);
@@ -187,6 +189,7 @@ internal sealed class EditorImportComparison
         }
         foreach (var screen in plan.Screens)
         {
+            if (onlyPath is not null && onlyPath != screen.Edited.SourcePath) continue;
             var expected = ReadApproved(approved, screen.Edited);
             // A readback of the same size must be comparable.
             RequirePairSize(expected, expected);

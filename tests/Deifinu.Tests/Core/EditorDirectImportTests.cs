@@ -23,6 +23,7 @@ public sealed class EditorDirectImportTests
         yield return ["row is a scalar", "  Start: HmiSimpleTag\n", false];
         yield return ["nested address", "  Start:\n" + fields + "    Custom:\n      Address: PLC\n", false];
         yield return ["wrong type", "  Start:\n    ObjectType: HmiArrayTag\n", false];
+        yield return ["blank field name", "  Start:\n" + fields + "    '  ': ''\n", false];
         yield return ["ambiguous names", "  Start:\n" + fields + "  start:\n" + fields, false];
         yield return ["ambiguous values", "  Start:\n" + fields + "    InitialValue: True\n    StartValue: True\n", false];
     }

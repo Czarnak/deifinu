@@ -7,8 +7,10 @@ using Deifinu.Contracts.Worker;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.HostMessages;
+using Deifinu.Core.Vci.ImportPlanning;
 using Deifinu.Tests.Core;
 using Deifinu.Worker.Dispatch;
+using Deifinu.Worker.Export;
 using Xunit;
 
 namespace Deifinu.Tests.App;
@@ -20,6 +22,21 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     private const string Screen = Device + "/Screens/Home.screen.hmi.yml";
     private const string Next = Device + "/Screens/Next.screen.hmi.yml";
     private const string Module = Device + "/Screens/Next.screen.VirtualEventModule.hmi.js";
+    private const string TagPath = Device + "/HMI tags/Local.hmi.yml";
+    private const string Tags = """
+        #Version: 2.0
+        #DirectExport
+
+        TagTables:
+          Local:
+            ObjectType: TagTable
+            SimpleTags:
+              Connection:
+                ObjectType: HmiSimpleTag
+                DataType: Bool
+                Connection: ''
+                InitialValue: True
+        """;
     private const string Original = """
         #Version: 2.0
         Screens:
@@ -38,6 +55,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     [InlineData(false, "preflight unavailable")]
     [InlineData(false, "preflight ready only")]
     [InlineData(false, "incomplete capture")]
+    [InlineData(false, "modified capture")]
+    [InlineData(false, "changed checked plan")]
     [InlineData(false, "backup failed")]
     [InlineData(false, "oversized plan")]
     [InlineData(false, "preflight unsupported")]
@@ -45,6 +64,9 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     [InlineData(false, "wrong session")]
     [InlineData(false, "swapped receipts")]
     [InlineData(false, "invalid staged input")]
+    [InlineData(false, "tag merge")]
+    [InlineData(false, "changed staged item")]
+    [InlineData(false, "changed durable plan")]
     [InlineData(false, "malformed")]
     [InlineData(false, "no answer")]
     [InlineData(false, "unsupported")]
@@ -63,6 +85,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         void WriteTarget(string folder, string home)
         {
             WriteScreen(folder, home);
+            if (failure == "tag merge")
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, TagPath))!);
+                File.WriteAllText(Path.Combine(folder, TagPath), Tags);
+            }
             if (failure is not null)
                 File.WriteAllText(Path.Combine(folder, Next), next);
             if (failure == "invalid second screen")
@@ -73,6 +100,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         EditorProject.Create(project, source);
         var edited = Original.Replace("Width: 800", "Width: 640", StringComparison.Ordinal);
         File.WriteAllText(Path.Combine(project, "source", Screen), edited);
+        if (failure == "tag merge")
+            File.WriteAllText(Path.Combine(project, "source", TagPath), Tags.Replace("True", "False", StringComparison.Ordinal));
         if (failure is not null)
         {
             if (failure == "invalid second screen")
@@ -89,6 +118,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         DirectImportBatch? batch = null;
         var captureCount = 0;
         var checkedScreens = new List<string>();
+        string? reviewId = null;
+        string? secondFile = null;
         using var workers = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
         workers.Lister.Result.Portals.Add(new() { ProcessId = 42, ProjectPath = tiaProject });
         workers.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
@@ -113,7 +144,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             WriteTarget(parameters.WorkFolder, capture);
             var result = new HmiExportResult
             {
-                IsModified = captureCount == 2 && failure == "incomplete capture",
+                IsModified = captureCount == 2 && failure == "modified capture",
                 DeviceName = "Station",
                 SoftwareName = "HMI_RT",
                 DevicePath = Device,
@@ -124,7 +155,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             if (failure is not null)
             {
                 result.AvailableScreens.Add(new() { Name = "Next" });
-                result.ExportedScreens.Add(new() { Name = "Next", Path = Next });
+                if (captureCount != 2 || failure != "incomplete capture")
+                    result.ExportedScreens.Add(new() { Name = "Next", Path = Next });
             }
             batch?.ConfirmCapture();
             return result;
@@ -141,9 +173,14 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             {
                 calls.Enqueue("preflight");
                 var parameters = ProtocolJson.ReadParams<DirectImportPreflightParams>(request);
+                if (failure == "changed staged item")
+                    secondFile = Path.Combine(parameters.Items[1].SourceFolder, parameters.Items[1].MainFile);
                 if (failure == "invalid staged input")
                     File.AppendAllText(Path.Combine(parameters.Items[1].SourceFolder, parameters.Items[1].MainFile), "\n# changed");
                 var receipts = batch!.Preflight(parameters);
+                if (failure == "changed checked plan")
+                    File.WriteAllText(Directory.EnumerateFiles(Path.Combine(_root.FullName, "work"), "plan.json",
+                        SearchOption.AllDirectories).Single(), "{}");
                 if (failure == "swapped receipts") Array.Reverse(receipts);
                 return new
                 {
@@ -152,12 +189,17 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                 };
             };
         workers.Handlers["hmi.import.item"] = (request, _) =>
-            batch!.Apply(ProtocolJson.ReadParams<DirectImportItemParams>(request), (_, input, output) =>
+            batch!.Apply(ProtocolJson.ReadParams<DirectImportItemParams>(request), (target, input, output) =>
             {
                 calls.Enqueue(File.Exists(Path.Combine(backup, "backup", Screen)) ? "import" : "missing backup");
                 var files = Directory.GetFiles(input);
                 foreach (var file in files)
                     File.Copy(file, Path.Combine(output, Path.GetFileName(file)));
+                if (target.Kind == "tagTable")
+                {
+                    var table = Path.Combine(output, target.MainFile);
+                    File.WriteAllText(table, VciTagTableText.ToVciForm(File.ReadAllText(table), target.Name));
+                }
                 return new { Files = files.Select(Path.GetFileName).ToArray() };
             });
         workers.Handlers["hmi.import.end"] = (_, _) =>
@@ -180,8 +222,10 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                     Assert.Equal(tiaProject, review.LiveTarget);
                     Assert.Equal(new[] { "capture" }, calls.ToArray());
                     Assert.NotNull(review.ImportDirectly);
+                    reviewId = review.Plan.PlanId;
                     var replacements = new HashSet<string>(StringComparer.Ordinal) { Screen };
                     if (failure is not null) replacements.Add(Next);
+                    if (failure == "tag merge") replacements.Add(TagPath);
                     if (failure == "backup failed") File.WriteAllText(backup, "occupied");
                     if (failure == "not ready")
                     {
@@ -218,6 +262,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                             _ => EditorScriptHost.VerifyScreen(request),
                         });
                     }
+                    if (failure == "changed staged item") File.AppendAllText(secondFile!, "\n# changed after preflight");
+                    if (failure == "changed durable plan") File.AppendAllText(Path.Combine(backup, "plan.json"), " ");
                     return Task.FromResult<string?>(failure switch
                     {
                         "malformed" => "{",
@@ -250,6 +296,17 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             return;
         }
         var status = review.GetProperty("direct").GetProperty("status").GetString();
+        if (failure == "tag merge" || (failure is null && !drift))
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(backup, "plan.json"));
+            using var approved = JsonDocument.Parse(bytes);
+            using var result = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(backup, "direct-result.json")));
+            var approvedId = approved.RootElement.GetProperty("planId").GetString();
+            Assert.NotEqual(reviewId, approvedId);
+            Assert.Equal(approvedId, result.RootElement.GetProperty("planId").GetString());
+            Assert.Equal(reviewId, result.RootElement.GetProperty("reviewPlanId").GetString());
+            Assert.Equal(VciImportFileHashes.Digest(bytes), result.RootElement.GetProperty("planDigest").GetString());
+        }
         if (drift)
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());
@@ -257,18 +314,32 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Contains("Not started (1)", status, StringComparison.Ordinal);
         }
         else if (failure is "invalid second screen" or "preflight unavailable" or "preflight ready only"
-            or "incomplete capture" or "preflight unsupported" or "oversized plan")
+            or "incomplete capture" or "modified capture" or "preflight unsupported" or "oversized plan")
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());
             Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
             if (failure == "invalid second screen") Assert.Equal(["Home", "Next"], checkedScreens);
+            if (failure == "incomplete capture") Assert.Contains("full fresh TIA capture", status, StringComparison.Ordinal);
             if (failure == "oversized plan") Assert.Contains("too large", status, StringComparison.Ordinal);
         }
-        else if (failure is "backup failed" or "no receipts" or "wrong session" or "swapped receipts" or "invalid staged input")
+        else if (failure is "backup failed" or "no receipts" or "wrong session" or "swapped receipts"
+            or "invalid staged input" or "changed checked plan")
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "preflight", "end" }, calls.ToArray());
             Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
             if (failure == "backup failed") Assert.Equal("occupied", File.ReadAllText(backup));
+        }
+        else if (failure == "tag merge")
+        {
+            Assert.Equal(new[] { "capture", "begin", "capture", "preflight", "import", "import", "import", "end" }, calls.ToArray());
+            Assert.Contains("Completed and verified (3)", status, StringComparison.Ordinal);
+            Assert.Equal(Tags, File.ReadAllText(Path.Combine(backup, "backup", TagPath)));
+        }
+        else if (failure is "changed staged item" or "changed durable plan")
+        {
+            Assert.Equal(new[] { "capture", "begin", "capture", "preflight", "import", "end" }, calls.ToArray());
+            Assert.Contains("Completed and verified (1)", status, StringComparison.Ordinal);
+            Assert.Contains(Next, status, StringComparison.Ordinal);
         }
         else if (failure is not null)
         {

@@ -248,13 +248,13 @@ internal static class EditorTagImport
         var root = file.Document;
         if (VciSourceReader.Property(root, "TagTables") is { } wrapped)
         {
-            if (wrapped is not YamlMappingNode { Children.Count: 1 } tables
+            if (root!.Children.Count != 1 || wrapped is not YamlMappingNode { Children.Count: 1 } tables
                 || VciSourceReader.Mapping(tables, name) is not { } exact
                 || VciSourceReader.Property(exact, "ObjectType") is not YamlScalarNode { Value: "TagTable" or "HmiTagTable" })
                 throw new InvalidDataException($"'{file.Path}' does not contain one tag table whose name matches the file.");
             root = exact;
         }
-        if (root is null)
+        if (root is null || Bindings.Any(key => VciSourceReader.Property(root, key) is not null))
             throw new InvalidDataException($"Could not read the SIMATIC SD tag table '{file.Path}'.");
 
         var rows = new Dictionary<string, Tag>(StringComparer.OrdinalIgnoreCase);
@@ -321,7 +321,7 @@ internal static class EditorTagImport
     {
         if (!IsInternal(row)
             || string.IsNullOrWhiteSpace(row.Name)
-            || row.Fields.Children.Any(pair => pair.Key is not YamlScalarNode { Value.Length: > 0 }
+            || row.Fields.Children.Any(pair => pair.Key is not YamlScalarNode key || string.IsNullOrWhiteSpace(key.Value)
                 || pair.Value is not YamlScalarNode)
             || (VciSourceReader.Property(row.Fields, "StartValue") is not null
                 && VciSourceReader.Property(row.Fields, "InitialValue") is not null))

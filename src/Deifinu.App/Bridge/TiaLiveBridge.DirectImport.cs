@@ -122,7 +122,7 @@ internal sealed partial class TiaLiveBridge
         string? error = null;
         string? endError = null;
         Guid? importId = null;
-        var published = false;
+        EditorImportApprovalReceipt? published = null;
         try
         {
             var begin = await _client.CallAttachedAsync<DirectImportBegin>(
@@ -148,6 +148,10 @@ internal sealed partial class TiaLiveBridge
 
             var handoff = Path.Combine(run.Payload.FullName, "checked");
             var receipt = approved.PublishLiveBackup(handoff);
+            if (receipt.PlanId != approved.Document.Review.PlanId)
+                throw new InvalidDataException("The prepared handoff does not match the final approval.");
+            items = EditorDirectImport.Items(approved.Document.Review);
+            EditorDirectImport.ValidateRoutes(items);
             await EditorImportComparison.ValidateDirectHandoffAsync(handoff, receipt,
                 (name, expected) => VerifyScreenAsync(name, new { ExpectedOnly = true, Expected = expected }, verifyScreen)
             ).ConfigureAwait(false);
@@ -187,11 +191,18 @@ internal sealed partial class TiaLiveBridge
                     || !receipts.Add(ticket.Receipt)).Any())
                 throw new InvalidDataException("The worker did not confirm preflight of every approved item.");
 
-            var durable = approved.PublishLiveBackup(output);
-            published = true;
-            await EditorImportComparison.ValidateDirectHandoffAsync(output, durable).ConfigureAwait(false);
+            // External comparison and worker requests may have yielded control since staging.
+            await EditorImportComparison.ValidateDirectHandoffAsync(handoff, receipt).ConfigureAwait(false);
+            published = approved.PublishLiveBackup(output);
+            if (published != receipt)
+                throw new InvalidDataException("The durable backup receipt differs from the approved handoff.");
+            await EditorImportComparison.ValidateDirectHandoffAsync(output, receipt).ConfigureAwait(false);
             foreach (var (item, source, files, readback, _) in prepared)
             {
+                await EditorImportComparison.ValidateDirectHandoffAsync(handoff, receipt, onlyPath: item.SourcePath)
+                    .ConfigureAwait(false);
+                await EditorImportComparison.ValidateDirectHandoffAsync(output, receipt, onlyPath: item.SourcePath)
+                    .ConfigureAwait(false);
                 active = item.SourcePath;
                 var read = await _client.CallAttachedAsync<DirectImportReadback>(
                     workerAttachment,
@@ -243,7 +254,7 @@ internal sealed partial class TiaLiveBridge
 
         var unstarted = items.Skip(completed.Count + (active is null ? 0 : 1))
             .Select(item => item.SourcePath).ToArray();
-        if (published)
+        if (published is not null)
         {
             try
             {
@@ -252,7 +263,9 @@ internal sealed partial class TiaLiveBridge
                 );
                 JsonSerializer.Serialize(report, new
                 {
-                    reviewed.Review.PlanId,
+                    published.PlanId,
+                    published.PlanDigest,
+                    ReviewPlanId = reviewed.Review.PlanId,
                     Completed = completed,
                     Failed = active,
                     NotStarted = unstarted,
@@ -268,7 +281,7 @@ internal sealed partial class TiaLiveBridge
         }
 
         var lines = new List<string> { "The TIA project was not saved." };
-        if (published)
+        if (published is not null)
             lines.Add($"Backup and approved packages: {output}");
         if (error is not null)
             lines.Add(error);
@@ -329,7 +342,7 @@ internal sealed partial class TiaLiveBridge
 
     private sealed record DirectImportBegin(Guid ImportId);
     private sealed record DirectImportPreflight(Guid ImportId, ImportTicket[] Receipts);
-    private sealed record ImportTicket(int Index, string Kind, string Name, Guid Receipt);
+    private sealed record ImportTicket(int? Index, string Kind, string Name, Guid Receipt);
     private sealed record DirectImportReadback(string[] Files);
     private sealed record JsonResponse(bool Ended);
 }
