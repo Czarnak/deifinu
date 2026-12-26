@@ -309,11 +309,6 @@ internal sealed class EditorProjectTransaction : IDisposable
 
     private bool Restore(int index, string target, JournalItem item)
     {
-        if (HashIfPresent(Restored(index)) is { } marker)
-        {
-            return item.AfterHash is not null && marker == Hash([]);
-        }
-
         if (item.BeforeHash is null)
         {
             return RestoreCreation(index, target, item.Path, item.AfterHash!);
@@ -372,14 +367,21 @@ internal sealed class EditorProjectTransaction : IDisposable
 
         if (current == previousHash)
         {
-            // Nothing was displaced to prove rollback. A retry must leave later writes alone.
-            WriteDurable(Restored(index), []);
+            // Return to the unpublished state (stage without backup) in one move. Recovery
+            // never applies staged data, and a retry must now leave later writes alone.
+            File.Move(previous, staged, overwrite: true);
+            return true;
+        }
+
+        if (current is null && File.Exists(staged))
+        {
+            // Replacement stopped after backup. Restoring it also proves completion on retry.
+            File.Move(previous, target);
             return true;
         }
 
         var replacementFailedAfterBackup =
-            current is null
-            && (File.Exists(staged) || (displacedHash == item.AfterHash && File.Exists(restoring)));
+            current is null && displacedHash == item.AfterHash && File.Exists(restoring);
         if (!replacementFailedAfterBackup && current != item.AfterHash)
         {
             return false;
@@ -389,7 +391,6 @@ internal sealed class EditorProjectTransaction : IDisposable
         if (replacementFailedAfterBackup)
         {
             File.Move(restoring, target);
-            WriteDurable(Restored(index), []);
         }
         else
         {
@@ -436,8 +437,8 @@ internal sealed class EditorProjectTransaction : IDisposable
 
         if (current is null)
         {
-            // The creation is already gone, so there is no displaced file to mark completion.
-            WriteDurable(Restored(index), []);
+            // No file to displace. Re-establish the unpublished state for a later retry.
+            WriteDurable(Staged(index), []);
             return true;
         }
 
@@ -656,10 +657,7 @@ internal sealed class EditorProjectTransaction : IDisposable
             var name = Path.GetFileName(entry);
             var extension = Path.GetExtension(name);
             var isStageFile =
-                (
-                    extension is ".stage" or ".before" or ".restore" or ".displaced" or ".external"
-                    || (extension == ".restored" && HashFile(JournalPath(name)) == Hash([]))
-                )
+                (extension is ".stage" or ".before" or ".restore" or ".displaced" or ".external")
                 && int.TryParse(Path.GetFileNameWithoutExtension(name), out var index)
                 && index >= 0;
             if (
@@ -685,8 +683,6 @@ internal sealed class EditorProjectTransaction : IDisposable
     private string Staged(int index) => JournalPath($"{index}.stage");
 
     private string Before(int index) => JournalPath($"{index}.before");
-
-    private string Restored(int index) => JournalPath($"{index}.restored");
 
     private static void WriteDurable(string path, byte[] bytes)
     {

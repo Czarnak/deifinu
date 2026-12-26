@@ -151,16 +151,26 @@ public sealed class EditorProjectTransactionTests : IDisposable
     }
 
     [Fact]
-    public void UnexpectedCompletionMarkerCannotDiscardABackup()
+    public void RecoveryConsumesTheBackupWhenAReplacementStopsBeforePublishingItsStage()
     {
-        InterruptAt("pending.json", 3);
-        Write(Journal + "1.restored", "external");
+        InterruptAt("pending.json", 1);
+        File.Move(PathFor(Replaced), PathFor(Journal + "1.before"));
+        Write(Created, "external");
         var conflict = Assert.Throws<IOException>(() => EditorProjectTransaction.Open(_root.FullName));
-        Assert.Contains(Replaced, conflict.Message);
-        Assert.Equal("external", Read(Journal + "1.restored"));
-        Assert.Equal("old view", Read(Journal + "1.before"));
-        File.Move(PathFor(Journal + "1.restored"), PathFor("external.keep"));
-        ReopenTwice(false);
+        Assert.Contains(Created, conflict.Message);
+        Assert.Equal("old view", Read(Replaced));
+        Assert.False(File.Exists(PathFor(Journal + "1.before")));
+        Assert.True(File.Exists(PathFor(Journal + "1.stage")));
+
+        File.Delete(PathFor(Replaced));
+        File.Move(PathFor(Created), PathFor("external.keep"));
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var transaction = EditorProjectTransaction.Open(_root.FullName);
+            Assert.False(File.Exists(PathFor(Replaced)));
+            Assert.Equal("external", Read("external.keep"));
+            Assert.False(Directory.Exists(PathFor(Journal)));
+        }
     }
 
     [Fact]
