@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Text.Json;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
@@ -21,6 +23,30 @@ public sealed class ProcessWorkerTests
             Path.Combine(AppContext.BaseDirectory, "worker", "Deifinu.Worker.exe"),
             ProcessWorkerConnectionFactory.DefaultWorkerPath
         );
+    }
+
+    [Fact]
+    public void WorkerBindsGetServiceToTheDeclaringHmiSoftwareType()
+    {
+        // V21.1 declares GetService on HmiSoftware. A stub that puts it on Software
+        // compiles the same call but emits a reference the installed API cannot resolve.
+        using var file = File.OpenRead(ProcessWorkerConnectionFactory.DefaultWorkerPath);
+        using var worker = new PEReader(file);
+        var metadata = worker.GetMetadataReader();
+        var owners = new HashSet<string>();
+        foreach (var handle in metadata.MemberReferences)
+        {
+            var member = metadata.GetMemberReference(handle);
+            if (member.Parent.Kind != HandleKind.TypeReference
+                || !metadata.StringComparer.Equals(member.Name, "GetService"))
+                continue;
+
+            var type = metadata.GetTypeReference((TypeReferenceHandle)member.Parent);
+            owners.Add($"{metadata.GetString(type.Namespace)}.{metadata.GetString(type.Name)}");
+        }
+
+        Assert.DoesNotContain("Siemens.Engineering.HW.Software", owners);
+        Assert.Contains("Siemens.Engineering.HmiUnified.HmiSoftware", owners);
     }
 
     [Fact]
