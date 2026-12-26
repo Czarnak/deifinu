@@ -186,12 +186,7 @@ export class ScriptTriggerScheduler {
 
   #startsPending({ definition: { trigger }, scope }: ScriptTriggerTarget): boolean {
     if (trigger.kind === "automatic") return true;
-    return trigger.kind === "tag" && trigger.tags.some((path) => {
-      const ref = { scope, path };
-      // Unified Runtime evaluates a configured start of 0 on entry. A write of
-      // the type default likewise supplies a value, even without a value change.
-      return this.store.read(ref)?.source === "start" || this.store.tagTimestamp(ref) !== undefined;
-    });
+    return trigger.kind === "tag" && trigger.tags.some((path) => this.store.isTriggerReady({ scope, path }));
   }
 
   #arm(): void {

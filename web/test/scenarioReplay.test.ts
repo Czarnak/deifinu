@@ -340,6 +340,34 @@ describe("faceplate scenario replay", () => {
     expect(reopened.store.read(local)?.value).toBe(27);
   });
 
+  it("round-trips explicit defaults through a device alias and a cold faceplate placement", async () => {
+    const { store, scope, replay, model, bundle, resolver } = await open(files("0.5"));
+    buildViewScene(model.screens[0]!, model, bundle.entries, undefined, undefined, { resolver });
+    const alias = ref(direct("first"), "Alias");
+    const local = ref(embedded(firstTarget));
+    expect(store.write(alias, false).ok).toBe(true);
+    expect(store.write(local, 0).ok).toBe(true);
+    const saved = await replay.save(scope, "Explicit defaults", "0.5", store.scenarioInstanceValues(scope));
+    if (!saved.ok) throw new Error(saved.error);
+    expect(saved.scenario).toMatchObject({
+      schemaVersion: "0.5", values: { DeviceFlag: false }, instances: [{ values: { Count: 0 } }],
+    });
+    const reopened = await reopenScenario(saved.scenario);
+    expect(reopened.store.read(local)).toBeUndefined();
+    expect(await reopened.replay.apply(scope, reopened.scenario)).toEqual({ ok: true });
+    for (const active of [store, reopened.store]) {
+      expect(active.isTriggerReady(alias)).toBe(true);
+      expect(active.isTriggerReady(local)).toBe(true);
+      expect(active.isTriggerReady(ref(direct("second")))).toBe(false);
+      expect(active.scenarioValues(scope)).toEqual({ DeviceFlag: false });
+      expect(active.scenarioInstanceValues(scope)).toEqual([{ ...embedded(firstTarget), values: { Count: 0 } }]);
+      expect(active.applyScenario(scope, {}).ok).toBe(true);
+      expect(active.isTriggerReady(alias)).toBe(false);
+      expect(active.isTriggerReady(local)).toBe(false);
+      expect(active.scenarioInstanceValues(scope)).toEqual([]);
+    }
+  });
+
   it("reopens a saved scenario and applies dormant instances in one batch", async () => {
     const saved = await snapshot("0.5");
     expect(saved.schemaVersion).toBe("0.5");

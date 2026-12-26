@@ -40,7 +40,7 @@ describe("replaying typed starts", () => {
 
         function verify(value: ScalarTagValue, timestamp: number | undefined) {
           const values = store.snapshotScriptValues();
-          expect(values).toEqual(timestamp === undefined ? [] : [{ ref, value, timestamp }]);
+          expect(values).toEqual(timestamp === undefined ? [] : [{ ref, value, timestamp, ...(value === initial && { reset: true }) }]);
           mirror.synchronize({ values: store.snapshotScriptValues([ref]) });
           const fresh = new ScriptTagMirror({ tables, startTime: 0, values });
           for (const tags of [store, mirror.store, fresh.store]) {
@@ -50,6 +50,8 @@ describe("replaying typed starts", () => {
             expect(sample?.startValue).toBe(configured ? literal : undefined);
             expect(tags.tagStartValue(ref)).toBe(initial);
             expect(tags.tagTimestamp(ref)).toBe(timestamp);
+            expect(tags.isTriggerReady(ref)).toBe(configured || value === edit);
+            expect(tags.scenarioValues("")).toEqual(value === edit ? { Value: edit } : {});
           }
         }
 

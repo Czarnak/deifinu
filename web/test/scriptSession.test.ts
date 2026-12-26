@@ -358,6 +358,36 @@ describe("script dynamization scheduling", () => {
     }
   });
 
+  it("keeps an omitted Bool dormant after prior edits without admitting stale writes", async () => {
+    const { session, store, workers } = fixture({ desktopProduced: true,
+      scriptCatalog: triggerCatalog([["OnBit", { kind: "tag", tags: ["Bit"] }]]) });
+    try {
+      await enter(session);
+      expect(store.write(tag, true).ok).toBe(true);
+      await vi.waitFor(() => expect(workers[0]?.invocations()).toEqual(["Loaded", "OnBit"]));
+      expect(store.applyScenario("", {}).ok).toBe(true);
+      session.resetFromStore();
+      const current = workers[1]!;
+      await vi.waitFor(() => expect(current.invocations()).toEqual(["Loaded"]));
+      current.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(current.pending).toBeDefined());
+      current.finish(result([{ path: tag.path, ref: tag, previousValue: true, value: true }]));
+      await vi.waitFor(() => expect(current.synchronize).toHaveBeenCalledOnce());
+      expect(store.read(tag)?.value).toBe(false);
+      expect(workers).toHaveLength(2);
+      expect(session.getSnapshot().problems).toEqual([]);
+      expect(store.applyScenario("", { Bit: false }).ok).toBe(true);
+      session.resetFromStore();
+      await vi.waitFor(() => expect(workers[2]?.invocations()).toEqual(["Loaded", "OnBit"]));
+      expect(workers[2]?.invokeScript.mock.calls[1]?.[0].triggerData).toMatchObject([
+        { name: "Bit", value: false, changed: false },
+      ]);
+    } finally {
+      session.disconnect();
+    }
+  });
+
   it("loads configured and written type-default values, and waits for an unwritten default", async () => {
     const tagTables: BundleTagTable[] = [{ name: "Demo", path: "Demo.hmi.yml", tags: [
       { name: "Configured", dataType: "DInt", startValue: "0", members: [] },
