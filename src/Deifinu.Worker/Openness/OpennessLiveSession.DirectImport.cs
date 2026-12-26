@@ -15,6 +15,8 @@ internal sealed partial class OpennessLiveSession
     public object BeginDirectImport(DirectImportBeginParams parameters, RequestContext context)
     {
         RequireNoDirectImport();
+        if (parameters.ImportId == Guid.Empty)
+            throw DirectImportRequest.Invalid("The import session identifier is required.");
         var projectPath = LiveSessionRules.Validate(new SessionAttachParams
         {
             ProcessId = parameters.ProcessId,
@@ -53,6 +55,8 @@ internal sealed partial class OpennessLiveSession
         }
 
         var access = attachment.Portal.ExclusiveAccess("Deifinu is checking and importing the approved WinCC Unified changes");
+        _directImport = new DirectImportSession(parameters.ImportId, access, attachment, software,
+            parameters.Device, root, parameters.Items);
         try
         {
             CheckIdentity(attachment);
@@ -63,39 +67,7 @@ internal sealed partial class OpennessLiveSession
                 OpennessDirectImport.Preflight(software, target);
             }
 
-            _directImport = new DirectImportSession(access, attachment, software, parameters.Device, root, parameters.Items);
             return new { ImportId = _directImport.Id };
-        }
-        catch
-        {
-            access.Dispose();
-            throw;
-        }
-    }
-
-    public object ImportItem(DirectImportItemParams parameters, RequestContext context)
-    {
-        var import = RequireDirectImport(parameters.ImportId);
-        try
-        {
-            parameters.Validate();
-            if (!import.FreshCaptureComplete)
-            {
-                throw DirectImportRequest.Invalid("A complete fresh export of the selected target is required before direct import.");
-            }
-
-            if (import.NextItem == import.Targets.Length || !import.Targets[import.NextItem].Matches(parameters))
-            {
-                throw DirectImportRequest.Invalid("This item does not match the next approved destination for the active import.");
-            }
-
-            var source = DirectImportRequest.RequireChild(import.Root, parameters.SourceFolder);
-            var work = DirectImportRequest.RequireChild(import.Root, WorkFolder.Require(parameters.WorkFolder));
-            DirectImportRequest.RequireSeparate(source, work);
-            DirectImportRequest.CheckSource(parameters, source);
-            var result = Guard(() => ImportOne(import, parameters, source, work, context));
-            import.NextItem++;
-            return result;
         }
         catch
         {
@@ -104,18 +76,42 @@ internal sealed partial class OpennessLiveSession
         }
     }
 
+    public object PreflightDirectImport(DirectImportPreflightParams parameters, RequestContext context)
+    {
+        var import = RequireDirectImport(parameters.ImportId);
+        return Guard(() =>
+        {
+            CheckIdentity(import.Attachment);
+            RequireCleanImportProject(import.Attachment);
+            foreach (var target in import.Targets)
+            {
+                context.Cancellation.ThrowIfCancellationRequested();
+                OpennessDirectImport.Preflight(import.Software, target);
+            }
+            return new { ImportId = import.Id, Receipts = import.Batch.Preflight(parameters) };
+        });
+    }
+
+    public object ImportItem(DirectImportItemParams parameters, RequestContext context)
+    {
+        var import = RequireDirectImport(parameters.ImportId);
+        return import.Batch.Apply(parameters, (target, source, work, confirmFiles) =>
+            Guard(() => ImportOne(import, target, source, work, context, confirmFiles)));
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private object ImportOne(DirectImportSession import, DirectImportTarget target, string source, string work, RequestContext context)
+    private object ImportOne(DirectImportSession import, DirectImportTarget target, string source, string work,
+        RequestContext context, Action confirmFiles)
     {
         CheckIdentity(import.Attachment);
         context.Cancellation.ThrowIfCancellationRequested();
-        if (import.NextItem == 0)
+        if (import.Batch.Next == 0)
         {
             RequireCleanImportProject(import.Attachment);
         }
 
         // Once the first mutation starts, finish reading it back even when the host cancels.
-        return new { Files = OpennessDirectImport.Apply(import.Software, target, source, work) };
+        return OpennessDirectImport.Apply(import.Software, target, source, work, confirmFiles);
     }
 
     public object EndDirectImport(DirectImportEndParams parameters)
@@ -126,7 +122,7 @@ internal sealed partial class OpennessLiveSession
             CloseDirectImport();
         }
 
-        return new { Ended = true };
+        return new { Ended = true, parameters.ImportId };
     }
 
     private void CheckDirectImportExport(HmiExportParams parameters, string projectPath, string workFolder)
@@ -140,12 +136,12 @@ internal sealed partial class OpennessLiveSession
             || parameters.ProcessId != import.Attachment.ProcessId
             || parameters.Device != import.Device
             || !parameters.AllScreens || !parameters.Tags || !parameters.Scripts
-            || import.NextItem != 0)
+            || !parameters.IncludeEmptyTagTables)
         {
             throw DirectImportRequest.Invalid("Only a fresh export of the selected target before the first write can use the active import session.");
         }
 
-        DirectImportRequest.RequireChild(import.Root, workFolder);
+        import.Batch.StartCapture(workFolder);
     }
 
     private void ConfirmDirectImportExport(Attachment attachment, HmiExportResult result)
@@ -163,7 +159,7 @@ internal sealed partial class OpennessLiveSession
             throw DirectImportRequest.Invalid("The worker could not confirm a complete fresh export of the selected direct import target.");
         }
 
-        import.FreshCaptureComplete = true;
+        import.Batch.ConfirmCapture();
     }
 
     private DirectImportSession RequireDirectImport(Guid expected)
@@ -186,9 +182,9 @@ internal sealed partial class OpennessLiveSession
 
     private void CloseDirectImport()
     {
-        var import = _directImport;
+        if (_directImport is { } import)
+            import.Batch.Release(import.Access.Dispose);
         _directImport = null;
-        import?.Access.Dispose();
     }
 
     private static void RequireCleanImportProject(Attachment attachment)
@@ -206,6 +202,7 @@ internal sealed partial class OpennessLiveSession
     }
 
     private sealed class DirectImportSession(
+        Guid id,
         IDisposable access,
         Attachment attachment,
         HmiSoftware software,
@@ -214,14 +211,13 @@ internal sealed partial class OpennessLiveSession
         DirectImportTarget[] targets
     )
     {
-        public Guid Id { get; } = Guid.NewGuid();
+        public Guid Id { get; } = id;
         public IDisposable Access { get; } = access;
         public Attachment Attachment { get; } = attachment;
         public HmiSoftware Software { get; } = software;
         public string Device { get; } = device;
-        public string Root { get; } = root;
         public DirectImportTarget[] Targets { get; } = targets;
-        public bool FreshCaptureComplete { get; set; }
-        public int NextItem { get; set; }
+        private DirectImportBatch? _batch;
+        public DirectImportBatch Batch => _batch ??= new(Id, root, Targets);
     }
 }

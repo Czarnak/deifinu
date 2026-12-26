@@ -7,6 +7,64 @@ namespace Deifinu.Tests.Core;
 
 public sealed class EditorDirectImportTests
 {
+    public static IEnumerable<object[]> TagRows()
+    {
+        const string fields = "    ObjectType: HmiSimpleTag\n    DataType: Bool\n";
+        yield return ["all omitted", "  Start:\n" + fields, true];
+        yield return ["tag named Connection", "  Connection:\n" + fields, true];
+        foreach (var binding in new[] { "Connection", "Address", "SymbolicAddress", "PlcTag" })
+        {
+            var prefix = "  Start:\n" + fields + "    " + binding + ": ";
+            yield return [binding + " empty", prefix + "''\n", true];
+            yield return [binding + " populated", prefix + "PLC\n", false];
+            yield return [binding + " mapping", prefix + "{ Value: '' }\n", false];
+        }
+        yield return ["empty rows", "  {}\n", false];
+        yield return ["row is a scalar", "  Start: HmiSimpleTag\n", false];
+        yield return ["nested address", "  Start:\n" + fields + "    Custom:\n      Address: PLC\n", false];
+        yield return ["wrong type", "  Start:\n    ObjectType: HmiArrayTag\n", false];
+        yield return ["blank field name", "  Start:\n" + fields + "    '  ': ''\n", false];
+        yield return ["ambiguous names", "  Start:\n" + fields + "  start:\n" + fields, false];
+        yield return ["ambiguous values", "  Start:\n" + fields + "    InitialValue: True\n    StartValue: True\n", false];
+    }
+
+    [Theory]
+    [MemberData(nameof(TagRows))]
+    public void ApprovedAndNativeTagRowsAgree(string scenario, string rows, bool allowed)
+    {
+        const string path = "Station/HMI/HMI tags/Local.hmi.yml";
+        var root = Directory.CreateTempSubdirectory("deifinu-internal-");
+        try
+        {
+            var approved = Path.Combine(root.FullName, "approved", path);
+            Directory.CreateDirectory(Path.GetDirectoryName(approved)!);
+            var source = "#Version: 2.0\nTagTables:\n  Local:\n    ObjectType: TagTable\n    SimpleTags:\n"
+                + string.Join("\n", rows.TrimEnd().Split('\n').Select(line => "    " + line)) + "\n";
+            File.WriteAllText(approved, source);
+            var digest = VciImportFileHashes.Digest(File.ReadAllBytes(approved));
+            var item = new EditorDirectImportItem("tagTable", "Local", [], false, path, [new(path, digest)]);
+            var target = new DirectImportTarget { Kind = item.Kind, Name = item.Name };
+            var input = root.CreateSubdirectory("input").FullName;
+            var staged = root.CreateSubdirectory("staged").FullName;
+            File.WriteAllText(Path.Combine(input, target.MainFile), "#Version: 2.0\n#DirectExport\n\nSimpleTags:\n" + rows);
+            if (allowed)
+            {
+                EditorDirectImport.StageInput(root.FullName, item, staged);
+                DirectImportRequest.CheckSource(target, staged);
+                DirectImportRequest.CheckSource(target, input);
+            }
+            else
+            {
+                Assert.Throws<WorkerRequestException>(() => DirectImportRequest.CheckSource(target, input));
+                Assert.Throws<InvalidDataException>(() => EditorDirectImport.StageInput(root.FullName, item, staged));
+                Assert.Empty(Directory.GetFiles(staged));
+            }
+            Assert.True(File.ReadAllText(approved) == source, scenario);
+            Assert.Equal(digest, VciImportFileHashes.Digest(File.ReadAllBytes(approved)));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Fact]
     public void DirectRoutesUseExactGroupAndOrder()
     {

@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <PackageReference Include="System.ValueTuple" Version="4.6.2" GeneratePathProperty="true" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <ProjectReference Include="..\Deifinu.Contracts\Deifinu.Contracts.csproj" />
   </ItemGroup>
 

@@ -13,6 +13,7 @@ internal static class EditorTagImport
     private const string Suffix = ".hmi.yml";
     private const string LegacySuffix = ".tagtable.hmi.yml";
     private const string SimpleTags = "SimpleTags";
+    private static readonly string[] Bindings = ["Connection", "Address", "SymbolicAddress", "PlcTag"];
     private static readonly string[] Groups = [SimpleTags, "StructureTags", "ArrayTags"];
 
     public static EditorImportAssetSet Plan(
@@ -143,6 +144,18 @@ internal static class EditorTagImport
         edited.Kind == captured.Kind && edited.Name == captured.Name
         && CanonicalPath(edited.SourcePath) == CanonicalPath(captured.SourcePath);
 
+    public static YamlMappingNode RequireApprovedRows(VciSource source, string name)
+    {
+        var table = ReadTable(source);
+        if (source.Document?.Children.Count != 1
+            || VciSourceReader.Mapping(VciSourceReader.Mapping(source.Document, "TagTables"), name)
+                is not { Children.Count: 2 } definition
+            || VciSourceReader.Mapping(definition, SimpleTags) is not { Children.Count: > 0 } rows
+            || table.Name != name || table.Rows.Values.Any(row => !ValidChange(row, null)))
+            throw new InvalidDataException("The approved file does not describe the selected internal tag changes.");
+        return rows;
+    }
+
     public static IReadOnlyList<EditorImportVerificationDiagnostic> CompareFresh(
         VciImportAssetPlan plan,
         VciSource approved,
@@ -153,9 +166,7 @@ internal static class EditorTagImport
     {
         var stamp = plan.Edited;
         var expected = ReadTable(approved);
-        if (stamp.Name != expected.Name || expected.Rows.Count == 0
-            || expected.Rows.Values.Any(row => !ValidChange(row, null)))
-            throw new InvalidDataException("The approved file does not describe the selected internal tag changes.");
+        RequireApprovedRows(approved, stamp.Name);
         var diagnostics = new List<EditorImportVerificationDiagnostic>();
         var matches = Sources(fresh, device).Where(file =>
             Key(FileName(file.Path)).Equals(Key(stamp.Name), StringComparison.OrdinalIgnoreCase)
@@ -188,7 +199,7 @@ internal static class EditorTagImport
                 diagnostics.Add(Issue("fresh_tag_missing", $"The fresh tag table is missing '{row.Name}'.", row.Name));
                 continue;
             }
-            if (row.Name != read.Name || !IsInternal(read))
+            if (row.Name != read.Name || !ValidChange(read, null))
                 diagnostics.Add(Issue("fresh_tag_identity_changed", $"The fresh tag '{read.Name}' has a different identity.", row.Name));
             foreach (var (key, value) in row.Fields.Children)
             {
@@ -198,6 +209,11 @@ internal static class EditorTagImport
                     diagnostics.Add(Issue("fresh_tag_property_changed",
                         $"The fresh tag '{row.Name}' has a different {property} value.", row.Name, property));
             }
+            foreach (var key in read.Fields.Children.Keys.OfType<YamlScalarNode>())
+                if (key.Value is { } property && !Bindings.Contains(property)
+                    && ActualProperty(row.Fields, property) is null)
+                    diagnostics.Add(Issue("fresh_tag_property_changed",
+                        $"The fresh tag '{row.Name}' has an unexpected {property} value.", row.Name, property));
         }
         var knownNames = expected.Rows.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (backup is not null)
@@ -232,13 +248,13 @@ internal static class EditorTagImport
         var root = file.Document;
         if (VciSourceReader.Property(root, "TagTables") is { } wrapped)
         {
-            if (wrapped is not YamlMappingNode { Children.Count: 1 } tables
+            if (root!.Children.Count != 1 || wrapped is not YamlMappingNode { Children.Count: 1 } tables
                 || VciSourceReader.Mapping(tables, name) is not { } exact
                 || VciSourceReader.Property(exact, "ObjectType") is not YamlScalarNode { Value: "TagTable" or "HmiTagTable" })
                 throw new InvalidDataException($"'{file.Path}' does not contain one tag table whose name matches the file.");
             root = exact;
         }
-        if (root is null)
+        if (root is null || Bindings.Any(key => VciSourceReader.Property(root, key) is not null))
             throw new InvalidDataException($"Could not read the SIMATIC SD tag table '{file.Path}'.");
 
         var rows = new Dictionary<string, Tag>(StringComparer.OrdinalIgnoreCase);
@@ -283,18 +299,30 @@ internal static class EditorTagImport
     private static string FileName(string path) => CanonicalPath(path).Split('/')[^1][..^Suffix.Length];
     private static string Key(string value) => EditorImportAssets.CollisionKey(value);
 
-    private static bool SameRow(Tag? left, Tag? right) => left?.Name == right?.Name
-        && left?.Group == right?.Group && Equals(left?.Fields, right?.Fields);
+    private static bool SameRow(Tag? left, Tag? right)
+    {
+        if (left is null || right is null) return left == right;
+        if (left.Name != right.Name || left.Group != right.Group) return false;
+        if (Equals(left.Fields, right.Fields)) return true;
+        if (!IsInternal(left) || !IsInternal(right)) return false;
+        return SameFields(left.Fields, right.Fields) && SameFields(right.Fields, left.Fields);
+
+        static bool SameFields(YamlMappingNode a, YamlMappingNode b) => a.Children.All(pair =>
+            (pair.Key is YamlScalarNode { Value: { } key } && Bindings.Contains(key))
+            || (b.Children.TryGetValue(pair.Key, out var value) && Equals(value, pair.Value)));
+    }
 
     private static bool IsInternal(Tag row) => row.Group == SimpleTags
         && VciSourceReader.Property(row.Fields, "ObjectType") is YamlScalarNode { Value: "HmiSimpleTag" }
-        && new[] { "Connection", "Address", "SymbolicAddress", "PlcTag" }.All(key =>
+        && Bindings.All(key =>
             VciSourceReader.Property(row.Fields, key) is null or YamlScalarNode { Value: "" });
 
     private static bool ValidChange(Tag row, Tag? captured)
     {
         if (!IsInternal(row)
-            || row.Fields.Children.Any(pair => pair.Key is not YamlScalarNode || pair.Value is not YamlScalarNode)
+            || string.IsNullOrWhiteSpace(row.Name)
+            || row.Fields.Children.Any(pair => pair.Key is not YamlScalarNode key || string.IsNullOrWhiteSpace(key.Value)
+                || pair.Value is not YamlScalarNode)
             || (VciSourceReader.Property(row.Fields, "StartValue") is not null
                 && VciSourceReader.Property(row.Fields, "InitialValue") is not null))
             return false;
@@ -328,6 +356,7 @@ internal static class EditorTagImport
 
     private static bool SameProperty(string property, YamlNode expected, YamlNode? read, YamlMappingNode fields) =>
         Equals(expected, read)
+        || (Bindings.Contains(property) && expected is YamlScalarNode { Value: "" } && read is null)
         || (property is "InitialValue" or "StartValue"
             && VciSourceReader.Property(fields, "DataType") is YamlScalarNode { Value: "Bool" }
             && expected is YamlScalarNode expectedValue && read is YamlScalarNode readValue

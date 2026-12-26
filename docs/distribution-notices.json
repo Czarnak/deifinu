@@ -1705,6 +1705,9 @@
         ],
         "cli": [
           "YamlDotNet.dll"
+        ],
+        "worker": [
+          "YamlDotNet.dll"
         ]
       },
       "texts": [

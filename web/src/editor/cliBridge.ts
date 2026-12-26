@@ -10,7 +10,7 @@ import {
   ProjectScreenError, completeProjectScreenChange, prepareProjectScreenChange,
   type PreparedScreenChange, type ProjectScreenCommand, type ProjectScreenInventory,
 } from "./projectScreenLifecycle";
-import { verifyScreenImport, type ScreenVerificationFiles } from "./verifyScreenImport";
+import { verifyScreenRequest } from "./verifyScreenImport";
 
 export function describeItemTypeJson(type: string): string {
   const item = getItemDescription(type);
@@ -153,10 +153,7 @@ export function editProjectContent(request: ProjectContentRequest) {
 }
 
 export function verifyScreenJson(input: string): string {
-  const { expected, actual } = JSON.parse(input) as {
-    expected: ScreenVerificationFiles; actual: ScreenVerificationFiles | null;
-  };
-  return JSON.stringify(verifyScreenImport(expected, actual));
+  return verifyScreenRequest(input);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

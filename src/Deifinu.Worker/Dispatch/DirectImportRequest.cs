@@ -2,13 +2,18 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
 
 namespace Deifinu.Worker.Dispatch;
 
 internal sealed class DirectImportBeginParams
 {
+    public Guid ImportId { get; set; }
     public int ProcessId { get; set; }
     public string ProjectPath { get; set; } = "";
     public string Device { get; set; } = "";
@@ -22,6 +27,14 @@ internal sealed class DirectImportItemParams : DirectImportTarget
     public Guid ImportId { get; set; }
     public string SourceFolder { get; set; } = "";
     public string WorkFolder { get; set; } = "";
+    public WorkFolderFile[] Files { get; set; } = [];
+    public Guid Receipt { get; set; }
+}
+
+internal sealed class DirectImportPreflightParams
+{
+    public Guid ImportId { get; set; }
+    public DirectImportItemParams[] Items { get; set; } = [];
 }
 
 internal sealed class DirectImportEndParams
@@ -121,6 +134,7 @@ internal static class DirectImportRequest
 
     public static string RequireChild(string root, string path)
     {
+        if (string.IsNullOrWhiteSpace(path)) throw Invalid("An import item folder is required.");
         var folder = OrdinaryDirectory(path);
         if (!folder.StartsWith(root.TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
         {
@@ -148,27 +162,68 @@ internal static class DirectImportRequest
             throw Invalid($"Only the files that belong to '{target.Name}' may be present in its native import folder.");
         }
 
-        var content = File.ReadLines(Path.Combine(source, target.MainFile))
-            .Where(line => !string.IsNullOrWhiteSpace(line) && !line.TrimStart().StartsWith("#", StringComparison.Ordinal))
-            .ToArray();
-        var roots = content.Where(line => !char.IsWhiteSpace(line[0])).ToArray();
+        var path = Path.Combine(source, target.MainFile);
         if (target.Kind == "tagTable")
         {
-            if (!roots.SequenceEqual(new[] { "SimpleTags:" })
-                || content.Any(line => line.TrimStart().StartsWith("Connection:", StringComparison.Ordinal)))
-            {
-                throw Invalid("Direct tag import requires native SimpleTags YAML containing internal tags only.");
-            }
-
+            CheckNativeRows(path);
             return;
         }
 
+        var content = File.ReadLines(path)
+            .Where(line => !string.IsNullOrWhiteSpace(line) && !line.TrimStart().StartsWith("#", StringComparison.Ordinal))
+            .ToArray();
+        var roots = content.Where(line => !char.IsWhiteSpace(line[0])).ToArray();
         var root = target.Kind == "screen" ? "Screens:" : "ScriptModules:";
         var children = content.Where(line => line.Length > 2 && line.StartsWith("  ", StringComparison.Ordinal)
             && !char.IsWhiteSpace(line[2])).ToArray();
         if (!roots.SequenceEqual(new[] { root }) || children.Length != 1 || !MatchesName(children[0].Trim(), target.Name))
         {
             throw Invalid($"The import source must declare exactly '{target.Name}'.");
+        }
+    }
+
+    // A native payload is a single, shallow mapping. Only a field inside a row can bind a tag.
+    // Consume this exact grammar without resolving aliases or constructing a recursive YAML tree.
+    private static void CheckNativeRows(string path)
+    {
+        const string message = "Direct tag import requires native SimpleTags YAML containing internal tags only.";
+        try
+        {
+            using var reader = new StreamReader(path, new UTF8Encoding(false, true));
+            var parser = new Parser(reader);
+            parser.Consume<StreamStart>();
+            parser.Consume<DocumentStart>();
+            parser.Consume<MappingStart>();
+            if (parser.Consume<Scalar>().Value != "SimpleTags") throw Invalid(message);
+            parser.Consume<MappingStart>();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (parser.TryConsume<Scalar>(out var tag))
+            {
+                if (string.IsNullOrWhiteSpace(tag.Value) || !names.Add(tag.Value.Normalize())) throw Invalid(message);
+                parser.Consume<MappingStart>();
+                var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+                while (parser.TryConsume<Scalar>(out var field))
+                {
+                    var value = parser.Consume<Scalar>().Value;
+                    if (string.IsNullOrWhiteSpace(field.Value) || fields.ContainsKey(field.Value)
+                        || (field.Value is "Connection" or "Address" or "SymbolicAddress" or "PlcTag" && value.Length != 0))
+                        throw Invalid(message);
+                    fields.Add(field.Value, value);
+                }
+                parser.Consume<MappingEnd>();
+                if (!fields.TryGetValue("ObjectType", out var type) || type != "HmiSimpleTag"
+                    || (fields.ContainsKey("StartValue") && fields.ContainsKey("InitialValue")))
+                    throw Invalid(message);
+            }
+            if (names.Count == 0) throw Invalid(message);
+            parser.Consume<MappingEnd>();
+            parser.Consume<MappingEnd>();
+            parser.Consume<DocumentEnd>();
+            parser.Consume<StreamEnd>();
+        }
+        catch (Exception exception) when (exception is YamlException or DecoderFallbackException)
+        {
+            throw Invalid(message);
         }
     }
 
@@ -202,7 +257,7 @@ internal static class DirectImportRequest
             }
         }
 
-        return directory.FullName;
+        return directory.FullName.TrimEnd('\\', '/');
     }
 
     private static bool Contains(string root, string path) =>

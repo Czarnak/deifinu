@@ -315,6 +315,15 @@ export function validateExpectedScreen(expected: ScreenVerificationFiles): Scree
   return { ...(screen === undefined ? {} : { screen }), equal: !differences.length, differences };
 }
 
+export function verifyScreenRequest(input: string): string {
+  const { expected, actual, expectedOnly } = JSON.parse(input) as {
+    expected: ScreenVerificationFiles; actual?: ScreenVerificationFiles | null; expectedOnly?: boolean;
+  };
+  return JSON.stringify(expectedOnly === true
+    ? validateExpectedScreen(expected)
+    : verifyScreenImport(expected, actual ?? null));
+}
+
 export function verifyScreenImport(expected: ScreenVerificationFiles, actual: ScreenVerificationFiles | null): ScreenVerificationResult {
   const differences: ScreenVerificationDifference[] = [];
   const before = canonical(expected, "expected", differences);

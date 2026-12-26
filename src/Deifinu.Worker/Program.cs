@@ -45,6 +45,8 @@ internal static class Program
                 ),
             ["hmi.import.begin"] = (request, context) =>
                 session.BeginDirectImport(ProtocolJson.ReadParams<DirectImportBeginParams>(request), context),
+            ["hmi.import.preflight"] = (request, context) =>
+                session.PreflightDirectImport(ProtocolJson.ReadParams<DirectImportPreflightParams>(request), context),
             ["hmi.import.item"] = (request, context) =>
                 session.ImportItem(ProtocolJson.ReadParams<DirectImportItemParams>(request), context),
             ["hmi.import.end"] = (request, _) =>

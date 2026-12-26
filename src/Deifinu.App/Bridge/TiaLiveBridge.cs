@@ -44,6 +44,11 @@ internal sealed partial class TiaLiveBridge(
             () =>
             {
                 var processId = RequireProcessId(RequireParams(request.Params));
+                lock (_gate)
+                {
+                    if (_importRequiresReconciliation)
+                        throw Invalid(UncertainImport);
+                }
                 var projectPath = Wait(LiveTia.OpenProjectAsync(_client, processId));
                 var attached = Wait(LiveTia.AttachAsync(_client, processId, projectPath));
                 if (!_client.IsAttachedTo(attached.WorkerAttachmentId))
@@ -379,6 +384,8 @@ internal sealed partial class TiaLiveBridge(
     {
         _offlineWorkspaceId = vci.ReleaseLiveAttachment() ?? _offlineWorkspaceId;
         _attached = null;
+        if (state == TiaAttachmentState.Disconnected)
+            _importRequiresReconciliation = false;
         _attachment = Guid.Empty;
         SetAttachmentState(state);
     }
@@ -435,6 +442,8 @@ internal sealed partial class TiaLiveBridge(
             {
                 throw LostAttachment();
             }
+            if (_importRequiresReconciliation)
+                throw Invalid(UncertainImport);
             return (_attached ?? throw Invalid(DesktopText.Get("TiaAttachFirst")), _attachment);
         }
     }

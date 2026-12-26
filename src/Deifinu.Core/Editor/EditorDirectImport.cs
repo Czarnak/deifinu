@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Deifinu.Contracts.Worker;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Vci.ImportPlanning;
 using YamlDotNet.RepresentationModel;
@@ -52,12 +53,13 @@ internal static class EditorDirectImport
         }
     }
 
-    public static void StageInput(string handoff, EditorDirectImportItem item, string folder)
+    public static WorkFolderFile[] StageInput(string handoff, EditorDirectImportItem item, string folder)
     {
+        var files = new List<WorkFolderFile>();
         foreach (var file in item.Files.Where(file => file.Sha256 is not null))
         {
             var input = EditorProjectPaths.Resolve(handoff, $"approved/{file.Path}");
-            var bytes = File.ReadAllBytes(input);
+            var bytes = EditorImportComparison.ReadFile(input, required: true)!;
             if (!string.Equals(file.Sha256, VciImportFileHashes.Digest(bytes), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"The approved file '{file.Path}' changed before import.");
             var output = EditorProjectPaths.Resolve(folder, Path.GetFileName(file.Path));
@@ -65,29 +67,41 @@ internal static class EditorDirectImport
                 bytes = NativeTagPayload(item, bytes);
             using var stream = File.Open(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             stream.Write(bytes);
+            files.Add(new()
+            {
+                Path = Path.GetFileName(output),
+                Bytes = bytes.Length,
+                Sha256 = VciImportFileHashes.Digest(bytes),
+            });
         }
+        return files.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray();
     }
 
     public static void StageReadback(
         EditorDirectImportItem item,
         string folder,
         string export,
-        IReadOnlyList<string> files
+        IReadOnlyList<WorkFolderFile> files
     )
     {
         var itemFolder = item.SourcePath[..item.SourcePath.LastIndexOf('/')];
         var names = item.Files.Select(file => Path.GetFileName(file.Path)).ToHashSet(StringComparer.Ordinal);
-        if (files.Count == 0
-            || files.Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count
-            || files.Any(file => !names.Contains(file))
+        if (Directory.Exists(export) || files.Count == 0
+            || files.Any(file => file is null || !names.Contains(file.Path))
+            || files.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count
             || Directory.EnumerateFileSystemEntries(folder).Count() != files.Count)
             throw new InvalidDataException($"TIA returned an unexpected package for '{item.Name}'.");
+        Directory.CreateDirectory(export);
         foreach (var file in files)
         {
-            var input = EditorProjectPaths.Resolve(folder, file);
-            var output = EditorProjectPaths.Resolve(export, $"{itemFolder}/{file}");
+            var input = EditorProjectPaths.Resolve(folder, file.Path);
+            var bytes = EditorImportComparison.ReadFile(input, required: true)!;
+            if (bytes.Length != file.Bytes || VciImportFileHashes.Digest(bytes) != file.Sha256)
+                throw new InvalidDataException($"The fresh export of '{file.Path}' changed before verification.");
+            var output = EditorProjectPaths.Resolve(export, $"{itemFolder}/{file.Path}");
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-            File.Move(input, output);
+            using var stream = File.Open(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.Write(bytes);
         }
     }
 
@@ -111,11 +125,9 @@ internal static class EditorDirectImport
     {
         var issues = new List<VciDiagnostic>();
         var source = new VciSourceReader().Read(bytes, item.SourcePath, issues);
-        var tables = VciSourceReader.Mapping(source.Document, "TagTables");
-        if (issues.Count > 0 || tables?.Children.Count != 1
-            || VciSourceReader.Mapping(tables, item.Name) is not { } table
-            || VciSourceReader.Mapping(table, "SimpleTags") is not { Children.Count: > 0 } rows)
+        if (issues.Count > 0)
             throw new InvalidDataException($"The approved tag rows for '{item.Name}' are missing or invalid.");
+        var rows = EditorTagImport.RequireApprovedRows(source, item.Name);
 
         using var buffer = new StringWriter(CultureInfo.InvariantCulture) { NewLine = "\n" };
         buffer.WriteLine("#Version: 2.0");
