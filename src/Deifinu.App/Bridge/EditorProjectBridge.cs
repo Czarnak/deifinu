@@ -18,7 +18,10 @@ public sealed record EditorDesktopOptions(
     Func<string?>? PickApprovedHandoff = null,
     Func<string?>? PickComparisonExport = null,
     Func<string?, Task<string?>>? VerifyDirectImportScreen = null
-);
+)
+{
+    internal TimeSpan LiveBatchTimeout { get; init; } = TimeSpan.FromSeconds(35);
+}
 
 public sealed record EditorImportReview(
     VciImportPlan Plan,
@@ -55,7 +58,7 @@ internal sealed partial class EditorProjectBridge : IDisposable
         || IsImportPlanMethod(method)
         || method is PickImportComparisonMethod or ReadImportComparisonMethod;
 
-    public RpcResponse Handle(RpcRequest request, TiaLiveBridge? tia = null)
+    public RpcResponse Handle(RpcRequest request, Func<Action?> reserveBatch, TiaLiveBridge? tia = null)
     {
         try
         {
@@ -70,7 +73,7 @@ internal sealed partial class EditorProjectBridge : IDisposable
                     ReloadMethod => new { Project = Reload(request) },
                     AcceptReloadMethod => new { Project = AcceptReload(request) },
                     CloseMethod => Close(request),
-                    SetLiveLinkMethod => SetLiveLink(request),
+                    SetLiveLinkMethod => SetLiveLink(request, reserveBatch),
                     LiveLinkResultMethod => CompleteLiveBatch(request),
                     PickImportTargetMethod => new { Target = PickImportTarget(request) },
                     ReviewImportMethod => new { Handoff = ReviewImport(request) },

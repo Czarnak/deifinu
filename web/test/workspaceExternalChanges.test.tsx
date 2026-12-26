@@ -5,6 +5,7 @@ import { webcrypto } from "node:crypto";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as bundle from "../src/bundle";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
 import type { ProjectScreenEditor } from "../src/components/ProjectScreenEditor";
 import { ProjectWorkspace } from "../src/components/ProjectWorkspace";
@@ -55,6 +56,7 @@ function desktopHost(disk: Map<string, string>) {
   return vi.fn().mockImplementation(async (method: string, params: {
     sessionId: string; path: string; changes: { path: string; base64: string }[];
   }) => {
+    if (method === "host.editor.setLiveLink") return { state: "on" };
     if (method === "host.editor.read") {
       return { base64: Buffer.from(sessions.get(params.sessionId)!.get(params.path)!).toString("base64") };
     }
@@ -133,14 +135,59 @@ describe("ProjectWorkspace concurrent edits", () => {
 
   async function settle(ready: () => boolean = () => true) {
     // Let asynchronous Web Crypto digests and the resulting React updates finish.
-    const deadline = Date.now() + 3000;
+    const deadline = performance.now() + 3000;
     do {
       await act(() => new Promise<void>(resolve => setTimeout(resolve, 1)));
       const close = [...host.querySelectorAll("button")].find(entry => entry.textContent.trim() === "Close project");
       if (close && !close.disabled && ready()) return;
-    } while (Date.now() < deadline);
+    } while (performance.now() < deadline);
     throw new Error("Workspace remained busy: " + host.textContent);
   }
+
+  it.each(["preview", "dirty acknowledgement"])("discards a live edit that expires during %s", async delay => {
+    let receive: ((value: unknown) => void) | undefined;
+    const subscribe = (method: string, listener: (value: unknown) => void) => {
+      if (method === "host.editor.liveBatch") receive = listener;
+      return () => { receive = undefined; };
+    };
+    act(() => root.render(<ProjectWorkspace transport={{ mode: "desktop", request, subscribe }} onBack={vi.fn()} />));
+    await click("Open project");
+    await click("Enable live link");
+    const now = Date.now;
+    const expiresAt = now() + 35_000;
+    const expire = () => {
+      vi.spyOn(Date, "now").mockImplementation(() => now() + 36_000);
+    };
+    if (delay === "preview") {
+      const read = bundle.readBundle;
+      vi.spyOn(bundle, "readBundle").mockImplementationOnce(async (...args) => {
+        const result = await read(...args);
+        expire();
+        return result;
+      });
+    } else {
+      const send = request.getMockImplementation()!;
+      request.mockImplementation(async (method: string, params: unknown) => {
+        const result: unknown = await send(method, params);
+        if (method === "host.editor.dirty") expire();
+        return result;
+      });
+    }
+    const batch = { screen: sourcePath, operations: [{ op: "moveItem", item: "B", left: 37 }] };
+    act(() => receive!({ id: "batch", sessionId: "session-0", dryRun: false, batch, expiresAt }));
+    await settle(() => request.mock.calls.some(([method]) => method === "host.editor.liveLinkResult"));
+    if (delay === "dirty acknowledgement") {
+      expect(request).toHaveBeenCalledWith("host.editor.dirty", { dirty: true });
+      expect(request).toHaveBeenCalledWith("host.editor.dirty", { dirty: false });
+    }
+    const replies = request.mock.calls.filter(([method]) => method === "host.editor.liveLinkResult");
+    expect(replies).toMatchObject([["host.editor.liveLinkResult", {
+      id: "batch", sessionId: "session-0",
+      result: { ok: false, diagnostics: [{ code: "live_request_expired" }] },
+    }]]);
+    expect(recovery.writeProjectRecovery).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("B=21");
+  });
 
   async function open(mode: "desktop" | "web", moveFirst = false) {
     act(() => root.render(<ProjectWorkspace transport={{ mode, request }} onBack={vi.fn()} />));

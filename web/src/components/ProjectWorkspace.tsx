@@ -31,7 +31,7 @@ import type { ScreenEditOperation } from "../editor/screenEdits";
 import { errorMessage } from "../errorMessage";
 import type { ScreenView } from "../generated/types";
 import type { BundleState } from "../store";
-import type { HostTransport } from "../transport";
+import { HostError, type HostTransport } from "../transport";
 import {
   AlertIcon, ArrowLeftIcon, CodeIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, SaveIcon, TagIcon, UndoIcon,
 } from "./Icons";
@@ -54,6 +54,11 @@ type ProjectRebase = Awaited<ReturnType<typeof rebaseProjectChanges>>;
 type ConflictChoices = ReadonlyMap<string, "local" | "external">;
 type LiveLinkState = "off" | "on" | "paused";
 type ReopenReason = "save" | "reload" | "close" | "reconcile";
+
+interface EditChecks {
+  beforeCommit?: (candidate: OpenedBundle) => Promise<void>;
+  checkDeadline?: () => void;
+}
 
 interface LiveBatch {
   id: string;
@@ -254,6 +259,11 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     const request = readLiveBatch(value);
     if (!request) return;
     const { id, sessionId, dryRun, batch, expiresAt } = request;
+    const checkDeadline = () => {
+      if (Date.now() >= expiresAt) {
+        throw new HostError("live_request_expired", "The editor did not finish planning this edit in time.");
+      }
+    };
     const reply = (result: object) => transport.request("host.editor.liveLinkResult", { id, sessionId, result });
     const fail = (code: string, message: string) => reply({
       ok: false, changed: [], hash: null, diagnostics: [{ severity: "error", code, message }],
@@ -268,19 +278,17 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     run(async () => {
       let result: object;
       try {
+        checkDeadline();
         if (await snapshot.reload?.()) {
           await fail("project_changed", "Wait for the editor to reload the changes on disk.");
           return;
         }
         const plan = await planLiveProjectEdit(snapshot, project.changes, bundle, batch);
         const ok = !plan.diagnostics.some(({ severity }) => severity === "error");
-        if (Date.now() >= expiresAt) {
-          await fail("live_request_expired", "The editor did not finish planning this edit in time.");
-          return;
-        }
+        checkDeadline();
         if (ok && !dryRun && plan.edits.length) {
           const selected = plan.selected === undefined ? project.selected : plan.selected;
-          await applyEdit(project, plan.edits, selected);
+          await applyEdit(project, plan.edits, selected, undefined, { checkDeadline });
           setMessage("Agent batch applied. Use Undo to undo the batch.");
         }
         result = { ok, hash: plan.hash, diagnostics: plan.diagnostics,
@@ -397,20 +405,23 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     selected: string | null,
     undo: readonly UndoEntry[],
     onPublished?: (preview: ProjectPreview) => void,
-    beforeCommit?: (candidate: OpenedBundle) => Promise<void>,
+    checks?: EditChecks,
   ): Promise<OpenProject> {
     const rendered = await preview(current.snapshot, changes);
     if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
     if (rendered.status !== "ready") throw new Error("The project preview is unavailable. Your changes are intact.");
-    await beforeCommit?.(rendered.bundle);
+    await checks?.beforeCommit?.(rendered.bundle);
+    checks?.checkDeadline?.();
     let draftId: string | null = null;
     if (changes.length > 0) {
       const reserveCloseWarning = current.draftId === null || current.cleanup?.dirty === true;
       if (reserveCloseWarning) await setNativeDirty(true);
       try {
+        const id = await recoveryId(current);
+        checks?.checkDeadline?.();
         const draft = await writeProjectRecovery(current.snapshot.recoveryKey, {
           versions: projectVersions(current.snapshot), changes,
-        }, await recoveryId(current));
+        }, id);
         draftId = draft.id;
       } catch (error) {
         if (current.draftId === null) await setNativeDirty(false);
@@ -429,12 +440,12 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   }
 
   async function applyEdit(current: OpenProject, edits: readonly ProjectChange[], selected = current.selected,
-    onPublished?: (preview: ProjectPreview) => void, beforeCommit?: (candidate: OpenedBundle) => Promise<void>): Promise<OpenProject> {
+    onPublished?: (preview: ProjectPreview) => void, checks?: EditChecks): Promise<OpenProject> {
     if (!edits.length) return current;
     const changes = await mergeProjectChanges(current.snapshot, current.changes, edits);
     const inverse = await invertProjectChanges(current.snapshot, current.changes, edits);
     const undo = [...current.undo.slice(-49), { changes: inverse, selected: current.selected }];
-    return publishChanges(current, changes, selected, undo, onPublished, beforeCommit);
+    return publishChanges(current, changes, selected, undo, onPublished, checks);
   }
 
   async function adoptSnapshot(accepted: OpenProject, notice: string): Promise<OpenProject | undefined> {
@@ -639,15 +650,16 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       if (await freshProject(current) !== current) throw new Error("Files changed on disk. Review them before retrying this action.");
       const before = current.preview.status === "ready" ? current.preview.bundle.scriptCatalog : undefined;
       const result = await planProjectGlobalScriptEdit(projectEntries(current.snapshot, current.changes), operation);
+      const beforeCommit = async () => {
+        if (await current.snapshot.checkFresh?.() || book.dirty().length) {
+          throw new Error("The project changed. Review the current scripts before retrying this action.");
+        }
+      };
       await applyEdit(current, result.edits, current.selected, (rendered) => {
         if (before && rendered.status === "ready" && operation.op !== "deleteGlobalScript") {
           recordAuthoredGlobalScript(current.snapshot.recoveryKey, result.sources, before, rendered.bundle.scriptCatalog, operation);
         }
-      }, async () => {
-        if (await current.snapshot.checkFresh?.() || book.dirty().length) {
-          throw new Error("The project changed. Review the current scripts before retrying this action.");
-        }
-      });
+      }, { beforeCommit });
       done(result.diagnostics);
     });
   }
@@ -719,14 +731,15 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       }
       book.assertCreateAvailable(submitted);
       const plan = await planSubmission(base, bundle, submitted, replacement);
-      const updated = await applyEdit(base, plan.changes, base.selected, undefined, async candidate => {
+      const beforeCommit = async (candidate: OpenedBundle) => {
         plan.validatePreview?.(candidate);
         // Planning and rebuilding the preview can outlive the version checked at Ctrl+Enter.
         if (await base.snapshot.checkFresh?.()) {
           throw new Error("The project changed while checking this edit. Your draft is intact. Retry to review the changes.");
         }
         book.assertCreateAvailable(submitted);
-      });
+      };
+      const updated = await applyEdit(base, plan.changes, base.selected, undefined, { beforeCommit });
       if (updated.preview.status !== "ready") throw new Error("The project could not be read.");
       const accepted = book.accept(submitted, plan.published(updated.preview.bundle), plan.message);
       if (submitted.target.kind === "new") {
