@@ -65,6 +65,48 @@ public sealed class NativeRdfCaptureLookupTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void ListMappingAndCaptureShareOneGraphicLookupPerExport()
+    {
+        var graphics = new CountedList<GraphicsIndexEntry>(
+            [new("Tile1", 1, "graphics/1.png", "png", 1, 1, 1, new string('a', 64))]
+        );
+        var device = new RdfDeviceIdentity("fixture", null, null, GraphicCollectionId: 8);
+        var snapshot = new RdfSnapshot(device, [], Lists:
+        [
+            new(417, 1, "State1", RdfListKind.Text, RdfListMode.Value,
+                [new(Value: 0, Text: new Dictionary<string, string> { ["en-US"] = "Ready" })]),
+            new(418, 2, "Tiles", RdfListKind.Graphic, RdfListMode.Value,
+                [new(Value: 0, GraphicId: 1, GraphicCollectionId: 8)]),
+        ]);
+        var root = Entry("Gauge");
+        foreach (var blocked in new[] { false, true })
+        {
+            GraphicsIndexDiagnostic[] issues = blocked ? [new("invalid-graphic", "Rejected.", 1, "Tile1")] : [];
+            var export = new CompiledGraphicsExport(
+                new(new("compiled", null, null, null), graphics, issues),
+                [],
+                new(1, 1, 0, 0, issues.Length) { SavedContentId = "fixture" }
+            );
+            var attached = NativeRdfLists.Attach(export, device, new(snapshot, []), default);
+            Assert.Equal(!blocked, attached.Lists!.GraphicLists.ContainsKey("Tiles"));
+            var evidence = new List<FaceplateDependencyEvidence>();
+            var diagnostics = new List<FaceplateDiagnostic>();
+            NativeRdfFaceplateCapture.CheckDependencies([root], attached, new(default), diagnostics, evidence);
+            if (blocked)
+            {
+                Assert.Empty(evidence);
+                Assert.Equal("required-faceplate-dependency", Assert.Single(diagnostics).Code);
+            }
+            else
+            {
+                Assert.Single(evidence);
+                Assert.Empty(diagnostics);
+            }
+            Assert.Equal(blocked ? 2 : 1, graphics.Scans);
+        }
+    }
+
+    [Fact]
     public void SharedChildrenVersionsAndFailuresAreIsolatedByRoot()
     {
         var child = Entry("Child", version: "1.1");

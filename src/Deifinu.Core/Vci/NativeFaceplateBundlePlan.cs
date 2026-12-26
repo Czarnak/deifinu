@@ -97,7 +97,7 @@ internal sealed class NativeFaceplateBundlePlan(Func<string, FaceplateResolution
         return new(
             export.Report.SavedContentId ?? throw new InvalidDataException("A Saved identity is required."),
             export.Lists,
-            export.Index,
+            export.GraphicLookup,
             completeKinds
         );
     }

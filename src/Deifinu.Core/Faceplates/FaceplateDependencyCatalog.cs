@@ -15,7 +15,7 @@ internal sealed record FaceplateDependencyDefinition(
 internal sealed class FaceplateDependencyResources(
     string snapshot,
     CompiledListIndex? lists,
-    GraphicsIndex? graphics,
+    CompiledGraphicLookup? graphics,
     IReadOnlySet<FaceplateDependencyKind>? completeKinds
 )
 {
@@ -24,11 +24,11 @@ internal sealed class FaceplateDependencyResources(
             ? snapshot
             : throw new ArgumentException("A Saved snapshot identity is required.", nameof(snapshot));
     public CompiledListIndex? Lists { get; } = lists;
-    public GraphicsIndex? Graphics { get; } = graphics;
+    public GraphicsIndex? Graphics { get; } = graphics?.Index;
     public IReadOnlySet<FaceplateDependencyKind>? CompleteKinds { get; } = completeKinds;
     public CompiledListLookup ListLookup { get; } = new(lists);
     public IReadOnlyDictionary<string, GraphicsIndexEntry> GraphicKeys { get; } =
-        (graphics?.ResolveKeys() ?? []).AsReadOnly();
+        graphics?.Keys ?? new Dictionary<string, GraphicsIndexEntry>().AsReadOnly();
 }
 
 /// <summary>Fingerprints the definitions and proofs selected by one traversal.</summary>
@@ -51,7 +51,11 @@ internal sealed class FaceplateDependencyCatalog(
         IReadOnlyList<FaceplateDependencyDefinition>? nested = null,
         IReadOnlySet<FaceplateDependencyKind>? completeKinds = null,
         IReadOnlyDictionary<string, FaceplateDependencyProof>? verifiedDefinitions = null
-    ) : this(new FaceplateDependencyResources(snapshot, lists, graphics, completeKinds), nested, verifiedDefinitions) { }
+    ) : this(
+        new FaceplateDependencyResources(snapshot, lists, graphics is null ? null : new(graphics), completeKinds),
+        nested,
+        verifiedDefinitions
+    ) { }
 
     public string Snapshot => resources.Snapshot;
 
