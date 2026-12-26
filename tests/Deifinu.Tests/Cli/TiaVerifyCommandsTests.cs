@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -38,7 +39,13 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         var (handoff, fresh) = CreatePlan();
         Write(fresh, SourcePath, Screen);
 
+        // Content and paths establish equality. Project identity is verified by the live session.
+        using var activity = new Activity("CLI verification").Start();
         using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 0);
+        Assert.Equal(
+            ["deifinu.import.plan.read", "deifinu.import.plan.parse", "deifinu.import.plan.index", "deifinu.import.fresh.read"],
+            activity.Events.Select(e => e.Name).Where(name => name.StartsWith("deifinu.import.", StringComparison.Ordinal))
+        );
 
         Assert.True(
             report
@@ -204,7 +211,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     }
 
     [Fact]
-    public void CachedComparisonRejectsReplacedPlanAndPackageEvenWithTheSameDeclaredId()
+    public async Task CachedComparisonRejectsReplacedPlanAndPackageEvenWithTheSameDeclaredId()
     {
         var (handoff, fresh) = CreatePlan();
         Write(fresh, SourcePath, Screen);
@@ -213,6 +220,14 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         var originalDigest = VciImportFileHashes.Digest(bytes);
         var original = EditorImportComparison.ReadHandoff(handoff, fresh, originalDigest);
         Assert.Equal(Screen, original.ReadScreen(SourcePath).Expected?.Source);
+        var receipt = new EditorImportApprovalReceipt(original.PlanId, originalDigest);
+        var wrongId = receipt with { PlanId = new string('0', 64) };
+        var mismatch = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            EditorImportComparison.DirectHandoff.PreflightAsync(handoff, wrongId,
+                (_, _) => throw new InvalidOperationException("The comparator must not run for a different plan.")));
+        Assert.Equal("The selected handoff is not the approved import plan.", mismatch.Message);
+        var direct = await EditorImportComparison.DirectHandoff.PreflightAsync(handoff, receipt, CheckScreen);
+        Assert.Equal(Screen, direct.ReadExport(fresh).ReadScreen(SourcePath).Actual?.Source);
 
         var replacement = Screen.Replace("Width: 90", "Width: 95", StringComparison.Ordinal);
         var plan = JsonNode.Parse(bytes)!;
@@ -226,10 +241,66 @@ public sealed class TiaVerifyCommandsTests : IDisposable
             EditorImportComparison.ReadHandoff(handoff, fresh, originalDigest)
         );
         Assert.Contains("The selected approved import plan has changed", error.Message);
+        Assert.Equal(error.Message, Assert.Throws<InvalidDataException>(() => direct.ReadExport(fresh)).Message);
+        var stale = await Assert.ThrowsAsync<InvalidDataException>(() => direct.RecheckAsync(handoff, SourcePath));
+        Assert.Equal(error.Message, stale.Message);
 
         var manuallySelected = EditorImportComparison.ReadHandoff(handoff, fresh);
         Assert.Equal(original.PlanId, manuallySelected.PlanId);
         Assert.Equal(replacement, manuallySelected.ReadScreen(SourcePath).Expected?.Source);
+        Write(fresh, SourcePath, replacement);
+        var updated = receipt with { PlanDigest = VciImportFileHashes.Digest(File.ReadAllBytes(path)) };
+        var next = await EditorImportComparison.DirectHandoff.PreflightAsync(handoff, updated, CheckScreen);
+        var pair = next.ReadExport(fresh).ReadScreen(SourcePath);
+        Assert.Equal(replacement, pair.Expected?.Source);
+        Assert.Equal(replacement, pair.Actual?.Source);
+        using var verified = Run(new(handoff, TargetExport: fresh), expectedExit: 0);
+        Assert.Equal(original.PlanId, verified.RootElement.GetProperty("hash").GetString());
+
+        static Task CheckScreen(string name, EditorImportVerificationFiles files)
+        {
+            Assert.Equal("Test", name);
+            Assert.Equal("Test", files.SourceStem);
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task ADirectRunRereadsFreshFilesAndReleasesHandlesEvenOnFailure()
+    {
+        var (handoff, fresh) = CreatePlan();
+        var planPath = Path.Combine(handoff, "plan.json");
+        var bytes = File.ReadAllBytes(planPath);
+        using var plan = JsonDocument.Parse(bytes);
+        var receipt = new EditorImportApprovalReceipt(
+            plan.RootElement.GetProperty("planId").GetString()!, VciImportFileHashes.Digest(bytes)
+        );
+        var direct = await EditorImportComparison.DirectHandoff.PreflightAsync(handoff, receipt, (_, _) => Task.CompletedTask);
+        await Assert.ThrowsAsync<InvalidDataException>(() => direct.RecheckAsync(handoff, SourcePath.ToLowerInvariant()));
+        Assert.Throws<InvalidDataException>(() => direct.ReadExport(Path.Combine(handoff, "approved")));
+
+        var file = Write(fresh, SourcePath, Screen);
+        var other = Write(fresh, Device + "/Screens/Other/Test.screen.hmi.yml", Screen);
+        var ambiguous = direct.ReadExport(fresh).ReadScreen(SourcePath);
+        Assert.Equal("fresh_screen_ambiguous", Assert.Single(ambiguous.Diagnostics).Code);
+        File.Delete(other);
+        var first = direct.ReadExport(fresh);
+        var changed = Screen.Replace("Width: 90", "Width: 95", StringComparison.Ordinal);
+        File.WriteAllText(file, changed);
+        var second = direct.ReadExport(fresh);
+        Assert.Equal(Screen, first.ReadScreen(SourcePath).Actual?.Source);
+        var latest = second.ReadScreen(SourcePath);
+        Assert.Equal(changed, latest.Actual?.Source);
+        Assert.Empty(latest.Diagnostics);
+        Assert.Single(ambiguous.Diagnostics);
+
+        var approved = Path.Combine(handoff, "approved", SourcePath);
+        File.AppendAllText(approved, "\n# changed");
+        await Assert.ThrowsAsync<InvalidDataException>(() => direct.RecheckAsync(handoff, SourcePath));
+        foreach (var path in new[] { file, approved, planPath })
+        {
+            using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
     }
 
     [Fact]

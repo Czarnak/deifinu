@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -108,36 +109,44 @@ internal sealed class EditorImportComparison
     };
 
     private readonly string _approved;
-    private readonly Dictionary<string, VciImportScreenStamp> _stamps;
-    private readonly Dictionary<string, VciImportAssetPlan> _assets;
+    private readonly PlanIndex _index;
     private readonly string _device;
     private readonly VciWorkspace _fresh;
     private readonly ILookup<string, VciScreenPackage> _byPath;
     private readonly ILookup<string, VciScreenPackage> _byName;
 
-    private EditorImportComparison(string approved, VciImportPlan plan, VciWorkspace fresh)
+    private sealed class PlanIndex
     {
-        _approved = approved;
-        _fresh = fresh;
-        _device = plan.DevicePath;
-        PlanId = plan.PlanId;
-        _assets = (plan.Assets ?? []).ToDictionary(row => row.Edited.SourcePath, StringComparer.Ordinal);
-        Assets = _assets.Values.Select(row =>
-            new EditorImportComparisonAsset(row.Edited.Name, row.Edited.SourcePath, row.Edited.Kind)
-        ).ToArray();
-        Screens = plan
-            .Screens.Select(row => new EditorImportComparisonScreen(
-                row.Edited.Name,
-                row.Edited.SourcePath
-            ))
-            .ToArray();
-        _stamps = plan.Screens.ToDictionary(
-            row => row.Edited.SourcePath,
-            row => row.Edited,
-            StringComparer.Ordinal
-        );
-        var inDevice = fresh
-            .Screens.Where(package => package.DevicePath == plan.DevicePath)
+        public PlanIndex(VciImportPlan plan)
+        {
+            Plan = plan;
+            AssetsByPath = (plan.Assets ?? []).ToDictionary(row => row.Edited.SourcePath, StringComparer.Ordinal);
+            ScreensByPath = plan.Screens.ToDictionary(row => row.Edited.SourcePath, StringComparer.Ordinal);
+            Activity.Current?.AddEvent(new("deifinu.import.plan.index"));
+            Assets = (plan.Assets ?? []).Select(row =>
+                new EditorImportComparisonAsset(row.Edited.Name, row.Edited.SourcePath, row.Edited.Kind)
+            ).ToArray();
+            Screens = plan.Screens.Select(row =>
+                new EditorImportComparisonScreen(row.Edited.Name, row.Edited.SourcePath)
+            ).ToArray();
+        }
+
+        public VciImportPlan Plan { get; }
+        public IReadOnlyDictionary<string, VciImportAssetPlan> AssetsByPath { get; }
+        public IReadOnlyDictionary<string, VciImportScreenPlan> ScreensByPath { get; }
+        public IReadOnlyList<EditorImportComparisonScreen> Screens { get; }
+        public IReadOnlyList<EditorImportComparisonAsset> Assets { get; }
+    }
+
+    private EditorImportComparison(string handoff, PlanIndex index, string actualRoot)
+    {
+        _approved = EditorProjectPaths.Resolve(handoff, "approved");
+        _index = index;
+        _device = index.Plan.DevicePath;
+        _fresh = VciWorkspaceReader.Read(actualRoot);
+        Activity.Current?.AddEvent(new("deifinu.import.fresh.read"));
+        var inDevice = _fresh
+            .Screens.Where(package => package.DevicePath == _device)
             .ToArray();
         _byPath = inDevice.ToLookup(package => package.Screen.Path, StringComparer.Ordinal);
         _byName = inDevice.ToLookup(
@@ -152,54 +161,104 @@ internal sealed class EditorImportComparison
         );
     }
 
-    public string PlanId { get; }
+    public string PlanId => _index.Plan.PlanId;
+    public IReadOnlyList<EditorImportComparisonScreen> Screens => _index.Screens;
+    public IReadOnlyList<EditorImportComparisonAsset> Assets => _index.Assets;
 
-    public IReadOnlyList<EditorImportComparisonScreen> Screens { get; }
-    public IReadOnlyList<EditorImportComparisonAsset> Assets { get; }
-
-    public static VciImportPlan ReadApprovedPlan(string handoff, EditorImportApprovalReceipt receipt)
+    /// <summary>One direct import. Only approved metadata survives between item checks.</summary>
+    internal sealed class DirectHandoff
     {
-        var plan = ReadPlan(EditorProjectPaths.Resolve(handoff, "plan.json"), receipt.PlanDigest);
-        if (plan.PlanId != receipt.PlanId)
-            throw new InvalidDataException("The selected handoff is not the approved import plan.");
-        return plan;
-    }
+        private readonly string _handoff;
+        private readonly string _digest;
+        private readonly PlanIndex _index;
 
-    /// <summary>Validate the complete approved input and backup before allowing the first write.</summary>
-    public static async Task ValidateDirectHandoffAsync(
-        string handoff,
-        EditorImportApprovalReceipt receipt,
-        Func<string, EditorImportVerificationFiles, Task>? validateScreen = null,
-        string? onlyPath = null
-    )
-    {
-        var plan = ReadApprovedPlan(handoff, receipt);
-        var approved = EditorProjectPaths.Resolve(handoff, "approved");
-        var backup = EditorProjectPaths.Resolve(handoff, "backup");
-        foreach (var asset in plan.Assets ?? [])
+        private DirectHandoff(string handoff, EditorImportApprovalReceipt receipt)
         {
-            if (onlyPath is not null && onlyPath != asset.Edited.SourcePath) continue;
-            var files = ReadAssetFiles(approved, asset.Edited);
-            if (asset.Edited.Kind == EditorTagImport.Kind)
-                EditorTagImport.RequireApprovedRows(files[0], asset.Edited.Name);
-            else if (!EditorImportAssets.SameIdentity(
-                EditorImportAssets.ReadScript(new(files[0], files[1])).Stamp, asset.Edited))
-                throw new InvalidDataException("The script does not match the approved handoff.");
-            if (asset.Target is not null) ReadAssetFiles(backup, asset.Target);
+            _handoff = EditorProjectPaths.FullPath(handoff);
+            _digest = receipt.PlanDigest;
+            var plan = ReadPlan(EditorProjectPaths.Resolve(_handoff, "plan.json"), _digest);
+            if (plan.PlanId != receipt.PlanId)
+                throw new InvalidDataException("The selected handoff is not the approved import plan.");
+            _index = new(plan);
         }
-        foreach (var screen in plan.Screens)
+
+        public static async Task<DirectHandoff> PreflightAsync(
+            string handoff,
+            EditorImportApprovalReceipt receipt,
+            Func<string, EditorImportVerificationFiles, Task> validateScreen
+        )
         {
-            if (onlyPath is not null && onlyPath != screen.Edited.SourcePath) continue;
-            var expected = ReadApproved(approved, screen.Edited);
-            // A readback of the same size must be comparable.
-            RequirePairSize(expected, expected);
-            if (screen.Target is not null) ReadApproved(backup, screen.Target);
-            if (validateScreen is not null)
-                await validateScreen(screen.Edited.Name, expected).ConfigureAwait(false);
+            var input = new DirectHandoff(handoff, receipt);
+            await input.ValidatePackagesAsync(input._handoff, null, validateScreen).ConfigureAwait(false);
+            // The external comparator yields control. Check the original digest again before staging.
+            input.RequireUnchanged(input._handoff);
+            return input;
         }
-        // The external comparator yields control. Check the original digest again before staging.
-        if (validateScreen is not null)
-            ReadPlanBytes(EditorProjectPaths.Resolve(handoff, "plan.json"), receipt.PlanDigest);
+
+        public Task RecheckAsync(string handoff, string? onlyPath = null)
+        {
+            RequireUnchanged(handoff);
+            return ValidatePackagesAsync(handoff, onlyPath, null);
+        }
+
+        public EditorImportComparison ReadExport(string exportPath)
+        {
+            var root = SeparateExport(_handoff, exportPath);
+            RequireUnchanged(_handoff);
+            return new(_handoff, _index, root);
+        }
+
+        private void RequireUnchanged(string handoff) =>
+            ReadPlanBytes(EditorProjectPaths.Resolve(handoff, "plan.json"), _digest);
+
+        private async Task ValidatePackagesAsync(
+            string handoff,
+            string? onlyPath,
+            Func<string, EditorImportVerificationFiles, Task>? validateScreen
+        )
+        {
+            var approved = EditorProjectPaths.Resolve(handoff, "approved");
+            var backup = EditorProjectPaths.Resolve(handoff, "backup");
+            if (onlyPath is not null)
+            {
+                if (_index.AssetsByPath.TryGetValue(onlyPath, out var asset))
+                    CheckAsset(asset);
+                else if (_index.ScreensByPath.TryGetValue(onlyPath, out var screen))
+                    CheckScreen(screen);
+                else
+                    throw new InvalidDataException("Choose an item from the approved plan.");
+                return;
+            }
+
+            foreach (var asset in _index.Plan.Assets ?? [])
+                CheckAsset(asset);
+            foreach (var screen in _index.Plan.Screens)
+            {
+                var expected = CheckScreen(screen);
+                if (validateScreen is not null)
+                    await validateScreen(screen.Edited.Name, expected).ConfigureAwait(false);
+            }
+
+            void CheckAsset(VciImportAssetPlan asset)
+            {
+                var files = ReadAssetFiles(approved, asset.Edited);
+                if (asset.Edited.Kind == EditorTagImport.Kind)
+                    EditorTagImport.RequireApprovedRows(files[0], asset.Edited.Name);
+                else if (!EditorImportAssets.SameIdentity(
+                    EditorImportAssets.ReadScript(new(files[0], files[1])).Stamp, asset.Edited))
+                    throw new InvalidDataException("The script does not match the approved handoff.");
+                if (asset.Target is not null) ReadAssetFiles(backup, asset.Target);
+            }
+
+            EditorImportVerificationFiles CheckScreen(VciImportScreenPlan screen)
+            {
+                var expected = ReadApproved(approved, screen.Edited);
+                // A readback of the same size must be comparable.
+                RequirePairSize(expected, expected);
+                if (screen.Target is not null) ReadApproved(backup, screen.Target);
+                return expected;
+            }
+        }
     }
 
     public static EditorImportComparison ReadHandoff(
@@ -209,6 +268,13 @@ internal sealed class EditorImportComparison
     )
     {
         var handoff = EditorProjectPaths.FullPath(path);
+        var actualRoot = SeparateExport(handoff, exportPath);
+        var plan = ReadPlan(EditorProjectPaths.Resolve(handoff, "plan.json"), approvedPlanDigest);
+        return new(handoff, new(plan), actualRoot);
+    }
+
+    private static string SeparateExport(string handoff, string exportPath)
+    {
         var actualRoot = EditorProjectPaths.FullPath(exportPath);
         if (
             handoff.Equals(actualRoot, StringComparison.OrdinalIgnoreCase)
@@ -219,18 +285,16 @@ internal sealed class EditorImportComparison
                 "Use a separate fresh export, outside the approved handoff folder."
             );
 
-        var plan = ReadPlan(EditorProjectPaths.Resolve(handoff, "plan.json"), approvedPlanDigest);
-        var approved = EditorProjectPaths.Resolve(handoff, "approved");
-        var fresh = VciWorkspaceReader.Read(actualRoot);
-        return new(approved, plan, fresh);
+        return actualRoot;
     }
 
     /// <summary>Reads one approved screen and its captured fresh comparison counterpart.</summary>
     public EditorImportComparisonPair ReadScreen(string sourcePath)
     {
-        if (!_stamps.TryGetValue(sourcePath, out var expected))
+        if (!_index.ScreensByPath.TryGetValue(sourcePath, out var screen))
             throw new InvalidDataException("Choose a screen from the approved plan.");
 
+        var expected = screen.Edited;
         var files = ReadApproved(_approved, expected);
         var versions = expected.PackageFiles();
         var diagnostics = new List<EditorImportVerificationDiagnostic>();
@@ -299,11 +363,11 @@ internal sealed class EditorImportComparison
             );
     }
 
-    public bool IsAsset(string sourcePath) => _assets.ContainsKey(sourcePath);
+    public bool IsAsset(string sourcePath) => _index.AssetsByPath.ContainsKey(sourcePath);
 
     public IReadOnlyList<EditorImportVerificationDiagnostic> ReadAsset(string sourcePath)
     {
-        if (!_assets.TryGetValue(sourcePath, out var plan))
+        if (!_index.AssetsByPath.TryGetValue(sourcePath, out var plan))
             throw new InvalidDataException("Choose a script or tag table from the approved plan.");
         var stamp = plan.Edited;
         var approved = ReadAssetFiles(_approved, stamp);
@@ -398,6 +462,7 @@ internal sealed class EditorImportComparison
             )
         )
             throw new InvalidDataException("The selected approved import plan has changed.");
+        Activity.Current?.AddEvent(new("deifinu.import.plan.read"));
         return bytes;
     }
 
@@ -407,6 +472,7 @@ internal sealed class EditorImportComparison
         if (json.StartsWith(Encoding.UTF8.Preamble))
             json = json[Encoding.UTF8.Preamble.Length..];
         var plan = JsonSerializer.Deserialize<VciImportPlan>(json, PlanJson);
+        Activity.Current?.AddEvent(new("deifinu.import.plan.parse"));
         // A saved proposal can still await choices. Only a fully resolved handoff enters readback.
         if (
             plan is not { Version: PlanVersion, Diagnostics.Count: 0, Screens: not null }

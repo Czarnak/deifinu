@@ -165,7 +165,7 @@ internal sealed partial class TiaLiveBridge
                 throw new InvalidDataException("The prepared handoff does not match the final approval.");
             items = EditorDirectImport.Items(approved.Document.Review);
             EditorDirectImport.ValidateRoutes(items);
-            await EditorImportComparison.ValidateDirectHandoffAsync(handoff, receipt,
+            var input = await EditorImportComparison.DirectHandoff.PreflightAsync(handoff, receipt,
                 (name, expected) => VerifyScreenAsync(name, new { ExpectedOnly = true, Expected = expected }, verifyScreen)
             ).ConfigureAwait(false);
             var prepared = items.Select((item, index) =>
@@ -202,17 +202,15 @@ internal sealed partial class TiaLiveBridge
                 throw new InvalidDataException("The worker did not confirm preflight of every approved item.");
 
             // External comparison and worker requests may have yielded control since staging.
-            await EditorImportComparison.ValidateDirectHandoffAsync(handoff, receipt).ConfigureAwait(false);
+            await input.RecheckAsync(handoff).ConfigureAwait(false);
             published = approved.PublishLiveBackup(output);
             if (published != receipt)
                 throw new InvalidDataException("The durable backup receipt differs from the approved handoff.");
-            await EditorImportComparison.ValidateDirectHandoffAsync(output, receipt).ConfigureAwait(false);
+            await input.RecheckAsync(output).ConfigureAwait(false);
             foreach (var (item, source, files, readback, _) in prepared)
             {
-                await EditorImportComparison.ValidateDirectHandoffAsync(handoff, receipt, onlyPath: item.SourcePath)
-                    .ConfigureAwait(false);
-                await EditorImportComparison.ValidateDirectHandoffAsync(output, receipt, onlyPath: item.SourcePath)
-                    .ConfigureAwait(false);
+                await input.RecheckAsync(handoff, item.SourcePath).ConfigureAwait(false);
+                await input.RecheckAsync(output, item.SourcePath).ConfigureAwait(false);
                 active = item.SourcePath;
                 var read = await CallImportAsync<DirectImportReadback>(
                     "hmi.import.item",
@@ -230,7 +228,7 @@ internal sealed partial class TiaLiveBridge
                 ).ConfigureAwait(false);
                 EditorDirectImport.StageReadback(item, files, readback,
                     read.Files ?? throw new InvalidDataException("The worker response omitted the exported files."));
-                var comparison = EditorImportComparison.ReadHandoff(handoff, readback, receipt.PlanDigest);
+                var comparison = input.ReadExport(readback);
                 await VerifyItemAsync(comparison, item, verifyScreen).ConfigureAwait(false);
                 completed.Add(active);
                 active = null;
