@@ -30,11 +30,7 @@ function checked(text: string) {
   return source + text.slice(from);
 }
 
-export function overlayProject(project: ProjectFacts, drafts: readonly ModuleFact[]): ProjectFacts {
-  if (!drafts.length || !project.device) return project;
-  const paths = new Set(drafts.filter(d => d.path === d.draftId).map(d => d.path));
-  return { ...project, modules: [...project.modules.filter(m => !paths.has(m.path)), ...drafts] };
-}
+export { overlayProject } from "./moduleOverlay";
 
 function withItem(document: ProspectiveDocument, binding: BindingContext, input: SyntaxInput): ProspectiveDocument {
   if (!document.handler || !binding.itemType) return document;

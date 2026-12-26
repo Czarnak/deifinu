@@ -118,7 +118,7 @@ export async function planProjectGlobalScriptEdit(entries: readonly BundleEntry[
     }
     // Keep every path reserved, but only names on the destination device can conflict.
     if (operation.op === "createGlobalScript") {
-      return isGlobalScriptFile(path) && path.endsWith(".hmi.yml") && deviceOf(path) === destination;
+      return isGlobalScriptFile(path) && path.toLowerCase().endsWith(".hmi.yml") && deviceOf(path) === destination;
     }
     return isGlobalScriptFile(path) || /(?:\.hmi\.js|\.xml|\/definition\.json)$/iu.test(path);
   }, checksReferences);

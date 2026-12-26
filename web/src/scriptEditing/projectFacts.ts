@@ -171,8 +171,11 @@ async function globalModules(bundle: OpenedBundle, device: string, partial: Set<
   const pairs = new Map<string, Pair>();
   const modules: ModuleFact[] = [];
   const { sources = [], resources = [] } = bundle.manifest.contents;
-  for (const path of new Set([...sources, ...resources])) {
-    if (!path.startsWith("source/") || scope(path, "scripts") !== device || !/\.hmi\.(?:yml|js)$/iu.test(path)) continue;
+  const retained = new Set([...sources, ...resources]);
+  const modulePaths = [...new Set([...retained, ...bundle.entries.keys()])].filter(path =>
+    path.startsWith("source/") && scope(path, "scripts") === device && /\.hmi\.(?:yml|js)$/iu.test(path));
+  for (const path of modulePaths) {
+    if (!retained.has(path)) continue;
     const stem = path.slice(0, path.lastIndexOf(".")).toLowerCase();
     const pair: Pair = pairs.get(stem) ?? { js: [], yaml: [] };
     (/\.js$/iu.test(path) ? pair.js : pair.yaml).push(path);
@@ -199,7 +202,7 @@ async function globalModules(bundle: OpenedBundle, device: string, partial: Set<
       if (yaml.length > 1 || js.length > 1) throw new Error("Ambiguous paths");
       const metadata = yaml[0] ? await read(yaml[0]) : undefined;
       const name = yaml.length
-        ? metadata && declaredModuleName(metadata, script)
+        ? metadata && declaredModuleName(metadata, js[0])
         : script.split("/").at(-1)?.slice(0, -".hmi.js".length);
       if (!name) throw new Error("Unavailable module declaration");
       const source = js[0] ? await read(js[0]).catch(() => undefined) : undefined;
@@ -214,7 +217,7 @@ async function globalModules(bundle: OpenedBundle, device: string, partial: Set<
     partial.add("modules");
     partial.add(path);
   }
-  return modules;
+  return { modules, modulePaths };
 }
 
 async function collectFacts(bundle: OpenedBundle, device: string): Promise<ProjectFacts> {
@@ -235,8 +238,8 @@ async function collectFacts(bundle: OpenedBundle, device: string): Promise<Proje
     partial.add("tags");
     partial.add(path);
   }
-  const modules = await globalModules(bundle, device, partial);
-  return { ...base, modules, tags: tagResources(bundle, device, partial), partial: [...partial],
+  const globals = await globalModules(bundle, device, partial);
+  return { ...base, ...globals, tags: tagResources(bundle, device, partial), partial: [...partial],
     screens: bundle.screens.filter(screen => scope(screen.sourcePath, "screens") === device)
       .map(screen => screenFacts(screen).screen) };
 }

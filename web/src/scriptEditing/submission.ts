@@ -10,7 +10,7 @@ import { restoreScriptText } from "../editor/scriptSource";
 import type { SyntaxInput } from "../language/syntax";
 import { currentScriptReference, localScriptSeed } from "./localScriptSeed";
 import { companionPath, retainedSource } from "./retainedSource";
-import type { ScriptDraft, ScriptSeed } from "./scriptDrafts";
+import { globalDestination, type ScriptDraft, type ScriptSeed } from "./scriptDrafts";
 
 interface Submission {
   changes: readonly ProjectChange[];
@@ -23,13 +23,6 @@ interface Submission {
 interface AppliedProject {
   snapshot: ProjectSnapshot;
   changes: readonly ProjectChange[];
-}
-
-function globalDestination(draft: ScriptDraft) {
-  const name = draft.name.trim();
-  const directory = draft.directory.trim().replace(/\/+$/u, "");
-  const path = draft.target.kind === "global" ? draft.target.path : directory + "/" + name + ".hmi.yml";
-  return { name, directory, path };
 }
 
 /** Snapshot only the exact inputs used by the writers. Parsing and source construction run in the worker. */

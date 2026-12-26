@@ -15,6 +15,21 @@ ScriptModules:
 `;
 
 describe("global script edits", () => {
+  it("reserves each file and every known device-local module name, including incomplete captures", () => {
+    const operation = { op: "createGlobalScript", directory, name: "shared", source: "export function run() {}" };
+    const create = (files: Record<string, string>) => editGlobalScripts({ files, baseline: [], operations: [operation] });
+    const alias = directory + "/Area/Core.hmi.yml";
+    for (const files of [
+      { [path]: "ScriptModules: [" }, { [scriptPath]: "" },
+      { [alias]: definition.replace("Shared.hmi.js", "Core.hmi.js") },
+      { [alias]: "ScriptModules:\n  Shared: {}" },
+      { [directory + "/Area/Shared.hmi.js"]: "" },
+    ]) {
+      expect(create(files)).toMatchObject({ changes: {}, diagnostics: [{ code: "global_script_exists" }] });
+    }
+    expect(create({ ["source/Other/Scripts/Shared.hmi.js"]: "" }).diagnostics).toEqual([]);
+  });
+
   it("creates a paired VCI script and places the Siemens marker after the definition area", () => {
     const source = 'import * as shared from "Other";\r\nconst initial = 2;\r\nexport function old() { return initial; }\r\n';
     const { changes, diagnostics } = editGlobalScripts({ files: {}, baseline: [], operations: [

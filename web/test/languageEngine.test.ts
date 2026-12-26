@@ -43,10 +43,18 @@ describe("isolated JS language service", () => {
     expect(issues({ ...base, device: "B", modules: [] })).toContain(2307);
     expect(issues(base)).not.toContain(2307);
   });
-  it.each([true, false])("rejects same-device case collisions before offering imports (draft %s)", draft => {
+  it("isolates conflicting new names and reserved paths without hiding existing modules", () => {
+    const project = { ...base, modulePaths: ["A/Broken.hmi.yml", "A/Missing.hmi.js"] };
+    for (const [name, path] of [["motor", "A/other.hmi.yml"], ["Alias", "A/MOTOR.hmi.yml"],
+      ["broken", "A/broken.hmi.yml"], ["missing", "A/missing.hmi.yml"]] as const) {
+      const facts = overlayProject(project, [{ name, path, source: "export const speed = 0;", draftId: "new:1" }]);
+      expect(facts.modules).toEqual(base.modules);
+      expect(issues(facts)).toEqual([]);
+    }
+  });
+  it("rejects ambiguous same-device applied names before offering imports", () => {
     const other = { name: "motor", path: "A/other.hmi.yml", source: "export const speed = 0;" };
-    const facts = draft ? overlayProject(base, [{ ...other, draftId: "new:1" }]) :
-      { ...base, modules: [...base.modules, other] };
+    const facts = { ...base, modules: [...base.modules, other] };
     const context = engine.context(caller, facts, {});
     expect(context.dependencies.get("Motor")?.state).toBe("ambiguous");
     expect([...context.modules.values()].map(m => m.name)).toEqual(["Relay"]);

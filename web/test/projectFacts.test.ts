@@ -76,6 +76,8 @@ describe("device-scoped language facts", () => {
     const root = deviceFor(bundle, draft({ ...target, sourcePath: "Screens/Main.screen.hmi.yml" }));
     expect(root).not.toBe("");
     const facts = await projectFacts(bundle, root);
+    expect(facts.modulePaths).toContain("source/Scripts/Other.hmi.yml");
+    expect(facts.modulePaths).toContain("source/Scripts/Hidden.hmi.js");
     expect(eventModuleNames(facts)).toEqual(["Empty"]);
     for (const name of ["Hidden", "Missing"]) {
       const module = facts.modules.find(m => m.name === name)!;
