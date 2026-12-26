@@ -124,6 +124,18 @@ jobs:
         shell: pwsh
         run: ./tests/contracts/Test-ProducerReportChecks.ps1 -ReportDirectory $env:RUNNER_TEMP
 
+      - name: Verify browser and CLI project interoperability
+        working-directory: web
+        env:
+          DEIFINU_CONTRACT_CLI: ${{ github.workspace }}/src/Deifinu.Cli/bin/Release/net10.0-windows/deifinu-cli.dll
+          DEIFINU_REQUIRE_PRODUCER_CONTRACT: "1"
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'project-cross-client.json'
+          npm test -- test/projectCrossClient.test.ts --reporter=default --reporter=json "--outputFile=$report"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ../tests/contracts/Test-ProducerReportChecks.ps1 -ReportDirectory $env:RUNNER_TEMP -ProjectCrossClient
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

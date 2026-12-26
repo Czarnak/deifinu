@@ -78,6 +78,11 @@ If the folder changes while the editor is recovering a draft, download your loca
 choosing **Reopen project** and selecting that same folder. This recovery ZIP includes only applied
 changes. Unapplied scripts remain in memory until you resolve them.
 
+Use one writer at a time when saving to a browser folder. If a save fails, the browser tries to
+restore files whose contents still match what it wrote. Another writer can change a file between
+the final check and closing the write or removing a new file. If Deifinu lists files to check,
+choose **Download project ZIP** to keep your draft, then reopen the folder and review those files.
+
 ### Recover after saving in the desktop app
 
 If you see **Project saved** and the preview is unavailable, the desktop app has confirmed the

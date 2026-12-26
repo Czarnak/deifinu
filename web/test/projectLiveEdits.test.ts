@@ -1,7 +1,9 @@
 import vectors from "../../tests/fixtures/screen-fingerprints.json";
 import { describe, expect, it } from "vitest";
 import { readBundle } from "../src/bundle";
-import { projectEntries, type ProjectChange, type ProjectSnapshot } from "../src/editor/projectFiles";
+import {
+  invertProjectChanges, mergeProjectChanges, projectEntries, type ProjectChange, type ProjectSnapshot,
+} from "../src/editor/projectFiles";
 import { planLiveProjectEdit } from "../src/editor/projectLiveEdits";
 import { planProjectScreenEdits } from "../src/editor/projectScreenEdits";
 import type { ScreenView } from "../src/generated/types";
@@ -171,6 +173,38 @@ describe("live CLI batches", () => {
       ...operations, { op: "bindTag", item: "Start", property: "Enabled", tag: "Missing" },
     ] });
     expect(failed).toMatchObject({ edits: [], diagnostics: [{ code: "tag_not_found", value: "Missing" }] });
+  });
+
+  it("keeps a draft reversible through a refused batch, a rename and a deletion", async () => {
+    const snapshot = await createBrowserProject("Live");
+    let pending: ProjectChange[] = [];
+    const undo: ProjectChange[][] = [];
+    const bytes = () => structuredClone(new Map(pending.map(({ path, bytes }) => [path, bytes])));
+    const states = [bytes()];
+    const batches = [
+      { operations: [createScreen] },
+      { screen, operations: [addButton, { op: "setItemTexts", item: "Start", values: { "pl-PL": "Włącz" } }] },
+      { operations: [{ op: "renameScreen", screen, name: "Kopia" }] },
+      { operations: [{ op: "deleteScreen", screen: "Kopia" }] },
+    ];
+    for (const [index, batch] of batches.entries()) {
+      const step = await plan(snapshot, pending, batch);
+      expect(step.diagnostics, `prefix ${index + 1}`).toEqual([]);
+      expect(step.edits.length).toBeGreaterThan(0);
+      undo.push(await invertProjectChanges(snapshot, pending, step.edits));
+      pending = await mergeProjectChanges(snapshot, pending, step.edits);
+      states.push(bytes());
+      const refused = await plan(snapshot, pending, { operations: [
+        { op: "createScreen", name: "Invalid", width: 0, height: 1 },
+      ] });
+      expect(refused).toMatchObject({ edits: [], diagnostics: [{ code: "invalid_screen_size" }] });
+      expect(bytes()).toEqual(states.at(-1));
+    }
+    while (undo.length) {
+      pending = await mergeProjectChanges(snapshot, pending, undo.pop()!);
+      expect(bytes(), `undo to prefix ${undo.length}`).toEqual(states[undo.length]);
+      expect((await readBundle(projectEntries(snapshot, pending))).ok).toBe(true);
+    }
   });
 
   it("accepts one lifecycle command and exposes the final source path and hash", async () => {

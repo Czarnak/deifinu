@@ -69,7 +69,8 @@ internal sealed class EditorProjectTransaction : IDisposable
     public void Commit(
         IReadOnlyList<EditorProjectChange> changes,
         IReadOnlyList<EditorProjectGuard>? guards = null,
-        IReadOnlyDictionary<string, string>? snapshotVersions = null
+        IReadOnlyDictionary<string, string>? snapshotVersions = null,
+        Action<string, int>? checkpoint = null
     )
     {
         if (changes.Count == 0)
@@ -161,11 +162,15 @@ internal sealed class EditorProjectTransaction : IDisposable
             var pending = JournalPath(PendingJournal);
             var preparing = JournalPath(PreparingJournal);
             WriteDurable(preparing, JsonSerializer.SerializeToUtf8Bytes(items));
+            // Observe the durable marker and completed write count for deterministic interruption tests.
+            checkpoint?.Invoke(PreparingJournal, 0);
             File.Move(preparing, pending);
+            checkpoint?.Invoke(PendingJournal, 0);
 
             for (var index = 0; index < items.Length; index++)
             {
                 Apply(index, EditorProjectPaths.Resolve(_root, items[index].Path), items[index]);
+                checkpoint?.Invoke(PendingJournal, index + 1);
             }
 
             // Hold the checked outputs and unchanged inputs through the commit point.
@@ -220,6 +225,7 @@ internal sealed class EditorProjectTransaction : IDisposable
             throw;
         }
 
+        checkpoint?.Invoke(CommittedJournal, items.Length);
         try
         {
             ClearTransactionDirectory();
@@ -343,13 +349,33 @@ internal sealed class EditorProjectTransaction : IDisposable
 
         var displaced = JournalPath($"{index}.displaced");
         var displacedHash = HashIfPresent(displaced);
-        if (displacedHash == item.AfterHash && !File.Exists(restoring))
+        if (displacedHash == item.AfterHash)
         {
-            // Replace consumed the restoring file and kept the expected displaced postimage.
+            // Only consumption of the restoring file proves success. Never delete it to
+            // make a second copy: a crash in between would leave the target missing.
+            if (HashIfPresent(restoring) is not { } restoringHash)
+            {
+                return true;
+            }
+
+            if (restoringHash != previousHash || (current is not null && current != previousHash))
+            {
+                return false;
+            }
+
+            if (current is null)
+            {
+                File.Move(restoring, target);
+            }
+            else
+            {
+                File.Delete(restoring);
+            }
+
             return true;
         }
 
-        if (displacedHash is not null && displacedHash != item.AfterHash)
+        if (displacedHash is not null)
         {
             if (current == previousHash && !File.Exists(JournalPath($"{index}.external")))
             {
@@ -361,34 +387,34 @@ internal sealed class EditorProjectTransaction : IDisposable
 
         if (current == previousHash)
         {
+            // Return to the unpublished state (stage without backup) in one move. Recovery
+            // never applies staged data, and a retry must now leave later writes alone.
+            File.Move(previous, staged, overwrite: true);
             return true;
         }
 
-        var replacementFailedAfterBackup =
-            current is null
-            && (File.Exists(staged) || (displacedHash == item.AfterHash && File.Exists(restoring)));
-        if (!replacementFailedAfterBackup && current != item.AfterHash)
+        if (current is null && File.Exists(staged))
+        {
+            // Replacement stopped after backup. Restoring it also proves completion on retry.
+            File.Move(previous, target);
+            return true;
+        }
+
+        if (current != item.AfterHash)
         {
             return false;
         }
 
         CopyForRestore(previous, restoring);
-        if (replacementFailedAfterBackup)
+        using (OpenVersion(target, item.Path, item.AfterHash))
         {
-            File.Move(restoring, target);
+            File.Replace(restoring, target, displaced);
         }
-        else
-        {
-            using (OpenVersion(target, item.Path, item.AfterHash))
-            {
-                File.Replace(restoring, target, displaced);
-            }
 
-            if (HashFile(displaced) != item.AfterHash)
-            {
-                RestoreDisplaced(index, target, item, previousHash, restoring, displaced);
-                return false;
-            }
+        if (HashFile(displaced) != item.AfterHash)
+        {
+            RestoreDisplaced(index, target, item, previousHash, restoring, displaced);
+            return false;
         }
 
         return true;
@@ -422,6 +448,8 @@ internal sealed class EditorProjectTransaction : IDisposable
 
         if (current is null)
         {
+            // No file to displace. Re-establish the unpublished state for a later retry.
+            WriteDurable(Staged(index), []);
             return true;
         }
 

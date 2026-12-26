@@ -627,8 +627,13 @@ The desktop editor and CLI share a folder lock. The editor saves against its lat
 An interrupted desktop or CLI write is recovered the next time either opens the project. The editor's
 unsaved recovery copy is stored in the viewer profile and can be restored against the same project
 revision. Deifinu Web can export an editable project ZIP. Chrome and Edge also support saving to a
-selected folder, with disk version checks before writing. Browser writes use the browser's file API,
-which provides file-level operations and coordinates browser tabs through Web Locks.
+selected folder, with disk version checks before writing. Where available, Web Locks serialize
+cooperating tabs that share an origin and project recovery key. Other writers can still race a save.
+Browser folder writes commit one file at a time. On failure Deifinu checks the current file and
+previous writes against their expected versions before attempting to restore them. A write can
+become visible even if closing its stream fails. Recovery is best effort because a writer can act
+between the final version check and close or removal. Concurrent creation of an identical empty
+file can also be indistinguishable from the browser's placeholder.
 Export a project ZIP from the browser when a rename or deletion removes an existing project file.
 
 `describe item-type HmiButton` returns the same element catalogue that the screen inspector uses.

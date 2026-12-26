@@ -1,12 +1,22 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$NativeReport,
-    [Parameter(Mandatory)][string]$WebReport
+    [Parameter(Mandatory)][string]$WebReport,
+    [switch]$ProjectCrossClient
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $cases = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'producer-cases.psd1')
+$webSuite = 'Web'
+if ($ProjectCrossClient) {
+    # A separate Vitest report, with the same row, summary and negative checks.
+    $webSuite = 'ProjectCrossClient'
+    $cases[$webSuite] = @(
+        'keeps viewer bundles distinct from editable ZIPs through copy, rename and deletion'
+        'rejects stale CLI undo after a browser folder edit'
+    )
+}
 
 function Assert-ProducerResults {
     param([string]$Suite, [object[]]$Rows, [string]$NameField, [string]$StatusField, [string]$Passed)
@@ -44,14 +54,14 @@ if ($web -is [array] -or -not [object]::Equals($web.success, $true) -or $web.tes
     throw 'Web producer run did not pass its dedicated suite.'
 }
 Assert-ProducerResults Native @($results.UnitTestResult) testName outcome Passed
-Assert-ProducerResults Web @($web.testResults[0].assertionResults) title status passed
+Assert-ProducerResults $webSuite @($web.testResults[0].assertionResults) title status passed
 
 $counters = $native.TestRun.ResultSummary.Counters
 $nativeCount = [string]$cases.Native.Count
 if ($counters.total -ne $nativeCount -or $counters.executed -ne $nativeCount -or $counters.passed -ne $nativeCount) {
     throw 'Native producer summary disagrees with the verified results.'
 }
-$webCount = [long]$cases.Web.Count
+$webCount = [long]$cases[$webSuite].Count
 if (-not [object]::Equals($web.numTotalTests, $webCount) -or -not [object]::Equals($web.numPassedTests, $webCount)) {
     throw 'Web producer summary disagrees with the verified results.'
 }

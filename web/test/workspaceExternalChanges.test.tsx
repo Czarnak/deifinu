@@ -224,6 +224,66 @@ describe("ProjectWorkspace concurrent edits", () => {
     await click("Apply choices");
   }
 
+  it("offers a ZIP with the draft when the current browser write cannot be recovered", async () => {
+    await open("web");
+    const external = packageFiles("Y")[sourceFile];
+    folder.step.mockImplementation((phase, path) => {
+      if (phase === "closed" && path === sourceFile) {
+        folder.onDisk.set(path, external);
+        throw new Error("storage failure");
+      }
+    });
+    await click("Save project");
+    expect(host.textContent).toContain(sourceFile);
+    expect(host.textContent).toContain("Reopen the project");
+    expect(host.textContent).toContain("X=11, B=21");
+    const download = vi.spyOn(storage, "downloadProjectZip").mockResolvedValue();
+    expect(button("Download project ZIP").disabled).toBe(false);
+    await click("Download project ZIP");
+    const [snapshot, changes] = download.mock.calls[0]!;
+    const archive = await createProjectZip(projectEntries(snapshot, changes));
+    const files = await entriesFromArchive(archive);
+    expect(await files.find(entry => entry.path === sourceFile)?.read()).toContain("X:");
+    expect(folder.onDisk.get(sourceFile)).toBe(external);
+  });
+
+  it("does not publish a refused live batch or insert an undo step", async () => {
+    let receive!: (params: unknown) => void;
+    const subscribe = (method: string, handler: typeof receive) => {
+      if (method === "host.editor.liveBatch") receive = handler;
+      return () => undefined;
+    };
+    const original = new Map(folder.onDisk);
+    act(() => root.render(<ProjectWorkspace transport={{ mode: "desktop", request, subscribe }} onBack={vi.fn()} />));
+    await click("Open project");
+    await click("Enable live link");
+    async function batch(id: string, operations: object[], ok: boolean) {
+      act(() => receive({ id, sessionId: "session-0", expiresAt: Date.now() + 60_000,
+        batch: { screen: "Demo", operations }, dryRun: false }));
+      await settle();
+      const reply = request.mock.calls.findLast(([method]) => method === "host.editor.liveLinkResult");
+      expect(reply?.[1]).toMatchObject({
+        id, sessionId: "session-0",
+        result: ok ? { ok } : { ok, changed: [], diagnostics: [{ code: "item_not_found" }] },
+      });
+    }
+
+    await batch("move", [{ op: "moveItem", item: "B", left: 37 }], true);
+    expect(host.textContent).toContain("A=11, B=37");
+    expect(button("Undo").disabled).toBe(false);
+    expect(recovery.writeProjectRecovery).toHaveBeenCalledTimes(1);
+    await batch("refused", [
+      { op: "moveItem", item: "A", left: 60 },
+      { op: "moveItem", item: "Missing", left: 61 },
+    ], false);
+    expect(host.textContent).toContain("A=11, B=37");
+    expect(recovery.writeProjectRecovery).toHaveBeenCalledTimes(1);
+    await click("Undo");
+    expect(host.textContent).toContain("A=11, B=21");
+    expect(button("Undo").disabled).toBe(true);
+    expect(folder.onDisk).toEqual(original);
+  });
+
   describe.each(["desktop", "web"] as const)("%s", mode => {
     it.each(["local", "external"] as const)("rechecks before accepting %s and saves the chosen package", async choice => {
       await open(mode);
