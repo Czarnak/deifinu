@@ -5,11 +5,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectWorkspace } from "../src/components/ProjectWorkspace";
+import * as native from "../src/editor/nativeProject";
 import { planProjectGlobalScriptEdit } from "../src/editor/projectContentEdits";
 import { projectEntries, type ProjectSnapshot } from "../src/editor/projectFiles";
 import * as recovery from "../src/editor/projectRecovery";
 import * as authorship from "../src/editor/projectScripts";
 import * as storage from "../src/editor/projectStorage";
+import { LanguageChannel } from "../src/scriptEditing/languageChannel";
 
 vi.mock("../src/components/BundleView", () => ({ BundleView: () => null }));
 
@@ -85,10 +87,12 @@ describe("ProjectWorkspace script publication", () => {
     return { ...await storage.browserProjectFromEntries(entries), recoveryKey: "fixture", checkFresh };
   }
 
-  async function open(project: ProjectSnapshot) {
-    vi.spyOn(storage, "createBrowserProject").mockResolvedValue(project);
-    act(() => root.render(<ProjectWorkspace transport={{ mode: "web", request: vi.fn() }} onBack={vi.fn()} />));
-    enter(host.querySelector<HTMLInputElement>('input[name="name"]')!, "Lab");
+  async function open(project: ProjectSnapshot, mode: "web" | "desktop" = "web") {
+    if (mode === "desktop") vi.spyOn(native, "createNativeProject").mockResolvedValue(project);
+    else vi.spyOn(storage, "createBrowserProject").mockResolvedValue(project);
+    const transport = { mode, request: vi.fn().mockResolvedValue({}) };
+    act(() => root.render(<ProjectWorkspace transport={transport} onBack={vi.fn()} />));
+    if (mode === "web") enter(host.querySelector<HTMLInputElement>('input[name="name"]')!, "Lab");
     await act(() => { button("New project").click(); return Promise.resolve(); });
     await act(() => { button("Global scripts").click(); return Promise.resolve(); });
   }
@@ -117,6 +121,35 @@ describe("ProjectWorkspace script publication", () => {
     });
     return () => act(() => { release(); return pending; });
   }
+
+  it.each(["web", "desktop"] as const)("keeps %s Create and Apply independent of a failed worker", async mode => {
+    const requests = vi.spyOn(LanguageChannel.prototype, "request").mockResolvedValue(undefined);
+    const base = await projectWithModule(first);
+    const incoming = await projectWithModule(first, true);
+    await open(base, mode);
+    act(() => button("New module").click());
+    const name = () => host.querySelector<HTMLInputElement>('.project-global-scripts__metadata input[name="name"]')!;
+    enter(name(), "signal");
+    enter(source(), second);
+    await act(async () => { await vi.waitFor(() => expect(requests).toHaveBeenCalled()); });
+    expect(host.textContent).toContain("Assistance unavailable");
+    checkFresh.mockResolvedValueOnce(incoming);
+    await act(() => { button("Create script").click(); return Promise.resolve(); });
+    expect(host.textContent).toContain("already occupies");
+    expect(source().value).toBe(second);
+    expect(recovery.writeProjectRecovery).not.toHaveBeenCalled();
+    expect(authorship.recordAuthoredGlobalScript).not.toHaveBeenCalled();
+    enter(name(), "Available");
+    await submit("Create script", 1);
+    enter(source(), third);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    act(() => button("Discard draft").click());
+    expect(source().value).toContain(second);
+    enter(source(), third);
+    await submit("Apply script", 2);
+    expect(source().value).toContain(third);
+    expect(authorship.recordAuthoredGlobalScript).toHaveBeenCalledTimes(2);
+  });
 
   it("promotes a delayed Create once and preserves edits made during both Create and Apply", async () => {
     await begin();
