@@ -1585,6 +1585,61 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task TriggerReferencesProtectSavedProjectsAndStandaloneCopies()
+    {
+        var (project, _, ops, view) = await CreateProject();
+        var input = Path.Combine(project, "source", SourcePath);
+        var output = Path.Combine(_root.FullName, "copy");
+        File.WriteAllText(ops, """
+            {"screen":"Test","operations":[
+              {"op":"addItem","type":"HmiRectangle","name":"Reader","layer":"Layer_0"},
+              {"op":"setPropertyScript","item":"Reader","property":"BackColor",
+               "script":"return Screen.Items('Start').BackColor;"}
+            ]}
+            """);
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        var hash = await InspectHash(project);
+        var before = Snapshot();
+        Assert.Contains(Path.GetFullPath(Path.Combine(project, EditorProjectHistory.RelativePath)), before.Keys);
+        Assert.Contains(Path.GetFullPath(view), before.Keys);
+        File.WriteAllText(ops, """
+            {"screen":"Test","operations":[
+              {"op":"moveItem","item":"Start","left":44},
+              {"op":"deleteItem","item":"Start"}
+            ]}
+            """);
+        using var standalone = await Run(
+            1, "edit screen-file", "edit", "screen-file", input, "--ops", ops, "--out", output
+        );
+        using var saved = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        foreach (var report in new[] { standalone, saved })
+        {
+            Assert.Equal("item_reference_found", ErrorCode(report));
+            Assert.Empty(report.RootElement.GetProperty("changed").EnumerateArray());
+        }
+        Assert.False(Directory.Exists(output));
+        Assert.Equal(hash, await InspectHash(project));
+        var after = Snapshot();
+        Assert.Equal(before.Keys.Order(), after.Keys.Order());
+        foreach (var (path, bytes) in before)
+            Assert.Equal(bytes, after[path]);
+
+        File.WriteAllText(ops, """
+            {"screen":"Test","operations":[{"op":"renameItem","item":"Reader","name":"Indicator"}]}
+            """);
+        using var renamed = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.NotEqual(hash, await InspectHash(project));
+        Assert.Contains("Indicator", File.ReadAllText(view));
+        Assert.Contains("Start:", File.ReadAllText(input));
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.Equal(hash, await InspectHash(project));
+
+        Dictionary<string, byte[]> Snapshot() =>
+            Directory.EnumerateFiles(project, "*", SearchOption.AllDirectories)
+                .ToDictionary(path => path, File.ReadAllBytes);
+    }
+
+    [Fact]
     public async Task PropertyScriptCompanionIsPublishedWithTheViewAndRemovedByUndo()
     {
         var rectangle = Source

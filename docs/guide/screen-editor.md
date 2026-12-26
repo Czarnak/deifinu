@@ -166,6 +166,17 @@ tag packages cannot remove added rows or clear values set by a merge.
   lists, graphics, user data types and faceplate types must already exist in TIA Portal.
 - Rename or delete resources that already exist in TIA Portal in TIA itself, then open a fresh
   capture. Refresh the editable project's capture after any import before planning more changes.
+- Before renaming, deleting, copying, grouping, ungrouping or moving an item between layers,
+  the editor checks the affected YAML references and both screen script files. It recognizes
+  direct calls such as `Screen.Items("Pump")` and `Screen.Items.Item("Pump")`, including
+  escaped strings and the corresponding `this.Items` calls in exported handlers. The check
+  includes every retained export. Rebinding a property can leave its earlier handler in the
+  file. Review any reported handler and remove or update its remaining references before retrying.
+- Missing declared modules, invalid scripts and unresolved item names in recognized calls
+  block the structural edit. Review indirect calls yourself, especially through reassigned
+  variables, `var` aliases, helpers and global modules. Static checks do not follow arbitrary
+  JavaScript data flow. They never rewrite or run scripts. Running project scripts requires
+  separate approval.
 
 ## Run a joint pilot
 

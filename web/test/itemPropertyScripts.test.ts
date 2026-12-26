@@ -30,6 +30,19 @@ function edit(files: ScreenSourceFiles, change = operation()) {
 }
 
 describe("VCI property scripts", () => {
+  it("checks a newly staged trigger before deleting another item and rolls back the batch", () => {
+    const original = source("Height: 40") + "          A:\n            ObjectType: HmiRectangle\n";
+    const result = editScreen({ source: original, sourceStem: "Captured", batch: {
+      screen: "Demo", operations: [
+        operation('return Screen.Items("A").BackColor;'),
+        { op: "deleteItem", item: "A" },
+      ],
+    } });
+    expect(result.diagnostics[0]?.code).toBe("item_reference_found");
+    expect(result.source).toBe(original);
+    expect(result.triggerModule).toBeUndefined();
+  });
+
   it("keeps intentional blank lines and leaves the binding untouched when the script is unchanged", () => {
     const body = "\r\n/** Prędkość 🟢 */\r\nreturn 42;\r\n\r\n";
     const first = edit({ source: source("Height: 40").replaceAll("\n", "\r\n") }, operation(body));
@@ -82,6 +95,28 @@ describe("VCI property scripts", () => {
     expect(result.diagnostics).toEqual([]);
     expect(result.source).toBe(yaml.replace("Deifinu_BackColor_Trigger_1 # selected", "Deifinu_BackColor_Trigger_2 # selected"));
     expect(result.triggerModule).toBe(triggerModule + `export function Deifinu_BackColor_Trigger_2(item, triggerDataSet) {\n${script}\n}\n`);
+  });
+
+  it("keeps checking a retained export after rebinding until its last reference is removed", () => {
+    const original = source("Height: 40") + "          A:\n            ObjectType: HmiRectangle\n";
+    const lookup = 'return Screen.Items("A").BackColor;';
+    const first = edit({ source: original }, operation(lookup));
+    const rebound = edit(first, operation("return 42;"));
+    expect(rebound.diagnostics).toEqual([]);
+    expect(rebound.source).toContain("VirtualTriggerModule.Deifinu_BackColor_Trigger_2");
+    expect(rebound.triggerModule).toContain(first.triggerModule!);
+    const remove = (triggerModule: string) => editScreen({
+      source: rebound.source, triggerModule, sourceStem: "Captured",
+      batch: { screen: "Demo", operations: [{ op: "deleteItem", item: "A" }] },
+    });
+    const blocked = remove(rebound.triggerModule!);
+    expect(blocked.diagnostics[0]?.message).toContain("VirtualTriggerModule.Deifinu_BackColor_Trigger_1");
+    expect(blocked.source).toBe(rebound.source);
+    const cleared = rebound.triggerModule!.replace(lookup, "return 21;");
+    const allowed = remove(cleared);
+    expect(allowed.diagnostics).toEqual([]);
+    expect(allowed.source).not.toContain("          A:");
+    expect(allowed.triggerModule).toBe(cleared);
   });
 
   it("rejects malformed or multi-export bodies and keeps the original module", () => {

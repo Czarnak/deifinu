@@ -11,6 +11,7 @@ import { ClipboardReferences, type ClipboardTagReference, type ItemClipboard } f
 import { editItemGeometry } from "./itemGeometryEdits";
 import { duplicateItemSeries, type DuplicateSeriesOperation } from "./itemSeries";
 import { editPropertyScript, type SetPropertyScriptOperation } from "./itemPropertyScripts";
+import { checkScriptItemReferences } from "./itemReferences";
 import { editLocalizedItem, newItemTextProfile, newItemTranslations, type LocalizedItemOperation } from "./localizedItemEdits";
 import type { ObjectEditOperation } from "./objectEditOperations";
 import { writeItemEvent } from "./objectEvents";
@@ -122,9 +123,7 @@ function containsQualifiedItem(value: string, name: string): boolean {
     value.endsWith(`Items.${name}`);
 }
 
-function requireUnreferenced(
-  screen: YAMLMap, names: readonly string[], eventModule?: string, ignored?: YAMLMap,
-): void {
+function checkYamlItemReferences(screen: YAMLMap, names: readonly string[], ignored?: YAMLMap): void {
   visit(screen, {
     Map: (_key, node) => node === ignored ? visit.SKIP : undefined,
     Scalar: (key, node, path) => {
@@ -138,10 +137,6 @@ function requireUnreferenced(
       }
     },
   });
-  if (eventModule !== undefined && names.some((name) =>
-    eventModule.includes(JSON.stringify(name)) || eventModule.includes(`'${name}'`) || eventModule.includes(`\`${name}\``))) {
-    return reject("item_reference_found", "An item name is referenced by the screen event module.");
-  }
 }
 
 function valueMatches(property: ItemProperty, value: EditValue | readonly string[]): boolean {
@@ -339,7 +334,7 @@ export function applyObjectOperation(
     const textProfile = operation.op === "addItem" && (operation.text !== undefined || operation.type === "HmiCheckBoxGroup")
       ? newItemTextProfile(files, projectLanguages, operation.text)
       : undefined;
-    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files.eventModule, operation, textProfile, interfaceEvents);
+    const updated = edit(yaml, screen, sourceStem, layers, items, texts, files, operation, textProfile, interfaceEvents);
     parseMapping(updated.source);
     if (texts.source !== undefined && texts.source !== files.textLibrary) parseMapping(texts.source);
     return {
@@ -366,13 +361,17 @@ export function applyObjectOperation(
 
 function edit(
   yaml: StructuralYaml, screen: YAMLMap, sourceStem: string, layers: YAMLMap, all: readonly LocatedItem[],
-  texts: ObjectText, eventModule: string | undefined,
+  texts: ObjectText, files: ScreenFiles,
   operation: Exclude<ObjectEditOperation,
     { op: "pasteItems" } | DuplicateSeriesOperation | LocalizedItemOperation | SetFaceplateInterfaceOperation | SetPropertyScriptOperation>,
   textProfile?: ControlLanguageProfile,
   interfaceEvents?: InterfaceEventResolver,
 ): ScreenFiles {
-  const output = (source: string): ScreenFiles => ({ source, ...(eventModule === undefined ? {} : { eventModule }) });
+  const output = (source: string): ScreenFiles => ({ source });
+  function requireUnreferenced(names: readonly string[], subtree = screen, ignored?: YAMLMap) {
+    checkYamlItemReferences(subtree, names, ignored);
+    checkScriptItemReferences(screen, sourceStem, files, names);
+  }
   const names = all.map(({ name }) => name);
   if (operation.op === "addItem") {
     requireNewName(operation.name, names);
@@ -414,7 +413,7 @@ function edit(
   if (operation.op === "groupItems") {
     requireNewName(operation.name, names);
     const selection = operation.items.map((name) => findItem(all, name, operation.layer));
-    return output(group(yaml, screen, eventModule, selection, operation.name));
+    return output(group(yaml, selection, operation.name, requireUnreferenced));
   }
   const location = findItem(all, operation.item, operation.layer, operation.op === "setEvent");
   const children = location.type === "HmiGroup" ? descendants(all, location) : [];
@@ -433,16 +432,16 @@ function edit(
     case "renameItem": {
       if (operation.name === location.name) return output(yaml.source);
       requireNewName(operation.name, all.filter((item) => item !== location).map(({ name }) => name));
-      requireUnreferenced(screen, [location.name], eventModule);
+      requireUnreferenced([location.name]);
       const span = yaml.pairSpan(location.pair);
       return output(yaml.patch([{ ...span, text: yaml.replaceScalars(span, [[location.key, operation.name]]) }]));
     }
     case "deleteItem":
-      requireUnreferenced(screen, itemNames, eventModule, location.item);
+      requireUnreferenced(itemNames, screen, location.item);
       return output(yaml.patch([deletePatch(yaml, location)]));
     case "copyItem": {
       requireNewName(operation.name, names);
-      requireUnreferenced(location.item, itemNames, eventModule);
+      requireUnreferenced(itemNames, location.item);
       const updates: [Scalar, string][] = [[location.key, operation.name]];
       names.push(operation.name);
       for (const child of children) {
@@ -470,7 +469,7 @@ function edit(
     case "moveItemToLayer": {
       if (location.groupDepth) return reject("grouped_item", "Ungroup an item before moving it to another layer.");
       if (operation.toLayer === location.layer) return output(yaml.source);
-      requireUnreferenced(screen, itemNames, eventModule);
+      requireUnreferenced(itemNames);
       const layer = layerAt(layers, operation.toLayer);
       const text = yaml.shift(yaml.pairText(location.pair), yaml.childIndent(layer, "Items") - contentIndent(yaml, location));
       return output(yaml.patch([deletePatch(yaml, location), yaml.appendTo(layer, "Items", text)]));
@@ -479,7 +478,7 @@ function edit(
       if (location.type !== "HmiGroup" || location.groupDepth || !children.length) {
         return reject("invalid_group", "Select a nonempty top-level group.");
       }
-      requireUnreferenced(screen, itemNames, eventModule);
+      requireUnreferenced(itemNames);
       requireUnrotated(location);
       const supported = new Set([
         "ObjectType", "Items", "Left", "Top", "Width", "Height",
@@ -497,7 +496,7 @@ function edit(
       return output(yaml.patch([{ ...yaml.pairSpan(location.pair), text }]));
     }
     case "setEvent":
-      return writeItemEvent(yaml, screen, sourceStem, location.item, location.name, eventModule, operation.event, operation.action,
+      return writeItemEvent(yaml, screen, sourceStem, location.item, location.name, files.eventModule, operation.event, operation.action,
         interfaceEvents);
   }
 }
@@ -572,7 +571,7 @@ function translatedEntries(yaml: StructuralYaml, selection: readonly LocatedItem
   }).join("");
 }
 
-function group(yaml: StructuralYaml, screen: YAMLMap, eventModule: string | undefined, selection: LocatedItem[], name: string): string {
+function group(yaml: StructuralYaml, selection: LocatedItem[], name: string, requireUnreferenced: (names: string[]) => void): string {
   const first = selection[0]!;
   if (selection.some((location) =>
     location.groupDepth || location.items !== first.items || ["HmiGroup", "HmiScreenWindow"].includes(location.type) ||
@@ -586,7 +585,7 @@ function group(yaml: StructuralYaml, screen: YAMLMap, eventModule: string | unde
   if (end - start + 1 !== selection.length) {
     return reject("noncontiguous_group_items", "Order the selected items next to each other before grouping to preserve stacking.");
   }
-  requireUnreferenced(screen, selection.map(({ name: itemName }) => itemName), eventModule);
+  requireUnreferenced(selection.map(({ name: itemName }) => itemName));
   const geometry = selection.map((location) => {
     const mapping = parseDocument(yaml.pairText(location.pair), { schema: "failsafe" });
     const item = isMap(mapping.contents) ? mapAt(mapping.contents, location.name) : undefined;

@@ -111,6 +111,10 @@ export function handlerSignature(kind: LocalInput["kind"], binding: string, name
   return `export ${kind === "event" ? "async " : ""}function ${name}(${parameters})`;
 }
 
+export function parseScreenModule(source: string): Program {
+  return read(source, "module");
+}
+
 /** Construct the exact append-only companion even while the body is incomplete. */
 export function assembleHandler(input: LocalInput) {
   const { kind, binding, body, yaml, imports, functionList } = input;
@@ -119,7 +123,7 @@ export function assembleHandler(input: LocalInput) {
   const intro = event ? "//Insert definitions for events here\n\n" : "//Insert definitions for script dynamizations here\n";
   const retained = input.retained !== undefined && (event || input.retained)
     ? input.retained : (intro + globalMarker + "\n").replaceAll("\n", newline);
-  const program = read(retained, "module");
+  const program = parseScreenModule(retained);
   const identifiers = usedIdentifiers(program);
   const base = event && imports?.length ? addImports(retained, program, identifiers, imports, newline) : retained;
   const prefix = `Deifinu_${binding}${event ? "" : "_Trigger"}_`;
