@@ -105,6 +105,31 @@ public sealed class NativeRdfDesktopSelectionTests : IDisposable
     }
 
     [Fact]
+    public void ReplacingTheWorkspaceDuringTheSavedPickerPreservesTheNewViewer()
+    {
+        PrepareInputs();
+        VciSessionBridge? current = null;
+        var replacement = Guid.Empty;
+        var viewer = Guid.Empty;
+        using var bridge = Bridge(pickSavedFolder: () =>
+        {
+            replacement = OpenLive(current!);
+            viewer = Result(current!.Build(Request(HostMethods.BuildVciSession, Selection(replacement, false))))
+                .GetProperty("sessionId").GetGuid();
+            return Saved;
+        });
+        current = bridge;
+        var workspaceId = OpenOffline(bridge);
+        var stale = bridge.PickCompiledGraphicsFolder(Request(HostMethods.PickCompiledGraphicsFolder, new { workspaceId }));
+
+        Assert.NotEqual(workspaceId, replacement);
+        Assert.Equal(ErrorCodes.InvalidRequest, stale.Error?.Code);
+        Assert.False(bridge.Build(Request(HostMethods.BuildVciSession, Selection(workspaceId, false))).Ok);
+        Assert.False(bridge.Build(Request(HostMethods.BuildVciSession, Selection(replacement, true))).Ok);
+        Assert.True(Read(bridge, viewer, "bundle.json").Ok);
+    }
+
+    [Fact]
     public void PartialPreviewConsentIsSingleUseAndExpiresWhenTheCompileChanges()
     {
         PrepareInputs(incomplete: true);
@@ -152,6 +177,12 @@ public sealed class NativeRdfDesktopSelectionTests : IDisposable
         )));
         Assert.NotEmpty(partial.GetProperty("requiredGaps").EnumerateArray());
         var partialSession = partial.GetProperty("sessionId").GetGuid();
+        Assert.False(Read(bridge, priorSession, "bundle.json").Ok);
+        var replay = bridge.Build(Request(HostMethods.BuildVciSession, Selection(workspaceId, true, true, fresh)));
+        Assert.Equal(ErrorCodes.InvalidRequest, replay.Error?.Code);
+        var adopted = Result(Read(bridge, partialSession, "bundle.json")).GetProperty("content").GetString()!;
+        Assert.DoesNotContain(fresh.ToString(), adopted, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("previewConsentToken", adopted, StringComparison.OrdinalIgnoreCase);
         using var inventory = JsonDocument.Parse(Result(Read(
             bridge,
             partialSession,

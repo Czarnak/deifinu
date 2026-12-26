@@ -208,6 +208,7 @@ public sealed class WorkspaceOperationTests : IDisposable
         Assert.True(ReadManifest(bridge, session).Ok);
         using var savedBundle = ZipFile.OpenRead(archivePath);
         using var manifest = JsonDocument.Parse(savedBundle.GetEntry("bundle.json")!.Open());
+        Assert.False(manifest.RootElement.TryGetProperty("archiveSha256", out _));
         VciBundleAssertions.AssertProductManifest(manifest.RootElement);
     }
 
@@ -283,7 +284,49 @@ public sealed class WorkspaceOperationTests : IDisposable
         );
         using var savedBundle = ZipFile.OpenRead(archivePath);
         using var manifest = JsonDocument.Parse(savedBundle.GetEntry("bundle.json")!.Open());
+        Assert.False(manifest.RootElement.TryGetProperty("archiveSha256", out _));
         VciBundleAssertions.AssertProductManifest(manifest.RootElement);
+    }
+
+    [Fact]
+    public void CancellationDuringViewerBuildDiscardsOnlyTheCandidateLease()
+    {
+        var fixture = CreateArchiveWorkspace();
+        var managed = _root.CreateSubdirectory("managed");
+        var clock = new LeaseClock();
+        using var bridge = new VciSessionBridge(() => fixture, null, new(managed.FullName, clock));
+        var workspace = Result(bridge.PickWorkspace(RpcRequest.Create("pick", HostMethods.PickVciWorkspace)))
+            .GetProperty("workspace");
+        var selection = new
+        {
+            workspaceId = workspace.GetProperty("workspaceId").GetGuid(),
+            selected = new[] { "Panel/Screens/Main.screen.hmi.yml" },
+            excluded = Array.Empty<string>(),
+        };
+        var prior = Result(bridge.Build(RpcRequest.Create("first", HostMethods.BuildVciSession, selection)))
+            .GetProperty("sessionId").GetGuid();
+        var lease = Assert.Single(Directory.GetDirectories(managed.FullName));
+
+        // Cancel after admission, while acquiring the candidate lease. For a VCI-only
+        // preview the next cancellation check is immediately before viewer adoption.
+        clock.OnOpen = bridge.PreventPublication;
+        var cancelled = bridge.Build(RpcRequest.Create("second", HostMethods.BuildVciSession, selection));
+        Assert.Equal(ErrorCodes.Cancelled, cancelled.Error?.Code);
+        Assert.Equal(lease, Assert.Single(Directory.GetDirectories(managed.FullName)));
+        Assert.True(bridge.ReadFile(RpcRequest.Create(
+            "manifest", HostMethods.ReadVciSessionFile, new { sessionId = prior, path = "bundle.json" }
+        )).Ok);
+    }
+
+    private sealed class LeaseClock : TimeProvider
+    {
+        public Action? OnOpen { get; set; }
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            OnOpen?.Invoke();
+            return base.GetUtcNow();
+        }
     }
 
     [Fact]
