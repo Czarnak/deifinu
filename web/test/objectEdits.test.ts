@@ -66,6 +66,10 @@ describe("references to items in screen companions", () => {
   it.each([
     { eventModule: read },
     { triggerModule: read },
+    { eventModule: "export function Read() { return this.Items.Item('Button'); }" },
+    { eventModule: "export function Read(x = Screen.Items('Button')) { var Screen; return x; }" },
+    { eventModule: "export function Read() { switch (Screen.Items('Button')) { case 0: const Screen = {}; } }" },
+    { triggerModule: "export function Read() { const target = 'Button'; return Screen?.Items(target); }" },
     { eventModule: "export function OnLoad() {}", triggerModule: read },
     { eventModule: read, triggerModule: read },
     { triggerModule: "export function Read() { return Screen.Items.Item('Button'); }" },
@@ -76,15 +80,60 @@ describe("references to items in screen companions", () => {
     for (const operation of [remove, rename]) {
       const result = applyObjectOperation(files, "Pump", operation);
       expect(result.diagnostics[0]?.code).toBe("item_reference_found");
+      expect(result.diagnostics[0]?.message).toContain(modules.eventModule?.includes("Read")
+        ? "VirtualEventModule.Read" : "VirtualTriggerModule.Read");
       expect(result).toMatchObject(files);
     }
     expect(apply({ op: "deleteItem", item: "Center" }, files).source).not.toContain("Center:");
+  });
+
+  it.each(["Screen.Items(key)", "Screen.Items.Item()", "Screen.Items[key]('Other')",
+    "Screen[method]('Other')", "Screen.Items(`Button${key}`)", "Screen[key]['Item']('Button')",
+    "Screen[key][method]('Button')"])("rejects uncertain lookup %s", (call) => {
+    const files = { source: startingSource, triggerModule: `export function Check(key) { return ${call}; }` };
+    const result = applyObjectOperation(files, "Pump", rename);
+    expect(result.diagnostics[0]?.code).toBe("uncertain_item_reference");
+    expect(result.diagnostics[0]?.message).toContain("VirtualTriggerModule.Check");
+    expect(result).toMatchObject(files);
+  });
+
+  it.each(["VirtualEventModule", "VirtualTriggerModule"])("checks declared %s even on a copy", (module) => {
+    const filename = `Pump.screen.${module}.hmi.js`;
+    const source = startingSource.replace("    Layers:", `    ScriptModules:
+      ${module}:
+        ObjectType: HmiScriptModule
+        ScriptFile: ${filename}
+    Layers:`);
+    const property = module === "VirtualEventModule" ? "eventModule" : "triggerModule";
+    for (const [files, code] of [
+      [{ source }, "missing_script_module"],
+      [{ source, [property]: "export function broken(" }, "invalid_script_module"],
+      [{ source: source.replace(filename, "Other.js"), [property]: read }, "invalid_script_module"],
+      [{ source: source.replace(`${module}:\n        ObjectType: HmiScriptModule\n        ScriptFile: ${filename}`, `${module}: null`) },
+        "invalid_script_module"],
+    ] as const) {
+      const result = applyObjectOperation(files, "Pump", { op: "copyItem", item: "Button", name: "Other" });
+      expect(result.diagnostics[0]?.code).toBe(code);
+      expect(result.diagnostics[0]?.message).toContain(module);
+      expect(result).toMatchObject(files);
+    }
+  });
+
+  it("decodes escaped quotes in retained item names without authoring new reserved names", () => {
+    const files = {
+      source: startingSource.replace("          Button:", '          "Pump\'s button":'),
+      triggerModule: "export function Read() { return Screen.Items('Pump\\'s button'); }",
+    };
+    const result = applyObjectOperation(files, "Pump", { ...remove, item: "Pump's button" });
+    expect(result.diagnostics[0]?.code).toBe("item_reference_found");
   });
 
   it("allows unrelated tag reads, comments and literal text in either companion", () => {
     const harmless = '// Screen.Items("Button")\nexport function Read() { Tags("Button"); return "Button"; }';
     const files = { source: startingSource, triggerModule: harmless, eventModule: harmless };
     expect(apply(rename, files).source).toContain("RunButton:");
+    const eventModule = 'function f(Screen) { Screen.Items("Button"); Tags.Item("Button"); Faceplate.Items("Button"); }';
+    expect(apply(rename, { ...files, eventModule }).source).toContain("RunButton:");
     expect(apply(remove, { source: startingSource }).source).not.toContain("Button:");
   });
 

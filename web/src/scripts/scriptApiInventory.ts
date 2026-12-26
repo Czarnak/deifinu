@@ -195,6 +195,9 @@ function scopesFor(ast: Program, functions: ReadonlyMap<FunctionNode, Usage>, co
     for (let i = index; i >= 0; i--) {
       const owner = ancestors[i];
       if (!owner || !(hoist ? owner.type === "Program" || owner.type === "StaticBlock" || callable(owner) : scopeOwner(owner))) continue;
+      // Case bindings start after the switch expression. Body var bindings cannot shadow a parameter default.
+      if (owner.type === "SwitchStatement" && owner.discriminant === ancestors[i + 1]) continue;
+      if (hoist && callable(owner) && owner.body === ancestors[i + 1]) return scopeAt(ancestors, i + 1);
       const known = cached.get(owner);
       if (known) return known;
       const parent = scopeAt(ancestors, i - 1);
@@ -447,7 +450,10 @@ function callersOf<T>(scripts: readonly T[], callees: (script: T) => Iterable<T>
   return stopping;
 }
 
-export function analyzeScriptApi(ast: Program, context: ScriptApiContext): readonly ScriptApiReport[] {
+export function analyzeScriptApi(
+  ast: Program, context: ScriptApiContext,
+  onItemLookup?: (name: string | undefined, handler: string | null) => void,
+): readonly ScriptApiReport[] {
   const trackAwait = context !== "screen";
   const functions = discoverFunctions(ast);
   const scopeAt = scopesFor(ast, functions, context);
@@ -479,6 +485,15 @@ export function analyzeScriptApi(ast: Program, context: ScriptApiContext): reado
     if (subject === node && node.type !== "MemberExpression") return;
     const scope = scopeAt(ancestors);
     const path = resolvedPath(subject, scope, functions, context);
+    // Report references directly to the editor. Raw item names never enter the serialized inventory.
+    if (onItemLookup && context === "screen") {
+      if (node.type === "CallExpression" && (path === "Screen.Items" || path === "Screen.Items.Item")) {
+        onItemLookup(staticStringArgument(node.arguments[0], scope), usageAt(ancestors).functionName);
+      } else if (path === "Screen.Items.*" || (node.type === "CallExpression" &&
+        (path === "Screen.*" || path === "Screen.*.Item" || path === "Screen.*.*"))) {
+        onItemLookup(undefined, usageAt(ancestors).functionName);
+      }
+    }
     const terminal = path !== undefined && valueRead(path, context);
     const operation = subject !== node ? (terminal ? undefined : "call") :
       memberOperation(node, ancestors) ?? (terminal ? "read" : undefined);
