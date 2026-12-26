@@ -43,6 +43,39 @@ describe("browser folder save boundaries", () => {
     expect(onDisk).toEqual(original.set(second, "external"));
   });
 
+  it("reports the initial conflict alongside a failed compensation", async () => {
+    const { save, step, onDisk } = await setup();
+    step.mockImplementation((at, path) => {
+      if (at === "write" && path === second) {
+        onDisk.set(first, "external one");
+        onDisk.set(second, "external two");
+      }
+    });
+    const failed = save(change(first, "one"), change(second, "two"));
+    await expect(failed).rejects.toThrow(first);
+    await expect(failed).rejects.toThrow(second);
+    expect(onDisk.get(first)).toBe("external one");
+    expect(onDisk.get(second)).toBe("external two");
+  });
+
+  it("reports final verification conflicts even when another file cannot be restored", async () => {
+    const { save, step, onDisk } = await setup();
+    let restoring = false;
+    step.mockImplementation((at, path) => {
+      if (at === "closed" && path === first) {
+        onDisk.set(second, "external");
+        restoring = true;
+      } else if (at === "write" && restoring) {
+        throw new Error("storage failure");
+      }
+    });
+    const failed = save(change(first, "one"));
+    await expect(failed).rejects.toThrow(first);
+    await expect(failed).rejects.toThrow(second);
+    expect(onDisk.get(first)).toBe("one");
+    expect(onDisk.get(second)).toBe("external");
+  });
+
   it("names the current placeholder and every failed compensation, preserving newer external bytes", async () => {
     const { save, step, onDisk } = await setup();
     let compensating = false;

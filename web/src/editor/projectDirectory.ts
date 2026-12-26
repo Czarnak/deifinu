@@ -231,8 +231,10 @@ export async function saveProjectDirectory(
     }
 
     const attempts: SaveAttempt[] = [];
+    let writing: string | null = null;
     try {
       for (const { path, bytes } of writes.toSorted((left, right) => changeOrder(left) - changeOrder(right))) {
+        writing = path;
         const oldFile = previous.get(path);
         const before = oldFile ? await oldFile.readBytes() : null;
         const version = await projectVersion(bytes);
@@ -241,6 +243,7 @@ export async function saveProjectDirectory(
         await writeFile(root, path, oldFile?.version ?? null, bytes, attempt);
         expected.set(path, version);
       }
+      writing = null;
       const saved = await readProjectDirectory(root);
       compareFiles(expected, saved);
       return saved;
@@ -254,7 +257,10 @@ export async function saveProjectDirectory(
         }
       }
       if (failures.length) {
-        throw new Error(`The save was interrupted. Reopen the project and check these files: ${failures.join(", ")}. `
+        // A conflict can stop the current file before close, or surface during final verification.
+        if (writing && !failures.includes(writing)) failures.unshift(writing);
+        const detail = !writing && error instanceof Error ? error.message + " " : "";
+        throw new Error(`The save was interrupted. ${detail}Reopen the project and check these files: ${failures.join(", ")}. `
           + "Download the project ZIP to keep your draft.", { cause: error });
       }
       throw error;
