@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenNode } from "../src/generated/types";
+import { projectVciScreen } from "../src/editor/projection";
 import { createAtRestResolver, createLiveResolver } from "../src/render/bindings";
 import { TagStore } from "../src/render/bindings/tagStore";
-import { normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
+import { normalizeBundle, normalizeFaceplate, normalizeScreen } from "../src/render/normalize";
 import type { RenderItem, RenderModel, RenderScreen } from "../src/render/normalize";
 import { buildViewScene, ScreenScene, type ScreenSceneFocusRequest, type ScriptSceneEvent } from "../src/render/view";
 import { embedTransform } from "../src/render/view/ScreenScene";
@@ -1171,6 +1173,46 @@ describe("static screen view", () => {
     const revealed = host.querySelector('[data-render-item="graphic"]');
     expect(revealed?.classList.contains("render-item--hidden")).toBe(true);
     expect(revealed?.textContent).not.toContain("Example bitmap");
+  });
+
+  it("requests only the neighbor in a partial graphic preview", async () => {
+    vi.stubGlobal("URL", class extends URL {
+      static override createObjectURL = () => "blob:http://localhost/graphic";
+      static override revokeObjectURL = vi.fn();
+    });
+    vi.stubGlobal("Image", class { src = ""; decode = () => Promise.resolve(); });
+    const sourcePath = "Demo/Panel/Screens/Overview.screen.hmi.yml";
+    const source = readFileSync("../tests/fixtures/producer-rdf/graphic-identity/Overview.screen.hmi.yml", "utf8");
+    const graphics = [7, 11].map((id) => ({
+      id, name: null, file: `graphics/graphic-${id}.png`, format: "png" as const,
+      width: 1, height: 1, bytes: 1, sha256: "a".repeat(64),
+    }));
+    const requests: string[] = [];
+    const entries = new Map(graphics.map(({ file, id }) => [file, {
+      path: file, read: () => Promise.resolve(""), readBytes: () => {
+        requests.push(file);
+        return Promise.resolve(Uint8Array.of(id));
+      },
+    }]));
+    const model = normalizeBundle({
+      manifest: {
+        schemaVersion: "0.3", name: "Partial preview", createdAt: "2026-01-01T00:00:00Z",
+        source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: "PcRuntime" },
+        languages: ["en-US"], registry: null, contents: { screens: [], faceplates: [], scenarios: [], sources: [] },
+      },
+      screens: [projectVciScreen({ sourcePath, source })], faceplates: new Map(), entries,
+      graphics: {
+        source: { kind: "compiled", device: null, compiledAt: null, tool: null }, graphics,
+        diagnostics: [{ code: "unsupported-graphic", name: "graphic-7", id: 9, message: "Unsupported." }],
+      },
+    });
+    const scene = buildViewScene(model.screens[0]!, model, entries);
+    await act(async () => {
+      root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={vi.fn()} />);
+    });
+    expect(requests).toEqual(["graphics/graphic-11.png"]);
+    expect(host.querySelectorAll("img")).toHaveLength(1);
+    expect(host.textContent).toContain("GraphicCollection.graphic-7");
   });
 
   it("loads shared bitmap bytes once and revokes their object URL on disposal", async () => {
