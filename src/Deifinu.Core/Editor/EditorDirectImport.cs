@@ -57,7 +57,7 @@ internal static class EditorDirectImport
         foreach (var file in item.Files.Where(file => file.Sha256 is not null))
         {
             var input = EditorProjectPaths.Resolve(handoff, $"approved/{file.Path}");
-            var bytes = File.ReadAllBytes(input);
+            var bytes = EditorImportComparison.ReadFile(input, required: true)!;
             if (!string.Equals(file.Sha256, VciImportFileHashes.Digest(bytes), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"The approved file '{file.Path}' changed before import.");
             var output = EditorProjectPaths.Resolve(folder, Path.GetFileName(file.Path));

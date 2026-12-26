@@ -107,6 +107,13 @@ it("agrees on seeded readback verdicts and categories through both shipped entry
     expect(desktop(null)).toBe("ready");
     for (const seed of [0x2def, 0x7f01]) {
       const { original, pairs } = cases(seed);
+      for (const verify of [cli, desktop]) {
+        const preflight = (expected: ScreenVerificationFiles) =>
+          JSON.parse(verify(JSON.stringify({ expectedOnly: true, expected }))) as ScreenVerificationResult;
+        expect(preflight(original)).toEqual({ screen: "Main", equal: true, differences: [] });
+        expect(preflight({ ...original, eventModule: "export function tap( {" }).differences)
+          .toContainEqual(expect.objectContaining({ code: "expected_verification_unavailable" }));
+      }
       for (const [label, change, codes] of pairs) {
         const other = { ...original, ...change };
         for (const [expected, actual] of [[original, other], [other, original]]) {

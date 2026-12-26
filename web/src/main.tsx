@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { verifyScreenImport, type ScreenVerificationFiles } from "./editor/verifyScreenImport";
+import { verifyScreenRequest } from "./editor/verifyScreenImport";
 import { getLanguageAssetStatus, prepareLanguageAssets, subscribeLanguageAssets } from "./scriptEditing/languageAssets";
 import "./styles.css";
 import { createTransport } from "./transport";
@@ -15,8 +15,7 @@ if (transport.mode === "desktop") {
   Object.defineProperty(globalThis, "deifinuVerifyImportedScreen", {
     value: (input: string | null) => {
       if (input === null) return "ready";
-      const { expected, actual } = JSON.parse(input) as { expected: ScreenVerificationFiles; actual: ScreenVerificationFiles };
-      return JSON.stringify(verifyScreenImport(expected, actual));
+      return verifyScreenRequest(input);
     },
   });
 }

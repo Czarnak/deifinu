@@ -148,6 +148,10 @@ internal sealed partial class TiaLiveBridge
 
             var handoff = Path.Combine(run.Payload.FullName, "checked");
             var receipt = approved.PublishLiveBackup(handoff);
+            await EditorImportComparison.ValidateDirectHandoffAsync(handoff, receipt,
+                (name, expected) => VerifyScreenAsync(name, new { ExpectedOnly = true, Expected = expected }, verifyScreen)
+            ).ConfigureAwait(false);
+            EditorImportComparison.ReadApprovedPlan(handoff, receipt);
             var prepared = items.Select((item, index) =>
             {
                 var source = run.Payload.CreateSubdirectory($"in{index:D4}").FullName;
@@ -157,8 +161,9 @@ internal sealed partial class TiaLiveBridge
                 return (Item: item, Source: source, Files: files, Comparison: comparison);
             }).ToArray();
 
-            approved.PublishLiveBackup(output);
+            var durable = approved.PublishLiveBackup(output);
             published = true;
+            await EditorImportComparison.ValidateDirectHandoffAsync(output, durable).ConfigureAwait(false);
             foreach (var (item, source, files, readback) in prepared)
             {
                 active = item.SourcePath;
@@ -269,11 +274,16 @@ internal sealed partial class TiaLiveBridge
             throw new InvalidDataException(string.Join(" ", pair.Diagnostics.Select(issue => issue.Message)));
         if (pair is not { Expected: { } expected, Actual: { } actual })
             throw new InvalidDataException($"TIA did not export the exact approved screen '{item.Name}'.");
-        var request = ProtocolJson.Serialize(new { Expected = expected, Actual = actual });
+        await VerifyScreenAsync(item.Name, new { Expected = expected, Actual = actual }, verifyScreen).ConfigureAwait(false);
+    }
+
+    private static async Task VerifyScreenAsync(string name, object input, Func<string?, Task<string?>> verifyScreen)
+    {
+        var request = ProtocolJson.Serialize(input);
         var response = await verifyScreen(request).ConfigureAwait(false);
         if (response is null)
             throw new InvalidOperationException("The bundled screen comparator did not answer.");
-        var result = EditorImportVerificationResult.Parse(response, item.Name);
+        var result = EditorImportVerificationResult.Parse(response, name);
         if (!result.Equal)
             throw new InvalidDataException(string.Join(" ", result.Differences.Select(issue => issue.Message)));
     }

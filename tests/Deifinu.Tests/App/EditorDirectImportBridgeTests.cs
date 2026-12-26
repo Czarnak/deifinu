@@ -35,6 +35,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     [InlineData(true, null)]
     [InlineData(false, "not ready")]
     [InlineData(false, "invalid second screen")]
+    [InlineData(false, "preflight unavailable")]
+    [InlineData(false, "preflight ready only")]
+    [InlineData(false, "incomplete capture")]
+    [InlineData(false, "backup failed")]
+    [InlineData(false, "oversized plan")]
     [InlineData(false, "malformed")]
     [InlineData(false, "no answer")]
     [InlineData(false, "unsupported")]
@@ -77,6 +82,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         var exactWorker = Guid.NewGuid();
         var run = Guid.NewGuid();
         var captureCount = 0;
+        var checkedScreens = new List<string>();
         using var workers = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
         workers.Lister.Result.Portals.Add(new() { ProcessId = 42, ProjectPath = tiaProject });
         workers.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
@@ -100,6 +106,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             WriteTarget(parameters.WorkFolder, capture);
             var result = new HmiExportResult
             {
+                IsModified = captureCount == 2 && failure == "incomplete capture",
                 DeviceName = "Station",
                 SoftwareName = "HMI_RT",
                 DevicePath = Device,
@@ -150,6 +157,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                     Assert.NotNull(review.ImportDirectly);
                     var replacements = new HashSet<string>(StringComparer.Ordinal) { Screen };
                     if (failure is not null) replacements.Add(Next);
+                    if (failure == "backup failed") File.WriteAllText(backup, "occupied");
                     if (failure == "not ready")
                     {
                         var error = Assert.Throws<InvalidOperationException>(() =>
@@ -165,9 +173,27 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                         _ = review.ImportDirectly(replacements, backup);
                     });
                 },
-                VerifyDirectImportScreen: request => Task.FromResult<string?>(request is null
-                    ? failure == "not ready" ? "unsupported" : "ready"
-                    : failure switch
+                VerifyDirectImportScreen: request =>
+                {
+                    if (request is null) return Task.FromResult<string?>(failure == "not ready" ? "unsupported" : "ready");
+                    using var input = JsonDocument.Parse(request);
+                    if (input.RootElement.TryGetProperty("expectedOnly", out var check) && check.GetBoolean())
+                    {
+                        checkedScreens.Add(input.RootElement.GetProperty("expected").GetProperty("sourceStem").GetString()!);
+                        if (failure == "oversized plan" && checkedScreens.Count == 1)
+                        {
+                            var path = Directory.EnumerateFiles(Path.Combine(_root.FullName, "work"), "plan.json", SearchOption.AllDirectories).Single();
+                            using var file = File.OpenWrite(path);
+                            file.SetLength(16 * 1024 * 1024 + 1);
+                        }
+                        return Task.FromResult<string?>(failure switch
+                        {
+                            "preflight unavailable" => null,
+                            "preflight ready only" => "ready",
+                            _ => EditorScriptHost.VerifyScreen(request),
+                        });
+                    }
+                    return Task.FromResult<string?>(failure switch
                     {
                         "malformed" => "{",
                         "no answer" => null,
@@ -178,7 +204,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                         "duplicate verdict" => """{"screen":"Home","equal":false,"equal":true,"differences":[]}""",
                         "unsupported shape" => """{"screen":"Home","equal":true,"differences":[],"unsupported":true}""",
                         _ => EditorScriptHost.VerifyScreen(request),
-                    })
+                    });
+                }
             )
         );
         Result(Call(bridge, HostMethods.TiaAttach, new { processId = 42 }));
@@ -204,10 +231,14 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.False(Directory.Exists(backup));
             Assert.Contains("Not started (1)", status, StringComparison.Ordinal);
         }
-        else if (failure == "invalid second screen")
+        else if (failure is "invalid second screen" or "preflight unavailable" or "preflight ready only"
+            or "incomplete capture" or "backup failed" or "oversized plan")
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());
             Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
+            if (failure == "invalid second screen") Assert.Equal(["Home", "Next"], checkedScreens);
+            if (failure == "oversized plan") Assert.Contains("too large", status, StringComparison.Ordinal);
+            if (failure == "backup failed") Assert.Equal("occupied", File.ReadAllText(backup));
         }
         else if (failure is not null)
         {
@@ -219,6 +250,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         }
         else
         {
+            Assert.Equal(["Home"], checkedScreens);
             Assert.True(new[] { "capture", "begin", "capture", "import", "end" }.SequenceEqual(calls), status);
             Assert.Equal(Original, File.ReadAllText(Path.Combine(backup, "backup", Screen)));
             Assert.Equal(edited, File.ReadAllText(Path.Combine(backup, "approved", Screen)));

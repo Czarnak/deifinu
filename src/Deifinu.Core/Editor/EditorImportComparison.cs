@@ -157,6 +157,45 @@ internal sealed class EditorImportComparison
     public IReadOnlyList<EditorImportComparisonScreen> Screens { get; }
     public IReadOnlyList<EditorImportComparisonAsset> Assets { get; }
 
+    public static VciImportPlan ReadApprovedPlan(string handoff, EditorImportApprovalReceipt receipt)
+    {
+        var plan = ReadPlan(EditorProjectPaths.Resolve(handoff, "plan.json"), receipt.PlanDigest);
+        if (plan.PlanId != receipt.PlanId)
+            throw new InvalidDataException("The selected handoff is not the approved import plan.");
+        return plan;
+    }
+
+    /// <summary>Validate the complete approved input and backup before allowing the first write.</summary>
+    public static async Task ValidateDirectHandoffAsync(
+        string handoff,
+        EditorImportApprovalReceipt receipt,
+        Func<string, EditorImportVerificationFiles, Task>? validateScreen = null
+    )
+    {
+        var plan = ReadApprovedPlan(handoff, receipt);
+        var approved = EditorProjectPaths.Resolve(handoff, "approved");
+        var backup = EditorProjectPaths.Resolve(handoff, "backup");
+        foreach (var asset in plan.Assets ?? [])
+        {
+            var files = ReadAssetFiles(approved, asset.Edited);
+            if (asset.Edited.Kind == EditorTagImport.Kind)
+                EditorTagImport.RequireApprovedRows(files[0], asset.Edited.Name);
+            else if (!EditorImportAssets.SameIdentity(
+                EditorImportAssets.ReadScript(new(files[0], files[1])).Stamp, asset.Edited))
+                throw new InvalidDataException("The script does not match the approved handoff.");
+            if (asset.Target is not null) ReadAssetFiles(backup, asset.Target);
+        }
+        foreach (var screen in plan.Screens)
+        {
+            var expected = ReadApproved(approved, screen.Edited);
+            // A readback of the same size must be comparable.
+            RequirePairSize(expected, expected);
+            if (screen.Target is not null) ReadApproved(backup, screen.Target);
+            if (validateScreen is not null)
+                await validateScreen(screen.Edited.Name, expected).ConfigureAwait(false);
+        }
+    }
+
     public static EditorImportComparison ReadHandoff(
         string path,
         string exportPath,
@@ -549,7 +588,7 @@ internal sealed class EditorImportComparison
         );
     }
 
-    private static byte[]? ReadFile(string path, bool required)
+    internal static byte[]? ReadFile(string path, bool required)
     {
         try
         {
