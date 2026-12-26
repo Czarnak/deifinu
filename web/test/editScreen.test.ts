@@ -119,6 +119,39 @@ describe("geometry edits across scalar and structural operations", () => {
     expect(run(box, { op: "moveItemBy", item: "Box", dx: 1, dy: 0 }).source).toContain("Left: 1");
   });
 
+  it("uses the projector's decimal grammar for a staged radius", () => {
+    const circle = 'ObjectType: HmiCircle, CenterX: 20, CenterY: 20, Radius: "0x10"';
+    expect(run(circle, { op: "moveItem", item: "Box", left: 3 }).diagnostics)
+      .toMatchObject([{ code: "invalid_geometry" }]);
+  });
+
+  it("moves circles by origin or delta and refuses fractions through both routes", () => {
+    const circle = "ObjectType: HmiCircle, CenterX: 20, CenterY: 20, Radius: 10";
+    const absolute = run(circle, { op: "moveItem", item: "Box", left: 13 });
+    expect(absolute.source).toContain("CenterX: 23");
+    expect(run(circle, { op: "moveItemBy", item: "Box", dx: 3, dy: 0 })).toEqual(absolute);
+    expect(run(circle, { op: "moveItem", item: "Box", left: 1.5 }).diagnostics).toMatchObject([{ code: "invalid_geometry" }]);
+    expect(run(circle, { op: "moveItemBy", item: "Box", dx: 1.5, dy: 0 }).diagnostics).toMatchObject([{ code: "invalid_operation" }]);
+  });
+
+  it("rejects a scalar endpoint with an unrepresentable span", () => {
+    const line = "ObjectType: HmiLine, X1: -2147483648, X2: -1, Y1: 0, Y2: 1";
+    expect(run(line, { op: "setProperty", item: "Box", property: "X2", value: 0 }).diagnostics)
+      .toMatchObject([{ code: "invalid_geometry", property: "X2" }]);
+  });
+
+  it("respects resize restrictions when changing dimensions one scalar at a time", () => {
+    const group = "ObjectType: HmiGroup, Width: 12, Height: 20";
+    expect(run(group, { op: "setProperty", item: "Box", property: "Width", value: 10 }).diagnostics)
+      .toMatchObject([{ code: "unsupported_geometry" }]);
+    const line = source.replace("ObjectType: HmiButton", "ObjectType: HmiLine\r\n            Width: 5\r\n            Height: 6");
+    const result = editScreen({ source: line, batch: { screen: "Sample", operations: [
+      { op: "setProperty", item: "Button", property: "Width", value: 0 },
+      { op: "setProperty", item: "Button", property: "Height", value: 0 },
+    ] } });
+    expect(result).toMatchObject({ source: line, diagnostics: [{ code: "invalid_geometry", property: "Height" }] });
+  });
+
   it.each(["HmiButton", "HmiTrendControl", "HmiGroup"])("checks descendants before moving a group with %s", (child) => {
     const fields = `ObjectType: HmiGroup, Left: 1, Items: { Child: { ObjectType: ${child} } }`;
     for (const result of [
