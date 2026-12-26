@@ -56,10 +56,12 @@ internal sealed class DesktopUpdateService(
     string? packagesDirectory,
     Func<UpdatePreferences> readPreferences,
     Func<UpdatePreferences, IUpdateFeedSource?> createSource,
-    Func<string, string, string, CancellationToken, Task>? patchDelta = null
+    Func<string, string, string, CancellationToken, Task>? patchDelta = null,
+    TimeProvider? clock = null
 )
 {
     private const int CopyBufferSize = 64 * 1024;
+    internal static readonly TimeSpan PackageIdleTimeout = TimeSpan.FromSeconds(30);
 
     internal static IUpdateFeedSource? CreateSource(UpdatePreferences preferences) =>
         preferences.Source switch
@@ -299,6 +301,7 @@ internal sealed class DesktopUpdateService(
                         or IOException
                         or UnauthorizedAccessException
                         or HttpRequestException
+                        or TimeoutException
             )
         {
             return null;
@@ -627,7 +630,7 @@ internal sealed class DesktopUpdateService(
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
     }
 
-    private static async Task CopyPackageAsync(
+    private async Task CopyPackageAsync(
         UpdateFeedDocument feed,
         VelopackAsset asset,
         string temporary,
@@ -641,9 +644,33 @@ internal sealed class DesktopUpdateService(
         );
         var buffer = new byte[CopyBufferSize];
         var remaining = asset.Size;
-        int read;
-        while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
+        // Bound each body read, including the final probe for unexpected extra bytes.
+        // WaitAsync also releases the caller if the stream ignores cancellation.
+        using var idle = new CancellationTokenSource(PackageIdleTimeout, clock ?? TimeProvider.System);
+        using var reading = CancellationTokenSource.CreateLinkedTokenSource(idle.Token, cancellationToken);
+        while (true)
         {
+            int read;
+            var pending = source.ReadAsync(buffer, reading.Token).AsTask();
+            try
+            {
+                read = await pending.WaitAsync(reading.Token).ConfigureAwait(false);
+                idle.CancelAfter(Timeout.InfiniteTimeSpan);
+                reading.Token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException ex)
+            {
+                // Disposing a non-cooperative stream may fault its outstanding read later.
+                _ = ObserveLateReadAsync(pending);
+                if (!idle.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                    throw;
+                throw new TimeoutException("The update package stream stopped responding.", ex);
+            }
+            if (read == 0)
+            {
+                return;
+            }
+
             if (read > remaining)
             {
                 throw new InvalidDataException("The update package exceeds the size in its feed.");
@@ -651,6 +678,10 @@ internal sealed class DesktopUpdateService(
 
             await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             remaining -= read;
+            idle.CancelAfter(PackageIdleTimeout);
         }
     }
+
+    private static async Task ObserveLateReadAsync(Task read) =>
+        await read.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 }

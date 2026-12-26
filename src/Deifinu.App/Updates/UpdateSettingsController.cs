@@ -28,7 +28,7 @@ internal sealed record UpdateSettingsSnapshot(
     bool IsPrerelease,
     UpdateSettingsOperation Operation,
     UpdateSettingsFailure Failure,
-    string? RestartBlocker,
+    UpdateRestartBlocker? RestartBlocker,
     bool CanDownload,
     bool CanRestart
 );
@@ -41,21 +41,21 @@ internal sealed class UpdateSettingsController : IDisposable
     private readonly Action<UpdatePreferences> _writePreferences;
     private readonly Func<CancellationToken, Task<DesktopUpdateCheckResult>> _check;
     private readonly Func<DesktopUpdateOffer, CancellationToken, Task<DownloadedDesktopUpdate>> _download;
-    private readonly Func<DownloadedDesktopUpdate, CancellationToken, Task<string?>> _restart;
+    private readonly Func<DownloadedDesktopUpdate, CancellationToken, Task<UpdateRestartBlocker?>> _restart;
     private UpdatePreferences _preferences;
     private DesktopUpdateCheckResult? _result;
     private DownloadedDesktopUpdate? _downloaded;
     private CancellationTokenSource? _activeRequest;
     private UpdateSettingsOperation _operation;
     private UpdateSettingsFailure _failure;
-    private string? _restartBlocker;
+    private UpdateRestartBlocker? _restartBlocker;
     private bool _startupHandled;
     private bool _disposed;
 
     internal UpdateSettingsController(
         UpdatePreferenceStore store,
         DesktopUpdateService updates,
-        Func<DownloadedDesktopUpdate, CancellationToken, Task<string?>> restart
+        Func<DownloadedDesktopUpdate, CancellationToken, Task<UpdateRestartBlocker?>> restart
     ) : this(store.Read, store.Write, updates.CheckAsync, updates.DownloadAsync, restart) { }
 
     internal UpdateSettingsController(
@@ -63,7 +63,7 @@ internal sealed class UpdateSettingsController : IDisposable
         Action<UpdatePreferences> writePreferences,
         Func<CancellationToken, Task<DesktopUpdateCheckResult>> check,
         Func<DesktopUpdateOffer, CancellationToken, Task<DownloadedDesktopUpdate>> download,
-        Func<DownloadedDesktopUpdate, CancellationToken, Task<string?>> restart
+        Func<DownloadedDesktopUpdate, CancellationToken, Task<UpdateRestartBlocker?>> restart
     )
     {
         _readPreferences = readPreferences;
@@ -194,6 +194,10 @@ internal sealed class UpdateSettingsController : IDisposable
                 }
                 else
                 {
+                    if (blocker == UpdateRestartBlocker.PackageInvalid)
+                    {
+                        _downloaded = null;
+                    }
                     _failure = UpdateSettingsFailure.Restart;
                 }
             }
@@ -248,7 +252,7 @@ internal sealed class UpdateSettingsController : IDisposable
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception exception) when (
             exception is IOException or InvalidDataException or HttpRequestException or UnauthorizedAccessException
-                or InvalidOperationException or OperationCanceledException
+                or InvalidOperationException or OperationCanceledException or TimeoutException
         )
         {
             if (ReferenceEquals(_activeRequest, request))

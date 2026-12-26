@@ -378,7 +378,10 @@
     <value>Close the other Deifinu window before restarting to update.</value>
   </data>
   <data name="UpdateRestartPackageInvalid" xml:space="preserve">
-    <value>The downloaded update could not be verified. Check for updates and download it again.</value>
+    <value>The downloaded update is missing or damaged. Choose Download to get a verified copy.</value>
+  </data>
+  <data name="UpdateRestartPackageUnavailable" xml:space="preserve">
+    <value>Deifinu could not read the downloaded update. Check file access and retry Restart to update.</value>
   </data>
   <data name="UpdateRestartStartFailed" xml:space="preserve">
     <value>Deifinu could not start the update. Check your update settings and try again.</value>
