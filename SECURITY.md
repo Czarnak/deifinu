@@ -14,8 +14,10 @@ TIA integration or update process, open the repository's **Security** tab and ch
 [GitHub's private reporting instructions](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
 explain how the advisory form works.
 
-Keep the details private if that option is unavailable. Do not post a vulnerability, exploit
-or sensitive information in an issue, pull request or public discussion.
+If that option is unavailable, email the maintainer at
+[czarnak.research@gmail.com](mailto:czarnak.research@gmail.com).
+Keep vulnerability details, exploits and sensitive information out of public issues,
+pull requests and discussions.
 
 Include the affected version and component, the impact you observed and the smallest
 synthetic example that illustrates the problem. Remove credentials, customer names,
