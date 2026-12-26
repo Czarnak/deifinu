@@ -116,12 +116,17 @@ export function projectChecks(findings: Findings) {
       findings.report("project.uncertain", arg, "Multiple " + kind + "s match this name on the active device.");
       return;
     }
-    const array = kind === "tag" && /^(.*)\[(-?\d+)\](?:\.|$)/u.exec(key);
-    if (array) {
-      const base = index(entries).get(array[1]!);
-      if (base && outside(Number(array[2]), base.lower, base.upper)) {
-        findings.report("project.range", arg, "The index is outside the captured bounds of " + base.name + ".");
-        return;
+    let indexed = false;
+    if (kind === "tag" && !entry) {
+      for (const match of key.matchAll(/\[(-?\d+(?:,-?\d+)*)\]/gu)) {
+        indexed = true;
+        // A single captured pair of bounds does not describe a multidimensional index.
+        if (match[1]!.includes(",")) continue;
+        const base = index(entries).get(key.slice(0, match.index));
+        if (base && outside(Number(match[1]), base.lower, base.upper)) {
+          findings.report("project.range", arg, "The index is outside the captured bounds of " + base.name + ".");
+          return;
+        }
       }
     }
     if (!entry && facts.partial.includes(kind === "tag" ? "tags" : "screens")) {
@@ -129,6 +134,10 @@ export function projectChecks(findings: Findings) {
       return;
     }
     const candidate = entry?.name ?? spelling(arg.text, entries);
+    if (indexed && !candidate) {
+      findings.report("project.uncertain", arg, "This indexed tag is missing from the capture. Array elements may be incomplete.");
+      return;
+    }
     const quote = arg.getText(ctx.file)[0]!;
     const fix = candidate && index(entries).get(candidate.toLowerCase())
       ? findings.replacement(arg, quote + quoteContent(candidate, quote) + quote) : undefined;
