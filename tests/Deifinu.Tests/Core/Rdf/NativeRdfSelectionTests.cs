@@ -398,7 +398,10 @@ public sealed class NativeRdfSelectionTests : IDisposable
             """
         );
 
-    internal static byte[] Catalog(string imageName, params (int Id, string Token)[] faceplates)
+    internal static byte[] Catalog(string imageName, params (int Id, string Token)[] faceplates) =>
+        Catalog(imageName, 7, faceplates);
+
+    internal static byte[] Catalog(string imageName, int imageId, params (int Id, string Token)[] faceplates)
     {
         var objects = Bytes(writer =>
         {
@@ -411,8 +414,8 @@ public sealed class NativeRdfSelectionTests : IDisposable
         var elements = Bytes(writer =>
         {
             writer.Write(2);
-            WriteFrame(writer, item => WriteElements(item, 8, imageName));
-            WriteFrame(writer, item => WriteElements(item, 9, "Other collection"));
+            WriteFrame(writer, item => WriteElements(item, 8, imageId, imageName));
+            WriteFrame(writer, item => WriteElements(item, 9, 7, "Other collection"));
         });
         const int fileHeader = 37;
         const int directoryLength = 4 + 2 * 12;
@@ -483,11 +486,11 @@ public sealed class NativeRdfSelectionTests : IDisposable
         writer.Write(name);
     }
 
-    private static void WriteElements(BinaryWriter writer, int collectionId, string name)
+    private static void WriteElements(BinaryWriter writer, int collectionId, int id, string name)
     {
         writer.Write(collectionId);
         writer.Write(1);
-        writer.Write(7);
+        writer.Write(id);
         writer.Write(0);
         writer.Write(name);
         writer.Write((byte)0);

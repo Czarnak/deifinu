@@ -49,18 +49,7 @@ internal static class NativeRdfDependencies
             );
 
         var issues = new HashSet<VciDiagnostic>();
-        var keys = graphics
-            .Graphics.Select(entry => CompiledGraphicsExport.GraphicKey(entry.Id, entry.Name))
-            .GroupBy(key => key, StringComparer.Ordinal)
-            .Where(group => !group.Skip(1).Any())
-            .Select(group => group.Key)
-            .ToHashSet(StringComparer.Ordinal);
-        keys.ExceptWith(
-            (graphics.Diagnostics ?? [])
-                .Where(issue => issue.Code == "graphic-name-conflict")
-                .Select(issue => issue.Name)
-                .OfType<string>()
-        );
+        var keys = graphics.ResolveKeys();
         var paths = graphics.Graphics.Select(entry => entry.File).ToHashSet(StringComparer.Ordinal);
         var lookup = new CompiledListLookup(lists);
         foreach (var package in selected)
@@ -175,7 +164,7 @@ internal static class NativeRdfDependencies
 
     private sealed class Walker(
         string path,
-        HashSet<string> graphicKeys,
+        Dictionary<string, GraphicsIndexEntry> graphicKeys,
         HashSet<string> graphicPaths,
         CompiledListLookup lists,
         uint resourceSystemId,
@@ -390,7 +379,7 @@ internal static class NativeRdfDependencies
             {
                 if (kind == CompiledListKind.Graphic && row.Graphic is { Length: > 0 } graphic)
                 {
-                    if (!graphicKeys.Contains(graphic))
+                    if (!graphicKeys.ContainsKey(graphic))
                     {
                         Gap(
                             "required-graphic",
@@ -435,7 +424,7 @@ internal static class NativeRdfDependencies
             }
 
             var available = value.StartsWith(GraphicPrefix, StringComparison.Ordinal)
-                ? graphicKeys.Contains(value[GraphicPrefix.Length..])
+                ? graphicKeys.ContainsKey(value[GraphicPrefix.Length..])
                 : (faceplateFiles ?? graphicPaths).Contains(value);
             if (!available)
             {

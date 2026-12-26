@@ -1,6 +1,7 @@
 import type { BundleTag, BundleTagTable } from "../../bundle/types";
 import type { TagLookup, TagSample, TagValue } from "./evaluate";
-import { integerValue, integerWidth, isTextType, isUnsafeInteger, numberValue } from "./scalarValues";
+import { integerValue, integerWidth, isRealType, isTextType, isUnsafeInteger, numberValue, scalarType } from "./scalarValues";
+import { coerceTagInput, isCalendarType } from "./tagInput";
 
 export function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -129,13 +130,15 @@ export function samples(tag: CapturedTag, name = tag.name, forceZero = false): r
 }
 
 function scalar(dataType: string, startValue: string | undefined): TagValue {
-  if (isTextType(dataType)) return startValue ?? "";
-  if (/^(?:chromdatatype_)?bool$/i.test(dataType)) {
-    if (startValue === undefined || /^(?:false|0)$/i.test(startValue.trim())) return false;
-    if (/^(?:true|1)$/i.test(startValue.trim())) return true;
-    return startValue;
+  const type = scalarType(dataType);
+  if (startValue === undefined) return isTextType(type) ? "" : type === "bool" ? false : 0;
+  // Keep bad literals visible to diagnostics. A permissive numeric fallback
+  // could turn a malformed start into a valid scalar on the next mirror reset.
+  if (type === "bool" || type === "time" || type === "ltime" || isCalendarType(type)
+    || integerWidth(type) !== undefined || isRealType(type) || isTextType(type)) {
+    return coerceTagInput(type, startValue) ?? startValue;
   }
-  if (startValue === undefined) return 0;
+  // Types without a simulator input conversion can still supply binding values.
   const whole = integerValue(startValue);
   if (whole !== undefined && !Number.isSafeInteger(Number(whole))) return String(whole);
   return numberValue(startValue) ?? startValue;

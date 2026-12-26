@@ -24,12 +24,7 @@ internal sealed class FaceplateDependencyCatalog(
     private const int MaximumNestedDepth = 64;
     private const int FingerprintVersion = 1;
     private readonly CompiledListLookup _listLookup = new(lists);
-    private readonly ILookup<string, GraphicsIndexEntry> _graphics = (
-        graphics?.Graphics ?? []
-    ).ToLookup(
-        entry => CompiledGraphicsExport.GraphicKey(entry.Id, entry.Name),
-        StringComparer.Ordinal
-    );
+    private readonly Dictionary<string, GraphicsIndexEntry> _graphics = graphics?.ResolveKeys() ?? [];
     private readonly ILookup<string, FaceplateDependencyDefinition> _nested = (
         nested ?? []
     ).ToLookup(definition => definition.Name, StringComparer.Ordinal);
@@ -58,7 +53,9 @@ internal sealed class FaceplateDependencyCatalog(
         {
             FaceplateDependencyKind.TextList => lists?.TextLists.Keys ?? [],
             FaceplateDependencyKind.GraphicList => lists?.GraphicLists.Keys ?? [],
-            FaceplateDependencyKind.Graphic => _graphics.Select(group => group.Key),
+            FaceplateDependencyKind.Graphic => graphics?.Graphics.Select(entry =>
+                GraphicsIndex.Key(entry.Id, entry.Name)
+            ) ?? [],
             FaceplateDependencyKind.Faceplate => _nested.Select(group => group.Key),
             _ => [],
         };
@@ -234,7 +231,7 @@ internal sealed class FaceplateDependencyCatalog(
     private string? GraphicDigest(string name)
     {
         if (
-            _graphics[name].Take(2).ToArray() is not [var entry]
+            !_graphics.TryGetValue(name, out var entry)
             || !FaceplateDependencyFingerprint.IsDigest(entry.Sha256)
             || entry.Format is not ("png" or "svg")
         )

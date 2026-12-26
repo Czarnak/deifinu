@@ -41,6 +41,39 @@ function apply(entries: BundleEntry[], changes: readonly ProjectChange[]): Bundl
 }
 
 describe("editable project screen lifecycle", () => {
+  it("reserves the destination package before creating, copying or renaming", async () => {
+    const files = fixture([entry("source/PC/Runtime/Screens/Other.screen.Extra.hmi.yml", "external")]);
+    const copy = await planProjectScreenChange(files, { op: "copyScreen", screen: "Original", name: "Draft" });
+    const draft = apply(files, copy.changes);
+    for (const command of [
+      { op: "copyScreen", screen: "Original", name: "Other" },
+      { op: "createScreen", name: "Other", width: 320, height: 240 },
+      { op: "renameScreen", screen: "Draft", name: "Other" },
+    ] as const) {
+      await expect(planProjectScreenChange(draft, command)).rejects.toMatchObject({ code: "screen_path_exists" });
+    }
+  });
+
+  it("does not mistake similarly named directories for companions", async () => {
+    const files = fixture(["Original", "Copy"].map((stem) =>
+      entry(`source/PC/Runtime/Screens/${stem}.screen.parts/Child.screen.hmi.yml`, "child")));
+    const copy = await planProjectScreenChange(files, { op: "copyScreen", screen: "Original", name: "Copy" });
+    expect(copy.sourcePath).toBe("PC/Runtime/Screens/Copy.screen.hmi.yml");
+  });
+
+  it("refuses ambiguous aliases and unknown or shared files", async () => {
+    const command = { op: "copyScreen", screen: original, name: "Copy" } as const;
+    for (const extra of [entry("source/" + companion.toLowerCase(), ""), entry("source/" + original + ".bak", "")]) {
+      await expect(planProjectScreenChange(fixture([extra]), command))
+        .rejects.toMatchObject({ code: "unsupported_screen_companion" });
+    }
+    const entries = fixture();
+    const manifest = JSON.parse(await entries[0]!.read()) as { contents: { resources: string[] } };
+    manifest.contents.resources = ["source/" + companion];
+    entries[0] = entry("bundle.json", JSON.stringify(manifest));
+    await expect(planProjectScreenChange(entries, command)).rejects.toMatchObject({ code: "unsupported_screen_companion" });
+  });
+
   it("copies exact companion bytes and retains view allocation through a rename and delete", async () => {
     const files = fixture();
     const copy = await planProjectScreenChange(files, { op: "copyScreen", screen: original, name: "Copy" });

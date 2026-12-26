@@ -22,7 +22,8 @@ internal sealed partial class EditorProjectCommands
         EditorProject project,
         JsonElement[] operations,
         IReadOnlyList<EditorProjectChange> pending,
-        string? eventPath = null
+        string? eventPath = null,
+        IReadOnlyDictionary<string, EditorFile>? checkedInputs = null
     )
     {
         var files = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -48,8 +49,10 @@ internal sealed partial class EditorProjectCommands
         long length = 0;
         foreach (var path in candidatePaths)
         {
+            // An import rewrite can turn an unchanged screen companion into a write.
+            // Keep the first read as the transaction's expected version in either case.
             if (sourcePaths.Contains(path))
-                originals.Add(path, EditorFile.Read(project.Resolve(path)));
+                originals.Add(path, checkedInputs?.GetValueOrDefault(path) ?? EditorFile.Read(project.Resolve(path)));
 
             var bytes = staged.TryGetValue(path, out var change)
                 ? change.After

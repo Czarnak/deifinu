@@ -259,7 +259,7 @@ public static class VciImportPlanner
             },
         };
 
-    private static bool ValidStamp(VciImportScreenStamp screen, string device)
+    internal static bool ValidStamp(VciImportScreenStamp screen, string device)
     {
         var prefix = device == "." ? "Screens/" : device + "/Screens/";
         return !string.IsNullOrWhiteSpace(screen.Name)
@@ -267,17 +267,18 @@ public static class VciImportPlanner
             && screen.Name.All(character =>
                 !char.IsControl(character) && !InvalidScreenCharacters.Contains(character)
             )
+            && screen.SourcePath is not null
             && SafePath(screen.SourcePath)
             && screen.SourcePath.StartsWith(prefix, StringComparison.Ordinal)
             && screen.SourcePath[(screen.SourcePath.LastIndexOf('/') + 1)..]
                 == screen.Name + VciImportScreenStamp.ScreenSuffix
-            && IsHash(screen.Files.Screen)
+            && screen.Files?.Screen is { } hash && IsHash(hash)
             && screen.PackageFiles().All(file => file.Sha256 is null || IsHash(file.Sha256));
     }
 
     private static bool IsHash(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);
 
-    private static bool SafePath(string path) => path.Split('/').All(SafeSegment);
+    internal static bool SafePath(string path) => path.Split('/').All(SafeSegment);
 
     private static bool SafeSegment(string segment)
     {

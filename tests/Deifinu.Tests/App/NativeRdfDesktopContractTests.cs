@@ -144,6 +144,45 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
         Assert.Equal(publishedArchive, File.ReadAllBytes(Archive));
         using var priorManifest = ReadJson(incompleteBridge, previous, "bundle.json");
         Assert.Equal("0.5", priorManifest.RootElement.GetProperty("schemaVersion").GetString());
+
+        VerifyExcludedGraphicPreview();
+    }
+
+    private void VerifyExcludedGraphicPreview()
+    {
+        var fixture = Path.Combine(Fixture, "graphic-identity");
+        var workspace = Workspace + "-identity";
+        CopyTree(Path.Combine(Fixture, "workspace"), workspace);
+        File.Copy(Path.Combine(fixture, "Overview.screen.hmi.yml"), Path.Combine(workspace, ScreenPath), true);
+        File.Copy(Path.Combine(fixture, "ChromIdentification.rdf"), Path.Combine(Saved, "general/ChromIdentification.rdf"), true);
+        File.Copy(Path.Combine(fixture, "excluded.rdf"), Path.Combine(Saved, ImageLibrary));
+        var archive = Path.Combine(_root.FullName, "identity.deifinu");
+        using var bridge = Bridge(workspace, archive);
+        var workspaceId = OpenAndPick(bridge);
+        var offer = Result(bridge.Build(Request(HostMethods.BuildVciSession, Selection(workspaceId))));
+        Assert.True(offer.GetProperty("previewConsentRequired").GetBoolean());
+        var gap = Assert.Single(offer.GetProperty("requiredGaps").EnumerateArray());
+        Assert.Equal("required-graphic", gap.GetProperty("code").GetString());
+        Assert.Contains("GraphicCollection.graphic-7", gap.GetProperty("message").GetString());
+
+        var accepted = JsonSerializer.SerializeToNode(Selection(workspaceId))!.AsObject();
+        accepted["previewConsentToken"] = offer.GetProperty("previewConsentToken").GetGuid();
+        var preview = Result(bridge.Build(Request(HostMethods.BuildVciSession, accepted)));
+        Assert.True(JsonElement.DeepEquals(offer.GetProperty("requiredGaps"), preview.GetProperty("requiredGaps")));
+        var session = preview.GetProperty("sessionId").GetGuid();
+        using var index = ReadJson(bridge, session, GraphicsIndex.RelativePath);
+        Assert.Contains(index.RootElement.GetProperty("diagnostics").EnumerateArray(), diagnostic =>
+            diagnostic.GetProperty("code").GetString() == "unsupported-graphic"
+            && diagnostic.GetProperty("id").GetInt32() == 9
+            && diagnostic.GetProperty("name").GetString() == "graphic-7"
+        );
+        var image = ReadFile(bridge, session, "graphics/graphic-11.svg", "base64");
+        Assert.Equal(
+            "65f42970c36cc1f1f942cefbae490e03886ba073d9f49aab48454b32d46d465d",
+            Convert.ToHexStringLower(SHA256.HashData(Convert.FromBase64String(image)))
+        );
+        Assert.False(bridge.Export(Request(HostMethods.ExportVciSession, Selection(workspaceId))).Ok);
+        Assert.False(File.Exists(archive));
     }
 
     private static void VerifyGraphics(JsonElement index)

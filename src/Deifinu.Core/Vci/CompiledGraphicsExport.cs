@@ -83,7 +83,7 @@ internal sealed record CompiledGraphicsExport(
         {
             var name = names.GetValueOrDefault(image.Id);
             var id = image.Id.ToString(CultureInfo.InvariantCulture);
-            var key = GraphicKey(image.Id, name);
+            var key = GraphicsIndex.Key(image.Id, name);
             if (!usedKeys.Add(key))
             {
                 throw new InvalidDataException(
@@ -141,9 +141,6 @@ internal sealed record CompiledGraphicsExport(
             )
         );
     }
-
-    internal static string GraphicKey(int id, string? name) =>
-        name ?? FormattableString.Invariant($"graphic-{id}");
 
     internal static string InputRoot(string path)
     {

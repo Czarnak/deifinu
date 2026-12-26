@@ -43,11 +43,6 @@ public sealed record TiaVerifyOptions(
 
 internal sealed class TiaVerifyCommands(TextWriter output)
 {
-    private static readonly JsonSerializerOptions ComparisonJson = new(JsonSerializerDefaults.Web)
-    {
-        RespectRequiredConstructorParameters = true,
-    };
-
     public int Run(TiaVerifyOptions? options)
     {
         if (options is null || (options.TargetExport is null) == (options.Actual is null))
@@ -130,20 +125,10 @@ internal sealed class TiaVerifyCommands(TextWriter output)
     {
         try
         {
-            var result = JsonSerializer.Deserialize<BridgeResult>(
+            var result = EditorImportVerificationResult.Parse(
                 EditorScriptHost.VerifyScreen(ProtocolJson.Serialize(new { expected, actual })),
-                ComparisonJson
+                screen
             );
-            if (
-                result?.Differences is null
-                || result.Equal != (result.Differences.Length == 0)
-                || result.Differences.Any(difference =>
-                    difference is null
-                    || string.IsNullOrWhiteSpace(difference.Code)
-                    || string.IsNullOrWhiteSpace(difference.Message)
-                )
-            )
-                throw new InvalidDataException("The screen comparison returned an invalid result.");
 
             var name = screen ?? result.Screen;
             var diagnostics = result
@@ -192,12 +177,6 @@ internal sealed class TiaVerifyCommands(TextWriter output)
         );
         return exitCode;
     }
-
-    private sealed record BridgeResult(
-        bool Equal,
-        EditorImportVerificationDiagnostic[] Differences,
-        string? Screen = null
-    );
 
     private sealed record ScreenComparison(
         ScreenSummary Summary,

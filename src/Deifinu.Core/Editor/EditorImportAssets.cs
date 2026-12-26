@@ -239,17 +239,20 @@ internal static class EditorImportAssets
         return path.StartsWith(prefix, StringComparison.Ordinal);
     }
 
-    public static bool ValidStamp(VciImportAssetStamp stamp, string device) =>
-        stamp.Kind == EditorTagImport.Kind
-            ? EditorTagImport.ValidStamp(stamp, device)
-            : stamp.Kind == Script
-        && !string.IsNullOrWhiteSpace(stamp.Name)
-        && stamp.SourcePath is { } path
-        && UnderDevice(stamp.Kind, path, device)
-        && path.Split('/')[^1] == stamp.Name + MetadataSuffix
-        && stamp.Files is { Count: 2 }
-        && stamp.Files.All(file => file?.Sha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit))
-        && ScriptPaths(path).SequenceEqual(stamp.Files.Select(file => file.Path));
+    public static bool ValidStamp(VciImportAssetStamp stamp, string device)
+    {
+        if (stamp.SourcePath is not { } path || !VciImportPlanner.SafePath(path))
+            return false;
+        if (stamp.Kind == EditorTagImport.Kind)
+            return EditorTagImport.ValidStamp(stamp, device);
+        return stamp.Kind == Script
+            && !string.IsNullOrWhiteSpace(stamp.Name)
+            && UnderDevice(stamp.Kind, path, device)
+            && path.Split('/')[^1] == stamp.Name + MetadataSuffix
+            && stamp.Files is { Count: 2 }
+            && stamp.Files.All(file => file?.Sha256 is { Length: 64 } hash && hash.All(Uri.IsHexDigit))
+            && ScriptPaths(path).SequenceEqual(stamp.Files.Select(file => file.Path));
+    }
 
     public static bool SameIdentity(VciImportAssetStamp left, VciImportAssetStamp right) =>
         left.Kind == right.Kind && left.Name == right.Name && left.SourcePath == right.SourcePath;

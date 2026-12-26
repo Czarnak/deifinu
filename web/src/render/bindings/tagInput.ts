@@ -29,6 +29,10 @@ function boundedInteger(value: bigint | undefined, width: number): number | stri
   return Number.isSafeInteger(Number(value)) ? Number(value) : String(value);
 }
 
+export function isCalendarType(dataType: string): boolean {
+  return /^(?:date|date_?and_?time|datetime|dt|dtl|ldatetime|ldt)$/.test(scalarType(dataType));
+}
+
 function temporalValue(input: unknown, dateOnly: boolean): string | undefined {
   if (typeof input !== "string") return undefined;
   const text = input.trim().replace(/^(?:date_and_time|datetime|dtl|dt|date|d)#/i, "")
@@ -76,7 +80,7 @@ export function coerceTagInput(dataType: string, rawValue: unknown): ScalarTagVa
     const limit = /^(?:w?char)$/.test(type) ? 1 : Number(/\[(\d+)\]$/.exec(type)?.[1] ?? Infinity);
     return typeof rawValue === "string" && rawValue.length <= limit ? rawValue : undefined;
   }
-  if (/^(?:date|date_?and_?time|datetime|dt|dtl|ldatetime|ldt)$/.test(type)) {
+  if (isCalendarType(type)) {
     return temporalValue(rawValue, type === "date");
   }
   if (type === "time" || type === "ltime") return durationValue(rawValue, type === "ltime");

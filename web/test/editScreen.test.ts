@@ -60,6 +60,119 @@ function apply(operations: ScreenEditOperation[]) {
   return editScreen({ source, textLibrary, batch: { screen: "Sample", operations } });
 }
 
+describe("geometry edits across scalar and structural operations", () => {
+  function run(fields: string, operation: ScreenEditOperation) {
+    const input = `#Version: 2.0\nScreens: { Sample: { ObjectType: HmiScreen, Layers: { L: { Items: { Box: { ${fields} } } } } } }\n`;
+    const result = editScreen({ source: input, batch: { screen: "Sample", operations: [operation] } });
+    if (result.diagnostics.length) expect(result.source).toBe(input);
+    return result;
+  }
+
+  it.each([
+    [2_147_483_646, 1, undefined],
+    [-2_147_483_647, -1, undefined],
+    [2_147_483_647, 1, "invalid_geometry"],
+    [-2_147_483_648, -1, "invalid_geometry"],
+  ] as const)("checks the final Left at %i plus %i", (start, dx, code) => {
+    const fields = `ObjectType: HmiRectangle, Left: "${start}", Top: 7`;
+    for (const result of [
+      run(fields, { op: "moveItem", item: "Box", left: start + dx }),
+      run(fields, { op: "moveItemBy", item: "Box", dx, dy: 0 }),
+      run(fields, { op: "setProperty", item: "Box", property: "Left", value: start + dx }),
+    ]) {
+      expect(result.diagnostics.map((issue) => issue.code)).toEqual(code ? [code] : []);
+      if (!code) expect(result.source).toContain(`Left: "${start + dx}", Top: 7`);
+    }
+  });
+
+  it.each(["Left: { Tag: Position }", "Travel: { Property: Left, Tag: Position }"])(
+    "protects a bound axis and preserves numeric no-ops (%s)", (binding) => {
+      const fields = `ObjectType: HmiRectangle, Left: "3.0", Dynamics: { ${binding} }`;
+      for (const operation of [
+        { op: "moveItem", item: "Box", left: 4 },
+        { op: "moveItemBy", item: "Box", dx: 1, dy: 0 },
+        { op: "setProperty", item: "Box", property: "Left", value: 4 },
+      ] as const) {
+        expect(run(fields, operation).diagnostics).toMatchObject([{ code: "dynamic_geometry", property: "Left" }]);
+      }
+      const unchanged = run(fields, { op: "moveItem", item: "Box", left: 3 });
+      expect(unchanged.diagnostics).toEqual([]);
+      expect(unchanged.source).toContain(fields);
+    },
+  );
+
+  it("checks the computed center and uses the same centered representation for both moves", () => {
+    const circle = "ObjectType: HmiCircle, CenterX: 2147483647, CenterY: 10, Radius: 10";
+    expect(run(circle, { op: "moveItem", item: "Box", left: 2147483638 }).diagnostics)
+      .toMatchObject([{ code: "invalid_geometry", property: "CenterX" }]);
+    expect(run(circle, { op: "moveItemBy", item: "Box", dx: 1, dy: 0 }).diagnostics)
+      .toMatchObject([{ code: "invalid_geometry", property: "CenterX" }]);
+    const incomplete = "ObjectType: HmiEllipse, Left: 0, RadiusX: 10, RadiusY: 8";
+    expect(run(incomplete, { op: "moveItem", item: "Box", left: 1 }).diagnostics)
+      .toMatchObject([{ code: "property_not_found", property: "CenterX" }]);
+  });
+
+  it("preserves scalar missing-origin refusal while a structural move may add the origin", () => {
+    const box = "ObjectType: HmiRectangle, Top: 9";
+    expect(run(box, { op: "moveItem", item: "Box", left: 1 }).diagnostics)
+      .toMatchObject([{ code: "property_not_found" }]);
+    expect(run(box, { op: "moveItemBy", item: "Box", dx: 1, dy: 0 }).source).toContain("Left: 1");
+  });
+
+  it("uses the projector's decimal grammar for a staged radius", () => {
+    const circle = 'ObjectType: HmiCircle, CenterX: 20, CenterY: 20, Radius: "0x10"';
+    expect(run(circle, { op: "moveItem", item: "Box", left: 3 }).diagnostics)
+      .toMatchObject([{ code: "invalid_geometry" }]);
+  });
+
+  it("moves circles by origin or delta and refuses fractions through both routes", () => {
+    const circle = "ObjectType: HmiCircle, CenterX: 20, CenterY: 20, Radius: 10";
+    const absolute = run(circle, { op: "moveItem", item: "Box", left: 13 });
+    expect(absolute.source).toContain("CenterX: 23");
+    expect(run(circle, { op: "moveItemBy", item: "Box", dx: 3, dy: 0 })).toEqual(absolute);
+    expect(run(circle, { op: "moveItem", item: "Box", left: 1.5 }).diagnostics).toMatchObject([{ code: "invalid_geometry" }]);
+    expect(run(circle, { op: "moveItemBy", item: "Box", dx: 1.5, dy: 0 }).diagnostics).toMatchObject([{ code: "invalid_operation" }]);
+  });
+
+  it("rejects a scalar endpoint with an unrepresentable span", () => {
+    const line = "ObjectType: HmiLine, X1: -2147483648, X2: -1, Y1: 0, Y2: 1";
+    expect(run(line, { op: "setProperty", item: "Box", property: "X2", value: 0 }).diagnostics)
+      .toMatchObject([{ code: "invalid_geometry", property: "X2" }]);
+  });
+
+  it("respects resize restrictions when changing dimensions one scalar at a time", () => {
+    const group = "ObjectType: HmiGroup, Width: 12, Height: 20";
+    expect(run(group, { op: "setProperty", item: "Box", property: "Width", value: 10 }).diagnostics)
+      .toMatchObject([{ code: "unsupported_geometry" }]);
+    const line = source.replace("ObjectType: HmiButton", "ObjectType: HmiLine\r\n            Width: 5\r\n            Height: 6");
+    const result = editScreen({ source: line, batch: { screen: "Sample", operations: [
+      { op: "setProperty", item: "Button", property: "Width", value: 0 },
+      { op: "setProperty", item: "Button", property: "Height", value: 0 },
+    ] } });
+    expect(result).toMatchObject({ source: line, diagnostics: [{ code: "invalid_geometry", property: "Height" }] });
+  });
+
+  it.each(["HmiButton", "HmiTrendControl", "HmiGroup"])("checks descendants before moving a group with %s", (child) => {
+    const fields = `ObjectType: HmiGroup, Left: 1, Items: { Child: { ObjectType: ${child} } }`;
+    for (const result of [
+      run(fields, { op: "moveItem", item: "Box", left: 2 }),
+      run(fields, { op: "moveItemBy", item: "Box", dx: 1, dy: 0 }),
+    ]) {
+      if (child === "HmiButton") expect(result.source).toContain("Left: 2");
+      else expect(result.diagnostics).toMatchObject([{ code: "locked_item" }]);
+    }
+  });
+
+  it.each([
+    ["Left", 1.5], ["Top", true], ["CenterX", "5"], ["CenterY", 2147483648],
+    ["Width", 0], ["Height", -1], ["Radius", 0], ["RadiusX", 0.5], ["RadiusY", -1],
+  ] as const)("validates scalar %s before writing %s", (property, value) => {
+    const fields = `ObjectType: HmiRectangle, ${property}: 7`;
+    expect(run(fields, { op: "setProperty", item: "Box", property, value }).diagnostics)
+      .toMatchObject([{ code: "invalid_geometry", property }]);
+  });
+});
+
 describe("lossless VCI screen edits", () => {
   it("keeps unchanged flow and block source and sidecars byte-for-byte identical", () => {
     expect(apply([])).toEqual({ source, textLibrary, diagnostics: [] });
