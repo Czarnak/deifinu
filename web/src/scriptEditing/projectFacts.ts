@@ -204,7 +204,12 @@ async function globalModules(bundle: OpenedBundle, device: string, partial: Set<
       const name = yaml.length
         ? metadata && declaredModuleName(metadata, js[0])
         : script.split("/").at(-1)?.slice(0, -".hmi.js".length);
-      if (!name) throw new Error("Unavailable module declaration");
+      if (!name) {
+        // Even when strict decoding fails, reserve names recognized by the project writer.
+        const reserved = metadata && scriptDetails(path, metadata);
+        if (reserved) modules.push({ name: reserved.name, path, readOnly: true });
+        throw new Error("Unavailable module declaration");
+      }
       const source = js[0] ? await read(js[0]).catch(() => undefined) : undefined;
       // Analysis accepts captured JS alone. Editing requires the exact package used by the writer.
       const editable = metadata !== undefined && source !== undefined ? scriptDetails(path, metadata) : undefined;

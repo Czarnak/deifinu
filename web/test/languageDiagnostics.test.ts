@@ -143,9 +143,11 @@ describe("scopes and contracts", () => {
 
   it("preserves every tag index in read and write fixes and distinguishes sparse from invalid elements", () => {
     const tags = [...project.tags,
+      { name: "Value[2]", jsType: "number" },
       { name: "Rows", lower: -2, upper: 0, jsType: "array" },
       { name: "Rows[-1].Cells", lower: 1, upper: 2, jsType: "array" },
       { name: "Rows[-1].Cells[1].Value", jsType: "number" },
+      { name: "Rows[-1].Cell[2].Value", jsType: "number" },
       { name: "Unknown", length: 1, jsType: "array" },
       { name: "Unknown[1]" },
     ];

@@ -2,7 +2,8 @@ import { parse, type AnyNode, type Identifier, type Literal, type Program } from
 import { fullAncestor } from "acorn-walk";
 import { isMap, isScalar, parseDocument } from "yaml";
 import { record } from "../render/normalize/values";
-import { destinationOccupied, deviceOf } from "../scripts/scriptDestination";
+import { scriptDevice } from "../scripts/appliedScriptModules";
+import { destinationOccupied } from "../scripts/scriptDestination";
 import { declaredModuleName } from "../scripts/scriptCatalog";
 import { scopeApplies, scopes } from "../scripts/scriptIsolation";
 import { validateVciFileStem } from "./importDiagnostics";
@@ -62,7 +63,12 @@ function prepareSource(source: string, path: string, unchanged = false): string 
   }
 }
 
-export { deviceOf };
+export function deviceOf(path: string): string | undefined {
+  const parts = path.split("/");
+  const index = parts.findIndex((part, position) => position > 0 && position < parts.length - 1 &&
+    /^(?:Scripts|Screens|Faceplates|Faceplate types|HMI tags)$/iu.test(part));
+  return parts[0] === "source" && index > 0 ? parts.slice(1, index).join("/").toLowerCase() : undefined;
+}
 
 export function scriptDirectory(directory: string): boolean {
   const segments = directory.split("/");
@@ -152,11 +158,12 @@ function readOperation(raw: unknown): GlobalScriptOperation {
 function* reservedModules(files: ReadonlyMap<string, string>, device: string | undefined) {
   const paths = new Map([...files.keys()].map(path => [path.toLowerCase(), path]));
   for (const [path, metadata] of files) {
-    if (!/\/scripts\//iu.test(path) || deviceOf(path) !== device) continue;
+    if (scriptDevice(path, "scripts") !== device) continue;
     const key = path.toLowerCase();
     if (key.endsWith(yamlSuffix)) {
       if (vciSourceBytes(metadata) > MAX_VCI_SOURCE_BYTES) continue;
-      const name = declaredModuleName(metadata, paths.get(key.slice(0, -yamlSuffix.length) + scriptSuffix));
+      const name = declaredModuleName(metadata, paths.get(key.slice(0, -yamlSuffix.length) + scriptSuffix)) ??
+        scriptDetails(path, metadata)?.name;
       if (name) yield { path, name };
     } else if (key.endsWith(scriptSuffix) && !paths.has(key.slice(0, -scriptSuffix.length) + yamlSuffix)) {
       yield { path, name: path.split("/").at(-1)!.slice(0, -scriptSuffix.length) };
@@ -173,7 +180,7 @@ function scriptDestination(files: ReadonlyMap<string, string>, directory: string
   const stem = `${directory}/${name}`;
   const path = stem + yamlSuffix;
   const scriptPath = stem + scriptSuffix;
-  if (destinationOccupied({ path, name }, reservedModules(files, deviceOf(path)), files.keys())) {
+  if (destinationOccupied({ path, name }, reservedModules(files, scriptDevice(path, "scripts")), files.keys())) {
     throw new ScriptEditError("global_script_exists", `A script already occupies '${name}' on this device.`, path);
   }
   return { path, scriptPath };

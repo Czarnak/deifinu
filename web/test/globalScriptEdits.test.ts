@@ -15,6 +15,22 @@ ScriptModules:
 `;
 
 describe("global script edits", () => {
+  it("reserves editable declarations with extra YAML aliases", () => {
+    const metadata = definition.replace("Shared.hmi.js", "Core.hmi.js") + "Meta: &m foo\nCopy: *m\n";
+    const files = { [directory + "/Core.hmi.yml"]: metadata, [directory + "/Core.hmi.js"]: "" };
+    expect(globalScriptInventory(files)).toMatchObject([{ name: "Shared" }]);
+    const operation = { op: "createGlobalScript", directory, name: "Shared", source: "export function run() {}" };
+    expect(editGlobalScripts({ files, baseline: [], operations: [operation] }).diagnostics)
+      .toMatchObject([{ code: "global_script_exists" }]);
+  });
+
+  it("uses the complete device path before Scripts to scope names", () => {
+    const operation = { op: "createGlobalScript", directory: "source/Faceplates/A/Scripts",
+      name: "Shared", source: "export function run() {}" };
+    const files = { "source/Faceplates/B/Scripts/Shared.hmi.js": "" };
+    expect(editGlobalScripts({ files, baseline: [], operations: [operation] }).diagnostics).toEqual([]);
+  });
+
   it("reserves each file and every known device-local module name, including incomplete captures", () => {
     const operation = { op: "createGlobalScript", directory, name: "shared", source: "export function run() {}" };
     const create = (files: Record<string, string>) => editGlobalScripts({ files, baseline: [], operations: [operation] });

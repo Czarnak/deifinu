@@ -3,6 +3,7 @@ import { readSources } from "../src/bundle/readSources";
 import type { BundleEntry, OpenedBundle } from "../src/bundle/types";
 import type { ScreenNode, ScreenView } from "../src/generated/types";
 import { moduleTarget } from "../src/language/resourceHelp";
+import { overlayProject } from "../src/language/moduleOverlay";
 import { contextFor, deviceFor, eventModuleNames, projectFacts } from "../src/scriptEditing/projectFacts";
 import { initialDraft, type ScriptTarget } from "../src/scriptEditing/scriptDrafts";
 
@@ -34,6 +35,18 @@ const target = { kind: "property", layer: "Layer", item: "Pump", binding: "Visib
   sourcePath: "A/Screens/Main.screen.hmi.yml" } as const;
 
 describe("device-scoped language facts", () => {
+  it("reserves a writer-recognized name even if strict metadata decoding fails", async () => {
+    const base = "source/A/Scripts/";
+    const bundle = fixture({
+      [base + "Core.hmi.js"]: "export function original() {}",
+      [base + "Core.hmi.yml"]: "ScriptModules:\n  Tools:\n    ObjectType: HmiScriptModule\n" +
+        "    ScriptFile: Core.hmi.js\nMeta: &m foo\nCopy: *m\n",
+    });
+    const project = await projectFacts(bundle, "a");
+    const draft = { name: "tools", path: base + "tools.hmi.yml", draftId: "new:1", source: "export function pending() {}" };
+    expect(overlayProject(project, [draft]).modules).toEqual(project.modules);
+  });
+
   it("uses retained entries before deduplication, shares the event picker and never evaluates scripts", async () => {
     const path = "source/A/Scripts/Area/Core.hmi";
     const source = "throw new Error('inert'); export function calculate() {}";

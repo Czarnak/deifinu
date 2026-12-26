@@ -1,7 +1,8 @@
 import type { BundleEntry } from "../bundle";
 import type { Bundle } from "../generated/types";
 import { editProjectContent } from "./cliBridge";
-import { deviceOf, editGlobalScripts, globalScriptInventory, type GlobalScriptOperation } from "./globalScriptEdits";
+import { scriptDevice } from "../scripts/appliedScriptModules";
+import { editGlobalScripts, globalScriptInventory, type GlobalScriptOperation } from "./globalScriptEdits";
 import { editInternalTags, type InternalTagOperation } from "./internalTagEdits";
 import type { ProjectChange } from "./projectFiles";
 import { projectManifestPath, projectMetadataPath, projectSourcePrefix, ProjectScreenError } from "./projectScreenLifecycle";
@@ -111,14 +112,14 @@ export async function inspectProjectGlobalScripts(entries: readonly BundleEntry[
 export async function planProjectGlobalScriptEdit(entries: readonly BundleEntry[], operation: GlobalScriptOperation) {
   const checksReferences = operation.op === "renameGlobalFunction" || operation.op === "renameGlobalScript" ||
     operation.op === "deleteGlobalScript";
-  const destination = operation.op === "createGlobalScript" ? deviceOf(`${operation.directory}/${operation.name}.hmi.yml`) : undefined;
+  const destination = operation.op === "createGlobalScript" ? scriptDevice(operation.directory, "scripts") : undefined;
   const content = await loadProjectContent(entries, (path) => {
     if (operation.op === "setGlobalScript") {
       return path === operation.path || path === operation.path.replace(/\.yml$/u, ".js");
     }
     // Keep every path reserved, but only names on the destination device can conflict.
     if (operation.op === "createGlobalScript") {
-      return isGlobalScriptFile(path) && path.toLowerCase().endsWith(".hmi.yml") && deviceOf(path) === destination;
+      return isGlobalScriptFile(path) && path.toLowerCase().endsWith(".hmi.yml") && scriptDevice(path, "scripts") === destination;
     }
     return isGlobalScriptFile(path) || /(?:\.hmi\.js|\.xml|\/definition\.json)$/iu.test(path);
   }, checksReferences);

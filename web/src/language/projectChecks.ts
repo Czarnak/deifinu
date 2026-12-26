@@ -8,17 +8,20 @@ import { unifiedReference } from "./unified";
 import { hostName, unifiedMemberPath } from "./unifiedSymbols";
 
 type Capture = readonly Resource[];
-type Lookup = ReadonlyMap<string, Resource | null>;
+type Lookup = { byName: ReadonlyMap<string, Resource | null>; longest: number };
 const indexes = new WeakMap<Capture, Lookup>();
 
 function index(resources: Capture): Lookup {
   const cached = indexes.get(resources);
   if (cached) return cached;
-  const result = new Map<string, Resource | null>();
+  const byName = new Map<string, Resource | null>();
+  let longest = 0;
   for (const resource of resources) {
     const key = resource.name.toLowerCase();
-    result.set(key, result.has(key) ? null : resource);
+    longest = Math.max(longest, key.length);
+    byName.set(key, byName.has(key) ? null : resource);
   }
+  const result = { byName, longest };
   indexes.set(resources, result);
   return result;
 }
@@ -49,7 +52,7 @@ function checkWrite(findings: Findings, tag: Resource, expression: ts.Expression
 
 function exactTag(resources: Capture, expr: ts.Expression | undefined) {
   if (!expr || !ts.isStringLiteralLike(expr)) return;
-  const entry = index(resources).get(expr.text.toLowerCase());
+  const entry = index(resources).byName.get(expr.text.toLowerCase());
   if (entry?.name === expr.text) return entry;
 }
 
@@ -110,19 +113,25 @@ export function projectChecks(findings: Findings) {
       return;
     }
     const key = arg.text.toLowerCase();
-    const entry = index(entries).get(key);
+    const { byName, longest } = index(entries);
+    const entry = byName.get(key);
     if (entry?.name === arg.text) return;
     if (entry === null) {
       findings.report("project.uncertain", arg, "Multiple " + kind + "s match this name on the active device.");
       return;
     }
     let indexed = false;
+    let indexedPrefix = "";
     if (kind === "tag" && !entry) {
       for (const match of key.matchAll(/\[(-?\d+(?:,-?\d+)*)\]/gu)) {
         indexed = true;
+        if (match.index > longest) break;
+        const base = byName.get(key.slice(0, match.index));
+        if (base === undefined) continue;
+        // A sparse element of a known array cannot be redirected to a similarly named array.
+        indexedPrefix = key.slice(0, match.index + match[0].length);
         // A single captured pair of bounds does not describe a multidimensional index.
         if (match[1]!.includes(",")) continue;
-        const base = index(entries).get(key.slice(0, match.index));
         if (base && outside(Number(match[1]), base.lower, base.upper)) {
           findings.report("project.range", arg, "The index is outside the captured bounds of " + base.name + ".");
           return;
@@ -134,12 +143,12 @@ export function projectChecks(findings: Findings) {
       return;
     }
     const candidate = entry?.name ?? spelling(arg.text, entries);
-    if (indexed && !candidate) {
+    if (indexed && !candidate?.toLowerCase().startsWith(indexedPrefix)) {
       findings.report("project.uncertain", arg, "This indexed tag is missing from the capture. Array elements may be incomplete.");
       return;
     }
     const quote = arg.getText(ctx.file)[0]!;
-    const fix = candidate && index(entries).get(candidate.toLowerCase())
+    const fix = candidate && byName.get(candidate.toLowerCase())
       ? findings.replacement(arg, quote + quoteContent(candidate, quote) + quote) : undefined;
     const message = entry ? "The captured name uses different capitalization."
       : "No matching " + kind + " in this device capture.";
@@ -159,7 +168,7 @@ export function projectChecks(findings: Findings) {
       const screen = call.arguments[1];
       if (screen && !ts.isSpreadElement(arg)) reference("screen", facts.screens, screen);
     } else if (path === "Screen.Items" || path === "Screen.Items.Item") {
-      const screen = binding.screen && index(facts.screens).get(binding.screen.toLowerCase());
+      const screen = binding.screen && index(facts.screens).byName.get(binding.screen.toLowerCase());
       if (screen && screen.members) reference("item", screen.members, arg);
     }
   }

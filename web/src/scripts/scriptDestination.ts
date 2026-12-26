@@ -1,9 +1,4 @@
-export function deviceOf(path: string): string | undefined {
-  const parts = path.split("/");
-  const index = parts.findIndex((part, position) => position > 0 && position < parts.length - 1 &&
-    /^(?:Scripts|Screens|Faceplates|Faceplate types|HMI tags)$/iu.test(part));
-  return parts[0] === "source" && index > 0 ? parts.slice(1, index).join("/").toLowerCase() : undefined;
-}
+import { scriptDevice } from "./appliedScriptModules";
 
 interface Destination {
   name: string;
@@ -17,9 +12,9 @@ export function destinationOccupied(destination: Destination, modules: Iterable<
   const occupied = (file: string) => file.toLowerCase() === path || file.toLowerCase() === scriptPath;
   for (const file of files) if (occupied(file)) return true;
   const name = destination.name.toLowerCase();
-  const device = deviceOf(destination.path);
+  const device = scriptDevice(destination.path, "scripts");
   for (const module of modules) {
-    if (occupied(module.path) || (deviceOf(module.path) === device && module.name.toLowerCase() === name)) return true;
+    if (occupied(module.path) || (module.name.toLowerCase() === name && scriptDevice(module.path, "scripts") === device)) return true;
   }
   return false;
 }

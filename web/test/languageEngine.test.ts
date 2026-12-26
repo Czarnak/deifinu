@@ -32,6 +32,12 @@ describe("isolated JS language service", () => {
       expect(active.fileName).not.toBe(file);
       expect(active.file.text).toContain("pending");
       expect(active.program.getSourceFile(file)?.text).toContain("original");
+      const activeSuggestions = (text: string, offset = text.length) => answer(engine.context({
+        ...input(text), path, kind: "new", draftId: core.draftId,
+      }, facts, {}), "complete", offset, true).suggestions;
+      expect(activeSuggestions("orig")?.find(s => s.label === "original")?.changes[0]?.insert).toContain('from "Tools"');
+      const from = 'import * as t from "To";';
+      expect(activeSuggestions(from, from.indexOf('";'))?.map(s => s.label)).toContain("Tools");
       const context = engine.context(caller, facts, {});
       expect(context.dependencies.get("Tools")?.fileName).toBe(file);
       const names = answer(context, "complete", text.indexOf("original"), true).suggestions?.map(s => s.label);
