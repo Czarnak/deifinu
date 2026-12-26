@@ -111,11 +111,9 @@ internal static class EditorDirectImport
     {
         var issues = new List<VciDiagnostic>();
         var source = new VciSourceReader().Read(bytes, item.SourcePath, issues);
-        var tables = VciSourceReader.Mapping(source.Document, "TagTables");
-        if (issues.Count > 0 || tables?.Children.Count != 1
-            || VciSourceReader.Mapping(tables, item.Name) is not { } table
-            || VciSourceReader.Mapping(table, "SimpleTags") is not { Children.Count: > 0 } rows)
+        if (issues.Count > 0)
             throw new InvalidDataException($"The approved tag rows for '{item.Name}' are missing or invalid.");
+        var rows = EditorTagImport.RequireApprovedRows(source, item.Name);
 
         using var buffer = new StringWriter(CultureInfo.InvariantCulture) { NewLine = "\n" };
         buffer.WriteLine("#Version: 2.0");
