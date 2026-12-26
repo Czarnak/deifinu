@@ -200,9 +200,7 @@ internal sealed record VciDeviceResources(
         );
 
         var languages = new SortedSet<string>(lists?.Languages ?? [], StringComparer.Ordinal);
-        var graphicNames = graphics
-            ?.Graphics.Select(entry => GraphicsIndex.Key(entry.Id, entry.Name))
-            .ToHashSet(StringComparer.Ordinal);
+        var graphicNames = graphics?.ResolveKeys();
         var listLookup = new CompiledListLookup(lists);
         var references = new Dictionary<(string Kind, string Status, string Reference), int>();
         foreach (var screen in selectedScreens)
@@ -248,7 +246,7 @@ internal sealed record VciDeviceResources(
                 }
                 else if (
                     value.StartsWith(GraphicPrefix, StringComparison.Ordinal)
-                    && graphicNames?.Contains(value[GraphicPrefix.Length..]) != true
+                    && graphicNames?.ContainsKey(value[GraphicPrefix.Length..]) != true
                 )
                 {
                     Note(

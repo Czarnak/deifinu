@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import type { GraphicsIndexEntry, ScreenNode, ScreenView } from "../src/generated/types";
+import { capturedProjectGraphics } from "../src/editor/projectGraphics";
+import type { GraphicsIndexDiagnostic, GraphicsIndexEntry, ScreenNode, ScreenView } from "../src/generated/types";
 import {
   applyRenderProperties,
   normalizeBundle,
@@ -96,9 +97,7 @@ describe("render models", () => {
       path: file, read: () => Promise.resolve(""), readBytes: () => Promise.resolve(Uint8Array.of(id)),
     }]));
 
-    function sceneFor(graphics: GraphicsIndexEntry[], diagnostics: {
-      code: string; message: string; id?: number; name: string;
-    }[] = []) {
+    function sceneFor(graphics: GraphicsIndexEntry[], diagnostics: GraphicsIndexDiagnostic[] = []) {
       const model = normalizeBundle({
         manifest: {
           schemaVersion: "0.3",
@@ -124,6 +123,9 @@ describe("render models", () => {
     async function expectMissing(scene: ReturnType<typeof sceneFor>, message: string) {
       expect(scene.byId.get("Ambiguous")?.item.image?.path).toBeUndefined();
       expect(scene.byId.get("Alternate")?.item.alternateImage?.path).toBeUndefined();
+      const rebound = applyRenderProperties(scene.byId.get("Control")!.item, { Graphic: `GraphicCollection.${alias}` });
+      expect(rebound.image?.path).toBeUndefined();
+      expect(rebound.diagnostics).toContainEqual(expect.objectContaining({ code: "missing-graphic", message }));
       expect(scene.issues).toContainEqual(expect.objectContaining({
         code: "missing-graphic", message,
       }));
@@ -160,6 +162,17 @@ describe("render models", () => {
         expect(sceneFor([unnamed], diagnostics).byId.get("Ambiguous")?.item.image?.path).toBe(unnamedFile);
         expect(sceneFor([named], [...diagnostics, stale]).byId.get("Ambiguous")?.item.image?.path).toBe(namedFile);
       }
+    });
+
+    it("reports a contested key even when the exclusion's own message omits the name", async () => {
+      const blocker = { code: "graphic-name-conflict", name: alias, message: "Collision." };
+      await expectMissing(sceneFor([unnamed, control], [blocker]), "GraphicCollection.graphic-7: Collision.");
+    });
+
+    it("offers only actual retained names in the editor", () => {
+      const choices = capturedProjectGraphics([unnamed, control], (file) => entries.has(file));
+      expect([...choices]).toEqual([["GraphicCollection.Control", controlFile]]);
+      expect(capturedProjectGraphics([named], () => true).get("GraphicCollection.graphic-7")).toBe(namedFile);
     });
   });
 

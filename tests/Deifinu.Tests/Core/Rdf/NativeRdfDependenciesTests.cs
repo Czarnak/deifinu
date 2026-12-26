@@ -202,6 +202,49 @@ public sealed class NativeRdfDependenciesTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AliasAvailabilityAgreesAcrossProofsAndResourceInventory(bool excluded)
+    {
+        var image = Image(7, null) with { Sha256 = new string('a', 64) };
+        var control = Image(11, "Control") with { Sha256 = new string('b', 64) };
+        var graphics = Images(image, control) with
+        {
+            Diagnostics = [new("invalid-graphic", "Excluded.", 9, excluded ? "graphic-7" : "Other")],
+        };
+        var catalog = new FaceplateDependencyCatalog(
+            "synthetic",
+            graphics: graphics,
+            completeKinds: new HashSet<FaceplateDependencyKind> { FaceplateDependencyKind.Graphic }
+        );
+        var controlProof = catalog.Resolve(new(FaceplateDependencyKind.Graphic, "Control"));
+        Assert.NotNull(controlProof);
+        var equivalent = catalog.FindEquivalent(FaceplateDependencyKind.Graphic, controlProof.Sha256);
+        Assert.Equal(excluded, equivalent is null);
+        var proof = catalog.Resolve(new(FaceplateDependencyKind.Graphic, "graphic-7"));
+        Assert.Equal(excluded, proof is null);
+
+        var screen = Screen(
+            "View",
+            """
+            Picture:
+              ObjectType: HmiGraphicView
+              Graphic: GraphicCollection.graphic-7
+              AlternateGraphic: GraphicCollection.Control
+            """
+        );
+        var workspace = new VciWorkspace(null, ["Device"], [screen], [], [], [screen.Screen], []);
+        var resources = VciDeviceResources.Collect(workspace, ["Device"], [screen], null, graphics);
+        if (excluded)
+            Assert.Equal(
+                new VciResourceReference("Project graphic", "unresolved", "GraphicCollection.graphic-7", 1),
+                Assert.Single(resources.Report.ReferenceIssues)
+            );
+        else
+            Assert.Empty(resources.Report.ReferenceIssues);
+    }
+
     [Fact]
     public void WalksEveryConverterOutputIncludingAlternateAndDefault()
     {

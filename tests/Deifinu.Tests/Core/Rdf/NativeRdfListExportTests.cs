@@ -435,6 +435,10 @@ public sealed class NativeRdfListExportTests : IDisposable
                 RdfGraphicsLibraryTests.Fixture(1045, [(9, 6, named)], collectionId: 8)
             );
 
+        new RdfListFixture(Saved).WriteLists(
+            RdfListKind.Graphic,
+            (453, [List(18, 8, 0, Entry(128, 9)), List(19, 8, 0, Entry(128, (uint)unnamedId))])
+        );
         var export = await NativeRdfGraphics.ProbeAsync(Saved);
         var retained = Assert.Single(export.Assets);
         Assert.Equal(unnamed, retained.Data);
@@ -443,6 +447,9 @@ public sealed class NativeRdfListExportTests : IDisposable
         Assert.Contains(export.Index.Diagnostics!, diagnostic =>
             diagnostic is { Id: 9, Name: "graphic-7" } && diagnostic.Code == exclusion
         );
+        var lists = new CompiledListLookup(export.Lists);
+        Assert.Null(lists.Find(CompiledListKind.Graphic, 453, 18));
+        Assert.Equal(unnamedId == 7, lists.Find(CompiledListKind.Graphic, 453, 19) is null);
     }
 
     [Fact]
