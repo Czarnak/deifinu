@@ -66,7 +66,9 @@ public sealed class ProcessWorkerTests
             var folder = Assert.Single(Directory.GetDirectories(paths.WorkerRoot));
             var worker = Path.Combine(folder, "Deifinu.Worker.exe");
             var pinned = File.GetLastWriteTimeUtc(worker);
-            File.SetLastWriteTimeUtc(worker, pinned.AddDays(1));
+            var changed = pinned.AddDays(1);
+            await SetTimestampOnceReleasedAsync(worker, changed);
+            Assert.Equal(changed, File.GetLastWriteTimeUtc(worker));
 
             await client.PingAsync();
 
@@ -76,22 +78,34 @@ public sealed class ProcessWorkerTests
         }
         finally
         {
-            await DeleteOnceReleasedAsync(temporary);
+            await OnceReleasedAsync(() => temporary.Delete(recursive: true));
         }
     }
 
+    // A path-based timestamp change can succeed while the executable is still in use.
+    private static Task SetTimestampOnceReleasedAsync(string path, DateTime timestamp) =>
+        OnceReleasedAsync(() =>
+        {
+            using var handle = File.OpenHandle(
+                path,
+                FileMode.Open,
+                FileAccess.Write,
+                FileShare.None
+            );
+            File.SetLastWriteTimeUtc(handle, timestamp);
+        });
+
     /// <summary>
-    /// Windows can hold an executable for a moment after its process has ended. A folder that stays locked still
-    /// fails the test.
+    /// Windows can hold an executable briefly after process exit. A persistent lock still fails the test.
     /// </summary>
-    private static async Task DeleteOnceReleasedAsync(DirectoryInfo folder)
+    private static async Task OnceReleasedAsync(Action change)
     {
         var waited = Stopwatch.StartNew();
         while (true)
         {
             try
             {
-                folder.Delete(recursive: true);
+                change();
                 return;
             }
             catch (Exception exception)
