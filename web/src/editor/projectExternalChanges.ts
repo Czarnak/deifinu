@@ -13,7 +13,7 @@ import { entry, StructuralYaml, type Span } from "./structuralYaml";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 type Choice = "local" | "external";
-type Conflict = { id: string; label: string };
+type Conflict = { id: string; label: string; scope?: "package"; views?: string[] };
 type FileIndex = ReadonlyMap<string, ProjectFile>;
 type Overlay = ReadonlyMap<string, Bytes | null>;
 
@@ -27,7 +27,7 @@ export function externalProjectItemId(sourcePath: string, itemPath: readonly str
 interface MergeContext {
   external: Set<string>;
   conflicts: Map<string, Conflict>;
-  choose(id: string, label: string): Choice;
+  choose(id: string, label: string, views?: string[]): Choice;
 }
 
 interface Chunk {
@@ -35,6 +35,12 @@ interface Chunk {
   label: string;
   raw: string;
   branch?: { head: string; children: readonly Chunk[]; tail: string };
+}
+
+interface SourceTree {
+  root: Chunk;
+  // In source order, including layer and group ancestors. Properties are deliberately excluded.
+  structure: readonly string[];
 }
 
 function bytesEqual(left: Bytes | null, right: Bytes | null): boolean {
@@ -70,7 +76,7 @@ function screenFile(path: string): string | undefined {
   return path.slice(0, -suffix.length) + screenSuffix;
 }
 
-function sourceTree(text: string, path: string): Chunk | undefined {
+function sourceTree(text: string, path: string): SourceTree | undefined {
   try {
     const yaml = new StructuralYaml(text);
     const document = sourceDocument(text);
@@ -78,6 +84,7 @@ function sourceTree(text: string, path: string): Chunk | undefined {
     visit(document, { Alias: () => { hasAlias = true; } });
     if (hasAlias || document.errors.length || !isMap(document.contents)) return undefined;
     const sourcePath = path.slice(projectSourcePrefix.length);
+    const structure: string[] = [];
 
     function checkedSpan(pair: Pair): Span {
       const span = yaml.pairSpan(pair);
@@ -114,10 +121,17 @@ function sourceTree(text: string, path: string): Chunk | undefined {
       const names = kind === "screen" ? parent : [...parent, name];
       const id = kind === "item" ? externalProjectItemId(sourcePath, names) : JSON.stringify([path, "node", ...names]);
       const label = `${sourcePath} · ${names.join(" / ") || name}`;
+      const type = map.get("ObjectType");
+      const contained = type === "HmiFaceplateContainer" ? map.get("ContainedType") : undefined;
+      if ([type, contained].some((value) => value !== undefined && typeof value !== "string")) {
+        throw new Error("Unsupported object type.");
+      }
+      structure.push(JSON.stringify([id, name, type, contained]));
       const collection = entry(map, kind === "screen" ? "Layers" : "Items");
-      if (!collection || !isMap(collection.value) || collection.value.flow || !collection.value.items.length) {
+      if (!collection || isMap(collection.value) && !collection.value.items.length) {
         return { id, label, raw: text.slice(span.start, span.end) };
       }
+      if (!isMap(collection.value) || collection.value.flow) throw new Error("Unsupported object collection.");
       const items = collection.value.items;
       return split(span, [collection], id, label, (_child, bounds) => split(bounds, items,
         JSON.stringify([id, "children"]), `${label} · object order`, (item, itemSpan) =>
@@ -126,8 +140,9 @@ function sourceTree(text: string, path: string): Chunk | undefined {
 
     const screens = entry(document.contents, "Screens");
     if (!screens || !isMap(screens.value) || screens.value.items.length !== 1) return undefined;
-    return split({ start: 0, end: text.length }, screens.value.items, path, sourcePath,
+    const root = split({ start: 0, end: text.length }, screens.value.items, path, sourcePath,
       (pair, span) => node(pair, span, [], "screen"));
+    return { root, structure };
   } catch {
     return undefined;
   }
@@ -329,6 +344,29 @@ function fileChanged(base: FileIndex, latest: FileIndex, path: string): boolean 
   return base.get(path)?.version !== latest.get(path)?.version;
 }
 
+/** A historical state can merge cleanly precisely because it predates the conflict.
+ * Only retain an inverse within a chosen package if it restores the original local
+ * edit on the same objects, without switching the package or changing companions. */
+export function preservesReviewedPackages(
+  conflicts: readonly Conflict[], choices: ReadonlyMap<string, Choice>, current: readonly ProjectChange[],
+  original: readonly ProjectChange[], inverse: readonly ProjectChange[],
+): boolean {
+  for (const { id, views } of conflicts) {
+    if (!views) continue;
+    const affected = inverse.filter(({ path }) => screenFile(path)?.toLowerCase() === id.toLowerCase());
+    if (!affected.length && !inverse.some(({ path }) => views.includes(path))) continue;
+    const restored = affected.find(({ path }) => path === id)?.bytes;
+    if (choices.get(id) !== "local" || affected.length !== 1 || !restored) return false;
+    const prior = original.find(({ path }) => path === id);
+    const edited = current.find(({ path }) => path === id)?.bytes;
+    if (!prior || !bytesEqual(prior.bytes, restored) || !edited) return false;
+    const from = sourceTree(decoder.decode(edited), id);
+    const to = sourceTree(decoder.decode(restored), id);
+    if (!from || !to || !jsonEqual(from.structure, to.structure)) return false;
+  }
+  return true;
+}
+
 /** Rebase whole local object edits onto a coherent newer disk snapshot. Choices are scoped to this snapshot pair. */
 export async function rebaseProjectChanges(base: ProjectSnapshot, latest: ProjectSnapshot,
   local: readonly ProjectChange[], resolutions: ReadonlyMap<string, Choice> = new Map()): Promise<{
@@ -349,10 +387,10 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
 
   const context: MergeContext = {
     external: new Set(remotePaths), conflicts: new Map(),
-    choose(id, label) {
+    choose(id, label, views) {
       const choice = resolutions.get(id);
       if (choice) return choice;
-      context.conflicts.set(id, { id, label });
+      context.conflicts.set(id, { id, label, ...(views && { scope: "package", views }) });
       return "external";
     },
   };
@@ -367,17 +405,21 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
   const handled = new Set<string>();
   const incomingByLowerPath = new Map(remotePaths.filter((path) => after.has(path)).map((path) => [path.toLowerCase(), path]));
   const screenGroups = new Map<string, Set<string>>();
-  for (const source of viewSets.flatMap((set) => [...set.keys()])) {
-    const key = source.toLowerCase();
+  // Renaming a draft keeps its view path. Present one decision for the old and new
+  // sources, otherwise the two choices could independently replace the same view.
+  const originalSources = new Map([...originalViews].map(([source, view]) => [view.path, source]));
+  for (const [source, view] of viewSets.flatMap((set) => [...set])) {
+    const key = (originalSources.get(view.path) ?? source).toLowerCase();
     const spellings = screenGroups.get(key) ?? new Set<string>();
     spellings.add(source);
     screenGroups.set(key, spellings);
   }
 
-  for (const [sourceKey, spellings] of screenGroups) {
+  for (const spellings of screenGroups.values()) {
+    const sources = new Set([...spellings].map((path) => path.toLowerCase()));
     const [baseView, ourView, otherView] = viewSets.map((set) => [...spellings].map((path) => set.get(path)).find(Boolean));
     const source = spellings.values().next().value!;
-    const inPackage = (path: string) => screenFile(path)?.toLowerCase() === sourceKey ||
+    const inPackage = (path: string) => sources.has(screenFile(path)?.toLowerCase() ?? "") ||
       [baseView, ourView, otherView].some((view) => view?.path === path);
     const localPaths = [...ours.keys()].filter(inPackage);
     const incomingPaths = remotePaths.filter(inPackage);
@@ -391,7 +433,16 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
     const changedLocalCompanions = companionsChanged(localPaths);
     const changedExternalCompanions = companionsChanged(incomingPaths);
     const lifecycle = !ourView || !otherView || ourView.path !== otherView.path || spellings.size > 1;
-    const packageConflict = () => context.choose(source, `${sourcePath} · screen and associated files`);
+    if (!lifecycle && changedLocalCompanions && changedExternalCompanions &&
+        localPaths.length === incomingPaths.length && incomingPaths.every((path) => ours.has(path))) {
+      const identical = await Promise.all(incomingPaths.map(async (path) => bytesEqual(ours.get(path)!, await read(after, path))));
+      if (identical.every(Boolean) && otherView) {
+        await reproject(source, otherView, [], after, changes);
+        continue;
+      }
+    }
+    const packageConflict = () => context.choose(source, `${sourcePath} · screen and associated files`,
+      [...new Set([baseView, ourView, otherView].flatMap((view) => view ? [view.path] : []))]);
     let mergeFailed = lifecycle || changedLocalCompanions && changedExternalCompanions ||
       changedLocalCompanions && !localPaths.includes(source) || changedExternalCompanions && !incomingPaths.includes(source);
 
@@ -400,14 +451,21 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
       if (!bytesEqual(left, right) && !bytesEqual(old, left)) {
         const [priorTree, leftTree, rightTree] = [old, left, right].map((bytes) =>
           bytes && sourceTree(decoder.decode(bytes), source));
-        if (!priorTree || !leftTree || !rightTree) mergeFailed = true;
+        const localStructure = !jsonEqual(priorTree?.structure, leftTree?.structure);
+        const diskStructure = !jsonEqual(priorTree?.structure, rightTree?.structure);
+        // Paths identify stable objects. Two different structural edits can remove the same
+        // path and add different ones. Combining those additions would duplicate one object.
+        // A module may refer to a removed or renamed object even when the YAML edits are disjoint.
+        if (!priorTree || !leftTree || !rightTree || localStructure && (diskStructure || changedExternalCompanions) ||
+            diskStructure && changedLocalCompanions) mergeFailed = true;
         else {
           const collisions = new Map<string, string>();
-          const merged = mergeChunk(priorTree, leftTree, rightTree, (id, label) => {
+          const merged = mergeChunk(priorTree.root, leftTree.root, rightTree.root, (id, label) => {
             collisions.set(id, label);
             return resolutions.get(id) ?? "external";
           });
-          if (collisions.size > 0 && (changedLocalCompanions || changedExternalCompanions) || merged === undefined || !sourceTree(merged, source)) {
+          const needsPackage = localStructure || diskStructure || changedLocalCompanions || changedExternalCompanions;
+          if (collisions.size > 0 && needsPackage || merged === undefined || !sourceTree(merged, source)) {
             mergeFailed = true;
           } else {
             for (const [id, label] of collisions) context.choose(id, label);
@@ -421,11 +479,18 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
     }
 
     if (mergeFailed) {
-      if (packageConflict() === "local") {
+      const choice = packageConflict();
+      if (choice === "local") {
         for (const path of new Set([...localPaths, ...incomingPaths])) {
           const bytes = await read(before, path, ours);
           if (!bytesEqual(bytes, await read(after, path))) changes.set(path, bytes);
         }
+      }
+      // A writer may have updated only the engineering files. Never trust a cached view
+      // after a package decision or borrow faceplate links from the discarded version.
+      const selected = choice === "local" ? ourView : otherView;
+      if (selected && resolutions.has(source)) {
+        await reproject(projectSourcePrefix + selected.view.sourcePath, selected, [], after, changes);
       }
       continue;
     }
@@ -434,7 +499,7 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
       const bytes = ours.get(path)!;
       if (!bytesEqual(bytes, await read(after, path))) changes.set(path, bytes);
     }
-    if (ourView && (changes.has(source) || localPaths.some((path) => changes.has(path)))) {
+    if (ourView && (localPaths.includes(source) || localPaths.some((path) => changes.has(path)))) {
       await reproject(source, otherView ?? ourView, [ourView.view], after, changes);
     }
   }
