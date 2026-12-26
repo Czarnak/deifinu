@@ -52,8 +52,9 @@ public sealed class EditorProjectTransactionTests : IDisposable
             Assert.False(Directory.Exists(PathFor(Journal)));
             Assert.Equal(committed, File.Exists(PathFor(Created)));
             Assert.Equal(!committed, File.Exists(PathFor(Deleted)));
-            Assert.Equal(committed ? "new source" : "old source", Read(committed ? Created : Deleted));
-            Assert.Equal(committed ? "new view" : "old view", Read(Replaced));
+            Assert.Equal(Bytes(committed ? "new source" : "old source"),
+                File.ReadAllBytes(PathFor(committed ? Created : Deleted)));
+            Assert.Equal(Bytes(committed ? "new view" : "old view"), File.ReadAllBytes(PathFor(Replaced)));
         }
     }
 
@@ -120,6 +121,46 @@ public sealed class EditorProjectTransactionTests : IDisposable
         File.Move(PathFor(Deleted), PathFor("external.keep"));
         ReopenTwice(committed: false);
         Assert.Equal("external source", Read("external.keep"));
+    }
+
+    [Fact]
+    public void RetryDoesNotUndoFreshExternalWritesAtAlreadyRestoredPaths()
+    {
+        InterruptAt("pending.json", 3);
+        Write(Deleted, "external source");
+        File.Delete(PathFor(Created));
+        Write(Replaced, "old view");
+        var conflict = Assert.Throws<IOException>(() => EditorProjectTransaction.Open(_root.FullName));
+        Assert.Contains(Deleted, conflict.Message);
+        Assert.DoesNotContain(Created, conflict.Message);
+        Assert.DoesNotContain(Replaced, conflict.Message);
+
+        // A new writer chose exactly the interrupted save's bytes after those paths had recovered.
+        Write(Created, "new source");
+        Write(Replaced, "new view");
+        File.Move(PathFor(Deleted), PathFor("external.keep"));
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            using var transaction = EditorProjectTransaction.Open(_root.FullName);
+            Assert.Equal("new view", Read(Replaced));
+            Assert.Equal("new source", Read(Created));
+            Assert.Equal("old source", Read(Deleted));
+            Assert.Equal("external source", Read("external.keep"));
+            Assert.False(Directory.Exists(PathFor(Journal)));
+        }
+    }
+
+    [Fact]
+    public void UnexpectedCompletionMarkerCannotDiscardABackup()
+    {
+        InterruptAt("pending.json", 3);
+        Write(Journal + "1.restored", "external");
+        var conflict = Assert.Throws<IOException>(() => EditorProjectTransaction.Open(_root.FullName));
+        Assert.Contains(Replaced, conflict.Message);
+        Assert.Equal("external", Read(Journal + "1.restored"));
+        Assert.Equal("old view", Read(Journal + "1.before"));
+        File.Move(PathFor(Journal + "1.restored"), PathFor("external.keep"));
+        ReopenTwice(false);
     }
 
     [Fact]
