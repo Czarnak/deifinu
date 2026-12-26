@@ -9,7 +9,24 @@ using Velopack.Locators;
 
 namespace Deifinu.App.Updates;
 
-internal sealed record DesktopRestartResult(IDisposable? Reservation, string? MessageResource);
+internal enum UpdateRestartBlocker
+{
+    Unavailable,
+    InProgress,
+    DisconnectTia,
+    OperationActive,
+    EditorUnsaved,
+    OtherProcess,
+    CliActive,
+    DesktopActive,
+    CoordinationUnavailable,
+    LaunchStatusUnknown,
+    PackageInvalid,
+    PackageUnavailable,
+    StartFailed,
+}
+
+internal sealed record DesktopRestartResult(IDisposable? Reservation, UpdateRestartBlocker? Blocker);
 
 internal enum DesktopUpdateHelperStatus
 {
@@ -47,7 +64,7 @@ internal static class DesktopUpdateRestart
     {
         if (gate is null || hostLease is null || locator?.RootAppDir is not { } root)
         {
-            return new(null, "UpdateRestartUnavailable");
+            return new(null, UpdateRestartBlocker.Unavailable);
         }
 
         return await TryStartHandoffCoreAsync(
@@ -77,7 +94,7 @@ internal static class DesktopUpdateRestart
         var (reservation, blocker) = await reserveHost(cancellationToken).ConfigureAwait(false);
         if (reservation is null)
         {
-            return new(null, HostMessage(blocker));
+            return new(null, HostBlocker(blocker));
         }
 
         InstallationUpdateHandoff? handoff = null;
@@ -87,17 +104,28 @@ internal static class DesktopUpdateRestart
             var status = gate.TryBeginHandoff(hostLease, out handoff);
             if (status != InstallationBlockReason.None || handoff is null)
             {
-                return new(null, InstallationMessage(status));
+                return new(null, InstallationBlocker(status));
             }
 
             if (hasOtherProcess())
             {
-                return new(null, "UpdateRestartOtherProcess");
+                return new(null, UpdateRestartBlocker.OtherProcess);
             }
 
-            await updates
-                .VerifyReadyToApplyAsync(download, cancellationToken)
-                .ConfigureAwait(false);
+            // Only package verification can invalidate a download. A missing helper
+            // can throw the same exception after the package has been verified.
+            try
+            {
+                await updates.VerifyReadyToApplyAsync(download, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException or DirectoryNotFoundException)
+            {
+                return new(null, UpdateRestartBlocker.PackageInvalid);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return new(null, UpdateRestartBlocker.PackageUnavailable);
+            }
             cancellationToken.ThrowIfCancellationRequested();
             var start = CreateHelperStart(download, handoff.Nonce);
             handoff.ArmLaunch();
@@ -105,19 +133,16 @@ internal static class DesktopUpdateRestart
             restarting = true;
             return new(reservation, null);
         }
-        catch (InvalidDataException)
-        {
-            return new(null, "UpdateRestartPackageInvalid");
-        }
         catch (Exception ex)
             when (ex
-                    is IOException
+                    is InvalidDataException
+                        or IOException
                         or UnauthorizedAccessException
                         or InvalidOperationException
                         or Win32Exception
             )
         {
-            return new(null, "UpdateRestartStartFailed");
+            return new(null, UpdateRestartBlocker.StartFailed);
         }
         finally
         {
@@ -452,25 +477,25 @@ internal static class DesktopUpdateRestart
             when (ex is IOException or UnauthorizedAccessException or InvalidOperationException) { }
     }
 
-    private static string HostMessage(HostRestartBlocker blocker) =>
+    private static UpdateRestartBlocker HostBlocker(HostRestartBlocker blocker) =>
         blocker switch
         {
-            HostRestartBlocker.TiaAttached => "UpdateRestartDisconnectTia",
+            HostRestartBlocker.TiaAttached => UpdateRestartBlocker.DisconnectTia,
             HostRestartBlocker.TiaOperation or HostRestartBlocker.HostOperation =>
-                "UpdateRestartOperationActive",
-            HostRestartBlocker.EditorUnsaved => "UpdateRestartEditorUnsaved",
-            HostRestartBlocker.WorkerActive => "UpdateRestartOtherProcess",
-            HostRestartBlocker.RestartInProgress => "UpdateInProgress",
-            _ => "UpdateRestartUnavailable",
+                UpdateRestartBlocker.OperationActive,
+            HostRestartBlocker.EditorUnsaved => UpdateRestartBlocker.EditorUnsaved,
+            HostRestartBlocker.WorkerActive => UpdateRestartBlocker.OtherProcess,
+            HostRestartBlocker.RestartInProgress => UpdateRestartBlocker.InProgress,
+            _ => UpdateRestartBlocker.Unavailable,
         };
 
-    private static string InstallationMessage(InstallationBlockReason blocker) =>
+    private static UpdateRestartBlocker InstallationBlocker(InstallationBlockReason blocker) =>
         blocker switch
         {
-            InstallationBlockReason.CliActive => "UpdateRestartCliActive",
-            InstallationBlockReason.DesktopActive => "UpdateRestartDesktopActive",
-            InstallationBlockReason.CoordinationUnavailable => "UpdateCoordinationUnavailable",
-            InstallationBlockReason.LaunchStatusUnknown => "UpdateLaunchStatusUnknown",
-            _ => "UpdateInProgress",
+            InstallationBlockReason.CliActive => UpdateRestartBlocker.CliActive,
+            InstallationBlockReason.DesktopActive => UpdateRestartBlocker.DesktopActive,
+            InstallationBlockReason.CoordinationUnavailable => UpdateRestartBlocker.CoordinationUnavailable,
+            InstallationBlockReason.LaunchStatusUnknown => UpdateRestartBlocker.LaunchStatusUnknown,
+            _ => UpdateRestartBlocker.InProgress,
         };
 }

@@ -181,7 +181,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        var settings = new UpdateSettingsWindow(updates, _installedVersion) { Owner = this };
+        var settings = new UpdateSettingsWindow(
+            updates, _installedVersion, () => _bridge.EditorChanges.RestartWarning
+        ) { Owner = this };
         settings.Closed += (_, _) => _updateSettingsWindow = null;
         _updateSettingsWindow = settings;
         settings.Show();
@@ -219,14 +221,14 @@ public partial class MainWindow : Window
         );
     }
 
-    internal async Task<string?> RestartToUpdateAsync(
+    internal async Task<UpdateRestartBlocker?> RestartToUpdateAsync(
         DownloadedDesktopUpdate download,
         CancellationToken cancellationToken
     )
     {
         if (_closed || _restartRequestRunning)
         {
-            return DesktopText.Get("UpdateInProgress");
+            return UpdateRestartBlocker.InProgress;
         }
 
         DesktopRestartResult result;
@@ -256,9 +258,7 @@ public partial class MainWindow : Window
 
         if (result.Reservation is not { } reservation)
         {
-            return result.MessageResource == "UpdateRestartEditorUnsaved"
-                ? _bridge.EditorChanges.RestartWarning
-                : DesktopText.Get(result.MessageResource ?? "UpdateRestartStartFailed");
+            return result.Blocker ?? UpdateRestartBlocker.StartFailed;
         }
 
         _restartReservation = reservation;

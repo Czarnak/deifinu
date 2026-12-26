@@ -170,7 +170,7 @@ public sealed class UpdateSettingsControllerTests
     {
         var fixture = new Fixture(Preferences());
         fixture.Check = _ => Task.FromResult(Offer(fixture.Preferences, "0.2.0"));
-        fixture.Restart = (_, _) => Task.FromResult<string?>("Wait for the other desktop window to close.");
+        fixture.Restart = (_, _) => Task.FromResult<UpdateRestartBlocker?>(UpdateRestartBlocker.DesktopActive);
         using var controller = fixture.CreateController();
         await controller.StartAsync();
         await controller.DownloadAsync();
@@ -182,10 +182,10 @@ public sealed class UpdateSettingsControllerTests
 
         await controller.RestartAsync();
         Assert.Equal(UpdateSettingsFailure.Restart, controller.State.Failure);
-        Assert.Equal("Wait for the other desktop window to close.", controller.State.RestartBlocker);
+        Assert.Equal(UpdateRestartBlocker.DesktopActive, controller.State.RestartBlocker);
         Assert.True(controller.State.CanRestart);
 
-        fixture.Restart = (_, _) => Task.FromResult<string?>(null);
+        fixture.Restart = (_, _) => Task.FromResult<UpdateRestartBlocker?>(null);
         await controller.RestartAsync();
         Assert.False(controller.State.CanRestart);
         Assert.Null(controller.State.RestartBlocker);
@@ -222,8 +222,8 @@ public sealed class UpdateSettingsControllerTests
             _ => Task.FromResult(UpToDate());
         internal Func<DesktopUpdateOffer, CancellationToken, Task<DownloadedDesktopUpdate>> Download { get; set; } =
             (offer, _) => Task.FromResult(new DownloadedDesktopUpdate(offer, "cached-update.nupkg"));
-        internal Func<DownloadedDesktopUpdate, CancellationToken, Task<string?>> Restart { get; set; } =
-            (_, _) => Task.FromResult<string?>(null);
+        internal Func<DownloadedDesktopUpdate, CancellationToken, Task<UpdateRestartBlocker?>> Restart { get; set; } =
+            (_, _) => Task.FromResult<UpdateRestartBlocker?>(null);
         internal int Checks { get; private set; }
         internal int Downloads { get; private set; }
         internal int Restarts { get; private set; }

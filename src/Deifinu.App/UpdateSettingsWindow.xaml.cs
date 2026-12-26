@@ -10,12 +10,16 @@ namespace Deifinu.App;
 public partial class UpdateSettingsWindow : Window
 {
     private readonly UpdateSettingsController _controller;
+    private readonly Func<string> _editorRestartWarning;
     private bool _rendering = true;
     private bool _closed;
 
-    internal UpdateSettingsWindow(UpdateSettingsController controller, string installedVersion)
+    internal UpdateSettingsWindow(
+        UpdateSettingsController controller, string installedVersion, Func<string> editorRestartWarning
+    )
     {
         _controller = controller;
+        _editorRestartWarning = editorRestartWarning;
         InitializeComponent();
         Title = DesktopText.Get("UpdateSettingsTitle");
         VersionText.Text = DesktopText.Format("UpdateSettingsInstalledVersion", installedVersion);
@@ -125,7 +129,7 @@ public partial class UpdateSettingsWindow : Window
         }
     }
 
-    private static string Status(UpdateSettingsSnapshot state)
+    private string Status(UpdateSettingsSnapshot state)
     {
         if (state.Operation != UpdateSettingsOperation.Idle)
         {
@@ -144,7 +148,7 @@ public partial class UpdateSettingsWindow : Window
                 UpdateSettingsFailure.Preferences => DesktopText.Get("UpdateSettingsSaveFailed"),
                 UpdateSettingsFailure.Check => DesktopText.Get("UpdateSettingsCheckFailed"),
                 UpdateSettingsFailure.Download => DesktopText.Get("UpdateSettingsDownloadFailed"),
-                _ => state.RestartBlocker ?? DesktopText.Get("UpdateRestartStartFailed"),
+                _ => RestartWarning(state.RestartBlocker),
             };
         }
 
@@ -170,6 +174,25 @@ public partial class UpdateSettingsWindow : Window
             _ => string.Empty,
         };
     }
+
+    private string RestartWarning(UpdateRestartBlocker? blocker) =>
+        blocker == UpdateRestartBlocker.EditorUnsaved
+            ? _editorRestartWarning()
+            : DesktopText.Get(blocker switch
+            {
+                UpdateRestartBlocker.Unavailable => "UpdateRestartUnavailable",
+                UpdateRestartBlocker.InProgress => "UpdateInProgress",
+                UpdateRestartBlocker.DisconnectTia => "UpdateRestartDisconnectTia",
+                UpdateRestartBlocker.OperationActive => "UpdateRestartOperationActive",
+                UpdateRestartBlocker.OtherProcess => "UpdateRestartOtherProcess",
+                UpdateRestartBlocker.CliActive => "UpdateRestartCliActive",
+                UpdateRestartBlocker.DesktopActive => "UpdateRestartDesktopActive",
+                UpdateRestartBlocker.CoordinationUnavailable => "UpdateCoordinationUnavailable",
+                UpdateRestartBlocker.LaunchStatusUnknown => "UpdateLaunchStatusUnknown",
+                UpdateRestartBlocker.PackageInvalid => "UpdateRestartPackageInvalid",
+                UpdateRestartBlocker.PackageUnavailable => "UpdateRestartPackageUnavailable",
+                _ => "UpdateRestartStartFailed",
+            });
 
     private async void SourceChanged(object sender, SelectionChangedEventArgs args)
     {

@@ -31,7 +31,7 @@ public sealed partial class DesktopUpdateServiceTests
             "dirty" => HostRestartBlocker.EditorUnsaved,
             _ => HostRestartBlocker.None,
         };
-        async Task<string?> Restart(DownloadedDesktopUpdate download, CancellationToken token)
+        async Task<UpdateRestartBlocker?> Restart(DownloadedDesktopUpdate download, CancellationToken token)
         {
             var result = await DesktopUpdateRestart.TryStartHandoffCoreAsync(
                 service, download, gate, desktop,
@@ -46,7 +46,7 @@ public sealed partial class DesktopUpdateServiceTests
                 },
                 token
             );
-            return result.MessageResource;
+            return result.Blocker;
         }
 
         using var controller = new UpdateSettingsController(
@@ -80,10 +80,11 @@ public sealed partial class DesktopUpdateServiceTests
         Assert.Equal(!redownload, controller.State.CanRestart);
         Assert.Equal(fault switch
         {
-            "attached" => "UpdateRestartDisconnectTia",
-            "dirty" => "UpdateRestartEditorUnsaved",
-            _ when redownload => "UpdateRestartPackageInvalid",
-            _ => "UpdateRestartStartFailed",
+            "attached" => UpdateRestartBlocker.DisconnectTia,
+            "dirty" => UpdateRestartBlocker.EditorUnsaved,
+            "locked" => UpdateRestartBlocker.PackageUnavailable,
+            _ when redownload => UpdateRestartBlocker.PackageInvalid,
+            _ => UpdateRestartBlocker.StartFailed,
         }, controller.State.RestartBlocker);
 
         // Rediscovering the identical offer must not restore an invalid download.
