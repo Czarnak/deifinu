@@ -92,8 +92,9 @@ export function ScriptRunControls({ session, state, persistDecision = false, pro
   scopeChange?: { label: string; action: () => void; isolated: boolean } | undefined;
 }) {
   const runButton = useRef<HTMLButtonElement>(null);
-  const startupError = state.mode === "inspect" && !state.starting && !state.blocked
-    ? state.problems.findLast((problem) => problem.severity === "error" && !problem.target) : undefined;
+  const executionError = state.mode === "inspect" && !state.starting && !state.blocked
+    ? state.problems.findLast((problem) => problem.severity === "error" && (!problem.target ||
+      (problem.code === "script-trigger-feedback-limit" && state.stoppedProblemIds.has(problem.id)))) : undefined;
   return <div className="screen-inspector__script-run">
     <div className="screen-inspector__property-choices" role="group" aria-label={text.execution}>
       <button type="button" aria-pressed={state.mode === "inspect"} disabled={state.pausing}
@@ -112,6 +113,6 @@ export function ScriptRunControls({ session, state, persistDecision = false, pro
     {state.starting && <p role="status">{text.starting}</p>}
     {state.pausing && <p role="status">{text.pausing}</p>}
     {state.blocked && <p role="status">{text.blocked}</p>}
-    {startupError && <p role="status">{startupError.message}</p>}
+    {executionError && <p role="status">{executionError.message}</p>}
   </div>;
 }

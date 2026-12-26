@@ -291,15 +291,18 @@ describe("bundle script trust", () => {
 });
 
 describe("peer-trigger feedback", () => {
-  function peerFixture(mode: "finite" | "self" | "mutual", ceiling: number) {
+  const limit = 256;
+  function peerFixture(mode: "finite" | "self" | "mutual", ceiling: number, automatic = false) {
     const calls: string[] = [];
     const third = { scope: "", path: "Untouched" };
+    const watch = (path: string): ScriptTrigger => automatic
+      ? { kind: "automatic", staticTags: [path] } : { kind: "tag", tags: [path] };
     const { session, store, workers } = fixture({
       desktopProduced: true,
       tagTables: triggerTables,
       scriptCatalog: triggerCatalog([
-        ["A", { kind: "tag", tags: [tag.path] }],
-        ["B", { kind: "tag", tags: [otherTag.path] }],
+        ["A", watch(tag.path)],
+        ["B", watch(otherTag.path)],
         ["C", { kind: "tag", tags: [third.path] }],
         ["Clock", { kind: "cyclic", cycle: "T100ms" }],
       ]),
@@ -317,25 +320,48 @@ describe("peer-trigger feedback", () => {
     return { session, store, workers, calls };
   }
 
-  it("only reaches a queued Pause after the test ceiling with immediate mutual reports", async () => {
+  function separateTasks(worker: WorkerFixture) {
+    const invoke = worker.invokeScript.getMockImplementation()!;
+    worker.invokeScript.mockImplementation(async (invocation) => {
+      const report = await invoke(invocation);
+      await new Promise<void>((resolve) => setTimeout(resolve, 1));
+      return report;
+    });
+  }
+
+  it.each(["immediate", "tasks", "automatic"] as const)("stops mutual %s reports before the test ceiling", async (mode) => {
     vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-    const ceiling = 64;
-    const { session, store, workers, calls } = peerFixture("mutual", ceiling);
+    const { session, store, workers, calls } = peerFixture("mutual", limit + 32, mode === "automatic");
     try {
       await session.requestRun();
       await vi.advanceTimersByTimeAsync(0);
+      const worker = workers[0]!;
+      if (mode === "tasks") separateTasks(worker);
       let pauseAt = 0;
-      setTimeout(() => {
+      if (mode === "immediate") setTimeout(() => {
         pauseAt = calls.length;
         session.inspect();
       }, 0);
-      store.write(tag, true);
-      await vi.advanceTimersByTimeAsync(0);
-      // Immediate fake reports form one microtask chain. The real worker
-      // transport delivers separate tasks, characterized below.
-      expect(pauseAt).toBe(ceiling + 1);
-      expect(workers[0]?.setPaused).toHaveBeenCalledWith(true);
-      expect(session.getSnapshot()).toMatchObject({ mode: "inspect", pausing: false });
+      if (mode !== "automatic") store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(mode === "tasks" ? 300 : 0);
+      if (mode === "immediate") expect(pauseAt).toBe(limit);
+      expect(calls.filter((name) => name !== "Clock")).toEqual(
+        Array.from({ length: limit }, (_, index) => index % 2 === 0 ? "A" : "B"));
+      expect(calls.filter((name) => name === "Clock")).toHaveLength(mode === "tasks" ? 2 : 0);
+      expect(worker.terminate).toHaveBeenCalledOnce();
+      expect(workers).toHaveLength(1);
+      expect(session.getSnapshot()).toMatchObject({
+        mode: "inspect", pausing: false, blocked: false, starting: false,
+        problems: [{ code: "script-trigger-feedback-limit", stopped: true, script: "A", severity: "error" }],
+      });
+      expect(session.getSnapshot().problems[0]?.message).toContain(String(limit));
+      expect(store.log).toHaveLength(mode === "automatic" ? limit : limit + 1);
+      const before = store.revision;
+      const late = worker.origin(worker.invocationOrigins[0]!, "timer");
+      worker.observers.onBegin?.(late);
+      worker.observers.onBackgroundReport?.(late, result([{ path: otherTag.path, ref: otherTag, previousValue: false, value: true }]));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(store.revision).toBe(before);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       session.disconnect();
@@ -350,12 +376,7 @@ describe("peer-trigger feedback", () => {
       await session.requestRun();
       await vi.advanceTimersByTimeAsync(0);
       const worker = workers[0]!;
-      const invoke = worker.invokeScript.getMockImplementation()!;
-      worker.invokeScript.mockImplementation(async (invocation) => {
-        const report = await invoke(invocation);
-        await new Promise<void>((resolve) => setTimeout(resolve, 1));
-        return report;
-      });
+      separateTasks(worker);
       let pauseAt = 0;
       setTimeout(() => {
         pauseAt = calls.length;
@@ -382,7 +403,7 @@ describe("peer-trigger feedback", () => {
     }
   });
 
-  it.each(["finite", "self", "mutual"] as const)("distinguishes %s writes from scheduled cycles", async (mode) => {
+  it.each(["finite", "self"] as const)("distinguishes %s writes from scheduled cycles", async (mode) => {
     vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const ceiling = 64;
     const { session, store, calls } = peerFixture(mode, ceiling);
@@ -391,15 +412,268 @@ describe("peer-trigger feedback", () => {
       await vi.advanceTimersByTimeAsync(0);
       store.write(tag, true);
       await vi.advanceTimersByTimeAsync(0);
-      if (mode === "mutual") {
-        expect(calls).toEqual(Array.from({ length: ceiling + 1 }, (_, index) => index % 2 === 0 ? "A" : "B"));
-      } else {
-        expect(calls).toEqual(mode === "finite" ? ["A", "B", "C"] : ["A"]);
-      }
+      expect(calls).toEqual(mode === "finite" ? ["A", "B", "C"] : ["A"]);
       expect(session.getSnapshot().problems.map(({ code }) => code)).toEqual(mode === "self" ? ["own-trigger-write"] : []);
       const peerCount = calls.length;
       await vi.advanceTimersByTimeAsync(200);
       expect(calls.slice(peerCount)).toEqual(["Clock", "Clock"]);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("suppresses a trigger's own language change routed through the viewer", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const { session, store } = fixture({
+      desktopProduced: true,
+      scriptCatalog: triggerCatalog([["Language", { kind: "tag", tags: ["@CurrentLanguage"] }]]),
+      report: ({ exportName }) => {
+        if (exportName !== "Language" || ++calls > limit + 32) return result();
+        const lcid = store.language === "de-DE" ? 1033 : 1031;
+        return { ...result(), effects: { ...result().effects, ui: [{ kind: "language", lcid }] } };
+      },
+      applyUiEffects: (_, effects) => {
+        for (const effect of effects) {
+          if (effect.kind === "language") store.setLanguage(effect.lcid === 1031 ? "de-DE" : "en-US");
+        }
+      },
+    });
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(1);
+      expect(store.language).toBe("de-DE");
+      expect(session.getSnapshot().problems.map(({ code }) => code)).toEqual(["own-trigger-write"]);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("carries trigger depth through an interface event back to the same device tag", async () => {
+    vi.useFakeTimers();
+    const scripts = faceplateCatalog();
+    const inner = scripts.faceplates.get(faceplateType)!;
+    const receive = "export function Receive(item) {}";
+    const receiver = { ...scripts.modules.get(moduleId)!, source: receive, functions: new Map([["Receive", receive]]) };
+    const scriptCatalog: ScriptCatalog = {
+      ...scripts, modules: new Map([...scripts.modules, [moduleId, receiver]]),
+      screens: new Map([[path, { events: [{ itemId: "one", itemPath: ["one"], event: "Pulse", moduleId,
+        functionName: "Receive", source: receive }], dynamizations: [] }]]),
+      faceplates: new Map([[faceplateType, {
+        ...inner, events: [], interfaceEvents: [{ name: "Pulse", params: [] }],
+        dynamizations: [{ itemId: "control", itemPath: ["Control"], property: "Text", propertyPath: ["Text"],
+          trigger: { kind: "tag", tags: ["Alias"] }, moduleId: faceplateType,
+          functionName: "Down", source: "export function Down() {}" }],
+      }]]),
+    };
+    const placement = { ...faceplate("one"), interfaceTarget: { parentKey: "root", itemId: "one" } };
+    let calls = 0;
+    const { session, store } = fixture({ desktopProduced: true, scriptCatalog, report: ({ exportName }) => {
+      if (exportName === "Receive") {
+        const previousValue = store.read(tag)?.value === true;
+        return result([{ path: tag.path, ref: tag, previousValue, value: !previousValue }]);
+      }
+      if (exportName !== "Down" || ++calls > limit + 32) return result();
+      return { ...result(), effects: { ...result().effects, raisedEvents: [{ name: "Pulse", params: {} }] } };
+    } });
+    store.registerInstance(placement.tagScope, [{ name: "Alias", dataType: "Bool" }], "", { Alias: "Bit" });
+    session.setInstances([instance, placement]);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(limit);
+      expect(session.getSnapshot().problems[0]?.code).toBe("script-trigger-feedback-limit");
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["shallow", "deep", "timer"] as const)("attributes a late %s write to the originating run", async (mode) => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const { session, store, workers, calls } = peerFixture("mutual", limit - 1);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(limit);
+      const worker = workers[0]!;
+      const original = mode === "shallow" ? worker.invocationOrigins[2]! : worker.invocationOrigins.at(-1)!;
+      expect(original.exportName).toBe("B");
+      if (mode === "deep") {
+        store.write(otherTag, !store.read(otherTag)?.value);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toHaveLength(limit + 1);
+      }
+      const late = { ...worker.origin(original, mode === "timer" ? "timer" : "continuation"), runId: original.id };
+      const previousValue = store.read(tag)?.value === true;
+      worker.observers.onBegin?.(late);
+      worker.observers.onBackgroundReport?.(late, result([{ path: tag.path, ref: tag, previousValue, value: !previousValue }]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(limit + 1);
+      const snapshot = session.getSnapshot();
+      if (mode === "deep") expect(snapshot.problems[0]?.code).toBe("script-trigger-feedback-limit");
+      else {
+        expect(calls.at(-1)).toBe("A");
+        expect(snapshot.problems).toEqual([]);
+      }
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("allows a chain that ends at the limit and later independent user writes", async () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const { session, store, calls } = peerFixture("mutual", limit - 1);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(limit);
+      for (let index = 0; index < limit + 1; index++) {
+        store.write(tag, !store.read(tag)?.value);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(calls).toHaveLength(2 * limit + 1);
+      expect(session.getSnapshot()).toMatchObject({ mode: "run", problems: [] });
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a separate tag chain for each recurring deadline", async () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const { session, store, workers } = fixture({
+      desktopProduced: true,
+      scriptCatalog: triggerCatalog([
+        ["Clock", { kind: "cyclic", cycle: "T100ms" }],
+        ["OnBit", { kind: "tag", tags: [tag.path] }],
+      ]),
+      report: ({ exportName }) => {
+        const previousValue = store.read(tag)?.value === true;
+        return exportName === "Clock" ? result([{ ref: tag, path: tag.path, previousValue, value: !previousValue }]) : result();
+      },
+    });
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync((limit + 1) * 100);
+      expect(workers[0]?.invocations()).toEqual(["Loaded", ...Array.from({ length: limit + 1 }, () => ["Clock", "OnBit"]).flat()]);
+      expect(session.getSnapshot()).toMatchObject({ mode: "run", problems: [] });
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not charge a shared limit for independently ready triggers", async () => {
+    const names = Array.from({ length: limit + 16 }, (_, index) => `Independent${index}`);
+    const { session, store, workers } = fixture({
+      desktopProduced: true,
+      scriptCatalog: triggerCatalog(names.map((name) => [name, { kind: "tag", tags: [tag.path] }])),
+    });
+    try {
+      store.write(tag, true);
+      await enter(session);
+      await vi.waitFor(() => expect(workers[0]?.invocations()).toEqual(["Loaded", ...names]));
+      expect(session.getSnapshot()).toMatchObject({ mode: "run", problems: [] });
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("allows a single script write to wake more siblings than the depth limit", async () => {
+    const names = Array.from({ length: limit + 16 }, (_, index) => `Sibling${index}`);
+    const siblings: [string, ScriptTrigger][] = names.map((name) => [name, { kind: "tag", tags: [otherTag.path] }]);
+    const { session, store, workers } = fixture({
+      desktopProduced: true,
+      tagTables: triggerTables,
+      scriptCatalog: triggerCatalog([["Root", { kind: "tag", tags: [tag.path] }], ...siblings]),
+      report: ({ exportName }) => exportName === "Root"
+        ? result([{ ref: otherTag, path: otherTag.path, previousValue: false, value: true }]) : result(),
+    });
+    try {
+      await enter(session);
+      store.write(tag, true);
+      await vi.waitFor(() => expect(workers[0]?.invocations()).toEqual(["Loaded", "Root", ...names]));
+      expect(session.getSnapshot()).toMatchObject({ mode: "run", problems: [] });
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("coalesces independent edits with peer writes without losing the input or erasing feedback depth", async () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const { session, store, workers, calls } = peerFixture("mutual", limit + 32);
+    // The edit reaches B after A queues it but before B's worker invocation.
+    const unsubscribe = store.subscribe((refs) => {
+      if (refs.some((ref) => ref.path === otherTag.path) && store.read(otherTag)?.value === true) {
+        queueMicrotask(() => { store.write(otherTag, false); });
+      }
+    });
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(limit);
+      const peer = workers[0]!.invokeScript.mock.calls.filter(([call]) => call.exportName === "B");
+      expect(peer).toHaveLength(limit / 2);
+      expect(peer.every(([call]) => call.triggerData?.[0]?.value === false)).toBe(true);
+      expect(store.read(otherTag)?.value).toBe(false);
+      expect(session.getSnapshot().problems[0]?.code).toBe("script-trigger-feedback-limit");
+    } finally {
+      unsubscribe();
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts a fresh approved worker after each recovery and ignores reports after disposal", async () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const { session, store, workers, calls } = peerFixture("mutual", limit + 32);
+    try {
+      for (let run = 1; run <= 2; run++) {
+        await session.requestRun();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(workers).toHaveLength(run);
+        expect(workers.at(-1)?.invocations()).toEqual(["Loaded"]);
+        expect(session.getSnapshot().stoppedProblemIds.size).toBe(0);
+        calls.length = 0;
+        store.write(tag, true);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toHaveLength(limit);
+        expect(session.getSnapshot()).toMatchObject({ mode: "inspect", problems: [{ count: run }] });
+        store.reset();
+        session.resetFromStore();
+        expect(workers).toHaveLength(run);
+      }
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      const final = workers[2]!;
+      expect(final.initialize).toHaveBeenCalledOnce();
+      expect(final.initialize.mock.calls[0]?.[0].values).toMatchObject([
+        { ref: tag, value: false, reset: true }, { ref: otherTag, value: false, reset: true },
+      ]);
+      final.delay = "B";
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(final.pending).toBeDefined();
+      const revision = store.revision;
+      session.disconnect();
+      final.finish(result([{ ref: tag, path: tag.path, previousValue: true, value: false }]));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(store.revision).toBe(revision);
+      expect(final.invocations()).toEqual(["Loaded", "A", "B"]);
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       session.disconnect();
       vi.useRealTimers();

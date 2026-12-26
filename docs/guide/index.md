@@ -13,6 +13,12 @@ The **Write log** keeps the latest 2,000 value changes. It shows the newest 100 
 Choose **Show earlier writes** to see more. Older entries expire without changing tag
 values or saved scenarios.
 
+If tag writes keep triggering other scripts, Deifinu returns to **Inspect** after 256
+calls in one chain. This can also stop a longer finite chain. The last values stay visible.
+Review the **Write log** and the script problem, then adjust the tags or choose
+**Reset to start values**. Choose **Run** to start a fresh worker. If the same writes
+repeat, correct the scripts before running them again.
+
 - [Install, update and remove Deifinu](installation.md)
 - [Try the built-in example](installation.md#try-the-built-in-example)
 - [Open bundles and compiled captures offline](installation.md#open-a-bundle-offline)

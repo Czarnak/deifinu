@@ -48,6 +48,7 @@ class InspectorWorker {
   readonly snapshots: ScriptTagSnapshot[] = [];
   readonly origins: ScriptSliceOrigin[] = [];
   readonly terminate = vi.fn();
+  readonly setPaused = vi.fn(() => Promise.resolve());
   readonly dropContext = vi.fn(() => Promise.resolve());
   finishKeyDown?: (reply: ScriptInvocationReport) => void;
 
@@ -66,6 +67,16 @@ class InspectorWorker {
     this.observers.onBegin?.(origin);
     if (invocation.exportName === "OnKeyDown") {
       return new Promise((resolve) => { this.finishKeyDown = resolve; });
+    }
+    // Deliver replies in separate tasks like worker messages. Stop supplying
+    // writes if the production guard fails so a regression cannot hang CI.
+    const first = invocation.exportName === "OnLeft";
+    if ((first || invocation.exportName === "OnRight") && this.origins.length <= 288) {
+      const input = invocation.triggerData?.[0]?.value === true;
+      const value = first ? input : !input;
+      const ref = { scope: "", path: first ? "Right" : "Left" };
+      return new Promise((resolve) => setTimeout(() => resolve({ ok: true, value: true, effects: { ...report().effects,
+        writes: [{ ref, path: ref.path, value, previousValue: !value }] } }), 1));
     }
     return Promise.resolve(report(invocation.exportName === "OnUnloaded"));
   }
@@ -146,10 +157,29 @@ function lifecycleScreen(view: ScreenView): ScreenView {
   }) } };
 }
 
-async function mountInspector(lifecycle = false, desktopProduced = false) {
-  const views = lifecycle ? screens.map(lifecycleScreen) : screens;
+function feedbackScreen(view: ScreenView): ScreenView {
+  if (view !== demo) return view;
+  return { ...view, root: { ...view.root, children: view.root.children.map((item) => {
+    const tag = item.id === "KeyHandler" ? "Left" : item.id === "BoundItem" ? "Right" : undefined;
+    if (!tag) return item;
+    return { ...item, properties: { ...item.properties, Dynamics: { Visible: {
+      ObjectType: "HmiScriptDynamic", Property: "Visible", Script: `VirtualTriggerModule.On${tag}`,
+      Triggers: { Trigger_0: { Tag: tag } },
+    } } } };
+  }) } };
+}
+
+async function mountInspector(setup: "routing" | "lifecycle" | "feedback" = "routing", desktopProduced = false) {
+  const lifecycle = setup === "lifecycle";
+  const views = setup === "routing" ? screens : screens.map(lifecycle ? lifecycleScreen : feedbackScreen);
+  const tables = setup !== "feedback" ? tagTables : [...tagTables, { name: "Peers", path: "Peers.hmi.yml",
+    tags: ["Left", "Right"].map((name) => ({ name, dataType: "Bool", members: [] })) }];
+  const triggerSource = lifecycle ? "export function Clock() { return true; }" : [
+    'export function OnLeft() { Tags("Right").Write(Tags("Left").Read()); return true; }',
+    'export function OnRight() { Tags("Left").Write(!Tags("Right").Read()); return true; }',
+  ].join("\n");
   const sources = [demo, other].map(({ name }) => `source/Screens/${name}.screen.VirtualEventModule.hmi.js`);
-  if (lifecycle) sources.push(...sources.map((path) => path.replace("VirtualEventModule", "VirtualTriggerModule")));
+  if (setup !== "routing") sources.push(...sources.map((path) => path.replace("VirtualEventModule", "VirtualTriggerModule")));
   const manifest: Bundle = {
     schemaVersion: "0.2", name: "Example", createdAt: "2026-01-01T00:00:00Z",
     source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: null },
@@ -157,13 +187,13 @@ async function mountInspector(lifecycle = false, desktopProduced = false) {
     contents: { screens: [], scenarios: [], sources, faceplates: [] },
   };
   const entries = new Map(sources.map((path) => [path, {
-    path, read: () => Promise.resolve(path.includes("VirtualTriggerModule") ? "export function Clock() { return true; }" :
+    path, read: () => Promise.resolve(path.includes("VirtualTriggerModule") ? triggerSource :
       'export function OnKeyDown() { HMIRuntime.UI.SysFct.ChangeScreenAsync("Other", ""); }' +
       (lifecycle ? '\nexport function OnLoaded() {}\nexport function OnUnloaded() { Tags("Enabled").Write(true); }' : "")),
   }]));
   const catalog = await readScriptCatalog(manifest, views, new Map(), entries);
   const model = { screens: views.map((view) => normalizeScreen(view, languages)), faceplates: new Map() };
-  const store = new TagStore(tagTables, "en-US");
+  const store = new TagStore(tables, "en-US");
   const live = createLiveResolver(store);
   const routeHandlers = vi.spyOn(ScriptSession.prototype, "setUiEffectHandler");
   const placements = vi.spyOn(ScriptSession.prototype, "setInstances");
@@ -176,7 +206,7 @@ async function mountInspector(lifecycle = false, desktopProduced = false) {
   };
   try {
     flushSync(() => root.render(<ScreenInspector screens={views} model={model} live={live}
-      scriptCatalog={catalog} tagTables={tagTables} desktopProduced={desktopProduced} />));
+      scriptCatalog={catalog} tagTables={tables} desktopProduced={desktopProduced} />));
   } catch (error) {
     dispose();
     throw error;
@@ -228,7 +258,7 @@ it.each(["web", "desktop"] as const)("shares an approved session through retirem
   vi.spyOn(scriptTrust.pageScriptTrustStore, "write").mockImplementation((hash, decision) => { decisions.set(hash, decision); });
   let dispose: (() => void) | undefined;
   try {
-    const inspector = await mountInspector(true, mode === "desktop");
+    const inspector = await mountInspector("lifecycle", mode === "desktop");
     dispose = inspector.dispose;
     const session = inspector.scriptSession();
     const reset = [...inspector.mount.querySelectorAll("button")].find((button) => button.textContent === "Reset to start values")!;
@@ -301,6 +331,52 @@ it.each(["web", "desktop"] as const)("shares an approved session through retirem
     vi.useRealTimers();
   }
 });
+
+it.each(["web", "desktop"] as const)("shows why feedback stopped and recovers through the %s controls", async (mode) => {
+  vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  const restorePolicy = installScriptPolicy();
+  vi.spyOn(scriptTrust, "hashScriptModules").mockResolvedValue("approved-feedback-fixture");
+  vi.spyOn(scriptTrust.pageScriptTrustStore, "read").mockReturnValue("allow");
+  let dispose: (() => void) | undefined;
+  try {
+    const inspector = await mountInspector("feedback", mode === "desktop");
+    dispose = inspector.dispose;
+    const button = (text: string) => [...inspector.mount.querySelectorAll("button")].find((item) => item.textContent === text)!;
+    const status = () => inspector.mount.querySelector('.screen-inspector__script-run [role="status"]');
+    const click = async (text: string) => {
+      flushSync(() => button(text).click());
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    await click("Run");
+    expect(button("Run").getAttribute("aria-pressed")).toBe("true");
+    const left = { scope: "", path: "Left" };
+    flushSync(() => { inspector.store.write(left, true); });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(workers[0]?.origins).toHaveLength(256);
+    expect(workers[0]?.terminate).toHaveBeenCalledOnce();
+    expect(button("Inspect").getAttribute("aria-pressed")).toBe("true");
+    expect(status()?.textContent).toContain("Run stopped after 256 chained tag triggers");
+    expect(status()?.textContent).toContain("reset the tag values, then choose Run");
+    expect(button("Run").disabled).toBe(false);
+    await click("Reset to start values");
+    expect(inspector.store.read(left)?.value).toBe(false);
+    expect(workers).toHaveLength(1);
+    await click("Run");
+    expect(workers).toHaveLength(2);
+    expect(workers[1]?.snapshots).toHaveLength(1);
+    expect(workers[1]?.snapshots[0]?.values).toContainEqual(expect.objectContaining({ ref: left, value: false, reset: true }));
+    expect(workers[1]?.origins).toHaveLength(0);
+    expect(button("Run").getAttribute("aria-pressed")).toBe("true");
+    expect(status()).toBeNull();
+    await click("Inspect");
+    expect(button("Inspect").getAttribute("aria-pressed")).toBe("true");
+    expect(status()).toBeNull();
+  } finally {
+    dispose?.();
+    restorePolicy();
+    vi.useRealTimers();
+  }
+}, 20_000);
 
 describe("ScreenInspector script routing", () => {
   let inspector: Awaited<ReturnType<typeof mountInspector>>;

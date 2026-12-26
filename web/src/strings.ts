@@ -119,6 +119,8 @@ export const strings = {
         moduleUnavailable: "Script module is unavailable.",
         faceplateScopeUnavailable: "The faceplate placement's tag scope is unavailable.",
         ownTriggerWrite: "The script wrote to one of its trigger tags. This write did not retrigger the script.",
+        triggerFeedbackLimit: (limit: number) =>
+          `Run stopped after ${limit} chained tag triggers. Check which scripts write to each other's tags. Adjust or reset the tag values, then choose Run.`,
         faceplateUserChange: "A faceplate script cannot change the simulated user.",
         invalidInterfaceEvent: "Check the faceplate event declaration, parameter types and owning container handler.",
         interfaceQueueFull: "The simulator dropped a faceplate event batch because too many script tasks are pending.",
