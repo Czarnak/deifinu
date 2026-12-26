@@ -126,6 +126,64 @@ public sealed class NativeRdfListExportTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void CompetingOutputOrLateCancellationPreventsViewerPublication(bool zip, bool cancel)
+    {
+        PrepareSaved();
+        Put(Workspace, ScreenPath, TextScreen);
+        using var stop = new CancellationTokenSource();
+        var document = VciSessionDocument.Read(Workspace);
+        var output = Path.Combine(_root.FullName, zip ? "viewer.deifinu" : "viewer");
+        var marker = Path.Combine(output, "external.txt");
+        var injected = false;
+        var options = Compiled with
+        {
+            CancellationToken = stop.Token,
+            VerifySelectedInput = _ =>
+            {
+                var stage = _root.GetDirectories(".deifinu-*").SingleOrDefault();
+                if (injected || stage is null ||
+                    !File.Exists(Path.Combine(stage.FullName, zip ? "archive.tmp" : "bundle.json")))
+                    return Task.CompletedTask;
+                injected = true;
+                Assert.False(Path.Exists(output));
+                if (cancel)
+                    stop.Cancel();
+                else
+                {
+                    Directory.CreateDirectory(output);
+                    File.WriteAllText(marker, "preserve");
+                }
+                return Task.CompletedTask;
+            },
+        };
+
+        void Publish()
+        {
+            if (zip)
+                VciBundleArchive.WriteWithReceipt(document, output, ["Overview"], [], null, options, stop.Token);
+            else
+                document.WritePreview(output, ["Overview"], [], null, options, allowIncomplete: false);
+        }
+
+        if (cancel)
+        {
+            Assert.ThrowsAny<OperationCanceledException>(Publish);
+            Assert.False(Path.Exists(output));
+        }
+        else
+        {
+            Assert.ThrowsAny<IOException>(Publish);
+            Assert.Equal("preserve", File.ReadAllText(marker));
+            Assert.Equal(marker, Assert.Single(Directory.GetFileSystemEntries(output)));
+        }
+        Assert.True(injected);
+        Assert.Empty(_root.GetDirectories(".deifinu-*"));
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(null)]
