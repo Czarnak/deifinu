@@ -5,6 +5,15 @@ export function record(value: unknown): RawProperties | undefined {
     ? value as RawProperties : undefined;
 }
 
+/** Screen labels, fonts and script reads prefer exact spelling. Resource lists match exact locales case-insensitively. */
+export function localizedValue<T>(values: Readonly<Record<string, T>> | undefined, language: string): T | undefined {
+  if (!values) return undefined;
+  if (Object.hasOwn(values, language)) return values[language];
+  const base = language.split("-")[0]?.toLowerCase();
+  const entries = Object.entries(values);
+  return entries.find(([culture]) => culture.split("-")[0]?.toLowerCase() === base)?.[1] ?? entries[0]?.[1];
+}
+
 export function numberValue(value: unknown): number | undefined {
   if (typeof value !== "number" && (typeof value !== "string" ||
     !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()))) return undefined;

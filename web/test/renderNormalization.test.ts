@@ -8,6 +8,7 @@ import {
   normalizeScreen,
   parseColor,
   parseFont,
+  readScriptItemValue,
   type RawProperties,
 } from "../src/render/normalize";
 import { buildViewScene } from "../src/render/view";
@@ -693,6 +694,17 @@ describe("render models", () => {
     expect(linked.diagnostics).toContainEqual(
       expect.objectContaining({ code: "faceplate-reference-changed" }),
     );
+  });
+
+  it("reads only own label translations for scripts, preferring exact spelling then the first related locale", () => {
+    const text = { "en-US": "Ready", "de-AT": "Bereit", "de-DE": "Fertig", "pl-PL": "" };
+    Object.setPrototypeOf(text, { "fr-CA": "Inherited" });
+    const [label] = normalizeScreen(screen([node("label", "HmiTextItem", { Text: text })]), languages).items;
+    expect(readScriptItemValue(label!, "Text", "de-DE")).toBe("Fertig");
+    expect(readScriptItemValue(label!, "Text", "DE-de")).toBe("Bereit");
+    expect(readScriptItemValue(label!, "Text", "pl-PL")).toBe("");
+    expect(readScriptItemValue(label!, "Text", "fr-CA")).toBe("Ready");
+    expect(readScriptItemValue(label!, "Text", "constructor")).toBe("Ready");
   });
 
   it("resolves per-language resources and preserves previous at-rest overrides", () => {

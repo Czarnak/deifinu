@@ -529,6 +529,36 @@ describe("static screen view", () => {
     }
   });
 
+  it("restores labels and fonts for text and toggle controls when switching languages", () => {
+    const font = item("label", "text").style.font;
+    const translations = {
+      text: { "en-US": "Ready", "de-AT": "Bereit", "de-DE": "Fertig", "pl-PL": "" },
+      fonts: {
+        "en-US": { ...font, size: 14 }, "de-AT": { ...font, size: 16 }, "de-DE": { ...font, size: 20 },
+      },
+    };
+    Object.setPrototypeOf(translations.text, { "fr-CA": "Inherited" });
+    Object.setPrototypeOf(translations.fonts, { "fr-CA": { ...font, size: 99 } });
+    const main = screen("Example", [
+      item("label", "text", translations),
+      item("switch", "control", { ...translations, objectType: "HmiToggleSwitch" }),
+    ]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const paint = (language: string, label: string, size: number) => {
+      act(() => root.render(<ScreenScene scene={scene} language={language} selection={null} selectItem={vi.fn()} />));
+      for (const selector of [".render-text", '[role="switch"]']) {
+        const element = host.querySelector<HTMLElement>(selector)!;
+        expect(element.textContent, selector).toBe(label);
+        expect(element.style.fontSize, selector).toBe(`${size}px`);
+      }
+    };
+    paint("de-DE", "Fertig", 20);
+    paint("DE-de", "Bereit", 16);
+    paint("pl-PL", "", 14);
+    paint("fr-CA", "Ready", 14);
+    paint("de-DE", "Fertig", 20);
+  });
+
   it("uses local geometry, switches language, and selects the original item ID", () => {
     const shape = item("border", "rectangle", { transform: { angle: 30, pivotX: 3, pivotY: 10 } });
     const caption = item("title", "text", {
