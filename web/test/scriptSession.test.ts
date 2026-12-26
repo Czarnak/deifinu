@@ -145,6 +145,7 @@ class WorkerFixture {
 function fixture(options: { decisions?: Map<string, ScriptTrustDecision>; desktopProduced?: boolean;
   policy?: boolean; hash?: string | null; realHash?: boolean; now?: () => number; holdFirstLoad?: boolean;
   scriptCatalog?: ScriptCatalog;
+  observeMirror?: (mirror: ScriptTagMirror) => void;
   tagTables?: readonly BundleTagTable[]; report?: (invocation: ScriptInvocation) => ScriptInvocationReport;
   applyUiEffects?: (origin: ScriptUiOrigin, effects: readonly ScriptUiEffect[]) => readonly ScriptUiProblem[] | void } = {}) {
   const decisions = options.decisions ?? new Map<string, ScriptTrustDecision>();
@@ -163,6 +164,18 @@ function fixture(options: { decisions?: Map<string, ScriptTrustDecision>; deskto
     ...(options.applyUiEffects && { applyUiEffects: options.applyUiEffects }),
     createWorker(observers) {
       const worker = new WorkerFixture(observers, workers.length === 0 && options.holdFirstLoad === true, options.report);
+      if (options.observeMirror) {
+        let mirror: ScriptTagMirror;
+        worker.initialize.mockImplementation((snapshot) => {
+          mirror = new ScriptTagMirror(snapshot);
+          options.observeMirror?.(mirror);
+          return Promise.resolve();
+        });
+        worker.synchronize.mockImplementation((delta) => {
+          mirror.synchronize(delta);
+          return Promise.resolve();
+        });
+      }
       workers.push(worker);
       return worker;
     },
@@ -320,6 +333,125 @@ describe("script dynamization scheduling", () => {
       session.disconnect();
       vi.useRealTimers();
     }
+  });
+
+  it("replays the same mounted A/B schedule, reads and cyclic deadlines after a prior run", async () => {
+    async function replay(reuse: boolean) {
+      vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      let mirror: ScriptTagMirror;
+      const trace: { name: string; time: number; data: ScriptInvocation["triggerData"]; reads: unknown }[] = [];
+      const user = { name: "Operator", roles: ["Start"] };
+      const { session, store, workers } = fixture({
+        desktopProduced: true,
+        tagTables: triggerTables,
+        scriptCatalog: triggerCatalog([
+          ["A", { kind: "tag", tags: ["Bit", "Untouched"] }],
+          ["B", { kind: "tag", tags: ["OtherBit"] }],
+          ["Clock", { kind: "cyclic", cycle: "T100ms" }],
+        ]),
+        observeMirror: (active) => { mirror = active; },
+        report: ({ exportName, triggerData }) => {
+          const context = createScriptRuntime({ store: mirror.store, timestampOf: mirror.timestampOf,
+            commitWrites: mirror.commitWrites }).createContext("screen");
+          const observed = context.run({ scope: "", startTime: mirror.startTime }, () => {
+            const { Tags, HMIRuntime } = context.globals;
+            const read = (path: string) => {
+              const sample = Tags(path);
+              const value = sample.Read();
+              return [value, Number(sample.TimeStamp)];
+            };
+            return { bit: read("Bit"), other: read("OtherBit"), omitted: read("Untouched"),
+              language: read("@CurrentLanguage"), user: read("@UserName"), role: HMIRuntime.UserManagement.HasUserRole("Stop") };
+          });
+          if (!observed.ok) throw observed.error;
+          trace.push({ name: exportName, time: performance.now(), data: triggerData, reads: observed.value });
+          return completed(undefined, observed.effects.reads);
+        },
+      });
+      const flush = () => vi.advanceTimersByTimeAsync(0);
+      try {
+        if (reuse) {
+          // Leave A at the back of the round-robin queue and a timestamp
+          // behind for a tag omitted from both replays.
+          const omitted = { scope: "", path: "Untouched" };
+          store.write(omitted, true);
+          store.reset(omitted);
+          store.applyScenario("", { Bit: true });
+          session.resetFromStore();
+          await session.requestRun();
+          await flush();
+          expect(workers[0]?.invocations()).toEqual(["Loaded", "A"]);
+          trace.length = 0;
+        }
+        await vi.advanceTimersByTimeAsync(50);
+        store.setLanguage("pl-PL");
+        expect(store.applyScenario("", { Bit: false, OtherBit: false }, [], [], user)).toEqual({ ok: true });
+        session.resetFromStore();
+        if (!reuse) await session.requestRun();
+        await flush();
+        const worker = workers.at(-1)!;
+        expect(worker.initialize).toHaveBeenCalledOnce();
+        expect(worker.invocations()).toEqual(["Loaded", "A", "B"]);
+        expect(trace[1]).toMatchObject({
+          time: 50, data: [
+            { name: "Bit", changed: false, value: false, timeStamp: 1_050 },
+            { name: "Untouched", changed: false, value: false, timeStamp: 1_050 },
+          ],
+          reads: { bit: [false, 1_050], other: [false, 1_050], omitted: [false, 1_050],
+            language: [1045, 1_050], user: ["Operator", 1_050], role: false },
+        });
+
+        // A requeues while it runs, but B must receive its turn first.
+        await vi.advanceTimersByTimeAsync(10);
+        worker.delay = "A";
+        store.write(tag, true);
+        await flush();
+        expect(worker.pending?.origin.exportName).toBe("A");
+        store.write(tag, false);
+        store.write(otherTag, true);
+        worker.delay = undefined;
+        worker.finish(result());
+        await flush();
+        expect(worker.invocations().slice(-3)).toEqual(["A", "B", "A"]);
+        expect(trace.at(-1)?.data?.[0]).toEqual({ name: "Bit", changed: true, value: false, timeStamp: 1_060 });
+
+        await vi.advanceTimersByTimeAsync(89);
+        expect(worker.invocations()).not.toContain("Clock");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(trace.at(-1)).toMatchObject({ name: "Clock", time: 150 });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(trace.at(-1)).toMatchObject({ name: "Clock", time: 250 });
+
+        // Repeat a fixed stream of writes and per-leaf resets in both runs.
+        // The extra worker starts with a snapshot between two cyclic ticks.
+        let seed = 12;
+        for (let step = 0; step < 16; step++) {
+          seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+          await vi.advanceTimersByTimeAsync(5);
+          const target = seed & 1 ? tag : otherTag;
+          if (seed % 5 === 0) store.reset(target);
+          else expect(store.write(target, (seed & 16) !== 0)).toEqual({ ok: true });
+          if (step === 7) session.resetFromStore();
+          await flush();
+        }
+        expect(workers.at(-1)).not.toBe(worker);
+        expect(workers.at(-1)?.initialize).toHaveBeenCalledOnce();
+        store.reset();
+        session.resetFromStore();
+        await flush();
+        expect(workers.at(-1)?.invocations()).toEqual(["Loaded"]);
+        expect(trace.at(-1)?.reads).toMatchObject({ bit: [false, 1_330], other: [false, 1_330],
+          language: [1045, 1_330], user: ["", 1_330], role: true });
+        expect(session.getSnapshot().problems).toEqual([]);
+        return trace;
+      } finally {
+        session.disconnect();
+        vi.useRealTimers();
+      }
+    }
+
+    const cold = await replay(false);
+    expect(await replay(true)).toEqual(cold);
   });
 
   it("coalesces Inspect changes and reports scenario values as load data", async () => {

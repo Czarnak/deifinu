@@ -380,6 +380,11 @@ export class TagStore {
     return timestamp;
   }
 
+  /** Triggers and script reads share the same lower bound for pre-scenario writes. */
+  scriptTimestamp(ref: TagRef, startTime: number): number {
+    return Math.max(startTime, this.tagTimestamp(ref) ?? startTime);
+  }
+
   /** Mirrors written leaf values, including leaves changed back to their starts. */
   snapshotScriptValues(refs?: readonly TagRef[]): readonly TagMirrorValue[] {
     const pending = refs === undefined
