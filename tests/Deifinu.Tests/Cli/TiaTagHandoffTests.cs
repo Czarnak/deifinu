@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Vci.ImportPlanning;
+using Deifinu.Worker.Dispatch;
 using Xunit;
 
 namespace Deifinu.Tests.Cli;
@@ -116,6 +117,51 @@ public sealed class TiaTagHandoffTests : IDisposable
         Assert.Contains("Keep:", payload);
         Assert.Contains("Omit:", payload);
         Assert.False(Directory.Exists(Path.Combine(handoff, "backup")));
+    }
+
+    [Theory]
+    [InlineData("Connection", true)]
+    [InlineData("Connection", false)]
+    [InlineData("Address", true)]
+    [InlineData("Address", false)]
+    [InlineData("SymbolicAddress", true)]
+    [InlineData("SymbolicAddress", false)]
+    [InlineData("PlcTag", true)]
+    [InlineData("PlcTag", false)]
+    public void InternalTagBindingEmptinessSurvivesApprovalStagingAndReadback(string binding, bool expectedEmpty)
+    {
+        var export = _root.CreateSubdirectory("export").FullName;
+        var fresh = _root.CreateSubdirectory("fresh").FullName;
+        var original = Table.Replace("Keep:", "Connection:", StringComparison.Ordinal);
+        string WithField(string value) => original.Replace("        DataType:", $"        {binding}: {value}\n        DataType:", StringComparison.Ordinal);
+        var captured = expectedEmpty ? WithField("''") : original;
+        Write(export, TablePath, captured);
+        var project = CreateProject(export);
+        string Edit(string source) => source.Replace("InitialValue: 17", "InitialValue: 23", StringComparison.Ordinal);
+        Write(Path.Combine(project, "source"), TablePath, Edit(captured));
+        var review = EditorImportPlanSession.Read(new(project, export, Device, [])).Document;
+        var handoff = Path.Combine(_root.FullName, "handoff");
+        EditorImportPlanSession.Approve(review, new HashSet<string> { TablePath }, handoff);
+        var approved = Path.Combine(handoff, "approved", TablePath);
+        var bytes = File.ReadAllBytes(approved);
+        var stamp = Assert.Single(review.Review.Assets!).Edited;
+        Assert.Equal(Assert.Single(stamp.Files).Sha256, VciImportFileHashes.Digest(bytes));
+        var stage = _root.CreateSubdirectory("stage").FullName;
+        EditorDirectImport.StageInput(handoff, Assert.Single(EditorDirectImport.Items(review.Review)), stage);
+        DirectImportRequest.CheckSource(new DirectImportTarget { Kind = "tagTable", Name = "Probe" }, stage);
+        Write(fresh, TablePath, Edit(expectedEmpty ? original : WithField("''")));
+        using var success = RunVerify(handoff, fresh, 0);
+        foreach (var bad in new[]
+        {
+            Edit(WithField("PLC")), Edit(WithField("{}")),
+            Edit(original).Replace("        DataType: DInt", "        DataType: DInt\n        Other: ''", StringComparison.Ordinal),
+        })
+        {
+            Write(fresh, TablePath, bad);
+            using var failure = RunVerify(handoff, fresh, 1);
+        }
+        Assert.Equal(bytes, File.ReadAllBytes(approved));
+        Assert.Equal(captured, File.ReadAllText(Path.Combine(handoff, "backup", TablePath)));
     }
 
     private string CreateProject(string export)

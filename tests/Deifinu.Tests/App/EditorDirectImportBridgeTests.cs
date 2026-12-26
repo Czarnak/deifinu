@@ -19,6 +19,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     private const string Device = "Station/HMI_RT";
     private const string Screen = Device + "/Screens/Home.screen.hmi.yml";
     private const string Next = Device + "/Screens/Next.screen.hmi.yml";
+    private const string Module = Device + "/Screens/Next.screen.VirtualEventModule.hmi.js";
     private const string Original = """
         #Version: 2.0
         Screens:
@@ -33,6 +34,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     [InlineData(false, null)]
     [InlineData(true, null)]
     [InlineData(false, "not ready")]
+    [InlineData(false, "invalid second screen")]
     [InlineData(false, "malformed")]
     [InlineData(false, "no answer")]
     [InlineData(false, "unsupported")]
@@ -44,11 +46,17 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     public void LiveApprovalStopsOnDriftOrUnverifiedReadback(bool drift, string? failure)
     {
         var source = _root.CreateSubdirectory("source").FullName;
+        var next = Original.Replace("Home:", "Next:", StringComparison.Ordinal);
+        if (failure == "invalid second screen")
+            next += "\n    ScriptModules:\n      VirtualEventModule:\n        ObjectType: HmiScriptModule\n        ScriptFile: Next.screen.VirtualEventModule.hmi.js\n"
+                + "    EventHandlers:\n      Handler:\n        ObjectType: HmiScriptEventHandler\n        EventName: Loaded\n        Script: VirtualEventModule.Load\n";
         void WriteTarget(string folder, string home)
         {
             WriteScreen(folder, home);
             if (failure is not null)
-                File.WriteAllText(Path.Combine(folder, Next), Original.Replace("Home:", "Next:", StringComparison.Ordinal));
+                File.WriteAllText(Path.Combine(folder, Next), next);
+            if (failure == "invalid second screen")
+                File.WriteAllText(Path.Combine(folder, Module), "export function Load() {}");
         }
         WriteTarget(source, Original);
         var project = Path.Combine(_root.FullName, "Draft.deifinu");
@@ -56,7 +64,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         var edited = Original.Replace("Width: 800", "Width: 640", StringComparison.Ordinal);
         File.WriteAllText(Path.Combine(project, "source", Screen), edited);
         if (failure is not null)
-            File.WriteAllText(Path.Combine(project, "source", Next), edited.Replace("Home:", "Next:", StringComparison.Ordinal));
+        {
+            if (failure == "invalid second screen")
+                File.WriteAllText(Path.Combine(project, "source", Module), "export function Load( {");
+            File.WriteAllText(Path.Combine(project, "source", Next), next.Replace("Width: 800", "Width: 640", StringComparison.Ordinal));
+        }
 
         var tiaProject = Path.Combine(_root.CreateSubdirectory("Plant").FullName, "Plant.ap21_1");
         File.WriteAllText(tiaProject, "");
@@ -111,12 +123,10 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         {
             calls.Enqueue(File.Exists(Path.Combine(backup, "backup", Screen)) ? "import" : "missing backup");
             var parameters = request.Params!.Value;
-            var file = Path.GetFileName(Screen);
-            File.Copy(
-                Path.Combine(parameters.GetProperty("sourceFolder").GetString()!, file),
-                Path.Combine(parameters.GetProperty("workFolder").GetString()!, file)
-            );
-            return new { Files = new[] { file } };
+            var files = Directory.GetFiles(parameters.GetProperty("sourceFolder").GetString()!);
+            foreach (var file in files)
+                File.Copy(file, Path.Combine(parameters.GetProperty("workFolder").GetString()!, Path.GetFileName(file)));
+            return new { Files = files.Select(Path.GetFileName).ToArray() };
         };
         workers.Handlers["hmi.import.end"] = (_, _) =>
         {
@@ -193,6 +203,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());
             Assert.False(Directory.Exists(backup));
             Assert.Contains("Not started (1)", status, StringComparison.Ordinal);
+        }
+        else if (failure == "invalid second screen")
+        {
+            Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());
+            Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
         }
         else if (failure is not null)
         {
