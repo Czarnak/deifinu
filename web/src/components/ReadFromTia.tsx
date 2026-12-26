@@ -145,6 +145,8 @@ export function ReadFromTia({
       .catch(() => undefined); // The desktop reports unconfirmed delivery independently.
   }, [displayedRequest, transport]);
   const activeRead = useRef<string | null>(null);
+  const liveAction = useRef<"compiling" | "refreshing" | null>(null);
+  const interruptedCompile = useRef<number | null>(null);
   const pendingOfflineRead = useRef<{ requestId: string; workspaceId: string } | null>(null);
   const lastRead = useRef<LastRead | null>(null);
   const lifetime = useRef(0);
@@ -185,8 +187,12 @@ export function ReadFromTia({
     if (focused === disconnectButton.current || devicePanel.current?.contains(focused)) {
       restoreFocus.current = true;
     }
+    const interrupted = liveAction.current;
+    if (interrupted === "compiling") interruptedCompile.current = lifetime.current;
     lifetime.current++;
-    if (activeRead.current !== null && status.offlineWorkspaceId !== null) {
+    const saved = interrupted === "refreshing" || (status.attachment === "lost" && compiled?.result.saved);
+    liveAction.current = null;
+    if (activeRead.current !== null && status.offlineWorkspaceId !== null && interrupted !== "refreshing") {
       pendingOfflineRead.current = {
         requestId: activeRead.current,
         workspaceId: status.offlineWorkspaceId,
@@ -200,10 +206,22 @@ export function ReadFromTia({
     setFilter("");
     setProgress(null);
     setCancelling(false);
-    setCompiled(null);
+    if (!saved) setCompiled(null);
     setConfirmingCompile(false);
     setWarnings([]);
     const lost = status.attachment === "lost";
+    if (interrupted === "compiling") {
+      setProblem("The connection to TIA Portal was lost. The compile result is unknown. Check the project in TIA Portal before retrying.");
+      setNotice(null);
+      return;
+    }
+    if (saved) {
+      setProblem(interrupted === "refreshing"
+        ? "The connection to TIA Portal was lost. Deifinu could not refresh the screens. Read them again after reconnecting."
+        : problem ?? "The connection to TIA Portal was lost.");
+      setNotice(notice ?? "Compiled and saved.");
+      return;
+    }
     setProblem(lost ? "The connection to TIA Portal was lost." : null);
     setNotice(lost ? null : "Disconnected from TIA Portal.");
   };
@@ -234,6 +252,8 @@ export function ReadFromTia({
       connection.current = { revision: -1, attached: false };
       disconnectRequest.current = null;
       pendingOfflineRead.current = null;
+      liveAction.current = null;
+      interruptedCompile.current = null;
       lifetime.current += 1;
       const requestId = activeRead.current;
       activeRead.current = null;
@@ -312,6 +332,7 @@ export function ReadFromTia({
   };
 
   const start = async (): Promise<void> => {
+    interruptedCompile.current = null;
     const owner = lifetime.current;
     screenLoad.current++;
     setStage({ kind: "listing" });
@@ -355,6 +376,7 @@ export function ReadFromTia({
     if (activeRead.current !== null) return;
     const requestId = crypto.randomUUID();
     activeRead.current = requestId;
+    if (before) liveAction.current = "refreshing";
     const lead = (text: string): string =>
       before ? `${before} ${text}` : text;
     setStage({ kind: "reading", ...from });
@@ -397,10 +419,13 @@ export function ReadFromTia({
       if (activeRead.current !== requestId) return;
       if (error instanceof HostError && error.code === "cancelled")
         setNotice(lead("Read cancelled."));
-      else setProblem(errorMessage(error));
+      else setProblem(before ? `Deifinu could not refresh the screens. ${errorMessage(error)}` : errorMessage(error));
       setStage({ kind: "attached", ...from });
     } finally {
-      if (activeRead.current === requestId) activeRead.current = null;
+      if (activeRead.current === requestId) {
+        activeRead.current = null;
+        liveAction.current = null;
+      }
       if (pendingOfflineRead.current?.requestId === requestId) {
         pendingOfflineRead.current = null;
         setFinishingOfflineRead(false);
@@ -450,6 +475,7 @@ export function ReadFromTia({
     setNotice(null);
     setProgress(null);
     setStage({ kind: "compiling", ...from });
+    liveAction.current = "compiling";
     try {
       const result = await compileInTia(
         transport,
@@ -461,6 +487,7 @@ export function ReadFromTia({
         },
       );
       if (lifetime.current !== owner) return;
+      liveAction.current = null;
       const after: DeviceView = {
         ...from,
         attachment: {
@@ -479,8 +506,18 @@ export function ReadFromTia({
       if (again) await runRead(after, again.screens, "Compiled and saved.");
       else setNotice("Compiled and saved.");
     } catch (error: unknown) {
-      if (lifetime.current !== owner) return;
-      setProblem(errorMessage(error));
+      if (lifetime.current !== owner) {
+        // The worker can report attachment loss before returning its failed reply.
+        // Acknowledge the uncertainty already shown without changing the new workspace.
+        if (interruptedCompile.current === owner) setDisplayedRequest(requestId);
+        return;
+      }
+      liveAction.current = null;
+      const uncertain = error instanceof HostError &&
+        (error.code.startsWith("worker_") || ["session_lost", "timeout", "disposed", "internal_error"].includes(error.code));
+      setProblem(uncertain
+        ? `The compile result is unknown. Check the project in TIA Portal before retrying. ${errorMessage(error)}`
+        : errorMessage(error));
       setDisplayedRequest(requestId);
       const refused =
         error instanceof HostError && error.code === "project_modified";

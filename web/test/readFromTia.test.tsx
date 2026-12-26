@@ -114,6 +114,14 @@ const transport: HostTransport = {
   ): Promise<T> => {
     calls.push({ method, params, options });
     switch (method) {
+      case "host.doctor":
+        return Promise.resolve({ checks: [] } as T);
+      case "host.viewer.theme":
+        return Promise.resolve({} as T);
+      case "host.faceplates.registry":
+        return Promise.resolve({ registry: null, notice: null } as T);
+      case "host.vci.planSession":
+        return Promise.resolve({ screens: [{ path: read.selected[0], explicit: true, reasons: [] }] } as T);
       case "host.tia.status":
         return (statusReply?.() ?? Promise.resolve(connection)) as Promise<T>;
       case "host.tia.disconnect":
@@ -531,7 +539,14 @@ function compileCall(): Call | undefined {
   return calls.find((call) => call.method === "host.tia.compile");
 }
 
-const liveRead = { ...read, workspace: { ...read.workspace, liveTarget: liveWorkspace } };
+const liveRead = {
+  ...read,
+  workspace: {
+    ...read.workspace,
+    liveTarget: liveWorkspace,
+    screens: [{ name: "Overview", path: read.selected[0]!, diagnostics: [] }],
+  },
+};
 const requests = (method: string) => calls.filter((call) => call.method === method);
 
 async function startAppCompile(save: boolean): Promise<void> {
@@ -598,6 +613,78 @@ it.each(["compile only", "refused", "compiler errors", "failed request"])(
     expect(editor.disabled).toBe(false);
   },
 );
+
+it.each(["compile", "refresh"])(
+  "keeps the correct save status after attachment loss during %s and ignores a late reply",
+  async (phase) => {
+    await startAppCompile(true);
+    if (phase === "refresh") {
+      finishCompile?.(compiled({ saved: true }));
+      await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+    }
+    const lateRead = finishRead;
+    flushSync(() => changeConnection("lost", "live"));
+    if (phase === "compile") {
+      expect(container.textContent).toContain("compile result is unknown");
+      expect(container.textContent).not.toContain("Compiled and saved.");
+    } else {
+      expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
+      expect(container.textContent).toContain("could not refresh");
+    }
+    expect(button(/^Screen editor$/).disabled).toBe(false);
+    flushSync(() => button(/^Read from TIA Portal$/).click());
+    await vi.waitFor(() => expect(button(/^Read whole device/)).toBeDefined());
+    flushSync(() => button(/^Read whole device/).click());
+    finishRead?.({
+      ...liveRead,
+      workspace: { ...liveRead.workspace, workspaceId: "replacement" },
+      warnings: ["Replacement workspace"],
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("Replacement workspace"));
+    if (phase === "compile") finishCompile?.(compiled({ saved: true }));
+    else lateRead?.({ ...liveRead, warnings: ["Stale workspace"] });
+    await Promise.resolve();
+    expect(container.textContent).toContain("Replacement workspace");
+    expect(container.textContent).not.toContain("Stale workspace");
+    expect(requests("host.vci.planSession").at(-1)?.params).toMatchObject({ workspaceId: "replacement" });
+    expect(requests("host.tia.compile")).toHaveLength(1);
+    expect(requests("host.tia.read")).toHaveLength(phase === "compile" ? 2 : 3);
+  },
+);
+
+it("acknowledges the visible unknown result when a loss notice precedes the failed reply", async () => {
+  await startAppCompile(true);
+  flushSync(() => changeConnection("lost", "live"));
+  expect(container.textContent).toContain("compile result is unknown");
+  failCompile?.(new HostError("session_lost", "Late failure."));
+  await vi.waitFor(() => expect(requests("host.tia.resultDisplayed").map((call) => call.params))
+    .toEqual([{ requestId: compileCall()?.options?.requestId }]));
+  expect(container.textContent?.match(/compile result is unknown/g)).toHaveLength(1);
+  expect(container.textContent).not.toContain("Late failure.");
+  expect(requests("host.tia.read")).toHaveLength(1);
+});
+
+it.each(["session_lost", "worker_timeout", "disposed"])(
+  "reports an unknown outcome after %s without retrying the save", async (code) => {
+    await startAppCompile(true);
+    failCompile?.(new HostError(code, "No reply."));
+    await vi.waitFor(() => expect(container.textContent).toContain("compile result is unknown"));
+    expect(container.textContent).not.toContain("Compiled and saved.");
+    expect(requests("host.tia.compile")).toHaveLength(1);
+    expect(requests("host.tia.read")).toHaveLength(1);
+  },
+);
+
+it("preserves a confirmed save when refreshing fails", async () => {
+  await startAppCompile(true);
+  finishCompile?.(compiled({ saved: true }));
+  await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+  failRead?.(new HostError("session_lost", "Refresh unavailable."));
+  await vi.waitFor(() => expect(container.textContent).toContain("Refresh unavailable."));
+  expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
+  expect(requests("host.tia.compile")).toHaveLength(1);
+  expect(requests("host.tia.read")).toHaveLength(2);
+});
 
 it("compiles without saving after the confirmation and reminds to save", async () => {
   await connect();

@@ -843,6 +843,63 @@ public sealed class TiaLiveBridgeTests : IDisposable
         RpcRequest.Create("save", HostMethods.TiaCompile, new { device = "TH-1", save = true })
     );
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task UndeliveredCompileReportsTheKnownOutcomeBeforeReleasingClose(bool posted, bool saved)
+    {
+        var compiles = 0;
+        _workers.Handlers[WorkerMethods.HmiCompile] = (_, _) =>
+        {
+            Interlocked.Increment(ref compiles);
+            return new HmiCompileResult { State = "Success", Saved = saved };
+        };
+        using var bridge = Bridge();
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+        var reports = new List<string>();
+        await bridge.HandleWebMessageAsync(Source, CompileRequest(), reply =>
+        {
+            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryReserveClose(bridge.EditorChanges));
+            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate());
+            Assert.Equal(saved, Result(ProtocolJson.ParseResponse(reply)).GetProperty("saved").GetBoolean());
+            return posted;
+        }, message =>
+        {
+            Assert.False(_workers.Current.HasExited);
+            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryReserveClose(bridge.EditorChanges));
+            reports.Add(message);
+        }, TimeSpan.Zero);
+        Assert.Contains(saved ? "confirmed the save" : "No save is confirmed", Assert.Single(reports));
+        Assert.Equal(1, compiles);
+        Assert.Empty(_exports);
+        Assert.False(Result(Send(bridge, HostBridge.ResultDisplayedMethod, new { requestId = "save" }))
+            .GetProperty("confirmed").GetBoolean());
+        Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
+    }
+
+    [Fact]
+    public async Task RestartBeforeCompileDispatchRejectsItWithoutStartingAWorker()
+    {
+        using var bridge = Bridge();
+        var captured = CompileRequest();
+        var (reservation, blocker) = await bridge.TryReserveRestartAsync(default);
+        using (reservation)
+        {
+            Assert.Equal(HostRestartBlocker.None, blocker);
+            var replies = new List<string>();
+            await bridge.HandleWebMessageAsync(Source, captured, reply =>
+            {
+                replies.Add(reply);
+                return true;
+            }, Assert.Fail);
+            Assert.Equal(HostErrorCodes.WorkspaceBusy,
+                ProtocolJson.ParseResponse(Assert.Single(replies)).Error?.Code);
+            Assert.Equal(0, _workers.Starts);
+            Assert.Empty(_exports);
+        }
+    }
+
     [Fact]
     public async Task ARunningCompileBlocksReadsAndCannotBeCancelled()
     {
