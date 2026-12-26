@@ -221,6 +221,11 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         var original = EditorImportComparison.ReadHandoff(handoff, fresh, originalDigest);
         Assert.Equal(Screen, original.ReadScreen(SourcePath).Expected?.Source);
         var receipt = new EditorImportApprovalReceipt(original.PlanId, originalDigest);
+        var wrongId = receipt with { PlanId = new string('0', 64) };
+        var mismatch = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            EditorImportComparison.DirectHandoff.PreflightAsync(handoff, wrongId,
+                (_, _) => throw new InvalidOperationException("The comparator must not run for a different plan.")));
+        Assert.Equal("The selected handoff is not the approved import plan.", mismatch.Message);
         var direct = await EditorImportComparison.DirectHandoff.PreflightAsync(handoff, receipt, CheckScreen);
         Assert.Equal(Screen, direct.ReadExport(fresh).ReadScreen(SourcePath).Actual?.Source);
 
