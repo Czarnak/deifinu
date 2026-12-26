@@ -12,6 +12,11 @@ namespace Siemens.Engineering.HmiUnified
 {
     public abstract class HmiSoftware : global::Siemens.Engineering.HW.Software
     {
+        // V21.1 declares this on HmiSoftware. The declaring type is part of the worker's member reference.
+        public T GetService<T>()
+            where T : class, global::Siemens.Engineering.IEngineeringService =>
+            throw new global::System.NotSupportedException();
+
         public global::Siemens.Engineering.HmiUnified.UI.Screens.HmiScreenComposition Screens
         {
             get => throw new global::System.NotSupportedException();
