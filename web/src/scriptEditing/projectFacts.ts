@@ -172,8 +172,9 @@ async function globalModules(bundle: OpenedBundle, device: string, partial: Set<
   const modules: ModuleFact[] = [];
   const { sources = [], resources = [] } = bundle.manifest.contents;
   const retained = new Set([...sources, ...resources]);
-  const modulePaths = [...new Set([...retained, ...bundle.entries.keys()])].filter(path =>
-    path.startsWith("source/") && scope(path, "scripts") === device && /\.hmi\.(?:yml|js)$/iu.test(path));
+  const paths = new Set([...retained, ...bundle.entries.keys(), ...bundle.reservedScriptPaths ?? []]);
+  const modulePaths = [...paths].filter(path =>
+    /^source\//iu.test(path) && scope(path, "scripts") === device && /\.hmi\.(?:yml|js)$/iu.test(path));
   for (const path of modulePaths) {
     if (!retained.has(path)) continue;
     const stem = path.slice(0, path.lastIndexOf(".")).toLowerCase();

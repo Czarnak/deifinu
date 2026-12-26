@@ -122,6 +122,24 @@ describe("ProjectWorkspace script publication", () => {
     return () => act(() => { release(); return pending; });
   }
 
+  it.each(["CORE.hmi.js", "CORE.hmi.yml"])("reserves the unlisted %s path without reading its contents", async file => {
+    const project = await storage.createBrowserProject("Lab");
+    const readBytes = vi.fn(() => Promise.resolve(new TextEncoder().encode("unlisted source")));
+    const extra = { path: "source/Scripts/" + file, version: "unlisted", readBytes };
+    await open({ ...project, files: [...project.files, extra] });
+    enter(host.querySelector<HTMLInputElement>('input[name="name"]')!, "Core");
+    enter(source(), first);
+    await act(() => { button("Open module").click(); return Promise.resolve(); });
+    const menu = host.querySelector('dialog[aria-label="Open module"]')!;
+    expect(menu.textContent).toContain("No matching results");
+    act(() => menu.querySelector("button")!.click());
+    await act(() => { button("Create script").click(); return Promise.resolve(); });
+    expect(host.textContent).toContain("already contains");
+    expect(source().value).toBe(first);
+    expect(readBytes).not.toHaveBeenCalled();
+    expect(recovery.writeProjectRecovery).not.toHaveBeenCalled();
+  });
+
   it.each(["web", "desktop"] as const)("keeps %s Create and Apply independent of a failed worker", async mode => {
     const requests = vi.spyOn(LanguageChannel.prototype, "request").mockResolvedValue(undefined);
     const base = await projectWithModule(first);

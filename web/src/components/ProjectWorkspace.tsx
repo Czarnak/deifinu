@@ -125,7 +125,10 @@ async function preview(snapshot: ProjectSnapshot, changes?: readonly ProjectChan
   const metadataFile = entries.find(({ path }) => path === ".editor/project.json");
   if (!metadataFile) return { status: "error", errors: ["The editor needs .editor/project.json."] };
   const metadata = JSON.parse(await metadataFile.read()) as { drafts?: { viewPath: string }[] };
-  return { status: "ready", bundle: result.bundle, draftViews: new Set(metadata.drafts?.map(({ viewPath }) => viewPath)) };
+  const reservedScriptPaths = entries.map(entry => entry.path).filter(path =>
+    !result.bundle.entries.has(path) && /^source\/(?:.*\/)?scripts\/.+\.hmi\.(?:yml|js)$/iu.test(path));
+  const bundle = reservedScriptPaths.length ? { ...result.bundle, reservedScriptPaths } : result.bundle;
+  return { status: "ready", bundle, draftViews: new Set(metadata.drafts?.map(({ viewPath }) => viewPath)) };
 }
 
 const editorWidth = "(min-width: 960px)";
