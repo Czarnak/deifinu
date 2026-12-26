@@ -159,6 +159,38 @@ internal static class NativeRdfFaceplateCapture
             }
         }
 
+        CheckDependencies(entries, export, budget, diagnostics, evidence);
+        await selection.VerifyUnchangedAsync(cancellationToken).ConfigureAwait(false);
+        return Result();
+
+        NativeRdfFaceplateStage Result() => new(
+            new(entries.AsReadOnly(), diagnostics.AsReadOnly()),
+            evidence.AsReadOnly(),
+            selection.SavedDirectory
+        );
+
+        string? ResolveFaceplate(RdfCompiledId reference)
+        {
+            if (
+                reference is not { Flags: 3, SystemId: 1, ObjectId: <= int.MaxValue and { } target }
+                || !identities.TryGetValue((int)target, out var token)
+            )
+                return null;
+
+            if (discovered.Add((int)target))
+                pending.Enqueue((int)target);
+            return token;
+        }
+    }
+
+    internal static void CheckDependencies(
+        IReadOnlyList<FaceplateEntry> entries,
+        CompiledGraphicsExport export,
+        RdfReadBudget budget,
+        List<FaceplateDiagnostic> diagnostics,
+        List<FaceplateDependencyEvidence> evidence
+    )
+    {
         foreach (var entry in entries)
         {
             budget.Check();
@@ -180,27 +212,6 @@ internal static class NativeRdfFaceplateCapture
                 });
             else
                 evidence.Add(record);
-        }
-        await selection.VerifyUnchangedAsync(cancellationToken).ConfigureAwait(false);
-        return Result();
-
-        NativeRdfFaceplateStage Result() => new(
-            new(entries.AsReadOnly(), diagnostics.AsReadOnly()),
-            evidence.AsReadOnly(),
-            selection.SavedDirectory
-        );
-
-        string? ResolveFaceplate(RdfCompiledId reference)
-        {
-            if (
-                reference is not { Flags: 3, SystemId: 1, ObjectId: <= int.MaxValue and { } target }
-                || !identities.TryGetValue((int)target, out var token)
-            )
-                return null;
-
-            if (discovered.Add((int)target))
-                pending.Enqueue((int)target);
-            return token;
         }
     }
 

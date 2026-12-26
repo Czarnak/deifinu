@@ -96,7 +96,7 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
         });
         Assert.Equal(
             ["rdf-bidirectional-write", "rdf-tag-quality"],
-            warnings.Select(issue => issue.GetProperty("code").GetString()).Order(StringComparer.Ordinal)
+            warnings.Select(issue => issue.GetProperty("code").GetString())
         );
         var changed = new FaceplateCapture(scoped.Capture.Entries, [review.Diagnostics[0]]);
         Assert.Throws<InvalidDataException>(() =>
@@ -133,6 +133,28 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
         Assert.Equal(original, File.ReadAllText(index));
         File.WriteAllText(index, original.Replace("rdf-tag-quality", "rdf-unknown", StringComparison.Ordinal));
         Assert.Throws<IOException>(() => FaceplateRegistry.Open(directory));
+    }
+
+    [Fact]
+    public async Task DuplicateSourceTokensAreRejectedBeforeReadingTheirDefinitions()
+    {
+        const string token = "Gauge_V_1_0";
+        var saved = await CreateMixedCapture(token);
+        await File.WriteAllBytesAsync(
+            Path.Combine(saved, "general", "ChromIdentification.rdf"),
+            NativeRdfSelectionTests.Catalog("Marker", (17, token), (18, token))
+        );
+
+        // ID 17 has a valid definition and ID 18 is missing. Both must fail at identity.
+        var stage = await NativeRdfFaceplateCapture.StageAsync(saved, default, token);
+        Assert.Empty(stage.Capture.Entries);
+        Assert.Empty(stage.Dependencies);
+        Assert.Equal(["faceplate_17.rdf", "faceplate_18.rdf"], stage.Capture.Diagnostics.Select(d => d.Path));
+        Assert.All(stage.Capture.Diagnostics, issue =>
+        {
+            Assert.Equal("rdf-faceplate-identity", issue.Code);
+            Assert.Equal(token, issue.ContainedType);
+        });
     }
 
     [Fact]
