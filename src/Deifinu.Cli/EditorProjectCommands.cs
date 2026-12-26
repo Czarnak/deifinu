@@ -13,7 +13,8 @@ namespace Deifinu.Cli;
 internal sealed partial class EditorProjectCommands(
     TextWriter output,
     TemporaryWorkspaceStore workspaces,
-    Func<BridgeRequest, BridgeResult>? screenEditor = null
+    Func<BridgeRequest, BridgeResult>? screenEditor = null,
+    TextWriter? error = null
 )
 {
     private const string SourcePrefix = "source/";
@@ -36,6 +37,7 @@ internal sealed partial class EditorProjectCommands(
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
         var hash = (string?)null;
+        var committed = false;
         if (options is null)
         {
             return Fail(
@@ -51,6 +53,7 @@ internal sealed partial class EditorProjectCommands(
             {
                 workspaces.RequireExternalOutputPath(options.Path);
                 var created = EditorProject.Create(options.Path, options.From);
+                committed = true;
                 return Report(
                     Success,
                     data: new
@@ -104,7 +107,12 @@ internal sealed partial class EditorProjectCommands(
                     result.Changed,
                     result.Hash,
                     result.Diagnostics,
-                    result.Data
+                    result.Data,
+                    options.DryRun ? null
+                    : result.Ok ? "The editor accepted the request. Check the draft before retrying."
+                    : result.Diagnostics?.Any(issue => issue?.Code == "live_link_result_unknown") != false
+                        ? "The live result is unknown. Check the app before retrying."
+                        : "The live request failed. Check the app before retrying."
                 );
             }
 
@@ -137,6 +145,7 @@ internal sealed partial class EditorProjectCommands(
                 case CliCommandKind.ProjectUndo:
                     var undo = EditorProjectHistory.PrepareUndo(project);
                     transaction.Commit(undo.Changes, undo.Guards);
+                    committed = true;
                     return Report(Success, SourceChanges(undo.Changes));
                 default:
                     throw new ArgumentOutOfRangeException(nameof(kind));
@@ -171,7 +180,15 @@ internal sealed partial class EditorProjectCommands(
             IReadOnlyList<string>? changed = null,
             IReadOnlyList<EditorDiagnostic>? diagnostics = null,
             object? data = null
-        ) => WriteReport(command, exitCode, changed ?? [], hash, diagnostics ?? [], data);
+        ) => WriteReport(
+            command,
+            exitCode,
+            changed ?? [],
+            hash,
+            diagnostics ?? [],
+            data,
+            committed ? "The project was updated. Inspect the saved files before retrying." : null
+        );
 
         int RunApply(
             EditorProject project,
@@ -198,7 +215,7 @@ internal sealed partial class EditorProjectCommands(
                 if (draft.Diagnostics.Any(issue => issue.Severity == "error"))
                     return Report(Failure, diagnostics: draft.Diagnostics);
 
-                CommitEdit(project, transaction, draft.Changes, draft.Guards, options.DryRun);
+                committed = CommitEdit(project, transaction, draft.Changes, draft.Guards, options.DryRun);
                 return Report(
                     Success,
                     SourceChanges(draft.Changes),
@@ -218,7 +235,7 @@ internal sealed partial class EditorProjectCommands(
                     return Report(Failure, diagnostics: content.Diagnostics);
                 var contentChanges = content.Changes.ToList();
                 UpdateContentManifest(project, content, contentChanges);
-                CommitEdit(project, transaction, contentChanges, content.Guards, options.DryRun);
+                committed = CommitEdit(project, transaction, contentChanges, content.Guards, options.DryRun);
                 return Report(Success, SourceChanges(contentChanges), content.Diagnostics, new { dryRun = options.DryRun });
             }
 
@@ -261,56 +278,23 @@ internal sealed partial class EditorProjectCommands(
                 return Report(Failure, diagnostics: result.Diagnostics);
             }
 
-            if (
-                result.Source is null
-                || result.Diagnostics is null
-                || (files.Library is not null && result.TextLibrary is null)
-                || (files.EventModule is not null && result.EventModule is null)
-                || (files.FontLibrary is not null && result.FontLibrary is null)
-                || (files.TriggerModule is not null && result.TriggerModule is null)
-            )
+            if (result.Diagnostics is null || files.WithEdits(result, []) is not { } edited)
             {
                 return Fail("editor_failed", "The CLI editor returned an invalid response.");
             }
 
             var changes = new List<EditorProjectChange>();
-            var names = new List<string>();
-            var source = files.Source.WithText(result.Source, names);
             var textPath = CompanionPath(TextSuffix, files.Library);
-            var library = CompanionOutput(
-                textPath,
-                files.Library,
-                result.TextLibrary,
-                names
-            );
             var eventPath = CompanionPath(EventSuffix, files.EventModule);
-            var eventModule = CompanionOutput(
-                eventPath,
-                files.EventModule,
-                result.EventModule,
-                names
-            );
             var fontPath = CompanionPath(FontSuffix, files.FontLibrary);
-            var fontLibrary = CompanionOutput(
-                fontPath,
-                files.FontLibrary,
-                result.FontLibrary,
-                names
-            );
             var triggerPath = CompanionPath(TriggerSuffix, files.TriggerModule);
-            var triggerModule = CompanionOutput(
-                triggerPath,
-                files.TriggerModule,
-                result.TriggerModule,
-                names
-            );
             var staged = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             var checkedInputs = new Dictionary<string, EditorFile>(StringComparer.Ordinal);
-            AddFile(files.Path, files.Source, source);
-            AddFile(textPath, files.Library, library);
-            AddFile(eventPath, files.EventModule, eventModule);
-            AddFile(fontPath, files.FontLibrary, fontLibrary);
-            AddFile(triggerPath, files.TriggerModule, triggerModule);
+            AddFile(files.Path, files.Source, edited.Source);
+            AddFile(textPath, files.Library, edited.Library);
+            AddFile(eventPath, files.EventModule, edited.EventModule);
+            AddFile(fontPath, files.FontLibrary, edited.FontLibrary);
+            AddFile(triggerPath, files.TriggerModule, edited.TriggerModule);
 
             var diagnostics = result.Diagnostics;
             ContentPlan? contentPlan = null;
@@ -383,7 +367,7 @@ internal sealed partial class EditorProjectCommands(
             var resultingHash = ScreenPackage.Fingerprint(
                 pending[files.Path]!, pending[textPath], pending[fontPath], pending[eventPath], pending[triggerPath]
             );
-            CommitEdit(project, transaction, changes, guards, options.DryRun);
+            committed = CommitEdit(project, transaction, changes, guards, options.DryRun);
             hash = resultingHash;
 
             var changed = SourceChanges(changes);
@@ -634,24 +618,26 @@ internal sealed partial class EditorProjectCommands(
         IReadOnlyList<string> changed,
         string? hash,
         object diagnostics,
-        object? data
+        object? data,
+        string? recovery
     )
     {
-        output.WriteLine(
-            ProtocolJson.Serialize(
-                new
-                {
-                    contract = "1.0",
-                    command,
-                    ok = exitCode == Success,
-                    changed,
-                    hash,
-                    diagnostics,
-                    data,
-                }
-            )
+        return WriteEditorReport(
+            output,
+            error,
+            exitCode,
+            new
+            {
+                contract = "1.0",
+                command,
+                ok = exitCode == Success,
+                changed,
+                hash,
+                diagnostics,
+                data,
+            },
+            recovery
         );
-        return exitCode;
     }
 
     private static bool TryReadBatch(
@@ -735,7 +721,7 @@ internal sealed partial class EditorProjectCommands(
             .ToArray();
     }
 
-    private static void CommitEdit(
+    private static bool CommitEdit(
         EditorProject project,
         EditorProjectTransaction transaction,
         IReadOnlyList<EditorProjectChange> changes,
@@ -744,7 +730,7 @@ internal sealed partial class EditorProjectCommands(
     )
     {
         if (changes.Count == 0 || dryRun)
-            return;
+            return false;
 
         var written = changes.Select(change => change.Path).ToHashSet(StringComparer.Ordinal);
         var unchanged = guards.Where(guard => !written.Contains(guard.Path)).ToArray();
@@ -752,6 +738,7 @@ internal sealed partial class EditorProjectCommands(
             [.. changes, EditorProjectHistory.Record(project, changes, unchanged)],
             unchanged
         );
+        return true;
     }
 
     private static bool IsScreenFile(EditorProjectScreen screen, string path)

@@ -43,6 +43,12 @@ deifinu-cli render Lab.deifinu --screen Pumps --out pumps.png
 Check `ok`, `changed`, `hash` and `diagnostics` in the JSON reply. `edit undo Lab.deifinu` restores
 the previous batch when the affected files still match. Rendering also produces `pumps.layout.json`.
 
+If a project or screen edit command detects an error writing its JSON reply, it returns exit code 1
+and tries to warn you on standard error. A copy may already exist, an edit or undo may have committed,
+or the open desktop draft may have changed. Check the destination, inspect the saved project or
+review the draft with the operator before retrying. Never repeat an edit or undo automatically
+after a missing or incomplete reply.
+
 ### Guard a screen edit with `expectHash`
 
 The screen hash covers the exact bytes of the screen YAML, text library, font library, event module

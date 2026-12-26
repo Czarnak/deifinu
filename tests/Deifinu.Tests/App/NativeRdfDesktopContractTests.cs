@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Deifinu.App.Bridge;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Graphics;
@@ -64,7 +65,7 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
             {
                 Assert.Equal("0.6", displayed.RootElement.GetProperty("schemaVersion").GetString());
                 var contents = displayed.RootElement.GetProperty("contents");
-                Assert.True(JsonElement.DeepEquals(contents, saved.RootElement.GetProperty("contents")));
+                Assert.True(JsonNode.DeepEquals(Manifest(displayed), Manifest(saved)));
                 var faceplates = contents.GetProperty("faceplates").EnumerateArray().ToArray();
                 var outer = Assert.Single(faceplates, f => f.GetProperty("containedType").GetString() == "Outer_V_1_0");
                 var inner = Assert.Single(faceplates, f => f.GetProperty("containedType").GetString() == "Inner_V_1_1");
@@ -79,6 +80,20 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
                 Assert.True(JsonElement.DeepEquals(childPreview.RootElement, childZip.RootElement));
                 VerifyPulse(childPreview.RootElement, "Tapped", 6, "Trigger_OnTapped");
                 var outerPath = outer.GetProperty("path").GetString()!;
+                var screenPath = Assert.Single(contents.GetProperty("screens").EnumerateArray()).GetString()!;
+                using var screenPreview = ReadJson(bridge, sessionId, screenPath);
+                using var archivedScreen = archive.GetEntry(screenPath)!.Open();
+                using var screenZip = JsonDocument.Parse(archivedScreen);
+                Assert.True(JsonElement.DeepEquals(screenPreview.RootElement, screenZip.RootElement), screenPath);
+                var layer = Assert.Single(screenPreview.RootElement.GetProperty("root").GetProperty("children").EnumerateArray());
+                var containers = layer.GetProperty("children");
+                Assert.Equal(2, containers.GetArrayLength());
+                foreach (var container in containers.EnumerateArray())
+                {
+                    var link = container.GetProperty("faceplate");
+                    Assert.Equal("resolved", link.GetProperty("status").GetString());
+                    Assert.Equal(outerPath, link.GetProperty("path").GetString());
+                }
                 using var outerPreview = ReadJson(bridge, sessionId, outerPath);
                 using var archivedOuter = archive.GetEntry(outerPath)!.Open();
                 using var outerZip = JsonDocument.Parse(archivedOuter);
@@ -286,6 +301,13 @@ public sealed class NativeRdfDesktopContractTests : IDisposable
         includeCompiledGraphics,
         confirmUnverifiedCompiled = true,
     };
+
+    private static JsonObject Manifest(JsonDocument document)
+    {
+        var manifest = JsonNode.Parse(document.RootElement.GetRawText())!.AsObject();
+        Assert.True(manifest.Remove("createdAt"));
+        return manifest;
+    }
 
     private static JsonDocument ReadJson(VciSessionBridge bridge, Guid sessionId, string path) =>
         JsonDocument.Parse(ReadFile(bridge, sessionId, path, "text"));

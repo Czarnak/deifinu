@@ -78,6 +78,40 @@ internal sealed record ScreenPackage(
         );
     }
 
+    // The bridge may add companions, but cannot drop an existing one.
+    public ScreenPackage? WithEdits(BridgeResult result, List<string> changes)
+    {
+        if (
+            result.Source is null
+            || (Library is not null && result.TextLibrary is null)
+            || (EventModule is not null && result.EventModule is null)
+            || (FontLibrary is not null && result.FontLibrary is null)
+            || (TriggerModule is not null && result.TriggerModule is null)
+        )
+            return null;
+
+        return this with
+        {
+            Source = Source.WithText(result.Source, changes),
+            Library = Companion(Library, TextSuffix, result.TextLibrary),
+            EventModule = Companion(EventModule, EventSuffix, result.EventModule),
+            FontLibrary = Companion(FontLibrary, FontSuffix, result.FontLibrary),
+            TriggerModule = Companion(TriggerModule, TriggerSuffix, result.TriggerModule),
+        };
+
+        EditorFile? Companion(EditorFile? previous, string suffix, string? text)
+        {
+            if (text is null)
+                return null;
+            if (previous is not null)
+                return previous.WithText(text, changes);
+
+            var created = EditorFile.Create(Stem + suffix, text);
+            changes.Add(created.Name);
+            return created;
+        }
+    }
+
     // See docs/architecture.md. Each present role contributes a marker and one fixed-size digest.
     public static string Fingerprint(
         byte[] source, byte[]? text, byte[]? font, byte[]? events, byte[]? trigger

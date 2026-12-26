@@ -115,8 +115,8 @@ public sealed class CliApp
         _liveBundle = new(workers, store, _vci);
         _faceplates = new(output, error, store);
         _projectChanges = new(workers, output, error, input, store);
-        _screenFiles = new(output, store);
-        _editorProjects = new(output, store);
+        _screenFiles = new(output, store, error);
+        _editorProjects = new(output, store, error: error);
         _renderer = new(output, store);
         _tiaPlan = new(output, store);
         _tiaVerify = new(output);

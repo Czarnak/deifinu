@@ -8,7 +8,11 @@ using static Deifinu.Cli.CliFiles;
 
 namespace Deifinu.Cli;
 
-internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceStore workspaces)
+internal sealed class ScreenFileCommands(
+    TextWriter output,
+    TemporaryWorkspaceStore workspaces,
+    TextWriter? error = null
+)
 {
     private const string Command = "edit screen-file";
     internal const string ScreenSuffix = ".screen.hmi.yml";
@@ -109,12 +113,8 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            if (
-                (library is not null && result.TextLibrary is null)
-                || (eventModule is not null && result.EventModule is null)
-                || (fontLibrary is not null && result.FontLibrary is null)
-                || (triggerModule is not null && result.TriggerModule is null)
-            )
+            var changes = new List<string>(5);
+            if (files.WithEdits(result, changes) is not { } edited)
             {
                 return Fail(
                     "editor_failed",
@@ -123,41 +123,23 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            var changes = new List<string>(4);
-            var sourceOutput = source.WithText(result.Source, changes);
-            var libraryOutput = CompanionOutput(
-                stem + TextSuffix,
-                library,
-                result.TextLibrary,
-                changes
-            );
-            var eventOutput = CompanionOutput(
-                stem + EventSuffix,
-                eventModule,
-                result.EventModule,
-                changes
-            );
-            var fontOutput = CompanionOutput(
-                stem + FontSuffix,
-                fontLibrary,
-                result.FontLibrary,
-                changes
-            );
-            var triggerOutput = CompanionOutput(
-                stem + TriggerSuffix,
-                triggerModule,
-                result.TriggerModule,
-                changes
-            );
-            var newHash = ScreenPackage.Fingerprint(
-                sourceOutput.Bytes, libraryOutput?.Bytes, fontOutput?.Bytes, eventOutput?.Bytes, triggerOutput?.Bytes
-            );
+            var newHash = edited.Hash;
             if (options.OutputDirectory is { } destination)
             {
-                WriteCopy(destination, [sourceOutput, libraryOutput, fontOutput, eventOutput, triggerOutput]);
+                WriteCopy(
+                    destination,
+                    [edited.Source, edited.Library, edited.FontLibrary, edited.EventModule, edited.TriggerModule]
+                );
             }
 
-            return Report(Success, changes, newHash, result.Diagnostics, result.SeriesPreview);
+            return Report(
+                Success,
+                changes,
+                newHash,
+                result.Diagnostics,
+                result.SeriesPreview,
+                published: options.OutputDirectory is not null
+            );
         }
         catch (JsonException)
         {
@@ -190,27 +172,6 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             EditorScriptHost.EditScreen(JsonSerializer.Serialize(request, BridgeJson)),
             BridgeJson
         ) ?? throw new InvalidOperationException("The CLI editor returned an invalid response.");
-
-    internal static EditorFile? CompanionOutput(
-        string path,
-        EditorFile? previous,
-        string? text,
-        List<string> changes
-    )
-    {
-        if (previous is not null)
-            return text is null
-                ? throw new InvalidOperationException(
-                    "The editor removed an existing screen companion."
-                )
-                : previous.WithText(text, changes);
-        if (text is null)
-            return null;
-
-        var created = EditorFile.Create(path, text);
-        changes.Add(created.Name);
-        return created;
-    }
 
     internal static bool IsValidBatch(JsonElement batch) =>
         batch.ValueKind == JsonValueKind.Object
@@ -278,23 +239,56 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         IReadOnlyList<string> changed,
         string? hash,
         IReadOnlyList<EditorDiagnostic> diagnostics,
-        SeriesPreviewRow[]? seriesPreview = null
+        SeriesPreviewRow[]? seriesPreview = null,
+        bool published = false
     )
     {
-        output.WriteLine(
-            ProtocolJson.Serialize(
-                new ScreenFileReport(
-                    "1.0",
-                    Command,
-                    exitCode == Success,
-                    changed,
-                    hash,
-                    diagnostics,
-                    seriesPreview is { Length: > 0 } ? new(seriesPreview) : null
-                )
-            )
+        return WriteEditorReport(
+            output,
+            error,
+            exitCode,
+            new ScreenFileReport(
+                "1.0",
+                Command,
+                exitCode == Success,
+                changed,
+                hash,
+                diagnostics,
+                seriesPreview is { Length: > 0 } ? new(seriesPreview) : null
+            ),
+            published ? "The edited copy was published. Inspect the destination before retrying." : null
         );
-        return exitCode;
+    }
+
+    // A failed pipe can already contain part of the JSON. Never send a second result.
+    internal static int WriteEditorReport<T>(
+        TextWriter output,
+        TextWriter? error,
+        int exitCode,
+        T report,
+        string? recovery
+    )
+    {
+        try
+        {
+            output.WriteLine(ProtocolJson.Serialize(report));
+            return exitCode;
+        }
+        catch (Exception ex) when (IsFileError(ex) || ex is InvalidOperationException)
+        {
+            try
+            {
+                if (!ReferenceEquals(error, output))
+                    error?.WriteLine("Deifinu could not write the JSON result." + (recovery is null ? "" : " " + recovery));
+            }
+            catch (Exception diagnosticError) when (
+                IsFileError(diagnosticError) || diagnosticError is InvalidOperationException
+            )
+            {
+                // Both streams are unavailable. The nonzero exit code is still observable.
+            }
+            return Failure;
+        }
     }
 
     internal sealed record BridgeRequest(
