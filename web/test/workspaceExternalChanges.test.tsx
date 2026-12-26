@@ -131,13 +131,13 @@ describe("ProjectWorkspace concurrent edits", () => {
     await settle();
   }
 
-  async function settle() {
+  async function settle(ready: () => boolean = () => true) {
     // Let asynchronous Web Crypto digests and the resulting React updates finish.
     const deadline = Date.now() + 3000;
     do {
       await act(() => new Promise<void>(resolve => setTimeout(resolve, 1)));
       const close = [...host.querySelectorAll("button")].find(entry => entry.textContent.trim() === "Close project");
-      if (close && !close.disabled) return;
+      if (close && !close.disabled && ready()) return;
     } while (Date.now() < deadline);
     throw new Error("Workspace remained busy: " + host.textContent);
   }
@@ -155,7 +155,9 @@ describe("ProjectWorkspace concurrent edits", () => {
     if (staleView) folder.onDisk.set(viewPath, packageFiles("A")[viewPath]);
     if (mode === "desktop") {
       await act(async () => { await vi.advanceTimersByTimeAsync(750); });
-      await settle();
+      // The watcher awaits the host scan before marking the workspace busy.
+      // An enabled Close button alone can still mean the scan is in flight.
+      await settle(() => Boolean(host.querySelector("#agent-conflict-heading")));
       expect(request).toHaveBeenCalledWith("host.editor.reload", { sessionId: "session-0" });
     } else {
       // Browser folder refresh happens on a script operation. Ordinary Save only checks for stale files.
@@ -258,5 +260,47 @@ describe("ProjectWorkspace concurrent edits", () => {
       .toEqual(Buffer.from(packageFiles("X")[sourceFile]));
     expect(folder.write).not.toHaveBeenCalled();
     expect(folder.onDisk.get(sourceFile)).toBe(packageFiles("Y")[sourceFile]);
+  });
+
+  it.each([false, true])("allows browser ZIP after raced draft recovery (unapplied script %s)", async script => {
+    await open("web");
+    if (script) {
+      writePackage("Y");
+      await click("Global scripts");
+      const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="JavaScript module"]')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "export function read() { return 45; }");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click("Apply script");
+      expect(host.textContent).toContain("Script drafts (1)");
+    } else await review("web");
+    vi.mocked(recovery.writeProjectRecovery).mockImplementationOnce((_key, data) => {
+      writePackage("Z");
+      return Promise.resolve({ ...data, id: "rebased" });
+    }).mockRejectedValueOnce(new Error("Cannot restore recovery"));
+    await choose("local");
+    expect(button("Save project").disabled).toBe(true);
+    const download = vi.spyOn(storage, "downloadProjectZip").mockResolvedValue();
+    expect(button("Download project ZIP").disabled).toBe(false);
+    await click("Download project ZIP");
+    const [snapshot, changes] = download.mock.calls[0]!;
+    const local = projectEntries(snapshot, changes).find(entry => entry.path === sourceFile)!;
+    expect(await local.read()).toBe(packageFiles("X")[sourceFile].slice(1));
+    if (script) {
+      expect(host.textContent).toContain("only applied changes");
+      expect(host.textContent).toContain("Script drafts (1)");
+      const module = projectEntries(snapshot, changes).find(entry => entry.path.endsWith("Probe.hmi.js"))!;
+      expect(await module.read()).not.toContain("45");
+    }
+    await click("Reopen project");
+    expect(host.textContent).toContain("changed after the recovery copy");
+    expect(request).not.toHaveBeenCalled();
+    expect(folder.write).not.toHaveBeenCalled();
+    expect(folder.onDisk.get(sourceFile)).toBe(packageFiles("Z")[sourceFile]);
+    if (!script) {
+      await act(() => { button("Close project").click(); return Promise.resolve(); });
+      expect(button("Open project for in-place saving").disabled).toBe(false);
+    }
   });
 });

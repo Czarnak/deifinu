@@ -74,6 +74,28 @@ that edit can be reversed independently.
 The browser checks an editable folder for changes when applying script edits. If **Save project**
 detects a stale folder, use **Download project ZIP** to keep your draft, then reopen the folder to
 review the latest disk version. Downloading a ZIP leaves the original folder untouched.
+If the folder changes while the editor is recovering a draft, download your local ZIP before
+choosing **Reopen project** and selecting that same folder. This recovery ZIP includes only applied
+changes. Unapplied scripts remain in memory until you resolve them.
+
+### Recover after saving in the desktop app
+
+If you see **Project saved** and the preview is unavailable, the desktop app has confirmed the
+write. Choose **Refresh preview**. This checks for newer files and reads the project again without
+repeating the save. Editing resumes when the preview is ready.
+
+If the desktop app could not confirm a save, reload or close, choose **Reopen project** and select the
+same project folder. The editor pauses writes while the result is unknown. If the files match
+your intended changes, the editor reports that they were saved. If the original files remain,
+choose **Restore draft**. A different revision needs review. Keep the recovery copy until you have
+checked that revision. Canceling the picker or selecting a different folder preserves the draft.
+If you close the editor while the result is unknown, select the same folder when prompted so the
+desktop app can close its current session. Closing keeps the recovery copy. If you have unapplied
+scripts, reopen the folder before deciding what to do with those scripts.
+
+Use **Retry cleanup** if the old recovery copy remains or the desktop close warning could not be
+updated. This retries only the unfinished steps. It leaves a newer recovery copy from another
+window in place. Unapplied script drafts stay in memory and need a separate decision before closing.
 
 ### Live link
 
