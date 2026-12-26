@@ -154,6 +154,32 @@ public sealed class CliScreenFileTests : IDisposable
     }
 
     [Fact]
+    public async Task StandaloneStaleAndMalformedExpectationsPublishNothingUntilReinspected()
+    {
+        var (input, _, ops, destination) = Prepare("""{"screen":"Test","operations":[]}""");
+        using var initial = await Run(0, input, "--ops", ops, "--dry-run");
+        var hash = initial.RootElement.GetProperty("hash").GetString()!;
+        File.WriteAllText(Path.Combine(_root.FullName, "Test.screen.FontLibrary.hmi.yml"), "FontLibraries: {}");
+        File.WriteAllText(ops, """{"screen":"Test","expectHash":null,"operations":[]}""");
+        using var malformed = await Run(1, input, "--ops", ops, "--out", destination);
+        Assert.Equal("invalid_batch", ErrorCode(malformed));
+        File.WriteAllText(ops, $$"""{"screen":"Test","expectHash":"{{hash}}","operations":[]}""");
+        using var stale = await Run(1, input, "--ops", ops, "--out", destination);
+        Assert.Equal("stale_hash", ErrorCode(stale));
+        Assert.False(Directory.Exists(destination));
+        File.WriteAllText(ops, """{"screen":"Test","operations":[]}""");
+        using var inspected = await Run(0, input, "--ops", ops, "--dry-run");
+        var current = inspected.RootElement.GetProperty("hash").GetString();
+        Assert.NotEqual(hash, current);
+        File.WriteAllText(ops, $$"""
+            {"screen":"Test","expectHash":"{{current}}","operations":[{"op":"moveItem","item":"Button","left":52}]}
+            """);
+        using var retried = await Run(0, input, "--ops", ops, "--out", destination);
+        Assert.Contains("Left: 52", File.ReadAllText(Path.Combine(destination, ScreenFile)));
+        Assert.Equal(Utf8WithBom(Source), File.ReadAllBytes(input));
+    }
+
+    [Fact]
     public async Task InvalidUsageStillReturnsTheEditorEnvelope()
     {
         using var report = await Run(2, "--ops");

@@ -67,6 +67,13 @@ describe("live CLI batches", () => {
       { path, bytes: new TextEncoder().encode(path === triggerPath ? "// changed\r\n" : "FontLibraries: {}\n") }];
     const stale = await plan(snapshot, pending, { expectHash: created.hash, operations: [{ op: "deleteScreen", screen }] });
     expect(stale).toMatchObject({ edits: [], diagnostics: [{ code: "stale_hash" }] });
+    expect(await plan(snapshot, pending, { screen, expectHash: null, operations: [] }))
+      .toMatchObject({ edits: [], diagnostics: [{ code: "invalid_batch" }] });
+    const refreshed = await plan(snapshot, pending, { screen, operations: [] });
+    expect(refreshed).toMatchObject({ edits: [], diagnostics: [], hash: stale.hash });
+    const reconsidered = await plan(snapshot, pending, { screen, expectHash: refreshed.hash, operations: [addButton] });
+    expect(reconsidered.diagnostics).toEqual([]);
+    expect(reconsidered.edits.map((edit) => edit.path)).toContain(screenPath);
     const invalid = await plan(snapshot, [...pending, { path, bytes: Uint8Array.of(0xff) }], { screen, operations: [] });
     expect(invalid).toMatchObject({ edits: [], diagnostics: [{ code: "invalid_encoding" }] });
   });

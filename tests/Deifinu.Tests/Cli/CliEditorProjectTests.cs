@@ -204,6 +204,35 @@ public sealed class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    public async Task ReinspectAndReconsiderASavedEditAfterAStaleExpectation()
+    {
+        var (project, _, ops, _) = await CreateProject();
+        var member = AddCompanion(project, ScreenFileCommands.TriggerSuffix, "// Trigger");
+        var source = Path.Combine(project, "source", SourcePath);
+        var hash = await InspectHash(project);
+        File.AppendAllText(member, "\n");
+
+        void WriteBatch(string expectation, int left) =>
+            File.WriteAllText(ops, $$"""
+                {"screen":"Test","expectHash":"{{expectation}}","operations":[
+                    {"op":"moveItem","item":"Start","left":{{left}}}
+                ]}
+                """);
+
+        WriteBatch(new string('g', 64), 40);
+        using var malformed = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("invalid_batch", ErrorCode(malformed));
+        WriteBatch(hash, 40);
+        using var stale = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("stale_hash", ErrorCode(stale));
+        Assert.Equal(Source, File.ReadAllText(source));
+        WriteBatch((await InspectHash(project)).ToUpperInvariant(), 52);
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("Left: 52", File.ReadAllText(source));
+        Assert.Equal(await InspectHash(project), applied.RootElement.GetProperty("hash").GetString());
+    }
+
+    [Fact]
     public async Task LiveApplyUsesTheOpenEditorAndNeverFallsBackToDisk()
     {
         if (!OperatingSystem.IsWindows())

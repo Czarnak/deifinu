@@ -75,6 +75,11 @@ batches, **Resume live link** to accept them again, or **Disable live link** to 
 **Undo** reverses the latest accepted batch in one step. Use **Save project** to write the result
 to disk. [Live CLI syntax](screen-editor-cli.md#edit-the-open-desktop-project).
 
+The CLI can use `expectHash` to check the open draft's screen YAML, text and font libraries, and
+event and trigger modules. If a checked file changes, the batch returns `stale_hash` and leaves
+the draft untouched. Review the changes together before retrying. An empty live batch reads
+the draft's current hash. Project inspection reads the last saved files.
+
 When a script or its binding changes through the CLI or on disk, **Run** can ask you to review
 the change. Check the before and after text and choose **Allow scripts** if you want to run the
 reviewed sources and bindings. The app asks again if they change. Import approval is a separate
