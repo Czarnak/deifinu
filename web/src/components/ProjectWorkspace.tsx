@@ -87,6 +87,7 @@ interface OpenProject {
   preview: ProjectPreview;
   refresh?: string | undefined;
   uncertain?: { action: "save" | "reload"; draft: StoredProjectRecovery | null } | undefined;
+  cleanup?: { draftId?: string; dirty?: boolean } | undefined;
   undo: readonly UndoEntry[];
   selected: string | null;
   recovery: { state: "available" | "conflict"; draft: StoredProjectRecovery } | null;
@@ -311,6 +312,39 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     if (desktop) await transport.request("host.editor.dirty", { dirty: value });
   }
 
+  // The host's applied-change warning, the script draft list and IndexedDB are
+  // independent. A failed operation must not prevent the others from settling.
+  async function cleanupProject(current: OpenProject): Promise<OpenProject> {
+    if (!current.cleanup) return current;
+    const remaining = { ...current.cleanup };
+    const failures: string[] = [];
+    if (remaining.dirty !== undefined) {
+      try {
+        await setNativeDirty(remaining.dirty);
+        delete remaining.dirty;
+      } catch (cause) {
+        failures.push(errorMessage(cause));
+      }
+    }
+    if (remaining.draftId) {
+      try {
+        await clearProjectRecovery(current.snapshot.recoveryKey, remaining.draftId);
+        delete remaining.draftId;
+      } catch (cause) {
+        failures.push(errorMessage(cause));
+      }
+    }
+    if (failures.length) setError(failures.join(" "));
+    return { ...current, cleanup: failures.length ? remaining : undefined };
+  }
+
+  async function recoveryId(current: OpenProject) {
+    if (current.draftId || !current.cleanup?.draftId) return current.draftId;
+    // A previous cleanup could have finished despite a lost acknowledgement.
+    // Only the old ID or an empty slot can be replaced. The write checks again.
+    return await readProjectRecovery(current.snapshot.recoveryKey) ? current.cleanup.draftId : null;
+  }
+
   function run(action: () => Promise<unknown>): void {
     if (active.current) return;
     active.current = true;
@@ -338,8 +372,10 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       const draft = await readProjectRecovery(snapshot.recoveryKey);
       if (!draft) return;
       const state = await projectRecoveryState(snapshot, draft);
-      if (state === "saved") await clearProjectRecovery(snapshot.recoveryKey, draft.id);
-      else setProject({ ...opened, recovery: { state, draft } });
+      if (state === "saved") {
+        setMessage("Project saved.");
+        setProject(await cleanupProject({ ...opened, cleanup: { draftId: draft.id, dirty: false } }));
+      } else setProject({ ...opened, recovery: { state, draft } });
     });
   }
 
@@ -363,23 +399,25 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     await beforeCommit?.(rendered.bundle);
     let draftId: string | null = null;
     if (changes.length > 0) {
-      const reserveCloseWarning = current.draftId === null;
+      const reserveCloseWarning = current.draftId === null || current.cleanup?.dirty === true;
       if (reserveCloseWarning) await setNativeDirty(true);
       try {
         const draft = await writeProjectRecovery(current.snapshot.recoveryKey, {
           versions: projectVersions(current.snapshot), changes,
-        }, current.draftId);
+        }, await recoveryId(current));
         draftId = draft.id;
       } catch (error) {
-        if (reserveCloseWarning) await setNativeDirty(false);
+        if (current.draftId === null) await setNativeDirty(false);
         throw error;
       }
     } else if (current.draftId) {
       await clearProjectRecovery(current.snapshot.recoveryKey, current.draftId);
-      await setNativeDirty(false);
     }
     onPublished?.(rendered);
-    const updated = { ...current, changes, draftId, preview: rendered, selected, undo };
+    const updated = await cleanupProject({
+      ...current, changes, draftId, preview: rendered, selected, undo,
+      cleanup: !changes.length && current.draftId ? { dirty: false } : undefined,
+    });
     setProject(updated);
     return updated;
   }
@@ -406,7 +444,9 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     } catch (cause) {
       rendered = { status: "error", errors: [errorMessage(cause)] };
     }
-    const updated = { ...waiting, preview: rendered, refresh: rendered.status === "ready" ? undefined : notice };
+    const updated = await cleanupProject({
+      ...waiting, preview: rendered, refresh: rendered.status === "ready" ? undefined : notice,
+    });
     setProject(updated);
     return rendered.status === "ready" ? updated : undefined;
   }
@@ -452,11 +492,8 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
         ...current, snapshot, changes: [], draftId: null, uncertain: undefined,
         undo: saved && pending.action === "save" ? current.undo : [],
         recovery: draft && state && state !== "saved" ? { state, draft } : null,
+        cleanup: { dirty: false, ...(saved && draft && { draftId: draft.id }) },
       }, saved ? "Project saved." : "Project reopened.");
-      if (saved && draft) {
-        await setNativeDirty(false);
-        await clearProjectRecovery(snapshot.recoveryKey, draft.id);
-      }
     });
   }
 
@@ -472,7 +509,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     let pending: StoredProjectRecovery | undefined;
     if (rebased.changes.length) {
       pending = await writeProjectRecovery(next.recoveryKey,
-        { versions: projectVersions(next), changes: rebased.changes }, draftId);
+        { versions: projectVersions(next), changes: rebased.changes }, await recoveryId(current));
       draftId = pending.id;
     }
     let snapshot: ProjectSnapshot;
@@ -494,17 +531,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       setMessage("The project changed again. Checking the latest disk version.");
       return;
     }
-    const updated = await adoptSnapshot({
+    return adoptSnapshot({
       ...current, snapshot, changes: rebased.changes, draftId: rebased.changes.length ? draftId : null,
       undo, external: rebased, review: undefined,
+      cleanup: rebased.changes.length ? { dirty: true } : draftId ? { dirty: false, draftId } : current.cleanup,
     }, undo.length < current.undo.length
       ? "Agent changes loaded. Some earlier undo steps overlap the disk changes."
       : "Agent changes loaded.");
-    if (!rebased.changes.length && draftId) {
-      await setNativeDirty(false);
-      await clearProjectRecovery(snapshot.recoveryKey, draftId);
-    }
-    return updated;
   }
 
   function resolveExternal(event: FormEvent<HTMLFormElement>, current: OpenProject): void {
@@ -611,7 +644,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       const rendered = await preview(current.snapshot, changes);
       if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
       if (changes.length) await setNativeDirty(true);
-      setProject({ ...current, changes, draftId: id, preview: rendered, recovery: null });
+      setProject({ ...current, changes, draftId: id, preview: rendered, recovery: null, cleanup: undefined });
       setMessage("Draft recovered.");
     });
   }
@@ -715,11 +748,10 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       if (lostSession(current.snapshot, cause)) requireReopen(current, "save");
       throw cause;
     }
-    await adoptSnapshot({ ...current, snapshot, changes: [], draftId: null, recovery: null }, "Project saved.");
-    if (current.draftId) {
-      await setNativeDirty(false);
-      await clearProjectRecovery(snapshot.recoveryKey, current.draftId);
-    }
+    await adoptSnapshot({
+      ...current, snapshot, changes: [], draftId: null, recovery: null,
+      cleanup: current.draftId ? { dirty: false, draftId: current.draftId } : current.cleanup,
+    }, "Project saved.");
   }
 
   function finish(target: Destination, action?: "discard" | "apply") {
@@ -936,6 +968,15 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       </div>
       {project ? (
         <>
+          {project.cleanup && !busy && !project.uncertain && (
+            <div className="project-recovery" role="alert">
+              {project.cleanup.draftId && <p>The previous recovery copy could not be removed.</p>}
+              {project.cleanup.dirty !== undefined && <p>The desktop close warning could not be updated.</p>}
+              <button type="button" disabled={Boolean(project.review)} onClick={() => run(async () => {
+                setProject(await cleanupProject(project));
+              })}>Retry cleanup</button>
+            </div>
+          )}
           {project.uncertain && (
             <div className="project-recovery" role="alert">
               <p>The desktop app did not confirm the {project.uncertain.action}. Reopen the same project
@@ -995,9 +1036,9 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
                 : "This project changed after the recovery copy was made. Open the original project revision to restore the draft."}</p>
               <div className="project-actions">
                 {project.recovery.state === "available" && (
-                  <button type="button" disabled={busy} onClick={() => restoreDraft(project)}>Restore draft</button>
+                  <button type="button" disabled={blocked} onClick={() => restoreDraft(project)}>Restore draft</button>
                 )}
-                <button type="button" disabled={busy} onClick={() => discardDraft(project)}>Discard draft</button>
+                <button type="button" disabled={blocked} onClick={() => discardDraft(project)}>Discard draft</button>
               </div>
             </div>
           )}

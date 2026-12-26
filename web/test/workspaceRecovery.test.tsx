@@ -35,6 +35,7 @@ class Desktop implements WebViewLike {
   candidate = "";
   pick: "same" | "other" | "cancel" = "same";
   rejectSave = false;
+  failDirtyReset = false;
   hold: "save" | "acceptReload" | null = null;
   release?: () => void;
   readFailure: "metadata" | "manifest" | "external" | null = null;
@@ -69,7 +70,10 @@ class Desktop implements WebViewLike {
     const method = request.method.slice("host.editor.".length);
     const ok = (result: unknown) => this.notify?.({ data: { id, ok: true, result } });
     const fail = (code: string) => this.notify?.({ data: { id, ok: false, error: { code, message: code } } });
-    if (method === "dirty") return ok({});
+    if (method === "dirty") {
+      if (params?.dirty === false && this.failDirtyReset) return fail("dirty_reset_failed");
+      return ok({});
+    }
     if (method === "open") {
       if (this.pick === "cancel") return ok({ project: null });
       this.active = this.capture();
@@ -132,6 +136,7 @@ describe("desktop project session recovery", () => {
   beforeEach(async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("crypto", webcrypto);
+    vi.stubGlobal("ShadowRoot", undefined);
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
     draft = null;
@@ -202,6 +207,10 @@ describe("desktop project session recovery", () => {
     expect(element.textContent).toContain("project_changed");
     expect(element.textContent).toContain("Unsaved changes");
     expect(draft).toBe(expected);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await click("Close project");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("unsaved changes"));
+    expect(host.ids("close")).toEqual([]);
     host.rejectSave = false;
     await click("Save project");
     expect(host.ids("save")).toEqual(["s1", "s1"]);
@@ -341,11 +350,93 @@ describe("desktop project session recovery", () => {
     expect(host.ids("save")).toEqual(["s3"]);
   });
 
-  it("reports failed recovery cleanup separately from an acknowledged save", async () => {
+  async function failCleanup() {
     vi.mocked(recovery.clearProjectRecovery).mockRejectedValueOnce(new Error("Storage unavailable"));
     await click("Save project");
     expect(element.textContent).toContain("Project saved.");
     expect(button("Retry cleanup").disabled).toBe(false);
     expect(draft).not.toBeNull();
+  }
+
+  it("retries cleanup with the exact ID without repeating a write or clearing a newer draft", async () => {
+    const saved = draft!;
+    await failCleanup();
+    const newer = { ...saved, id: "another-window" };
+    draft = newer;
+    await click("Retry cleanup");
+    expect(draft).toBe(newer);
+    expect(recovery.clearProjectRecovery).toHaveBeenLastCalledWith("test", saved.id);
+    expect(host.ids("save")).toEqual(["s1"]);
+    expect(host.requests("dirty").filter(call => call.params?.dirty === false)).toHaveLength(1);
+  });
+
+  it.each([true, false])("creates recovery for a new edit after failed cleanup (explicit retry %s)", async retry => {
+    const savedId = draft!.id;
+    await failCleanup();
+    if (retry) await click("Retry cleanup");
+    await rename("Next");
+    expect(draft!.id).not.toBe(savedId);
+    expect(element.textContent).not.toContain("Retry cleanup");
+    expect(host.requests("dirty").at(-1)?.params?.dirty).toBe(true);
+    await click("Undo");
+    expect(element.querySelector("h2")?.textContent).toBe("Edited");
+    expect(draft).toBeNull();
+    await rename("Retry");
+    host.disk.set(metadata, host.disk.get(metadata)! + "\n");
+    await click("Save project");
+    expect(host.ids("save")).toEqual(["s1", "s2"]);
+    expect(element.textContent).toContain("project_changed");
+    expect(draft).not.toBeNull();
+  });
+
+  it("retries native close protection independently of recovery storage", async () => {
+    host.failDirtyReset = true;
+    await click("Save project");
+    expect(element.textContent).toContain("Project saved.");
+    expect(draft).toBeNull();
+    expect(element.textContent).toContain("close warning");
+    host.failDirtyReset = false;
+    await click("Retry cleanup");
+    expect(host.requests("dirty").filter(call => call.params?.dirty === false)).toHaveLength(2);
+    expect(recovery.clearProjectRecovery).toHaveBeenCalledOnce();
+    expect(element.textContent).not.toContain("Retry cleanup");
+  });
+
+  it("preserves unapplied script drafts and their native warning during recovery cleanup", async () => {
+    await failCleanup();
+    await click("Global scripts");
+    const field = element.querySelector<HTMLInputElement>('input[name="name"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "Unsaved");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(element.textContent).toContain("Script drafts (1)");
+    expect(host.requests("dirty").at(-1)?.params?.drafts).toHaveLength(1);
+    await click("Retry cleanup");
+    expect(draft).toBeNull();
+    expect(field.value).toBe("Unsaved");
+    expect(host.requests("dirty").at(-1)?.params?.drafts).toHaveLength(1);
+  });
+
+  it("does not leave an obsolete recovery ID if the native warning fails while undoing", async () => {
+    host.failDirtyReset = true;
+    await click("Undo");
+    expect(element.querySelector("h2")?.textContent).toBe("Lab");
+    expect(draft).toBeNull();
+    host.failDirtyReset = false;
+    await rename("After undo");
+    expect(draft).not.toBeNull();
+    expect(element.textContent).not.toContain("Retry cleanup");
+  });
+
+  it("keeps a failed cleanup visible across restart without offering an already saved draft", async () => {
+    await failCleanup();
+    await click("Close project");
+    vi.mocked(recovery.clearProjectRecovery).mockRejectedValueOnce(new Error("Storage unavailable"));
+    await click("Open project");
+    expect(element.textContent).not.toContain("Restore draft");
+    await click("Retry cleanup");
+    expect(draft).toBeNull();
+    expect(host.ids("save")).toEqual(["s1"]);
   });
 });

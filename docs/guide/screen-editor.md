@@ -87,6 +87,10 @@ your intended changes, the editor reports that they were saved. If the original 
 choose **Restore draft**. A different revision needs review. Keep the recovery copy until you have
 checked that revision. Canceling the picker or selecting a different folder preserves the draft.
 
+Use **Retry cleanup** if the old recovery copy remains or the desktop close warning could not be
+updated. This retries only the unfinished steps. It leaves a newer recovery copy from another
+window in place. Unapplied script drafts stay in memory and need a separate decision before closing.
+
 ### Live link
 
 The live link starts off. Open the editable project and choose **Enable live link** to let a CLI
