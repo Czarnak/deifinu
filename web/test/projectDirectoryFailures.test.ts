@@ -20,6 +20,42 @@ async function setup() {
 describe("browser folder save boundaries", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it.each([true, false])("preserves the winning tab's bytes with Web Locks = %s", async withLocks => {
+    const { save, step, onDisk, original, root } = await setup();
+    const otherSnapshot = await readProjectDirectory(root);
+    let tail: Promise<unknown> = Promise.resolve();
+    const request = vi.fn((_name: string, operation: () => Promise<unknown>) => {
+      const current = tail.then(operation);
+      tail = current.catch(() => undefined);
+      return current;
+    });
+    vi.stubGlobal("navigator", withLocks ? { locks: { request } } : {});
+    let release!: () => void;
+    let ready!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const pending = new Promise<void>(resolve => { ready = resolve; });
+    step.mockImplementation((phase, path) => {
+      if (phase === "write" && path === first) {
+        ready();
+        return hold;
+      }
+    });
+
+    const tabOne = save(change(first, "one"));
+    await pending;
+    const tabTwo = saveProjectDirectory(root, "fixture", otherSnapshot, [change(second, "two")]);
+    // Disjoint file streams can run independently without a cooperating directory lock.
+    if (!withLocks) await Promise.allSettled([tabTwo]);
+    release();
+    const results = await Promise.allSettled([tabOne, tabTwo]);
+    const winner = withLocks ? first : second;
+    expect(results[withLocks ? 0 : 1]?.status).toBe("fulfilled");
+    await expect(withLocks ? tabTwo : tabOne).rejects.toThrow(winner + " changed on disk");
+    expect(onDisk).toEqual(original.set(winner, withLocks ? "one" : "two"));
+    expect(request.mock.calls.map(([key]) => key)).toEqual(withLocks
+      ? ["deifinu-editor-write:fixture", "deifinu-editor-write:fixture"] : []);
+  });
+
   it.each(["write", "close", "closed"] as const)("compensates a failed %s, including its current path", async phase => {
     const { save, step, original, onDisk } = await setup();
     let interrupted = false;

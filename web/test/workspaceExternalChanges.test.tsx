@@ -177,6 +177,29 @@ describe("ProjectWorkspace concurrent edits", () => {
     await click("Apply choices");
   }
 
+  it("offers a ZIP with the draft when the current browser write cannot be recovered", async () => {
+    await open("web");
+    const external = packageFiles("Y")[sourceFile];
+    folder.step.mockImplementation((phase, path) => {
+      if (phase === "closed" && path === sourceFile) {
+        folder.onDisk.set(path, external);
+        throw new Error("storage failure");
+      }
+    });
+    await click("Save project");
+    expect(host.textContent).toContain(sourceFile);
+    expect(host.textContent).toContain("Reopen the project");
+    expect(host.textContent).toContain("X=11, B=21");
+    const download = vi.spyOn(storage, "downloadProjectZip").mockResolvedValue();
+    expect(button("Download project ZIP").disabled).toBe(false);
+    await click("Download project ZIP");
+    const [snapshot, changes] = download.mock.calls[0]!;
+    const archive = await createProjectZip(projectEntries(snapshot, changes));
+    const files = await entriesFromArchive(archive);
+    expect(await files.find(entry => entry.path === sourceFile)?.read()).toContain("X:");
+    expect(folder.onDisk.get(sourceFile)).toBe(external);
+  });
+
   describe.each(["desktop", "web"] as const)("%s", mode => {
     it.each(["local", "external"] as const)("rechecks before accepting %s and saves the chosen package", async choice => {
       await open(mode);
