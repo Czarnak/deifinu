@@ -74,6 +74,9 @@ that edit can be reversed independently.
 The browser checks an editable folder for changes when applying script edits. If **Save project**
 detects a stale folder, use **Download project ZIP** to keep your draft, then reopen the folder to
 review the latest disk version. Downloading a ZIP leaves the original folder untouched.
+If the folder changes while the editor is recovering a draft, download your local ZIP before
+choosing **Reopen project** and selecting that same folder. This recovery ZIP includes only applied
+changes. Unapplied scripts remain in memory until you resolve them.
 
 ### Recover after saving in the desktop app
 

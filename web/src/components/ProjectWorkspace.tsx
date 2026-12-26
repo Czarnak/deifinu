@@ -201,6 +201,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const dirty = Boolean(project?.changes.length);
   const unsaved = dirty || draftCount > 0;
   const blocked = busy || Boolean(project?.review || project?.refresh || project?.uncertain);
+  const zipBlocked = busy || Boolean(project?.review || project?.refresh || project?.recovery);
   const zipRequired = !desktop && Boolean(project?.snapshot.save && project.changes.some(({ bytes }) => bytes === null));
 
   const review = project?.review;
@@ -501,7 +502,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   }
 
   async function pickSameProject(current: OpenProject) {
-    const snapshot = await pickNativeProject(transport);
+    const snapshot = await (desktop ? pickNativeProject(transport) : pickBrowserProject());
     if (snapshot && snapshot.recoveryKey !== current.snapshot.recoveryKey) {
       await snapshot.close?.();
       throw new Error("Choose the same project folder. Your draft is still intact.");
@@ -801,9 +802,12 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
 
   function finish(target: Destination, action?: "discard" | "apply") {
     if (target === "list" || busy) return;
-    if (blocked && (target === "save" || target === "zip" || action === "apply")) return;
+    if (target === "zip" && zipBlocked || blocked && (target === "save" || action === "apply")) return;
     const pending = book.dirty();
-    if (pending.length && !action) {
+    // Applying a draft requires a verified session. The browser can still export
+    // the applied overlay without resolving or discarding in-memory scripts.
+    const appliedOnly = target === "zip" && Boolean(project?.uncertain) && pending.length > 0;
+    if (pending.length && !action && !appliedOnly) {
       setError("");
       setDestination(target);
       return;
@@ -822,7 +826,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       }
       if (target === "close" || target === "back") {
         let closing = current;
-        if (current?.uncertain) {
+        if (desktop && current?.uncertain) {
           if (!window.confirm("Reopen the same folder to close its desktop session and keep the recovery copy?")) return;
           const snapshot = await pickSameProject(current);
           if (!snapshot) return;
@@ -846,7 +850,8 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
         if (target === "zip") {
           const name = current.preview.status === "ready" ? current.preview.bundle.manifest.name : current.snapshot.name;
           await downloadProjectZip({ ...current.snapshot, name }, current.changes);
-          setMessage("ZIP download requested. Check your downloads before closing.");
+          setMessage(appliedOnly ? "The ZIP contains only applied changes. Unapplied scripts remain in memory."
+            : "ZIP download requested. Check your downloads before closing.");
         } else {
           await save(current);
         }
@@ -1006,7 +1011,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
                 </>
               ))}
               {!desktop && (
-                <button type="button" className="btn-secondary" disabled={blocked || Boolean(project.recovery)}
+                <button type="button" className="btn-secondary" disabled={zipBlocked}
                   onClick={() => finish("zip")}>
                   <DownloadIcon size={14} />
                   Download project ZIP
@@ -1035,6 +1040,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
               <p>{project.uncertain.action === "reconcile" ? "The previous files are no longer available."
                 : `The desktop app did not confirm the ${project.uncertain.action}.`} Reopen the same project
                 folder to check what reached disk before editing again.</p>
+              {!desktop && draftCount > 0 && <p>Downloading a ZIP keeps only applied changes. Unapplied scripts remain in memory.</p>}
               <button type="button" disabled={busy} onClick={() => reopen(project)}>Reopen project</button>
             </div>
           )}

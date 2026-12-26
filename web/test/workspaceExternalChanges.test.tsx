@@ -261,4 +261,46 @@ describe("ProjectWorkspace concurrent edits", () => {
     expect(folder.write).not.toHaveBeenCalled();
     expect(folder.onDisk.get(sourceFile)).toBe(packageFiles("Y")[sourceFile]);
   });
+
+  it.each([false, true])("allows browser ZIP after raced draft recovery (unapplied script %s)", async script => {
+    await open("web");
+    if (script) {
+      writePackage("Y");
+      await click("Global scripts");
+      const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="JavaScript module"]')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "export function read() { return 45; }");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click("Apply script");
+      expect(host.textContent).toContain("Script drafts (1)");
+    } else await review("web");
+    vi.mocked(recovery.writeProjectRecovery).mockImplementationOnce((_key, data) => {
+      writePackage("Z");
+      return Promise.resolve({ ...data, id: "rebased" });
+    }).mockRejectedValueOnce(new Error("Cannot restore recovery"));
+    await choose("local");
+    expect(button("Save project").disabled).toBe(true);
+    const download = vi.spyOn(storage, "downloadProjectZip").mockResolvedValue();
+    expect(button("Download project ZIP").disabled).toBe(false);
+    await click("Download project ZIP");
+    const [snapshot, changes] = download.mock.calls[0]!;
+    const local = projectEntries(snapshot, changes).find(entry => entry.path === sourceFile)!;
+    expect(await local.read()).toBe(packageFiles("X")[sourceFile].slice(1));
+    if (script) {
+      expect(host.textContent).toContain("only applied changes");
+      expect(host.textContent).toContain("Script drafts (1)");
+      const module = projectEntries(snapshot, changes).find(entry => entry.path.endsWith("Probe.hmi.js"))!;
+      expect(await module.read()).not.toContain("45");
+    }
+    await click("Reopen project");
+    expect(host.textContent).toContain("changed after the recovery copy");
+    expect(request).not.toHaveBeenCalled();
+    expect(folder.write).not.toHaveBeenCalled();
+    expect(folder.onDisk.get(sourceFile)).toBe(packageFiles("Z")[sourceFile]);
+    if (!script) {
+      await act(() => { button("Close project").click(); return Promise.resolve(); });
+      expect(button("Open project for in-place saving").disabled).toBe(false);
+    }
+  });
 });
