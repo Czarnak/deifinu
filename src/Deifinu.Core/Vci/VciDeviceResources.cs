@@ -201,7 +201,7 @@ internal sealed record VciDeviceResources(
 
         var languages = new SortedSet<string>(lists?.Languages ?? [], StringComparer.Ordinal);
         var graphicNames = graphics
-            ?.Graphics.Select(entry => CompiledGraphicsExport.GraphicKey(entry.Id, entry.Name))
+            ?.Graphics.Select(entry => GraphicsIndex.Key(entry.Id, entry.Name))
             .ToHashSet(StringComparer.Ordinal);
         var listLookup = new CompiledListLookup(lists);
         var references = new Dictionary<(string Kind, string Status, string Reference), int>();

@@ -131,6 +131,7 @@ public sealed class NativeRdfDependenciesTests
     [InlineData("AlternateGraphic", "invalid-graphic", 7)]
     [InlineData("Converter", "unsupported-graphic", 7)]
     [InlineData("Graphic", "graphic-reference-unreadable", 7)]
+    [InlineData("Graphic", "graphic-name-conflict", 7)]
     [InlineData("Graphic", "unsupported-image-locale", 8)]
     public void ExcludedNameCannotBeSatisfiedByAnAlias(string target, string code, int unnamedId)
     {
@@ -181,6 +182,24 @@ public sealed class NativeRdfDependenciesTests
                 [new(code, "Warning.", 12, code == "invalid-graphic" ? "Other" : "graphic-7")],
         };
         Assert.Empty(NativeRdfDependencies.Resolve([screen], [screen], graphics, Lists()));
+    }
+
+    [Fact]
+    public void CompiledAmbiguityAndUnavailableNamesOverrideWarningsInEitherOrder()
+    {
+        var image = Image(9, "graphic-7");
+        var warning = new GraphicsIndexDiagnostic("graphic-reference-unjoined", "Unjoined.", Name: image.Name);
+        foreach (var blocker in new GraphicsIndexDiagnostic[]
+        {
+            new("graphic-name-conflict", "Collision.", Name: image.Name),
+            new("graphic-name-conflict", "Conflicting names.", image.Id, image.Name),
+            new("invalid-graphic", "Excluded.", 13, image.Name),
+        })
+        {
+            var graphics = Images(image) with { Diagnostics = [warning, blocker] };
+            Assert.Empty(graphics.ResolveKeys());
+            Assert.Empty((graphics with { Diagnostics = [blocker, warning] }).ResolveKeys());
+        }
     }
 
     [Fact]

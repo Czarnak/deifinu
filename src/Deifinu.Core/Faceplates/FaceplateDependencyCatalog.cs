@@ -27,7 +27,7 @@ internal sealed class FaceplateDependencyCatalog(
     private readonly ILookup<string, GraphicsIndexEntry> _graphics = (
         graphics?.Graphics ?? []
     ).ToLookup(
-        entry => CompiledGraphicsExport.GraphicKey(entry.Id, entry.Name),
+        entry => GraphicsIndex.Key(entry.Id, entry.Name),
         StringComparer.Ordinal
     );
     private readonly ILookup<string, FaceplateDependencyDefinition> _nested = (

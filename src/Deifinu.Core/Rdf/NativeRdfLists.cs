@@ -27,7 +27,7 @@ internal static class NativeRdfLists
             .ToList();
         var graphics = export.Index.Graphics.ToDictionary(
             asset => asset.Id,
-            asset => CompiledGraphicsExport.GraphicKey(asset.Id, asset.Name)
+            asset => GraphicsIndex.Key(asset.Id, asset.Name)
         );
         var text = Map(RdfListKind.Text);
         var graphic = Map(RdfListKind.Graphic);

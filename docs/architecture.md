@@ -290,7 +290,20 @@ The neutral image library supplies PNG and SVG payloads. The writer validates ea
 8,192, individual images to 32 MiB and total expanded image data to 128 MiB. It uses saved names where available
 and checks compiled references against the VCI items and their converter slots. Images without a unique name use
 `graphic-<id>`. The index records names, paths, dimensions where available, byte counts and SHA-256 digests.
-Image IDs are scoped to a compile.
+Image IDs are scoped to a compile. Resolve project graphic references by exact, case-sensitive key using
+the whole graphics index. Apply these rules independently of image and diagnostic order.
+
+| Evidence for the requested key | Resolution |
+|---|---|
+| Multiple images, including a named image and an unnamed image with the same generated alias | Ambiguous. Block the key. |
+| `invalid-graphic`, `unsupported-graphic`, `unsupported-image-locale` or `graphic-reference-unreadable` identifies an excluded name and ID | Reserve that name. Another image cannot supply its bytes. |
+| `graphic-name-conflict` | Block the key unless a unique retained named image owns it and the conflicting association points to a different ID. The compiled name takes precedence over that stale VCI association. |
+| A single retained name or generated alias with no blocking evidence | Use that image. Unjoined references, warnings without an identity and omissions of other names do not override it. |
+| No match | Report the missing key. |
+
+An unresolved required key blocks complete export. An explicitly accepted partial preview retains a
+placeholder and identifies the key. Qualified resource references still require their matching IDs.
+The editor offers only actual retained names.
 
 The dependency check covers resources reachable from selected screens, including list defaults, conditional values
 and nested faceplates. Required gaps stop publication. Defects whose scope is known to be outside the selection

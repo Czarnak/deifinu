@@ -221,8 +221,8 @@ internal static class NativeRdfGraphics
                 new("unsupported-image-locale", "This graphic has unsupported localized data.", id)
             );
         }
-        images.RemoveAll(image => unknownLocalizedIds || localizedIds.Contains(image.Id));
-
+        // Join against the complete library so exclusions retain the name even if an
+        // unrelated unnamed graphic can generate the same key.
         var compiled = new CompiledHmiDevice(
             selection.SavedDirectory,
             device.Name,
@@ -243,10 +243,11 @@ internal static class NativeRdfGraphics
             .ConfigureAwait(false);
         budget.Check();
         diagnostics.AddRange(joined.Diagnostics);
+        images.RemoveAll(image => unknownLocalizedIds || localizedIds.Contains(image.Id));
         var collidingKeys = images
             .GroupBy(
                 image =>
-                    CompiledGraphicsExport.GraphicKey(
+                    GraphicsIndex.Key(
                         image.Id,
                         joined.Names.GetValueOrDefault(image.Id)
                     ),
@@ -265,7 +266,7 @@ internal static class NativeRdfGraphics
             );
         images.RemoveAll(image =>
             collidingKeys.Contains(
-                CompiledGraphicsExport.GraphicKey(
+                GraphicsIndex.Key(
                     image.Id,
                     joined.Names.GetValueOrDefault(image.Id)
                 )
