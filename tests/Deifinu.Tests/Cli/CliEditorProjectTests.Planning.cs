@@ -23,6 +23,10 @@ public sealed partial class CliEditorProjectTests
             File.WriteAllText(ops, """
                 {"screen":"Test","operations":[
                   {"op":"moveItem","item":"Start","left":40},
+                  {"op":"setItemTexts","item":"Start","languages":["pl-PL","en-US"],"defaultLanguage":"pl-PL",
+                   "values":{"pl-PL":"Włącz","en-US":"Run"}},
+                  {"op":"setItemFonts","item":"Start","values":{"pl-PL":{"family":"Arial","size":20},
+                   "en-US":{"family":"Arial","size":16}}},
                   {"op":"setEvent","item":"Start","event":"Tapped","action":{"kind":"script","script":"return;"}},
                   {"op":"addItem","name":"Indicator","type":"HmiRectangle","layer":"Layer_0"},
                   {"op":"setPropertyScript","item":"Indicator","property":"Visible","script":"return true;"}
@@ -44,7 +48,14 @@ public sealed partial class CliEditorProjectTests
         var hash = await InspectHash(project);
         Assert.NotEqual(originalHash, hash);
         var names = addCompanions
-            ? new[] { "Test.screen.hmi.yml", "Test.screen.VirtualEventModule.hmi.js", "Test.screen.VirtualTriggerModule.hmi.js" }
+            ? new[]
+            {
+                "Test.screen.hmi.yml",
+                "Test.screen.TextLibrary.hmi.yml",
+                "Test.screen.VirtualEventModule.hmi.js",
+                "Test.screen.FontLibrary.hmi.yml",
+                "Test.screen.VirtualTriggerModule.hmi.js",
+            }
             : new[] { "Test.screen.hmi.yml" };
         foreach (var report in new[] { dryFile, dryProject, copy, applied })
         {

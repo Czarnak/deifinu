@@ -109,12 +109,8 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            if (
-                (library is not null && result.TextLibrary is null)
-                || (eventModule is not null && result.EventModule is null)
-                || (fontLibrary is not null && result.FontLibrary is null)
-                || (triggerModule is not null && result.TriggerModule is null)
-            )
+            var changes = new List<string>(5);
+            if (files.WithEdits(result, changes) is not { } edited)
             {
                 return Fail(
                     "editor_failed",
@@ -123,38 +119,13 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            var changes = new List<string>(4);
-            var sourceOutput = source.WithText(result.Source, changes);
-            var libraryOutput = CompanionOutput(
-                stem + TextSuffix,
-                library,
-                result.TextLibrary,
-                changes
-            );
-            var eventOutput = CompanionOutput(
-                stem + EventSuffix,
-                eventModule,
-                result.EventModule,
-                changes
-            );
-            var fontOutput = CompanionOutput(
-                stem + FontSuffix,
-                fontLibrary,
-                result.FontLibrary,
-                changes
-            );
-            var triggerOutput = CompanionOutput(
-                stem + TriggerSuffix,
-                triggerModule,
-                result.TriggerModule,
-                changes
-            );
-            var newHash = ScreenPackage.Fingerprint(
-                sourceOutput.Bytes, libraryOutput?.Bytes, fontOutput?.Bytes, eventOutput?.Bytes, triggerOutput?.Bytes
-            );
+            var newHash = edited.Hash;
             if (options.OutputDirectory is { } destination)
             {
-                WriteCopy(destination, [sourceOutput, libraryOutput, fontOutput, eventOutput, triggerOutput]);
+                WriteCopy(
+                    destination,
+                    [edited.Source, edited.Library, edited.FontLibrary, edited.EventModule, edited.TriggerModule]
+                );
             }
 
             return Report(Success, changes, newHash, result.Diagnostics, result.SeriesPreview);
@@ -190,27 +161,6 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
             EditorScriptHost.EditScreen(JsonSerializer.Serialize(request, BridgeJson)),
             BridgeJson
         ) ?? throw new InvalidOperationException("The CLI editor returned an invalid response.");
-
-    internal static EditorFile? CompanionOutput(
-        string path,
-        EditorFile? previous,
-        string? text,
-        List<string> changes
-    )
-    {
-        if (previous is not null)
-            return text is null
-                ? throw new InvalidOperationException(
-                    "The editor removed an existing screen companion."
-                )
-                : previous.WithText(text, changes);
-        if (text is null)
-            return null;
-
-        var created = EditorFile.Create(path, text);
-        changes.Add(created.Name);
-        return created;
-    }
 
     internal static bool IsValidBatch(JsonElement batch) =>
         batch.ValueKind == JsonValueKind.Object

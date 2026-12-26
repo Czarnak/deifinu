@@ -261,56 +261,23 @@ internal sealed partial class EditorProjectCommands(
                 return Report(Failure, diagnostics: result.Diagnostics);
             }
 
-            if (
-                result.Source is null
-                || result.Diagnostics is null
-                || (files.Library is not null && result.TextLibrary is null)
-                || (files.EventModule is not null && result.EventModule is null)
-                || (files.FontLibrary is not null && result.FontLibrary is null)
-                || (files.TriggerModule is not null && result.TriggerModule is null)
-            )
+            if (result.Diagnostics is null || files.WithEdits(result, []) is not { } edited)
             {
                 return Fail("editor_failed", "The CLI editor returned an invalid response.");
             }
 
             var changes = new List<EditorProjectChange>();
-            var names = new List<string>();
-            var source = files.Source.WithText(result.Source, names);
             var textPath = CompanionPath(TextSuffix, files.Library);
-            var library = CompanionOutput(
-                textPath,
-                files.Library,
-                result.TextLibrary,
-                names
-            );
             var eventPath = CompanionPath(EventSuffix, files.EventModule);
-            var eventModule = CompanionOutput(
-                eventPath,
-                files.EventModule,
-                result.EventModule,
-                names
-            );
             var fontPath = CompanionPath(FontSuffix, files.FontLibrary);
-            var fontLibrary = CompanionOutput(
-                fontPath,
-                files.FontLibrary,
-                result.FontLibrary,
-                names
-            );
             var triggerPath = CompanionPath(TriggerSuffix, files.TriggerModule);
-            var triggerModule = CompanionOutput(
-                triggerPath,
-                files.TriggerModule,
-                result.TriggerModule,
-                names
-            );
             var staged = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             var checkedInputs = new Dictionary<string, EditorFile>(StringComparer.Ordinal);
-            AddFile(files.Path, files.Source, source);
-            AddFile(textPath, files.Library, library);
-            AddFile(eventPath, files.EventModule, eventModule);
-            AddFile(fontPath, files.FontLibrary, fontLibrary);
-            AddFile(triggerPath, files.TriggerModule, triggerModule);
+            AddFile(files.Path, files.Source, edited.Source);
+            AddFile(textPath, files.Library, edited.Library);
+            AddFile(eventPath, files.EventModule, edited.EventModule);
+            AddFile(fontPath, files.FontLibrary, edited.FontLibrary);
+            AddFile(triggerPath, files.TriggerModule, edited.TriggerModule);
 
             var diagnostics = result.Diagnostics;
             ContentPlan? contentPlan = null;
