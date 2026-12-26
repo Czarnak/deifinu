@@ -335,7 +335,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
         {
             received.Add((request.Batch.GetRawText(), request.DryRun));
             return Task.FromResult(
-                received.Count == 1
+                received.Count <= 2
                     ? new EditorLiveLinkResult(true, ["source/" + SourcePath], "example-hash", [])
                     : EditorLiveLinkResult.Failure("live_link_paused", "Pause is enabled.")
             );
@@ -358,6 +358,10 @@ public sealed partial class CliEditorProjectTests : IDisposable
         );
         Assert.Equal("example-hash", accepted.RootElement.GetProperty("hash").GetString());
 
+        using var edited = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops, "--live");
+        foreach (var key in new[] { "ok", "changed", "hash", "diagnostics" })
+            Assert.True(JsonElement.DeepEquals(accepted.RootElement.GetProperty(key), edited.RootElement.GetProperty(key)));
+
         using var paused = await Run(
             1,
             "edit apply",
@@ -372,8 +376,11 @@ public sealed partial class CliEditorProjectTests : IDisposable
         Assert.Collection(
             received,
             first => Assert.True(first.DryRun),
-            second => Assert.False(second.DryRun)
+            second => Assert.False(second.DryRun),
+            third => Assert.False(third.DryRun)
         );
+        Assert.All(received, request => Assert.Equal(received[0].Batch, request.Batch));
+        Assert.False(File.Exists(Path.Combine(project, EditorProjectHistory.RelativePath)));
         using var batch = JsonDocument.Parse(received[0].Batch);
         Assert.Equal("Test", batch.RootElement.GetProperty("screen").GetString());
         Assert.Equal(originalSource, File.ReadAllText(source));
