@@ -81,6 +81,12 @@ If you see **Project saved** and the preview is unavailable, the desktop app has
 write. Choose **Refresh preview**. This checks for newer files and reads the project again without
 repeating the save. Editing resumes when the preview is ready.
 
+If the desktop app could not confirm a save or reload, choose **Reopen project** and select the
+same project folder. The editor pauses writes while the result is unknown. If the files match
+your intended changes, the editor reports that they were saved. If the original files remain,
+choose **Restore draft**. A different revision needs review. Keep the recovery copy until you have
+checked that revision. Canceling the picker or selecting a different folder preserves the draft.
+
 ### Live link
 
 The live link starts off. Open the editable project and choose **Enable live link** to let a CLI

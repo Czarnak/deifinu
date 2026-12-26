@@ -12,6 +12,16 @@ interface NativeProjectResponse {
   project: NativeProject | null;
 }
 
+function acknowledged(response: NativeProjectResponse, recoveryKey: string): NativeProject {
+  const project = response?.project;
+  if (!project?.sessionId || project.recoveryKey !== recoveryKey || !Array.isArray(project.files)) {
+    throw Object.assign(new Error("The desktop app did not confirm the project session."), {
+      code: "editor_outcome_unknown",
+    });
+  }
+  return project;
+}
+
 function readBase64(encoded: string): Uint8Array<ArrayBuffer> {
   const value = atob(encoded);
   return Uint8Array.from(value, (character) => character.charCodeAt(0));
@@ -59,18 +69,16 @@ function snapshot(
     files: projectFiles,
     ...(candidate ? {
       acceptReload: async () => {
-        const { project: accepted } = await transport.request<NativeProjectResponse>("host.editor.acceptReload", { sessionId });
-        if (!accepted) throw new Error("The desktop app did not reload the project.");
-        return snapshot(transport, accepted);
+        const reply = await transport.request<NativeProjectResponse>("host.editor.acceptReload", { sessionId });
+        return snapshot(transport, acknowledged(reply, recoveryKey));
       },
     } : {
       save: async (changes: readonly ProjectChange[]) => {
-        const { project: saved } = await transport.request<NativeProjectResponse>("host.editor.save", {
+        const reply = await transport.request<NativeProjectResponse>("host.editor.save", {
           sessionId,
           changes: changes.map(({ path, bytes }) => ({ path, base64: bytes === null ? null : writeBase64(bytes) })),
         }, { timeoutMs: 120_000 });
-        if (!saved) throw new Error("The desktop app did not return the saved project.");
-        return snapshot(transport, saved);
+        return snapshot(transport, acknowledged(reply, recoveryKey));
       },
       reload: () => reload(false),
       checkFresh: () => reload(true),

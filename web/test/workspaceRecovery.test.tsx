@@ -250,11 +250,15 @@ describe("desktop project session recovery", () => {
     expect(host.ids("close")).toEqual(["s3"]);
   });
 
-  it("freezes an uncertain save without sending anything to the retired session", async () => {
+  async function loseSaveResponse() {
     host.hold = "save";
     act(() => button("Save project").click());
     await tick(120_001);
     await settle();
+  }
+
+  it("freezes an uncertain save without sending anything to the retired session", async () => {
+    await loseSaveResponse();
     expect(host.active).toBe("s2");
     expect(draft).not.toBeNull();
     expect(button("Save project").disabled).toBe(true);
@@ -262,6 +266,79 @@ describe("desktop project session recovery", () => {
     await tick();
     expect(host.ids("reload")).toEqual([]);
     expect(host.ids("save")).toEqual(["s1"]);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await click("Close project");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(host.ids("close")).toEqual([]);
+    expect(draft).not.toBeNull();
+  });
+
+  it.each(["base", "intended", "third"] as const)("reopens a lost save against the %s version", async state => {
+    const before = draft;
+    await loseSaveResponse();
+    if (state === "base") host.disk.set(manifest, host.sessions.get("s1")!.get(manifest)!);
+    if (state === "third") host.disk.set(manifest, host.disk.get(manifest)!.replace("Edited", "Third"));
+    await click("Reopen project");
+    expect(host.active).toBe("s3");
+    act(() => host.release!());
+    await tick();
+    expect(host.ids("save")).toEqual(["s1"]);
+    expect(host.ids("reload")).not.toContain("s1");
+    if (state === "base") {
+      expect(draft).toBe(before);
+      await click("Restore draft");
+      expect(element.querySelector("h2")?.textContent).toBe("Edited");
+      expect(element.textContent).toContain("Unsaved changes");
+    } else if (state === "intended") {
+      expect(element.textContent).toContain("Project saved.");
+      expect(draft).toBeNull();
+      expect(button("Save project").disabled).toBe(false);
+      await click("Close project");
+      expect(host.ids("close")).toEqual(["s3"]);
+    } else {
+      expect(element.textContent).toContain("changed after the recovery copy");
+      expect(draft).toBe(before);
+      expect(button("Save project").disabled).toBe(true);
+      expect(element.textContent).not.toContain("Restore draft");
+    }
+  });
+
+  it("keeps the original draft and stays frozen on canceled and wrong-folder reopen", async () => {
+    const before = draft;
+    await loseSaveResponse();
+    for (const pick of ["cancel", "other"] as const) {
+      host.pick = pick;
+      await click("Reopen project");
+      expect(button("Save project").disabled).toBe(true);
+      expect(draft).toBe(before);
+    }
+    expect(element.textContent).toContain("same project");
+    expect(host.ids("read")).not.toContain("s3");
+    host.pick = "same";
+    await click("Reopen project");
+    expect(draft).toBeNull();
+    expect(host.ids("save")).toEqual(["s1"]);
+  });
+
+  it("recovers the rebased draft when the reload acceptance response is lost", async () => {
+    host.disk.set(metadata, host.disk.get(metadata)! + "\n");
+    host.hold = "acceptReload";
+    await tick();
+    expect(host.active).toBe("s2");
+    const rebased = draft;
+    await tick(10_001);
+    await settle();
+    expect(button("Save project").disabled).toBe(true);
+    await tick();
+    expect(host.ids("reload")).toEqual(["s1"]);
+    expect(draft).toBe(rebased);
+    await click("Reopen project");
+    act(() => host.release!());
+    await click("Restore draft");
+    expect(element.querySelector("h2")?.textContent).toBe("Edited");
+    expect(host.ids("save")).toEqual([]);
+    await click("Save project");
+    expect(host.ids("save")).toEqual(["s3"]);
   });
 
   it("reports failed recovery cleanup separately from an acknowledged save", async () => {

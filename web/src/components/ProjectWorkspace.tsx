@@ -74,12 +74,19 @@ function hostErrorCode(cause: unknown): unknown {
   return typeof cause === "object" && cause && "code" in cause ? cause.code : undefined;
 }
 
+function lostSession(snapshot: ProjectSnapshot, cause: unknown): boolean {
+  const code = hostErrorCode(cause);
+  return Boolean(snapshot.nativeSessionId) && (code === "timeout" || code === "disposed" ||
+    code === "editor_session_unavailable" || code === "editor_outcome_unknown");
+}
+
 interface OpenProject {
   snapshot: ProjectSnapshot;
   changes: readonly ProjectChange[];
   draftId: string | null;
   preview: ProjectPreview;
   refresh?: string | undefined;
+  uncertain?: { action: "save" | "reload"; draft: StoredProjectRecovery | null } | undefined;
   undo: readonly UndoEntry[];
   selected: string | null;
   recovery: { state: "available" | "conflict"; draft: StoredProjectRecovery } | null;
@@ -187,7 +194,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const hasSessions = useSyncExternalStore(book.subscribe, () => book.all().length > 0);
   const dirty = Boolean(project?.changes.length);
   const unsaved = dirty || draftCount > 0;
-  const blocked = busy || Boolean(project?.review || project?.refresh);
+  const blocked = busy || Boolean(project?.review || project?.refresh || project?.uncertain);
   const zipRequired = !desktop && Boolean(project?.snapshot.save && project.changes.some(({ bytes }) => bytes === null));
 
   const review = project?.review;
@@ -229,7 +236,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   }
 
   const refresh = useEffectEvent(async (cancelled: () => boolean) => {
-    if (!project?.snapshot.reload || project.recovery || project.review || project.refresh || active.current || interacting()) return;
+    if (!project?.snapshot.reload || project.recovery || blocked || active.current || interacting()) return;
     const revision = operationRevision.current;
     const next = await project.snapshot.reload();
     if (!next || cancelled() || revision !== operationRevision.current || active.current || interacting()) return;
@@ -285,7 +292,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   useEffect(() => transport.subscribe?.("host.editor.liveBatch", (value) => receiveLiveBatch(value)), [transport]);
 
   useEffect(() => {
-    if (!project?.snapshot.reload || project.recovery || project.review || project.refresh) return;
+    if (!project?.snapshot.reload || project.recovery || project.review || project.refresh || project.uncertain) return;
     let cancelled = false;
     let pending = false;
     const timer = window.setInterval(() => {
@@ -413,6 +420,46 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     });
   }
 
+  function requireReopen(current: OpenProject, action: "save" | "reload", pending?: StoredProjectRecovery) {
+    // Neither the old ID nor the candidate ID is known to be live. Preserve the exact
+    // pending recovery record, including the rebase written before a lost acceptance.
+    const draft = pending ?? (current.draftId ? {
+      id: current.draftId, versions: projectVersions(current.snapshot), changes: current.changes,
+    } : null);
+    setDestination(null);
+    setLiveLink("off");
+    setProject({
+      ...current, uncertain: { action, draft }, review: undefined, refresh: undefined,
+      preview: { status: "error", errors: [] },
+    });
+  }
+
+  function reopen(current: OpenProject) {
+    const pending = current.uncertain;
+    if (!pending) return;
+    run(async () => {
+      const snapshot = await pickNativeProject(transport);
+      if (!snapshot) return;
+      if (snapshot.recoveryKey !== current.snapshot.recoveryKey) {
+        await snapshot.close?.();
+        throw new Error("Choose the same project folder. Your draft is still intact.");
+      }
+      setProject({ ...current, snapshot });
+      const { draft } = pending;
+      const state = draft && await projectRecoveryState(snapshot, draft);
+      const saved = state === "saved";
+      await adoptSnapshot({
+        ...current, snapshot, changes: [], draftId: null, uncertain: undefined,
+        undo: saved && pending.action === "save" ? current.undo : [],
+        recovery: draft && state && state !== "saved" ? { state, draft } : null,
+      }, saved ? "Project saved." : "Project reopened.");
+      if (saved && draft) {
+        await setNativeDirty(false);
+        await clearProjectRecovery(snapshot.recoveryKey, draft.id);
+      }
+    });
+  }
+
   async function applyExternal(current: OpenProject, next: ProjectSnapshot, choices?: ConflictChoices): Promise<OpenProject | undefined> {
     const rebased = await rebaseProjectChanges(current.snapshot, next, current.changes, choices);
     if (rebased.conflicts.length) {
@@ -422,15 +469,20 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     }
     const undo = await rebaseUndo(current, next, rebased, choices);
     let draftId = current.draftId;
+    let pending: StoredProjectRecovery | undefined;
     if (rebased.changes.length) {
-      const draft = await writeProjectRecovery(next.recoveryKey,
+      pending = await writeProjectRecovery(next.recoveryKey,
         { versions: projectVersions(next), changes: rebased.changes }, draftId);
-      draftId = draft.id;
+      draftId = pending.id;
     }
     let snapshot: ProjectSnapshot;
     try {
       snapshot = await next.acceptReload?.() ?? next;
     } catch (cause) {
+      if (lostSession(current.snapshot, cause)) {
+        requireReopen(current, "reload", pending);
+        return;
+      }
       if (draftId && draftId !== current.draftId) {
         const draft = await writeProjectRecovery(current.snapshot.recoveryKey,
           { versions: projectVersions(current.snapshot), changes: current.changes }, draftId);
@@ -438,7 +490,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       }
       setProject({ ...current, draftId, review: undefined });
       const code = hostErrorCode(cause);
-      if (code !== "editor_reload_stale" && code !== "editor_session_unavailable") throw cause;
+      if (code !== "editor_reload_stale") throw cause;
       setMessage("The project changed again. Checking the latest disk version.");
       return;
     }
@@ -655,8 +707,14 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   }
 
   async function save(current: OpenProject) {
-    const snapshot = await current.snapshot.save?.(current.changes);
-    if (!snapshot) throw new Error("This project needs to be downloaded as a ZIP.");
+    if (!current.snapshot.save) throw new Error("This project needs to be downloaded as a ZIP.");
+    let snapshot: ProjectSnapshot;
+    try {
+      snapshot = await current.snapshot.save(current.changes);
+    } catch (cause) {
+      if (lostSession(current.snapshot, cause)) requireReopen(current, "save");
+      throw cause;
+    }
     await adoptSnapshot({ ...current, snapshot, changes: [], draftId: null, recovery: null }, "Project saved.");
     if (current.draftId) {
       await setNativeDirty(false);
@@ -686,8 +744,12 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
         if (book.dirty().length) throw new Error("There are newer edits. Resolve them before continuing.");
       }
       if (target === "close" || target === "back") {
-        if (current?.changes.length && !window.confirm(closeWarning(current.snapshot))) return;
-        await current?.snapshot.close?.();
+        if (current?.uncertain) {
+          if (!window.confirm("The desktop operation is unconfirmed. Close and keep the recovery copy?")) return;
+        } else {
+          if (current?.changes.length && !window.confirm(closeWarning(current.snapshot))) return;
+          await current?.snapshot.close?.();
+        }
         if (desktop) await transport.request("host.editor.dirty", { dirty: false, drafts: [] });
         setLiveLink("off");
         setExpanded("");
@@ -874,6 +936,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       </div>
       {project ? (
         <>
+          {project.uncertain && (
+            <div className="project-recovery" role="alert">
+              <p>The desktop app did not confirm the {project.uncertain.action}. Reopen the same project
+                folder to check what reached disk before editing again.</p>
+              <button type="button" disabled={busy} onClick={() => reopen(project)}>Reopen project</button>
+            </div>
+          )}
           {project.refresh && !busy && !project.review && (
             <div className="project-recovery" role="alert">
               <p>{project.refresh} The preview is unavailable. Refresh it before editing.</p>
@@ -932,7 +1001,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
               </div>
             </div>
           )}
-          {project.refresh ? null : panel === "scripts" && project.preview.status === "ready" && !project.recovery ? (
+          {project.refresh || project.uncertain ? null : panel === "scripts" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectGlobalScripts snapshot={project.snapshot} changes={project.changes} busy={blocked}
               onApply={(operation, done) => editGlobalScript(project, operation, done)} />
           ) : panel === "tags" && project.preview.status === "ready" && !project.recovery ? (
