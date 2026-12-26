@@ -651,15 +651,19 @@ internal sealed class DesktopUpdateService(
         while (true)
         {
             int read;
+            var pending = source.ReadAsync(buffer, reading.Token).AsTask();
             try
             {
-                read = await source.ReadAsync(buffer, reading.Token).AsTask()
-                    .WaitAsync(reading.Token).ConfigureAwait(false);
+                read = await pending.WaitAsync(reading.Token).ConfigureAwait(false);
                 idle.CancelAfter(Timeout.InfiniteTimeSpan);
                 reading.Token.ThrowIfCancellationRequested();
             }
-            catch (OperationCanceledException ex) when (idle.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException ex)
             {
+                // Disposing a non-cooperative stream may fault its outstanding read later.
+                _ = ObserveLateReadAsync(pending);
+                if (!idle.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                    throw;
                 throw new TimeoutException("The update package stream stopped responding.", ex);
             }
             if (read == 0)
@@ -677,4 +681,7 @@ internal sealed class DesktopUpdateService(
             idle.CancelAfter(PackageIdleTimeout);
         }
     }
+
+    private static async Task ObserveLateReadAsync(Task read) =>
+        await read.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 }

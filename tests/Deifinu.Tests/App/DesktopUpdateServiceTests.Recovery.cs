@@ -1,5 +1,6 @@
 using Deifinu.App.Bridge;
 using Deifinu.App.Updates;
+using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Xunit;
 
@@ -24,24 +25,32 @@ public sealed partial class DesktopUpdateServiceTests
         var gate = new InstallationActivityGate(Path.Combine(_cache.FullName, "activity"));
         Assert.Equal(InstallationBlockReason.None, gate.TryEnter(InstallationHostRole.Desktop, out var lease));
         using var desktop = Assert.IsType<InstallationHostLease>(lease);
-        using var host = new HostBridge("0.1.0", () => new());
-        var blocker = fault switch
+        using var host = new HostBridge(
+            "0.1.0", () => new(), workspaces: new(Path.Combine(_cache.FullName, "workspaces")),
+            editorOptions: new(() => null, () => null, () => null)
+        );
+        var clean = host.EditorChanges;
+        void SetDrafts(string[] drafts)
         {
-            "attached" => HostRestartBlocker.TiaAttached,
-            "dirty" => HostRestartBlocker.EditorUnsaved,
-            _ => HostRestartBlocker.None,
-        };
+            var message = ProtocolJson.SerializeLine(
+                RpcRequest.Create("drafts", HostBridge.EditorDirtyMethod, new { drafts })
+            );
+            var result = host.Handle("https://app.deifinu.local/index.html", message);
+            Assert.True(ProtocolJson.ParseResponse(Assert.IsType<string>(result)).Ok);
+        }
+        var attached = fault == "attached";
         async Task<UpdateRestartBlocker?> Restart(DownloadedDesktopUpdate download, CancellationToken token)
         {
             var result = await DesktopUpdateRestart.TryStartHandoffCoreAsync(
                 service, download, gate, desktop,
-                blocker == HostRestartBlocker.None
-                    ? host.TryReserveRestartAsync
-                    : _ => Task.FromResult<(IDisposable?, HostRestartBlocker)>((null, blocker)),
+                attached
+                    ? _ => Task.FromResult<(IDisposable?, HostRestartBlocker)>((null, HostRestartBlocker.TiaAttached))
+                    : host.TryReserveRestartAsync,
                 () => false,
                 _ =>
                 {
                     starts++;
+                    Assert.Equal(HostRestartBlocker.RestartInProgress, host.TryReserveClose(host.EditorChanges));
                     throw new FileNotFoundException("Synthetic missing helper.");
                 },
                 token
@@ -59,6 +68,9 @@ public sealed partial class DesktopUpdateServiceTests
         var package = Assert.Single(_cache.GetFiles("*.nupkg", SearchOption.AllDirectories));
         switch (fault)
         {
+            case "dirty":
+                SetDrafts(["Synthetic screen / Click"]);
+                break;
             case "corrupt":
                 await File.AppendAllTextAsync(package.FullName, "corruption");
                 break;
@@ -87,8 +99,16 @@ public sealed partial class DesktopUpdateServiceTests
             _ => UpdateRestartBlocker.StartFailed,
         }, controller.State.RestartBlocker);
 
-        // Rediscovering the identical offer must not restore an invalid download.
-        await controller.CheckNowAsync();
+        if (fault == "dirty")
+        {
+            Assert.Equal(HostRestartBlocker.EditorUnsaved, host.TryReserveClose(clean));
+            Assert.Equal(HostRestartBlocker.EditorUnsaved, host.TryNavigate(1));
+            Assert.Contains("Synthetic screen / Click", host.EditorChanges.RestartWarning);
+            SetDrafts([]);
+        }
+        // Exercise direct retry and rediscovery of an identical offer.
+        if (fault != "corrupt")
+            await controller.CheckNowAsync();
         Assert.Equal(redownload, controller.State.CanDownload);
         if (redownload)
         {
@@ -98,7 +118,7 @@ public sealed partial class DesktopUpdateServiceTests
         }
         Assert.Equal(redownload ? 2 : 1, copies);
         Assert.True(controller.State.CanRestart);
-        blocker = HostRestartBlocker.None;
+        attached = false;
         await controller.RestartAsync();
         Assert.Equal(fault == "missing-helper" ? 2 : 1, starts);
         Assert.True(controller.State.CanRestart);

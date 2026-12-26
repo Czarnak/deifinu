@@ -90,6 +90,48 @@ public sealed partial class DesktopUpdateServiceTests
         Assert.True(controller.State.CanRestart);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelOrChangeSourceWhileDeltaReadIgnoresCancellation(bool cancel)
+    {
+        var requests = new List<VelopackAssetType>();
+        var fixture = CreateDeltaFixture(requests);
+        var stalled = new DelayedStream(fixture.Delta, halves: 1);
+        var feed = fixture.Feed with
+        {
+            OpenPackageAsync = (asset, _) =>
+            {
+                requests.Add(asset.Type);
+                return Task.FromResult<Stream>(stalled);
+            },
+        };
+        using var controller = DownloadController(feed, useDelta: true);
+        await controller.CheckNowAsync();
+        var download = controller.DownloadAsync();
+        await stalled.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(controller.State.CanRestart);
+        await controller.RestartAsync();
+        var replacement = _preferences with { Source = UpdateSourceKind.LocalFolder, LocalFolder = _cache.FullName };
+        if (cancel)
+            controller.Dispose();
+        else
+            await controller.SetPreferencesAsync(replacement);
+        await download.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(stalled.CanRead);
+        AssertNoPartialPackages();
+        Assert.Equal(new[] { VelopackAssetType.Delta }, requests);
+        stalled.Release.SetException(new IOException("Old stream failed after disposal."));
+        Assert.False(controller.State.CanRestart);
+        Assert.Equal(UpdateSettingsOperation.Idle, controller.State.Operation);
+        Assert.Equal(UpdateSettingsFailure.None, controller.State.Failure);
+        if (!cancel)
+        {
+            Assert.Equal(replacement, controller.State.Preferences);
+            Assert.True(controller.State.CanDownload);
+        }
+    }
+
     private UpdateSettingsController DownloadController(
         UpdateFeedDocument feed, bool useDelta, TimeProvider? clock = null
     )
