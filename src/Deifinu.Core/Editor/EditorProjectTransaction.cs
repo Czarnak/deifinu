@@ -349,13 +349,33 @@ internal sealed class EditorProjectTransaction : IDisposable
 
         var displaced = JournalPath($"{index}.displaced");
         var displacedHash = HashIfPresent(displaced);
-        if (displacedHash == item.AfterHash && !File.Exists(restoring))
+        if (displacedHash == item.AfterHash)
         {
-            // Replace consumed the restoring file and kept the expected displaced postimage.
+            // Only consumption of the restoring file proves success. Never delete it to
+            // make a second copy: a crash in between would leave the target missing.
+            if (HashIfPresent(restoring) is not { } restoringHash)
+            {
+                return true;
+            }
+
+            if (restoringHash != previousHash || (current is not null && current != previousHash))
+            {
+                return false;
+            }
+
+            if (current is null)
+            {
+                File.Move(restoring, target);
+            }
+            else
+            {
+                File.Delete(restoring);
+            }
+
             return true;
         }
 
-        if (displacedHash is not null && displacedHash != item.AfterHash)
+        if (displacedHash is not null)
         {
             if (current == previousHash && !File.Exists(JournalPath($"{index}.external")))
             {
@@ -380,30 +400,21 @@ internal sealed class EditorProjectTransaction : IDisposable
             return true;
         }
 
-        var replacementFailedAfterBackup =
-            current is null && displacedHash == item.AfterHash && File.Exists(restoring);
-        if (!replacementFailedAfterBackup && current != item.AfterHash)
+        if (current != item.AfterHash)
         {
             return false;
         }
 
         CopyForRestore(previous, restoring);
-        if (replacementFailedAfterBackup)
+        using (OpenVersion(target, item.Path, item.AfterHash))
         {
-            File.Move(restoring, target);
+            File.Replace(restoring, target, displaced);
         }
-        else
-        {
-            using (OpenVersion(target, item.Path, item.AfterHash))
-            {
-                File.Replace(restoring, target, displaced);
-            }
 
-            if (HashFile(displaced) != item.AfterHash)
-            {
-                RestoreDisplaced(index, target, item, previousHash, restoring, displaced);
-                return false;
-            }
+        if (HashFile(displaced) != item.AfterHash)
+        {
+            RestoreDisplaced(index, target, item, previousHash, restoring, displaced);
+            return false;
         }
 
         return true;

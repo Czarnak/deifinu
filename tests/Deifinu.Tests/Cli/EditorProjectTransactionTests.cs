@@ -174,6 +174,30 @@ public sealed class EditorProjectTransactionTests : IDisposable
     }
 
     [Fact]
+    public void RecoveryPreservesTheInterruptedRollbackCopyUntilItCanBeConsumed()
+    {
+        InterruptAt("pending.json", 2);
+        File.Move(PathFor(Replaced), PathFor(Journal + "1.displaced"));
+        Write(Journal + "1.restore", "wrong preimage");
+        var corrupt = Assert.Throws<IOException>(() => EditorProjectTransaction.Open(_root.FullName));
+        Assert.Contains(Replaced, corrupt.Message);
+        Assert.Equal("wrong preimage", Read(Journal + "1.restore"));
+        Assert.Equal("old view", Read(Journal + "1.before"));
+        Assert.False(File.Exists(PathFor(Replaced)));
+        Assert.False(File.Exists(PathFor(Created)));
+
+        File.Move(PathFor(Journal + "1.restore"), PathFor("external.keep"));
+        File.Copy(PathFor(Journal + "1.before"), PathFor(Journal + "1.restore"));
+        Write(Replaced, "new view");
+        var external = Assert.Throws<IOException>(() => EditorProjectTransaction.Open(_root.FullName));
+        Assert.Contains(Replaced, external.Message);
+        Assert.Equal("new view", Read(Replaced));
+        Assert.Equal("old view", Read(Journal + "1.restore"));
+        File.Move(PathFor(Replaced), PathFor("external.view"));
+        ReopenTwice(false);
+    }
+
+    [Fact]
     public void CommitCreatesReplacesAndDeletesInOneSave()
     {
         Write("source/previous.hmi.yml", "previous");
