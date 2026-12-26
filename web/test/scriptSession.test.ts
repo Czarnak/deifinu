@@ -290,6 +290,58 @@ describe("bundle script trust", () => {
   });
 });
 
+describe("peer-trigger feedback", () => {
+  function peerFixture(mode: "finite" | "self" | "mutual", ceiling: number) {
+    const calls: string[] = [];
+    const third = { scope: "", path: "Untouched" };
+    const { session, store, workers } = fixture({
+      desktopProduced: true,
+      tagTables: triggerTables,
+      scriptCatalog: triggerCatalog([
+        ["A", { kind: "tag", tags: [tag.path] }],
+        ["B", { kind: "tag", tags: [otherTag.path] }],
+        ["C", { kind: "tag", tags: [third.path] }],
+        ["Clock", { kind: "cyclic", cycle: "T100ms" }],
+      ]),
+      report: ({ exportName }) => {
+        if (exportName === "Loaded") return result();
+        calls.push(exportName);
+        // Test harness only. Leave the last handler without a write so even an
+        // endless peer loop cannot monopolize the test's microtask queue.
+        if (calls.length > ceiling || exportName === "Clock" || exportName === "C") return result();
+        const ref = exportName === "A" ? (mode === "self" ? tag : otherTag) : (mode === "mutual" ? tag : third);
+        const previousValue = store.read(ref)?.value === true;
+        return result([{ path: ref.path, ref, previousValue, value: !previousValue }]);
+      },
+    });
+    return { session, store, workers, calls };
+  }
+
+  it.each(["finite", "self", "mutual"] as const)("distinguishes %s writes from scheduled cycles", async (mode) => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const ceiling = 64;
+    const { session, store, calls } = peerFixture(mode, ceiling);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      if (mode === "mutual") {
+        expect(calls).toEqual(Array.from({ length: ceiling + 1 }, (_, index) => index % 2 === 0 ? "A" : "B"));
+      } else {
+        expect(calls).toEqual(mode === "finite" ? ["A", "B", "C"] : ["A"]);
+      }
+      expect(session.getSnapshot().problems.map(({ code }) => code)).toEqual(mode === "self" ? ["own-trigger-write"] : []);
+      const peerCount = calls.length;
+      await vi.advanceTimersByTimeAsync(200);
+      expect(calls.slice(peerCount)).toEqual(["Clock", "Clock"]);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("script dynamization scheduling", () => {
   function completed(value: unknown = undefined, reads: ScriptInvocationReport["effects"]["reads"] = []):
     Extract<ScriptInvocationReport, { ok: true }> {

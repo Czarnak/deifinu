@@ -6,6 +6,28 @@ import { ScriptTagMirror } from "../src/scripts/scriptTagMirror";
 
 const userRef = new TagStore([]).resolve({ scope: "", path: "@UserName" });
 
+it("measures retained history after 10,000 mirrored toggles", () => {
+  const ref = { scope: "", path: "Bit" };
+  const tables = [{ name: "Synthetic", path: "Synthetic.hmi.yml", tags: [
+    { name: ref.path, dataType: "Bool", members: [] },
+  ] }];
+  const host = new TagStore(tables);
+  const mirror = new ScriptTagMirror({ tables, startTime: 0 });
+  let time = 0;
+  using clock = vi.spyOn(Date, "now");
+  clock.mockImplementation(() => time);
+  for (let index = 1; index <= 10_000; index++) {
+    time = index;
+    host.write(ref, index % 2 !== 0);
+    mirror.synchronize({ values: host.snapshotScriptValues([ref]) });
+  }
+  for (const store of [host, mirror.store]) {
+    expect(store.log).toHaveLength(10_000);
+    expect(store.tagTimestamp(ref)).toBe(10_000);
+    expect(store.read(ref)?.value).toBe(false);
+  }
+});
+
 // Each family is replayed with an implicit default and a configured start. The
 // captured literal stays available even when its scalar representation differs.
 const scalars: readonly [type: string, zero: ScalarTagValue, literal: string, start: ScalarTagValue, edit: ScalarTagValue][] = [
