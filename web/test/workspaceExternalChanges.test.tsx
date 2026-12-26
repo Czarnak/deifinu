@@ -131,13 +131,13 @@ describe("ProjectWorkspace concurrent edits", () => {
     await settle();
   }
 
-  async function settle() {
+  async function settle(ready: () => boolean = () => true) {
     // Let asynchronous Web Crypto digests and the resulting React updates finish.
     const deadline = Date.now() + 3000;
     do {
       await act(() => new Promise<void>(resolve => setTimeout(resolve, 1)));
       const close = [...host.querySelectorAll("button")].find(entry => entry.textContent.trim() === "Close project");
-      if (close && !close.disabled) return;
+      if (close && !close.disabled && ready()) return;
     } while (Date.now() < deadline);
     throw new Error("Workspace remained busy: " + host.textContent);
   }
@@ -155,7 +155,9 @@ describe("ProjectWorkspace concurrent edits", () => {
     if (staleView) folder.onDisk.set(viewPath, packageFiles("A")[viewPath]);
     if (mode === "desktop") {
       await act(async () => { await vi.advanceTimersByTimeAsync(750); });
-      await settle();
+      // The watcher awaits the host scan before marking the workspace busy.
+      // An enabled Close button alone can still mean the scan is in flight.
+      await settle(() => Boolean(host.querySelector("#agent-conflict-heading")));
       expect(request).toHaveBeenCalledWith("host.editor.reload", { sessionId: "session-0" });
     } else {
       // Browser folder refresh happens on a script operation. Ordinary Save only checks for stale files.
