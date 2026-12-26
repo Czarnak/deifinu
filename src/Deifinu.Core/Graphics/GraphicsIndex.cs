@@ -42,6 +42,16 @@ public sealed record GraphicsIndex(
     }
 }
 
+/// <summary>Pairs a single export's index with the keys available to lists and faceplates.</summary>
+internal sealed class CompiledGraphicLookup(GraphicsIndex index)
+{
+    private readonly Lazy<IReadOnlyDictionary<string, GraphicsIndexEntry>> _keys =
+        new(() => index.ResolveKeys().AsReadOnly());
+
+    public GraphicsIndex Index { get; } = index;
+    public IReadOnlyDictionary<string, GraphicsIndexEntry> Keys => _keys.Value;
+}
+
 public sealed record GraphicsSource(
     string Kind,
     string? Device,

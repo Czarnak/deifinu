@@ -382,12 +382,15 @@ public sealed class NativeRdfListExportTests : IDisposable
         FaceplateCapture capture,
         CompiledGraphicsExport export,
         FaceplateRegistry registry
-    ) => capture.Entries.Select(entry =>
+    )
     {
-        Assert.Empty(NativeRdfDependencies.CheckCapture(entry, export, registry, capture.Entries,
-            out var requirements, out var catalog));
-        return FaceplateDependencyReuse.Capture(entry.ContentHash, catalog, requirements)!;
-    }).ToArray();
+        var dependencies = new NativeRdfDependencies.Capture(export, capture.Entries, registry);
+        return capture.Entries.Select(entry =>
+        {
+            Assert.Empty(dependencies.Check(entry, out var requirements, out var catalog));
+            return FaceplateDependencyReuse.Capture(entry.ContentHash, catalog, requirements)!;
+        }).ToArray();
+    }
 
     private static (FaceplateEntry Outer, FaceplateEntry Inner) NestedDefinitions() =>
         (

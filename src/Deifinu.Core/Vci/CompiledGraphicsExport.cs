@@ -45,6 +45,8 @@ internal sealed record CompiledGraphicsExport(
     VciGraphicsReport Report
 )
 {
+    internal CompiledGraphicLookup GraphicLookup { get; } = new(Index);
+    public GraphicsIndex Index => GraphicLookup.Index;
     public CompiledListIndex? Lists { get; init; }
     internal uint ResourceSystemId { get; init; } = RdfDeviceIdentity.LegacyResourceSystemId;
     public IReadOnlyList<VciDiagnostic> ListDiagnostics { get; init; } = [];

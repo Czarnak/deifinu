@@ -26,7 +26,7 @@ internal static class NativeRdfLists
             ))
             .ToList();
         // A list row needs an exact ID and a key the viewer can safely resolve.
-        var graphics = export.Index.ResolveKeys().ToDictionary(pair => pair.Value.Id, pair => pair.Key);
+        var graphics = export.GraphicLookup.Keys.ToDictionary(pair => pair.Value.Id, pair => pair.Key);
         var text = Map(RdfListKind.Text);
         var graphic = Map(RdfListKind.Graphic);
         return export with

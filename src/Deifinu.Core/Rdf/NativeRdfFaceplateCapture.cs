@@ -159,28 +159,7 @@ internal static class NativeRdfFaceplateCapture
             }
         }
 
-        foreach (var entry in entries)
-        {
-            budget.Check();
-            var gaps = NativeRdfDependencies.CheckCapture(entry, export, null, entries, out var requirements, out var catalog);
-            diagnostics.AddRange(gaps.Select(gap => new FaceplateDiagnostic(entry.ContainedType, gap.Message)
-            {
-                Code = gap.Code,
-                ContainedType = entry.ContainedType,
-            }));
-            if (gaps.Count != 0)
-                continue;
-
-            var record = FaceplateDependencyReuse.Capture(entry.ContentHash, catalog, requirements);
-            if (record is null)
-                diagnostics.Add(new(entry.ContainedType, "A captured dependency could not be verified.")
-                {
-                    Code = "rdf-dependency-unverified",
-                    ContainedType = entry.ContainedType,
-                });
-            else
-                evidence.Add(record);
-        }
+        CheckDependencies(entries, export, budget, diagnostics, evidence);
         await selection.VerifyUnchangedAsync(cancellationToken).ConfigureAwait(false);
         return Result();
 
@@ -201,6 +180,42 @@ internal static class NativeRdfFaceplateCapture
             if (discovered.Add((int)target))
                 pending.Enqueue((int)target);
             return token;
+        }
+    }
+
+    internal static void CheckDependencies(
+        IReadOnlyList<FaceplateEntry> entries,
+        CompiledGraphicsExport export,
+        RdfReadBudget budget,
+        List<FaceplateDiagnostic> diagnostics,
+        List<FaceplateDependencyEvidence> evidence
+    )
+    {
+        if (entries.Count == 0)
+            return;
+        budget.Check();
+        var capture = new NativeRdfDependencies.Capture(export, entries);
+        foreach (var entry in entries)
+        {
+            budget.Check();
+            var gaps = capture.Check(entry, out var requirements, out var catalog);
+            diagnostics.AddRange(gaps.Select(gap => new FaceplateDiagnostic(entry.ContainedType, gap.Message)
+            {
+                Code = gap.Code,
+                ContainedType = entry.ContainedType,
+            }));
+            if (gaps.Count != 0)
+                continue;
+
+            var record = FaceplateDependencyReuse.Capture(entry.ContentHash, catalog, requirements);
+            if (record is null)
+                diagnostics.Add(new(entry.ContainedType, "A captured dependency could not be verified.")
+                {
+                    Code = "rdf-dependency-unverified",
+                    ContainedType = entry.ContainedType,
+                });
+            else
+                evidence.Add(record);
         }
     }
 

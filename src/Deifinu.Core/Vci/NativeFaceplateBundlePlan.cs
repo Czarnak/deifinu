@@ -74,13 +74,18 @@ internal sealed class NativeFaceplateBundlePlan(Func<string, FaceplateResolution
         return true;
     }
 
-    public FaceplateDependencyCatalog Catalog(CompiledGraphicsExport export)
+    public FaceplateDependencyCatalog Catalog(FaceplateDependencyResources resources)
     {
         var definitions = Entries.Select(entry => new FaceplateDependencyDefinition(
             entry.ContainedType,
             entry.ContentHash,
             Requirements(entry)
         )).ToArray();
+        return new(resources, definitions, _proofs);
+    }
+
+    public static FaceplateDependencyResources Resources(CompiledGraphicsExport export)
+    {
         var completeKinds = new HashSet<FaceplateDependencyKind>();
         if (export.Lists is { } lists && export.ListDiagnostics.Count == 0)
         {
@@ -92,10 +97,8 @@ internal sealed class NativeFaceplateBundlePlan(Func<string, FaceplateResolution
         return new(
             export.Report.SavedContentId ?? throw new InvalidDataException("A Saved identity is required."),
             export.Lists,
-            export.Index,
-            definitions,
-            completeKinds,
-            _proofs
+            export.GraphicLookup,
+            completeKinds
         );
     }
 

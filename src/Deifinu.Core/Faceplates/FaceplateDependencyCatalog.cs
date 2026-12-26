@@ -11,31 +11,53 @@ internal sealed record FaceplateDependencyDefinition(
     IReadOnlyList<FaceplateDependencyReference> Dependencies
 );
 
-/// <summary>Fingerprints dependencies from one validated Saved snapshot.</summary>
-internal sealed class FaceplateDependencyCatalog(
+/// <summary>Read-only resource lookups for a single Saved snapshot.</summary>
+internal sealed class FaceplateDependencyResources(
     string snapshot,
-    CompiledListIndex? lists = null,
-    GraphicsIndex? graphics = null,
-    IReadOnlyList<FaceplateDependencyDefinition>? nested = null,
-    IReadOnlySet<FaceplateDependencyKind>? completeKinds = null,
+    CompiledListIndex? lists,
+    CompiledGraphicLookup? graphics,
+    IReadOnlySet<FaceplateDependencyKind>? completeKinds
+)
+{
+    public string Snapshot { get; } =
+        !string.IsNullOrEmpty(snapshot)
+            ? snapshot
+            : throw new ArgumentException("A Saved snapshot identity is required.", nameof(snapshot));
+    public CompiledListIndex? Lists { get; } = lists;
+    public GraphicsIndex? Graphics { get; } = graphics?.Index;
+    public IReadOnlySet<FaceplateDependencyKind>? CompleteKinds { get; } = completeKinds;
+    public CompiledListLookup ListLookup { get; } = new(lists);
+    public IReadOnlyDictionary<string, GraphicsIndexEntry> GraphicKeys { get; } =
+        graphics?.Keys ?? new Dictionary<string, GraphicsIndexEntry>().AsReadOnly();
+}
+
+/// <summary>Fingerprints the definitions and proofs selected by one traversal.</summary>
+internal sealed class FaceplateDependencyCatalog(
+    FaceplateDependencyResources resources,
+    IReadOnlyList<FaceplateDependencyDefinition>? nested,
     IReadOnlyDictionary<string, FaceplateDependencyProof>? verifiedDefinitions = null
 )
 {
     private const int MaximumNestedDepth = 64;
     private const int FingerprintVersion = 1;
-    private readonly CompiledListLookup _listLookup = new(lists);
-    private readonly Dictionary<string, GraphicsIndexEntry> _graphics = graphics?.ResolveKeys() ?? [];
     private readonly ILookup<string, FaceplateDependencyDefinition> _nested = (
         nested ?? []
     ).ToLookup(definition => definition.Name, StringComparer.Ordinal);
 
-    public string Snapshot { get; } =
-        !string.IsNullOrEmpty(snapshot)
-            ? snapshot
-            : throw new ArgumentException(
-                "A Saved snapshot identity is required.",
-                nameof(snapshot)
-            );
+    public FaceplateDependencyCatalog(
+        string snapshot,
+        CompiledListIndex? lists = null,
+        GraphicsIndex? graphics = null,
+        IReadOnlyList<FaceplateDependencyDefinition>? nested = null,
+        IReadOnlySet<FaceplateDependencyKind>? completeKinds = null,
+        IReadOnlyDictionary<string, FaceplateDependencyProof>? verifiedDefinitions = null
+    ) : this(
+        new FaceplateDependencyResources(snapshot, lists, graphics is null ? null : new(graphics), completeKinds),
+        nested,
+        verifiedDefinitions
+    ) { }
+
+    public string Snapshot => resources.Snapshot;
 
     public FaceplateDependencyFingerprint? Resolve(FaceplateDependencyReference reference) =>
         Resolve(reference, [], 0);
@@ -46,14 +68,14 @@ internal sealed class FaceplateDependencyCatalog(
     )
     {
         // A projected index may have omitted unsupported or conflicting candidates.
-        if (completeKinds?.Contains(kind) != true)
+        if (resources.CompleteKinds?.Contains(kind) != true)
             return null;
 
         IEnumerable<string> names = kind switch
         {
-            FaceplateDependencyKind.TextList => lists?.TextLists.Keys ?? [],
-            FaceplateDependencyKind.GraphicList => lists?.GraphicLists.Keys ?? [],
-            FaceplateDependencyKind.Graphic => graphics?.Graphics.Select(entry =>
+            FaceplateDependencyKind.TextList => resources.Lists?.TextLists.Keys ?? [],
+            FaceplateDependencyKind.GraphicList => resources.Lists?.GraphicLists.Keys ?? [],
+            FaceplateDependencyKind.Graphic => resources.Graphics?.Graphics.Select(entry =>
                 GraphicsIndex.Key(entry.Id, entry.Name)
             ) ?? [],
             FaceplateDependencyKind.Faceplate => _nested.Select(group => group.Key),
@@ -82,8 +104,8 @@ internal sealed class FaceplateDependencyCatalog(
         var reference = new FaceplateDependencyReference(kind, name);
         var definitions = kind switch
         {
-            FaceplateDependencyKind.TextList => lists?.TextLists,
-            FaceplateDependencyKind.GraphicList => lists?.GraphicLists,
+            FaceplateDependencyKind.TextList => resources.Lists?.TextLists,
+            FaceplateDependencyKind.GraphicList => resources.Lists?.GraphicLists,
             _ => null,
         };
         if (definitions is not null && definitions.TryGetValue(name, out var definition))
@@ -92,9 +114,9 @@ internal sealed class FaceplateDependencyCatalog(
                 kind == FaceplateDependencyKind.TextList
                     ? CompiledListKind.Text
                     : CompiledListKind.Graphic;
-            if (_listLookup.Find(listKind, name)?.Name != name)
+            if (resources.ListLookup.Find(listKind, name)?.Name != name)
             {
-                if (_listLookup.Find(listKind, definition.ObjectId, definition.Id)?.Name != name)
+                if (resources.ListLookup.Find(listKind, definition.ObjectId, definition.Id)?.Name != name)
                     return null;
                 reference = new(kind, ObjectId: definition.ObjectId, ElementId: definition.Id);
             }
@@ -131,13 +153,13 @@ internal sealed class FaceplateDependencyCatalog(
     {
         var resolved = reference switch
         {
-            { Name: { Length: > 0 } name } => _listLookup.Find(kind, name),
-            { ObjectId: >= 0 and { } owner, ElementId: >= 0 and { } id } => _listLookup.Find(
+            { Name: { Length: > 0 } name } => resources.ListLookup.Find(kind, name),
+            { ObjectId: >= 0 and { } owner, ElementId: >= 0 and { } id } => resources.ListLookup.Find(
                 kind,
                 owner,
                 id
             ),
-            { ObjectId: null, ElementId: >= 0 and { } id } => _listLookup.Find(kind, id),
+            { ObjectId: null, ElementId: >= 0 and { } id } => resources.ListLookup.Find(kind, id),
             _ => null,
         };
         if (
@@ -231,7 +253,7 @@ internal sealed class FaceplateDependencyCatalog(
     private string? GraphicDigest(string name)
     {
         if (
-            !_graphics.TryGetValue(name, out var entry)
+            !resources.GraphicKeys.TryGetValue(name, out var entry)
             || !FaceplateDependencyFingerprint.IsDigest(entry.Sha256)
             || entry.Format is not ("png" or "svg")
         )

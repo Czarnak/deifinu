@@ -1,4 +1,6 @@
 using Deifinu.Core.Graphics;
+using Deifinu.Core.Rdf;
+using Deifinu.Core.Vci;
 using Deifinu.Rdf;
 using Xunit;
 
@@ -46,6 +48,25 @@ public sealed class RdfStressTests : IDisposable
     }
 
     [Fact]
+    public async Task CaptureAndBundleReadsEnforceTheRdfFileLimit()
+    {
+        var saved = scratch.CreateSubdirectory("project/IM/HMI/I/0/Saved").FullName;
+        var catalog = Path.Combine(saved, RdfIdentification.CatalogPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(catalog)!);
+        using (var stream = File.Create(catalog))
+            stream.SetLength(RdfReadBudget.MaxFileBytes + 1L);
+        var capture = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            NativeRdfFaceplateCapture.StageAsync(saved, default));
+        var bundle = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            NativeRdfGraphics.ReadAsync(
+                new VciCompiledGraphicsOptions(saved) { ConfirmUnverified = true },
+                [], [], ["Overview"], null, null, null, default));
+        Assert.Contains("32 MiB", capture.Message, StringComparison.Ordinal);
+        Assert.Equal(capture.Message, bundle.Message);
+        using var exclusive = File.Open(catalog, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    [Fact]
     public async Task CancellationAtTheReadVerificationBoundaryReleasesTheFile()
     {
         var path = Path.Combine(scratch.FullName, "cancel.rdf");
@@ -65,6 +86,26 @@ public sealed class RdfStressTests : IDisposable
 
         Assert.Equal(cancellation.Token, error.CancellationToken);
         using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    [Fact]
+    public async Task OversizedFaceplateIsRejectedAfterAValidIdentificationRead()
+    {
+        var saved = scratch.CreateSubdirectory("project/IM/HMI/I/0/Saved").FullName;
+        var catalog = Path.Combine(saved, RdfIdentification.CatalogPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(catalog)!);
+        await File.WriteAllBytesAsync(catalog, NativeRdfSelectionTests.Catalog("Marker", (17, "Gauge_V_1_0")));
+        var file = Path.Combine(saved, "faceplates", "faceplate_17.rdf");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        using (var stream = File.Create(file))
+            stream.SetLength(RdfReadBudget.MaxFileBytes + 1L);
+        var stage = await NativeRdfFaceplateCapture.StageAsync(saved, default);
+        var diagnostic = Assert.Single(stage.Capture.Diagnostics);
+        Assert.Equal("rdf-faceplate-invalid", diagnostic.Code);
+        Assert.Contains("32 MiB", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Empty(stage.Capture.Entries);
+        Assert.Empty(stage.Dependencies);
+        using var exclusive = File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
     }
 
     [Fact]

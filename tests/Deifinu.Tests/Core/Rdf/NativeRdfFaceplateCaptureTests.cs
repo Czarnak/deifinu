@@ -96,7 +96,7 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
         });
         Assert.Equal(
             ["rdf-bidirectional-write", "rdf-tag-quality"],
-            warnings.Select(issue => issue.GetProperty("code").GetString()).Order(StringComparer.Ordinal)
+            warnings.Select(issue => issue.GetProperty("code").GetString())
         );
         var changed = new FaceplateCapture(scoped.Capture.Entries, [review.Diagnostics[0]]);
         Assert.Throws<InvalidDataException>(() =>
@@ -133,6 +133,129 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
         Assert.Equal(original, File.ReadAllText(index));
         File.WriteAllText(index, original.Replace("rdf-tag-quality", "rdf-unknown", StringComparison.Ordinal));
         Assert.Throws<IOException>(() => FaceplateRegistry.Open(directory));
+    }
+
+    [Fact]
+    public async Task DuplicateSourceTokensAreRejectedBeforeReadingTheirDefinitions()
+    {
+        const string token = "Gauge_V_1_0";
+        var saved = await CreateMixedCapture(token);
+        await File.WriteAllBytesAsync(
+            Path.Combine(saved, "general", "ChromIdentification.rdf"),
+            NativeRdfSelectionTests.Catalog("Marker", (17, token), (18, token))
+        );
+
+        // ID 17 has a valid definition and ID 18 is missing. Both must fail at identity.
+        var stage = await NativeRdfFaceplateCapture.StageAsync(saved, default, token);
+        Assert.Empty(stage.Capture.Entries);
+        Assert.Empty(stage.Dependencies);
+        Assert.Equal(["faceplate_17.rdf", "faceplate_18.rdf"], stage.Capture.Diagnostics.Select(d => d.Path));
+        Assert.All(stage.Capture.Diagnostics, issue =>
+        {
+            Assert.Equal("rdf-faceplate-identity", issue.Code);
+            Assert.Equal(token, issue.ContainedType);
+        });
+    }
+
+    [Fact]
+    public async Task RestagingUsesNewDefinitionsAndRefusesStaleOrCanceledRegistration()
+    {
+        const string token = "Gauge_V_1_0";
+        var saved = await CreateMixedCapture(token);
+        var registryPath = Path.Combine(_root, "registry");
+        var registry = FaceplateRegistry.Open(registryPath);
+        var first = await NativeRdfFaceplateCapture.StageAsync(saved, default, token);
+        var prior = registry.Review(first.Capture, first.Dependencies, token);
+        Assert.Equal(2, prior.Diagnostics.Count);
+
+        await File.WriteAllBytesAsync(Path.Combine(saved, "faceplates", "faceplate_17.rdf"), Fixture(17, token));
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            NativeRdfFaceplateCapture.StageAsync(saved, canceled.Token, token));
+
+        var next = await NativeRdfFaceplateCapture.StageAsync(saved, default, token);
+        var current = registry.Review(next.Capture, next.Dependencies, token);
+        Assert.Empty(current.Diagnostics);
+        Assert.Empty(Assert.Single(next.Capture.Entries).Warnings);
+        Assert.Equal(2, Assert.Single(first.Capture.Entries).Warnings.Count);
+        Assert.NotEqual(Assert.Single(first.Dependencies).DefinitionHash, Assert.Single(next.Dependencies).DefinitionHash);
+        Assert.NotEqual(prior.Token, current.Token);
+        Assert.Throws<InvalidDataException>(() =>
+            registry.Register(next.Capture, prior.Token, dependencies: next.Dependencies, selectedType: token));
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            registry.Register(next.Capture, current.Token, dependencies: next.Dependencies,
+                cancellationToken: canceled.Token, selectedType: token));
+        Assert.Empty(FaceplateRegistry.Open(registryPath).Entries);
+        Assert.False(File.Exists(Path.Combine(registryPath, "catalog.json")));
+    }
+
+    [Fact]
+    public async Task BundlePlansUseTheRegistrySnapshotForTheirOwnOperation()
+    {
+        const string token = "Gauge_V_1_0";
+        var saved = await CreateMixedCapture(token);
+        await File.WriteAllBytesAsync(
+            Path.Combine(saved, "faceplates", "faceplate_17.rdf"), Fixture(17, token, withBehavior: true));
+        var lists = new RdfListFixture(saved);
+        lists.WriteLists(RdfListKind.Text, (417, [RdfListFixture.List(17, 2, 0,
+            RdfListFixture.Entry(0, 42, 0), RdfListFixture.Entry(128, 43))]));
+        lists.WriteTexts(2, 1033, [(42u, "Ready"), (43u, "Default")]);
+        var path = Path.Combine(_root, "registry");
+        var reader = FaceplateRegistry.Open(path);
+        var writer = FaceplateRegistry.Open(path);
+        var source = new VciSourceReader().Read("""
+            #Version: 2.0
+            Screens:
+              Overview:
+                Layers:
+                  Main:
+                    Items:
+                      Gauge:
+                        ObjectType: HmiFaceplateContainer
+                        ContainedType: Gauge_V_1_0
+            """u8.ToArray(), "Device/Screens/Overview.screen.hmi.yml", []);
+        var screen = new VciScreenPackage("Device", source, null, null, null, null);
+        var original = await NativeRdfFaceplateCapture.StageAsync(saved, default, token);
+        Register(original);
+        var oldExport = await LoadBundleResources();
+        Assert.Empty(oldExport.RequiredGaps);
+        var first = NativeRdfDependencies.ResolveForBundle([screen], [screen], oldExport, reader);
+        Assert.Empty(first.Gaps);
+        var entry = Assert.Single(first.Faceplates.Entries);
+        var requirement = Assert.Single(first.Faceplates.Requirements(entry));
+        Assert.Equal(new(FaceplateDependencyKind.TextList, ObjectId: 417, ElementId: 17), requirement);
+
+        lists.WriteTexts(2, 1033, [(42u, "Changed"), (43u, "Default")]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => oldExport.VerifyInputs!(default));
+        var updated = await NativeRdfFaceplateCapture.StageAsync(saved, default, token);
+        var oldEvidence = Assert.Single(original.Dependencies);
+        var newEvidence = Assert.Single(updated.Dependencies);
+        Assert.Equal(oldEvidence.DefinitionHash, newEvidence.DefinitionHash);
+        Assert.NotEqual(oldEvidence.SourceSnapshot, newEvidence.SourceSnapshot);
+        Assert.NotEqual(Assert.Single(oldEvidence.Dependencies).Sha256, Assert.Single(newEvidence.Dependencies).Sha256);
+
+        var newExport = await LoadBundleResources();
+        var stale = NativeRdfDependencies.ResolveForBundle([screen], [screen], newExport, reader);
+        Assert.Equal("faceplate-dependency-recapture", Assert.Single(stale.Gaps).Code);
+        Register(updated);
+        var refreshed = NativeRdfDependencies.ResolveForBundle([screen], [screen], newExport, reader);
+        Assert.Empty(refreshed.Gaps);
+        Assert.Equal(entry.ContentHash, Assert.Single(refreshed.Faceplates.Entries).ContentHash);
+        Assert.Empty(first.Gaps);
+        Assert.Equal("faceplate-dependency-recapture", Assert.Single(stale.Gaps).Code);
+        Assert.Equal(2, reader.GetDependencyEvidence(entry.ContentHash).Count);
+
+        Task<CompiledGraphicsExport> LoadBundleResources() => NativeRdfGraphics.ReadAsync(
+            new VciCompiledGraphicsOptions(saved) { ConfirmUnverified = true },
+            [screen], [screen], ["Overview"], null, null, reader, default);
+
+        void Register(NativeRdfFaceplateStage stage)
+        {
+            var review = writer.Review(stage.Capture, stage.Dependencies, token);
+            Assert.Empty(review.Diagnostics);
+            writer.Register(stage.Capture, review.Token, dependencies: stage.Dependencies, selectedType: token);
+        }
     }
 
     [Fact]

@@ -69,7 +69,6 @@ internal static class NativeRdfDependencies
                 path,
                 keys,
                 paths,
-                lookup,
                 resourceSystemId,
                 faceplate,
                 plan,
@@ -97,6 +96,7 @@ internal static class NativeRdfDependencies
                 );
             }
             walker.VisitVci(
+                lookup,
                 root.Screen,
                 VciSourceReader.Mapping(root.Screen, "ValueConverters"),
                 root.Name
@@ -122,51 +122,60 @@ internal static class NativeRdfDependencies
             packages, selected, export.Index, export.Lists, _ => null, plan, export.ResourceSystemId
         ).ToList();
         if (plan.Entries.Any())
-            gaps.AddRange(plan.Verify(plan.Catalog(export), hash => snapshot?.GetDependencyEvidence(hash) ?? []));
+        {
+            var catalog = plan.Catalog(NativeFaceplateBundlePlan.Resources(export));
+            gaps.AddRange(plan.Verify(catalog, hash => snapshot?.GetDependencyEvidence(hash) ?? []));
+        }
         return (gaps, plan);
     }
 
-    internal static IReadOnlyList<VciDiagnostic> CheckCapture(
-        FaceplateEntry entry,
+    internal sealed class Capture(
         CompiledGraphicsExport export,
-        FaceplateRegistry? registry,
-        IReadOnlyList<FaceplateEntry>? staged,
-        out IReadOnlyList<FaceplateDependencyReference> requirements,
-        out FaceplateDependencyCatalog catalog
+        IReadOnlyList<FaceplateEntry> staged,
+        FaceplateRegistry? registry = null
     )
     {
-        var snapshot = registry?.Snapshot();
-        var stagedTypes = (staged ?? []).ToLookup(item => item.ContainedType, StringComparer.Ordinal);
-        var plan = new NativeFaceplateBundlePlan(token =>
-            stagedTypes.Contains(token)
-                ? FaceplateResolution.Find(stagedTypes[token].ToArray(), token, null)
-                : snapshot?.Resolve(token)
-        );
-        var issues = new HashSet<VciDiagnostic>();
-        if (plan.Plan(entry, message => issues.Add(new("required-faceplate-link", entry.ContainedType, message))))
+        private readonly FaceplateRegistrySnapshot? _snapshot = registry?.Snapshot();
+        private readonly ILookup<string, FaceplateEntry> _types =
+            staged.ToLookup(entry => entry.ContainedType, StringComparer.Ordinal);
+        private readonly FaceplateDependencyResources _resources = NativeFaceplateBundlePlan.Resources(export);
+        private readonly uint _systemId = export.ResourceSystemId;
+
+        private FaceplateResolution? ResolveType(string token) =>
+            _types.Contains(token)
+                ? FaceplateResolution.Find(_types[token].ToArray(), token, null)
+                : _snapshot?.Resolve(token);
+
+        public IReadOnlyList<VciDiagnostic> Check(
+            FaceplateEntry entry,
+            out IReadOnlyList<FaceplateDependencyReference> requirements,
+            out FaceplateDependencyCatalog catalog
+        )
         {
-            var walker = new Walker(
-                entry.ContainedType, [], [], new(export.Lists), export.ResourceSystemId,
-                _ => null, plan, _ => false, issues
-            );
-            walker.VisitEntry(entry, entry.ContainedType);
+            // A child can be valid on its own but too deep under a different root.
+            var plan = new NativeFaceplateBundlePlan(ResolveType);
+            var issues = new HashSet<VciDiagnostic>();
+            if (plan.Plan(entry, message => issues.Add(new("required-faceplate-link", entry.ContainedType, message))))
+            {
+                var walker = new Walker(entry.ContainedType, [], [], _systemId, _ => null, plan, _ => false, issues);
+                walker.VisitEntry(entry, entry.ContainedType);
+            }
+            requirements = plan.Requirements(entry);
+            catalog = plan.Catalog(_resources);
+            foreach (var requirement in requirements)
+            {
+                if (catalog.Resolve(requirement) is null)
+                    issues.Add(new("required-faceplate-dependency", entry.ContainedType, $"A {requirement.Kind} dependency is unavailable or ambiguous."));
+            }
+            return issues.OrderBy(issue => issue.Code, StringComparer.Ordinal)
+                .ThenBy(issue => issue.Message, StringComparer.Ordinal).ToArray();
         }
-        requirements = plan.Requirements(entry);
-        catalog = plan.Catalog(export);
-        foreach (var requirement in requirements)
-        {
-            if (catalog.Resolve(requirement) is null)
-                issues.Add(new("required-faceplate-dependency", entry.ContainedType, $"A {requirement.Kind} dependency is unavailable or ambiguous."));
-        }
-        return issues.OrderBy(issue => issue.Code, StringComparer.Ordinal)
-            .ThenBy(issue => issue.Message, StringComparer.Ordinal).ToArray();
     }
 
     private sealed class Walker(
         string path,
         Dictionary<string, GraphicsIndexEntry> graphicKeys,
         HashSet<string> graphicPaths,
-        CompiledListLookup lists,
         uint resourceSystemId,
         Func<string, FaceplateEntry?> faceplate,
         NativeFaceplateBundlePlan? plan,
@@ -180,7 +189,7 @@ internal static class NativeRdfDependencies
         private readonly Dictionary<string, FaceplatePorts> _ports = new(StringComparer.Ordinal);
         private FaceplateEntry? _owner;
 
-        public void VisitVci(YamlMappingNode node, YamlMappingNode? converters, string location)
+        public void VisitVci(CompiledListLookup lists, YamlMappingNode node, YamlMappingNode? converters, string location)
         {
             foreach (var graphicProperty in new[] { "Graphic", "AlternateGraphic" })
             {
@@ -196,7 +205,7 @@ internal static class NativeRdfDependencies
             var type = Read(node, "ObjectType");
             if (type == "HmiSymbolicIOField" && Field(node, "ResourceList") is { } reference)
             {
-                CheckVciList(reference, "Text", location, optional: true);
+                CheckVciList(lists, reference, "Text", location, optional: true);
             }
             if (type == "HmiFaceplateContainer")
             {
@@ -218,7 +227,7 @@ internal static class NativeRdfDependencies
                 var binding = Read(definition, "ObjectType");
                 if (binding == "HmiResourceListDynamic")
                 {
-                    CheckVciList(Field(definition, "ResourceList"), name, location);
+                    CheckVciList(lists, Field(definition, "ResourceList"), name, location);
                 }
                 else if (IsTarget(type, name))
                 {
@@ -238,6 +247,7 @@ internal static class NativeRdfDependencies
                     if (child is YamlMappingNode item)
                     {
                         VisitVci(
+                            lists,
                             item,
                             converters,
                             $"{location}/{(childKey as YamlScalarNode)?.Value}"
@@ -324,6 +334,7 @@ internal static class NativeRdfDependencies
         }
 
         private void CheckVciList(
+            CompiledListLookup lists,
             YamlNode? value,
             string property,
             string location,
