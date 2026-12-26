@@ -31,7 +31,7 @@ function Assert-ProducerResults {
 }
 
 [xml]$native = Get-Content -LiteralPath $NativeReport -Raw
-$web = Get-Content -LiteralPath $WebReport -Raw | ConvertFrom-Json
+$web = Get-Content -LiteralPath $WebReport -Raw | ConvertFrom-Json -NoEnumerate
 if (-not [object]::Equals($native.TestRun.ResultSummary.outcome, 'Completed')) {
     throw 'Native producer run did not complete successfully.'
 }
@@ -39,9 +39,19 @@ $results = $native.TestRun.Results
 if ($results.SelectSingleNode('./*[local-name()!="UnitTestResult"] | .//*[local-name()="InnerResults"]')) {
     throw 'Expected a flat list of native producer test results.'
 }
-if (-not [object]::Equals($web.success, $true) -or $web.testResults -isnot [array] -or
+if ($web -is [array] -or -not [object]::Equals($web.success, $true) -or $web.testResults -isnot [array] -or
     $web.testResults.Count -ne 1 -or -not [object]::Equals($web.testResults[0].status, 'passed')) {
     throw 'Web producer run did not pass its dedicated suite.'
 }
 Assert-ProducerResults Native @($results.UnitTestResult) testName outcome Passed
 Assert-ProducerResults Web @($web.testResults[0].assertionResults) title status passed
+
+$counters = $native.TestRun.ResultSummary.Counters
+$nativeCount = [string]$cases.Native.Count
+if ($counters.total -ne $nativeCount -or $counters.executed -ne $nativeCount -or $counters.passed -ne $nativeCount) {
+    throw 'Native producer summary disagrees with the verified results.'
+}
+$webCount = [long]$cases.Web.Count
+if (-not [object]::Equals($web.numTotalTests, $webCount) -or -not [object]::Equals($web.numPassedTests, $webCount)) {
+    throw 'Web producer summary disagrees with the verified results.'
+}

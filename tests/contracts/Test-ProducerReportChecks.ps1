@@ -17,7 +17,7 @@ function Assert-ReportRejected([string]$Suite, [string]$Change, [string]$File, [
         if ($Reason -and $_.Exception.Message -notlike "*$Reason*") { throw }
         return
     }
-    throw "$Suite producer check accepted a $Change report."
+    throw "$Suite producer check accepted an invalid report ($Change)."
 }
 
 $temp = [IO.Directory]::CreateTempSubdirectory('deifinu-producer-check-')
@@ -72,6 +72,19 @@ try {
     [void]$xml.TestRun.Results.UnitTestResult[0].AppendChild($nested)
     $xml.Save($trx)
     Assert-ReportRejected Native nested $trx 'flat list'
+    # A truncated report can still have exactly the expected rows.
+    [xml]$xml = Get-Content -LiteralPath $native -Raw
+    $counters = $xml.TestRun.ResultSummary.Counters
+    $counters.total = [string]([int]$counters.total + 1)
+    $counters.notExecuted = '1'
+    $xml.Save($trx)
+    Assert-ReportRejected Native incomplete $trx 'summary'
+    $report = Get-Content -LiteralPath $web -Raw | ConvertFrom-Json
+    $report.numTotalTests++
+    $report.numPendingTests++
+    $report | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $json
+    Assert-ReportRejected Web incomplete $json 'summary'
+
     $report = Get-Content -LiteralPath $web -Raw | ConvertFrom-Json
     $suite = $report.testResults[0]
     $report.testResults = $suite
