@@ -403,6 +403,11 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
     const changedLocalCompanions = companionsChanged(localPaths);
     const changedExternalCompanions = companionsChanged(incomingPaths);
     const lifecycle = !ourView || !otherView || ourView.path !== otherView.path || spellings.size > 1;
+    if (!lifecycle && changedLocalCompanions && changedExternalCompanions &&
+        localPaths.length === incomingPaths.length && incomingPaths.every((path) => ours.has(path))) {
+      const identical = await Promise.all(incomingPaths.map(async (path) => bytesEqual(ours.get(path)!, await read(after, path))));
+      if (identical.every(Boolean)) continue;
+    }
     const packageConflict = () => context.choose(source, `${sourcePath} · screen and associated files`, "package");
     let mergeFailed = lifecycle || changedLocalCompanions && changedExternalCompanions ||
       changedLocalCompanions && !localPaths.includes(source) || changedExternalCompanions && !incomingPaths.includes(source);
@@ -416,7 +421,9 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
         const diskStructure = !jsonEqual(priorTree?.structure, rightTree?.structure);
         // Paths identify stable objects. Two different structural edits can remove the same
         // path and add different ones. Combining those additions would duplicate one object.
-        if (!priorTree || !leftTree || !rightTree || localStructure && diskStructure) mergeFailed = true;
+        // A module may refer to a removed or renamed object even when the YAML edits are disjoint.
+        if (!priorTree || !leftTree || !rightTree || localStructure && (diskStructure || changedExternalCompanions) ||
+            diskStructure && changedLocalCompanions) mergeFailed = true;
         else {
           const collisions = new Map<string, string>();
           const merged = mergeChunk(priorTree.root, leftTree.root, rightTree.root, (id, label) => {

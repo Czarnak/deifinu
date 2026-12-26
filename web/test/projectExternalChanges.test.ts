@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { externalProjectItemId, rebaseProjectChanges } from "../src/editor/projectExternalChanges";
 import { projectVersion, type ProjectChange, type ProjectSnapshot } from "../src/editor/projectFiles";
+import { screenEventSuffix, screenSuffix, screenTriggerSuffix } from "../src/editor/projectScreenLifecycle";
 import { projectVciScreen } from "../src/editor/projection";
 import type { Bundle, ScreenView } from "../src/generated/types";
 
@@ -139,6 +140,41 @@ describe("rebasing app edits after an external project change", () => {
         .toEqual(encoder.encode(rename.replace("21 # B", "24 # B")));
     }
   });
+
+  it.each([screenTriggerSuffix, screenEventSuffix])(
+    "keeps a changed %s that reads A with its own screen despite disjoint YAML chunks", async (suffix) => {
+      const path = sourceFile.replace(screenSuffix, suffix);
+      function withModule(yaml: string, expression = "0") {
+        const files = projectFiles(yaml);
+        files[path] = `\ufeffexport function B_Read() { return ${expression}; }\r\n`;
+        files["bundle.json"] = JSON.stringify({ contents: { sources: [sourceFile, path], screens: [viewPath] } });
+        files[viewPath] = JSON.stringify(projectVciScreen({
+          sourcePath, source: stripBom(yaml),
+          companions: { triggerModule: suffix === screenTriggerSuffix, eventModule: suffix === screenEventSuffix },
+        }));
+        return files;
+      }
+      const base = withModule(source);
+      const renamed = withModule(rename);
+      const identical = withModule(rename, 'Screen.Items("X").Left');
+      const same = await rebaseProjectChanges(await snapshot(base), await snapshot(identical), localChanges(base, identical));
+      expect(same).toMatchObject({ changes: [], conflicts: [] });
+      const scripted = withModule(source.replace("21 # B", "24 # B"), 'Screen.Items("A").Left');
+      for (const [local, latest] of [[renamed, scripted], [scripted, renamed]] as const) {
+        const before = await snapshot(base);
+        const after = await snapshot(latest);
+        const pending = localChanges(base, local);
+        const detected = await rebaseProjectChanges(before, after, pending);
+        expect(detected.conflicts).toMatchObject([{ id: sourceFile, scope: "package" }]);
+        for (const choice of ["local", "external"] as const) {
+          const result = await rebaseProjectChanges(before, after, pending, new Map([[sourceFile, choice]]));
+          expect(result.conflicts).toEqual([]);
+          const chosen = choice === "local" ? local : latest;
+          expect(result.changes).toEqual(localChanges(latest, chosen));
+        }
+      }
+    },
+  );
 
   it("merges different objects on one screen and regenerates the projection without reserializing YAML", async () => {
     const base = projectFiles(source);
