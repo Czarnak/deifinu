@@ -8,6 +8,32 @@ import { scenarioInstanceScope, TagStore } from "../src/render/bindings/tagStore
 import type { ScenarioReplay } from "../src/render/view/scenarioReplay";
 import { validateScenarioFile } from "../src/schema/validate";
 
+it("pages through retained writes newest first as earlier records are evicted", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const store = new TagStore([{ path: "Synthetic.hmi.yml", name: "Synthetic",
+    tags: [{ name: "Speed", dataType: "Int", members: [] }] }]);
+  const ref = { scope: "", path: "Speed" };
+  try {
+    for (let value = 1; value <= 2_005; value++) store.write(ref, value);
+    act(() => root.render(<SimulatorWriteLog store={store} />));
+    const values = () => [...host.querySelectorAll("tbody tr")].map((row) => row.querySelectorAll("td")[2]?.textContent);
+    expect(host.querySelector("summary")?.textContent).toBe("Write log (2000)");
+    expect(values()).toHaveLength(100);
+    expect(values()[0]).toBe("2005");
+    act(() => host.querySelector("button")?.click());
+    expect(values()).toHaveLength(200);
+    expect(values().at(-1)).toBe("1806");
+    act(() => { store.write(ref, 2_006); });
+    expect(values()[0]).toBe("2006");
+    expect(values().at(-1)).toBe("1807");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 it("applies and reapplies a scenario, shows I/O writes, and resets the current values", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");

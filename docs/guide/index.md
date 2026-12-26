@@ -9,6 +9,10 @@ faceplate tags. When a scenario omits a tag, Deifinu restores its start value. A
 start or an explicit value can run a tag trigger on load. A tag with only an implicit default
 waits for input. **Reset to start values** clears the scenario inputs.
 
+The **Write log** keeps the latest 2,000 value changes. It shows the newest 100 first.
+Choose **Show earlier writes** to see more. Older entries expire without changing tag
+values or saved scenarios.
+
 - [Install, update and remove Deifinu](installation.md)
 - [Try the built-in example](installation.md#try-the-built-in-example)
 - [Open bundles and compiled captures offline](installation.md#open-a-bundle-offline)

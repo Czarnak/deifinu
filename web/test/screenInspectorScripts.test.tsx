@@ -14,7 +14,10 @@ import type { ScreenSceneProps } from "../src/render/view";
 import { readScriptCatalog } from "../src/scripts/scriptCatalog";
 import { scriptPolicy } from "../src/scripts/scriptPolicy";
 import { ScriptSession, type ScriptUiOrigin } from "../src/scripts/scriptSession";
-import type { ScriptUiEffect } from "../src/scripts/scriptWorkerProtocol";
+import type { ScriptTagSnapshot } from "../src/scripts/scriptTagMirror";
+import * as scriptTrust from "../src/scripts/scriptTrust";
+import type { ScriptWorkerObserver } from "../src/scripts/scriptWorker";
+import type { ScriptInvocation, ScriptInvocationReport, ScriptSliceOrigin, ScriptUiEffect } from "../src/scripts/scriptWorkerProtocol";
 
 const recordedScenes = new Map<string, ScreenSceneProps>();
 
@@ -31,12 +34,42 @@ vi.mock("../src/render/view", async (importOriginal) => {
 
 vi.mock("../src/scripts/scriptWorker", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/scripts/scriptWorker")>(),
-  ScriptWorker: class {
-    initialize() { return Promise.resolve(); }
-    synchronize() { return Promise.resolve(); }
-    terminate() {}
-  },
+  get ScriptWorker() { return InspectorWorker; },
 }));
+
+const workers: InspectorWorker[] = [];
+
+function report(enable = false): ScriptInvocationReport {
+  const writes = enable ? [{ ref: enabledTag, path: enabledTag.path, previousValue: false, value: true }] : [];
+  return { ok: true, value: true, effects: { writes, reads: [], problems: [], traces: [] } };
+}
+
+class InspectorWorker {
+  readonly snapshots: ScriptTagSnapshot[] = [];
+  readonly origins: ScriptSliceOrigin[] = [];
+  readonly terminate = vi.fn();
+  readonly dropContext = vi.fn(() => Promise.resolve());
+  finishKeyDown?: (reply: ScriptInvocationReport) => void;
+
+  constructor(readonly observers: ScriptWorkerObserver) { workers.push(this); }
+
+  initialize(snapshot: ScriptTagSnapshot) {
+    this.snapshots.push(snapshot);
+    return Promise.resolve();
+  }
+  synchronize() { return Promise.resolve(); }
+  load() { return Promise.resolve(); }
+  invokeScript(invocation: ScriptInvocation): Promise<ScriptInvocationReport> {
+    const origin: ScriptSliceOrigin = { ...invocation, id: this.origins.length + 1,
+      kind: invocation.kindOfEntry ?? "invoke", source: "script" };
+    this.origins.push(origin);
+    this.observers.onBegin?.(origin);
+    if (invocation.exportName === "OnKeyDown") {
+      return new Promise((resolve) => { this.finishKeyDown = resolve; });
+    }
+    return Promise.resolve(report(invocation.exportName === "OnUnloaded"));
+  }
+}
 
 function screen(name: string, folder = "Screens", children: ScreenView["root"]["children"] = []): ScreenView {
   return {
@@ -100,8 +133,23 @@ function openPopup(overrides: Partial<Extract<ScriptUiEffect, { kind: "openPopup
   };
 }
 
-async function mountInspector() {
+function lifecycleScreen(view: ScreenView): ScreenView {
+  if (view !== demo && view !== other) return view;
+  return { ...view, root: { ...view.root, properties: { EventHandlers: {
+    Loaded: { ObjectType: "HmiScriptEventHandler", Script: "VirtualEventModule.OnLoaded" },
+    Unloaded: { ObjectType: "HmiScriptEventHandler", Script: "VirtualEventModule.OnUnloaded" },
+  } }, children: view.root.children.map((item) => item.id !== "KeyHandler" ? item : {
+    ...item, properties: { ...item.properties, Dynamics: { Visible: {
+      ObjectType: "HmiScriptDynamic", Property: "Visible", Script: "VirtualTriggerModule.Clock",
+      Triggers: { Trigger_0: { TriggerType: "Cyclic", Cycle: "T100ms" } },
+    } } },
+  }) } };
+}
+
+async function mountInspector(lifecycle = false, desktopProduced = false) {
+  const views = lifecycle ? screens.map(lifecycleScreen) : screens;
   const sources = [demo, other].map(({ name }) => `source/Screens/${name}.screen.VirtualEventModule.hmi.js`);
+  if (lifecycle) sources.push(...sources.map((path) => path.replace("VirtualEventModule", "VirtualTriggerModule")));
   const manifest: Bundle = {
     schemaVersion: "0.2", name: "Example", createdAt: "2026-01-01T00:00:00Z",
     source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: null },
@@ -109,10 +157,12 @@ async function mountInspector() {
     contents: { screens: [], scenarios: [], sources, faceplates: [] },
   };
   const entries = new Map(sources.map((path) => [path, {
-    path, read: () => Promise.resolve('export function OnKeyDown() { HMIRuntime.UI.SysFct.ChangeScreenAsync("Other", ""); }'),
+    path, read: () => Promise.resolve(path.includes("VirtualTriggerModule") ? "export function Clock() { return true; }" :
+      'export function OnKeyDown() { HMIRuntime.UI.SysFct.ChangeScreenAsync("Other", ""); }' +
+      (lifecycle ? '\nexport function OnLoaded() {}\nexport function OnUnloaded() { Tags("Enabled").Write(true); }' : "")),
   }]));
-  const catalog = await readScriptCatalog(manifest, screens, new Map(), entries);
-  const model = { screens: screens.map((view) => normalizeScreen(view, languages)), faceplates: new Map() };
+  const catalog = await readScriptCatalog(manifest, views, new Map(), entries);
+  const model = { screens: views.map((view) => normalizeScreen(view, languages)), faceplates: new Map() };
   const store = new TagStore(tagTables, "en-US");
   const live = createLiveResolver(store);
   const routeHandlers = vi.spyOn(ScriptSession.prototype, "setUiEffectHandler");
@@ -125,8 +175,8 @@ async function mountInspector() {
     mount.remove();
   };
   try {
-    flushSync(() => root.render(<ScreenInspector screens={screens} model={model} live={live}
-      scriptCatalog={catalog} tagTables={tagTables} />));
+    flushSync(() => root.render(<ScreenInspector screens={views} model={model} live={live}
+      scriptCatalog={catalog} tagTables={tagTables} desktopProduced={desktopProduced} />));
   } catch (error) {
     dispose();
     throw error;
@@ -148,6 +198,110 @@ async function mountInspector() {
   };
 }
 
+afterEach(() => {
+  workers.length = 0;
+  recordedScenes.clear();
+  vi.restoreAllMocks();
+});
+
+function installScriptPolicy() {
+  const dialog = HTMLDialogElement.prototype;
+  const showModal = Object.getOwnPropertyDescriptor(dialog, "showModal");
+  Object.defineProperty(dialog, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.open = true; } });
+  const policy = document.createElement("meta");
+  policy.httpEquiv = "Content-Security-Policy";
+  policy.content = scriptPolicy;
+  document.head.append(policy);
+  return () => {
+    policy.remove();
+    if (showModal) Object.defineProperty(dialog, "showModal", showModal);
+    else Reflect.deleteProperty(dialog, "showModal");
+  };
+}
+
+it.each(["web", "desktop"] as const)("shares an approved session through retirement, reset and disposal in %s mode", async (mode) => {
+  vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+  const restorePolicy = installScriptPolicy();
+  const decisions = new Map<string, scriptTrust.ScriptTrustDecision>();
+  vi.spyOn(scriptTrust, "hashScriptModules").mockResolvedValue("synthetic-inspector-hash");
+  vi.spyOn(scriptTrust.pageScriptTrustStore, "read").mockImplementation((hash) => decisions.get(hash));
+  vi.spyOn(scriptTrust.pageScriptTrustStore, "write").mockImplementation((hash, decision) => { decisions.set(hash, decision); });
+  let dispose: (() => void) | undefined;
+  try {
+    const inspector = await mountInspector(true, mode === "desktop");
+    dispose = inspector.dispose;
+    const session = inspector.scriptSession();
+    const reset = [...inspector.mount.querySelectorAll("button")].find((button) => button.textContent === "Reset to start values")!;
+    const flush = () => vi.advanceTimersByTimeAsync(0);
+    flushSync(() => reset.click());
+    expect(workers).toHaveLength(0);
+    await session.requestRun();
+    if (mode === "web") {
+      expect(session.getSnapshot().trust).toBe("prompt");
+      expect(workers).toHaveLength(0);
+      flushSync(() => session.answerTrust(true));
+    }
+    await flush();
+    expect(decisions.get("synthetic-inspector-hash")).toBe("allow");
+    expect(inspector.route([openPopup(), { kind: "changeScreen", screen: "Other", window: "Window" }])).toEqual([]);
+    await flush();
+    expect(inspector.scriptSession()).toBe(session);
+    expect(inspector.instances().filter(({ sourcePath }) => sourcePath === other.sourcePath)).toHaveLength(2);
+    expect(workers).toHaveLength(1);
+    const first = workers[0]!;
+    expect(first.snapshots).toHaveLength(1);
+    const loaded = first.origins.filter(({ exportName }) => exportName === "OnLoaded");
+    expect(loaded).toHaveLength(3);
+    expect(new Set(loaded.map(({ contextId }) => contextId)).size).toBe(3);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(first.origins.filter(({ exportName }) => exportName === "Clock")).toHaveLength(3);
+
+    const retire = vi.spyOn(inspector.store, "retireInstanceNamespace");
+    expect(inspector.route([{ kind: "closePopup", path: "/Details" }])).toEqual([]);
+    await flush();
+    expect(retire).toHaveBeenCalledOnce();
+    expect(first.origins.filter(({ exportName }) => exportName === "OnUnloaded")).toHaveLength(1);
+    expect(inspector.store.log.at(-1)).toMatchObject({ source: "script", scriptName: "OnUnloaded", newValue: true });
+
+    flushSync(() => reset.click());
+    await flush();
+    expect(workers).toHaveLength(2);
+    expect(first.terminate).toHaveBeenCalledOnce();
+    const current = workers[1]!;
+    expect(current.snapshots).toHaveLength(1);
+    expect(current.snapshots[0]).toMatchObject({ startTime: 1_100,
+      values: [{ ref: enabledTag, value: false, reset: true, timestamp: 1_100 }] });
+    // Reset clears the scripted window choice. Initial has no handlers.
+    expect(inspector.instances().map(({ sourcePath }) => sourcePath)).toEqual([
+      demo.sourcePath, "Screens/Initial.screen.hmi.yml",
+    ]);
+    expect(current.origins.filter(({ exportName }) => exportName === "OnLoaded")).toHaveLength(1);
+    expect(session.getSnapshot()).toMatchObject({ trust: "allowed", mode: "run", problems: [] });
+    session.invokeEvent(rootScriptInstance, "KeyHandler", "KeyDown", [65, 0]);
+    await flush();
+    expect(current.finishKeyDown).toBeDefined();
+    const timer: ScriptSliceOrigin = { ...current.origins[0]!, id: 100, kind: "timer", source: "timer" };
+    current.observers.onBegin?.(timer);
+    const revision = inspector.store.revision;
+    const count = current.origins.length;
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    dispose();
+    dispose = undefined;
+    current.finishKeyDown!(report(true));
+    current.observers.onBackgroundReport?.(timer, report(true));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(current.terminate).toHaveBeenCalledOnce();
+    expect(current.origins).toHaveLength(count);
+    expect(inspector.store.read(enabledTag)?.value).toBe(false);
+    expect(inspector.store.revision).toBe(revision);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    dispose?.();
+    restorePolicy();
+    vi.useRealTimers();
+  }
+});
+
 describe("ScreenInspector script routing", () => {
   let inspector: Awaited<ReturnType<typeof mountInspector>>;
 
@@ -157,8 +311,6 @@ describe("ScreenInspector script routing", () => {
 
   afterEach(() => {
     inspector?.dispose();
-    recordedScenes.clear();
-    vi.restoreAllMocks();
   });
 
   function windowScreen() {
@@ -330,16 +482,7 @@ describe("ScreenInspector script routing", () => {
   });
 
   it("keeps the Run interaction callbacks stable across tag updates", async () => {
-    const dialog = HTMLDialogElement.prototype;
-    const showModal = Object.getOwnPropertyDescriptor(dialog, "showModal");
-    Object.defineProperty(dialog, "showModal", {
-      configurable: true,
-      value(this: HTMLDialogElement) { this.open = true; },
-    });
-    const policy = document.createElement("meta");
-    policy.httpEquiv = "Content-Security-Policy";
-    policy.content = scriptPolicy;
-    document.head.append(policy);
+    const restorePolicy = installScriptPolicy();
     try {
       expect(inspector.route([openPopup()])).toEqual([]);
       const session = inspector.scriptSession();
@@ -388,9 +531,7 @@ describe("ScreenInspector script routing", () => {
       initialRoot.onScriptEvent?.(mountedControl.id, { name: "KeyDown", args: [65, 0] });
       expect(invoke).toHaveBeenCalledWith(embedded.key, "KeyHandler", "KeyDown", [65, 0]);
     } finally {
-      policy.remove();
-      if (showModal) Object.defineProperty(dialog, "showModal", showModal);
-      else Reflect.deleteProperty(dialog, "showModal");
+      restorePolicy();
     }
   });
 });

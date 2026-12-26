@@ -370,6 +370,8 @@ The viewer creates one typed tag store per open bundle. The store is shared acro
 screen windows. Faceplate local tags are scoped to their instance. Writes through an interface alias target the
 upstream tag or member. Compiled interface metadata supplies types when its upstream alias or member is absent
 from the VCI tag declarations. Manual edits, scenarios, and editable I/O fields use the same validation and write log.
+The host retains the latest 2,000 changes in a circular buffer for the inspector. The script worker's
+mirror retains no history. Values, timestamps, scenario inputs and notifications are independent of log eviction.
 Changing the viewer language updates `@CurrentLanguage` for bindings that use it.
 
 The scene records dependencies between tag addresses and bound nodes, including faceplate instances. A write evaluates

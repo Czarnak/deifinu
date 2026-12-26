@@ -96,6 +96,7 @@ const BUNDLE_SCOPE = "";
 const SYSTEM_SCOPE = "\0system";
 const CURRENT_LANGUAGE = "@CurrentLanguage";
 const USER_NAME = "@UserName";
+const writeLogCapacity = 2_000;
 const ok: WriteResult = { ok: true };
 
 export function tagRefKey({ scope, path }: TagRef): string {
@@ -222,13 +223,15 @@ export class TagStore {
   // reset for stale-write detection, so they cannot establish readiness.
   private supplied = new Map<Entry, ScalarTagValue>();
   private readonly listeners = new Set<Subscriptions>();
-  private readonly logEntries: TagWrite[] = [];
+  private readonly logEntries: TagWrite[] | undefined;
+  private nextLogIndex = 0;
   private version = 0;
   private culture: string;
   private user: SimulatedUser | undefined;
   private hasDeviceScopes: boolean;
 
-  constructor(tables: readonly BundleTagTable[], language = "en-US") {
+  constructor(tables: readonly BundleTagTable[], language = "en-US", options?: { logWrites?: boolean }) {
+    this.logEntries = options?.logWrites === false ? undefined : [];
     this.culture = language;
     for (const table of tables) {
       const scope = this.tableScope(table.path);
@@ -249,7 +252,13 @@ export class TagStore {
 
   get language(): string { return this.culture; }
   get simulatedUser(): SimulatedUser | undefined { return this.user; }
-  get log(): readonly TagWrite[] { return this.logEntries; }
+  /** Expose a stable snapshot of the ring, ordered oldest first. */
+  get log(): readonly TagWrite[] {
+    const entries = this.logEntries;
+    if (!entries) return [];
+    if (entries.length < writeLogCapacity || this.nextLogIndex === 0) return entries.slice();
+    return entries.slice(this.nextLogIndex).concat(entries.slice(0, this.nextLogIndex));
+  }
   get revision(): number { return this.version; }
   readonly getSnapshot = (): number => this.version;
 
@@ -750,8 +759,11 @@ export class TagStore {
       if (!supplied) this.supplied.delete(entry);
       else if (typeof value !== "object") this.supplied.set(entry, value);
       if (entry.current !== value) {
-        this.logEntries.push({ time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value, source,
-          ...(metadata?.scriptName !== undefined && { scriptName: metadata.scriptName }) });
+        if (this.logEntries) {
+          this.logEntries[this.nextLogIndex] = { time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value,
+            source, ...(metadata?.scriptName !== undefined && { scriptName: metadata.scriptName }) };
+          this.nextLogIndex = (this.nextLogIndex + 1) % writeLogCapacity;
+        }
         entry.current = value;
       }
       refs.add(entry.ref);

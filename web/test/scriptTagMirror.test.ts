@@ -6,6 +6,45 @@ import { ScriptTagMirror } from "../src/scripts/scriptTagMirror";
 
 const userRef = new TagStore([]).resolve({ scope: "", path: "@UserName" });
 
+it.each([10_000, 100_000])("bounds host history and retains no mirror writes after %i toggles", (count) => {
+  const ref = { scope: "", path: "Bit" };
+  const tables = [{ name: "Synthetic", path: "Synthetic.hmi.yml", tags: [
+    { name: ref.path, dataType: "Bool", members: [] },
+  ] }];
+  const host = new TagStore(tables);
+  const mirror = new ScriptTagMirror({ tables, startTime: 0 });
+  let notifications = 0;
+  const unsubscribe = [host, mirror.store].map((store) =>
+    store.subscribe(([changed]) => {
+      const time = Math.floor(notifications / 2) + 1;
+      if (store !== (notifications % 2 === 0 ? host : mirror.store) || changed?.path !== ref.path ||
+        store.tagTimestamp(ref) !== time || store.read(ref)?.value !== (time % 2 !== 0)) {
+        throw new Error(`Out-of-order toggle notification at ${time}`);
+      }
+      notifications++;
+    }));
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    for (let index = 1; index <= count; index++) {
+      vi.setSystemTime(index);
+      host.write(ref, index % 2 !== 0);
+      mirror.synchronize({ values: host.snapshotScriptValues([ref]) });
+    }
+    expect(notifications).toBe(2 * count);
+    expect(host.log).toHaveLength(2_000);
+    expect(host.log.map(({ time }) => time)).toEqual(Array.from({ length: 2_000 }, (_, i) => count - 1_999 + i));
+    expect(mirror.store.log).toEqual([]);
+    expect(mirror.timestampOf(ref)).toBe(count);
+    expect(mirror.store.read(ref)?.value).toBe(false);
+    for (const stop of unsubscribe) stop();
+    mirror.commitWrites([{ ref, value: true }]);
+    expect(mirror.store.read(ref)?.value).toBe(true);
+    expect(mirror.store.log).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+}, 15_000);
+
 // Each family is replayed with an implicit default and a configured start. The
 // captured literal stays available even when its scalar representation differs.
 const scalars: readonly [type: string, zero: ScalarTagValue, literal: string, start: ScalarTagValue, edit: ScalarTagValue][] = [
