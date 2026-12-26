@@ -49,6 +49,120 @@ public sealed class CliEditorProjectTests : IDisposable
     );
     private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
 
+    private async Task<string> InspectHash(string project, string screen = "Test")
+    {
+        using var inspected = await Run(0, "project inspect", "project", "inspect", project, "--screen", screen);
+        return Assert.Single(inspected.RootElement.GetProperty("data").GetProperty("screens").EnumerateArray())
+            .GetProperty("hash").GetString()!;
+    }
+
+    private static string AddCompanion(string project, string suffix, string text)
+    {
+        var path = "source/" + SourcePath[..^".screen.hmi.yml".Length] + suffix;
+        var file = Path.Combine(project, path);
+        File.WriteAllText(file, text, new UTF8Encoding(true));
+        var manifest = Path.Combine(project, "bundle.json");
+        var document = JsonNode.Parse(File.ReadAllBytes(manifest))!;
+        document["contents"]!["sources"]!.AsArray().Add(path);
+        File.WriteAllText(manifest, document.ToJsonString());
+        return file;
+    }
+
+    [Theory]
+    [InlineData(".screen.TextLibrary.hmi.yml", "TextLibraries: {}\r\n")]
+    [InlineData(".screen.fontlibrary.hmi.yml", "FontLibraries: {}\r\n")]
+    [InlineData(".screen.VirtualEventModule.hmi.js", "// Event\r\n")]
+    [InlineData(".screen.VirtualTriggerModule.hmi.js", "// Trigger\r\n")]
+    public async Task ChangedCompanionPreventsEditAndDraftDeletion(string suffix, string value)
+    {
+        var (project, _, ops, view) = await CreateProject();
+        var originalView = File.ReadAllBytes(view);
+        var member = AddCompanion(project, suffix, value);
+        var expected = await InspectHash(project);
+        File.AppendAllText(member, "\n");
+        File.WriteAllText(ops, Operations.Replace("\"operations\"", $"\"expectHash\":\"{expected}\",\"operations\"", StringComparison.Ordinal));
+        using var stale = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("stale_hash", ErrorCode(stale));
+        Assert.Equal(Source, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
+        Assert.Equal(originalView, File.ReadAllBytes(view));
+        var history = Path.Combine(project, EditorProjectHistory.RelativePath);
+        Assert.False(File.Exists(history));
+
+        var current = await InspectHash(project);
+        File.WriteAllText(ops, $$"""
+            {"expectHash":"{{current}}","operations":[{"op":"copyScreen","screen":"Test","name":"Copied"}]}
+            """);
+        using var copy = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        var copied = await InspectHash(project, "Copied");
+        Assert.Equal(copied, copy.RootElement.GetProperty("hash").GetString());
+        var source = Path.Combine(project, "source", copy.RootElement.GetProperty("data").GetProperty("sourcePath").GetString()!);
+        var companion = source[..^".screen.hmi.yml".Length]
+            + (suffix == ".screen.fontlibrary.hmi.yml" ? ScreenFileCommands.FontSuffix : suffix);
+        Assert.Equal(File.ReadAllBytes(member), File.ReadAllBytes(companion));
+        var savedHistory = File.ReadAllBytes(history);
+        File.AppendAllText(companion, "\n");
+        File.WriteAllText(ops, $$"""
+            {"expectHash":"{{copied}}","operations":[{"op":"deleteScreen","screen":"Copied"}]}
+            """);
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("stale_hash", ErrorCode(rejected));
+        Assert.Equal(await InspectHash(project, "Copied"), rejected.RootElement.GetProperty("hash").GetString());
+        Assert.True(File.Exists(source));
+        Assert.True(File.Exists(companion));
+        Assert.Equal(savedHistory, File.ReadAllBytes(history));
+    }
+
+    private const string MoveAndRename = """
+        {"screen":"Test","operations":[
+          {"op":"moveItem","item":"Start","left":40},
+          {"op":"renameGlobalScript","path":"source/Station/Panel/Scripts/Probe.hmi.yml","name":"Renamed"}
+        ]}
+        """;
+
+    private async Task<(string Project, string Ops, string Member)> CreateImportProject(string suffix)
+    {
+        var (project, _, ops, _) = await CreateProject();
+        var member = AddCompanion(project, suffix,
+            "import * as probe from \"Probe\";\r\nexport function read() { return probe.value(); }\r\n");
+        File.WriteAllText(ops, """
+            {"operations":[{"op":"createGlobalScript","directory":"source/Station/Panel/Scripts","name":"Probe",
+              "source":"export function value() { return 7; }"}]}
+            """);
+        using var setup = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        File.WriteAllText(ops, MoveAndRename);
+        return (project, ops, member);
+    }
+
+    [Theory]
+    [InlineData(".screen.virtualeventmodule.hmi.js")]
+    [InlineData(".screen.VirtualTriggerModule.hmi.js")]
+    public async Task HashIncludesFinalRewrittenImports(string suffix)
+    {
+        var (project, ops, member) = await CreateImportProject(suffix);
+        using var preview = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops, "--dry-run");
+        Assert.Contains("from \"Probe\"", File.ReadAllText(member));
+        using var applied = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("from \"Renamed\"", File.ReadAllText(member));
+        var current = await InspectHash(project);
+        Assert.Equal(current, preview.RootElement.GetProperty("hash").GetString());
+        Assert.Equal(current, applied.RootElement.GetProperty("hash").GetString());
+    }
+
+    [Theory]
+    [InlineData(true, "file_error")]
+    [InlineData(false, "invalid_encoding")]
+    public async Task InvalidCompanionsRetainTheirOwnDiagnostic(bool missing, string code)
+    {
+        var (project, _, ops, _) = await CreateProject();
+        var member = AddCompanion(project, ScreenFileCommands.TriggerSuffix, "// Trigger");
+        if (missing)
+            File.Delete(member);
+        else
+            File.WriteAllBytes(member, [0xff]);
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops, "--dry-run");
+        Assert.Equal(code, ErrorCode(rejected));
+    }
+
     [Fact]
     public async Task LiveApplyUsesTheOpenEditorAndNeverFallsBackToDisk()
     {
@@ -1452,6 +1566,7 @@ public sealed class CliEditorProjectTests : IDisposable
         );
         Assert.Single(Directory.EnumerateFiles(Path.Combine(project, "screens")));
         using var added = await Apply(create);
+        Assert.Equal(await InspectHash(project, "New Screen"), added.RootElement.GetProperty("hash").GetString());
         var draftView = Assert.Single(
             Directory.EnumerateFiles(Path.Combine(project, "screens")),
             path => path != originalView
@@ -1475,6 +1590,7 @@ public sealed class CliEditorProjectTests : IDisposable
             """
         );
         var newSource = ScreenSource(renamed);
+        Assert.Equal(await InspectHash(project, "Draft"), renamed.RootElement.GetProperty("hash").GetString());
         Assert.False(File.Exists(addedSource));
         Assert.Contains("Draft.screen.VirtualEventModule.hmi.js", File.ReadAllText(newSource));
         Assert.Contains("Draft.screen.hmi.yml", File.ReadAllText(draftView));
@@ -1485,6 +1601,7 @@ public sealed class CliEditorProjectTests : IDisposable
             """
         );
         Assert.False(File.Exists(newSource));
+        Assert.Equal(JsonValueKind.Null, removed.RootElement.GetProperty("hash").ValueKind);
         Assert.False(File.Exists(draftView));
         using var undoRemove = await Run(0, "edit undo", "edit", "undo", project);
         Assert.True(File.Exists(newSource));

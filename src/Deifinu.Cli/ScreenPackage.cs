@@ -14,6 +14,9 @@ internal sealed record ScreenPackage(
     EditorFile? TriggerModule
 )
 {
+    public const string StaleMessage =
+        "The screen or one of its companion files changed. Read the screen package again before editing.";
+
     private static readonly string[] Suffixes =
         [ScreenSuffix, TextSuffix, FontSuffix, EventSuffix, TriggerSuffix];
 

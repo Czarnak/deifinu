@@ -121,10 +121,7 @@ internal static class EditorProjectDrafts
             && !string.Equals(hash, expectation, StringComparison.OrdinalIgnoreCase)
         )
         {
-            throw new EditorProjectException(
-                "stale_hash",
-                "The source screen or its text library changed. Read it again before editing."
-            );
+            return new([], [], [new("error", "stale_hash", ScreenPackage.StaleMessage)], null, hash);
         }
 
         var previousRecord = prepared.Previous;

@@ -67,6 +67,14 @@ describe("live CLI batches", () => {
       { path, bytes: new TextEncoder().encode(path === triggerPath ? "// changed\r\n" : "FontLibraries: {}\n") }];
     const stale = await plan(snapshot, pending, { expectHash: created.hash, operations: [{ op: "deleteScreen", screen }] });
     expect(stale).toMatchObject({ edits: [], diagnostics: [{ code: "stale_hash" }] });
+    const invalid = await plan(snapshot, [...pending, { path, bytes: Uint8Array.of(0xff) }], { screen, operations: [] });
+    expect(invalid).toMatchObject({ edits: [], diagnostics: [{ code: "invalid_encoding" }] });
+  });
+
+  it("treats a create operation as having no previous hash", async () => {
+    const snapshot = await createBrowserProject("Live");
+    const result = await plan(snapshot, [], { expectHash: "0".repeat(64), operations: [createScreen] });
+    expect(result).toMatchObject({ edits: [], hash: null, diagnostics: [{ code: "stale_hash" }] });
   });
 
   it("edits the open draft and checks the same raw screen-package fingerprint as the CLI", async () => {
@@ -111,6 +119,8 @@ describe("live CLI batches", () => {
       table, screenPath, eventPath, "source/Scripts/RenamedLogic.hmi.js", "source/Scripts/RenamedLogic.hmi.yml", "bundle.json",
     ]));
     expect(new TextDecoder().decode(file(mixed.edits, eventPath))).toContain('import * as logic from "RenamedLogic";');
+    expect(await plan(snapshot, [...created.edits, ...mixed.edits], { screen, operations: [] }))
+      .toMatchObject({ edits: [], hash: mixed.hash, diagnostics: [] });
     const failed = await plan(snapshot, created.edits, { screen, operations: [
       ...operations, { op: "bindTag", item: "Start", property: "Enabled", tag: "Missing" },
     ] });

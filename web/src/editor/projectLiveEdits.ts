@@ -30,7 +30,7 @@ export interface ProjectLiveEditPlan {
 
 const lifecycle = new Set(["createScreen", "copyScreen", "renameScreen", "deleteScreen"]);
 const editableReferences = ["Screen", "ContainedType", "ResourceList", "Graphic", "AlternateGraphic"] as const;
-const staleScreenMessage = "The source screen, text library, or event module changed. Read it again before editing.";
+const staleScreenMessage = "The screen or one of its companion files changed. Read the screen package again before editing.";
 
 function selectScreen(bundle: OpenedBundle, selector: string): ScreenView {
   const path = selector.replaceAll("\\", "/").replace(/^source\//iu, "").toLowerCase();

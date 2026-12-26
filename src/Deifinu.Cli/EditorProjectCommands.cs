@@ -229,10 +229,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 && !hash.Equals(expectation, StringComparison.OrdinalIgnoreCase)
             )
             {
-                return Fail(
-                    "stale_hash",
-                    "The source screen, text library, or event module changed. Read it again before editing."
-                );
+                return Fail("stale_hash", ScreenPackage.StaleMessage);
             }
 
             var guards = new List<EditorProjectGuard>
@@ -373,14 +370,17 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             if (missingReferences.Length > 0)
                 return Report(Failure, diagnostics: [.. diagnostics, .. missingReferences]);
 
+            // A script rename can rewrite imports in either module after the screen edit.
+            byte[]? FinalModule(string path, EditorFile? module) =>
+                pending is not null && pending.TryGetValue(path, out var bytes) ? bytes : module?.Bytes;
+            var resultingHash = ScreenPackage.Fingerprint(
+                source.Bytes, library?.Bytes, fontLibrary?.Bytes,
+                FinalModule(eventPath, eventModule), FinalModule(triggerPath, triggerModule)
+            );
             CommitEdit(project, transaction, changes, guards, options.DryRun);
+            hash = resultingHash;
 
             var changed = SourceChanges(changes);
-            var finalEvent = changes.FirstOrDefault(change => change.Path == eventPath);
-            hash = ScreenPackage.Fingerprint(
-                source.Bytes, library?.Bytes, fontLibrary?.Bytes,
-                finalEvent is null ? eventModule?.Bytes : finalEvent.After, triggerModule?.Bytes
-            );
             var requiresScreenReplacement = changed.Any(path => IsScreenFile(target, path)) && !project.IsDraft(target);
             return Report(
                 Success,

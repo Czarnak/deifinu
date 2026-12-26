@@ -66,11 +66,7 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 && !hash.Equals(expected.GetString(), StringComparison.OrdinalIgnoreCase)
             )
             {
-                return Fail(
-                    "stale_hash",
-                    "The source screen, text library, or event module changed. Read it again before editing.",
-                    hash
-                );
+                return Fail("stale_hash", ScreenPackage.StaleMessage, hash);
             }
 
             var result = Edit(
