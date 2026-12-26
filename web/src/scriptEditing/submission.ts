@@ -32,7 +32,7 @@ export async function syntaxInput(bundle: OpenedBundle, draft: ScriptDraft): Pro
   const base = { kind, text, original };
   if (kind === "global" || kind === "new") {
     const { path } = globalDestination(draft);
-    if (kind === "new") return { ...base, path };
+    if (kind === "new") return { ...base, path, draftId: draft.id };
     try {
       const { bom } = await retainedSource(bundle, path.replace(/\.yml$/u, ".js"));
       return { ...base, path, bom };

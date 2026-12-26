@@ -150,8 +150,9 @@ export class LanguageEngine {
     }
     // Keep an editor switch from renumbering every file and evicting the whole TS program.
     // Unnamed or colliding new drafts still need their own isolated editing scope.
+    const identity = input.kind === "new" ? input.draftId : input.path;
     const active = globals && facts.modules.find(m => m.path === input.path &&
-      counts.get(m.name.toLowerCase()) === 1 && (input.kind === "global" || m.draftId !== undefined));
+      counts.get(m.name.toLowerCase()) === 1 && (m.draftId ?? m.path) === identity);
     const fileName = active ? this.moduleFile(active.path) : "/active.js";
     if (active) this.files.delete("/active.js");
     this.update(fileName, checked(document.source));
