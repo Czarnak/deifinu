@@ -1,5 +1,5 @@
 import type { OpenedBundle } from "../../bundle";
-import type { FaceplateChildLink, FaceplateListRemapping, ScreenNode, ScreenView } from "../../generated/types";
+import type { FaceplateChildLink, FaceplateListRemapping, GraphicsIndexEntry, ScreenNode, ScreenView } from "../../generated/types";
 import {
   normalizeScriptItemWrite, scriptFillDirection, scriptItemFields, scriptItemRenderValue, type ScriptItemValue,
 } from "../../scripts/scriptItemValues";
@@ -136,6 +136,42 @@ interface ProjectGraphics {
 }
 
 const projectGraphicPrefix = "GraphicCollection.";
+
+// Keep in sync with GraphicsIndex.ResolveKeys and the decision table in docs/architecture.md.
+function resolveProjectGraphics(index: RenderBundleSource["graphics"]): ProjectGraphics {
+  const matches = new Map<string, GraphicsIndexEntry>();
+  const issues = new Map<string, string>();
+  for (const entry of index?.graphics ?? []) {
+    const key = entry.name ?? `graphic-${entry.id}`;
+    if (issues.has(key)) continue;
+    if (matches.has(key)) {
+      matches.delete(key);
+      issues.set(key, `${projectGraphicPrefix}${key} identifies more than one graphic in this bundle.`);
+    } else {
+      matches.set(key, entry);
+    }
+  }
+  const exclusions = new Set([
+    "invalid-graphic", "unsupported-graphic", "unsupported-image-locale", "graphic-reference-unreadable",
+  ]);
+  for (const { code, name, id, message } of index?.diagnostics ?? []) {
+    if (name === undefined) continue;
+    const entry = matches.get(name);
+    const blocked = code === "graphic-name-conflict"
+      ? entry?.name == null || id === undefined || id === entry.id
+      : exclusions.has(code) && id !== undefined;
+    if (blocked && !issues.has(name)) {
+      matches.delete(name);
+      const reference = projectGraphicPrefix + name;
+      issues.set(name, message.includes(reference) ? message : `${reference}: ${message}`);
+    }
+  }
+  for (const { name, message } of index?.diagnostics ?? []) {
+    if (name !== undefined && !issues.has(name)) issues.set(name, message);
+  }
+  const paths = new Map([...matches].map(([key, entry]) => [key, entry.file]));
+  return { paths, issues };
+}
 
 function isRelativePath(path: string): boolean {
   return (
@@ -981,21 +1017,7 @@ export function normalizeBundle(
 ): RenderModel {
   const { languages } = bundle.manifest;
   const hasEntry = (path: string) => bundle.entries?.has(path) ?? false;
-  const paths = new Map<string, string>();
-  const issues = new Map<string, string>();
-  for (const { id, name, file } of bundle.graphics?.graphics ?? []) {
-    const key = name ?? `graphic-${id}`;
-    if (issues.has(key)) continue;
-    if (paths.has(key)) {
-      paths.delete(key);
-      issues.set(key, `${projectGraphicPrefix}${key} identifies more than one graphic in this bundle.`);
-    } else {
-      paths.set(key, file);
-    }
-  }
-  for (const { name, message } of bundle.graphics?.diagnostics ?? []) {
-    if (name !== undefined && !issues.has(name)) issues.set(name, message);
-  }
+  const projectGraphics = resolveProjectGraphics(bundle.graphics);
   const screens = bundle.screens.map((screen) =>
     normalizeScreen(
       screen,
@@ -1003,7 +1025,7 @@ export function normalizeBundle(
       bundle.screenLibraries?.get(screen.sourcePath),
       hasEntry,
       resolveProperties,
-      { paths, issues },
+      projectGraphics,
     ),
   );
   const faceplates = new Map(
@@ -1016,7 +1038,7 @@ export function normalizeBundle(
         languages,
         hasEntry,
         resolveProperties,
-        { paths, issues },
+        projectGraphics,
         faceplate.reference.children,
         faceplate.reference.listRemappings,
       ),

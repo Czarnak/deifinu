@@ -78,7 +78,7 @@ def element_group(collection, id, name):
     return words(collection, 1, id, 0) + string(name) + b"\0" + words(0)
 
 
-def identification():
+def identification(image_id=7, image_name="Marker"):
     objects = table(
         object_row(7, 3, "Overview"),
         object_row(8, 82, "GraphicCollection"),
@@ -87,7 +87,7 @@ def identification():
         object_row(19, 7, "Outer_V_2_0"),
     )
     elements = table(
-        element_group(8, 7, "Marker"),
+        element_group(8, image_id, image_name),
         element_group(473, 12, "Mode"),
         element_group(453, 18, "Signals"),
     )
@@ -97,9 +97,10 @@ def identification():
     )
 
 
-def image_library():
-    image = words(7, 5, 0, 0) + b"\x15" + frame(PNG)
-    images = Catalog(517, 127, 0x03180014, table(image), words(0x00086B03))
+def image_library(*entries):
+    rows = (words(id, format_code, 0, 0) + b"\x15" + frame(data)
+            for id, format_code, data in entries)
+    images = Catalog(517, 127, 0x03180014, table(*rows), words(0x00086B03))
     return rdf(Catalog(512, 8, 0, children=(images,)))
 
 
@@ -170,7 +171,7 @@ def main():
         "general/textListLibrary.rdf": rdf(framed_record_catalog(514, 473, list_row(12, 2, 42))),
         "general/textLibrary_2_1033.rdf": rdf(Catalog(512, 2, 0, children=(texts,))),
         "graphics/graphicListLibrary.rdf": rdf(framed_record_catalog(521, 453, list_row(18, 8, 7))),
-        "graphics/imageLibrary_127.rdf": image_library(),
+        "graphics/imageLibrary_127.rdf": image_library((7, 5, PNG)),
         "faceplates/faceplate_17.rdf": faceplate(17, "Outer_V_1_0", 18),
         "faceplates/faceplate_18.rdf": faceplate(18, "Inner_V_1_1"),
         "faceplates/faceplate_19.rdf": faceplate(19, "Outer_V_2_0", 18, string_code=True),
@@ -179,6 +180,18 @@ def main():
         target = SAVED / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
+
+    identity = ROOT / "graphic-identity"
+    identity.mkdir(exist_ok=True)
+    named = b'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="1"/>'
+    neighbor = b'<svg xmlns="http://www.w3.org/2000/svg" width="11" height="1"/>'
+    (identity / "ChromIdentification.rdf").write_bytes(identification(9, "graphic-7"))
+    (identity / "excluded.rdf").write_bytes(
+        image_library((7, 5, PNG), (9, 99, named), (11, 6, neighbor))
+    )
+    (identity / "available.rdf").write_bytes(
+        image_library((9, 6, named), (8, 5, PNG), (11, 6, neighbor))
+    )
 
 
 if __name__ == "__main__":

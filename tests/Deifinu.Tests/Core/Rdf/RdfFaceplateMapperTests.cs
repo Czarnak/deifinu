@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Deifinu.Core.Graphics;
 using Deifinu.Core.Rdf;
 using Deifinu.Rdf;
 using Xunit;
@@ -163,6 +164,28 @@ public sealed class RdfFaceplateMapperTests
         );
 
         Assert.Contains("graphic or localized text", Assert.Single(issues), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void QualifiedImageIdsCannotBeReplacedByAliases()
+    {
+        var image = new GraphicsIndexEntry(null, 7, "graphics/graphic-7.svg", "svg", 1, 1, 1, "digest");
+        var index = new GraphicsIndex(
+            new("compiled", null, null, null),
+            [image],
+            [new("unsupported-image-locale", "Excluded.", 9, "graphic-7")]
+        );
+        var resources = new NativeRdfFaceplateResources(
+            new(index, [(image, new byte[] { 7 })], new(1, 0, 1, 1, 1)),
+            new("Synthetic", null, null, GraphicCollectionId: 5)
+        );
+        var issues = new HashSet<string>();
+        resources.Map(WithProperty(242, new(7, 3, 5, 9, null)), issues, _ => null, default);
+        Assert.Contains("graphic or localized text", Assert.Single(issues), StringComparison.Ordinal);
+        issues.Clear();
+        var correct = resources.Map(WithProperty(242, new(7, 3, 5, 7, null)), issues, _ => null, default);
+        Assert.Empty(issues);
+        Assert.Contains(correct.Files, file => file.RelativePath == "graphics/graphic_7.svg");
     }
 
     [Theory]
