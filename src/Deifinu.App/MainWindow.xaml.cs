@@ -142,6 +142,10 @@ public partial class MainWindow : Window
             {
                 ShowLiveWarning(DesktopText.Get("LiveOperationBusy"));
             }
+            else if (blocker == HostRestartBlocker.HostOperation)
+            {
+                ShowLiveWarning(DesktopText.Get("DesktopWorkspaceOperationBusy"));
+            }
         };
         Closed += (_, _) =>
         {
@@ -408,8 +412,12 @@ public partial class MainWindow : Window
             {
                 MessageBox.Show(
                     this,
-                    DesktopText.Get(blocker == HostRestartBlocker.EditorUnsaved
-                        ? "EditorReloadUnsaved" : "LiveOperationBusy"),
+                    DesktopText.Get(blocker switch
+                    {
+                        HostRestartBlocker.EditorUnsaved => "EditorReloadUnsaved",
+                        HostRestartBlocker.HostOperation => "DesktopWorkspaceOperationBusy",
+                        _ => "LiveOperationBusy",
+                    }),
                     Title,
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning

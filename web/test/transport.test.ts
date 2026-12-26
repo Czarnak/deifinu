@@ -108,6 +108,39 @@ describe("WebView2Transport", () => {
     expect(listener).not.toHaveBeenCalled();
   });
 
+  it("keeps live batch listeners independent of concurrent result acknowledgements", async () => {
+    vi.useFakeTimers();
+    const notice = "host.editor.liveBatch";
+    const reply = "host.editor.liveLinkResult";
+    const first = vi.fn();
+    const second = vi.fn();
+    const unsubscribe = transport.subscribe(notice, first);
+    transport.subscribe(notice, second);
+    const batch = { id: "req-2", sessionId: "editor" };
+    const next = { id: "req-1", sessionId: "editor" };
+    const a = transport.request(reply, { ...batch, result: { ok: true } });
+    const b = transport.request(reply, { ...next, result: { ok: false } });
+    const expired = transport.request(reply, { id: "previous" }, { timeoutMs: 10 });
+
+    webview.emit({ method: notice, params: batch });
+    webview.emit({ id: "stale", ok: true, result: "ignored" });
+    webview.emit({ id: "req-2", ok: true, result: { accepted: false } });
+    webview.emit({ id: "req-2", ok: false, error: { code: "duplicate" } });
+    await expect(b).resolves.toEqual({ accepted: false });
+
+    unsubscribe();
+    webview.emit(JSON.stringify({ method: notice, params: next }));
+    expect(first).toHaveBeenCalledExactlyOnceWith(batch);
+    expect(second.mock.calls).toEqual([[batch], [next]]);
+    const timedOut = expect(expired).rejects.toMatchObject({ code: "timeout" });
+    await vi.advanceTimersByTimeAsync(10);
+    await timedOut;
+    webview.emit({ id: "req-3", ok: true, result: "too late" });
+    webview.emit({ id: "req-1", ok: true, result: { accepted: true } });
+    await expect(a).resolves.toEqual({ accepted: true });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("passes params through", () => {
     // Never answered: dispose() rejects it after the test.
     transport.request("demo.echo", { value: 1 }).catch(() => undefined);
