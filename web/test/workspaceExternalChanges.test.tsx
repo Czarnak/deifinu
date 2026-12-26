@@ -6,10 +6,10 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
-import type { ProjectGlobalScripts } from "../src/components/ProjectGlobalScripts";
 import type { ProjectScreenEditor } from "../src/components/ProjectScreenEditor";
 import { ProjectWorkspace } from "../src/components/ProjectWorkspace";
 import { pickNativeProject } from "../src/editor/nativeProject";
+import { planProjectGlobalScriptEdit } from "../src/editor/projectContentEdits";
 import { projectEntries, projectVersion } from "../src/editor/projectFiles";
 import * as recovery from "../src/editor/projectRecovery";
 import * as storage from "../src/editor/projectStorage";
@@ -19,7 +19,7 @@ import type { Bundle } from "../src/generated/types";
 import { folderFixture, source, sourceFile, sourcePath, viewPath } from "./projectFolderFixture";
 
 // Drive the real workspace, screen planner, preview, review form and persistence adapters.
-// Only the child panels that initiate an edit are replaced by small command buttons.
+// Only the screen editor is replaced by buttons that issue the corresponding commands.
 vi.mock("../src/components/ProjectScreenEditor", () => ({
   ProjectScreenEditor({ bundle, onEdit }: ComponentProps<typeof ProjectScreenEditor>) {
     const screen = bundle.screens[0]!;
@@ -27,14 +27,8 @@ vi.mock("../src/components/ProjectScreenEditor", () => ({
     return <>
       <output>{items.map(item => item.name + "=" + item.geometry?.x).join(", ")}</output>
       <button onClick={() => onEdit({ screen, viewPath }, [{ op: "renameItem", item: "A", name: "X" }])}>Rename A</button>
+      <button onClick={() => onEdit({ screen, viewPath }, [{ op: "moveItem", item: "B", left: 37 }])}>Move B</button>
     </>;
-  },
-}));
-vi.mock("../src/components/ProjectGlobalScripts", () => ({
-  ProjectGlobalScripts({ onApply }: ComponentProps<typeof ProjectGlobalScripts>) {
-    return <button onClick={() => onApply({
-      op: "createGlobalScript", directory: "source/Scripts", name: "Probe", source: "export function read() {}",
-    }, vi.fn())}>Create script</button>;
   },
 }));
 
@@ -88,6 +82,7 @@ describe("ProjectWorkspace concurrent edits", () => {
     vi.stubGlobal("crypto", webcrypto);
     vi.stubGlobal("File", File);
     vi.stubGlobal("Blob", Blob);
+    vi.stubGlobal("ShadowRoot", undefined);
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     vi.spyOn(recovery, "directoryRecoveryKey").mockResolvedValue("test");
@@ -96,10 +91,13 @@ describe("ProjectWorkspace concurrent edits", () => {
     vi.spyOn(recovery, "writeProjectRecovery").mockImplementation((_key, data) =>
       Promise.resolve({ ...data, id: crypto.randomUUID() }));
     const blank = await storage.createBrowserProject("Demo");
-    const disk = new Map(await Promise.all(projectEntries(blank).map(async entry => [entry.path, await entry.read()] as const)));
+    const { edits } = await planProjectGlobalScriptEdit(projectEntries(blank), {
+      op: "createGlobalScript", directory: "source/Scripts", name: "Probe", source: "export function read() {}",
+    });
+    const disk = new Map(await Promise.all(projectEntries(blank, edits).map(async entry => [entry.path, await entry.read()] as const)));
     const manifest = JSON.parse(disk.get("bundle.json")!) as Bundle;
     manifest.contents.screens = [viewPath];
-    manifest.contents.sources = [sourceFile, modulePath];
+    manifest.contents.sources = [...manifest.contents.sources ?? [], sourceFile, modulePath];
     disk.set("bundle.json", JSON.stringify(manifest));
     folder = folderFixture(disk);
     writePackage("A");
@@ -144,15 +142,17 @@ describe("ProjectWorkspace concurrent edits", () => {
     throw new Error("Workspace remained busy: " + host.textContent);
   }
 
-  async function open(mode: "desktop" | "web") {
+  async function open(mode: "desktop" | "web", moveFirst = false) {
     act(() => root.render(<ProjectWorkspace transport={{ mode, request }} onBack={vi.fn()} />));
     await click(mode === "web" ? "Open project for in-place saving" : "Open project");
+    if (moveFirst) await click("Move B");
     await click("Rename A");
-    expect(host.textContent).toContain("X=11, B=21");
+    expect(host.textContent).toContain(moveFirst ? "X=11, B=37" : "X=11, B=21");
   }
 
-  async function review(mode: "desktop" | "web") {
+  async function review(mode: "desktop" | "web", staleView = false) {
     writePackage("Y");
+    if (staleView) folder.onDisk.set(viewPath, packageFiles("A")[viewPath]);
     if (mode === "desktop") {
       await act(async () => { await vi.advanceTimersByTimeAsync(750); });
       await settle();
@@ -160,7 +160,8 @@ describe("ProjectWorkspace concurrent edits", () => {
     } else {
       // Browser folder refresh happens on a script operation. Ordinary Save only checks for stale files.
       await click("Global scripts");
-      await click("Create script");
+      host.querySelector<HTMLInputElement>('input[name="to"]')!.value = "changed";
+      await click("Rename function");
     }
     expect(host.textContent).toContain("Resolve changes on disk");
     expect(host.textContent).toContain("discards all disk edits");
@@ -192,11 +193,53 @@ describe("ProjectWorkspace concurrent edits", () => {
       expect(host.textContent).toContain(`${name}=11, B=21`);
       await click("Save project");
       expect(host.textContent).toContain("Project saved.");
-      if (choice === "external") expect(button("Undo").disabled).toBe(true);
+      expect(button("Undo").disabled).toBe(true);
       const reopened = (await (mode === "web" ? storage.pickBrowserProject() : pickNativeProject({ mode, request })))!;
       for (const [path, value] of Object.entries(packageFiles(name))) {
         expect(Buffer.from(await reopened.files.find(file => file.path === path)!.readBytes())).toEqual(Buffer.from(value));
       }
+    });
+
+    it.each(["before", "after"])("can undo the later B edit %s Save but stops at the rejected rename", async when => {
+      await open(mode);
+      await click("Move B");
+      await review(mode);
+      await choose("local");
+      if (mode === "web") await click("Edit screens");
+      expect(host.textContent).toContain("X=11, B=37");
+      if (when === "after") await click("Save project");
+      expect(button("Undo").disabled).toBe(false);
+      await click("Undo");
+      expect(host.textContent).toContain("X=11, B=21");
+      expect(button("Undo").disabled).toBe(true);
+      await click("Save project");
+      expect(button("Undo").disabled).toBe(true);
+      expect(folder.onDisk.get(sourceFile)).toBe(packageFiles("X")[sourceFile]);
+      expect(folder.onDisk.get(modulePath)).toBe(initialScript);
+    });
+
+    it("does not revive an earlier B edit after discarding the local package", async () => {
+      await open(mode, true);
+      await review(mode);
+      await choose("external");
+      if (mode === "web") await click("Edit screens");
+      expect(host.textContent).toContain("Y=11, B=21");
+      expect(button("Undo").disabled).toBe(true);
+      await click("Save project");
+      expect(button("Undo").disabled).toBe(true);
+      expect(folder.onDisk.get(sourceFile)).toBe(packageFiles("Y")[sourceFile]);
+    });
+
+    it("cannot undo just the repaired disk view back to a rejected name", async () => {
+      await open(mode);
+      await review(mode, true);
+      await choose("external");
+      if (mode === "web") await click("Edit screens");
+      expect(host.textContent).toContain("Y=11, B=21");
+      expect(button("Undo").disabled).toBe(true);
+      await click("Save project");
+      expect(button("Undo").disabled).toBe(true);
+      expect(folder.onDisk.get(viewPath)).toBe(packageFiles("Y")[viewPath]);
     });
   });
 

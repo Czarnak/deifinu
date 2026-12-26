@@ -13,7 +13,7 @@ import { entry, StructuralYaml, type Span } from "./structuralYaml";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 type Choice = "local" | "external";
-type Conflict = { id: string; label: string; scope?: "package" };
+type Conflict = { id: string; label: string; scope?: "package"; views?: string[] };
 type FileIndex = ReadonlyMap<string, ProjectFile>;
 type Overlay = ReadonlyMap<string, Bytes | null>;
 
@@ -27,7 +27,7 @@ export function externalProjectItemId(sourcePath: string, itemPath: readonly str
 interface MergeContext {
   external: Set<string>;
   conflicts: Map<string, Conflict>;
-  choose(id: string, label: string, scope?: Conflict["scope"]): Choice;
+  choose(id: string, label: string, views?: string[]): Choice;
 }
 
 interface Chunk {
@@ -341,6 +341,29 @@ function fileChanged(base: FileIndex, latest: FileIndex, path: string): boolean 
   return base.get(path)?.version !== latest.get(path)?.version;
 }
 
+/** A historical state can merge cleanly precisely because it predates the conflict.
+ * Only retain an inverse within a chosen package if it restores the original local
+ * edit on the same objects, without switching the package or changing companions. */
+export function preservesReviewedPackages(
+  conflicts: readonly Conflict[], choices: ReadonlyMap<string, Choice>, current: readonly ProjectChange[],
+  original: readonly ProjectChange[], inverse: readonly ProjectChange[],
+): boolean {
+  for (const { id, views } of conflicts) {
+    if (!views) continue;
+    const affected = inverse.filter(({ path }) => screenFile(path)?.toLowerCase() === id.toLowerCase());
+    if (!affected.length && !inverse.some(({ path }) => views.includes(path))) continue;
+    const restored = affected.find(({ path }) => path === id)?.bytes;
+    if (choices.get(id) !== "local" || affected.length !== 1 || !restored) return false;
+    const prior = original.find(({ path }) => path === id);
+    const edited = current.find(({ path }) => path === id)?.bytes;
+    if (!prior || !bytesEqual(prior.bytes, restored) || !edited) return false;
+    const from = sourceTree(decoder.decode(edited), id);
+    const to = sourceTree(decoder.decode(restored), id);
+    if (!from || !to || !jsonEqual(from.structure, to.structure)) return false;
+  }
+  return true;
+}
+
 /** Rebase whole local object edits onto a coherent newer disk snapshot. Choices are scoped to this snapshot pair. */
 export async function rebaseProjectChanges(base: ProjectSnapshot, latest: ProjectSnapshot,
   local: readonly ProjectChange[], resolutions: ReadonlyMap<string, Choice> = new Map()): Promise<{
@@ -361,10 +384,10 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
 
   const context: MergeContext = {
     external: new Set(remotePaths), conflicts: new Map(),
-    choose(id, label, scope) {
+    choose(id, label, views) {
       const choice = resolutions.get(id);
       if (choice) return choice;
-      context.conflicts.set(id, { id, label, ...(scope && { scope }) });
+      context.conflicts.set(id, { id, label, ...(views && { scope: "package", views }) });
       return "external";
     },
   };
@@ -408,7 +431,8 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
       const identical = await Promise.all(incomingPaths.map(async (path) => bytesEqual(ours.get(path)!, await read(after, path))));
       if (identical.every(Boolean)) continue;
     }
-    const packageConflict = () => context.choose(source, `${sourcePath} · screen and associated files`, "package");
+    const packageConflict = () => context.choose(source, `${sourcePath} · screen and associated files`,
+      [...new Set([baseView, ourView, otherView].flatMap((view) => view ? [view.path] : []))]);
     let mergeFailed = lifecycle || changedLocalCompanions && changedExternalCompanions ||
       changedLocalCompanions && !localPaths.includes(source) || changedExternalCompanions && !incomingPaths.includes(source);
 

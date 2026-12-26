@@ -5,7 +5,7 @@ import { createNativeProject, pickNativeProject } from "../editor/nativeProject"
 import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
 import type { InternalTagOperation } from "../editor/internalTagEdits";
 import { planProjectGlobalScriptEdit, planProjectInternalTagEdit } from "../editor/projectContentEdits";
-import { rebaseProjectChanges } from "../editor/projectExternalChanges";
+import { preservesReviewedPackages, rebaseProjectChanges } from "../editor/projectExternalChanges";
 import { planLiveProjectEdit } from "../editor/projectLiveEdits";
 import {
   invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, sameProjectFiles,
@@ -112,6 +112,8 @@ async function rebaseUndo(current: OpenProject, next: ProjectSnapshot, rebased: 
         && bytes.every((value, index) => value === currentBytes[index]))) continue;
       inverse.push({ path, bytes });
     }
+    if (choices && current.review &&
+        !preservesReviewedPackages(current.review.conflicts, choices, after, entry.changes, inverse)) break;
     if (inverse.length) history.unshift({ changes: inverse, selected: entry.selected });
     after = previous.changes;
   }
