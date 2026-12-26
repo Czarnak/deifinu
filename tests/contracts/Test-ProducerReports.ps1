@@ -22,7 +22,7 @@ function Assert-ProducerResults {
         if ($name -isnot [string] -or -not $remaining.Remove($name)) {
             throw "$Suite producer result is unexpected or repeated: '$name'."
         }
-        if ($status -isnot [string] -or $status -cne $Passed) {
+        if (-not [object]::Equals($status, $Passed)) {
             throw "$Suite producer case '$name' did not pass ($status)."
         }
     }
@@ -32,8 +32,16 @@ function Assert-ProducerResults {
 
 [xml]$native = Get-Content -LiteralPath $NativeReport -Raw
 $web = Get-Content -LiteralPath $WebReport -Raw | ConvertFrom-Json
-if ($native.TestRun.ResultSummary.outcome -cne 'Completed') { throw 'Native producer run did not complete successfully.' }
-if ($web.success -isnot [bool] -or -not $web.success -or $web.testResults.Count -ne 1 -or
-    $web.testResults[0].status -cne 'passed') { throw 'Web producer run did not pass its dedicated suite.' }
-Assert-ProducerResults Native @($native.TestRun.Results.UnitTestResult) testName outcome Passed
+if (-not [object]::Equals($native.TestRun.ResultSummary.outcome, 'Completed')) {
+    throw 'Native producer run did not complete successfully.'
+}
+$results = $native.TestRun.Results
+if ($results.SelectSingleNode('./*[local-name()!="UnitTestResult"] | .//*[local-name()="InnerResults"]')) {
+    throw 'Expected a flat list of native producer test results.'
+}
+if (-not [object]::Equals($web.success, $true) -or $web.testResults -isnot [array] -or
+    $web.testResults.Count -ne 1 -or -not [object]::Equals($web.testResults[0].status, 'passed')) {
+    throw 'Web producer run did not pass its dedicated suite.'
+}
+Assert-ProducerResults Native @($results.UnitTestResult) testName outcome Passed
 Assert-ProducerResults Web @($web.testResults[0].assertionResults) title status passed

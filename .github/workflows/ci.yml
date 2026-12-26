@@ -118,10 +118,7 @@ jobs:
 
       - name: Require each producer contract to pass exactly once
         shell: pwsh
-        run: |
-          ./tests/contracts/Test-ProducerReports.ps1 `
-            -NativeReport (Join-Path $env:RUNNER_TEMP 'native-desktop-producer.trx') `
-            -WebReport (Join-Path $env:RUNNER_TEMP 'producer-contract.json')
+        run: ./tests/contracts/Test-ProducerReportChecks.ps1 -ReportDirectory $env:RUNNER_TEMP
 
       - name: Upload test results
         if: always()
