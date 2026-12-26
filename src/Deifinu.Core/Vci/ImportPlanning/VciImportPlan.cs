@@ -231,12 +231,13 @@ public sealed record VciImportPlan(
 )
 {
     public bool CanApprove =>
-        Diagnostics.Count == 0
+        Diagnostics is { Count: 0 }
+        && Screens is not null
         && (Screens.Count > 0 || Assets is { Count: > 0 })
         && Screens.All(screen =>
-            screen.Action is VciImportScreenAction.Create or VciImportScreenAction.Replace
+            screen is { Diagnostics.Count: 0, Action: VciImportScreenAction.Create or VciImportScreenAction.Replace }
         )
         && (Assets?.All(asset =>
-                asset.Action is VciImportScreenAction.Create or VciImportScreenAction.Replace
+                asset is { Diagnostics.Count: 0, Action: VciImportScreenAction.Create or VciImportScreenAction.Replace }
             ) ?? true);
 }

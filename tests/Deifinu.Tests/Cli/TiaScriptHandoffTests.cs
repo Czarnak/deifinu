@@ -108,6 +108,73 @@ public sealed class TiaScriptHandoffTests : IDisposable
             EditorImportPlanSession.Approve(review, new HashSet<string> { MetadataPath }, handoff + "-changed"));
     }
 
+    [Fact]
+    public void MixedReviewReopensButNeedsBothChoicesAndFreshInputsToPublish()
+    {
+        var export = _root.CreateSubdirectory("export").FullName;
+        Write(export, MetadataPath, Metadata);
+        Write(export, ModulePath, Original);
+        var project = CreateProject(export);
+        var changed = Screen.Replace("Width: 320", "Width: 400", StringComparison.Ordinal);
+        Write(Path.Combine(project, "source"), ScreenPath, changed);
+        Write(Path.Combine(project, "source"), ModulePath, Edited);
+        var session = EditorImportPlanSession.Read(new(project, export, Device, []));
+        var path = Path.Combine(_root.FullName, "review.json");
+        session.WritePlanFile(path);
+        var review = EditorImportPlanSession.Refresh(EditorImportPlanSession.ReadDocument(path)).Document;
+        Assert.False(review.Review.CanApprove);
+        Assert.Equal("screen_replace_required", Assert.Single(Assert.Single(review.Review.Screens).Diagnostics).Code);
+        Assert.Equal("asset_replace_required", Assert.Single(Assert.Single(review.Review.Assets!).Diagnostics).Code);
+        var handoff = Path.Combine(_root.FullName, "handoff");
+        foreach (var choice in new[] { ScreenPath, MetadataPath })
+        {
+            Assert.Throws<InvalidDataException>(() =>
+                EditorImportPlanSession.Approve(review, new HashSet<string> { choice }, handoff));
+            Assert.False(Directory.Exists(handoff));
+        }
+        var both = new HashSet<string> { ScreenPath, MetadataPath };
+        Write(export, ModulePath, Original + "// changed");
+        Assert.Throws<InvalidDataException>(() => EditorImportPlanSession.Approve(review, both, handoff));
+        Assert.False(Directory.Exists(handoff));
+        Write(export, ModulePath, Original);
+        EditorImportPlanSession.Approve(review, both, handoff);
+
+        var fresh = _root.CreateSubdirectory("fresh").FullName;
+        Write(fresh, MetadataPath, Metadata);
+        Write(fresh, ModulePath, Edited);
+        Write(fresh, ScreenPath, changed);
+        using var success = RunVerify(handoff, fresh, 0);
+        var data = success.RootElement.GetProperty("data");
+        Assert.True(data.GetProperty("assets")[0].GetProperty("equal").GetBoolean());
+        Assert.True(data.GetProperty("screens")[0].GetProperty("equal").GetBoolean());
+
+        var planPath = Path.Combine(handoff, "plan.json");
+        var original = File.ReadAllText(planPath);
+        foreach (var mutation in new Action<JsonNode>[]
+        {
+            plan => plan["assets"]!.AsArray().Add(plan["assets"]![0]!.DeepClone()),
+            plan => plan["assets"]![0]!["edited"]!["files"]![0] = null,
+            plan => plan["assets"]![0]!["changes"] = new JsonArray((JsonNode?)null),
+            plan => plan["assets"]![0]!["action"] = "create",
+            plan => plan["assets"]![0]!["baseline"] = null,
+            plan =>
+            {
+                var asset = plan["assets"]![0]!;
+                asset["target"] = asset["edited"]!.DeepClone();
+                asset["baseline"] = asset["edited"]!.DeepClone();
+            },
+        })
+        {
+            var plan = JsonNode.Parse(original)!;
+            mutation(plan);
+            File.WriteAllText(planPath, plan.ToJsonString());
+            using var failure = RunVerify(handoff, fresh, 1);
+            var issue = Assert.Single(failure.RootElement.GetProperty("diagnostics").EnumerateArray());
+            Assert.Equal("tia_verify_failed", issue.GetProperty("code").GetString());
+            Assert.Equal(Edited, File.ReadAllText(Path.Combine(fresh, ModulePath)));
+        }
+    }
+
     private string CreateProject(string export)
     {
         Write(export, ScreenPath, Screen);

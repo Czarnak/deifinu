@@ -1,8 +1,8 @@
-import { parse, type Node } from "acorn";
 import { isMap, isScalar, isSeq, type YAMLMap } from "yaml";
 import { parseColor } from "../render/normalize/values";
 import { identity, localGeometry, rotate, screenGeometry } from "./projection/geometry";
 import { decimal, mappingAt, parseSimaticMapping, scalar, scalarAt } from "./projection/yaml";
+import { BoundHandler, ScriptBindings } from "./verifyScriptBindings";
 
 export interface ScreenVerificationFiles {
   source: string;
@@ -33,7 +33,7 @@ export interface ScreenVerificationResult {
 type Side = "expected" | "actual";
 type Kind = "property" | "binding" | "event";
 type Atom = string | number | boolean | null;
-type Value = Atom | Value[] | Map<string, Value> | Localized;
+type Value = Atom | Value[] | Map<string, Value> | Localized | BoundHandler;
 
 class Localized {
   constructor(readonly kind: "text" | "font", readonly defaultLanguage: string | undefined,
@@ -50,12 +50,6 @@ interface Owner {
   events: Map<string, Value>;
   bounds: ReturnType<typeof localGeometry>;
   children: string[];
-}
-
-interface Module {
-  body: Node[];
-  functions: Map<string, Node>;
-  linked: Set<Node>;
 }
 
 const moduleFields = [["VirtualEventModule", "eventModule"], ["VirtualTriggerModule", "triggerModule"]] as const;
@@ -80,21 +74,6 @@ function entries(map: YAMLMap | undefined): [string, unknown][] {
   });
 }
 
-function scriptShape(value: unknown, handler?: Node): string | undefined {
-  try {
-    return JSON.stringify(value, function (key, part: unknown) {
-      // Template elements retain their raw spelling because a tagged template can observe it.
-      const { type } = this as { type?: string };
-      if (type !== undefined && (key === "start" || key === "end" || (type === "Literal" && key === "raw"))) return undefined;
-      if (this === handler && key === "id") return undefined;
-      return typeof part === "bigint" ? { bigint: String(part) } : part;
-    });
-  } catch (error) {
-    if (!(error instanceof RangeError)) throw error;
-    return undefined;
-  }
-}
-
 function omittedLayer(owner: Owner): boolean {
   return owner.kind === "layer" && /^Layer_\d+$/u.test(owner.name) && owner.type === "HmiLayerPart" &&
     owner.properties.size === 0 && owner.bindings.size === 0 && owner.events.size === 0;
@@ -102,7 +81,7 @@ function omittedLayer(owner: Owner): boolean {
 
 function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: ScreenVerificationDifference[]) {
   const owners = new Map<string, Owner>();
-  const modules = new Map<string, Module>();
+  const modules = new Map<string, ScriptBindings>();
   function invalid(path: string, message: string) {
     diagnostics.push({ code: `${side}_verification_unavailable`, path, message });
   }
@@ -159,11 +138,7 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
       continue;
     }
     try {
-      const body = parse(source, { ecmaVersion: "latest", sourceType: "module" }).body;
-      const functions = body.flatMap((statement): [string, Node][] =>
-        statement.type === "ExportNamedDeclaration" && statement.declaration?.type === "FunctionDeclaration" && statement.declaration.id
-          ? [[statement.declaration.id.name, statement]] : []);
-      modules.set(moduleName, { body, functions: new Map(functions), linked: new Set() });
+      modules.set(moduleName, new ScriptBindings(moduleName, source));
     } catch (error) {
       if (!(error instanceof SyntaxError) && !(error instanceof RangeError)) throw error;
       invalid(moduleName, `The ${moduleName} companion cannot be parsed as JavaScript.`);
@@ -184,6 +159,22 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
   }
 
   function normalized(node: unknown, field: string, path: string, parents: ReadonlySet<string> = new Set(), dataType?: string): Value {
+    if (field === "Script") {
+      const script = scalar(node);
+      if (!script?.trim() || /^(?:null|~)$/iu.test(script)) {
+        invalid(path, "Expected a script function reference.");
+        return null;
+      }
+      const match = /^(VirtualEventModule|VirtualTriggerModule)\.(.+)$/u.exec(script);
+      if (match) {
+        const handler = modules.get(match[1]!)?.bind(match[2]!, path);
+        if (!handler) invalid(path, `Cannot uniquely resolve the declared script function ${script}.`);
+        return handler ?? script;
+      }
+      if (/^Virtual(?:Event|Trigger)Module\b/u.test(script.trim()))
+        invalid(path, "The virtual module reference must name an exported function.");
+      return script;
+    }
     if (isMap(node)) {
       const type = scalarAt(node, "DataType");
       return new Map(entries(node).map(([key, child]) => [key, normalized(child, key, `${path}.${key}`, parents, type)]));
@@ -204,20 +195,6 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
       }
       return normalized(converter, field, path, new Set([...parents, value]));
     }
-    const scriptMatch = field === "Script" ? /^(VirtualEventModule|VirtualTriggerModule)\.(.+)$/u.exec(value) : null;
-    if (scriptMatch) {
-      const module = modules.get(scriptMatch[1]!);
-      const fn = module?.functions.get(scriptMatch[2]!);
-      if (!module || !fn) {
-        invalid(path, `Cannot resolve the declared script function ${value}.`);
-        return value;
-      }
-      module.linked.add(fn);
-      const declaration = (fn as Node & { declaration: Node }).declaration;
-      const shape = scriptShape(declaration, declaration);
-      if (shape === undefined) invalid(path, "The script function is too deeply nested to compare.");
-      return shape ?? value;
-    }
     if (field.endsWith("Color") || (field === "Value" && dataType === "Color")) return parseColor(value) ?? value;
     if (numbers.has(field)) return decimal(value) ?? value;
     if (booleans.has(field) && /^(?:true|false)$/iu.test(value)) return value.toLowerCase() === "true";
@@ -226,9 +203,14 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
 
   function definitions(map: YAMLMap | undefined, field: string, path: string): Map<string, Value> {
     const grouped = new Map<string, Value[]>();
+    const scripted = new Set<string>();
     for (const [key, raw] of entries(map)) {
       const label = isMap(raw) ? scalarAt(raw, field) ?? key : key;
       const values = grouped.get(label) ?? [];
+      if (isMap(raw) && raw.has("Script")) scripted.add(label);
+      if (values.length && scripted.has(label)) {
+        invalid(`${path}.${label}`, "The same binding has multiple definitions involving a script.");
+      }
       values.push(normalized(raw, key, `${path}.${label}`));
       grouped.set(label, values);
     }
@@ -260,7 +242,7 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
         const value = normalized(declaration, key, `${path}.ScriptModules.${key}`);
         if (value instanceof Map && moduleFields.some(([known]) => known === key)) {
           // TIA can materialize a trigger module with no statements when importing an event handler.
-          if (key === "VirtualTriggerModule" && modules.get(key)?.body.length === 0 && value.size === 2 &&
+          if (key === "VirtualTriggerModule" && modules.get(key)?.empty && value.size === 2 &&
               value.get("ObjectType") === "HmiScriptModule" && value.get("ScriptFile") === moduleFilename(key)) continue;
           // The filename is checked above. Compare a materialized module's content below.
           value.delete("ScriptFile");
@@ -297,16 +279,16 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
   }
 
   traverse(name, screen, "screen", "Screen");
-  const moduleContext = new Map([...modules].flatMap(([key, module]) => {
-    const residual = module.body.filter((statement) => !module.linked.has(statement));
-    if (!residual.length) return [];
-    const shape = scriptShape(residual);
-    if (shape === undefined) {
+  const moduleContext = new Map<string, string>();
+  for (const [key, module] of modules) {
+    try {
+      const shape = module.compareContext();
+      if (shape !== undefined) moduleContext.set(key, shape);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
       invalid(key, "The module is too deeply nested to compare.");
-      return [];
     }
-    return [[key, shape] as const];
-  }));
+  }
   return { name, owners, moduleContext };
 }
 
@@ -315,6 +297,7 @@ function union<T>(left: Map<string, T>, right: Map<string, T>): string[] {
 }
 
 function printable(value: Value | undefined): unknown {
+  if (value instanceof BoundHandler) return value.binding;
   if (value instanceof Map) return Object.fromEntries([...value.keys()].sort().map((key) => [key, printable(value.get(key))]));
   if (value instanceof Localized) return { defaultLanguage: value.defaultLanguage, values: printable(value.values) };
   if (Array.isArray(value)) return value.map(printable);
@@ -323,6 +306,13 @@ function printable(value: Value | undefined): unknown {
 
 function differenceType(before: unknown, after: unknown): "missing" | "added" | "changed" {
   return after === undefined ? "missing" : before === undefined ? "added" : "changed";
+}
+
+/** Preflight the expected package before an import, without fabricating a readback. */
+export function validateExpectedScreen(expected: ScreenVerificationFiles): ScreenVerificationResult {
+  const differences: ScreenVerificationDifference[] = [];
+  const screen = canonical(expected, "expected", differences)?.name;
+  return { ...(screen === undefined ? {} : { screen }), equal: !differences.length, differences };
 }
 
 export function verifyScreenImport(expected: ScreenVerificationFiles, actual: ScreenVerificationFiles | null): ScreenVerificationResult {
@@ -372,6 +362,11 @@ export function verifyScreenImport(expected: ScreenVerificationFiles, actual: Sc
   return finish();
 
   function compare(left: Value | undefined, right: Value | undefined, kind: Kind, path: string, item: string, property: string): void {
+    if (left instanceof BoundHandler || right instanceof BoundHandler) {
+      if (!(left instanceof BoundHandler && right instanceof BoundHandler && left.shape === right.shape))
+        report(printable(left), printable(right), kind, path, item, property);
+      return;
+    }
     if (left instanceof Localized || right instanceof Localized) {
       const localizedLeft = left instanceof Localized ? left : undefined;
       const localizedRight = right instanceof Localized ? right : undefined;

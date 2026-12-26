@@ -273,11 +273,9 @@ internal sealed partial class TiaLiveBridge
         var response = await verifyScreen(request).ConfigureAwait(false);
         if (response is null)
             throw new InvalidOperationException("The bundled screen comparator did not answer.");
-        var result = JsonSerializer.Deserialize<ScreenReadback>(response, ComparisonJson);
-        if (result is not { Equal: true, Differences.Length: 0 })
-            throw new InvalidDataException(result is { Differences.Length: > 0 }
-                ? string.Join(" ", result.Differences.Select(difference => difference.Message))
-                : $"The imported screen '{item.Name}' did not match the approved package.");
+        var result = EditorImportVerificationResult.Parse(response, item.Name);
+        if (!result.Equal)
+            throw new InvalidDataException(string.Join(" ", result.Differences.Select(issue => issue.Message)));
     }
 
     private void RequireImportTarget(DirectImportTarget expected)
@@ -295,6 +293,4 @@ internal sealed partial class TiaLiveBridge
     private sealed record DirectImportBegin(Guid ImportId);
     private sealed record DirectImportReadback(string[] Files);
     private sealed record JsonResponse(bool Ended);
-    private sealed record ScreenReadback(bool Equal, ScreenDifference[] Differences);
-    private sealed record ScreenDifference(string Message);
 }

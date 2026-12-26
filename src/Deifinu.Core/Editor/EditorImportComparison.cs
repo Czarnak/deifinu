@@ -57,6 +57,40 @@ internal sealed record EditorImportVerificationDiagnostic(
     public string Severity => "error";
 }
 
+/// <summary>Validate the same comparator response on the desktop and in the CLI.</summary>
+internal sealed record EditorImportVerificationResult(
+    bool Equal,
+    EditorImportVerificationDiagnostic[] Differences,
+    string? Screen = null
+)
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+        PropertyNameCaseInsensitive = false,
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    };
+
+    public static EditorImportVerificationResult Parse(string response, string? approvedScreen)
+    {
+        var result = JsonSerializer.Deserialize<EditorImportVerificationResult>(response, Json);
+        if (
+            result?.Differences is null
+            || result.Equal != (result.Differences.Length == 0)
+            || (result.Equal && string.IsNullOrWhiteSpace(result.Screen))
+            || (approvedScreen is not null && result.Screen is not null && result.Screen != approvedScreen)
+            || result.Differences.Any(issue =>
+                issue is null
+                || string.IsNullOrWhiteSpace(issue.Code)
+                || string.IsNullOrWhiteSpace(issue.Message)
+            )
+        )
+            throw new InvalidDataException("The screen comparison returned an invalid result.");
+        return result;
+    }
+}
+
 /// <summary>Prepares exact SIMATIC SD packages for the existing semantic screen comparator.</summary>
 internal sealed class EditorImportComparison
 {
@@ -66,6 +100,7 @@ internal sealed class EditorImportComparison
     private static readonly JsonSerializerOptions PlanJson = new(JsonSerializerDefaults.Web)
     {
         RespectRequiredConstructorParameters = true,
+        AllowDuplicateProperties = false,
         Converters =
         {
             new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false),
@@ -323,25 +358,27 @@ internal sealed class EditorImportComparison
         if (json.StartsWith(Encoding.UTF8.Preamble))
             json = json[Encoding.UTF8.Preamble.Length..];
         var plan = JsonSerializer.Deserialize<VciImportPlan>(json, PlanJson);
+        // A saved proposal can still await choices. Only a fully resolved handoff enters readback.
         if (
             plan is not { Version: PlanVersion, Diagnostics.Count: 0, Screens: not null }
-            || !plan.CanApprove
             || !IsHash(plan.PlanId)
+            || string.IsNullOrWhiteSpace(plan.ProjectIdentity)
+            || string.IsNullOrWhiteSpace(plan.TargetIdentity)
             || string.IsNullOrWhiteSpace(plan.DevicePath)
+            || (plan.DevicePath != "." && !VciImportPlanner.SafePath(plan.DevicePath))
         )
             throw new InvalidDataException(
                 "The handoff does not contain a valid approved import plan."
             );
 
-        var prefix = plan.DevicePath == "." ? "Screens/" : plan.DevicePath + "/Screens/";
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in plan.Screens)
         {
             if (
-                row is not { Edited: not null, Diagnostics.Count: 0 }
-                || !ValidStamp(row.Edited, prefix)
-                || !paths.Add(row.Edited.SourcePath)
+                row is not { Edited: { HasNestedGroups: false }, Diagnostics.Count: 0, ChangedTargetFiles.Count: 0 }
+                || !ValidStamp(row.Edited, plan.DevicePath)
+                || !paths.Add(CollisionKey(row.Edited.SourcePath))
                 || !names.Add(CollisionKey(row.Edited.Name))
             )
                 throw new InvalidDataException(
@@ -358,9 +395,10 @@ internal sealed class EditorImportComparison
                     && row.Baseline is not null
                     && SameIdentity(row.Edited, row.Target)
                     && SameIdentity(row.Edited, row.Baseline)
-                    && ValidStamp(row.Target, prefix)
-                    && ValidStamp(row.Baseline, prefix)
-                    && row.Target.Files == row.Baseline.Files,
+                    && ValidStamp(row.Target, plan.DevicePath)
+                    && ValidStamp(row.Baseline, plan.DevicePath)
+                    && row.Target.Files == row.Baseline.Files
+                    && row.Edited.Files != row.Baseline.Files,
                 _ => false,
             };
             if (!validAction)
@@ -373,8 +411,9 @@ internal sealed class EditorImportComparison
         {
             if (
                 row is not { Edited: not null, Diagnostics.Count: 0, Changes: not null }
+                || row.Changes.Any(string.IsNullOrWhiteSpace)
                 || !EditorImportAssets.ValidStamp(row.Edited, plan.DevicePath)
-                || !paths.Add(row.Edited.SourcePath)
+                || !paths.Add(CollisionKey(row.Edited.SourcePath))
                 || !assetNames.Add((row.Edited.Kind, CollisionKey(row.Edited.Name).ToUpperInvariant()))
             )
                 throw new InvalidDataException("The approved plan contains an invalid or duplicate asset.");
@@ -390,31 +429,29 @@ internal sealed class EditorImportComparison
                     && (row.Edited.Kind == EditorTagImport.Kind
                         ? EditorTagImport.SameCapturedIdentity(row.Edited, row.Baseline)
                         : EditorImportAssets.SameIdentity(row.Edited, row.Baseline)
+                            && !EditorImportAssets.SameFiles(row.Edited, row.Baseline)
                             && EditorImportAssets.SameFiles(row.Target, row.Baseline)),
                 _ => false,
             };
             if (!validAction)
                 throw new InvalidDataException("The plan is missing a valid approval decision for an asset.");
         }
+        if (!plan.CanApprove)
+            throw new InvalidDataException("The handoff must contain at least one approved screen or asset.");
         return plan;
 
         static bool SameIdentity(VciImportScreenStamp left, VciImportScreenStamp right) =>
             left.Name == right.Name && left.SourcePath == right.SourcePath;
     }
 
-    private static bool ValidStamp(VciImportScreenStamp stamp, string prefix) =>
-        !string.IsNullOrWhiteSpace(stamp.Name)
-        && stamp.SourcePath is not null
-        && stamp.SourcePath.StartsWith(prefix, StringComparison.Ordinal)
-        && !stamp
-            .SourcePath[prefix.Length..]
-            .Split('/')
-            .SkipLast(1)
-            .Contains("Screens", StringComparer.OrdinalIgnoreCase)
-        && stamp.SourcePath.Split('/')[^1] == stamp.Name + VciImportScreenStamp.ScreenSuffix
-        && stamp.Files is not null
-        && IsHash(stamp.Files.Screen)
-        && stamp.PackageFiles().All(file => file.Sha256 is null || IsHash(file.Sha256));
+    private static bool ValidStamp(VciImportScreenStamp stamp, string device)
+    {
+        var prefix = device == "." ? "Screens/" : device + "/Screens/";
+        return !stamp.HasKnownUnexportedContent
+            && VciImportPlanner.ValidStamp(stamp, device)
+            && !stamp.SourcePath[prefix.Length..].Split('/').SkipLast(1)
+                .Contains("Screens", StringComparer.OrdinalIgnoreCase);
+    }
 
     private static bool IsHash(string? value) =>
         value is { Length: 64 } && value.All(Uri.IsHexDigit);
