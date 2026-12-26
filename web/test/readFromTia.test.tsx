@@ -3,6 +3,7 @@
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { App } from "../src/App";
 import { ReadFromTia } from "../src/components/ReadFromTia";
 import {
   HostError,
@@ -101,6 +102,7 @@ function compilerMessages(count: number, state: string) {
 const transport: HostTransport = {
   mode: "desktop",
   subscribe: (method, listener) => {
+    if (method === "host.editor.liveBatch") return () => undefined;
     expect(method).toBe("host.tia.attachmentChanged");
     onConnection = listener;
     return () => { onConnection = undefined; };
@@ -526,6 +528,48 @@ function confirmCompile(): void {
 function compileCall(): Call | undefined {
   return calls.find((call) => call.method === "host.tia.compile");
 }
+
+const liveRead = { ...read, workspace: { ...read.workspace, liveTarget: liveWorkspace } };
+const requests = (method: string) => calls.filter((call) => call.method === method);
+
+async function startAppCompile(save: boolean): Promise<void> {
+  localStorage.setItem("deifinu:preflight-completed", "1");
+  flushSync(() => root.render(<App transport={transport} />));
+  flushSync(() => button(/^Read from TIA Portal$/).click());
+  await vi.waitFor(() => expect(checkbox("Overview")).toBeDefined());
+  flushSync(() => checkbox("Overview").click());
+  flushSync(() => button(/Read 1 selected/).click());
+  finishRead?.(liveRead);
+  await vi.waitFor(() => expect(container.textContent).toContain("Read 2 screens"));
+  flushSync(() => button(/^Read from TIA Portal$/).click());
+  await vi.waitFor(() => expect(button(/^Compile device/)).toBeDefined());
+  confirmCompile();
+  const optIn = checkbox("Save the project after compiling");
+  expect(optIn.checked).toBe(false);
+  if (save) flushSync(() => optIn.click());
+  flushSync(() => button(/^Compile$/).click());
+  expect(compileCall()?.params).toEqual({ device: "Panel_A", save });
+}
+
+it.each(["compile", "refresh"])("keeps the App result when opening the editor during %s", async (phase) => {
+  await startAppCompile(true);
+  const editor = button(/^Screen editor$/);
+  if (phase === "compile") flushSync(() => editor.click());
+  finishCompile?.(compiled({ saved: true }));
+  await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+  if (phase === "refresh") flushSync(() => editor.click());
+  expect(requests("host.tia.cancelRead")).toHaveLength(0);
+  expect(editor.disabled).toBe(true);
+  finishRead?.(liveRead);
+  await vi.waitFor(() => expect(container.textContent).toContain("Compiled and saved. Read 2 screens"));
+  expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
+  expect(requests("host.tia.compile")).toHaveLength(1);
+  expect(requests("host.tia.read").map((call) => call.params)).toEqual([
+    { device: "Panel_A", screens: ["Overview"], allScreens: false },
+    { device: "Panel_A", screens: ["Overview"], allScreens: false },
+  ]);
+  expect(editor.disabled).toBe(false);
+});
 
 it("compiles without saving after the confirmation and reminds to save", async () => {
   await connect();

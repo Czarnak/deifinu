@@ -764,6 +764,73 @@ public sealed class TiaLiveBridgeTests : IDisposable
     }
 
     [Fact]
+    public void CloseBeforeDispatchPreventsCompileAndSave()
+    {
+        var compiles = 0;
+        _workers.Handlers[WorkerMethods.HmiCompile] = (_, _) =>
+        {
+            Interlocked.Increment(ref compiles);
+            return new HmiCompileResult { State = "Success", Saved = true };
+        };
+        using var bridge = Bridge();
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+        var received = CompileRequest();
+        Assert.False(bridge.EditorChanges.Unsaved);
+        bridge.Dispose();
+        var response = ProtocolJson.ParseResponse(bridge.Handle(Source, received)!);
+        Assert.Equal(ErrorCodes.Cancelled, response.Error?.Code);
+        Assert.Equal(0, compiles);
+        Assert.True(_workers.Current.HasExited);
+        Assert.Empty(_exports);
+    }
+
+    [Fact]
+    public async Task CompileAndSavePreventsCloseThroughVisibleDelivery()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var compiles = 0;
+        _workers.Handlers[WorkerMethods.HmiCompile] = (_, _) =>
+        {
+            Interlocked.Increment(ref compiles);
+            started.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+            return new HmiCompileResult { State = "Success", Saved = true };
+        };
+        using var bridge = Bridge();
+        Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+        var received = CompileRequest();
+        var dispatch = Task.Run(() => bridge.Handle(Source, received)!);
+        bool closeWhileRunning;
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            closeWhileRunning = !bridge.EditorChanges.Unsaved;
+            Assert.False(_workers.Current.HasExited);
+        }
+        finally
+        {
+            release.Set();
+        }
+        var reply = await dispatch.WaitAsync(TimeSpan.FromSeconds(10));
+        var closeBeforePosting = !bridge.EditorChanges.Unsaved;
+        var posted = new List<string> { reply };
+        var closeBeforeDisplay = !bridge.EditorChanges.Unsaved;
+        Assert.True(Result(ProtocolJson.ParseResponse(Assert.Single(posted))).GetProperty("saved").GetBoolean());
+        Assert.Equal(1, compiles);
+        Assert.Empty(_exports);
+        Assert.False(closeWhileRunning);
+        Assert.False(closeBeforePosting);
+        Assert.False(closeBeforeDisplay);
+        bridge.Dispose();
+        Assert.True(_workers.Current.HasExited);
+    }
+
+    private static string CompileRequest() => ProtocolJson.SerializeLine(
+        RpcRequest.Create("save", HostMethods.TiaCompile, new { device = "TH-1", save = true })
+    );
+
+    [Fact]
     public async Task ARunningCompileBlocksReadsAndCannotBeCancelled()
     {
         using var started = new ManualResetEventSlim();
