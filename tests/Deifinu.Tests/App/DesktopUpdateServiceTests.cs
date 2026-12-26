@@ -222,14 +222,16 @@ public sealed partial class DesktopUpdateServiceTests : IDisposable
     private DesktopUpdateService Service(
         IUpdateFeedSource source,
         string installed = "0.1.0",
-        Func<string, string, string, CancellationToken, Task>? patchDelta = null
+        Func<string, string, string, CancellationToken, Task>? patchDelta = null,
+        TimeProvider? clock = null
     ) =>
         new(
             SemanticVersion.Parse(installed),
             _cache.FullName,
             () => _preferences,
             _ => source,
-            patchDelta
+            patchDelta,
+            clock
         );
 
     private static UpdateFeedDocument Feed(string version, string channel, Action? open = null)

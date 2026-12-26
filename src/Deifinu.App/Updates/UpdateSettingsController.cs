@@ -252,7 +252,7 @@ internal sealed class UpdateSettingsController : IDisposable
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception exception) when (
             exception is IOException or InvalidDataException or HttpRequestException or UnauthorizedAccessException
-                or InvalidOperationException or OperationCanceledException
+                or InvalidOperationException or OperationCanceledException or TimeoutException
         )
         {
             if (ReferenceEquals(_activeRequest, request))

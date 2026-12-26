@@ -62,6 +62,8 @@ If the source is unavailable, you can continue offline. Reconnect and use **Chec
 
 If a restart is blocked, follow the message in **About and updates**. Save unsaved editor work, disconnect from TIA, wait for any active command, or close the other Deifinu window as applicable. Retry **Restart to update** after resolving the blocker.
 
+If the package stream stalls for 30 seconds, Deifinu stops waiting. A stalled delta download falls back to the full package once. If the full download stalls, check the connection or trusted folder and choose **Download** again.
+
 If the downloaded update is missing or damaged, choose **Download** again for the same offer. For a trusted folder, confirm it still contains the original feed and package files. If the file is temporarily inaccessible, restore access and retry **Restart to update**. Deifinu verifies the package again before restarting.
 
 If the restart helper fails after the app closes, reopen Deifinu from the Start menu and retry from **About and updates**. If the app reports that an update may still be active, let it finish before retrying or running Setup.
