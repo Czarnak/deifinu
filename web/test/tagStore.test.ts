@@ -59,7 +59,7 @@ describe("simulator tag store", () => {
     clock.mockReturnValue(6_000);
     main.store.reset(main.ref("Motor"));
     expect(main.store.snapshotScriptValues()).toContainEqual({
-      ref: main.ref("Motor.Ready"), value: false, timestamp: 6_000,
+      ref: main.ref("Motor.Ready"), value: false, timestamp: 6_000, reset: true,
     });
   });
 
@@ -126,16 +126,30 @@ describe("simulator tag store", () => {
     expect(store.tagTimestamp(popupLocal)).toBeUndefined();
   });
 
-  it("rejects an invalid mirror batch without applying a preceding value", () => {
+  it.each([
+    ["invalid calendar date", "Until", "2026-02-29T12:00Z"],
+    ["overflow", "Flags", "18446744073709551616"],
+    ["duplicate leaf", "Speed", 30],
+    ["unavailable reference", "Missing", 25],
+    ["non-leaf", "Motor", 0],
+  ] as const)("rejects an invalid mirror batch (%s) without applying a preceding value", (_, path, value) => {
     const { store, ref } = fixture();
     const result = store.applyScriptValues([
       { ref: ref("Speed"), value: 25, timestamp: 1_000 },
-      { ref: ref("Missing"), value: 25, timestamp: 1_000 },
+      { ref: ref(path), value, timestamp: 1_000 },
     ]);
     expect(result.ok).toBe(false);
     expect(store.read(ref("Speed"))?.value).toBe(5);
     expect(store.tagTimestamp(ref("Speed"))).toBeUndefined();
+    expect(store.snapshotScriptValues()).toEqual([]);
     expect(store.log).toEqual([]);
+  });
+
+  it("rejects a mirror reset that does not contain the declared start", () => {
+    const { store, ref } = fixture();
+    expect(store.applyScriptValues([{ ref: ref("Speed"), value: 10, reset: true, timestamp: 2 }]).ok).toBe(false);
+    expect(store.read(ref("Speed"))?.value).toBe(5);
+    expect(store.tagTimestamp(ref("Speed"))).toBeUndefined();
   });
 
   it("uses each device's own starts and shares a device between its windows", () => {
@@ -330,6 +344,47 @@ describe("simulator tag store", () => {
     }], scope, { Local: "Duplicate" });
     expect(store.read({ scope: "instance", path: "Local" })).toBeUndefined();
     expect(store.inferredTags(scope)).toEqual([]);
+  });
+
+  it("tracks explicit defaults independently of value changes, stale-write timestamps and unrelated devices", () => {
+    const { store, scope, ref } = fixture();
+    const bit = ref("Motor.Ready");
+    const configured = ref("Enabled");
+    const other = { scope: store.screenScope("Project/Other/Screens/Home.screen.hmi.yml"), path: "Enabled" };
+    using clock = vi.spyOn(Date, "now").mockReturnValue(100);
+    expect(store.isTriggerReady(bit)).toBe(false);
+    expect(store.isTriggerReady(configured)).toBe(true);
+    expect(store.write(other, false).ok).toBe(true);
+    const changed = vi.fn<(refs: readonly TagRef[]) => void>();
+    const unsubscribe = store.subscribe(changed);
+    expect(store.write(bit, false).ok).toBe(true);
+    unsubscribe();
+    expect(changed).toHaveBeenCalledExactlyOnceWith([bit, ref("Motor")]);
+    expect(store.isTriggerReady(bit)).toBe(true);
+    expect(store.isTriggerReady(ref("Motor"))).toBe(true);
+    expect(store.scenarioValues(scope)).toEqual({ "Motor.Ready": false });
+    expect(store.log).toEqual([]);
+    expect(store.applyScenario(scope, { Missing: false }).ok).toBe(false);
+    expect(store.isTriggerReady(bit)).toBe(true);
+    clock.mockReturnValue(200);
+    store.reset(ref("Motor"));
+    expect(store.isTriggerReady(bit)).toBe(false);
+    expect(store.isTriggerReady(ref("Motor"))).toBe(false);
+    expect(store.scenarioValues(scope)).toEqual({});
+    expect(store.tagTimestamp(bit)).toBe(200);
+    expect(store.applyScenario(scope, { "Motor.Ready": false, Enabled: true }).ok).toBe(true);
+    expect(store.isTriggerReady(bit)).toBe(true);
+    expect(store.scenarioValues(scope)).toEqual({ "Motor.Ready": false, Enabled: true });
+    expect(store.applyScenario(scope, {}).ok).toBe(true);
+    expect(store.isTriggerReady(bit)).toBe(false);
+    expect(store.isTriggerReady(configured)).toBe(true);
+    expect(store.scenarioValues(scope)).toEqual({});
+    expect(store.scenarioValues(other.scope)).toEqual({ Enabled: false });
+    expect(store.write(bit, false).ok).toBe(true);
+    store.reset();
+    expect(store.isTriggerReady(bit)).toBe(false);
+    expect(store.scenarioValues(other.scope)).toEqual({});
+    expect(store.log).toEqual([]);
   });
 
   it("applies a scenario atomically and round-trips the modified scalar paths", () => {

@@ -2,7 +2,7 @@ import type { BundleTag, BundleTagTable } from "../../bundle/types";
 import type { ScriptTagRegistration } from "../../scripts/scriptTagMirror";
 import type { TagSample, TagValue } from "./evaluate";
 import { languageId } from "./languageId";
-import { coerceTagInput } from "./tagInput";
+import { coerceTagInput, isCalendarType } from "./tagInput";
 import type { ScalarTagValue } from "./tagInput";
 import { compiledTag, deviceScope, record, samples, tagMemberKey, tagMemberPath } from "./tagValues";
 
@@ -39,6 +39,8 @@ export interface TagMirrorValue {
   readonly ref: TagRef;
   readonly value: ScalarTagValue;
   readonly timestamp: number;
+  /** Internal worker state only. The scenario file simply omits a reset leaf. */
+  readonly reset?: true;
 }
 
 export type PlannedScalarWrite = Pick<TagMirrorValue, "ref" | "value">;
@@ -168,10 +170,9 @@ function planWrite(entry: Entry, rawValue: unknown, writes: Map<Entry, ScalarTag
   return ok;
 }
 
-function planReset(entry: Entry, writes: Map<Entry, TagValue>): void {
-  if (entry.current === entry.start) return;
-  if (entry.children.size === 0) writes.set(entry, entry.start);
-  else for (const child of entry.children.values()) planReset(child, writes);
+function planReset(entry: Entry, writes: Map<Entry, TagValue>, supplied: ReadonlyMap<Entry, ScalarTagValue>): void {
+  if (supplied.has(entry)) writes.set(entry, entry.start);
+  for (const child of entry.children.values()) planReset(child, writes, supplied);
 }
 
 function findAlias(path: string, aliases: Readonly<Record<string, string>>): string | undefined {
@@ -217,7 +218,9 @@ export class TagStore {
   private scopes = new Map<string, Entries>();
   private global = new Map<string, Entry | undefined>();
   private instances = new Map<string, InstanceScope>();
-  private modified = new Map<Entry, ScalarTagValue>();
+  // Current scenario inputs include explicit defaults. Timestamps outlive a
+  // reset for stale-write detection, so they cannot establish readiness.
+  private supplied = new Map<Entry, ScalarTagValue>();
   private readonly listeners = new Set<Subscriptions>();
   private readonly logEntries: TagWrite[] = [];
   private version = 0;
@@ -303,7 +306,7 @@ export class TagStore {
       const previousRefs = refs.length;
       for (const entry of entries?.values() ?? []) {
         if (!entry) continue;
-        this.modified.delete(entry);
+        this.supplied.delete(entry);
         refs.push(entry.ref);
       }
       // Alias-only instances still need a registration update on subscribers.
@@ -347,6 +350,22 @@ export class TagStore {
     return entry?.inferenceConflict ? undefined : entry?.start;
   }
 
+  isTriggerReady(ref: TagRef): boolean {
+    const root = this.entry(this.resolve(ref));
+    if (!root || root.inferenceConflict) return false;
+    // A configured member does not configure the entire structure. A write
+    // to a member, however, supplies data for subscribers of its ancestors.
+    if (root.sample.source === "start") return true;
+    const pending = [root];
+    while (pending.length) {
+      const entry = pending.pop()!;
+      if (entry.inferenceConflict) continue;
+      if (this.supplied.has(entry)) return true;
+      for (const child of entry.children.values()) pending.push(child);
+    }
+    return false;
+  }
+
   tagTimestamp(ref: TagRef): number | undefined {
     const root = this.entry(this.resolve(ref));
     if (!root || root.inferenceConflict) return undefined;
@@ -359,6 +378,11 @@ export class TagStore {
       for (const child of entry.children.values()) pending.push(child);
     }
     return timestamp;
+  }
+
+  /** Triggers and script reads share the same lower bound for pre-scenario writes. */
+  scriptTimestamp(ref: TagRef, startTime: number): number {
+    return Math.max(startTime, this.tagTimestamp(ref) ?? startTime);
   }
 
   /** Mirrors written leaf values, including leaves changed back to their starts. */
@@ -375,7 +399,8 @@ export class TagStore {
       for (const child of entry.children.values()) pending.push(child);
       if (entry.children.size > 0 || typeof entry.current === "object" || entry.timestamp === undefined ||
           (entry.ref.scope === SYSTEM_SCOPE && entry.ref.path === CURRENT_LANGUAGE)) continue;
-      values.push({ ref: entry.ref, value: entry.current, timestamp: entry.timestamp });
+      values.push({ ref: entry.ref, value: entry.current, timestamp: entry.timestamp,
+        ...(!this.supplied.has(entry) && { reset: true }) });
     }
     return values;
   }
@@ -384,18 +409,27 @@ export class TagStore {
   applyScriptValues(values: readonly TagMirrorValue[]): WriteResult {
     const writes = new Map<Entry, ScalarTagValue>();
     const timestamps = new Map<Entry, number>();
-    for (const { ref, value, timestamp } of values) {
+    const supplied = new Set<Entry>();
+    for (const { ref, value, timestamp, reset } of values) {
       const entry = this.entry(ref);
       if (!entry || entry.ref.scope !== ref.scope || entry.ref.path !== ref.path || entry.children.size > 0 ||
           (entry.ref.scope === SYSTEM_SCOPE && entry.ref.path === CURRENT_LANGUAGE) || timestamps.has(entry) ||
-          !Number.isFinite(timestamp) || timestamp < 0) {
+          !Number.isFinite(timestamp) || timestamp < 0 || (reset && value !== entry.start)) {
         return { ok: false, error: "The script tag mirror contains an invalid scalar update." };
       }
-      const result = planWrite(entry, value, writes);
-      if (!result.ok) return result;
+      // Only a calendar tag with no captured start uses the numeric zero
+      // sentinel. It is never a valid user, scenario or script input.
+      if (reset === true && !entry.inferenceConflict && entry.sample.source === "zero" && value === 0
+        && isCalendarType(entry.sample.dataType)) {
+        writes.set(entry, value);
+      } else {
+        const result = planWrite(entry, value, writes);
+        if (!result.ok) return result;
+        if (!reset) supplied.add(entry);
+      }
       timestamps.set(entry, timestamp);
     }
-    this.update(writes, "script", [], { timestamps });
+    this.update(writes, "script", [], { timestamps, supplied });
     return ok;
   }
 
@@ -477,27 +511,29 @@ export class TagStore {
       }
     }
     const writes = new Map<Entry, TagValue>();
-    for (const entry of staged.modified.keys()) {
+    for (const entry of staged.supplied.keys()) {
       if (staged.scenarioIncludes(scope, entry) || staged.instances.get(entry.ref.scope)?.deviceScope === scope) {
         writes.set(entry, entry.start);
       }
     }
     for (const [entry, value] of overrides) writes.set(entry, value);
     const userEntry = staged.entry(userRef)!;
-    if (writes.get(userEntry) === userEntry.current) writes.delete(userEntry);
+    if (overrides.has(userEntry) && staged.supplied.has(userEntry) && writes.get(userEntry) === userEntry.current) {
+      writes.delete(userEntry);
+    }
     const changed = staged === this ? [] : this.commitRegistrations(staged);
-    this.update(writes, "scenario", changed, { userChanged: this.replaceSimulatedUser(simulatedUser) });
+    this.update(writes, "scenario", changed, { supplied: overrides, userChanged: this.replaceSimulatedUser(simulatedUser) });
     return ok;
   }
 
   scenarioValues(scope: string): Readonly<Record<string, ScalarTagValue>> {
-    return Object.fromEntries([...this.modified].filter(([entry]) => this.scenarioIncludes(scope, entry))
+    return Object.fromEntries([...this.supplied].filter(([entry]) => this.scenarioIncludes(scope, entry))
       .map(([entry, value]) => [entry.ref.path, value]));
   }
 
   scenarioInstanceValues(scope: string): readonly ScenarioInstanceValues[] {
     const valuesByInstance = new Map<ScenarioInstanceAddress, Map<string, ScalarTagValue>>();
-    for (const [entry, value] of this.modified) {
+    for (const [entry, value] of this.supplied) {
       const instance = this.instances.get(entry.ref.scope);
       if (instance?.deviceScope !== scope || !instance.address) continue;
       const values = valuesByInstance.get(instance.address) ?? new Map<string, ScalarTagValue>();
@@ -513,12 +549,12 @@ export class TagStore {
       const resolved = this.resolve(ref);
       if (this.user !== undefined && resolved.scope === SYSTEM_SCOPE && resolved.path === USER_NAME) return;
       const entry = this.entry(resolved);
-      if (entry) planReset(entry, writes);
-      this.update(writes, "you");
+      if (entry) planReset(entry, writes, this.supplied);
+      this.update(writes, "you", [], { supplied: new Set<Entry>() });
       return;
     }
-    for (const entry of this.modified.keys()) writes.set(entry, entry.start);
-    this.update(writes, "you", [], { userChanged: this.replaceSimulatedUser(undefined) });
+    for (const entry of this.supplied.keys()) writes.set(entry, entry.start);
+    this.update(writes, "you", [], { supplied: new Set<Entry>(), userChanged: this.replaceSimulatedUser(undefined) });
   }
 
   setLanguage(culture: string): void {
@@ -539,8 +575,11 @@ export class TagStore {
     const entry = this.entry({ scope: SYSTEM_SCOPE, path: USER_NAME })!;
     const name = simulatedUser?.name ?? entry.start;
     const writes = new Map<Entry, TagValue>();
-    if (entry.current !== name) writes.set(entry, name);
+    // Logout explicitly supplies the empty name. Clearing simulation returns
+    // to the implicit default even if the visible text was already empty.
+    if (entry.current !== name || this.supplied.has(entry) !== (simulatedUser !== undefined)) writes.set(entry, name);
     this.update(writes, source, [], {
+      ...(simulatedUser === undefined && { supplied: new Set<Entry>() }),
       userChanged: this.replaceSimulatedUser(simulatedUser), ...(scriptName !== undefined && { scriptName }),
     });
   }
@@ -604,7 +643,7 @@ export class TagStore {
     staged.scopes = new Map([...this.scopes].map(([scope, entries]) => [scope, copyEntries(entries)]));
     staged.global = copyEntries(this.global);
     staged.instances = new Map(this.instances);
-    staged.modified = new Map([...this.modified].map(([entry, value]) => [copy(entry), value]));
+    staged.supplied = new Map([...this.supplied].map(([entry, value]) => [copy(entry), value]));
     staged.hasDeviceScopes = this.hasDeviceScopes;
     for (const { address, localTags, upstream, aliases } of registrations) {
       staged.registerInstance(scenarioInstanceScope(address), localTags, upstream, aliases, address);
@@ -625,7 +664,7 @@ export class TagStore {
     this.scopes = staged.scopes;
     this.global = staged.global;
     this.instances = staged.instances;
-    this.modified = staged.modified;
+    this.supplied = staged.supplied;
     return changed;
   }
 
@@ -639,7 +678,7 @@ export class TagStore {
     const conflictingType = entry.inferredLeafType && (!scalar || entry.inferredLeafType !== type);
     if (conflictingType || scalar && entry.inferred && entry.children.size > 0) {
       entry.inferenceConflict = true;
-      this.modified.delete(entry);
+      this.supplied.delete(entry);
       entry.current = entry.start;
       refreshAncestors(entry.parent);
     } else if (scalar && entry.children.size === 0 && entry.sample.dataType === "Unknown") {
@@ -693,18 +732,28 @@ export class TagStore {
 
   private update(writes: ReadonlyMap<Entry, TagValue>, source: WriteSource,
     changed: readonly TagRef[] = [],
-    metadata?: { timestamps?: ReadonlyMap<Entry, number>; scriptName?: string; userChanged?: boolean }): void {
+    metadata?: { timestamps?: ReadonlyMap<Entry, number>; scriptName?: string; userChanged?: boolean;
+      supplied?: ReadonlyMap<Entry, ScalarTagValue> | ReadonlySet<Entry> }): void {
     const refs = new Set(changed);
     const parents = new Set<Entry>();
     const time = Date.now();
     for (const [entry, value] of writes) {
-      entry.timestamp = metadata?.timestamps?.get(entry) ?? time;
-      if (entry.current === value) continue;
-      this.logEntries.push({ time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value, source,
-        ...(metadata?.scriptName !== undefined && { scriptName: metadata.scriptName }) });
-      entry.current = value;
-      if (value === entry.start) this.modified.delete(entry);
-      else if (typeof value !== "object") this.modified.set(entry, value);
+      const timestamp = metadata?.timestamps?.get(entry);
+      const supplied = metadata?.supplied?.has(entry) ?? true;
+      if (entry.current === value && supplied === this.supplied.has(entry)) {
+        // A no-op is not sent to subscribers. Keep both clocks aligned, but
+        // always accept an authoritative timestamp from a mirror snapshot.
+        if (timestamp !== undefined) entry.timestamp = timestamp;
+        continue;
+      }
+      entry.timestamp = timestamp ?? time;
+      if (!supplied) this.supplied.delete(entry);
+      else if (typeof value !== "object") this.supplied.set(entry, value);
+      if (entry.current !== value) {
+        this.logEntries.push({ time: entry.timestamp, ref: entry.ref, oldValue: entry.current, newValue: value, source,
+          ...(metadata?.scriptName !== undefined && { scriptName: metadata.scriptName }) });
+        entry.current = value;
+      }
       refs.add(entry.ref);
       for (let parent = entry.parent; parent; parent = parent.parent) parents.add(parent);
     }
