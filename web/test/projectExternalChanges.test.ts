@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readProjectDirectory } from "../src/editor/projectDirectory";
 import { externalProjectItemId, rebaseProjectChanges } from "../src/editor/projectExternalChanges";
 import { projectEntries, projectVersion, type ProjectChange, type ProjectSnapshot } from "../src/editor/projectFiles";
 import { planProjectScreenEdits } from "../src/editor/projectScreenEdits";
@@ -6,7 +7,7 @@ import { screenEventSuffix, screenSuffix, screenTriggerSuffix } from "../src/edi
 import { projectVciScreen } from "../src/editor/projection";
 import type { Bundle, ScreenView } from "../src/generated/types";
 
-import { source, sourceFile, sourcePath, viewPath } from "./projectFolderFixture";
+import { folderFixture, source, sourceFile, sourcePath, viewPath } from "./projectFolderFixture";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -250,6 +251,53 @@ describe("rebasing app edits after an external project change", () => {
     const view = JSON.parse(resultingFile(latest, result.changes, viewPath)!) as ScreenView;
     expect(view.root.children[0]!.children.map((item) => item.geometry))
       .toMatchObject([{ x: 15, y: 12 }, { x: 21, y: 26 }]);
+  });
+
+  it("rebases a replaced custom view even when its directory was enumerated before the manifest", async () => {
+    const custom = "payload/display.json";
+    function files(text: string): Record<string, string> {
+      return {
+        [custom]: projectFiles(text)[viewPath]!,
+        [sourceFile]: text,
+        "bundle.json": JSON.stringify({ name: "Demo", contents: { screens: [custom], sources: [sourceFile] } }),
+        ".editor/project.json": JSON.stringify({ version: 1, baseline: [] }),
+      };
+    }
+    const base = files(source);
+    const local = files(source.replace("11 # A", "15 # A"));
+    const latest = files(source.replace("22 # B", "26 # B"));
+    const { root, onDisk, write } = folderFixture(new Map(Object.entries(base)));
+    const read = async () => ({ name: "Demo", recoveryKey: "folder", files: await readProjectDirectory(root) });
+    const before = await read();
+    for (const path of [custom, sourceFile]) onDisk.set(path, latest[path]!);
+    const result = await rebaseProjectChanges(before, await read(), localChanges(base, local));
+
+    expect(result.conflicts).toEqual([]);
+    expect(result.changes.map(({ path }) => path).sort()).toEqual([custom, sourceFile]);
+    const merged = files(source.replace("11 # A", "15 # A").replace("22 # B", "26 # B"));
+    expect(result.changes.find(({ path }) => path === sourceFile)?.bytes).toEqual(encoder.encode(merged[sourceFile]));
+    expect(JSON.parse(resultingFile(latest, result.changes, custom)!)).toEqual(JSON.parse(merged[custom]!));
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("keeps unrelated payload files and original baseline bytes file-backed", async () => {
+    const baseline = ".editor/baseline/payload/display.json";
+    const paths = ["payload/asset.bin", "payload/unlisted.json", baseline];
+    const { root, onDisk } = folderFixture();
+    onDisk.set("bundle.json", JSON.stringify({ contents: { screens: [baseline] } }));
+    for (const path of paths) onDisk.set(path, "old");
+    const files = await readProjectDirectory(root);
+    for (const path of paths) {
+      onDisk.set(path, "new");
+      await expect(files.find((file) => file.path === path)!.readBytes()).rejects.toMatchObject({ name: "NotReadableError" });
+    }
+  });
+
+  it("still fingerprints a malformed external manifest for stale-file comparison", async () => {
+    const { root, onDisk } = folderFixture();
+    onDisk.set("bundle.json", "{");
+    const files = await readProjectDirectory(root);
+    expect(files.find(({ path }) => path === "bundle.json")?.version).toBe(await projectVersion(encoder.encode("{")));
   });
 
   it("prompts for the same object even when the changed properties differ", async () => {

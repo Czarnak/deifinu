@@ -49,14 +49,26 @@ function fileReader(file: File): ProjectFile["readBytes"] {
   return async () => new Uint8Array(await file.arrayBuffer());
 }
 
+// Directory enumeration is unordered. Inspect the same manifest bytes we hash before
+// deciding which custom views to retain, buffering only root handles, never asset bytes.
+async function* manifestFirst(root: FileSystemDirectoryHandle) {
+  const pending = [];
+  for await (const entry of root.entries()) {
+    if (entry[0] === manifestPath) yield entry;
+    else pending.push(entry);
+  }
+  yield* pending;
+}
+
 /** Snapshot all project files so a later compare includes resources as well as edited source. */
 export async function readProjectDirectory(root: FileSystemDirectoryHandle): Promise<ProjectFile[]> {
   await assertNativeLockReadable(root);
   await assertNoInterruptedTransaction(root);
   const files: ProjectFile[] = [];
   const names = new Set<string>();
+  let views: ReadonlySet<string> | undefined;
   async function visit(directory: FileSystemDirectoryHandle, prefix: string): Promise<void> {
-    for await (const [name, handle] of directory.entries()) {
+    for await (const [name, handle] of prefix ? directory.entries() : manifestFirst(directory)) {
       const path = prefix + name;
       if (isTransientProjectPath(path)) continue;
       const key = path.toLowerCase();
@@ -70,9 +82,13 @@ export async function readProjectDirectory(root: FileSystemDirectoryHandle): Pro
         const file = await handle.getFile();
         const read = fileReader(file);
         const bytes = await read();
+        if (path === manifestPath) {
+          try { views = new Set(screenPaths(bytes)); }
+          catch { /* Leave invalid manifests to project validation or the stale-file comparison. */ }
+        }
         // A browser File can become unreadable on replacement. Retain the text needed to
         // rebase edits, keeping binary assets and the original TIA baseline file-backed.
-        const editable = path === manifestPath || path === metadataPath ||
+        const editable = path === manifestPath || path === metadataPath || (views?.has(path) && !key.startsWith(".editor/")) ||
           /^(?:source\/.+\.(?:yml|js)|screens\/.+\.json)$/iu.test(path);
         files.push({ path, version: await projectVersion(bytes), size: file.size,
           readBytes: editable ? () => Promise.resolve(bytes) : read });
