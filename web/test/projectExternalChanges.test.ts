@@ -5,20 +5,10 @@ import { screenEventSuffix, screenSuffix, screenTriggerSuffix } from "../src/edi
 import { projectVciScreen } from "../src/editor/projection";
 import type { Bundle, ScreenView } from "../src/generated/types";
 
-const sourcePath = "Screens/Demo.screen.hmi.yml";
-const sourceFile = `source/${sourcePath}`;
-const viewPath = "screens/0001.json";
+import { source, sourceFile, sourcePath, viewPath } from "./projectFolderFixture";
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const source = [
-  "\ufeff#Version: 2.0",
-  "Screens:", "  Demo:", "    ObjectType: HmiScreen", "    Width: 320", "    Height: 240",
-  "    Layers:", "      Layer_0:", "        ObjectType: HmiLayerPart", "        Items:",
-  "          # preserve the first object's comment", "          A:", "            ObjectType: HmiRectangle",
-  "            Left: 11 # A left", "            Top: 12 # A top", "            Width: 40", "            Height: 30",
-  "          B:", "            ObjectType: HmiRectangle", "            Left: 21 # B left",
-  "            Top: 22 # B top", "            Width: 40", "            Height: 30", "",
-].join("\r\n");
 
 function stripBom(text: string): string {
   return text.replace(/^\ufeff/u, "");
@@ -116,6 +106,20 @@ describe("rebasing app edits after an external project change", () => {
     const changed = projectFiles(rename);
     const result = await rebaseProjectChanges(await snapshot(base), await snapshot(changed), localChanges(base, changed));
     expect(result).toMatchObject({ conflicts: [], changes: [] });
+  });
+
+  it("reprojects each selected screen from its YAML when the stored views are stale", async () => {
+    const base = projectFiles(source);
+    const other = source.replace(" A:", " Y:");
+    const local = { ...base, [sourceFile]: rename };
+    const latest = { ...base, [sourceFile]: other };
+    for (const choice of ["local", "external"] as const) {
+      const result = await rebaseProjectChanges(await snapshot(base), await snapshot(latest),
+        localChanges(base, local), new Map([[sourceFile, choice]]));
+      expect(result.conflicts).toEqual([]);
+      const expected = projectFiles(choice === "local" ? rename : other);
+      expect(JSON.parse(resultingFile(latest, result.changes, viewPath)!)).toEqual(JSON.parse(expected[viewPath]!));
+    }
   });
 
   it("retains a reorder alongside an edit to a stable object in either direction", async () => {

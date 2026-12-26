@@ -445,11 +445,18 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
     }
 
     if (mergeFailed) {
-      if (packageConflict() === "local") {
+      const choice = packageConflict();
+      if (choice === "local") {
         for (const path of new Set([...localPaths, ...incomingPaths])) {
           const bytes = await read(before, path, ours);
           if (!bytesEqual(bytes, await read(after, path))) changes.set(path, bytes);
         }
+      }
+      // A writer may have updated only the engineering files. Never trust a cached view
+      // after a package decision or borrow faceplate links from the discarded version.
+      const selected = choice === "local" ? ourView : otherView;
+      if (selected && resolutions.has(source)) {
+        await reproject(projectSourcePrefix + selected.view.sourcePath, selected, [], after, changes);
       }
       continue;
     }

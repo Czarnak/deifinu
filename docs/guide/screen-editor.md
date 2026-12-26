@@ -70,6 +70,10 @@ package, including edits to other objects on the screen. Check the scope of each
 choose **Apply choices**. Saving waits for the choices. Earlier undo steps that overlap incoming
 edits may be unavailable.
 
+The browser checks an editable folder for changes when applying script edits. If **Save project**
+detects a stale folder, use **Download project ZIP** to keep your draft, then reopen the folder to
+review the latest disk version. Downloading a ZIP leaves the original folder untouched.
+
 ### Live link
 
 The live link starts off. Open the editable project and choose **Enable live link** to let a CLI

@@ -7,6 +7,7 @@ import { projectEntries, sameProjectFiles } from "../src/editor/projectFiles";
 import * as recovery from "../src/editor/projectRecovery";
 import { browserProjectFromEntries, createBrowserProject, pickBrowserProject } from "../src/editor/projectStorage";
 import { createProjectZip } from "../src/editor/projectZip";
+import { folderFixture } from "./projectFolderFixture";
 
 const encode = new TextEncoder();
 
@@ -68,55 +69,6 @@ describe("editable project persistence", () => {
     expect(exported.some(({ path }) => path === oldPath)).toBe(false);
     expect(await exported.find(({ path }) => path === newPath)?.read()).toBe("Name: After");
   });
-
-  function folderFixture() {
-    const write = vi.fn();
-    const onDisk = new Map([
-      ["bundle.json", '{ "name": "Lab", "contents": { "screens": [] } }'],
-      [".editor/project.json", '{ "version": 1, "baseline": [] }'],
-      [".editor/history.json", "[]"],
-      ["source/Edited.screen.hmi.yml", "Name: Edited"],
-      ["source/Other.screen.hmi.yml", "Name: Other"],
-    ]);
-    function file(path: string) {
-      const current = onDisk.get(path);
-      if (current === undefined) throw new DOMException("Missing", "NotFoundError");
-      return {
-        kind: "file",
-        getFile: () => {
-          const file = new File([current], path);
-          const read = file.arrayBuffer.bind(file);
-          file.arrayBuffer = async () => {
-            if (current !== onDisk.get(path)) throw new DOMException("Modified file", "NotReadableError");
-            return read();
-          };
-          return Promise.resolve(file);
-        },
-        createWritable: write,
-      };
-    }
-    function directory(prefix: string): FileSystemDirectoryHandle {
-      if (prefix && ![...onDisk.keys()].some((path) => path.startsWith(prefix))) {
-        throw new DOMException("Missing", "NotFoundError");
-      }
-      const getDirectoryHandle = (name: string) => Promise.resolve().then(() => directory(prefix + name + "/"));
-      const getFileHandle = (name: string) => Promise.resolve().then(() => file(prefix + name));
-      return {
-        kind: "directory",
-        getDirectoryHandle,
-        getFileHandle,
-        async *entries() {
-          const names = new Set([...onDisk.keys()].filter((path) => path.startsWith(prefix))
-            .map((path) => path.slice(prefix.length).split("/")[0]!));
-          for (const name of names) {
-            const handle = onDisk.has(prefix + name) ? await getFileHandle(name) : await getDirectoryHandle(name);
-            yield [name, handle];
-          }
-        },
-      } as unknown as FileSystemDirectoryHandle;
-    }
-    return { root: directory(""), onDisk, write };
-  }
 
   it("stops a directory save before writing if a CLI edit changed another file", async () => {
     const { root, onDisk, write } = folderFixture();
