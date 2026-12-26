@@ -20,11 +20,13 @@ export interface ScriptTriggerTarget {
 }
 
 interface Schedule {
-  pending: boolean;
+  // Only dependencies propagate depth. Independent siblings and periodic
+  // deadlines must never spend a shared count of pending invocations.
+  pendingDepth: number | undefined;
   readonly changed: Set<string>;
   readonly staticDependencies: ReadonlySet<string>;
   dependencies: Set<string>;
-  inFlightChanges: Set<string> | undefined;
+  inFlightChanges: Map<string, number> | undefined;
   lastRunId: number | undefined;
   readonly period: number | undefined;
   remaining: number | undefined;
@@ -49,7 +51,7 @@ export class ScriptTriggerScheduler {
       const staticDependencies = new Set(tags.map((path) => tagRefKey(this.store.resolve({ scope: target.scope, path }))));
       this.#rotation.add(target);
       this.#schedules.set(target, {
-        pending: this.#startsPending(target), changed: new Set(), staticDependencies,
+        pendingDepth: this.#startsPending(target) ? 1 : undefined, changed: new Set(), staticDependencies,
         dependencies: new Set(staticDependencies),
         inFlightChanges: undefined, lastRunId: undefined, period, remaining: period,
         deadline: this.#running && period !== undefined ? now + period : undefined,
@@ -72,7 +74,7 @@ export class ScriptTriggerScheduler {
     this.#rotation = new Set(this.#schedules.keys());
     for (const [target, schedule] of this.#schedules) {
       if (target.definition.trigger.kind === "automatic") schedule.dependencies = new Set(schedule.staticDependencies);
-      schedule.pending = this.#startsPending(target);
+      schedule.pendingDepth = this.#startsPending(target) ? 1 : undefined;
       schedule.changed.clear();
       schedule.lastRunId = undefined;
       schedule.inFlightChanges = undefined;
@@ -100,7 +102,7 @@ export class ScriptTriggerScheduler {
   next(): ScriptTriggerTarget | undefined {
     if (!this.#running) return undefined;
     for (const target of this.#rotation) {
-      if (this.#schedules.get(target)?.pending) return target;
+      if (this.#schedules.get(target)?.pendingDepth !== undefined) return target;
     }
     return undefined;
   }
@@ -108,13 +110,16 @@ export class ScriptTriggerScheduler {
   discard(target: ScriptTriggerTarget): void {
     const schedule = this.#schedules.get(target);
     if (!schedule) return;
-    schedule.pending = false;
+    schedule.pendingDepth = undefined;
     schedule.changed.clear();
   }
 
-  take(target: ScriptTriggerTarget, startTime: number): readonly ScriptTriggerTag[] | undefined {
+  take(target: ScriptTriggerTarget, startTime: number): {
+    depth: number; data: readonly ScriptTriggerTag[] | undefined;
+  } | undefined {
     const schedule = this.#schedules.get(target);
-    if (!schedule) return undefined;
+    if (schedule?.pendingDepth === undefined) return undefined;
+    const depth = schedule.pendingDepth;
     const { trigger } = target.definition;
     const data = trigger.kind === "tag" ? trigger.tags.map((name): ScriptTriggerTag => {
       const ref = { scope: target.scope, path: name };
@@ -125,11 +130,11 @@ export class ScriptTriggerScheduler {
       };
     }) : undefined;
     this.discard(target);
-    schedule.inFlightChanges = trigger.kind === "automatic" ? new Set() : undefined;
+    schedule.inFlightChanges = trigger.kind === "automatic" ? new Map() : undefined;
     // Rotate served entries so a fast recurring trigger cannot starve the rest.
     this.#rotation.delete(target);
     this.#rotation.add(target);
-    return data;
+    return { depth, data };
   }
 
   begin(target: ScriptTriggerTarget, runId: number): void {
@@ -146,7 +151,7 @@ export class ScriptTriggerScheduler {
     if (!schedule || target.definition.trigger.kind !== "automatic" || !this.isCurrentRun(target, runId)) return;
     if (!background) {
       schedule.dependencies = new Set(schedule.staticDependencies);
-      schedule.pending = false;
+      schedule.pendingDepth = undefined;
       schedule.changed.clear();
     }
     for (const ref of refs) {
@@ -154,10 +159,10 @@ export class ScriptTriggerScheduler {
       if (!sample || sample.ref.scope !== ref.scope || sample.ref.path !== ref.path) continue;
       schedule.dependencies.add(tagRefKey(sample.ref));
     }
-    for (const key of schedule.inFlightChanges ?? []) {
+    for (const [key, depth] of schedule.inFlightChanges ?? []) {
       if (!schedule.dependencies.has(key)) continue;
       schedule.changed.add(key);
-      schedule.pending = true;
+      schedule.pendingDepth = Math.max(schedule.pendingDepth ?? 0, depth);
     }
   }
 
@@ -170,10 +175,11 @@ export class ScriptTriggerScheduler {
     return this.#schedules.get(target)?.dependencies.has(tagRefKey(this.store.resolve(ref))) ?? false;
   }
 
-  changed(refs: readonly TagRef[], except: ScriptTriggerTarget | undefined): boolean {
+  changed(refs: readonly TagRef[], except: ScriptTriggerTarget | undefined, parentDepth = 0): boolean {
     if (!this.#schedules.size || !refs.length) return false;
     let suppressed = false;
     const keys = refs.map(tagRefKey);
+    const depth = parentDepth + 1;
     for (const [target, schedule] of this.#schedules) {
       if (target.definition.trigger.kind === "cyclic") continue;
       for (const key of keys) {
@@ -181,10 +187,12 @@ export class ScriptTriggerScheduler {
           if (schedule.dependencies.has(key)) suppressed = true;
           continue;
         }
-        schedule.inFlightChanges?.add(key);
+        const changes = schedule.inFlightChanges;
+        if (changes) changes.set(key, Math.max(changes.get(key) ?? 0, depth));
         if (!schedule.dependencies.has(key)) continue;
         schedule.changed.add(key);
-        schedule.pending = true;
+        // A new input may join a queued change but cannot erase its ancestry.
+        schedule.pendingDepth = Math.max(schedule.pendingDepth ?? 0, depth);
       }
     }
     return suppressed;
@@ -213,7 +221,7 @@ export class ScriptTriggerScheduler {
     for (const schedule of this.#schedules.values()) {
       const { deadline, period } = schedule;
       if (deadline === undefined || period === undefined || deadline > now) continue;
-      schedule.pending = true;
+      schedule.pendingDepth = 0;
       // Collapse missed cycles after a delayed browser tick while retaining the original phase.
       schedule.deadline = deadline + (Math.floor((now - deadline) / period) + 1) * period;
     }

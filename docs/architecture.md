@@ -514,6 +514,16 @@ based on a stale value for a tag the simulator has changed, that write and subse
 same tag in the report are dropped. The simulator sends its current value back to the worker and
 applies the rest of the report.
 
+The simulator caps a chain of tag and automatic triggers at 256 invocations along any one
+dependency path. Each independent input starts at depth one. Siblings share the same depth.
+A trigger write adds one level, and coalesced changes retain the greatest contributing depth.
+Cyclic deadlines and timer callbacks start new chains when they write tags.
+
+Before calling a 257th trigger, the session returns to Inspect, records the affected script,
+terminates the worker and cancels scheduled work. It keeps completed writes. A later explicit
+Run uses the normal approval checks and a fresh snapshot. This limit can also stop a finite
+chain longer than 256 calls. It does not impose a total call limit on a screen.
+
 ## Screen editor and agent CLI
 
 The [screen editor](guide/screen-editor.md) and [CLI](guide/screen-editor-cli.md) share operations on retained SIMATIC SD sources.

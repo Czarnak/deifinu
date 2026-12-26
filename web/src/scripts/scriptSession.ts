@@ -143,6 +143,7 @@ interface ItemGrant {
 
 interface AdmittedOwner {
   readonly owner: InvocationOwner;
+  readonly triggerDepth?: number;
   readonly itemAccess?: ItemAccess;
   readonly runId?: number;
 }
@@ -181,12 +182,14 @@ const restartWindowMs = 30_000;
 const problemLimit = 2_000;
 const traceLimit = 2_000;
 const interfaceQueueLimit = 1_024;
+const triggerDepthLimit = 256;
 
 const warnings = new Set(["unresolved-tag", "invalid-tag-value", "own-trigger-write", "script-invocations-dropped"]);
 const info = new Set(["not-simulated", "ui-call-ignored", "tag-write-conversion-ignored", "invalid-line-end-write"]);
 const stoppedCodes = new Set([
   "script-compilation-error", "script-error", "script-worker-timeout", "script-worker-error", "script-mirror-diverged",
   "script-item-write-rejected", "script-ui-effect-rejected",
+  "script-trigger-feedback-limit",
 ]);
 
 const idle: ScriptSessionSnapshot = {
@@ -247,7 +250,7 @@ export class ScriptSession {
   readonly #triggers: ScriptTriggerScheduler;
   readonly #retirements = new Map<MountedInstance, () => void>();
   #applyUiEffects: SessionOptions["applyUiEffects"];
-  #replayingTrigger: { readonly target: ScriptTriggerTarget; ownChange: boolean } | undefined;
+  #replayingTrigger: { readonly target: ScriptTriggerTarget; readonly depth: number; ownChange: boolean } | undefined;
   #replayingWorkerWrite = false;
   #mounts = new Map<string, MountedInstance>();
   #tasks: SessionTask[] = [];
@@ -288,7 +291,7 @@ export class ScriptSession {
     this.#scenarioStart = this.#now();
     this.#unsubscribe = this.#options.store.subscribe((refs) => {
       const replay = this.#replayingTrigger;
-      if (this.#triggers.changed(refs, replay?.target) && replay) replay.ownChange = true;
+      if (this.#triggers.changed(refs, replay?.target, replay?.depth) && replay) replay.ownChange = true;
       const state = this.#worker;
       if (!state) return;
       // The worker already has its own write, unless an older mirror update may overwrite it.
@@ -811,8 +814,20 @@ export class ScriptSession {
         if (properties !== undefined) current.invocation = { ...current.invocation, faceplateProperties: properties };
       }
       if (trigger) {
-        const triggerData = this.#triggers.take(trigger, this.#scenarioStart);
-        if (triggerData) current.invocation = { ...current.invocation, triggerData };
+        const pending = this.#triggers.take(trigger, this.#scenarioStart);
+        if (!pending) return;
+        if (pending.depth > triggerDepthLimit) {
+          // Retire this worker instead of leaving a paused loop ready to
+          // resume. The next explicit Run starts from the current host state.
+          this.#pauseRequested = true;
+          this.#triggers.setRunning(false);
+          this.#resynchronize();
+          this.#patch({ mode: "inspect", starting: false, pausing: false });
+          this.#problem("script-trigger-feedback-limit", text.triggerFeedbackLimit(triggerDepthLimit), owner);
+          return;
+        }
+        current.admitted = { ...current.admitted, triggerDepth: pending.depth };
+        if (pending.data) current.invocation = { ...current.invocation, triggerData: pending.data };
       }
       const result = await state.worker.invokeScript(current.invocation);
       if (state === this.#worker && current.started) {
@@ -858,7 +873,7 @@ export class ScriptSession {
     if (admitted) this.#applyReport(state, admitted, report, origin.source, origin);
   }
 
-  #applyReport(state: WorkerState, { owner, itemAccess, runId }: AdmittedOwner, report: ScriptInvocationReport,
+  #applyReport(state: WorkerState, { owner, itemAccess, runId, triggerDepth }: AdmittedOwner, report: ScriptInvocationReport,
     source: "script" | "timer", background?: ScriptSliceOrigin): boolean {
     const { store } = this.#options;
     const { mount, trigger } = owner;
@@ -911,10 +926,11 @@ export class ScriptSession {
     if (trigger && this.#mounts.get(mount.key) === mount && (!background || background.kind === "continuation")) {
       this.#triggers.reads(trigger, report.effects.reads, background ? background.runId : runId, background !== undefined);
     }
+    const depth = source === "timer" ? 0 : triggerDepth ?? 0;
     let ownTriggerWrite = false;
     for (const { ref, value } of writes) {
       if (state !== this.#worker) return false;
-      const replay = trigger && { target: trigger, ownChange: this.#triggers.watches(trigger, ref) };
+      const replay = trigger && { target: trigger, depth, ownChange: this.#triggers.watches(trigger, ref) };
       this.#replayingTrigger = replay;
       this.#replayingWorkerWrite = true;
       let applied: ReturnType<TagStore["write"]>;
@@ -948,7 +964,7 @@ export class ScriptSession {
       this.#schedule();
     }
     if (uiEffects.length && state === this.#worker) {
-      this.#applyUiBatch(state, owner, uiEffects, source);
+      this.#applyUiBatch(state, owner, uiEffects, source, depth);
     }
     if (stale.size > 0 && state === this.#worker) {
       for (const [key, ref] of stale) this.#refs.set(key, ref);
@@ -958,11 +974,11 @@ export class ScriptSession {
   }
 
   #applyUiBatch(state: WorkerState, owner: InvocationOwner, effects: readonly ScriptUiEffect[],
-    source: "script" | "timer"): void {
+    source: "script" | "timer", depth: number): void {
     const { mount, trigger } = owner;
     if (effects.some(isLogout)) {
       // Only the admitted UserManagement call can write the simulated system user.
-      const replay = trigger && { target: trigger, ownChange: false };
+      const replay = trigger && { target: trigger, depth, ownChange: false };
       this.#replayingTrigger = replay;
       try { this.#options.store.setSimulatedUser({ name: "", roles: [] }, source, owner.exportName); }
       finally { this.#replayingTrigger = undefined; }
