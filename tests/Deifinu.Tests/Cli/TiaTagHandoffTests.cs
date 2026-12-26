@@ -52,12 +52,18 @@ public sealed class TiaTagHandoffTests : IDisposable
         // An unrelated TIA edit is preserved by the partial-row import.
         var fresh = Table.Replace("InitialValue: True", "InitialValue: False");
         Write(export, TablePath, fresh);
-        var review = EditorImportPlanSession.Read(new(project, export, Device, [])).Document;
+        var proposal = EditorImportPlanSession.Read(new(project, export, Device, []));
+        var reviewPath = Path.Combine(_root.FullName, "review.json");
+        proposal.WritePlanFile(reviewPath);
+        var review = EditorImportPlanSession.Refresh(EditorImportPlanSession.ReadDocument(reviewPath)).Document;
         var tag = Assert.Single(review.Review.Assets!);
         Assert.False(review.Review.CanApprove);
         Assert.Equal("asset_replace_required", Assert.Single(tag.Diagnostics).Code);
         Assert.Equal("Update Keep", Assert.Single(tag.Changes));
         var handoff = Path.Combine(_root.FullName, "handoff");
+        Assert.Throws<InvalidDataException>(() =>
+            EditorImportPlanSession.Approve(review, new HashSet<string>(), handoff));
+        Assert.False(Directory.Exists(handoff));
         EditorImportPlanSession.Approve(review, new HashSet<string> { TablePath }, handoff);
 
         var payload = File.ReadAllText(Path.Combine(handoff, "approved", TablePath));

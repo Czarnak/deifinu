@@ -103,6 +103,60 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         Assert.Equal(SourcePath, diagnostic.GetProperty("sourcePath").GetString());
     }
 
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("null collection")]
+    [InlineData("duplicate")]
+    [InlineData("missing stamp")]
+    [InlineData("missing hashes")]
+    [InlineData("missing source path")]
+    [InlineData("unexported content")]
+    [InlineData("nested groups")]
+    [InlineData("invalid digest")]
+    [InlineData("invalid action")]
+    [InlineData("missing changes")]
+    [InlineData("unresolved changes")]
+    [InlineData("null diagnostics")]
+    [InlineData("missing target")]
+    public void InvalidHandoffFailsBeforeReadingPackagesAndLeavesFilesUntouched(string mutation)
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+        var path = Path.Combine(handoff, "plan.json");
+        var plan = JsonNode.Parse(File.ReadAllText(path))!;
+        var screens = plan["screens"]!.AsArray();
+        var row = screens[0]!;
+        switch (mutation)
+        {
+            case "empty": screens.Clear(); break;
+            case "null collection": plan["screens"] = null; break;
+            case "duplicate": screens.Add(row.DeepClone()); break;
+            case "missing stamp": row["edited"] = null; break;
+            case "missing hashes": row["edited"]!["files"] = null; break;
+            case "missing source path": row["edited"]!["sourcePath"] = null; break;
+            case "unexported content": row["edited"]!["hasKnownUnexportedContent"] = true; break;
+            case "nested groups": row["edited"]!["hasNestedGroups"] = true; break;
+            case "invalid digest": row["edited"]!["files"]!["screen"] = "bad"; break;
+            case "invalid action": row["action"] = "replace"; break;
+            case "missing changes": row["changedTargetFiles"] = null; break;
+            case "unresolved changes": row["changedTargetFiles"] = new JsonArray(SourcePath); break;
+            case "null diagnostics": row["diagnostics"] = null; break;
+            case "missing target": plan["targetIdentity"] = ""; break;
+            default: throw new ArgumentOutOfRangeException(nameof(mutation));
+        }
+        File.WriteAllText(path, plan.ToJsonString());
+        var before = Snapshot();
+
+        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+
+        var diagnostic = Assert.Single(report.RootElement.GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal("tia_verify_failed", diagnostic.GetProperty("code").GetString());
+        Assert.Equal(before, Snapshot());
+
+        string[] Snapshot() => Directory.EnumerateFiles(_root.FullName, "*", SearchOption.AllDirectories)
+            .Order().Select(file => file + VciImportFileHashes.Digest(File.ReadAllBytes(file))).ToArray();
+    }
+
     [Fact]
     public void DirectVerificationReportsDifferencesFromAReadOnlyPair()
     {
