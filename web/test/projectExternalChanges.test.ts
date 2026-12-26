@@ -122,6 +122,49 @@ describe("rebasing app edits after an external project change", () => {
     }
   });
 
+  it("repairs a stale view when both sides converged on the same rename", async () => {
+    const base = projectFiles(source);
+    const local = projectFiles(rename);
+    const latest = { ...base, [sourceFile]: rename };
+    const result = await rebaseProjectChanges(await snapshot(base), await snapshot(latest), localChanges(base, local));
+    expect(result.conflicts).toEqual([]);
+    expect(result.changes.map(({ path }) => path)).toEqual([viewPath]);
+    expect(JSON.parse(resultingFile(latest, result.changes, viewPath)!)).toEqual(JSON.parse(local[viewPath]!));
+  });
+
+  it("uses a single choice when a draft screen rename reuses the same view path", async () => {
+    function draft(name: string, yaml: string): Record<string, string> {
+      const path = sourcePath.replace("Demo", name);
+      const text = yaml.replace("  Demo:", `  ${name}:`);
+      return {
+        [`source/${path}`]: text,
+        [viewPath]: JSON.stringify(projectVciScreen({ sourcePath: path, source: stripBom(text) })),
+        "bundle.json": JSON.stringify({ contents: { sources: [`source/${path}`], screens: [viewPath] } }),
+        ".editor/project.json": JSON.stringify({ version: 2, baseline: [], drafts: [{ sourcePath: path, viewPath }] }),
+      };
+    }
+    const base = draft("Demo", source);
+    const changed = draft("Demo", rename);
+    const moved = draft("Other", source);
+    for (const [local, latest] of [[changed, moved], [moved, changed]] as const) {
+      const before = await snapshot(base);
+      const after = await snapshot(latest);
+      const pending = localChanges(base, local);
+      const detected = await rebaseProjectChanges(before, after, pending);
+      expect(detected.conflicts).toMatchObject([{ id: sourceFile, scope: "package" }]);
+      for (const choice of ["local", "external"] as const) {
+        const result = await rebaseProjectChanges(before, after, pending, new Map([[sourceFile, choice]]));
+        expect(result.conflicts).toEqual([]);
+        const chosen = choice === "local" ? local : latest;
+        for (const path of new Set([...Object.keys(local), ...Object.keys(latest)])) {
+          const value = resultingFile(latest, result.changes, path);
+          if (path.endsWith(".json")) expect(JSON.parse(value!)).toEqual(JSON.parse(chosen[path]!));
+          else expect(value && stripBom(value)).toBe(chosen[path] && stripBom(chosen[path]));
+        }
+      }
+    }
+  });
+
   it("retains a reorder alongside an edit to a stable object in either direction", async () => {
     const base = projectFiles(source);
     for (const [ours, theirs] of [[reordered, edited], [edited, reordered]] as const) {
@@ -159,6 +202,15 @@ describe("rebasing app edits after an external project change", () => {
         return files;
       }
       const base = withModule(source);
+      const faceplate = source.replace("HmiRectangle", "HmiFaceplateContainer\r\n            ContainedType: Pump_V_1_0");
+      const originalFaceplate = withModule(faceplate);
+      const changedType = withModule(faceplate.replace("Pump_V_1_0", "Pump_V_2_0"));
+      const oldInterface = withModule(faceplate.replace("21 # B", "24 # B"), 'Screen.Items("A").Properties.Speed');
+      for (const [local, latest] of [[changedType, oldInterface], [oldInterface, changedType]] as const) {
+        const result = await rebaseProjectChanges(await snapshot(originalFaceplate), await snapshot(latest),
+          localChanges(originalFaceplate, local));
+        expect(result.conflicts).toMatchObject([{ id: sourceFile, scope: "package" }]);
+      }
       const renamed = withModule(rename);
       const identical = withModule(rename, 'Screen.Items("X").Left');
       const same = await rebaseProjectChanges(await snapshot(base), await snapshot(identical), localChanges(base, identical));

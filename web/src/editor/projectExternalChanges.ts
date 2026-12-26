@@ -122,8 +122,11 @@ function sourceTree(text: string, path: string): SourceTree | undefined {
       const id = kind === "item" ? externalProjectItemId(sourcePath, names) : JSON.stringify([path, "node", ...names]);
       const label = `${sourcePath} · ${names.join(" / ") || name}`;
       const type = map.get("ObjectType");
-      if (type !== undefined && typeof type !== "string") throw new Error("Unsupported object type.");
-      structure.push(JSON.stringify([id, name, type]));
+      const contained = type === "HmiFaceplateContainer" ? map.get("ContainedType") : undefined;
+      if ([type, contained].some((value) => value !== undefined && typeof value !== "string")) {
+        throw new Error("Unsupported object type.");
+      }
+      structure.push(JSON.stringify([id, name, type, contained]));
       const collection = entry(map, kind === "screen" ? "Layers" : "Items");
       if (!collection || isMap(collection.value) && !collection.value.items.length) {
         return { id, label, raw: text.slice(span.start, span.end) };
@@ -402,17 +405,21 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
   const handled = new Set<string>();
   const incomingByLowerPath = new Map(remotePaths.filter((path) => after.has(path)).map((path) => [path.toLowerCase(), path]));
   const screenGroups = new Map<string, Set<string>>();
-  for (const source of viewSets.flatMap((set) => [...set.keys()])) {
-    const key = source.toLowerCase();
+  // Renaming a draft keeps its view path. Present one decision for the old and new
+  // sources, otherwise the two choices could independently replace the same view.
+  const originalSources = new Map([...originalViews].map(([source, view]) => [view.path, source]));
+  for (const [source, view] of viewSets.flatMap((set) => [...set])) {
+    const key = (originalSources.get(view.path) ?? source).toLowerCase();
     const spellings = screenGroups.get(key) ?? new Set<string>();
     spellings.add(source);
     screenGroups.set(key, spellings);
   }
 
-  for (const [sourceKey, spellings] of screenGroups) {
+  for (const spellings of screenGroups.values()) {
+    const sources = new Set([...spellings].map((path) => path.toLowerCase()));
     const [baseView, ourView, otherView] = viewSets.map((set) => [...spellings].map((path) => set.get(path)).find(Boolean));
     const source = spellings.values().next().value!;
-    const inPackage = (path: string) => screenFile(path)?.toLowerCase() === sourceKey ||
+    const inPackage = (path: string) => sources.has(screenFile(path)?.toLowerCase() ?? "") ||
       [baseView, ourView, otherView].some((view) => view?.path === path);
     const localPaths = [...ours.keys()].filter(inPackage);
     const incomingPaths = remotePaths.filter(inPackage);
@@ -429,7 +436,10 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
     if (!lifecycle && changedLocalCompanions && changedExternalCompanions &&
         localPaths.length === incomingPaths.length && incomingPaths.every((path) => ours.has(path))) {
       const identical = await Promise.all(incomingPaths.map(async (path) => bytesEqual(ours.get(path)!, await read(after, path))));
-      if (identical.every(Boolean)) continue;
+      if (identical.every(Boolean) && otherView) {
+        await reproject(source, otherView, [], after, changes);
+        continue;
+      }
     }
     const packageConflict = () => context.choose(source, `${sourcePath} · screen and associated files`,
       [...new Set([baseView, ourView, otherView].flatMap((view) => view ? [view.path] : []))]);
@@ -489,7 +499,7 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
       const bytes = ours.get(path)!;
       if (!bytesEqual(bytes, await read(after, path))) changes.set(path, bytes);
     }
-    if (ourView && (changes.has(source) || localPaths.some((path) => changes.has(path)))) {
+    if (ourView && (localPaths.includes(source) || localPaths.some((path) => changes.has(path)))) {
       await reproject(source, otherView ?? ourView, [ourView.view], after, changes);
     }
   }
