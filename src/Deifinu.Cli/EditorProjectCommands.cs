@@ -271,14 +271,16 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             var changes = new List<EditorProjectChange>();
             var names = new List<string>();
             var source = files.Source.WithText(result.Source, names);
+            var textPath = CompanionPath(TextSuffix, files.Library);
             var library = CompanionOutput(
-                files.Stem + TextSuffix,
+                textPath,
                 files.Library,
                 result.TextLibrary,
                 names
             );
+            var eventPath = CompanionPath(EventSuffix, files.EventModule);
             var eventModule = CompanionOutput(
-                files.Stem + EventSuffix,
+                eventPath,
                 files.EventModule,
                 result.EventModule,
                 names
@@ -299,8 +301,8 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             );
             var staged = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             AddFile(files.Path, files.Source, source);
-            AddFile(files.Stem + TextSuffix, files.Library, library);
-            AddFile(files.Stem + EventSuffix, files.EventModule, eventModule);
+            AddFile(textPath, files.Library, library);
+            AddFile(eventPath, files.EventModule, eventModule);
             AddFile(fontPath, files.FontLibrary, fontLibrary);
             AddFile(triggerPath, files.TriggerModule, triggerModule);
 
@@ -308,7 +310,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             ContentPlan? contentPlan = null;
             if (contentOperations.Length > 0)
             {
-                contentPlan = PlanContent(project, contentOperations, changes, files.Stem + EventSuffix);
+                contentPlan = PlanContent(project, contentOperations, changes, eventPath);
                 diagnostics = [.. diagnostics, .. contentPlan.Diagnostics];
                 if (diagnostics.Any(issue => issue.Severity == "error"))
                     return Report(Failure, diagnostics: diagnostics);
@@ -374,9 +376,11 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             CommitEdit(project, transaction, changes, guards, options.DryRun);
 
             var changed = SourceChanges(changes);
-            var eventPath = files.Stem + EventSuffix;
             var finalEvent = changes.FirstOrDefault(change => change.Path == eventPath);
-            hash = Fingerprint(source.Bytes, library?.Bytes, finalEvent is null ? eventModule?.Bytes : finalEvent.After);
+            hash = ScreenPackage.Fingerprint(
+                source.Bytes, library?.Bytes, fontLibrary?.Bytes,
+                finalEvent is null ? eventModule?.Bytes : finalEvent.After, triggerModule?.Bytes
+            );
             var requiresScreenReplacement = changed.Any(path => IsScreenFile(target, path)) && !project.IsDraft(target);
             return Report(
                 Success,
@@ -393,9 +397,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             );
 
             string CompanionPath(string suffix, EditorFile? companion) =>
-                companion is null
-                    ? files.Stem + suffix
-                    : files.Path[..(files.Path.LastIndexOf('/') + 1)] + companion.Name;
+                companion?.Name ?? files.Stem + suffix;
 
             void AddFile(string path, EditorFile? before, EditorFile? after)
             {
@@ -752,22 +754,13 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             || path.StartsWith(stem + ".screen.", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ScreenInputs ReadScreen(EditorProject project, EditorProjectScreen screen)
-    {
-        var path = SourcePrefix + screen.SourcePath;
-        var stem = path[..^ScreenSuffix.Length];
-        var source = EditorFile.Read(project.Resolve(path));
-        var companions = new Dictionary<string, EditorFile>(StringComparer.Ordinal);
-        foreach (var suffix in CompanionSuffixes)
-        {
-            var existing = project.SourceFiles.FirstOrDefault(file =>
-                file.Equals(stem + suffix, StringComparison.OrdinalIgnoreCase)
-            );
-            if (existing is not null)
-                companions.Add(suffix, EditorFile.Read(project.Resolve(existing)));
-        }
-        return new(path, stem, source, companions);
-    }
+    private static ScreenPackage ReadScreen(EditorProject project, EditorProjectScreen screen) =>
+        ScreenPackage.Read(
+            SourcePrefix + screen.SourcePath,
+            project.SourceFiles,
+            project.ResourcePaths,
+            path => EditorFile.Read(project.Resolve(path)) with { Name = path }
+        );
 
     private byte[] ProjectView(EditorProject project, ScreenDraftProjection input)
     {
@@ -1363,20 +1356,6 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 .Skip(first)
                 .Take(Math.Min(count, MaximumDiffLines))
                 .Select(line => line[..Math.Min(MaximumDiffCharacters, line.Length)]);
-    }
-
-    private sealed record ScreenInputs(
-        string Path,
-        string Stem,
-        EditorFile Source,
-        IReadOnlyDictionary<string, EditorFile> Companions
-    )
-    {
-        public EditorFile? Library => Companions.GetValueOrDefault(TextSuffix);
-        public EditorFile? EventModule => Companions.GetValueOrDefault(EventSuffix);
-        public EditorFile? FontLibrary => Companions.GetValueOrDefault(FontSuffix);
-        public EditorFile? TriggerModule => Companions.GetValueOrDefault(TriggerSuffix);
-        public string Hash => Fingerprint(Source.Bytes, Library?.Bytes, EventModule?.Bytes);
     }
 
     private sealed record ImportRequest(string Kind, ImportFiles Files, ImportOptions Options);

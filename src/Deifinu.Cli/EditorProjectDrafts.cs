@@ -24,7 +24,6 @@ internal sealed record ScreenDraftPlan(
 
 internal static class EditorProjectDrafts
 {
-    private const string EventSuffix = ".screen.VirtualEventModule.hmi.js";
     private static readonly JsonSerializerOptions BridgeJson = new(JsonSerializerDefaults.Web);
 
     public static bool IsScreenOperation(JsonElement operation) =>
@@ -110,10 +109,12 @@ internal static class EditorProjectDrafts
         var oldMain = before.GetValueOrDefault(ScreenSuffix);
         var hash = oldMain is null
             ? null
-            : Fingerprint(
+            : ScreenPackage.Fingerprint(
                 oldMain.Bytes,
                 before.GetValueOrDefault(TextSuffix)?.Bytes,
-                before.GetValueOrDefault(EventSuffix)?.Bytes
+                before.GetValueOrDefault(FontSuffix)?.Bytes,
+                before.GetValueOrDefault(EventSuffix)?.Bytes,
+                before.GetValueOrDefault(TriggerSuffix)?.Bytes
             );
         if (
             expectation is not null
@@ -214,10 +215,12 @@ internal static class EditorProjectDrafts
             var view = projectView(new(sourcePath, viewPath, previous, projectionFiles));
             changes.Add(new(viewPath, replacing ? previous!.ReadViewVersion(project) : null, view));
             var stem = sourcePath[..^ScreenSuffix.Length];
-            hash = Fingerprint(
+            hash = ScreenPackage.Fingerprint(
                 projectionFiles[sourcePath],
                 projectionFiles.GetValueOrDefault(stem + TextSuffix),
-                projectionFiles.GetValueOrDefault(stem + EventSuffix)
+                projectionFiles.GetValueOrDefault(stem + FontSuffix),
+                projectionFiles.GetValueOrDefault(stem + EventSuffix),
+                projectionFiles.GetValueOrDefault(stem + TriggerSuffix)
             );
         }
         else if (previous is not null)

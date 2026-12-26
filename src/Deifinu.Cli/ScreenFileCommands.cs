@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -17,13 +16,6 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
     internal const string EventSuffix = ".screen.VirtualEventModule.hmi.js";
     internal const string FontSuffix = ".screen.FontLibrary.hmi.yml";
     internal const string TriggerSuffix = ".screen.VirtualTriggerModule.hmi.js";
-    internal static readonly string[] CompanionSuffixes =
-    [
-        TextSuffix,
-        EventSuffix,
-        FontSuffix,
-        TriggerSuffix,
-    ];
     private const int MaximumInputBytes = 32 * 1024 * 1024;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     internal static readonly JsonSerializerOptions BridgeJson = new(JsonSerializerDefaults.Web);
@@ -51,11 +43,14 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            var source = EditorFile.Read(inputPath);
-            var stem = inputPath[..^ScreenSuffix.Length];
-            var library = EditorFile.ReadIfPresent(stem + TextSuffix);
-            var eventModule = EditorFile.ReadIfPresent(stem + EventSuffix);
-            hash = Fingerprint(source.Bytes, library?.Bytes, eventModule?.Bytes);
+            var files = ScreenPackage.Read(
+                inputPath,
+                Directory.EnumerateFiles(Path.GetDirectoryName(inputPath)!),
+                [],
+                EditorFile.Read
+            );
+            var (_, stem, source, library, fontLibrary, eventModule, triggerModule) = files;
+            hash = files.Hash;
             using var batch = JsonDocument.Parse(EditorFile.Read(options.BatchFile).Text);
             if (!IsValidBatch(batch.RootElement))
             {
@@ -78,23 +73,6 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            var operationNames = batch
-                .RootElement.GetProperty("operations")
-                .EnumerateArray()
-                .Where(operation => operation.ValueKind == JsonValueKind.Object)
-                .Select(operation =>
-                    operation.TryGetProperty("op", out var name)
-                    && name.ValueKind == JsonValueKind.String
-                        ? name.GetString()
-                        : null
-                )
-                .ToArray();
-            var readFont = operationNames.Any(name =>
-                name is "pasteItems" or "duplicateSeries" or "setItemTexts" or "setItemFonts"
-            );
-            var fontLibrary = readFont ? EditorFile.ReadIfPresent(stem + FontSuffix) : null;
-            var readTrigger = operationNames.Contains("setPropertyScript");
-            var triggerModule = readTrigger ? EditorFile.ReadIfPresent(stem + TriggerSuffix) : null;
             var result = Edit(
                 new BridgeRequest(
                     source.Text,
@@ -175,21 +153,12 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 result.TriggerModule,
                 changes
             );
-            var newHash = Fingerprint(sourceOutput.Bytes, libraryOutput?.Bytes, eventOutput?.Bytes);
+            var newHash = ScreenPackage.Fingerprint(
+                sourceOutput.Bytes, libraryOutput?.Bytes, fontOutput?.Bytes, eventOutput?.Bytes, triggerOutput?.Bytes
+            );
             if (options.OutputDirectory is { } destination)
             {
-                WriteCopy(
-                    destination,
-                    [
-                        sourceOutput,
-                        libraryOutput,
-                        eventOutput,
-                        readFont ? fontOutput : EditorFile.ReadIfPresent(stem + FontSuffix),
-                        readTrigger
-                            ? triggerOutput
-                            : EditorFile.ReadIfPresent(stem + TriggerSuffix),
-                    ]
-                );
+                WriteCopy(destination, [sourceOutput, libraryOutput, fontOutput, eventOutput, triggerOutput]);
             }
 
             return Report(Success, changes, newHash, result.Diagnostics, result.SeriesPreview);
@@ -205,6 +174,10 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         catch (DecoderFallbackException)
         {
             return Fail("invalid_encoding", "Editor inputs must be valid UTF-8.", hash);
+        }
+        catch (Deifinu.Core.Editor.EditorProjectException exception)
+        {
+            return Fail(exception.Code, exception.Message, hash);
         }
         catch (InvalidOperationException exception)
         {
@@ -299,20 +272,6 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 Directory.Delete(stage.FullName);
             }
         }
-    }
-
-    // Hash each stream separately to delimit the screen and its optional companion.
-    internal static string Fingerprint(byte[] source, byte[]? library, byte[]? eventModule = null)
-    {
-        var sourceHash = SHA256.HashData(source);
-        var hash = library is null
-            ? sourceHash
-            : SHA256.HashData([.. sourceHash, .. SHA256.HashData(library)]);
-        return Convert.ToHexStringLower(
-            eventModule is null
-                ? hash
-                : SHA256.HashData([.. hash, 0x45, .. SHA256.HashData(eventModule)])
-        );
     }
 
     private int Fail(string code, string message, string? hash = null, int exitCode = Failure) =>
@@ -426,18 +385,6 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
     {
         public static EditorFile Create(string path, string text) =>
             new(Path.GetFileName(path), Utf8.GetBytes(text), text, HasBom: false);
-
-        public static EditorFile? ReadIfPresent(string path)
-        {
-            try
-            {
-                return Read(path);
-            }
-            catch (FileNotFoundException)
-            {
-                return null;
-            }
-        }
 
         public static EditorFile Read(string path)
         {

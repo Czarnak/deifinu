@@ -41,6 +41,62 @@ public sealed class CliScreenFileTests : IDisposable
     private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
 
     [Fact]
+    public void ScreenFingerprintMatchesTheSharedByteVectors()
+    {
+        using var resource = typeof(CliScreenFileTests).Assembly.GetManifestResourceStream(
+            "Deifinu.Tests.ScreenFingerprints.json"
+        )!;
+        using var vectors = JsonDocument.Parse(resource);
+        Assert.Equal(26, vectors.RootElement.GetArrayLength());
+        foreach (var row in vectors.RootElement.EnumerateArray())
+        {
+            byte[]? Bytes(string role) => row.GetProperty(role).GetString() is { } text
+                ? Encoding.UTF8.GetBytes(text)
+                : null;
+            var actual = ScreenPackage.Fingerprint(
+                Bytes("source")!, Bytes("text"), Bytes("font"), Bytes("event"), Bytes("trigger")
+            );
+            Assert.Equal(row.GetProperty("hash").GetString(), actual);
+        }
+    }
+
+    [Fact]
+    public async Task EmptyEditsReadAndCopyAllRolesAndKeepTheirSpelling()
+    {
+        var (input, _, ops, destination) = Prepare("""{"screen":"Test","operations":[]}""");
+        using var pair = await Run(0, input, "--ops", ops, "--dry-run");
+        File.WriteAllBytes(Path.Combine(_root.FullName, "Test.screen.fontlibrary.hmi.yml"),
+            Utf8WithBom("# 字\nFontLibraries: {}\n"));
+        File.WriteAllBytes(Path.Combine(_root.FullName, "Test.screen.VirtualTriggerModule.hmi.js"),
+            Utf8WithBom("// Łódź\n"));
+        using var preview = await Run(0, input, "--ops", ops, "--dry-run");
+        Assert.NotEqual(pair.RootElement.GetProperty("hash").GetString(),
+            preview.RootElement.GetProperty("hash").GetString());
+        File.WriteAllText(Path.Combine(_root.FullName, "Test.screen.VirtualEventModule.hmi.js"), "");
+        using var result = await Run(0, input, "--ops", ops, "--out", destination);
+        using var copied = await Run(0, Path.Combine(destination, ScreenFile), "--ops", ops, "--dry-run");
+        Assert.Equal(result.RootElement.GetProperty("hash").GetString(),
+            copied.RootElement.GetProperty("hash").GetString());
+        Assert.Empty(result.RootElement.GetProperty("changed").EnumerateArray());
+        var originals = _root.GetFiles("Test.screen.*");
+        Assert.Equal(5, originals.Length);
+        Assert.Equal(originals.Select(file => file.Name).Order(),
+            Directory.GetFiles(destination).Select(Path.GetFileName).Order());
+        foreach (var file in originals)
+            Assert.Equal(File.ReadAllBytes(file.FullName), File.ReadAllBytes(Path.Combine(destination, file.Name)));
+    }
+
+    [Fact]
+    public async Task UnknownStandaloneCompanionsCannotBeSilentlyDropped()
+    {
+        var (input, _, ops, destination) = Prepare("""{"screen":"Test","operations":[]}""");
+        File.WriteAllText(Path.Combine(_root.FullName, "Test.screen.Other.hmi.yml"), "other");
+        using var result = await Run(1, input, "--ops", ops, "--out", destination);
+        Assert.Equal("unsupported_screen_companion", ErrorCode(result));
+        Assert.False(Directory.Exists(destination));
+    }
+
+    [Fact]
     public async Task EditCopiesThePairAndChangesOnlyTheRequestedValue()
     {
         var (input, library, ops, destination) = Prepare(

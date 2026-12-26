@@ -12,10 +12,10 @@ import { projectEntries, type ProjectChange, type ProjectSnapshot } from "./proj
 import { capturedProjectGraphics } from "./projectGraphics";
 import { planProjectScreenEditBatch } from "./projectScreenEdits";
 import {
-  projectMetadataPath, projectSourcePrefix, ProjectScreenError, screenEventSuffix, screenSuffix, screenTextSuffix,
-  type ProjectScreenCommand,
+  packageSuffixes, projectMetadataPath, projectSourcePrefix, ProjectScreenError, screenEventSuffix, screenPackageFiles,
+  screenSuffix, type ProjectScreenCommand,
 } from "./projectScreenLifecycle";
-import { entryBytes, planProjectScreenChange } from "./projectScreens";
+import { entryBytes, planProjectScreenChange, screenFingerprint } from "./projectScreens";
 import type { ScreenEditDiagnostic, ScreenEditOperation, ScreenEditResult } from "./screenEdits";
 
 export type ProjectLiveDiagnostic = ScreenEditDiagnostic & { path?: string };
@@ -44,19 +44,36 @@ function selectScreen(bundle: OpenedBundle, selector: string): ScreenView {
   return byName[0]!;
 }
 
-async function fingerprint(entries: readonly BundleEntry[], sourcePath: string): Promise<string> {
-  const indexed = new Map(entries.map((entry) => [entry.path.toLowerCase(), entry]));
-  const path = projectSourcePrefix + sourcePath.toLowerCase();
-  const source = indexed.get(path);
-  if (!source || !path.endsWith(screenSuffix)) throw new ProjectScreenError("file_error", `The project is missing '${sourcePath}'.`);
-  const stem = path.slice(0, -screenSuffix.length);
-  const library = indexed.get(stem + screenTextSuffix.toLowerCase());
-  const event = indexed.get(stem + screenEventSuffix.toLowerCase());
-  const digest = async (bytes: Uint8Array<ArrayBuffer>) => new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  let hash = await digest(await entryBytes(source));
-  if (library) hash = await digest(new Uint8Array([...hash, ...await digest(await entryBytes(library))]));
-  if (event) hash = await digest(new Uint8Array([...hash, 0x45, ...await digest(await entryBytes(event))]));
-  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+// Pin the five inputs for the duration of a batch, including later content and lifecycle planning.
+async function capturePackage(entries: readonly BundleEntry[], bundle: OpenedBundle, sourcePath: string) {
+  const { sources, resources } = bundle.manifest.contents;
+  const indexed = new Map(entries.map((entry) => [entry.path, entry]));
+  const members = screenPackageFiles(sourcePath, sources ?? [], resources ?? [], [...indexed.keys()]);
+  const checked: ProjectChange[] = [];
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  for (const { path } of members) {
+    const entry = indexed.get(path);
+    if (!entry) throw new ProjectScreenError("file_error", `The project is missing '${path}'.`);
+    const bytes = await entryBytes(entry);
+    try {
+      decoder.decode(bytes);
+    } catch {
+      throw new ProjectScreenError("invalid_encoding", `The screen file '${path}' must be valid UTF-8.`);
+    }
+    checked.push({ path, bytes });
+  }
+  return checked;
+}
+
+function packageHash(files: readonly ProjectChange[], sourcePath: string): Promise<string> {
+  const stem = projectSourcePrefix + sourcePath.slice(0, -screenSuffix.length);
+  const bytes = new Map(files.map((file) => [file.path.toLowerCase(), file.bytes]));
+  const members = new Map<string, Uint8Array<ArrayBuffer>>();
+  for (const suffix of packageSuffixes) {
+    const member = bytes.get((stem + suffix).toLowerCase());
+    if (member) members.set(suffix, member);
+  }
+  return screenFingerprint(members);
 }
 
 async function effectiveEdits(entries: readonly BundleEntry[], edits: readonly ProjectChange[]): Promise<ProjectChange[]> {
@@ -161,8 +178,14 @@ export async function planLiveProjectEdit(snapshot: ProjectSnapshot, pending: re
     return failed("invalid_batch", "Supply an operations array and optionally a 64-digit hexadecimal expectHash.");
   }
   const expectedHash = typeof expectation === "string" ? expectation.toLowerCase() : undefined;
-  const entries = projectEntries(snapshot, pending);
-  const staged = (edits: readonly ProjectChange[]) => projectEntries(snapshot, [...pending, ...edits]);
+  let checked: ProjectChange[] = [];
+  const staged = (edits: readonly ProjectChange[]) => projectEntries(snapshot, [...pending, ...checked, ...edits]);
+  let entries = staged([]);
+  async function checkScreen(sourcePath: string) {
+    checked = await capturePackage(entries, bundle, sourcePath);
+    entries = staged([]);
+    hash = await packageHash(checked, sourcePath);
+  }
   const operations: unknown[] = batch.operations;
 
   try {
@@ -173,13 +196,13 @@ export async function planLiveProjectEdit(snapshot: ProjectSnapshot, pending: re
     if (command) {
       if (operations.length !== 1) return failed("invalid_batch", "Create, copy, rename or delete one screen in its own batch.");
       if (command.op !== "createScreen" && typeof command.screen === "string" && command.screen.length) {
-        hash = await fingerprint(entries, selectScreen(bundle, command.screen).sourcePath);
+        await checkScreen(selectScreen(bundle, command.screen).sourcePath);
       }
       if (expectedHash !== undefined && hash !== expectedHash) return failed("stale_hash", staleScreenMessage);
       const planned = await planProjectScreenChange(entries, command);
       const edits = await effectiveEdits(entries, planned.changes);
       hash = planned.sourcePath === null || command.op === "deleteScreen" ? null
-        : await fingerprint(staged(edits), planned.sourcePath);
+        : await packageHash([...checked, ...edits], planned.sourcePath);
       return { edits, hash, diagnostics: planned.diagnostics, selected: planned.viewPath, data: { sourcePath: planned.sourcePath } };
     }
 
@@ -196,7 +219,7 @@ export async function planLiveProjectEdit(snapshot: ProjectSnapshot, pending: re
     const screen = selectScreen(bundle, batch.screen);
     const viewPath = bundle.manifest.contents.screens[bundle.screens.indexOf(screen)];
     if (!viewPath) return failed("file_error", `The project is missing the view for '${screen.name}'.`);
-    hash = await fingerprint(entries, screen.sourcePath);
+    await checkScreen(screen.sourcePath);
     if (expectedHash !== undefined && hash !== expectedHash) return failed("stale_hash", staleScreenMessage);
     const screenOperations: ScreenEditOperation[] = [];
     for (const [index, raw] of operations.filter((operation) => !isProjectContentOperation(operation)).entries()) {
@@ -235,7 +258,7 @@ export async function planLiveProjectEdit(snapshot: ProjectSnapshot, pending: re
     diagnostics.push(...await referenceDiagnostics(updated, final, screen, screenOperations, planned.result,
       scriptPlan?.eventImports ?? {}));
     if (diagnostics.some(({ severity }) => severity === "error")) return { edits: [], hash, diagnostics };
-    hash = await fingerprint(final, screen.sourcePath);
+    hash = await packageHash([...checked, ...edits], screen.sourcePath);
     const metadata = entries.find(({ path }) => path === projectMetadataPath);
     const drafts = metadata && (JSON.parse(await metadata.read()) as { drafts?: { sourcePath: string }[] }).drafts;
     const requiresScreenReplacement = !drafts?.some(({ sourcePath }) => sourcePath === screen.sourcePath) &&

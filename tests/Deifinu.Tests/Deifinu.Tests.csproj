@@ -54,6 +54,10 @@
       Include="..\fixtures\resource-list-lookups.json"
       LogicalName="Deifinu.Tests.ResourceListLookups.json"
     />
+    <EmbeddedResource
+      Include="..\fixtures\screen-fingerprints.json"
+      LogicalName="Deifinu.Tests.ScreenFingerprints.json"
+    />
     <None
       Include="..\fixtures\producer-rdf\**\*"
       Exclude="..\fixtures\producer-rdf\generate.py"

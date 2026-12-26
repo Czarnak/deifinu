@@ -41,6 +41,19 @@ function apply(entries: BundleEntry[], changes: readonly ProjectChange[]): Bundl
 }
 
 describe("editable project screen lifecycle", () => {
+  it("refuses ambiguous aliases and unknown or shared files", async () => {
+    const command = { op: "copyScreen", screen: original, name: "Copy" } as const;
+    for (const extra of [entry("source/" + companion.toLowerCase(), ""), entry("source/" + original + ".bak", "")]) {
+      await expect(planProjectScreenChange(fixture([extra]), command))
+        .rejects.toMatchObject({ code: "unsupported_screen_companion" });
+    }
+    const entries = fixture();
+    const manifest = JSON.parse(await entries[0]!.read()) as { contents: { resources: string[] } };
+    manifest.contents.resources = ["source/" + companion];
+    entries[0] = entry("bundle.json", JSON.stringify(manifest));
+    await expect(planProjectScreenChange(entries, command)).rejects.toMatchObject({ code: "unsupported_screen_companion" });
+  });
+
   it("copies exact companion bytes and retains view allocation through a rename and delete", async () => {
     const files = fixture();
     const copy = await planProjectScreenChange(files, { op: "copyScreen", screen: original, name: "Copy" });

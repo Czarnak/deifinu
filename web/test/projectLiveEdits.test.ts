@@ -1,14 +1,18 @@
-import { createHash } from "node:crypto";
+import vectors from "../../tests/fixtures/screen-fingerprints.json";
 import { describe, expect, it } from "vitest";
 import { readBundle } from "../src/bundle";
 import { projectEntries, type ProjectChange, type ProjectSnapshot } from "../src/editor/projectFiles";
 import { planLiveProjectEdit } from "../src/editor/projectLiveEdits";
+import { screenEventSuffix, screenFontSuffix, screenSuffix, screenTextSuffix, screenTriggerSuffix } from "../src/editor/projectScreenLifecycle";
+import { screenFingerprint } from "../src/editor/projectScreens";
 import { createBrowserProject } from "../src/editor/projectStorage";
 
 const screen = "Demo";
 const screenPath = "source/Screens/Demo.screen.hmi.yml";
 const textPath = "source/Screens/Demo.screen.TextLibrary.hmi.yml";
 const eventPath = "source/Screens/Demo.screen.VirtualEventModule.hmi.js";
+const triggerPath = "source/Screens/Demo.screen.VirtualTriggerModule.hmi.js";
+const fontPath = "source/Screens/Demo.screen.FontLibrary.hmi.yml";
 const table = "source/HMI tags/TestTags.hmi.yml";
 const createScreen = { op: "createScreen", name: screen, width: 640, height: 480 };
 const addButton = { op: "addItem", name: "Start", type: "HmiButton", layer: "Layer_0" };
@@ -25,16 +29,51 @@ function file(edits: readonly ProjectChange[], path: string): Uint8Array<ArrayBu
   return bytes;
 }
 
-function digest(bytes: Uint8Array<ArrayBuffer> | Buffer): Buffer {
-  return createHash("sha256").update(bytes).digest();
-}
+it.each(vectors)("matches the shared screen fingerprint for $name", async (row) => {
+  const members = new Map<string, Uint8Array<ArrayBuffer>>();
+  for (const [suffix, data] of [[screenSuffix, row.source], [screenTextSuffix, row.text], [screenFontSuffix, row.font],
+    [screenEventSuffix, row.event], [screenTriggerSuffix, row.trigger]] as const) {
+    if (data !== null) members.set(suffix, new TextEncoder().encode(data));
+  }
+  expect(await screenFingerprint(members)).toBe(row.hash);
+});
 
 describe("live CLI batches", () => {
+  it("uses a single byte snapshot for validation, copying and reporting", async () => {
+    const snapshot = await createBrowserProject("Live");
+    const created = await plan(snapshot, [], { operations: [createScreen] });
+    const bytes = file(created.edits, screenPath);
+    let reads = 0;
+    const saved = { ...snapshot, files: [...snapshot.files, {
+      path: screenPath, version: "original", readBytes: () => {
+        if (++reads !== 1) throw new Error("Repeated source read");
+        return Promise.resolve(bytes);
+      },
+    }] };
+    const copied = await plan(saved, created.edits.filter(({ path }) => path !== screenPath), {
+      expectHash: created.hash, operations: [{ op: "copyScreen", screen, name: "Other" }],
+    });
+    expect(copied.diagnostics).toEqual([]);
+    expect(reads).toBe(1);
+    expect(new TextDecoder().decode(file(copied.edits, "source/Screens/Other.screen.hmi.yml"))).toContain('  "Other":');
+  });
+
+  it.each([triggerPath, fontPath])("rejects a stale hash before deleting a draft after changing %s", async (path) => {
+    const snapshot = await createBrowserProject("Live");
+    const created = await plan(snapshot, [], { operations: [createScreen] });
+    const manifest = JSON.parse(new TextDecoder().decode(file(created.edits, "bundle.json"))) as { contents: { sources: string[] } };
+    manifest.contents.sources.push(path);
+    const pending = [...created.edits, { path: "bundle.json", bytes: new TextEncoder().encode(JSON.stringify(manifest)) },
+      { path, bytes: new TextEncoder().encode(path === triggerPath ? "// changed\r\n" : "FontLibraries: {}\n") }];
+    const stale = await plan(snapshot, pending, { expectHash: created.hash, operations: [{ op: "deleteScreen", screen }] });
+    expect(stale).toMatchObject({ edits: [], diagnostics: [{ code: "stale_hash" }] });
+  });
+
   it("edits the open draft and checks the same raw screen-package fingerprint as the CLI", async () => {
     const snapshot = await createBrowserProject("Live");
     const created = await plan(snapshot, [], { operations: [createScreen] });
     expect(created).toMatchObject({ diagnostics: [], data: { sourcePath: "Screens/Demo.screen.hmi.yml" } });
-    const startHash = digest(file(created.edits, screenPath)).toString("hex");
+    const startHash = await screenFingerprint(new Map([[screenSuffix, file(created.edits, screenPath)]]));
     expect(created.hash).toBe(startHash);
 
     const changed = await plan(snapshot, created.edits, { screen: screenPath, expectHash: startHash.toUpperCase(), operations: [
@@ -42,8 +81,10 @@ describe("live CLI batches", () => {
       { op: "setEvent", item: "Start", event: "Tapped", action: { kind: "script", script: "return;" } },
     ] });
     expect(changed).toMatchObject({ diagnostics: [], data: { requiresScreenReplacement: false } });
-    const withText = digest(Buffer.concat([digest(file(changed.edits, screenPath)), digest(file(changed.edits, textPath))]));
-    const finalHash = digest(Buffer.concat([withText, Buffer.from([0x45]), digest(file(changed.edits, eventPath))])).toString("hex");
+    const finalHash = await screenFingerprint(new Map([
+      [screenSuffix, file(changed.edits, screenPath)], [screenTextSuffix, file(changed.edits, textPath)],
+      [screenEventSuffix, file(changed.edits, eventPath)],
+    ]));
     expect(changed.hash).toBe(finalHash);
     const pending = [...created.edits, ...changed.edits];
     const stale = await plan(snapshot, pending, { screen, expectHash: startHash, operations: [{ op: "deleteItem", item: "Start" }] });
@@ -84,7 +125,9 @@ describe("live CLI batches", () => {
     const renamed = await plan(snapshot, created.edits, { expectHash: created.hash,
       operations: [{ op: "renameScreen", screen: screenPath, name: "Renamed" }] });
     expect(renamed).toMatchObject({ selected: created.selected, diagnostics: [], data: { sourcePath: "Screens/Renamed.screen.hmi.yml" } });
-    expect(renamed.hash).toBe(digest(file(renamed.edits, "source/Screens/Renamed.screen.hmi.yml")).toString("hex"));
+    expect(renamed.hash).toBe(await screenFingerprint(new Map([
+      [screenSuffix, file(renamed.edits, "source/Screens/Renamed.screen.hmi.yml")],
+    ])));
     const removed = await plan(snapshot, [...created.edits, ...renamed.edits], {
       expectHash: renamed.hash, operations: [{ op: "deleteScreen", screen: "Renamed" }],
     });
