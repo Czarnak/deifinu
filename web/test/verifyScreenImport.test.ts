@@ -80,6 +80,61 @@ const body = `export async function Start_OnTapped(item) {
 `;
 const withCompanions = { source: authored, textLibrary: text, fontLibrary: font, eventModule: body };
 
+function handlers(eventModule: string, tapped = "run", released?: string) {
+  const release = released === undefined ? "" : `
+      EventHandler_5:
+        EventName: Released
+        Script: VirtualEventModule.${released}`;
+  return {
+    source: screen(`    EventHandlers:
+      EventHandler_4:
+        EventName: Tapped
+        Script: VirtualEventModule.${tapped}${release}
+`),
+    eventModule,
+  };
+}
+
+describe("renumbered event exports", () => {
+  const recursive = (name: string, call: string) => `export function ${name}(n) { return n && ${call}(n-1) }`;
+  const helper = (name: string, call: string) => `export function ${name}() {} function helper() { ${call}() }`;
+
+  it.each([["a recursive call", recursive], ["a helper call", helper]] as const)(
+    "accepts an updated reference and rejects a stale one in %s", (_, script) => {
+      const original = handlers(script("run", "run"));
+      const updated = handlers(script("run1", "run1"), "run1");
+      const stale = handlers(script("run1", "run"), "run1");
+      for (const [other, equal] of [[updated, true], [stale, false]] as const) {
+        expect.soft(verifyScreenImport(original, other).equal).toBe(equal);
+        expect.soft(verifyScreenImport(other, original).equal).toBe(equal);
+      }
+    });
+
+  it("distinguishes a bound call from a shadowed parameter, even when the new name captures the call", () => {
+    const original = handlers("export function run() {} function helper(run) { run() }");
+    const shadow = handlers("export function run1() {} function helper(run) { run() }", "run1");
+    const captured = handlers("export function run1() {} function helper(run) { run1() }", "run1");
+    expect(verifyScreenImport(original, shadow).equal).toBe(true);
+    expect(verifyScreenImport(original, captured).equal).toBe(false);
+    expect(verifyScreenImport(handlers("export function run() {} function helper(run1) { run() }"),
+      handlers("export function run1() {} function helper(run1) { run1() }", "run1")).equal).toBe(false);
+  });
+
+  it("keeps a shared export shared and follows calls between multiple exports by binding", () => {
+    const shared = handlers("export function run() {}", "run", "run");
+    const split = handlers("export function run1() {} export function stop1() {}", "run1", "stop1");
+    expect.soft(verifyScreenImport(shared, handlers("export function run1() {}", "run1", "run1")).equal).toBe(true);
+    expect.soft(verifyScreenImport(shared, split).equal).toBe(false);
+    expect.soft(verifyScreenImport(split, shared).equal).toBe(false);
+    const original = handlers("export function run(){stop()} export function stop(){}", "run", "stop");
+    const updated = handlers("export function stop1(){} export function run1(){stop1()}", "run1", "stop1");
+    expect.soft(verifyScreenImport(original, updated).equal).toBe(true);
+    expect.soft(verifyScreenImport(updated, original).equal).toBe(true);
+    expect.soft(verifyScreenImport(original, { ...updated, eventModule: updated.eventModule.replace("{stop1()", "{run1()") }).equal)
+      .toBe(false);
+  });
+});
+
 describe("semantic SIMATIC SD import verification", () => {
   it("equates measured case and color spelling changes in basic control readback", () => {
     const source = screen(`    Layers:

@@ -68,6 +68,25 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         Assert.Contains(extra, diagnostic.GetProperty("message").GetString());
     }
 
+    [Theory]
+    [InlineData("screens")]
+    [InlineData("assets")]
+    public void NullHandoffRowReportsStructuredFailure(string collection)
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+        var path = Path.Combine(handoff, "plan.json");
+        var plan = JsonNode.Parse(File.ReadAllText(path))!;
+        plan[collection] ??= new JsonArray();
+        plan[collection]!.AsArray().Add((JsonNode?)null);
+        File.WriteAllText(path, plan.ToJsonString());
+
+        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+
+        var diagnostic = Assert.Single(report.RootElement.GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal("tia_verify_failed", diagnostic.GetProperty("code").GetString());
+    }
+
     [Fact]
     public void DuplicateFreshScreenNamesCannotSatisfyAnExactPath()
     {
