@@ -80,7 +80,7 @@ describe("render values", () => {
 });
 
 describe("render models", () => {
-  it("rejects collisions between named graphics and synthesized aliases in either order", async () => {
+  describe("compiled graphic identity", () => {
     const alias = "graphic-7";
     const unnamedFile = "graphics/unnamed.png";
     const namedFile = "graphics/named.png";
@@ -96,10 +96,12 @@ describe("render models", () => {
       path: file, read: () => Promise.resolve(""), readBytes: () => Promise.resolve(Uint8Array.of(id)),
     }]));
 
-    for (const graphics of [[unnamed, named, control], [named, unnamed, control]]) {
+    function sceneFor(graphics: GraphicsIndexEntry[], diagnostics: {
+      code: string; message: string; id?: number; name: string;
+    }[] = []) {
       const model = normalizeBundle({
         manifest: {
-          schemaVersion: "0.2",
+          schemaVersion: "0.3",
           name: "Graphic aliases",
           createdAt: "2026-01-01T00:00:00Z",
           source: { tiaVersion: "V21.1", project: null, hmiDevice: null, deviceType: "PcRuntime" },
@@ -109,16 +111,21 @@ describe("render models", () => {
         },
         screens: [screen([
           node("Ambiguous", "HmiGraphicView", { Graphic: `GraphicCollection.${alias}` }),
+          node("Alternate", "HmiButton", { AlternateGraphic: `GraphicCollection.${alias}` }),
           node("Control", "HmiGraphicView", { Graphic: "GraphicCollection.Control" }),
         ])],
         faceplates: new Map(),
-        graphics: { source: { kind: "compiled", device: null, compiledAt: null, tool: null }, graphics },
+        graphics: { source: { kind: "compiled", device: null, compiledAt: null, tool: null }, graphics, diagnostics },
         entries,
       });
-      const scene = buildViewScene(model.screens[0]!, model, entries);
+      return buildViewScene(model.screens[0]!, model, entries);
+    }
+
+    async function expectMissing(scene: ReturnType<typeof sceneFor>, message: string) {
       expect(scene.byId.get("Ambiguous")?.item.image?.path).toBeUndefined();
+      expect(scene.byId.get("Alternate")?.item.alternateImage?.path).toBeUndefined();
       expect(scene.issues).toContainEqual(expect.objectContaining({
-        code: "missing-graphic", message: "GraphicCollection.graphic-7 identifies more than one graphic in this bundle.",
+        code: "missing-graphic", message,
       }));
       expect(scene.images.has(unnamedFile)).toBe(false);
       expect(scene.images.has(namedFile)).toBe(false);
@@ -126,6 +133,34 @@ describe("render models", () => {
       if (!rendered?.readBytes) throw new Error("Missing rendered control image.");
       expect(createHash("sha256").update(await rendered.readBytes()).digest("hex")).toBe(control.sha256);
     }
+
+    it("rejects collisions between named graphics and synthesized aliases in either order", async () => {
+      for (const graphics of [[unnamed, named, control], [named, unnamed, control]]) {
+        await expectMissing(sceneFor(graphics), "GraphicCollection.graphic-7 identifies more than one graphic in this bundle.");
+      }
+    });
+
+    it.each(["unsupported-image-locale", "unsupported-graphic", "invalid-graphic", "graphic-reference-unreadable"])(
+      "never requests a synthesized alias in place of a named image excluded by %s", async (code) => {
+        const exclusion = { code, name: alias, id: 9, message: "GraphicCollection.graphic-7 is unavailable." };
+        const warning = { code: "graphic-reference-unjoined", name: alias, message: "No compiled screen." };
+        for (const graphics of [[unnamed, control], [control, unnamed]]) {
+          for (const diagnostics of [[warning, exclusion], [exclusion, warning]]) {
+            await expectMissing(sceneFor(graphics, diagnostics), exclusion.message);
+          }
+        }
+      },
+    );
+
+    it("keeps uncontested aliases and unique named graphics despite unrelated omissions or stale joins", () => {
+      const unrelated = { code: "invalid-graphic", name: "Other", id: 12, message: "Excluded." };
+      const warning = { code: "graphic-reference-unjoined", name: alias, message: "No compiled screen." };
+      const stale = { code: "graphic-name-conflict", name: alias, id: 12, message: "Stale association." };
+      for (const diagnostics of [[], [warning, unrelated]]) {
+        expect(sceneFor([unnamed], diagnostics).byId.get("Ambiguous")?.item.image?.path).toBe(unnamedFile);
+        expect(sceneFor([named], [...diagnostics, stale]).byId.get("Ambiguous")?.item.image?.path).toBe(namedFile);
+      }
+    });
   });
 
   it.each(["HmiIOField", "HmiSymbolicIOField"])("tracks the default mode of %s in each dialect", (type) => {

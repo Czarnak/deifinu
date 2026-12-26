@@ -403,6 +403,48 @@ public sealed class NativeRdfListExportTests : IDisposable
                 """u8.ToArray(), new Dictionary<string, ReadOnlyMemory<byte>>())
         );
 
+    [Theory]
+    [InlineData("unsupported-image-locale", 7, false)]
+    [InlineData("invalid-graphic", 7, true)]
+    [InlineData("unsupported-graphic", 7, false)]
+    [InlineData("unsupported-image-locale", 8, true)]
+    public async Task ExcludedNamedImageKeepsItsIdentity(string exclusion, int unnamedId, bool reverse)
+    {
+        PrepareSaved();
+        File.WriteAllBytes(
+            Path.Combine(Saved, RdfIdentification.CatalogPath),
+            NativeRdfSelectionTests.Catalog("graphic-7", 9)
+        );
+        var imageFolder = Directory.CreateDirectory(Path.Combine(Saved, "graphics")).FullName;
+        var unnamed = """<svg xmlns="http://www.w3.org/2000/svg" width="7" height="1"/>"""u8.ToArray();
+        var named = """<svg xmlns="http://www.w3.org/2000/svg" width="9" height="1"/>"""u8.ToArray();
+        (int Id, uint Format, byte[] Payload)[] entries =
+        [
+            (unnamedId, 6, unnamed),
+            (9, exclusion == "unsupported-graphic" ? 99u : 6u, exclusion == "invalid-graphic" ? [0] : named),
+        ];
+        if (reverse)
+            Array.Reverse(entries);
+        File.WriteAllBytes(
+            Path.Combine(imageFolder, "imageLibrary_127.rdf"),
+            RdfGraphicsLibraryTests.Fixture(127, entries, collectionId: 8)
+        );
+        if (exclusion == "unsupported-image-locale")
+            File.WriteAllBytes(
+                Path.Combine(imageFolder, "imageLibrary_1045.rdf"),
+                RdfGraphicsLibraryTests.Fixture(1045, [(9, 6, named)], collectionId: 8)
+            );
+
+        var export = await NativeRdfGraphics.ProbeAsync(Saved);
+        var retained = Assert.Single(export.Assets);
+        Assert.Equal(unnamed, retained.Data);
+        Assert.Equal(unnamedId, retained.Entry.Id);
+        Assert.Null(retained.Entry.Name);
+        Assert.Contains(export.Index.Diagnostics!, diagnostic =>
+            diagnostic is { Id: 9, Name: "graphic-7" } && diagnostic.Code == exclusion
+        );
+    }
+
     [Fact]
     public void UnsupportedLocalizedImageBlocksOnlySelectionsThatUseIt()
     {

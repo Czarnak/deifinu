@@ -126,6 +126,63 @@ public sealed class NativeRdfDependenciesTests
         );
     }
 
+    [Theory]
+    [InlineData("Graphic", "unsupported-image-locale", 7)]
+    [InlineData("AlternateGraphic", "invalid-graphic", 7)]
+    [InlineData("Converter", "unsupported-graphic", 7)]
+    [InlineData("Graphic", "graphic-reference-unreadable", 7)]
+    [InlineData("Graphic", "unsupported-image-locale", 8)]
+    public void ExcludedNameCannotBeSatisfiedByAnAlias(string target, string code, int unnamedId)
+    {
+        var screen = target == "Converter"
+            ? Screen(
+                "View",
+                """
+                Picture:
+                  ObjectType: HmiGraphicView
+                  Dynamics:
+                    Graphic:
+                      ObjectType: HmiTagDynamic
+                      ValueConverter: GraphicChoice
+                """,
+                """
+                ValueConverters:
+                  GraphicChoice:
+                    ConditionType: Range
+                    Default AS Ref: GraphicCollection.Control
+                    Entries:
+                      One:
+                        Value AS Ref: GraphicCollection.graphic-7
+                """
+            )
+            : Screen("View", $"Picture:\n  ObjectType: HmiGraphicView\n  {target}: GraphicCollection.graphic-7");
+        var unnamed = Image(unnamedId, null);
+        var control = Image(11, "Control");
+        foreach (var images in new[] { Images(unnamed, control), Images(control, unnamed) })
+        {
+            var graphics = images with { Diagnostics = [new(code, "Unavailable.", 9, "graphic-7")] };
+            var issue = Assert.Single(NativeRdfDependencies.Resolve([screen], [screen], graphics, Lists()));
+            Assert.Equal("required-graphic", issue.Code);
+            Assert.Contains("GraphicCollection.graphic-7", issue.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, 7, null)]
+    [InlineData("graphic-reference-unjoined", 7, null)]
+    [InlineData("invalid-graphic", 7, null)]
+    [InlineData("graphic-name-conflict", 9, "graphic-7")]
+    public void UnrelatedWarningsAndStaleJoinsDoNotHideUniqueImages(string? code, int id, string? name)
+    {
+        var screen = Screen("View", "Picture:\n  ObjectType: HmiGraphicView\n  Graphic: GraphicCollection.graphic-7");
+        var graphics = Images(Image(id, name)) with
+        {
+            Diagnostics = code is null ? [] :
+                [new(code, "Warning.", 12, code == "invalid-graphic" ? "Other" : "graphic-7")],
+        };
+        Assert.Empty(NativeRdfDependencies.Resolve([screen], [screen], graphics, Lists()));
+    }
+
     [Fact]
     public void WalksEveryConverterOutputIncludingAlternateAndDefault()
     {
