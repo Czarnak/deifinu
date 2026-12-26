@@ -68,6 +68,27 @@ function Test-DraftStrings($Record, [string[]]$Names) {
     return $true
 }
 
+function Assert-DraftReports([IO.DirectoryInfo]$Directory, $Reports) {
+    $remaining = [Collections.Generic.HashSet[string]]::new([string[]]@(
+        'current-build.json', 'distribution-inventory.json', 'viewer-inventory.json',
+        'full-supplemental.json', 'portable-supplemental.json'
+    ), [StringComparer]::Ordinal)
+    if ($Reports -isnot [array]) { throw 'Missing release report bindings.' }
+    foreach ($record in $Reports) {
+        if ($record -isnot [Collections.IDictionary] -or -not (Test-DraftStrings $record @('path', 'sha256')) -or
+            -not $remaining.Remove($record.path) -or $record['size'] -isnot [long] -or $record.size -le 0 -or
+            $record.sha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+            throw 'Unexpected, duplicate or invalid release report binding.'
+        }
+        $file = Get-DraftFile (Join-Path $Directory.FullName $record.path) "release report '$($record.path)'"
+        if ($file.Name -cne $record.path -or $file.Length -ne $record.size -or
+            (Get-DraftDigest $file.FullName) -cne $record.sha256) {
+            throw "Release report '$($record.path)' differs from the verified artifact."
+        }
+    }
+    if ($remaining.Count) { throw 'Incomplete release report bindings.' }
+}
+
 function Assert-ReleaseIndex([string]$Path, $Packages) {
     $document = Read-DraftJson ([IO.File]::ReadAllText($Path, $utf8)) 'release index'
     if ($document -isnot [Collections.IDictionary] -or $document['Assets'] -isnot [array] -or
@@ -213,7 +234,7 @@ $manifestFile = Get-DraftFile (Join-Path $evidenceRoot.FullName 'release-manifes
 $notesFile = Get-DraftFile (Join-Path $evidenceRoot.FullName 'release-notes.md') 'release notes'
 $manifest = Read-DraftJson ([IO.File]::ReadAllText($manifestFile.FullName, $utf8)) 'release manifest'
 $notes = [IO.File]::ReadAllText($notesFile.FullName, $utf8)
-if ($manifest -isnot [Collections.IDictionary] -or $manifest['schemaVersion'] -isnot [long] -or $manifest.schemaVersion -ne 1 -or
+if ($manifest -isnot [Collections.IDictionary] -or $manifest['schemaVersion'] -isnot [long] -or $manifest.schemaVersion -ne 2 -or
     -not (Test-DraftStrings $manifest @('packageId', 'version', 'tag', 'channel', 'runtimeIdentifier', 'commitSha', 'notesSha256')) -or
     $manifest['packageId'] -cne $product -or $manifest['version'] -cne $Version -or $manifest['tag'] -cne $tag -or
     $manifest['channel'] -cne $channel -or $manifest['runtimeIdentifier'] -cne $runtimeIdentifier -or
@@ -221,6 +242,7 @@ if ($manifest -isnot [Collections.IDictionary] -or $manifest['schemaVersion'] -i
     [string]::IsNullOrWhiteSpace($notes) -or $manifest['notesSha256'] -cne (Get-DraftDigest $notesFile.FullName)) {
     throw 'Build evidence does not match the intended draft release or its notes.'
 }
+Assert-DraftReports $evidenceRoot $manifest['reports']
 
 $setupName = "$product-$channel-Setup.exe"
 $portableName = "$product-$channel-Portable.zip"
