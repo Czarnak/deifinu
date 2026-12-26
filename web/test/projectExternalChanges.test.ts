@@ -64,6 +64,69 @@ function resultingFile(latest: Record<string, string>, changes: readonly Project
 }
 
 describe("rebasing app edits after an external project change", () => {
+  const header = source.slice(0, source.indexOf("          #"));
+  const a = source.slice(header.length, source.indexOf("          B:"));
+  const b = source.slice(header.length + a.length);
+  const rename = source.replace(" A:", " X:");
+  const moved = header + b + [
+    "      Layer_1:", "        ObjectType: HmiLayerPart", "        Items:", a,
+  ].join("\r\n");
+  const grouped = header + [
+    "          Group:", "            ObjectType: HmiGroup", "            Items:",
+    a.replace(/^ +/gm, "    $&") + b,
+  ].join("\r\n");
+  const edited = source.replace("11 # A", "15 # A");
+  const reordered = header + b + a;
+
+  it.each([
+    ["divergent renames", rename, source.replace(" A:", " Y:")],
+    ["rename and delete", rename, header + b],
+    ["rename and edit", rename, edited],
+    ["rename and move to another layer", rename, moved],
+    ["move to another layer and edit", moved, edited],
+    ["move into a group and rename", grouped, rename],
+    ["replace an object and edit it", source.replace("HmiRectangle", "HmiEllipse"), edited],
+    ["reorder and rename", reordered, rename],
+    ["competing additions", source + a.replace(" A:", " X:"), source + a.replace(" A:", " Y:")],
+  ] as const)("requires one screen package choice for %s in either direction", async (_, left, right) => {
+    const base = projectFiles(source);
+    for (const [ours, theirs] of [[left, right], [right, left]] as const) {
+      const local = projectFiles(ours);
+      const latest = projectFiles(theirs);
+      const before = await snapshot(base);
+      const after = await snapshot(latest);
+      const pending = localChanges(base, local);
+      const detected = await rebaseProjectChanges(before, after, pending);
+      const view = JSON.parse(resultingFile(latest, detected.changes, viewPath)!) as ScreenView;
+      const names = view.root.children.flatMap((layer) => layer.children.map(({ name }) => name));
+      expect(detected.conflicts.map(({ id }) => id), `unreviewed objects: ${names.join(", ")}`).toEqual([sourceFile]);
+      for (const choice of ["local", "external"] as const) {
+        const result = await rebaseProjectChanges(before, after, pending, new Map([[sourceFile, choice]]));
+        expect(result.conflicts).toEqual([]);
+        const chosen = choice === "local" ? local : latest;
+        expect(result.changes).toEqual(localChanges(latest, chosen));
+      }
+    }
+  });
+
+  it("converges on identical renames without prompting or writing", async () => {
+    const base = projectFiles(source);
+    const changed = projectFiles(rename);
+    const result = await rebaseProjectChanges(await snapshot(base), await snapshot(changed), localChanges(base, changed));
+    expect(result).toMatchObject({ conflicts: [], changes: [] });
+  });
+
+  it("retains a reorder alongside an edit to a stable object in either direction", async () => {
+    const base = projectFiles(source);
+    for (const [ours, theirs] of [[reordered, edited], [edited, reordered]] as const) {
+      const latest = projectFiles(theirs);
+      const result = await rebaseProjectChanges(await snapshot(base), await snapshot(latest), localChanges(base, projectFiles(ours)));
+      expect(result.conflicts).toEqual([]);
+      expect(result.changes.find(({ path }) => path === sourceFile)?.bytes)
+        .toEqual(encoder.encode(reordered.replace("11 # A", "15 # A")));
+    }
+  });
+
   it("merges different objects on one screen and regenerates the projection without reserializing YAML", async () => {
     const base = projectFiles(source);
     const local = projectFiles(source.replace("11 # A", "15 # A"));
