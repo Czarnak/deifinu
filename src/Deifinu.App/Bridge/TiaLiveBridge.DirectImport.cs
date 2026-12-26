@@ -20,6 +20,8 @@ internal sealed record DirectImportTarget(
 internal sealed partial class TiaLiveBridge
 {
     private static readonly TimeSpan ImportTimeout = TimeSpan.FromMinutes(5);
+    private const string UncertainImport = "Disconnect, reconcile the import in TIA Portal, then attach again.";
+    private bool _importRequiresReconciliation;
     private static readonly JsonSerializerOptions ComparisonJson = new(JsonSerializerDefaults.Web)
     {
         RespectRequiredConstructorParameters = true,
@@ -121,7 +123,7 @@ internal sealed partial class TiaLiveBridge
         string? active = null;
         string? error = null;
         string? endError = null;
-        Guid? importId = null;
+        var importId = Guid.NewGuid();
         EditorImportApprovalReceipt? published = null;
         try
         {
@@ -130,6 +132,7 @@ internal sealed partial class TiaLiveBridge
                 "hmi.import.begin",
                 new
                 {
+                    ImportId = importId,
                     target.Project.ProcessId,
                     target.Project.ProjectPath,
                     Device = device.Device.DeviceName,
@@ -139,9 +142,8 @@ internal sealed partial class TiaLiveBridge
                 },
                 ImportTimeout
             ).ConfigureAwait(false);
-            if (begin.ImportId == Guid.Empty)
+            if (begin.ImportId != importId)
                 throw new InvalidDataException("The TIA worker did not confirm the direct import session.");
-            importId = begin.ImportId;
             var capture = Path.Combine(run.Payload.FullName, "fresh");
             CaptureImportTarget(target, device, capture, run.Payload.CreateSubdirectory("capture"));
             var approved = EditorImportPlanSession.ApproveLive(reviewed, capture, replacements, snapshot);
@@ -155,12 +157,11 @@ internal sealed partial class TiaLiveBridge
             await EditorImportComparison.ValidateDirectHandoffAsync(handoff, receipt,
                 (name, expected) => VerifyScreenAsync(name, new { ExpectedOnly = true, Expected = expected }, verifyScreen)
             ).ConfigureAwait(false);
-            EditorImportComparison.ReadApprovedPlan(handoff, receipt);
             var prepared = items.Select((item, index) =>
             {
                 var source = run.Payload.CreateSubdirectory($"in{index:D4}").FullName;
                 var files = run.Payload.CreateSubdirectory($"out{index:D4}").FullName;
-                var comparison = run.Payload.CreateSubdirectory($"compare{index:D4}").FullName;
+                var comparison = Path.Combine(run.Payload.FullName, $"compare{index:D4}");
                 var inventory = EditorDirectImport.StageInput(handoff, item, source);
                 return (Item: item, Source: source, Files: files, Comparison: comparison, Inventory: inventory);
             }).ToArray();
@@ -234,26 +235,30 @@ internal sealed partial class TiaLiveBridge
         }
         finally
         {
-            if (importId is { } id)
+            // Begin may have acquired exclusive access before its reply was lost.
+            try
             {
-                try
-                {
-                    var end = await _client.CallAttachedAsync<JsonResponse>(
-                        workerAttachment, "hmi.import.end", new { ImportId = id }, ImportTimeout
-                    ).ConfigureAwait(false);
-                    if (!end.Ended)
-                        throw new InvalidDataException("The worker returned no confirmation.");
-                }
-                catch (Exception exception) when (IsImportFailure(exception))
-                {
-                    endError = "The worker could not confirm that it released exclusive access. "
-                        + exception.Message;
-                }
+                var end = await _client.CallAttachedAsync<DirectImportEnd>(
+                    workerAttachment, "hmi.import.end", new { ImportId = importId }, ImportTimeout
+                ).ConfigureAwait(false);
+                if (!end.Ended || end.ImportId != importId)
+                    throw new InvalidDataException("The worker returned no confirmation for this import.");
+            }
+            catch (Exception exception) when (IsImportFailure(exception))
+            {
+                endError = "The worker could not confirm that it released exclusive access. "
+                    + exception.Message;
+            }
+            if (endError is not null || active is not null)
+            {
+                lock (_gate)
+                    _importRequiresReconciliation = true;
             }
         }
 
         var unstarted = items.Skip(completed.Count + (active is null ? 0 : 1))
             .Select(item => item.SourcePath).ToArray();
+        string? reportError = null;
         if (published is not null)
         {
             try
@@ -275,8 +280,7 @@ internal sealed partial class TiaLiveBridge
             }
             catch (Exception exception) when (EditorProjectPaths.IsFileError(exception))
             {
-                endError = string.Join(Environment.NewLine, endError,
-                    $"The result file could not be written. {exception.Message}").Trim();
+                reportError = $"The result file could not be written. {exception.Message}";
             }
         }
 
@@ -287,6 +291,10 @@ internal sealed partial class TiaLiveBridge
             lines.Add(error);
         if (endError is not null)
             lines.Add(endError);
+        if (reportError is not null)
+            lines.Add(reportError);
+        if (endError is not null || active is not null)
+            lines.Add(UncertainImport);
         lines.Add($"Completed and verified ({completed.Count}): {string.Join(", ", completed)}");
         if (active is not null)
             lines.Add($"Failed or unverified: {active}. This item may have changed in TIA.");
@@ -343,6 +351,6 @@ internal sealed partial class TiaLiveBridge
     private sealed record DirectImportBegin(Guid ImportId);
     private sealed record DirectImportPreflight(Guid ImportId, ImportTicket[] Receipts);
     private sealed record ImportTicket(int? Index, string Kind, string Name, Guid Receipt);
-    private sealed record DirectImportReadback(string[] Files);
-    private sealed record JsonResponse(bool Ended);
+    private sealed record DirectImportReadback(WorkFolderFile[] Files);
+    private sealed record DirectImportEnd(bool Ended, Guid ImportId);
 }

@@ -96,12 +96,20 @@ that will receive changes. After approval, verify the import before saving the T
    **New backup folder** outside the TIA project and other input folders. Select **Approve direct
    import**. If TIA Portal displays an Openness dialog for the worker, verify the request and accept
    it to allow the operation.
-3. Deifinu rechecks the target and saves the backup before writing. It imports internal tag tables,
+3. Before writing, Deifinu rechecks the target under exclusive access, validates every screen and
+   staged package, and confirms the backup. It imports internal tag tables,
    global scripts and screens in that order, one item at a time, and compares a fresh export after
    each item. It stops at the first error. After an attempt that reached the backup step, check
    `direct-result.json` for completed, failed and unstarted items. Earlier items can still be
    present, and the failed item may have changed before its readback failed. Deifinu leaves the
    project unsaved.
+
+The report identifies the approved `plan.json` by its plan ID and digest. The initial review ID
+can differ after you choose replacements. A failed readback leaves the item's state uncertain.
+If the worker cannot confirm release or the outcome of an import is uncertain, Deifinu blocks
+further work on that attachment. Compare the project with the backup in TIA Portal and reconcile
+any partial changes. Disconnect and attach again before preparing another review. If the result
+file could not be written, keep the on-screen status alongside the backup.
 
 If the comparison reports an added or changed translation, inspect the imported object's
 text in that language before retrying. TIA can insert a default label when a screen omits

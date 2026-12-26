@@ -67,6 +67,15 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     [InlineData(false, "tag merge")]
     [InlineData(false, "changed staged item")]
     [InlineData(false, "changed durable plan")]
+    [InlineData(false, "lost begin")]
+    [InlineData(false, "malformed begin")]
+    [InlineData(false, "wrong begin id")]
+    [InlineData(false, "failed end")]
+    [InlineData(false, "wrong end id")]
+    [InlineData(false, "report failure")]
+    [InlineData(false, "worker loss")]
+    [InlineData(false, "changed readback")]
+    [InlineData(false, "contaminated comparison")]
     [InlineData(false, "malformed")]
     [InlineData(false, "no answer")]
     [InlineData(false, "unsupported")]
@@ -165,7 +174,12 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         {
             calls.Enqueue("begin");
             var begin = ProtocolJson.ReadParams<DirectImportBeginParams>(request);
+            run = begin.ImportId;
+            Assert.NotEqual(Guid.Empty, run);
             batch = new(run, begin.WorkFolder, begin.Items);
+            if (failure == "lost begin") throw new WorkerRequestException(ErrorCodes.InternalError, "Begin reply lost.");
+            if (failure == "malformed begin") return new { ImportId = "malformed" };
+            if (failure == "wrong begin id") return new { ImportId = Guid.NewGuid() };
             return new { ImportId = run };
         };
         if (failure != "preflight unsupported")
@@ -189,8 +203,9 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                 };
             };
         workers.Handlers["hmi.import.item"] = (request, _) =>
-            batch!.Apply(ProtocolJson.ReadParams<DirectImportItemParams>(request), (target, input, output) =>
+            batch!.Apply(ProtocolJson.ReadParams<DirectImportItemParams>(request), (target, input, output, confirmFiles) =>
             {
+                confirmFiles();
                 calls.Enqueue(File.Exists(Path.Combine(backup, "backup", Screen)) ? "import" : "missing backup");
                 var files = Directory.GetFiles(input);
                 foreach (var file in files)
@@ -200,12 +215,22 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                     var table = Path.Combine(output, target.MainFile);
                     File.WriteAllText(table, VciTagTableText.ToVciForm(File.ReadAllText(table), target.Name));
                 }
-                return new { Files = files.Select(Path.GetFileName).ToArray() };
+                var manifest = WorkFolderManifest.Describe(output);
+                if (failure == "changed readback")
+                    File.AppendAllText(Path.Combine(output, target.MainFile), "\n# changed after export");
+                if (failure == "contaminated comparison")
+                {
+                    var comparison = Directory.CreateDirectory(Path.Combine(output, "..", "compare0000"));
+                    File.WriteAllText(Path.Combine(comparison.FullName, "unexpected.txt"), "not from TIA");
+                }
+                return manifest;
             });
-        workers.Handlers["hmi.import.end"] = (_, _) =>
+        workers.Handlers["hmi.import.end"] = (request, _) =>
         {
             calls.Enqueue("end");
-            return new { Ended = true };
+            Assert.Equal(run, ProtocolJson.ReadParams<DirectImportEndParams>(request).ImportId);
+            if (failure == "report failure") File.WriteAllText(Path.Combine(backup, "direct-result.json"), "preserve");
+            return new { Ended = failure != "failed end", ImportId = failure == "wrong end id" ? Guid.NewGuid() : run };
         };
 
         using var bridge = new HostBridge(
@@ -264,6 +289,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                     }
                     if (failure == "changed staged item") File.AppendAllText(secondFile!, "\n# changed after preflight");
                     if (failure == "changed durable plan") File.AppendAllText(Path.Combine(backup, "plan.json"), " ");
+                    if (failure == "worker loss")
+                    {
+                        workers.Current.Kill();
+                        return Task.FromResult<string?>(null);
+                    }
                     return Task.FromResult<string?>(failure switch
                     {
                         "malformed" => "{",
@@ -296,6 +326,47 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             return;
         }
         var status = review.GetProperty("direct").GetProperty("status").GetString();
+        if (failure is "lost begin" or "malformed begin" or "wrong begin id")
+        {
+            Assert.Equal(new[] { "capture", "begin", "end" }, calls.ToArray());
+            Assert.False(Directory.Exists(backup));
+            Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
+            Assert.True(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
+            return;
+        }
+        if (failure is "failed end" or "wrong end id" or "report failure" or "worker loss")
+        {
+            var report = Path.Combine(backup, "direct-result.json");
+            Assert.Equal(Original, File.ReadAllText(Path.Combine(backup, "backup", Screen)));
+            Assert.Equal(edited, File.ReadAllText(Path.Combine(backup, "approved", Screen)));
+            if (failure == "report failure")
+            {
+                Assert.Equal("preserve", File.ReadAllText(report));
+                Assert.Contains("result file could not be written", status, StringComparison.Ordinal);
+                Assert.Contains("Completed and verified (2)", status, StringComparison.Ordinal);
+                Assert.True(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
+                return;
+            }
+            Assert.Contains("could not confirm", status, StringComparison.Ordinal);
+            Assert.False(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
+            using var file = JsonDocument.Parse(File.ReadAllBytes(report));
+            var saved = file.RootElement;
+            Assert.NotEqual(JsonValueKind.Null, saved.GetProperty("releaseError").ValueKind);
+            if (failure == "worker loss")
+            {
+                Assert.Equal(1, workers.Starts);
+                Assert.Equal(1, calls.Count(call => call == "import"));
+                Assert.Equal(Screen, saved.GetProperty("failed").GetString());
+                Assert.Equal(Next, Assert.Single(saved.GetProperty("notStarted").EnumerateArray()).GetString());
+            }
+            else
+            {
+                Assert.Equal(2, saved.GetProperty("completed").GetArrayLength());
+                Assert.Contains("reconcile", status, StringComparison.Ordinal);
+                Assert.False(Call(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
+            }
+            return;
+        }
         if (failure == "tag merge" || (failure is null && !drift))
         {
             var bytes = File.ReadAllBytes(Path.Combine(backup, "plan.json"));
@@ -348,6 +419,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Contains("Failed or unverified: " + Screen, status, StringComparison.Ordinal);
             Assert.Contains("Not started (1): " + Next, status, StringComparison.Ordinal);
             if (failure == "unsupported") Assert.Contains("Unsupported binding.", status, StringComparison.Ordinal);
+            Assert.False(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
         }
         else
         {

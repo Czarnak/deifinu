@@ -13,6 +13,7 @@ namespace Deifinu.Worker.Dispatch;
 
 internal sealed class DirectImportBeginParams
 {
+    public Guid ImportId { get; set; }
     public int ProcessId { get; set; }
     public string ProjectPath { get; set; } = "";
     public string Device { get; set; } = "";

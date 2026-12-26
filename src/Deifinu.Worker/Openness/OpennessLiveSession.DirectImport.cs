@@ -15,6 +15,8 @@ internal sealed partial class OpennessLiveSession
     public object BeginDirectImport(DirectImportBeginParams parameters, RequestContext context)
     {
         RequireNoDirectImport();
+        if (parameters.ImportId == Guid.Empty)
+            throw DirectImportRequest.Invalid("The import session identifier is required.");
         var projectPath = LiveSessionRules.Validate(new SessionAttachParams
         {
             ProcessId = parameters.ProcessId,
@@ -53,6 +55,8 @@ internal sealed partial class OpennessLiveSession
         }
 
         var access = attachment.Portal.ExclusiveAccess("Deifinu is checking and importing the approved WinCC Unified changes");
+        _directImport = new DirectImportSession(parameters.ImportId, access, attachment, software,
+            parameters.Device, root, parameters.Items);
         try
         {
             CheckIdentity(attachment);
@@ -63,12 +67,11 @@ internal sealed partial class OpennessLiveSession
                 OpennessDirectImport.Preflight(software, target);
             }
 
-            _directImport = new DirectImportSession(access, attachment, software, parameters.Device, root, parameters.Items);
             return new { ImportId = _directImport.Id };
         }
         catch
         {
-            access.Dispose();
+            CloseDirectImport();
             throw;
         }
     }
@@ -92,12 +95,13 @@ internal sealed partial class OpennessLiveSession
     public object ImportItem(DirectImportItemParams parameters, RequestContext context)
     {
         var import = RequireDirectImport(parameters.ImportId);
-        return import.Batch.Apply(parameters, (target, source, work) =>
-            Guard(() => ImportOne(import, target, source, work, context)));
+        return import.Batch.Apply(parameters, (target, source, work, confirmFiles) =>
+            Guard(() => ImportOne(import, target, source, work, context, confirmFiles)));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private object ImportOne(DirectImportSession import, DirectImportTarget target, string source, string work, RequestContext context)
+    private object ImportOne(DirectImportSession import, DirectImportTarget target, string source, string work,
+        RequestContext context, Action confirmFiles)
     {
         CheckIdentity(import.Attachment);
         context.Cancellation.ThrowIfCancellationRequested();
@@ -107,7 +111,7 @@ internal sealed partial class OpennessLiveSession
         }
 
         // Once the first mutation starts, finish reading it back even when the host cancels.
-        return new { Files = OpennessDirectImport.Apply(import.Software, target, source, work) };
+        return OpennessDirectImport.Apply(import.Software, target, source, work, confirmFiles);
     }
 
     public object EndDirectImport(DirectImportEndParams parameters)
@@ -118,7 +122,7 @@ internal sealed partial class OpennessLiveSession
             CloseDirectImport();
         }
 
-        return new { Ended = true };
+        return new { Ended = true, parameters.ImportId };
     }
 
     private void CheckDirectImportExport(HmiExportParams parameters, string projectPath, string workFolder)
@@ -178,9 +182,8 @@ internal sealed partial class OpennessLiveSession
 
     private void CloseDirectImport()
     {
-        var import = _directImport;
+        _directImport?.Access.Dispose();
         _directImport = null;
-        import?.Access.Dispose();
     }
 
     private static void RequireCleanImportProject(Attachment attachment)
@@ -198,6 +201,7 @@ internal sealed partial class OpennessLiveSession
     }
 
     private sealed class DirectImportSession(
+        Guid id,
         IDisposable access,
         Attachment attachment,
         HmiSoftware software,
@@ -206,7 +210,7 @@ internal sealed partial class OpennessLiveSession
         DirectImportTarget[] targets
     )
     {
-        public Guid Id { get; } = Guid.NewGuid();
+        public Guid Id { get; } = id;
         public IDisposable Access { get; } = access;
         public Attachment Attachment { get; } = attachment;
         public HmiSoftware Software { get; } = software;

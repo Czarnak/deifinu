@@ -46,8 +46,9 @@ public sealed class DirectImportBatchTests : IDisposable
         for (var index = 0; index < _items.Length; index++) _items[index].Receipt = tickets[index].Receipt;
     }
 
-    private void Apply(int index) => _batch.Apply(_items[index], (target, _, _) =>
+    private void Apply(int index) => _batch.Apply(_items[index], (target, _, _, confirmFiles) =>
     {
+        confirmFiles();
         _writes.Add(target.Name);
         return new object();
     });
@@ -62,6 +63,7 @@ public sealed class DirectImportBatchTests : IDisposable
     [InlineData("swapped receipts")]
     [InlineData("skipped item")]
     [InlineData("overlap")]
+    [InlineData("trailing separator")]
     [InlineData("outside")]
     [InlineData("invalid second source")]
     [InlineData("wrong digest")]
@@ -79,6 +81,7 @@ public sealed class DirectImportBatchTests : IDisposable
                 case "changed replacement": second.Replace = false; break;
                 case "changed order": Array.Reverse(_items); break;
                 case "overlap": second.WorkFolder = first.WorkFolder; break;
+                case "trailing separator": second.SourceFolder += Path.DirectorySeparatorChar; break;
                 case "outside": second.SourceFolder = _root.Parent!.FullName; break;
                 case "wrong digest": second.Files[0].Sha256 = new string('0', 64); break;
                 case "invalid second source":
@@ -91,6 +94,21 @@ public sealed class DirectImportBatchTests : IDisposable
             if (scenario == "wrong item session") first.ImportId = Guid.NewGuid();
             Apply(scenario == "skipped item" ? 1 : 0);
         });
+        Assert.Empty(_writes);
+    }
+
+    [Fact]
+    public void CompanionAddedWhileResolvingTheTargetBlocksNativeUse()
+    {
+        Capture();
+        Prepare();
+        Assert.Throws<WorkerRequestException>(() => _batch.Apply(_items[0], (target, source, _, confirmFiles) =>
+        {
+            File.WriteAllText(Path.Combine(source, target.Name + ".screen.VirtualEventModule.hmi.js"), "");
+            confirmFiles();
+            _writes.Add(target.Name);
+            return new object();
+        }));
         Assert.Empty(_writes);
     }
 

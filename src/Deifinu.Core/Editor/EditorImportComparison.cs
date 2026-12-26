@@ -197,6 +197,9 @@ internal sealed class EditorImportComparison
             if (validateScreen is not null)
                 await validateScreen(screen.Edited.Name, expected).ConfigureAwait(false);
         }
+        // The external comparator yields control. Check the original digest again before staging.
+        if (validateScreen is not null)
+            ReadPlanBytes(EditorProjectPaths.Resolve(handoff, "plan.json"), receipt.PlanDigest);
     }
 
     public static EditorImportComparison ReadHandoff(
@@ -376,7 +379,7 @@ internal sealed class EditorImportComparison
         return result;
     }
 
-    private static VciImportPlan ReadPlan(string path, string? approvedPlanDigest)
+    private static byte[] ReadPlanBytes(string path, string? approvedPlanDigest)
     {
         using var stream = File.OpenRead(path);
         if (stream.Length is 0 or > MaximumPlanBytes)
@@ -395,8 +398,12 @@ internal sealed class EditorImportComparison
             )
         )
             throw new InvalidDataException("The selected approved import plan has changed.");
+        return bytes;
+    }
 
-        var json = bytes.AsSpan();
+    private static VciImportPlan ReadPlan(string path, string? approvedPlanDigest)
+    {
+        var json = ReadPlanBytes(path, approvedPlanDigest).AsSpan();
         if (json.StartsWith(Encoding.UTF8.Preamble))
             json = json[Encoding.UTF8.Preamble.Length..];
         var plan = JsonSerializer.Deserialize<VciImportPlan>(json, PlanJson);

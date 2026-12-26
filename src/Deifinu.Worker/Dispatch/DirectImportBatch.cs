@@ -64,14 +64,14 @@ internal sealed class DirectImportBatch(Guid id, string root, DirectImportTarget
             var folder = RequireChild(root, path);
             RequireSeparate(_capture!, folder);
             // The host creates sibling folders, one source and one empty readback per item.
-            if (!string.Equals(Path.GetDirectoryName(folder), root, StringComparison.OrdinalIgnoreCase)
+            if (path != folder || !string.Equals(Path.GetDirectoryName(folder), root, StringComparison.OrdinalIgnoreCase)
                 || !folders.Add(folder))
                 throw Invalid("Every import folder must be a distinct child of the import workspace.");
             return folder;
         }
     }
 
-    public object Apply(DirectImportItemParams request, Func<DirectImportTarget, string, string, object> write)
+    public object Apply(DirectImportItemParams request, Func<DirectImportTarget, string, string, Action, object> write)
     {
         Require(Phase.Prepared);
         request.Validate();
@@ -84,7 +84,11 @@ internal sealed class DirectImportBatch(Guid id, string root, DirectImportTarget
         RequireChild(root, package.Source);
         RequireChild(root, WorkFolder.Require(package.Work));
         using var checkedFiles = new CheckedFiles(request, package.Source, package.Files);
-        var result = write(targets[Next], package.Source, package.Work);
+        var result = write(targets[Next], package.Source, package.Work, () =>
+        {
+            RequireChild(root, WorkFolder.Require(package.Work));
+            checkedFiles.RequireInventory(RequireChild(root, package.Source));
+        });
         if (++Next < targets.Length) _phase = Phase.Prepared;
         return result;
     }
@@ -129,12 +133,22 @@ internal sealed class DirectImportBatch(Guid id, string root, DirectImportTarget
                     Files.Add(new() { Path = file.Name, Bytes = stream.Length, Sha256 = hash });
                 }
                 CheckSource(target, source);
+                RequireInventory(source);
             }
             catch
             {
                 Dispose();
                 throw;
             }
+        }
+
+        // Read handles protect the checked bytes, but a directory can gain a new companion.
+        public void RequireInventory(string source)
+        {
+            var names = Directory.EnumerateFileSystemEntries(source).Take(Files.Count + 1)
+                .Select(Path.GetFileName).OrderBy(name => name, StringComparer.Ordinal);
+            if (!names.SequenceEqual(Files.Select(file => file.Path), StringComparer.Ordinal))
+                throw Invalid("The staged file inventory changed after approval.");
         }
 
         public void Dispose()

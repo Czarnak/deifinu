@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using Deifinu.Contracts.Worker;
 using Deifinu.Worker.Dispatch;
 using Deifinu.Worker.Export;
 using Siemens.Engineering;
@@ -25,10 +26,12 @@ internal static class OpennessDirectImport
         RequireIdentity(software, target, target.Replace);
     }
 
-    public static string[] Apply(HmiSoftware software, DirectImportTarget target, string source, string work)
+    public static WorkFolderManifest Apply(HmiSoftware software, DirectImportTarget target, string source, string work,
+        Action confirmFiles)
     {
         var route = Resolve(software, target);
         RequireIdentity(software, target, target.Replace);
+        confirmFiles();
 
         try
         {
@@ -60,7 +63,7 @@ internal static class OpennessDirectImport
                 File.WriteAllText(path, VciTagTableText.ToVciForm(File.ReadAllText(path, Utf8), target.Name), Utf8);
             }
 
-            return files.Select(file => file.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+            return WorkFolderManifest.Describe(work);
         }
         catch (Exception exception) when (IsOperationFailure(exception))
         {

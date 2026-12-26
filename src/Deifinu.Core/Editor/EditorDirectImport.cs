@@ -81,22 +81,27 @@ internal static class EditorDirectImport
         EditorDirectImportItem item,
         string folder,
         string export,
-        IReadOnlyList<string> files
+        IReadOnlyList<WorkFolderFile> files
     )
     {
         var itemFolder = item.SourcePath[..item.SourcePath.LastIndexOf('/')];
         var names = item.Files.Select(file => Path.GetFileName(file.Path)).ToHashSet(StringComparer.Ordinal);
-        if (files.Count == 0
-            || files.Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count
-            || files.Any(file => !names.Contains(file))
+        if (Directory.Exists(export) || files.Count == 0
+            || files.Any(file => file is null || !names.Contains(file.Path))
+            || files.Select(file => file.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count
             || Directory.EnumerateFileSystemEntries(folder).Count() != files.Count)
             throw new InvalidDataException($"TIA returned an unexpected package for '{item.Name}'.");
+        Directory.CreateDirectory(export);
         foreach (var file in files)
         {
-            var input = EditorProjectPaths.Resolve(folder, file);
-            var output = EditorProjectPaths.Resolve(export, $"{itemFolder}/{file}");
+            var input = EditorProjectPaths.Resolve(folder, file.Path);
+            var bytes = EditorImportComparison.ReadFile(input, required: true)!;
+            if (bytes.Length != file.Bytes || VciImportFileHashes.Digest(bytes) != file.Sha256)
+                throw new InvalidDataException($"The fresh export of '{file.Path}' changed before verification.");
+            var output = EditorProjectPaths.Resolve(export, $"{itemFolder}/{file.Path}");
             Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-            File.Move(input, output);
+            using var stream = File.Open(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.Write(bytes);
         }
     }
 
