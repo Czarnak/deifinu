@@ -5,7 +5,7 @@ import { createNativeProject, pickNativeProject } from "../editor/nativeProject"
 import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
 import type { InternalTagOperation } from "../editor/internalTagEdits";
 import { planProjectGlobalScriptEdit, planProjectInternalTagEdit } from "../editor/projectContentEdits";
-import { rebaseProjectChanges } from "../editor/projectExternalChanges";
+import { preservesReviewedPackages, rebaseProjectChanges } from "../editor/projectExternalChanges";
 import { planLiveProjectEdit } from "../editor/projectLiveEdits";
 import {
   invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, sameProjectFiles,
@@ -112,6 +112,8 @@ async function rebaseUndo(current: OpenProject, next: ProjectSnapshot, rebased: 
         && bytes.every((value, index) => value === currentBytes[index]))) continue;
       inverse.push({ path, bytes });
     }
+    if (choices && current.review &&
+        !preservesReviewedPackages(current.review.conflicts, choices, after, entry.changes, inverse)) break;
     if (inverse.length) history.unshift({ changes: inverse, selected: entry.selected });
     after = previous.changes;
   }
@@ -125,7 +127,10 @@ async function preview(snapshot: ProjectSnapshot, changes?: readonly ProjectChan
   const metadataFile = entries.find(({ path }) => path === ".editor/project.json");
   if (!metadataFile) return { status: "error", errors: ["The editor needs .editor/project.json."] };
   const metadata = JSON.parse(await metadataFile.read()) as { drafts?: { viewPath: string }[] };
-  return { status: "ready", bundle: result.bundle, draftViews: new Set(metadata.drafts?.map(({ viewPath }) => viewPath)) };
+  const reservedScriptPaths = entries.map(entry => entry.path).filter(path =>
+    !result.bundle.entries.has(path) && /^source\/(?:.*\/)?scripts\/.+\.hmi\.(?:yml|js)$/iu.test(path));
+  const bundle = reservedScriptPaths.length ? { ...result.bundle, reservedScriptPaths } : result.bundle;
+  return { status: "ready", bundle, draftViews: new Set(metadata.drafts?.map(({ viewPath }) => viewPath)) };
 }
 
 const editorWidth = "(min-width: 960px)";
@@ -859,9 +864,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
               onSubmit={(event) => resolveExternal(event, project)}>
               <h3 ref={conflictHeading} id="agent-conflict-heading" tabIndex={-1}>Resolve changes on disk</h3>
               <p>Choose which version to keep for each conflict.</p>
-              {project.review.conflicts.map(({ id, label }, index) => (
+              {project.review.conflicts.map(({ id, label, scope }, index) => (
                 <fieldset key={id} disabled={busy}>
                   <legend>{label}</legend>
+                  {scope === "package" && (
+                    <p>Keep my edit discards all disk edits to this screen and its associated files on save.
+                      Keep disk version discards all your edits to this screen and its associated files.</p>
+                  )}
                   <label><input type="radio" required name={`conflict-${index}`} value="local" /> Keep my edit</label>{" "}
                   <label><input type="radio" required name={`conflict-${index}`} value="external" /> Keep disk version</label>
                 </fieldset>

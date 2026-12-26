@@ -109,6 +109,8 @@ public partial class MainWindow : Window
         Loaded += CheckUpdatesAtStartup;
         Closing += (_, args) =>
         {
+            // Restart already owns the exclusive reservation and has completed its checks.
+            if (_restartReservation is not null) return;
             if (_restartRequestRunning)
             {
                 args.Cancel = true;
@@ -133,10 +135,12 @@ public partial class MainWindow : Window
                         MessageBoxResult.No
                     ) != MessageBoxResult.Yes;
             }
-            // An asynchronous Apply can finish while a modal window is open.
-            if (changes != _bridge.EditorChanges && _bridge.HasUnsavedEditorChanges)
+            if (args.Cancel) return;
+            var blocker = _bridge.TryReserveClose(changes);
+            args.Cancel = blocker != HostRestartBlocker.None;
+            if (blocker == HostRestartBlocker.TiaOperation)
             {
-                args.Cancel = true;
+                ShowLiveWarning(DesktopText.Get("LiveOperationBusy"));
             }
         };
         Closed += (_, _) =>
@@ -393,10 +397,9 @@ public partial class MainWindow : Window
     private void GuardViewerNavigation(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
         BlockForeignNavigation(sender, e);
-        if (e.Cancel || !_bridge.HasUnsavedEditorChanges)
-        {
-            return;
-        }
+        if (e.Cancel) return;
+        var blocker = _bridge.TryNavigate(e.NavigationId);
+        if (blocker == HostRestartBlocker.None) return;
         e.Cancel = true;
         // Avoid opening a nested message loop during a WebView2 callback.
         Dispatcher.InvokeAsync(() =>
@@ -405,7 +408,8 @@ public partial class MainWindow : Window
             {
                 MessageBox.Show(
                     this,
-                    DesktopText.Get("EditorReloadUnsaved"),
+                    DesktopText.Get(blocker == HostRestartBlocker.EditorUnsaved
+                        ? "EditorReloadUnsaved" : "LiveOperationBusy"),
                     Title,
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning
@@ -430,16 +434,23 @@ public partial class MainWindow : Window
         var source = e.Source;
         var message = e.WebMessageAsJson;
 
-        // Publish draft protection in receipt order, before another message or a close request
-        // can overtake it. Keep system checks and offline file access on worker threads.
-        var response = HostBridge.IsEditorChangeReport(message)
-            ? _bridge.Handle(source, message)
-            : await Task.Run(() => _bridge.Handle(source, message));
-        if (response is not null && !_closed && ReferenceEquals(_browser?.CoreWebView2, web))
+        await _bridge.HandleWebMessageAsync(source, message, response =>
         {
-            web.PostWebMessageAsJson(response);
-        }
+            if (_closed || !ReferenceEquals(_browser?.CoreWebView2, web)) return false;
+            try
+            {
+                web.PostWebMessageAsJson(response);
+                return true;
+            }
+            catch (Exception exception) when (exception is COMException or InvalidOperationException)
+            {
+                return false;
+            }
+        }, ShowLiveWarning);
     }
+
+    private void ShowLiveWarning(string message) =>
+        MessageBox.Show(this, message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
 
     /// <summary>
     /// Posts a message the host sends on its own, such as a progress step, in order and ahead of the response

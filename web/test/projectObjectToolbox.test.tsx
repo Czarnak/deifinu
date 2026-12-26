@@ -6,8 +6,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenedBundle } from "../src/bundle";
 import {
-  COMPONENT_DRAG_MIME, ProjectObjectTools, resolveDroppedPlacement, type Placement,
+  COMPONENT_DRAG_MIME, ProjectObjectSettings, ProjectObjectTools, projectObjects, resolveDroppedPlacement, type Placement,
 } from "../src/components/ProjectObjectTools";
+import { editScreenJson } from "../src/editor/cliBridge";
+import { projectVciScreen } from "../src/editor/projection";
+import { editScreen, type ScreenEditOperation } from "../src/editor/screenEdits";
 import { ProjectTextFontEditor } from "../src/components/ProjectTextFontEditor";
 import type { ScreenView } from "../src/generated/types";
 import type { RenderPoint } from "../src/render/normalize";
@@ -104,6 +107,47 @@ describe("ProjectTextFontEditor language choices", () => {
     expect(container.querySelector('form[aria-label="Text"] label')?.textContent).toBe("Text · pl-PL");
     expect(container.querySelector("legend")?.textContent).toBe("pl-PL");
   });
+});
+
+it("applies the same coordinates from the move form, absolute CLI move and scalar CLI edit", () => {
+  const source = `#Version: 2.0
+Screens:
+  Demo:
+    ObjectType: HmiScreen
+    Layers:
+      L:
+        ObjectType: HmiLayerPart
+        Items:
+          Box: { ObjectType: HmiRectangle, Left: 12, Top: 20, Width: 40, Height: 20 }
+`;
+  const project = (yaml: string) => projectObjects(projectVciScreen({
+    sourcePath: "Screens/Demo.screen.hmi.yml", source: yaml,
+  }))[0]!;
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const operations: ScreenEditOperation[] = [];
+  try {
+    flushSync(() => root.render(
+      <ProjectObjectSettings object={project(source)} disabled={false} onEdit={(op) => operations.push(op)} />,
+    ));
+    const form = container.querySelector<HTMLFormElement>('form[aria-label="Move selected object"]')!;
+    form.querySelector<HTMLInputElement>('[name="dx"]')!.value = "28";
+    form.querySelector<HTMLButtonElement>("button")!.click();
+    expect(operations).toEqual([{ op: "moveItemBy", item: "Box", layer: "L", dx: 28, dy: 0 }]);
+    const moved = editScreen({ source, batch: { screen: "Demo", operations } });
+    expect(moved.diagnostics).toEqual([]);
+    expect(project(moved.source).node.geometry).toMatchObject({ x: 40, y: 20, width: 40, height: 20 });
+    for (const operation of [
+      { op: "moveItem", item: "Box", left: 40 },
+      { op: "setProperty", item: "Box", property: "Left", value: 40 },
+    ]) {
+      const request = { source, batch: { screen: "Demo", operations: [operation] } };
+      expect(JSON.parse(editScreenJson(JSON.stringify(request)))).toMatchObject({ source: moved.source, diagnostics: [] });
+    }
+  } finally {
+    root.unmount();
+    container.remove();
+  }
 });
 
 describe("ProjectObjectTools visual component toolbox", () => {

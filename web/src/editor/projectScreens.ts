@@ -5,7 +5,7 @@ import { projectVciScreen } from "./projection";
 import {
   completeProjectScreenChange, prepareProjectScreenChange, projectManifestPath, projectMetadataPath,
   projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenSuffix, screenTextSuffix, screenTriggerSuffix,
-  ProjectScreenError, type ProjectScreenCommand, type ProjectScreenInventory,
+  packageSuffixes, ProjectScreenError, type ProjectScreenCommand, type ProjectScreenInventory,
 } from "./projectScreenLifecycle";
 import type { ScreenEditDiagnostic } from "./screenEdits";
 
@@ -31,6 +31,23 @@ function requiredEntry(entries: ReadonlyMap<string, BundleEntry>, path: string):
 
 export async function entryBytes(entry: BundleEntry): Promise<Uint8Array<ArrayBuffer>> {
   return entry.readBytes ? entry.readBytes() : utf8.encode(await entry.read());
+}
+
+/** Match ScreenPackage.Fingerprint using raw bytes, including BOM and line endings. */
+export async function screenFingerprint(members: ReadonlyMap<string, Uint8Array<ArrayBuffer>>): Promise<string> {
+  if (!members.has(screenSuffix)) throw new ProjectScreenError("file_error", "The screen package has no primary source.");
+  const frame = new Uint8Array(packageSuffixes.length * 33);
+  let offset = 0;
+  for (const suffix of packageSuffixes) {
+    const bytes = members.get(suffix);
+    frame[offset++] = bytes ? 1 : 0;
+    if (bytes) {
+      frame.set(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), offset);
+      offset += 32;
+    }
+  }
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", frame.subarray(0, offset)));
+  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function withOriginalEncoding(text: string, before?: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {

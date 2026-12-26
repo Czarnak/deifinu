@@ -21,7 +21,7 @@ function* exportsForDevice(ctx: AnalysisContext, requested?: string): Generator<
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   for (const [fileName, module] of ctx.modules) {
-    if (fileName === ctx.fileName || module.path === ctx.input.path || module.source === undefined ||
+    if (fileName === ctx.fileName || module.source === undefined ||
         counts.get(module.name.toLowerCase()) !== 1) continue;
     const file = ctx.program.getSourceFile(fileName);
     const namespace = file && ctx.checker.getSymbolAtLocation(file);

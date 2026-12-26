@@ -1,0 +1,236 @@
+[
+  {
+    "name": "mask-0",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": null,
+    "font": null,
+    "event": null,
+    "trigger": null,
+    "hash": "a7dd4469c0938cc04243138ff5f2ab84a9eb0d1a2175f69de8ab7ddc74171817"
+  },
+  {
+    "name": "mask-1",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": null,
+    "event": null,
+    "trigger": null,
+    "hash": "cd1149a24ccc216259bc60d235fcb5266986d2b6f5b958652cadf47ca00316f4"
+  },
+  {
+    "name": "mask-2",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": null,
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": null,
+    "trigger": null,
+    "hash": "5ea2f4e4703da00ed13c8d24bc45261d085a726785f84ad6b97249576d463158"
+  },
+  {
+    "name": "mask-3",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": null,
+    "trigger": null,
+    "hash": "d6b7ab7a11b5598292d8f4ae204a9b97dd8ce4d0df09d5d016b95f3c1d186d9d"
+  },
+  {
+    "name": "mask-4",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": null,
+    "font": null,
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": null,
+    "hash": "71b123b4ba9884ba5b651412aa22f66f992bbe22949882eb0301727e8b35c1d5"
+  },
+  {
+    "name": "mask-5",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": null,
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": null,
+    "hash": "3ede63cacb9332d4a26024e51fe40024a8570cf17a58ab0894b8abb68dbeec35"
+  },
+  {
+    "name": "mask-6",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": null,
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": null,
+    "hash": "9eed38455812d5fc8874df0a4f5800ca7517148a9f13fa3f9419d323b3454e56"
+  },
+  {
+    "name": "mask-7",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": null,
+    "hash": "ea77767bdb72ae2ef2a4e1bf5d817c474469486a34c8b3ee1e2a74806b50e22c"
+  },
+  {
+    "name": "mask-8",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": null,
+    "font": null,
+    "event": null,
+    "trigger": "﻿export function b() {}\n",
+    "hash": "661448c60bdeda760dd1957012d569a679755535ed5eb4909a6340d1d439a905"
+  },
+  {
+    "name": "mask-9",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": null,
+    "event": null,
+    "trigger": "﻿export function b() {}\n",
+    "hash": "e02c88eb9e5b6a706155b5511e5e5a694e179f295d25945fff50f3a670833879"
+  },
+  {
+    "name": "mask-10",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": null,
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": null,
+    "trigger": "﻿export function b() {}\n",
+    "hash": "941de587f15973041ab49cd5ef3eecd4c83791bfbbec5bdb3117c6420d2c919b"
+  },
+  {
+    "name": "mask-11",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": null,
+    "trigger": "﻿export function b() {}\n",
+    "hash": "9b572446a88824ced2a40033964cebf063c3f6da536b2cf41fe14f8c49474311"
+  },
+  {
+    "name": "mask-12",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": null,
+    "font": null,
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "eb535b4953c0bf01354ef8a2a76ce3455a8e4b46a3475a6fc4fa78601aec9dbc"
+  },
+  {
+    "name": "mask-13",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": null,
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "5e9793b81301ed4cd43350d6cf76567871c12b61bb09c5c331f95e56f71a2714"
+  },
+  {
+    "name": "mask-14",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": null,
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "02ef1dcdf66637fd630f96eeb1396953e350eb5daa59da1cd8aa95f6ba755c94"
+  },
+  {
+    "name": "mask-15",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "5139f4471d41f53d8221180640e182f7e00ae255ca5fabfad266b1d7fd6476da"
+  },
+  {
+    "name": "empty-source",
+    "source": "",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "d923488c683927bfdc096249cf2e3631e112769d506fe7e6d4dad08571021da1"
+  },
+  {
+    "name": "change-source",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r ",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "0bf5a1d826ae8194967f8e821a38559be6b2a5b502aa0d49d85a0fddb451f058"
+  },
+  {
+    "name": "empty-text",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "01ea717dce7dcf9a4ba59ff7cfb7e142629d7de8b3e9e51a2b29719cd11d0467"
+  },
+  {
+    "name": "change-text",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {} ",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "86a2608ad8dd82c5de7ce2b7726972ed35e9f8d8a3b6162fd4cc7a74a231f7b3"
+  },
+  {
+    "name": "empty-font",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "3bbdeb97625027d77d73a996fe2a984fabb5c22afb23cafa9e7a0de1be4b480d"
+  },
+  {
+    "name": "change-font",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r ",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "2087fb375626c6c6af63cc11c6969035139d4efb8ccc05323021dad5f539aa7a"
+  },
+  {
+    "name": "empty-event",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "1e7c14bea7d7bfa1bfa8811754143a994d22e44267565dc114a187adca21bc73"
+  },
+  {
+    "name": "change-event",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r ",
+    "trigger": "﻿export function b() {}\n",
+    "hash": "762be6df95b231a77376f35df7977d44e7bb97ab19bf9452158db791c05474b3"
+  },
+  {
+    "name": "empty-trigger",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "",
+    "hash": "9b72a2a821d8439c163534edba99b2d8778ee8cc467e0e8f1ac82787f6745ca5"
+  },
+  {
+    "name": "change-trigger",
+    "source": "﻿#Version: 2.0\r\nScreens: {}\r\n",
+    "text": "# Łódź\nTextLibraries: {}\n",
+    "font": "# 中文\r\nFontLibraries: {}\r\n",
+    "event": "// 🚦\r\nexport function a() {}\r\n",
+    "trigger": "﻿export function b() {} ",
+    "hash": "34aace99f43bc22cca07f9e17a592f50c1e57ce6a5b59080e6c1115748d28df1"
+  }
+]

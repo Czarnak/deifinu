@@ -84,11 +84,13 @@ it.each([
   const store = new TagStore([{
     path: "source/Station/Panel/HMI tags/Demo.tagtable.hmi.yml",
     name: "Synthetic",
-    tags: [{ name: "Speed", dataType: "Int", startValue: "3", members: [] }],
+    tags: [{ name: "Speed", dataType: "Int", startValue: "3", members: [] },
+      { name: "Bit", dataType: "Bool", members: [] }],
   }]);
   const scope = store.screenScope("source/Station/Panel/Screens/Controls.screen.hmi.yml");
   const ref = { scope, path: "Speed" };
   store.write(ref, 22);
+  store.write({ scope, path: "Bit" }, false);
   store.setSimulatedUser(user);
 
   try {
@@ -118,7 +120,7 @@ it.each([
     const validated = validateScenarioFile(JSON.parse(saved));
     if (!validated.ok) throw new Error(validated.errors.join("\n"));
     expect(validated.value).toEqual({
-      schemaVersion: scenarioVersion, name: "Night shift", values: { Speed: 22 }, ...(user && { user }),
+      schemaVersion: scenarioVersion, name: "Night shift", values: { Speed: 22, Bit: false }, ...(user && { user }),
     });
     act(() => store.reset());
     expect(store.read(ref)?.value).toBe(3);

@@ -100,6 +100,8 @@ export interface OpenedBundle {
   listDiagnostics?: readonly BundleSourceDiagnostic[];
   /** Declared files retained for lazy asset lookup. The key is bundle-relative. */
   entries: ReadonlyMap<string, BundleEntry>;
+  /** Editor previews also reserve unlisted script paths. Their contents remain unavailable. */
+  reservedScriptPaths?: readonly string[];
   /** Libraries are scoped to a screen's sourcePath because exports reuse library and entry names. */
   screenLibraries: ReadonlyMap<string, BundleScreenLibraries>;
   tagTables: readonly BundleTagTable[];

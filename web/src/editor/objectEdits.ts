@@ -107,8 +107,12 @@ function descendants(all: readonly LocatedItem[], location: LocatedItem): Locate
   });
 }
 
+export function editableGroupChild(type: string): boolean {
+  return type !== "HmiGroup" && supportsItemGeometry(type);
+}
+
 function requireEditableChildren(children: readonly LocatedItem[]): void {
-  if (children.some((child) => child.groupDepth > 1 || !supportsItemGeometry(child.type) || child.type === "HmiGroup")) {
+  if (children.some((child) => child.groupDepth > 1 || !editableGroupChild(child.type))) {
     return reject("locked_item", "A group contains an unsupported object or a nested group.");
   }
 }

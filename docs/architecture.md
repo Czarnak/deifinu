@@ -161,6 +161,12 @@ taking precedence when enabled.
   TIA Portal panel offers it as "Compile device…" after a confirmation. The "Save the project after compiling"
   choice starts off and is remembered in the WebView's `localStorage`. After a save, the panel reads the current
   workspace's screens again when that workspace is the live read of the compiled device.
+- `host.tia.resultDisplayed` takes the compile's `{requestId}` after React renders its outcome. The desktop
+  returns `{confirmed}` for the pending reply only. A shared lock orders dispatch against close and restart.
+  Until display is confirmed, the host refuses close, restart and navigation. If posting fails or the viewer
+  does not acknowledge the result within 30 seconds of posting, a native warning reports the save status.
+  This delivery deadline never limits execution in TIA Portal. Direct import reports its result in the
+  native review dialog while the host still holds the reservation.
 - While a read or compile runs, the host posts progress messages for its request id, in the worker protocol's form
   `{id, progress: {done, total, message}}`. They all arrive before the response.
 - The UI never passes a path: the project comes from the attach, and the workspace folder from the host.
@@ -290,7 +296,20 @@ The neutral image library supplies PNG and SVG payloads. The writer validates ea
 8,192, individual images to 32 MiB and total expanded image data to 128 MiB. It uses saved names where available
 and checks compiled references against the VCI items and their converter slots. Images without a unique name use
 `graphic-<id>`. The index records names, paths, dimensions where available, byte counts and SHA-256 digests.
-Image IDs are scoped to a compile.
+Image IDs are scoped to a compile. Resolve project graphic references by exact, case-sensitive key using
+the whole graphics index. Apply these rules independently of image and diagnostic order.
+
+| Evidence for the requested key | Resolution |
+|---|---|
+| Multiple images, including a named image and an unnamed image with the same generated alias | Ambiguous. Block the key. |
+| `invalid-graphic`, `unsupported-graphic`, `unsupported-image-locale` or `graphic-reference-unreadable` identifies an excluded name and ID | Reserve that name. Another image cannot supply its bytes. |
+| `graphic-name-conflict` | Block the key unless a unique retained named image owns it and the conflicting association points to a different ID. The compiled name takes precedence over that stale VCI association. |
+| A single retained name or generated alias with no blocking evidence | Use that image. Unjoined references, warnings without an identity and omissions of other names do not override it. |
+| No match | Report the missing key. |
+
+An unresolved required key blocks complete export. An explicitly accepted partial preview retains a
+placeholder and identifies the key. Qualified resource references still require their matching IDs.
+The editor offers only actual retained names.
 
 The dependency check covers resources reachable from selected screens, including list defaults, conditional values
 and nested faceplates. Required gaps stop publication. Defects whose scope is known to be outside the selection
@@ -506,8 +525,19 @@ The batch names the `screen` and lists its `operations`. Value edits include `mo
 `left` and/or `top`, `setProperty` with `property` and `value`, `setText` with `text` and an optional
 `language`, and `bindTag` with `property` and `tag`. Each also takes an `item` name. `bindTag` retargets
 an existing direct binding and keeps its TIA metadata. Supply `expectHash` to guard edits against changes
-in the screen, text library or event module since the last read. A dry run with an empty batch returns
-the current fingerprint.
+in any member since the last read. A dry run with an empty batch returns the current fingerprint.
+
+The CLI and live editor fingerprint five roles in order. These are screen YAML (required), text library, font
+library, event module, trigger module. Each absent role contributes a single byte `00`. Each present
+role contributes `01` followed by the 32 raw bytes of SHA-256 over its exact file bytes, including
+any UTF-8 BOM and line endings. SHA-256 over these five concatenated records, encoded as 64 lowercase
+hex digits, is the screen hash. An empty file is present. The [shared vectors](../tests/fixtures/screen-fingerprints.json)
+use UTF-8 strings and JSON null for absent roles.
+
+Paths are outside the digest. A single case-insensitive match for a role keeps its original spelling
+when editing in place. Ambiguous aliases, unknown same-stem `.screen.` companions and project resources
+shared with the package are refused. Project edits use declared sources and guard the original bytes
+and absent paths independently of the hash. Standalone edits discover siblings in the input directory.
 
 Object operations include `addItem` (`type`, `name`, optional `layer`, `set` and multilingual `text`),
 `copyItem` and `renameItem` (`item`, `name`), `deleteItem` (`item`), `orderItem` (`item`, zero-based `index`
@@ -709,6 +739,16 @@ Dispatch the **Release candidate** workflow from `main` after CI and Visual pass
 Only stable desktop packages enable the `Deifinu.PublicUpdates` runtime switch. It selects GitHub for a new profile with startup checks enabled and prereleases disabled. A saved preference takes precedence. The user chooses when to download and restart.
 
 Use `scripts/publish-release-draft.ps1 -VerifyOnly` with the version, commit SHA, assets and evidence directories to recheck a retained artifact offline. Keep the same files through acceptance and staging. With separate approval, supply `-Repo` and `-ConfirmDraftUpload` in place of `-VerifyOnly` to stage the retained bytes. Dispatching with `dry_run` set to `false` builds a new candidate and stages it as an unpublished draft. Beta drafts require a private repository. Stable drafts have the prerelease flag off. Publication is a separate action.
+
+Keep the `assets/` and `evidence/` directories together. Only the files in `assets/` go into the draft. The version 2 `evidence/release-manifest.json` binds the release notes by SHA-256 and each of the following reports by its unique relative path, byte count and SHA-256 digest.
+
+- `current-build.json`
+- `distribution-inventory.json`
+- `viewer-inventory.json`
+- `full-supplemental.json`
+- `portable-supplemental.json`
+
+If evidence is missing, duplicated, changed or from an older manifest, stop staging. Regenerate the complete set from the verified build and repeat offline verification and acceptance. Keep any unrelated files outside both directories. To exercise the producer and verifier with disposable inputs, run `pwsh -NoProfile -File tests/release/Test-ReleaseDraft.ps1` on Windows with the .NET Framework compiler installed. This check runs in both Windows CI and the release workflow without upload credentials.
 
 If Upload is interrupted, rerun the failed job against its original Build artifact and use the logged release ID to identify the draft. Upload resumes only missing assets after verifying the pending tag, draft identity, target commit, release notes, and digests of the existing assets. An identical completed draft passes verification without another upload. A conflict requires inspection of the original artifact and draft before another attempt.
 

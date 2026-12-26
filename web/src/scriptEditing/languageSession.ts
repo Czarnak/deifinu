@@ -2,11 +2,12 @@ import type { OpenedBundle } from "../bundle";
 import { scriptDirectory } from "../editor/globalScriptEdits";
 import { validateVciFileStem } from "../editor/importDiagnostics";
 import type { ModuleFact, Problem, Query } from "../language/contracts";
+import { overlayProject } from "../language/moduleOverlay";
 import type { Result, Revision } from "../language/protocol";
 import { createLanguageWorker, getLanguageAssetStatus, prepareLanguageAssets } from "./languageAssets";
 import { LanguageChannel } from "./languageChannel";
 import { contextFor, deviceFor, projectFacts } from "./projectFacts";
-import type { ScriptDraft, ScriptDraftBook } from "./scriptDrafts";
+import { globalDestination, type ScriptDraft, type ScriptDraftBook } from "./scriptDrafts";
 import { syntaxInput } from "./submission";
 
 type Status = "Initializing" | "Checking syntax" | "Indexing" | "Analyzing" | "Ready" | "Syntax only" |
@@ -26,10 +27,8 @@ export function globalDraft(draft: ScriptDraft) {
 
 function overlay(draft: ScriptDraft): ModuleFact | undefined {
   if (!draft.dirty || !globalDraft(draft)) return;
-  const name = draft.name.trim();
-  const directory = draft.directory.trim().replace(/\/+$/u, "");
+  const { name, directory, path } = globalDestination(draft);
   if (draft.target.kind === "new" && (!scriptDirectory(directory) || validateVciFileStem(name))) return;
-  const path = draft.target.kind === "global" ? draft.target.path : directory + "/" + name + ".hmi.yml";
   return { path, name, draftId: draft.id, ...(draft.conflict ? {} : { source: draft.text }) };
 }
 
@@ -257,7 +256,7 @@ export class LanguageSession {
   async modules(draft: ScriptDraft) {
     if (!this.bundle) return [];
     const { facts, overlays } = await this.options(this.stamp(draft), draft);
-    return [...overlays, ...facts.modules.filter(m => !overlays.some(o => o.path === m.path))];
+    return overlayProject(facts, overlays).modules;
   }
 
   visit(here: Location, target: Location | "back" | "forward") {

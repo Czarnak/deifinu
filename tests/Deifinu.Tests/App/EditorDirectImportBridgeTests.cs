@@ -225,8 +225,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                 }
                 return manifest;
             });
+        HostBridge? active = null;
+        HostRestartBlocker? closeAtEnd = null;
         workers.Handlers["hmi.import.end"] = (request, _) =>
         {
+            closeAtEnd = active!.TryReserveClose(active.EditorChanges);
             calls.Enqueue("end");
             Assert.Equal(run, ProtocolJson.ReadParams<DirectImportEndParams>(request).ImportId);
             if (failure == "report failure") File.WriteAllText(Path.Combine(backup, "direct-result.json"), "preserve");
@@ -309,6 +312,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                 }
             )
         );
+        active = bridge;
         Result(Call(bridge, HostMethods.TiaAttach, new { processId = 42 }));
         var sessionId = Result(Call(bridge, "host.editor.open")).GetProperty("project").GetProperty("sessionId");
         var target = Result(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }))
@@ -326,12 +330,17 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             return;
         }
         var status = review.GetProperty("direct").GetProperty("status").GetString();
+        if (failure == "worker loss")
+            Assert.Null(closeAtEnd);
+        else
+            Assert.Equal(HostRestartBlocker.TiaOperation, closeAtEnd);
         if (failure is "lost begin" or "malformed begin" or "wrong begin id")
         {
             Assert.Equal(new[] { "capture", "begin", "end" }, calls.ToArray());
             Assert.False(Directory.Exists(backup));
             Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
             Assert.True(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
+            Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
             return;
         }
         if (failure is "failed end" or "wrong end id" or "report failure" or "worker loss")
@@ -345,6 +354,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                 Assert.Contains("result file could not be written", status, StringComparison.Ordinal);
                 Assert.Contains("Completed and verified (2)", status, StringComparison.Ordinal);
                 Assert.True(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
+                Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
                 return;
             }
             Assert.Contains("could not confirm", status, StringComparison.Ordinal);
@@ -365,6 +375,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                 Assert.Contains("reconcile", status, StringComparison.Ordinal);
                 Assert.False(Call(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
             }
+            Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
             return;
         }
         if (failure == "tag merge" || (failure is null && !drift))
@@ -430,6 +441,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Contains("Completed and verified (1)", status, StringComparison.Ordinal);
             Assert.True(File.Exists(Path.Combine(backup, "direct-result.json")));
         }
+        Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
     }
 
     private static void WriteScreen(string root, string source)

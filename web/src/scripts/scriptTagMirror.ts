@@ -45,10 +45,7 @@ export class ScriptTagMirror {
     return this.#startTime;
   }
 
-  readonly timestampOf = (ref: TagRef): number => {
-    const time = this.startTime;
-    return Math.max(time, this.store.tagTimestamp(ref) ?? time);
-  };
+  readonly timestampOf = (ref: TagRef): number => this.store.scriptTimestamp(ref, this.startTime);
 
   readonly commitWrites = (writes: readonly PlannedScalarWrite[]): void => {
     this.#checkSynchronized();

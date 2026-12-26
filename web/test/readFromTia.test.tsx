@@ -3,6 +3,7 @@
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { App } from "../src/App";
 import { ReadFromTia } from "../src/components/ReadFromTia";
 import {
   HostError,
@@ -57,6 +58,7 @@ let finishRead: ((value: TiaRead) => void) | null;
 let failRead: ((error: Error) => void) | null;
 let cancelCompletesRead: boolean;
 let attachedModified: boolean;
+let publishedWorkspace: string | null;
 let finishCompile: ((value: TiaCompile) => void) | null;
 let failCompile: ((error: Error) => void) | null;
 let availableDevices: typeof devices;
@@ -101,6 +103,7 @@ function compilerMessages(count: number, state: string) {
 const transport: HostTransport = {
   mode: "desktop",
   subscribe: (method, listener) => {
+    if (method === "host.editor.liveBatch") return () => undefined;
     expect(method).toBe("host.tia.attachmentChanged");
     onConnection = listener;
     return () => { onConnection = undefined; };
@@ -112,6 +115,14 @@ const transport: HostTransport = {
   ): Promise<T> => {
     calls.push({ method, params, options });
     switch (method) {
+      case "host.doctor":
+        return Promise.resolve({ checks: [] } as T);
+      case "host.viewer.theme":
+        return Promise.resolve({} as T);
+      case "host.faceplates.registry":
+        return Promise.resolve({ registry: null, notice: null } as T);
+      case "host.vci.planSession":
+        return Promise.resolve({ screens: [{ path: read.selected[0], explicit: true, reasons: [] }] } as T);
       case "host.tia.status":
         return (statusReply?.() ?? Promise.resolve(connection)) as Promise<T>;
       case "host.tia.disconnect":
@@ -119,7 +130,8 @@ const transport: HostTransport = {
       case "host.tia.listPortals":
         return Promise.resolve({ portals } as T);
       case "host.tia.attach":
-        changeConnection("attached");
+        changeConnection("attached", publishedWorkspace ?? connection.offlineWorkspaceId);
+        publishedWorkspace = null;
         return Promise.resolve({
           processId: 42,
           projectPath: project,
@@ -133,7 +145,10 @@ const transport: HostTransport = {
         } as T);
       case "host.tia.read":
         return new Promise<T>((resolve, reject) => {
-          finishRead = (value) => resolve(value as T);
+          finishRead = (value) => {
+            publishedWorkspace = value.workspace?.workspaceId ?? null;
+            resolve(value as T);
+          };
           failRead = reject;
         });
       case "host.tia.cancelRead":
@@ -151,6 +166,8 @@ const transport: HostTransport = {
           finishCompile = (value) => resolve(value as T);
           failCompile = reject;
         });
+      case "host.tia.resultDisplayed":
+        return Promise.resolve({ confirmed: true } as T);
       default:
         return Promise.reject(new Error(`Unexpected request: ${method}`));
     }
@@ -167,6 +184,7 @@ beforeEach(() => {
   failRead = null;
   cancelCompletesRead = true;
   attachedModified = false;
+  publishedWorkspace = null;
   finishCompile = null;
   failCompile = null;
   availableDevices = devices;
@@ -527,6 +545,222 @@ function compileCall(): Call | undefined {
   return calls.find((call) => call.method === "host.tia.compile");
 }
 
+const liveRead = {
+  ...read,
+  workspace: {
+    ...read.workspace,
+    liveTarget: liveWorkspace,
+    screens: [{ name: "Overview", path: read.selected[0]!, diagnostics: [] }],
+  },
+};
+const requests = (method: string) => calls.filter((call) => call.method === method);
+
+async function startAppCompile(save: boolean): Promise<void> {
+  localStorage.setItem("deifinu:preflight-completed", "1");
+  flushSync(() => root.render(<App transport={transport} />));
+  flushSync(() => button(/^Read from TIA Portal$/).click());
+  await vi.waitFor(() => expect(checkbox("Overview")).toBeDefined());
+  flushSync(() => checkbox("Overview").click());
+  flushSync(() => button(/Read 1 selected/).click());
+  finishRead?.(liveRead);
+  await vi.waitFor(() => expect(container.textContent).toContain("Read 2 screens"));
+  flushSync(() => button(/^Read from TIA Portal$/).click());
+  await vi.waitFor(() => expect(button(/^Compile device/)).toBeDefined());
+  confirmCompile();
+  const optIn = checkbox("Save the project after compiling");
+  expect(optIn.checked).toBe(false);
+  if (save) flushSync(() => optIn.click());
+  flushSync(() => button(/^Compile$/).click());
+  expect(compileCall()?.params).toEqual({ device: "Panel_A", save });
+}
+
+it("reopens the active device without demoting the live workspace by attaching again", async () => {
+  await startAppCompile(true);
+  expect(requests("host.tia.attach")).toHaveLength(1);
+  flushSync(() => changeConnection("attached", "unrelated-old-offline-id"));
+  finishCompile?.(compiled({ saved: true }));
+  await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+  finishRead?.(liveRead);
+});
+
+it("reattaches after a refused save so a fresh check can clear the modified flag", async () => {
+  await startAppCompile(true);
+  failCompile?.(new HostError("project_modified", "Project changed."));
+  await vi.waitFor(() => expect(container.textContent).toContain("Project changed."));
+  flushSync(() => button(/^Read from TIA Portal$/).click());
+  await vi.waitFor(() => expect(requests("host.tia.attach")).toHaveLength(2));
+  await vi.waitFor(() => expect(button(/^Compile device/).disabled).toBe(false));
+  confirmCompile();
+  expect(button(/^Compile$/).disabled).toBe(false);
+  expect(container.textContent).not.toContain("Saved folder for live compiled resources");
+});
+
+it("opens a newly published refresh offline when loss precedes its reply", async () => {
+  await startAppCompile(true);
+  finishCompile?.(compiled({ saved: true }));
+  await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+  flushSync(() => changeConnection("lost", "refreshed"));
+  expect(button(/^Open VCI workspace$/).disabled).toBe(true);
+  finishRead?.({ ...liveRead, workspace: { ...liveRead.workspace, workspaceId: "refreshed" } });
+  await vi.waitFor(() => expect(requests("host.vci.planSession").at(-1)?.params)
+    .toMatchObject({ workspaceId: "refreshed" }));
+  expect(container.textContent).toContain("Compiled and saved.");
+  expect(container.textContent).toContain("available offline");
+  expect(container.textContent).not.toContain("Saved folder for live compiled resources");
+  expect(button(/^Open VCI workspace$/).disabled).toBe(false);
+  expect(requests("host.tia.compile")).toHaveLength(1);
+});
+
+it.each(["saved", "compile only", "unknown"])(
+  "retains the %s outcome when a loss arrives between the reply and React commit", async (outcome) => {
+    localStorage.setItem("deifinu:preflight-completed", "1");
+    flushSync(() => root.render(<App transport={transport} />));
+    flushSync(() => button(/^Read from TIA Portal$/).click());
+    await vi.waitFor(() => expect(button(/^Compile device/)).toBeDefined());
+    confirmCompile();
+    if (outcome !== "compile only") flushSync(() => checkbox("Save the project after compiling").click());
+    flushSync(() => button(/^Compile$/).click());
+    if (outcome === "unknown") failCompile?.(new HostError("session_lost", "Reply missing."));
+    else finishCompile?.(compiled({ saved: outcome === "saved" }));
+    await Promise.resolve();
+    changeConnection("lost");
+    await vi.waitFor(() => expect(requests("host.tia.resultDisplayed")).toHaveLength(1));
+    expect(container.textContent).toContain(outcome === "saved" ? "Compiled and saved."
+      : outcome === "unknown" ? "compile result is unknown" : "Compiled Panel_A");
+    expect(requests("host.tia.read")).toHaveLength(0);
+  },
+);
+
+it.each(["compile", "refresh"])("keeps the App result when opening the editor during %s", async (phase) => {
+  await startAppCompile(true);
+  const editor = button(/^Screen editor$/);
+  if (phase === "compile") flushSync(() => editor.click());
+  finishCompile?.(compiled({ saved: true }));
+  await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+  await vi.waitFor(() => expect(container.textContent).toContain("Compiled and saved."));
+  if (phase === "refresh") flushSync(() => editor.click());
+  expect(requests("host.tia.cancelRead")).toHaveLength(0);
+  expect(editor.disabled).toBe(true);
+  finishRead?.(liveRead);
+  await vi.waitFor(() => expect(container.textContent).toContain("Compiled and saved. Read 2 screens"));
+  expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
+  expect(requests("host.tia.compile")).toHaveLength(1);
+  expect(requests("host.tia.read").map((call) => call.params)).toEqual([
+    { device: "Panel_A", screens: ["Overview"], allScreens: false },
+    { device: "Panel_A", screens: ["Overview"], allScreens: false },
+  ]);
+  expect(editor.disabled).toBe(false);
+});
+
+it.each(["compile only", "refused", "compiler errors", "failed request"])(
+  "reports %s once at App level without saving again or refreshing",
+  async (outcome) => {
+    await startAppCompile(outcome !== "compile only");
+    const editor = button(/^Screen editor$/);
+    flushSync(() => editor.click());
+    const expected = {
+      "compile only": "Save the project in TIA Portal so Deifinu reads this compile.",
+      refused: "Save refused because the project changed.",
+      "compiler errors": "Project was not saved because compilation failed.",
+      "failed request": "The compiler service failed.",
+    }[outcome]!;
+    if (outcome === "compile only") finishCompile?.(compiled());
+    else if (outcome === "compiler errors")
+      finishCompile?.(compiled({ state: "Error", errorCount: 1, notSavedReason: expected }));
+    else failCompile?.(new HostError(outcome === "refused" ? "project_modified" : "internal_error", expected));
+
+    await vi.waitFor(() => expect(requests("host.tia.resultDisplayed")).toHaveLength(1));
+    expect(container.textContent?.split(expected)).toHaveLength(2);
+    expect(requests("host.tia.compile")).toHaveLength(1);
+    expect(requests("host.tia.read")).toHaveLength(1);
+    expect(editor.disabled).toBe(false);
+  },
+);
+
+it.each(["compile", "refresh"])(
+  "keeps the correct save status after attachment loss during %s and ignores a late reply",
+  async (phase) => {
+    await startAppCompile(true);
+    if (phase === "refresh") {
+      finishCompile?.(compiled({ saved: true }));
+      await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+    }
+    const lateRead = finishRead;
+    flushSync(() => changeConnection("lost", "live"));
+    if (phase === "compile") {
+      expect(container.textContent).toContain("compile result is unknown");
+      expect(container.textContent).not.toContain("Compiled and saved.");
+    } else {
+      expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
+      expect(container.textContent).toContain("could not refresh");
+    }
+    expect(button(/^Screen editor$/).disabled).toBe(false);
+    flushSync(() => button(/^Read from TIA Portal$/).click());
+    await vi.waitFor(() => expect(button(/^Read whole device/)).toBeDefined());
+    flushSync(() => button(/^Read whole device/).click());
+    finishRead?.({
+      ...liveRead,
+      workspace: { ...liveRead.workspace, workspaceId: "replacement" },
+      warnings: ["Replacement workspace"],
+    });
+    await vi.waitFor(() => expect(container.textContent).toContain("Replacement workspace"));
+    if (phase === "compile") finishCompile?.(compiled({ saved: true }));
+    else lateRead?.({ ...liveRead, warnings: ["Stale workspace"] });
+    await Promise.resolve();
+    expect(container.textContent).toContain("Replacement workspace");
+    expect(container.textContent).not.toContain("Stale workspace");
+    expect(requests("host.vci.planSession").at(-1)?.params).toMatchObject({ workspaceId: "replacement" });
+    expect(requests("host.tia.compile")).toHaveLength(1);
+    expect(requests("host.tia.read")).toHaveLength(phase === "compile" ? 2 : 3);
+  },
+);
+
+it("reports a save received just after loss without rereading a disconnected project", async () => {
+  await startAppCompile(true);
+  flushSync(() => changeConnection("lost", "live"));
+  expect(container.textContent).toContain("compile result is unknown");
+  finishCompile?.(compiled({ saved: true }));
+  await vi.waitFor(() => expect(requests("host.tia.resultDisplayed")).toHaveLength(1));
+  expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
+  expect(container.textContent).toContain("could not refresh");
+  expect(container.textContent).not.toContain("compile result is unknown");
+  expect(requests("host.tia.read")).toHaveLength(1);
+});
+
+it("acknowledges the visible unknown result when a loss notice precedes the failed reply", async () => {
+  await startAppCompile(true);
+  flushSync(() => changeConnection("lost", "live"));
+  expect(container.textContent).toContain("compile result is unknown");
+  failCompile?.(new HostError("session_lost", "Late failure."));
+  await vi.waitFor(() => expect(requests("host.tia.resultDisplayed").map((call) => call.params))
+    .toEqual([{ requestId: compileCall()?.options?.requestId }]));
+  expect(container.textContent?.match(/compile result is unknown/g)).toHaveLength(1);
+  expect(container.textContent).not.toContain("Late failure.");
+  expect(requests("host.tia.read")).toHaveLength(1);
+});
+
+it.each(["session_lost", "worker_timeout", "disposed"])(
+  "reports an unknown outcome after %s without retrying the save", async (code) => {
+    await startAppCompile(true);
+    failCompile?.(new HostError(code, "No reply."));
+    await vi.waitFor(() => expect(container.textContent).toContain("compile result is unknown"));
+    expect(container.textContent).not.toContain("Compiled and saved.");
+    expect(requests("host.tia.compile")).toHaveLength(1);
+    expect(requests("host.tia.read")).toHaveLength(1);
+  },
+);
+
+it("preserves a confirmed save when refreshing fails", async () => {
+  await startAppCompile(true);
+  finishCompile?.(compiled({ saved: true }));
+  await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+  failRead?.(new HostError("session_lost", "Refresh unavailable."));
+  await vi.waitFor(() => expect(container.textContent).toContain("Refresh unavailable."));
+  expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
+  expect(requests("host.tia.compile")).toHaveLength(1);
+  expect(requests("host.tia.read")).toHaveLength(2);
+});
+
 it("compiles without saving after the confirmation and reminds to save", async () => {
   await connect();
   confirmCompile();
@@ -550,6 +784,7 @@ it("compiles without saving after the confirmation and reminds to save", async (
   expect(container.textContent).toContain("1/1: Compiling HMI_A");
   expect(button(/Cancel/).disabled).toBe(true);
   expect(container.textContent).toContain("can't be stopped");
+  expect(requests("host.tia.resultDisplayed")).toHaveLength(0);
 
   finishCompile?.(compiled());
   await vi.waitFor(() =>
@@ -560,6 +795,8 @@ it("compiles without saving after the confirmation and reminds to save", async (
   expect(container.textContent).toContain(
     "Save the project in TIA Portal so Deifinu reads this compile.",
   );
+  await vi.waitFor(() => expect(requests("host.tia.resultDisplayed").map((call) => call.params))
+    .toEqual([{ requestId: compileCall()?.options?.requestId }]));
   expect(calls.filter((call) => call.method === "host.tia.read")).toHaveLength(
     0,
   );

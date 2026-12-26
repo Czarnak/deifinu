@@ -141,6 +141,44 @@ describe("scopes and contracts", () => {
     expect(inspect('const id = "Maybe"; Tags(id).Read();')).not.toContainEqual(expect.objectContaining({ id: "project.reference" }));
   });
 
+  it("preserves every tag index in read and write fixes and distinguishes sparse from invalid elements", () => {
+    const tags = [...project.tags,
+      { name: "Value[2]", jsType: "number" },
+      { name: "Rows", lower: -2, upper: 0, jsType: "array" },
+      { name: "Rows[-1].Cells", lower: 1, upper: 2, jsType: "array" },
+      { name: "Rows[-1].Cells[1].Value", jsType: "number" },
+      { name: "Rows[-1].Cell[2].Value", jsType: "number" },
+      { name: "Unknown", length: 1, jsType: "array" },
+      { name: "Unknown[1]" },
+    ];
+    for (const operation of ["Read()", "Write(5)"]) {
+      function check(name: string, partial: string[] = []) {
+        return inspect('Tags("' + name + '").' + operation + ";", "event", { ...project, tags, partial })
+          .filter(problem => problem.origin === "Project");
+      }
+      expect(check("Values[1]")).toEqual([]);
+      expect(check("Rows[-1].Cells[1].Value")).toEqual([]);
+      for (const name of ["Values[2]", "Unknown[2]", "Rows[-2].Cells[1].Value", "Rows[-1].Cells[2].Value"]) {
+        for (const partial of [[], ["tags"]]) {
+          const [issue] = check(name, partial);
+          expect(issue?.fixes, name).toBeUndefined();
+          expect(issue?.id, name).toBe("project.uncertain");
+        }
+      }
+      for (const name of ["Values[4]", "Rows[-3].Cells[1].Value", "Rows[-1].Cells[3].Value"]) {
+        const [issue] = check(name, ["tags"]);
+        expect(issue?.id, name).toBe("project.range");
+        expect(issue?.fixes).toBeUndefined();
+      }
+      for (const name of ["Rows[-1].Cells[1].Valu", "rows[-1].cells[1].value"]) {
+        const [issue] = check(name);
+        expect(issue?.fixes?.[0]?.changes).toEqual([
+          { from: 5, to: 7 + name.length, insert: '"Rows[-1].Cells[1].Value"' },
+        ]);
+      }
+    }
+  });
+
   it.each(["HMIRuntime.UI", "UI"])("checks the screen argument of %s popup calls without checking the instance name", (ui) => {
     const open = (screen: string) => ui + '.SysFct.OpenScreenInPopup("Instance", "' + screen + '", true, "", 0, 0, false);';
     const projectReferences = (source: string) => inspect(source).filter(problem => problem.origin === "Project");

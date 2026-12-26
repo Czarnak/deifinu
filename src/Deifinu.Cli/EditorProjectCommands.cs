@@ -10,7 +10,11 @@ using static Deifinu.Cli.ScreenFileCommands;
 
 namespace Deifinu.Cli;
 
-internal sealed partial class EditorProjectCommands(TextWriter output, TemporaryWorkspaceStore workspaces)
+internal sealed partial class EditorProjectCommands(
+    TextWriter output,
+    TemporaryWorkspaceStore workspaces,
+    Func<BridgeRequest, BridgeResult>? screenEditor = null
+)
 {
     private const string SourcePrefix = "source/";
     private const int MaximumDiffLines = 100;
@@ -110,14 +114,18 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             switch (kind)
             {
                 case CliCommandKind.ProjectInspect:
+                    var workspace = options.Kind is null or "tags" or "scripts" ? project.ReadWorkspace() : null;
+                    var inspected = options.Kind is null
+                        ? workspace?.Sources.ToDictionary(file => SourcePrefix + file.Path, StringComparer.Ordinal)
+                        : null;
                     return Report(
                         Success,
                         data: EditorProjectInventory.Inspect(
                             project,
-                            project.ReadWorkspace(),
+                            workspace,
                             screen,
                             options.Kind,
-                            target => ReadScreen(project, target).Hash
+                            target => ReadScreen(project, target, inspected).Hash
                         )
                     );
                 case CliCommandKind.ProjectDiff:
@@ -229,10 +237,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 && !hash.Equals(expectation, StringComparison.OrdinalIgnoreCase)
             )
             {
-                return Fail(
-                    "stale_hash",
-                    "The source screen, text library, or event module changed. Read it again before editing."
-                );
+                return Fail("stale_hash", ScreenPackage.StaleMessage);
             }
 
             var guards = new List<EditorProjectGuard>
@@ -250,7 +255,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 TriggerModule: files.TriggerModule?.Text,
                 FaceplateEvents: ReadFaceplateEvents(project, target, operations, guards)
             );
-            var result = Edit(request);
+            var result = (screenEditor ?? Edit)(request);
             if (result.Diagnostics?.Any(diagnostic => diagnostic.Severity == "error") == true)
             {
                 return Report(Failure, diagnostics: result.Diagnostics);
@@ -271,14 +276,16 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             var changes = new List<EditorProjectChange>();
             var names = new List<string>();
             var source = files.Source.WithText(result.Source, names);
+            var textPath = CompanionPath(TextSuffix, files.Library);
             var library = CompanionOutput(
-                files.Stem + TextSuffix,
+                textPath,
                 files.Library,
                 result.TextLibrary,
                 names
             );
+            var eventPath = CompanionPath(EventSuffix, files.EventModule);
             var eventModule = CompanionOutput(
-                files.Stem + EventSuffix,
+                eventPath,
                 files.EventModule,
                 result.EventModule,
                 names
@@ -298,9 +305,10 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 names
             );
             var staged = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            var checkedInputs = new Dictionary<string, EditorFile>(StringComparer.Ordinal);
             AddFile(files.Path, files.Source, source);
-            AddFile(files.Stem + TextSuffix, files.Library, library);
-            AddFile(files.Stem + EventSuffix, files.EventModule, eventModule);
+            AddFile(textPath, files.Library, library);
+            AddFile(eventPath, files.EventModule, eventModule);
             AddFile(fontPath, files.FontLibrary, fontLibrary);
             AddFile(triggerPath, files.TriggerModule, triggerModule);
 
@@ -308,7 +316,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             ContentPlan? contentPlan = null;
             if (contentOperations.Length > 0)
             {
-                contentPlan = PlanContent(project, contentOperations, changes, files.Stem + EventSuffix);
+                contentPlan = PlanContent(project, contentOperations, changes, eventPath, checkedInputs);
                 diagnostics = [.. diagnostics, .. contentPlan.Diagnostics];
                 if (diagnostics.Any(issue => issue.Severity == "error"))
                     return Report(Failure, diagnostics: diagnostics);
@@ -353,10 +361,11 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                     && !changes.Any(change => change.Path == guard.Path)));
             }
 
-            var pending = contentPlan?.Changes.Count > 0
-                ? changes.ToDictionary(change => change.Path, change => change.After, StringComparer.Ordinal)
-                : null;
-            var referenceProject = pending is null ? project : EditorProject.Open(project.Root, pending);
+            // Reference checks must see the same bytes as the edit, even for unchanged or absent companions.
+            var pending = changes.ToDictionary(change => change.Path, change => change.After, StringComparer.Ordinal);
+            foreach (var guard in guards)
+                pending.TryAdd(guard.Path, guard.Expected);
+            var referenceProject = contentPlan?.Changes.Count > 0 ? EditorProject.Open(project.Root, pending) : project;
             var missingReferences = CheckEditReferences(
                     referenceProject,
                     target,
@@ -371,12 +380,13 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             if (missingReferences.Length > 0)
                 return Report(Failure, diagnostics: [.. diagnostics, .. missingReferences]);
 
+            var resultingHash = ScreenPackage.Fingerprint(
+                pending[files.Path]!, pending[textPath], pending[fontPath], pending[eventPath], pending[triggerPath]
+            );
             CommitEdit(project, transaction, changes, guards, options.DryRun);
+            hash = resultingHash;
 
             var changed = SourceChanges(changes);
-            var eventPath = files.Stem + EventSuffix;
-            var finalEvent = changes.FirstOrDefault(change => change.Path == eventPath);
-            hash = Fingerprint(source.Bytes, library?.Bytes, finalEvent is null ? eventModule?.Bytes : finalEvent.After);
             var requiresScreenReplacement = changed.Any(path => IsScreenFile(target, path)) && !project.IsDraft(target);
             return Report(
                 Success,
@@ -393,12 +403,12 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             );
 
             string CompanionPath(string suffix, EditorFile? companion) =>
-                companion is null
-                    ? files.Stem + suffix
-                    : files.Path[..(files.Path.LastIndexOf('/') + 1)] + companion.Name;
+                companion?.Name ?? files.Stem + suffix;
 
             void AddFile(string path, EditorFile? before, EditorFile? after)
             {
+                if (before is not null)
+                    checkedInputs.Add(path, before);
                 if (after is not null)
                     staged.Add(path[SourcePrefix.Length..], after.Bytes);
                 if (before != after)
@@ -752,21 +762,32 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             || path.StartsWith(stem + ".screen.", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ScreenInputs ReadScreen(EditorProject project, EditorProjectScreen screen)
+    private static ScreenPackage ReadScreen(
+        EditorProject project,
+        EditorProjectScreen screen,
+        IReadOnlyDictionary<string, VciSource>? inspected = null
+    )
     {
         var path = SourcePrefix + screen.SourcePath;
-        var stem = path[..^ScreenSuffix.Length];
-        var source = EditorFile.Read(project.Resolve(path));
-        var companions = new Dictionary<string, EditorFile>(StringComparer.Ordinal);
-        foreach (var suffix in CompanionSuffixes)
+        var directory = Path.GetDirectoryName(project.Resolve(path))!;
+        var occupied = Directory.EnumerateFiles(directory)
+            .Select(file => Path.GetRelativePath(project.Root, file).Replace('\\', '/'));
+        return ScreenPackage.Read(
+            path,
+            project.SourceFiles,
+            project.ResourcePaths,
+            ReadMember,
+            occupied
+        );
+
+        EditorFile ReadMember(string member)
         {
-            var existing = project.SourceFiles.FirstOrDefault(file =>
-                file.Equals(stem + suffix, StringComparison.OrdinalIgnoreCase)
-            );
-            if (existing is not null)
-                companions.Add(suffix, EditorFile.Read(project.Resolve(existing)));
+            if (inspected is null)
+                return EditorFile.Read(project.Resolve(member)) with { Name = member };
+            if (!inspected.TryGetValue(member, out var file))
+                throw new IOException($"The project is missing '{member}'.");
+            return EditorFile.FromBytes(member, file.Content.ToArray());
         }
-        return new(path, stem, source, companions);
     }
 
     private byte[] ProjectView(EditorProject project, ScreenDraftProjection input)
@@ -1363,20 +1384,6 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 .Skip(first)
                 .Take(Math.Min(count, MaximumDiffLines))
                 .Select(line => line[..Math.Min(MaximumDiffCharacters, line.Length)]);
-    }
-
-    private sealed record ScreenInputs(
-        string Path,
-        string Stem,
-        EditorFile Source,
-        IReadOnlyDictionary<string, EditorFile> Companions
-    )
-    {
-        public EditorFile? Library => Companions.GetValueOrDefault(TextSuffix);
-        public EditorFile? EventModule => Companions.GetValueOrDefault(EventSuffix);
-        public EditorFile? FontLibrary => Companions.GetValueOrDefault(FontSuffix);
-        public EditorFile? TriggerModule => Companions.GetValueOrDefault(TriggerSuffix);
-        public string Hash => Fingerprint(Source.Bytes, Library?.Bytes, EventModule?.Bytes);
     }
 
     private sealed record ImportRequest(string Kind, ImportFiles Files, ImportOptions Options);

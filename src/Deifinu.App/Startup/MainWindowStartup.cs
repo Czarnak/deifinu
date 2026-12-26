@@ -110,6 +110,7 @@ public partial class MainWindow
                 CoreWebView2HostResourceAccessKind.DenyCors
             );
             web.NavigationStarting += GuardViewerNavigation;
+            web.NavigationCompleted += (_, args) => _bridge.NavigationCompleted(args.NavigationId);
             web.FrameNavigationStarting += BlockForeignNavigation;
             web.NewWindowRequested += (_, args) => args.Handled = true;
             web.WebMessageReceived += OnWebMessageReceived;

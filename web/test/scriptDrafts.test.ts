@@ -11,6 +11,17 @@ const created: ScriptSeed = {
 };
 
 describe("project script drafts", () => {
+  it("checks a new draft against other pending names on its device again at Create", () => {
+    const book = new ScriptDraftBook();
+    const next = book.open({ ...created, name: " test ", target: { kind: "new", key: "new:1" } });
+    const other = book.open({ ...created, target: { kind: "new", key: "new:2" } });
+    expect(() => book.assertCreateAvailable(next)).not.toThrow();
+    book.change(other.id, { directory: "source/D/Scripts/Area" });
+    expect(() => book.assertCreateAvailable(next)).toThrow(/draft already uses/);
+    book.change(other.id, { directory: "source/Other/Scripts" });
+    expect(() => book.assertCreateAvailable(next)).not.toThrow();
+  });
+
   it("keeps a removed module's draft when a new module asks for its path", () => {
     const book = new ScriptDraftBook();
     const old = book.open(created);

@@ -1,6 +1,7 @@
 import type { EventScriptImport } from "../editor/objectEditOperations";
 import { editorScriptText } from "../editor/scriptSource";
 import type { InterfaceEventParameter } from "../scripts/faceplateEvents";
+import { destinationOccupied } from "../scripts/scriptDestination";
 import type { ScriptCodeSession } from "./ScriptCode";
 
 export interface LocalTarget {
@@ -47,6 +48,13 @@ export interface ScriptDraft extends ScriptSeed {
   message: string;
 }
 
+export function globalDestination(draft: ScriptDraft) {
+  const name = draft.name.trim();
+  const directory = draft.directory.trim().replace(/\/+$/u, "");
+  const path = draft.target.kind === "global" ? draft.target.path : directory + "/" + name + ".hmi.yml";
+  return { name, directory, path };
+}
+
 export function scriptId(t: ScriptTarget): string {
   if (t.kind === "new") return t.key;
   if (t.kind === "global") return t.path;
@@ -89,9 +97,9 @@ export class ScriptDraftBook {
   dirty = () => this.snapshot.filter(d => d.dirty);
   assertCreateAvailable(draft: ScriptDraft) {
     if (draft.target.kind !== "new") return;
-    const path = draft.directory.trim().replace(/\/+$/u, "") + "/" + draft.name.trim() + ".hmi.yml";
-    if (this.dirty().some(d => d.target.kind === "global" && d.target.path.toLowerCase() === path.toLowerCase())) {
-      throw new Error("An unapplied draft already uses this path. Resolve that draft or choose another module name.");
+    const others = this.dirty().filter(d => d.id !== draft.id && (d.target.kind === "global" || d.target.kind === "new"));
+    if (destinationOccupied(globalDestination(draft), others.map(globalDestination))) {
+      throw new Error("An unapplied draft already uses this name or path. Resolve that draft or choose another module name.");
     }
   }
   private publish(draft?: ScriptDraft) {
