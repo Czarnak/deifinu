@@ -58,6 +58,53 @@ function apply(operation: ObjectEditOperation, files: Parameters<typeof applyObj
   return result;
 }
 
+describe("references to items in screen companions", () => {
+  const remove = { op: "deleteItem", item: "Button" } as const;
+  const rename = { op: "renameItem", item: "Button", name: "RunButton" } as const;
+  const read = 'export function Read() { return Screen.Items("Button").Left; }';
+
+  it.each([
+    { eventModule: read },
+    { triggerModule: read },
+    { eventModule: "export function OnLoad() {}", triggerModule: read },
+    { eventModule: read, triggerModule: read },
+    { triggerModule: "export function Read() { return Screen.Items.Item('Button'); }" },
+    { triggerModule: 'export function Read() { return Screen["Items"](`Button`); }' },
+    { triggerModule: 'export function Read() { return Screen.Items("Butt\\u006fn"); }' },
+  ])("blocks a reference in the current package %o", (modules) => {
+    const files = { source: startingSource, ...modules };
+    for (const operation of [remove, rename]) {
+      const result = applyObjectOperation(files, "Pump", operation);
+      expect(result.diagnostics[0]?.code).toBe("item_reference_found");
+      expect(result).toMatchObject(files);
+    }
+    expect(apply({ op: "deleteItem", item: "Center" }, files).source).not.toContain("Center:");
+  });
+
+  it("allows unrelated tag reads, comments and literal text in either companion", () => {
+    const harmless = '// Screen.Items("Button")\nexport function Read() { Tags("Button"); return "Button"; }';
+    const files = { source: startingSource, triggerModule: harmless, eventModule: harmless };
+    expect(apply(rename, files).source).toContain("RunButton:");
+    expect(apply(remove, { source: startingSource }).source).not.toContain("Button:");
+  });
+
+  it("includes descendants when changing a group and checks children before grouping", () => {
+    const group = { op: "groupItems", items: ["Center", "Button"], name: "Assembly" } as const;
+    const grouped = apply(group);
+    const files = { source: grouped.source, triggerModule: read };
+    for (const operation of [
+      { op: "deleteItem", item: "Assembly" },
+      { op: "ungroupItem", item: "Assembly" },
+      { op: "copyItem", item: "Assembly", name: "Other" },
+      { op: "moveItemToLayer", item: "Assembly", toLayer: "Layer_2" },
+    ] as const) {
+      expect(applyObjectOperation(files, "Pump", operation).diagnostics[0]?.code).toBe("item_reference_found");
+    }
+    const original = { source: startingSource, triggerModule: read };
+    expect(applyObjectOperation(original, "Pump", group).diagnostics[0]?.code).toBe("item_reference_found");
+  });
+});
+
 describe("structural edits on VCI objects", () => {
   it.each(Object.keys(itemCatalogue).filter((type) =>
     itemCatalogue[type]?.group === "base" && type !== "HmiGroup"))("creates %s with its actual VCI discriminator", (type) => {

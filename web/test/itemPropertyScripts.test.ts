@@ -30,6 +30,19 @@ function edit(files: ScreenSourceFiles, change = operation()) {
 }
 
 describe("VCI property scripts", () => {
+  it("checks a newly staged trigger before deleting another item and rolls back the batch", () => {
+    const original = source("Height: 40") + "          A:\n            ObjectType: HmiRectangle\n";
+    const result = editScreen({ source: original, sourceStem: "Captured", batch: {
+      screen: "Demo", operations: [
+        operation('return Screen.Items("A").BackColor;'),
+        { op: "deleteItem", item: "A" },
+      ],
+    } });
+    expect(result.diagnostics[0]?.code).toBe("item_reference_found");
+    expect(result.source).toBe(original);
+    expect(result.triggerModule).toBeUndefined();
+  });
+
   it("keeps intentional blank lines and leaves the binding untouched when the script is unchanged", () => {
     const body = "\r\n/** Prędkość 🟢 */\r\nreturn 42;\r\n\r\n";
     const first = edit({ source: source("Height: 40").replaceAll("\n", "\r\n") }, operation(body));
