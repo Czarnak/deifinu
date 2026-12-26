@@ -37,6 +37,24 @@ function fixture() {
 }
 
 describe("simulator tag store", () => {
+  it("evicts only the oldest changes and keeps ordered script diagnostics across wraparound", () => {
+    const { store, ref } = fixture();
+    const speed = ref("Speed");
+    const enabled = ref("Enabled");
+    using clock = vi.spyOn(Date, "now").mockReturnValue(100);
+    store.write(enabled, false);
+    clock.mockReturnValue(200);
+    for (let value = 1; value <= 2_003; value++) store.write(speed, value, "script", "UpdateSpeed");
+    expect(store.log).toHaveLength(2_000);
+    expect(store.log[0]).toEqual({ time: 200, ref: speed, oldValue: 3, newValue: 4, source: "script", scriptName: "UpdateSpeed" });
+    expect(store.log.at(-1)).toMatchObject({ oldValue: 2_002, newValue: 2_003 });
+    expect(store.tagTimestamp(enabled)).toBe(100);
+    expect(store.scenarioValues(speed.scope)).toEqual({ Enabled: false, Speed: 2_003 });
+    store.reset(speed);
+    expect(store.log.at(-1)).toMatchObject({ oldValue: 2_003, newValue: 5, source: "you" });
+    expect(store.log[0]?.newValue).toBe(5);
+  });
+
   it("mirrors canonical scalar leaves and authoritative write times", () => {
     const main = fixture();
     const worker = fixture();

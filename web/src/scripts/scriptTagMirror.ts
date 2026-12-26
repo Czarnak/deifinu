@@ -35,7 +35,7 @@ export class ScriptTagMirror {
   #synchronized = true;
 
   constructor(snapshot: ScriptTagSnapshot) {
-    this.store = new TagStore(snapshot.tables, snapshot.language);
+    this.store = new TagStore(snapshot.tables, snapshot.language, { logWrites: false });
     this.#startTime = snapshot.startTime;
     this.synchronize(snapshot);
   }
