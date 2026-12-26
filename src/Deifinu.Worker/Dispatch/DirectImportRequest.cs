@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Deifinu.Contracts.Protocol;
+using Deifinu.Contracts.Worker;
 using YamlDotNet.Core;
 using YamlDotNet.Core.Events;
 
@@ -25,6 +26,14 @@ internal sealed class DirectImportItemParams : DirectImportTarget
     public Guid ImportId { get; set; }
     public string SourceFolder { get; set; } = "";
     public string WorkFolder { get; set; } = "";
+    public WorkFolderFile[] Files { get; set; } = [];
+    public Guid Receipt { get; set; }
+}
+
+internal sealed class DirectImportPreflightParams
+{
+    public Guid ImportId { get; set; }
+    public DirectImportItemParams[] Items { get; set; } = [];
 }
 
 internal sealed class DirectImportEndParams
@@ -124,6 +133,7 @@ internal static class DirectImportRequest
 
     public static string RequireChild(string root, string path)
     {
+        if (string.IsNullOrWhiteSpace(path)) throw Invalid("An import item folder is required.");
         var folder = OrdinaryDirectory(path);
         if (!folder.StartsWith(root.TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
         {
@@ -246,7 +256,7 @@ internal static class DirectImportRequest
             }
         }
 
-        return directory.FullName;
+        return directory.FullName.TrimEnd('\\', '/');
     }
 
     private static bool Contains(string root, string path) =>

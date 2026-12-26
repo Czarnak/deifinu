@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Deifinu.Contracts.Worker;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Vci.ImportPlanning;
 using YamlDotNet.RepresentationModel;
@@ -52,8 +53,9 @@ internal static class EditorDirectImport
         }
     }
 
-    public static void StageInput(string handoff, EditorDirectImportItem item, string folder)
+    public static WorkFolderFile[] StageInput(string handoff, EditorDirectImportItem item, string folder)
     {
+        var files = new List<WorkFolderFile>();
         foreach (var file in item.Files.Where(file => file.Sha256 is not null))
         {
             var input = EditorProjectPaths.Resolve(handoff, $"approved/{file.Path}");
@@ -65,7 +67,14 @@ internal static class EditorDirectImport
                 bytes = NativeTagPayload(item, bytes);
             using var stream = File.Open(output, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             stream.Write(bytes);
+            files.Add(new()
+            {
+                Path = Path.GetFileName(output),
+                Bytes = bytes.Length,
+                Sha256 = VciImportFileHashes.Digest(bytes),
+            });
         }
+        return files.OrderBy(file => file.Path, StringComparer.Ordinal).ToArray();
     }
 
     public static void StageReadback(

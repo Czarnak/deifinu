@@ -73,35 +73,27 @@ internal sealed partial class OpennessLiveSession
         }
     }
 
+    public object PreflightDirectImport(DirectImportPreflightParams parameters, RequestContext context)
+    {
+        var import = RequireDirectImport(parameters.ImportId);
+        return Guard(() =>
+        {
+            CheckIdentity(import.Attachment);
+            RequireCleanImportProject(import.Attachment);
+            foreach (var target in import.Targets)
+            {
+                context.Cancellation.ThrowIfCancellationRequested();
+                OpennessDirectImport.Preflight(import.Software, target);
+            }
+            return new { ImportId = import.Id, Receipts = import.Batch.Preflight(parameters) };
+        });
+    }
+
     public object ImportItem(DirectImportItemParams parameters, RequestContext context)
     {
         var import = RequireDirectImport(parameters.ImportId);
-        try
-        {
-            parameters.Validate();
-            if (!import.FreshCaptureComplete)
-            {
-                throw DirectImportRequest.Invalid("A complete fresh export of the selected target is required before direct import.");
-            }
-
-            if (import.NextItem == import.Targets.Length || !import.Targets[import.NextItem].Matches(parameters))
-            {
-                throw DirectImportRequest.Invalid("This item does not match the next approved destination for the active import.");
-            }
-
-            var source = DirectImportRequest.RequireChild(import.Root, parameters.SourceFolder);
-            var work = DirectImportRequest.RequireChild(import.Root, WorkFolder.Require(parameters.WorkFolder));
-            DirectImportRequest.RequireSeparate(source, work);
-            DirectImportRequest.CheckSource(parameters, source);
-            var result = Guard(() => ImportOne(import, parameters, source, work, context));
-            import.NextItem++;
-            return result;
-        }
-        catch
-        {
-            CloseDirectImport();
-            throw;
-        }
+        return import.Batch.Apply(parameters, (target, source, work) =>
+            Guard(() => ImportOne(import, target, source, work, context)));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -109,7 +101,7 @@ internal sealed partial class OpennessLiveSession
     {
         CheckIdentity(import.Attachment);
         context.Cancellation.ThrowIfCancellationRequested();
-        if (import.NextItem == 0)
+        if (import.Batch.Next == 0)
         {
             RequireCleanImportProject(import.Attachment);
         }
@@ -140,12 +132,12 @@ internal sealed partial class OpennessLiveSession
             || parameters.ProcessId != import.Attachment.ProcessId
             || parameters.Device != import.Device
             || !parameters.AllScreens || !parameters.Tags || !parameters.Scripts
-            || import.NextItem != 0)
+            || !parameters.IncludeEmptyTagTables)
         {
             throw DirectImportRequest.Invalid("Only a fresh export of the selected target before the first write can use the active import session.");
         }
 
-        DirectImportRequest.RequireChild(import.Root, workFolder);
+        import.Batch.StartCapture(workFolder);
     }
 
     private void ConfirmDirectImportExport(Attachment attachment, HmiExportResult result)
@@ -163,7 +155,7 @@ internal sealed partial class OpennessLiveSession
             throw DirectImportRequest.Invalid("The worker could not confirm a complete fresh export of the selected direct import target.");
         }
 
-        import.FreshCaptureComplete = true;
+        import.Batch.ConfirmCapture();
     }
 
     private DirectImportSession RequireDirectImport(Guid expected)
@@ -219,9 +211,8 @@ internal sealed partial class OpennessLiveSession
         public Attachment Attachment { get; } = attachment;
         public HmiSoftware Software { get; } = software;
         public string Device { get; } = device;
-        public string Root { get; } = root;
         public DirectImportTarget[] Targets { get; } = targets;
-        public bool FreshCaptureComplete { get; set; }
-        public int NextItem { get; set; }
+        private DirectImportBatch? _batch;
+        public DirectImportBatch Batch => _batch ??= new(Id, root, Targets);
     }
 }

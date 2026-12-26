@@ -40,6 +40,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     [InlineData(false, "incomplete capture")]
     [InlineData(false, "backup failed")]
     [InlineData(false, "oversized plan")]
+    [InlineData(false, "preflight unsupported")]
+    [InlineData(false, "no receipts")]
+    [InlineData(false, "wrong session")]
+    [InlineData(false, "swapped receipts")]
+    [InlineData(false, "invalid staged input")]
     [InlineData(false, "malformed")]
     [InlineData(false, "no answer")]
     [InlineData(false, "unsupported")]
@@ -81,6 +86,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         var calls = new ConcurrentQueue<string>();
         var exactWorker = Guid.NewGuid();
         var run = Guid.NewGuid();
+        DirectImportBatch? batch = null;
         var captureCount = 0;
         var checkedScreens = new List<string>();
         using var workers = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
@@ -99,6 +105,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         {
             calls.Enqueue("capture");
             var parameters = ProtocolJson.ReadParams<HmiExportParams>(request);
+            batch?.StartCapture(parameters.WorkFolder);
             Assert.True(parameters.IncludeEmptyTagTables);
             var capture = ++captureCount == 2 && drift
                 ? Original.Replace("Width: 800", "Width: 900", StringComparison.Ordinal)
@@ -119,22 +126,40 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                 result.AvailableScreens.Add(new() { Name = "Next" });
                 result.ExportedScreens.Add(new() { Name = "Next", Path = Next });
             }
+            batch?.ConfirmCapture();
             return result;
         };
-        workers.Handlers["hmi.import.begin"] = (_, _) =>
+        workers.Handlers["hmi.import.begin"] = (request, _) =>
         {
             calls.Enqueue("begin");
+            var begin = ProtocolJson.ReadParams<DirectImportBeginParams>(request);
+            batch = new(run, begin.WorkFolder, begin.Items);
             return new { ImportId = run };
         };
+        if (failure != "preflight unsupported")
+            workers.Handlers["hmi.import.preflight"] = (request, _) =>
+            {
+                calls.Enqueue("preflight");
+                var parameters = ProtocolJson.ReadParams<DirectImportPreflightParams>(request);
+                if (failure == "invalid staged input")
+                    File.AppendAllText(Path.Combine(parameters.Items[1].SourceFolder, parameters.Items[1].MainFile), "\n# changed");
+                var receipts = batch!.Preflight(parameters);
+                if (failure == "swapped receipts") Array.Reverse(receipts);
+                return new
+                {
+                    ImportId = failure == "wrong session" ? Guid.NewGuid() : run,
+                    Receipts = failure == "no receipts" ? null : receipts,
+                };
+            };
         workers.Handlers["hmi.import.item"] = (request, _) =>
-        {
-            calls.Enqueue(File.Exists(Path.Combine(backup, "backup", Screen)) ? "import" : "missing backup");
-            var parameters = request.Params!.Value;
-            var files = Directory.GetFiles(parameters.GetProperty("sourceFolder").GetString()!);
-            foreach (var file in files)
-                File.Copy(file, Path.Combine(parameters.GetProperty("workFolder").GetString()!, Path.GetFileName(file)));
-            return new { Files = files.Select(Path.GetFileName).ToArray() };
-        };
+            batch!.Apply(ProtocolJson.ReadParams<DirectImportItemParams>(request), (_, input, output) =>
+            {
+                calls.Enqueue(File.Exists(Path.Combine(backup, "backup", Screen)) ? "import" : "missing backup");
+                var files = Directory.GetFiles(input);
+                foreach (var file in files)
+                    File.Copy(file, Path.Combine(output, Path.GetFileName(file)));
+                return new { Files = files.Select(Path.GetFileName).ToArray() };
+            });
         workers.Handlers["hmi.import.end"] = (_, _) =>
         {
             calls.Enqueue("end");
@@ -232,17 +257,22 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Contains("Not started (1)", status, StringComparison.Ordinal);
         }
         else if (failure is "invalid second screen" or "preflight unavailable" or "preflight ready only"
-            or "incomplete capture" or "backup failed" or "oversized plan")
+            or "incomplete capture" or "preflight unsupported" or "oversized plan")
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());
             Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
             if (failure == "invalid second screen") Assert.Equal(["Home", "Next"], checkedScreens);
             if (failure == "oversized plan") Assert.Contains("too large", status, StringComparison.Ordinal);
+        }
+        else if (failure is "backup failed" or "no receipts" or "wrong session" or "swapped receipts" or "invalid staged input")
+        {
+            Assert.Equal(new[] { "capture", "begin", "capture", "preflight", "end" }, calls.ToArray());
+            Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
             if (failure == "backup failed") Assert.Equal("occupied", File.ReadAllText(backup));
         }
         else if (failure is not null)
         {
-            Assert.Equal(new[] { "capture", "begin", "capture", "import", "end" }, calls.ToArray());
+            Assert.Equal(new[] { "capture", "begin", "capture", "preflight", "import", "end" }, calls.ToArray());
             Assert.Contains("Completed and verified (0)", status, StringComparison.Ordinal);
             Assert.Contains("Failed or unverified: " + Screen, status, StringComparison.Ordinal);
             Assert.Contains("Not started (1): " + Next, status, StringComparison.Ordinal);
@@ -251,7 +281,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         else
         {
             Assert.Equal(["Home"], checkedScreens);
-            Assert.True(new[] { "capture", "begin", "capture", "import", "end" }.SequenceEqual(calls), status);
+            Assert.True(new[] { "capture", "begin", "capture", "preflight", "import", "end" }.SequenceEqual(calls), status);
             Assert.Equal(Original, File.ReadAllText(Path.Combine(backup, "backup", Screen)));
             Assert.Equal(edited, File.ReadAllText(Path.Combine(backup, "approved", Screen)));
             Assert.Contains("Completed and verified (1)", status, StringComparison.Ordinal);

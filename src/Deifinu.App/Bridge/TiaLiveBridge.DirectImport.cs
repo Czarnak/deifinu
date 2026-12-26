@@ -157,14 +157,40 @@ internal sealed partial class TiaLiveBridge
                 var source = run.Payload.CreateSubdirectory($"in{index:D4}").FullName;
                 var files = run.Payload.CreateSubdirectory($"out{index:D4}").FullName;
                 var comparison = run.Payload.CreateSubdirectory($"compare{index:D4}").FullName;
-                EditorDirectImport.StageInput(handoff, item, source);
-                return (Item: item, Source: source, Files: files, Comparison: comparison);
+                var inventory = EditorDirectImport.StageInput(handoff, item, source);
+                return (Item: item, Source: source, Files: files, Comparison: comparison, Inventory: inventory);
             }).ToArray();
+
+            var preflight = await _client.CallAttachedAsync<DirectImportPreflight>(
+                workerAttachment,
+                "hmi.import.preflight",
+                new
+                {
+                    ImportId = importId,
+                    Items = prepared.Select(entry => new
+                    {
+                        ImportId = importId,
+                        entry.Item.Kind, entry.Item.Name, entry.Item.Group, entry.Item.Replace,
+                        SourceFolder = entry.Source,
+                        WorkFolder = entry.Files,
+                        Files = entry.Inventory,
+                    }),
+                },
+                ImportTimeout
+            ).ConfigureAwait(false);
+            var receipts = new HashSet<Guid>();
+            if (preflight.ImportId != importId || preflight.Receipts is null
+                || preflight.Receipts.Length != prepared.Length
+                || preflight.Receipts.Where((ticket, index) =>
+                    ticket is null || ticket.Index != index || ticket.Name != prepared[index].Item.Name
+                    || ticket.Kind != prepared[index].Item.Kind || ticket.Receipt == Guid.Empty
+                    || !receipts.Add(ticket.Receipt)).Any())
+                throw new InvalidDataException("The worker did not confirm preflight of every approved item.");
 
             var durable = approved.PublishLiveBackup(output);
             published = true;
             await EditorImportComparison.ValidateDirectHandoffAsync(output, durable).ConfigureAwait(false);
-            foreach (var (item, source, files, readback) in prepared)
+            foreach (var (item, source, files, readback, _) in prepared)
             {
                 active = item.SourcePath;
                 var read = await _client.CallAttachedAsync<DirectImportReadback>(
@@ -173,6 +199,7 @@ internal sealed partial class TiaLiveBridge
                     new
                     {
                         ImportId = importId,
+                        Receipt = preflight.Receipts[completed.Count].Receipt,
                         item.Kind,
                         item.Name,
                         item.Group,
@@ -301,6 +328,8 @@ internal sealed partial class TiaLiveBridge
             or OperationCanceledException or TimeoutException;
 
     private sealed record DirectImportBegin(Guid ImportId);
+    private sealed record DirectImportPreflight(Guid ImportId, ImportTicket[] Receipts);
+    private sealed record ImportTicket(int Index, string Kind, string Name, Guid Receipt);
     private sealed record DirectImportReadback(string[] Files);
     private sealed record JsonResponse(bool Ended);
 }
