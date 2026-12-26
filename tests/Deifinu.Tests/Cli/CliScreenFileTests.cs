@@ -82,6 +82,28 @@ public sealed class CliScreenFileTests : IDisposable
         );
     }
 
+    [Theory]
+    [InlineData("""{"op":"moveItem","item":"Button","left":40,"top":2147483648}""")]
+    [InlineData("""{"op":"setProperty","item":"Button","property":"Top","value":-2147483649}""")]
+    public async Task ARejectedCoordinatePublishesNoneOfTheBatch(string invalid)
+    {
+        var (input, library, ops, destination) = Prepare(
+            $$"""
+            {"screen":"Test","operations":[
+              {"op":"moveItemBy","item":"Button","dx":4,"dy":0},
+              {{invalid}}
+            ]}
+            """
+        );
+
+        using var report = await Run(1, input, "--ops", ops, "--out", destination);
+        Assert.Equal("invalid_geometry", ErrorCode(report));
+        Assert.Empty(report.RootElement.GetProperty("changed").EnumerateArray());
+        Assert.False(Directory.Exists(destination));
+        Assert.Equal(Utf8WithBom(Source), File.ReadAllBytes(input));
+        Assert.Equal(TextLibrary, File.ReadAllText(library));
+    }
+
     [Fact]
     public async Task StaleHashFailsWithoutAnOutputDirectory()
     {

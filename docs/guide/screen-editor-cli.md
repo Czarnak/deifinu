@@ -51,6 +51,11 @@ Apply object edits to that draft in a following batch. Use `addItem` to place an
 supported event. See `describe item-type` for an object’s allowed properties and fixed event
 names. Target a child by its own name inside a group. Include `layer` when names repeat.
 
+Use integer pixel values for `moveItem`, `moveItemBy` and geometry fields in `setProperty`.
+The result must fit a signed 32-bit coordinate, including the center calculated from a
+shape’s origin and radius. A move can leave a dynamically controlled axis unchanged.
+To change it, edit its binding. A rejected coordinate cancels the entire batch.
+
 Use `setEvent` with an `action` such as `{"kind":"changeScreen","screen":"Overview"}` or
 `{"kind":"setTag","tag":"PumpEnabled","value":true}`. The tag must be captured on the screen's HMI
 device. A script action uses `{"kind":"script","script":"..."}` with the JavaScript handler body.

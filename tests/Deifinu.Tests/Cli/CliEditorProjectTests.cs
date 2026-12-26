@@ -287,6 +287,29 @@ public sealed class CliEditorProjectTests : IDisposable
         Assert.Equal(originalView, File.ReadAllText(view));
     }
 
+    [Theory]
+    [InlineData("""{"op":"moveItem","item":"Start","left":40}""")]
+    [InlineData("""{"op":"moveItemBy","item":"Start","dx":28,"dy":0}""")]
+    [InlineData("""{"op":"setProperty","item":"Start","property":"Left","value":40}""")]
+    public async Task GeometrySurvivesReopeningAndUndoRestoresSourceAndView(string operation)
+    {
+        var (project, _, ops, view) = await CreateProject();
+        var source = Path.Combine(project, "source", SourcePath);
+        var originalSource = File.ReadAllBytes(source);
+        var originalView = File.ReadAllBytes(view);
+        File.WriteAllText(ops, $$"""{"screen":"Test","operations":[{{operation}}]}""");
+        using var edited = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Contains("Left: 40 # Original position", File.ReadAllText(source));
+        using var saved = JsonDocument.Parse(File.ReadAllBytes(view));
+        var layer = Assert.Single(saved.RootElement.GetProperty("root").GetProperty("children").EnumerateArray());
+        var button = Assert.Single(layer.GetProperty("children").EnumerateArray());
+        Assert.Equal(40, button.GetProperty("geometry").GetProperty("x").GetDouble());
+
+        using var undone = await Run(0, "edit undo", "edit", "undo", project);
+        Assert.Equal(originalSource, File.ReadAllBytes(source));
+        Assert.Equal(originalView, File.ReadAllBytes(view));
+    }
+
     [Fact]
     public async Task CapturedScreenIdentityIsProtectedButItsObjectsCanChangeAndBeUndone()
     {
