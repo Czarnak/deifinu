@@ -859,9 +859,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
               onSubmit={(event) => resolveExternal(event, project)}>
               <h3 ref={conflictHeading} id="agent-conflict-heading" tabIndex={-1}>Resolve changes on disk</h3>
               <p>Choose which version to keep for each conflict.</p>
-              {project.review.conflicts.map(({ id, label }, index) => (
+              {project.review.conflicts.map(({ id, label, scope }, index) => (
                 <fieldset key={id} disabled={busy}>
                   <legend>{label}</legend>
+                  {scope === "package" && (
+                    <p>Keep my edit discards all disk edits to this screen and its associated files on save.
+                      Keep disk version discards all your edits to this screen and its associated files.</p>
+                  )}
                   <label><input type="radio" required name={`conflict-${index}`} value="local" /> Keep my edit</label>{" "}
                   <label><input type="radio" required name={`conflict-${index}`} value="external" /> Keep disk version</label>
                 </fieldset>

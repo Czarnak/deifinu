@@ -13,7 +13,7 @@ import { entry, StructuralYaml, type Span } from "./structuralYaml";
 
 type Bytes = Uint8Array<ArrayBuffer>;
 type Choice = "local" | "external";
-type Conflict = { id: string; label: string };
+type Conflict = { id: string; label: string; scope?: "package" };
 type FileIndex = ReadonlyMap<string, ProjectFile>;
 type Overlay = ReadonlyMap<string, Bytes | null>;
 
@@ -27,7 +27,7 @@ export function externalProjectItemId(sourcePath: string, itemPath: readonly str
 interface MergeContext {
   external: Set<string>;
   conflicts: Map<string, Conflict>;
-  choose(id: string, label: string): Choice;
+  choose(id: string, label: string, scope?: Conflict["scope"]): Choice;
 }
 
 interface Chunk {
@@ -35,6 +35,12 @@ interface Chunk {
   label: string;
   raw: string;
   branch?: { head: string; children: readonly Chunk[]; tail: string };
+}
+
+interface SourceTree {
+  root: Chunk;
+  // In source order, including layer and group ancestors. Properties are deliberately excluded.
+  structure: readonly string[];
 }
 
 function bytesEqual(left: Bytes | null, right: Bytes | null): boolean {
@@ -70,7 +76,7 @@ function screenFile(path: string): string | undefined {
   return path.slice(0, -suffix.length) + screenSuffix;
 }
 
-function sourceTree(text: string, path: string): Chunk | undefined {
+function sourceTree(text: string, path: string): SourceTree | undefined {
   try {
     const yaml = new StructuralYaml(text);
     const document = sourceDocument(text);
@@ -78,6 +84,7 @@ function sourceTree(text: string, path: string): Chunk | undefined {
     visit(document, { Alias: () => { hasAlias = true; } });
     if (hasAlias || document.errors.length || !isMap(document.contents)) return undefined;
     const sourcePath = path.slice(projectSourcePrefix.length);
+    const structure: string[] = [];
 
     function checkedSpan(pair: Pair): Span {
       const span = yaml.pairSpan(pair);
@@ -114,10 +121,14 @@ function sourceTree(text: string, path: string): Chunk | undefined {
       const names = kind === "screen" ? parent : [...parent, name];
       const id = kind === "item" ? externalProjectItemId(sourcePath, names) : JSON.stringify([path, "node", ...names]);
       const label = `${sourcePath} · ${names.join(" / ") || name}`;
+      const type = map.get("ObjectType");
+      if (type !== undefined && typeof type !== "string") throw new Error("Unsupported object type.");
+      structure.push(JSON.stringify([id, name, type]));
       const collection = entry(map, kind === "screen" ? "Layers" : "Items");
-      if (!collection || !isMap(collection.value) || collection.value.flow || !collection.value.items.length) {
+      if (!collection || isMap(collection.value) && !collection.value.items.length) {
         return { id, label, raw: text.slice(span.start, span.end) };
       }
+      if (!isMap(collection.value) || collection.value.flow) throw new Error("Unsupported object collection.");
       const items = collection.value.items;
       return split(span, [collection], id, label, (_child, bounds) => split(bounds, items,
         JSON.stringify([id, "children"]), `${label} · object order`, (item, itemSpan) =>
@@ -126,8 +137,9 @@ function sourceTree(text: string, path: string): Chunk | undefined {
 
     const screens = entry(document.contents, "Screens");
     if (!screens || !isMap(screens.value) || screens.value.items.length !== 1) return undefined;
-    return split({ start: 0, end: text.length }, screens.value.items, path, sourcePath,
+    const root = split({ start: 0, end: text.length }, screens.value.items, path, sourcePath,
       (pair, span) => node(pair, span, [], "screen"));
+    return { root, structure };
   } catch {
     return undefined;
   }
@@ -349,10 +361,10 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
 
   const context: MergeContext = {
     external: new Set(remotePaths), conflicts: new Map(),
-    choose(id, label) {
+    choose(id, label, scope) {
       const choice = resolutions.get(id);
       if (choice) return choice;
-      context.conflicts.set(id, { id, label });
+      context.conflicts.set(id, { id, label, ...(scope && { scope }) });
       return "external";
     },
   };
@@ -391,7 +403,7 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
     const changedLocalCompanions = companionsChanged(localPaths);
     const changedExternalCompanions = companionsChanged(incomingPaths);
     const lifecycle = !ourView || !otherView || ourView.path !== otherView.path || spellings.size > 1;
-    const packageConflict = () => context.choose(source, `${sourcePath} · screen and associated files`);
+    const packageConflict = () => context.choose(source, `${sourcePath} · screen and associated files`, "package");
     let mergeFailed = lifecycle || changedLocalCompanions && changedExternalCompanions ||
       changedLocalCompanions && !localPaths.includes(source) || changedExternalCompanions && !incomingPaths.includes(source);
 
@@ -400,14 +412,19 @@ export async function rebaseProjectChanges(base: ProjectSnapshot, latest: Projec
       if (!bytesEqual(left, right) && !bytesEqual(old, left)) {
         const [priorTree, leftTree, rightTree] = [old, left, right].map((bytes) =>
           bytes && sourceTree(decoder.decode(bytes), source));
-        if (!priorTree || !leftTree || !rightTree) mergeFailed = true;
+        const localStructure = !jsonEqual(priorTree?.structure, leftTree?.structure);
+        const diskStructure = !jsonEqual(priorTree?.structure, rightTree?.structure);
+        // Paths identify stable objects. Two different structural edits can remove the same
+        // path and add different ones. Combining those additions would duplicate one object.
+        if (!priorTree || !leftTree || !rightTree || localStructure && diskStructure) mergeFailed = true;
         else {
           const collisions = new Map<string, string>();
-          const merged = mergeChunk(priorTree, leftTree, rightTree, (id, label) => {
+          const merged = mergeChunk(priorTree.root, leftTree.root, rightTree.root, (id, label) => {
             collisions.set(id, label);
             return resolutions.get(id) ?? "external";
           });
-          if (collisions.size > 0 && (changedLocalCompanions || changedExternalCompanions) || merged === undefined || !sourceTree(merged, source)) {
+          const needsPackage = localStructure || diskStructure || changedLocalCompanions || changedExternalCompanions;
+          if (collisions.size > 0 && needsPackage || merged === undefined || !sourceTree(merged, source)) {
             mergeFailed = true;
           } else {
             for (const [id, label] of collisions) context.choose(id, label);

@@ -99,7 +99,8 @@ describe("rebasing app edits after an external project change", () => {
       const detected = await rebaseProjectChanges(before, after, pending);
       const view = JSON.parse(resultingFile(latest, detected.changes, viewPath)!) as ScreenView;
       const names = view.root.children.flatMap((layer) => layer.children.map(({ name }) => name));
-      expect(detected.conflicts.map(({ id }) => id), `unreviewed objects: ${names.join(", ")}`).toEqual([sourceFile]);
+      expect(detected.conflicts, `unreviewed objects: ${names.join(", ")}`)
+        .toMatchObject([{ id: sourceFile, scope: "package" }]);
       for (const choice of ["local", "external"] as const) {
         const result = await rebaseProjectChanges(before, after, pending, new Map([[sourceFile, choice]]));
         expect(result.conflicts).toEqual([]);
@@ -124,6 +125,18 @@ describe("rebasing app edits after an external project change", () => {
       expect(result.conflicts).toEqual([]);
       expect(result.changes.find(({ path }) => path === sourceFile)?.bytes)
         .toEqual(encoder.encode(reordered.replace("11 # A", "15 # A")));
+    }
+  });
+
+  it("can still edit a different stable object alongside a single rename", async () => {
+    const base = projectFiles(source);
+    const bEdited = source.replace("21 # B", "24 # B");
+    for (const [ours, theirs] of [[rename, bEdited], [bEdited, rename]] as const) {
+      const latest = projectFiles(theirs);
+      const result = await rebaseProjectChanges(await snapshot(base), await snapshot(latest), localChanges(base, projectFiles(ours)));
+      expect(result.conflicts).toEqual([]);
+      expect(result.changes.find(({ path }) => path === sourceFile)?.bytes)
+        .toEqual(encoder.encode(rename.replace("21 # B", "24 # B")));
     }
   });
 
