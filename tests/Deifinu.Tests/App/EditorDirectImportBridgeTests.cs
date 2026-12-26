@@ -65,6 +65,7 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
     [InlineData(false, "not ready")]
     [InlineData(false, "invalid second screen")]
     [InlineData(false, "preflight unavailable")]
+    [InlineData(false, "preflight canceled")]
     [InlineData(false, "preflight ready only")]
     [InlineData(false, "incomplete capture")]
     [InlineData(false, "modified capture")]
@@ -78,6 +79,7 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
     [InlineData(false, "invalid staged input")]
     [InlineData(false, "tag merge")]
     [InlineData(false, "mixed items")]
+    [InlineData(false, "script readback mismatch")]
     [InlineData(false, "changed staged item")]
     [InlineData(false, "changed durable plan")]
     [InlineData(false, "changed plan during readback")]
@@ -95,6 +97,7 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
     [InlineData(false, "report failure")]
     [InlineData(false, "worker loss")]
     [InlineData(false, "changed readback")]
+    [InlineData(false, "comparator exception")]
     [InlineData(false, "contaminated comparison")]
     [InlineData(false, "malformed")]
     [InlineData(false, "no answer")]
@@ -107,8 +110,8 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
     public void LiveApprovalStopsOnDriftOrUnverifiedReadback(bool drift, string? failure)
     {
         var source = _root.CreateSubdirectory("source").FullName;
-        var includeTags = failure is "tag merge" or "mixed items";
-        var includeScript = failure == "mixed items";
+        var includeScript = failure is "mixed items" or "script readback mismatch";
+        var includeTags = failure == "tag merge" || includeScript;
         var next = Original.Replace("Home:", "Next:", StringComparison.Ordinal);
         if (failure == "invalid second screen")
             next += "\n    ScriptModules:\n      VirtualEventModule:\n        ObjectType: HmiScriptModule\n        ScriptFile: Next.screen.VirtualEventModule.hmi.js\n"
@@ -257,6 +260,8 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                     var table = Path.Combine(output, target.MainFile);
                     File.WriteAllText(table, VciTagTableText.ToVciForm(File.ReadAllText(table), target.Name));
                 }
+                if (failure == "script readback mismatch" && target.Kind == "script")
+                    File.WriteAllText(Path.Combine(output, Path.GetFileName(ScriptBody)), "export function read() { return 3; }");
                 var manifest = WorkFolderManifest.Describe(output);
                 if (failure == "changed plan during readback")
                     File.AppendAllText(Path.Combine(checkedHandoff!, "plan.json"), " ");
@@ -324,6 +329,8 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                     if (input.RootElement.TryGetProperty("expectedOnly", out var check) && check.GetBoolean())
                     {
                         checkedScreens.Add(input.RootElement.GetProperty("expected").GetProperty("sourceStem").GetString()!);
+                        if (failure == "preflight canceled" && checkedScreens.Count == 2)
+                            return Task.FromCanceled<string?>(new CancellationToken(canceled: true));
                         if (failure == "oversized plan" && checkedScreens.Count == 1)
                         {
                             using var file = File.OpenWrite(Path.Combine(checkedHandoff!, "plan.json"));
@@ -339,6 +346,8 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                     if (failure == "changed staged item") File.AppendAllText(secondFile!, "\n# changed after preflight");
                     if (failure == "changed durable plan") File.AppendAllText(Path.Combine(backup, "plan.json"), " ");
                     if (changedPackage is not null) File.AppendAllText(changedPackage, "\n# changed after preflight");
+                    if (failure == "comparator exception")
+                        throw new InvalidOperationException("Screen comparison failed.");
                     if (failure == "worker loss")
                     {
                         workers.Current.Kill();
@@ -427,6 +436,19 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
             Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
             return;
         }
+        if (failure == "script readback mismatch")
+        {
+            Assert.Equal(["capture", "begin", "capture", "preflight", "import", "import", "end"], calls.ToArray());
+            using var result = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(backup, "direct-result.json")));
+            var report = result.RootElement;
+            Assert.Equal(TagPath, Assert.Single(report.GetProperty("completed").EnumerateArray()).GetString());
+            Assert.Equal(ScriptPath, report.GetProperty("failed").GetString());
+            Assert.Equal([Screen, Next], report.GetProperty("notStarted").EnumerateArray().Select(value => value.GetString()));
+            Assert.Equal("The JavaScript for 'Probe' differs.", report.GetProperty("error").GetString());
+            Assert.False(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
+            Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
+            return;
+        }
         if (includeTags || (failure is null && !drift))
         {
             var bytes = File.ReadAllBytes(Path.Combine(backup, "plan.json"));
@@ -449,12 +471,17 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
             Assert.False(Directory.Exists(backup));
             Assert.Contains("Not started (1)", status, StringComparison.Ordinal);
         }
-        else if (failure is "invalid second screen" or "preflight unavailable" or "preflight ready only"
+        else if (failure is "invalid second screen" or "preflight unavailable" or "preflight ready only" or "preflight canceled"
             or "incomplete capture" or "modified capture" or "preflight unsupported" or "oversized plan")
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());
             Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
-            if (failure == "invalid second screen") Assert.Equal(["Home", "Next"], checkedScreens);
+            if (failure is "invalid second screen" or "preflight canceled") Assert.Equal(["Home", "Next"], checkedScreens);
+            if (failure == "preflight canceled")
+            {
+                Assert.False(Directory.Exists(backup));
+                Assert.True(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
+            }
             if (failure == "incomplete capture") Assert.Contains("full fresh TIA capture", status, StringComparison.Ordinal);
             if (failure == "oversized plan") Assert.Contains("too large", status, StringComparison.Ordinal);
         }
@@ -495,6 +522,14 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
             Assert.Contains("Failed or unverified: " + Screen, status, StringComparison.Ordinal);
             Assert.Contains("Not started (1): " + Next, status, StringComparison.Ordinal);
             if (failure == "unsupported") Assert.Contains("Unsupported binding.", status, StringComparison.Ordinal);
+            if (failure == "comparator exception")
+            {
+                Assert.Contains("Screen comparison failed.", status, StringComparison.Ordinal);
+                using var result = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(backup, "direct-result.json")));
+                Assert.Equal("Screen comparison failed.", result.RootElement.GetProperty("error").GetString());
+                Assert.Equal(Screen, result.RootElement.GetProperty("failed").GetString());
+                Assert.Equal(Next, Assert.Single(result.RootElement.GetProperty("notStarted").EnumerateArray()).GetString());
+            }
             if (failure == "changed plan during readback")
                 Assert.Contains("The selected approved import plan has changed.", status, StringComparison.Ordinal);
             Assert.False(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
