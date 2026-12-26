@@ -603,6 +603,13 @@ faceplates, scripts, lists or graphics.
 references are captured and updates the screen view alongside the retained source. Open the result with
 the existing bundle picker. Add `--live` to apply or preview the batch against the open desktop draft.
 
+The CLI uses `ScreenPackage.WithEdits` to prepare retained screen files for both commands. The file
+command reports filenames and publishes a copy when given an output directory. Offline project edits
+merge any import rewrites first, compute the fingerprint from the final bytes and commit source, view
+and history together. A live batch goes to the open desktop editor once. It never falls back to a disk
+edit. If reporting a published change fails, the CLI tries to warn on a separate standard error stream
+and returns failure without repeating the command.
+
 Run each screen operation in its own batch. `createScreen` takes `name`, `width` and `height`.
 `copyScreen` takes a source `screen` and a new `name`. Both accept an optional relative `directory`
 under a device's `Screens` tree. Only screens created or copied in Deifinu accept `renameScreen`
