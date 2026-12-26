@@ -394,6 +394,11 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
 
             var bytes = new byte[file.Length];
             file.ReadExactly(bytes);
+            return FromBytes(path, bytes);
+        }
+
+        public static EditorFile FromBytes(string path, byte[] bytes)
+        {
             var hasBom = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble);
             var text = Utf8.GetString(bytes.AsSpan(hasBom ? Encoding.UTF8.Preamble.Length : 0));
             return new(Path.GetFileName(path), bytes, text, hasBom);

@@ -114,14 +114,18 @@ internal sealed partial class EditorProjectCommands(
             switch (kind)
             {
                 case CliCommandKind.ProjectInspect:
+                    var workspace = options.Kind is null or "tags" or "scripts" ? project.ReadWorkspace() : null;
+                    var inspected = options.Kind is null
+                        ? workspace?.Sources.ToDictionary(file => SourcePrefix + file.Path, StringComparer.Ordinal)
+                        : null;
                     return Report(
                         Success,
                         data: EditorProjectInventory.Inspect(
                             project,
-                            project.ReadWorkspace(),
+                            workspace,
                             screen,
                             options.Kind,
-                            target => ReadScreen(project, target).Hash
+                            target => ReadScreen(project, target, inspected).Hash
                         )
                     );
                 case CliCommandKind.ProjectDiff:
@@ -357,10 +361,11 @@ internal sealed partial class EditorProjectCommands(
                     && !changes.Any(change => change.Path == guard.Path)));
             }
 
-            var pending = contentPlan?.Changes.Count > 0
-                ? changes.ToDictionary(change => change.Path, change => change.After, StringComparer.Ordinal)
-                : null;
-            var referenceProject = pending is null ? project : EditorProject.Open(project.Root, pending);
+            // Reference checks must see the same bytes as the edit, even for unchanged or absent companions.
+            var pending = changes.ToDictionary(change => change.Path, change => change.After, StringComparer.Ordinal);
+            foreach (var guard in guards)
+                pending.TryAdd(guard.Path, guard.Expected);
+            var referenceProject = contentPlan?.Changes.Count > 0 ? EditorProject.Open(project.Root, pending) : project;
             var missingReferences = CheckEditReferences(
                     referenceProject,
                     target,
@@ -375,12 +380,8 @@ internal sealed partial class EditorProjectCommands(
             if (missingReferences.Length > 0)
                 return Report(Failure, diagnostics: [.. diagnostics, .. missingReferences]);
 
-            // A script rename can rewrite imports in either module after the screen edit.
-            byte[]? FinalModule(string path, EditorFile? module) =>
-                pending is not null && pending.TryGetValue(path, out var bytes) ? bytes : module?.Bytes;
             var resultingHash = ScreenPackage.Fingerprint(
-                source.Bytes, library?.Bytes, fontLibrary?.Bytes,
-                FinalModule(eventPath, eventModule), FinalModule(triggerPath, triggerModule)
+                pending[files.Path]!, pending[textPath], pending[fontPath], pending[eventPath], pending[triggerPath]
             );
             CommitEdit(project, transaction, changes, guards, options.DryRun);
             hash = resultingHash;
@@ -761,13 +762,33 @@ internal sealed partial class EditorProjectCommands(
             || path.StartsWith(stem + ".screen.", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ScreenPackage ReadScreen(EditorProject project, EditorProjectScreen screen) =>
-        ScreenPackage.Read(
-            SourcePrefix + screen.SourcePath,
+    private static ScreenPackage ReadScreen(
+        EditorProject project,
+        EditorProjectScreen screen,
+        IReadOnlyDictionary<string, VciSource>? inspected = null
+    )
+    {
+        var path = SourcePrefix + screen.SourcePath;
+        var directory = Path.GetDirectoryName(project.Resolve(path))!;
+        var occupied = Directory.EnumerateFiles(directory)
+            .Select(file => Path.GetRelativePath(project.Root, file).Replace('\\', '/'));
+        return ScreenPackage.Read(
+            path,
             project.SourceFiles,
             project.ResourcePaths,
-            path => EditorFile.Read(project.Resolve(path)) with { Name = path }
+            ReadMember,
+            occupied
         );
+
+        EditorFile ReadMember(string member)
+        {
+            if (inspected is null)
+                return EditorFile.Read(project.Resolve(member)) with { Name = member };
+            if (!inspected.TryGetValue(member, out var file))
+                throw new IOException($"The project is missing '{member}'.");
+            return EditorFile.FromBytes(member, file.Content.ToArray());
+        }
+    }
 
     private byte[] ProjectView(EditorProject project, ScreenDraftProjection input)
     {

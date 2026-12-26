@@ -57,9 +57,9 @@ public sealed class CliEditorProjectTests : IDisposable
             .GetProperty("hash").GetString()!;
     }
 
-    private static string AddCompanion(string project, string suffix, string text)
+    private static string AddCompanion(string project, string suffix, string text, string source = SourcePath)
     {
-        var path = "source/" + SourcePath[..^".screen.hmi.yml".Length] + suffix;
+        var path = "source/" + source[..^".screen.hmi.yml".Length] + suffix;
         var file = Path.Combine(project, path);
         File.WriteAllText(file, text, new UTF8Encoding(true));
         var manifest = Path.Combine(project, "bundle.json");
@@ -67,6 +67,75 @@ public sealed class CliEditorProjectTests : IDisposable
         document["contents"]!["sources"]!.AsArray().Add(path);
         File.WriteAllText(manifest, document.ToJsonString());
         return file;
+    }
+
+    [Theory]
+    [InlineData(".screen.VirtualTriggerModule.hmi.js")]
+    [InlineData(".screen.Other.hmi.yml")]
+    public async Task UndeclaredSiblingPreventsInspectionAndApply(string suffix)
+    {
+        var (project, _, ops, _) = await CreateProject();
+        var source = Path.Combine(project, "source", SourcePath);
+        var member = source[..^".screen.hmi.yml".Length] + suffix;
+        File.WriteAllText(member, "// External");
+        using var inspected = await Run(1, "project inspect", "project", "inspect", project, "--screen", "Test");
+        Assert.Equal("untracked_screen_companion", ErrorCode(inspected));
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("untracked_screen_companion", ErrorCode(rejected));
+        Assert.Equal(Source, File.ReadAllText(source));
+        Assert.Equal("// External", File.ReadAllText(member));
+        Assert.False(File.Exists(Path.Combine(project, EditorProjectHistory.RelativePath)));
+    }
+
+    [Fact]
+    public async Task ValidationDoesNotReopenAnUnchangedScreenCompanion()
+    {
+        var (project, _, ops, _) = await CreateProject();
+        var member = AddCompanion(project, ScreenFileCommands.TriggerSuffix, "// Trigger");
+        File.WriteAllText(ops, """
+            {"screen":"Test","operations":[{"op":"setEvent","item":"Start","event":"Tapped",
+              "action":{"kind":"setTag","tag":"Uncaptured","value":4}}]}
+            """);
+        using var output = new StringWriter();
+        FileStream? held = null;
+        var commands = new EditorProjectCommands(
+            output,
+            new TemporaryWorkspaceStore(Path.Combine(_root.FullName, "workspaces")),
+            request =>
+            {
+                var result = ScreenFileCommands.Edit(request);
+                held = File.Open(member, FileMode.Open, FileAccess.Read, FileShare.None);
+                return result;
+            }
+        );
+        try
+        {
+            var exit = await commands.RunAsync(CliCommandKind.ProjectApply, new(project, Batch: ops, DryRun: true));
+            Assert.NotNull(held);
+            Assert.Equal(1, exit);
+            using var report = JsonDocument.Parse(output.ToString());
+            Assert.Equal("tag_not_found", ErrorCode(report));
+        }
+        finally
+        {
+            held?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task CopyCannotCreateAScreenBesideAnUnknownDestinationCompanion()
+    {
+        var (project, _, ops, _) = await CreateProject();
+        const string target = "Station/Panel/Screens/Other.screen.hmi.yml";
+        var member = AddCompanion(project, ".screen.Other.hmi.yml", "external", target);
+        var manifest = File.ReadAllBytes(Path.Combine(project, "bundle.json"));
+        File.WriteAllText(ops, """{"operations":[{"op":"copyScreen","screen":"Test","name":"Other"}]}""");
+        using var rejected = await Run(1, "edit apply", "edit", "apply", project, "--ops", ops);
+        Assert.Equal("screen_path_exists", ErrorCode(rejected));
+        Assert.False(File.Exists(Path.Combine(project, "source", target)));
+        Assert.False(File.Exists(Path.Combine(project, EditorProjectHistory.RelativePath)));
+        Assert.Equal(manifest, File.ReadAllBytes(Path.Combine(project, "bundle.json")));
+        Assert.Equal("external", File.ReadAllText(member));
     }
 
     [Theory]
@@ -137,6 +206,7 @@ public sealed class CliEditorProjectTests : IDisposable
     [Theory]
     [InlineData(".screen.virtualeventmodule.hmi.js")]
     [InlineData(".screen.VirtualTriggerModule.hmi.js")]
+    [InlineData(".screen.VirtualTriggerModule.HMI.JS")]
     public async Task HashIncludesFinalRewrittenImports(string suffix)
     {
         var (project, ops, member) = await CreateImportProject(suffix);
@@ -152,6 +222,7 @@ public sealed class CliEditorProjectTests : IDisposable
     [Theory]
     [InlineData(".screen.VirtualEventModule.hmi.js")]
     [InlineData(".screen.VirtualTriggerModule.hmi.js")]
+    [InlineData(".screen.VirtualTriggerModule.HMI.JS")]
     public async Task RewrittenImportsCannotOverwriteConcurrentCompanionChanges(string suffix)
     {
         var (project, ops, member) = await CreateImportProject(suffix);

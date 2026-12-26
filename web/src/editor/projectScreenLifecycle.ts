@@ -110,12 +110,16 @@ function removesScreen(command: ProjectScreenCommand): boolean {
   return command.op === "renameScreen" || command.op === "deleteScreen";
 }
 
+function belongsToPackage(stem: string) {
+  const prefix = stem.toLowerCase() + ".screen.";
+  return (path: string) => path.toLowerCase().startsWith(prefix) && !path.includes("/", stem.length);
+}
+
 export function screenPackageFiles(
   sourcePath: string, sources: readonly string[], resources: readonly string[], occupied: readonly string[],
 ): PackageFile[] {
   const stem = projectSourcePrefix + sourcePath.slice(0, -screenSuffix.length);
-  const prefix = stem.toLowerCase() + ".screen.";
-  const isMember = (path: string) => path.toLowerCase().startsWith(prefix);
+  const isMember = belongsToPackage(stem);
   const shared = resources.find(isMember);
   if (shared) throw new ProjectScreenError(
     "unsupported_screen_companion", `The screen package contains a shared file '${shared}'.`);
@@ -312,12 +316,17 @@ export function completeProjectScreenChange(
       && screen.name.toLowerCase() === name.toLowerCase() && deviceOf(screen.sourcePath) === device)) {
       throw new ProjectScreenError("duplicate_screen", `A screen named '${name}' already exists on this device.`);
     }
-    for (const path of [...inventory.sources, ...inventory.baseline, ...plan.views]) occupied.add(path.toLowerCase());
+    const collides = belongsToPackage(projectSourcePrefix + stem);
+    for (const path of [...inventory.sources, ...inventory.resources, ...inventory.baseline, ...plan.views]) {
+      occupied.add(path.toLowerCase());
+    }
+    for (const path of occupied) {
+      if (collides(path)) throw new ProjectScreenError(
+        "screen_path_exists", `The screen package path '${path}' is already in use.`);
+    }
     plan.viewPath = removing && previous ? previous.viewPath : allocateViewPath(occupied);
     for (const suffix of packageSuffixes) {
       const path = projectSourcePrefix + stem + suffix;
-      if (occupied.has(path.toLowerCase())) throw new ProjectScreenError(
-        "screen_path_exists", `The screen package path '${path}' is already in use.`);
       const from = members.get(suffix);
       if (suffix === screenSuffix) {
         plan.edits.push({ path, ...(from === undefined ? {} : { copyFrom: from }), text: edited.source });

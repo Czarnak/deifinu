@@ -28,15 +28,20 @@ internal sealed record ScreenPackage(
         string path,
         IEnumerable<string> sources,
         IReadOnlyList<string> resources,
-        Func<string, EditorFile> read
+        Func<string, EditorFile> read,
+        IEnumerable<string>? occupied = null
     )
     {
         var stem = path[..^ScreenSuffix.Length];
         var prefix = stem + ".screen.";
+        bool IsSibling(string member) =>
+            member.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            && !member.AsSpan(stem.Length).Contains('/');
+
         var matches = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var member in sources)
         {
-            if (!member.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            if (!IsSibling(member))
                 continue;
 
             var suffix = member[stem.Length..];
@@ -49,6 +54,15 @@ internal sealed record ScreenPackage(
                     $"The screen package contains an ambiguous, unsupported or shared file '{member}'."
                 );
             }
+        }
+
+        foreach (var member in occupied ?? [])
+        {
+            if (IsSibling(member) && !matches.Values.Contains(member, StringComparer.Ordinal))
+                throw new EditorProjectException(
+                    "untracked_screen_companion",
+                    $"The retained screen package does not declare '{member}'."
+                );
         }
 
         EditorFile? Optional(string suffix) =>
