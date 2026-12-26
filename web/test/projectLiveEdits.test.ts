@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { readBundle } from "../src/bundle";
 import { projectEntries, type ProjectChange, type ProjectSnapshot } from "../src/editor/projectFiles";
 import { planLiveProjectEdit } from "../src/editor/projectLiveEdits";
+import { planProjectScreenEdits } from "../src/editor/projectScreenEdits";
+import type { ScreenView } from "../src/generated/types";
 import { screenEventSuffix, screenFontSuffix, screenSuffix, screenTextSuffix, screenTriggerSuffix } from "../src/editor/projectScreenLifecycle";
 import { screenFingerprint } from "../src/editor/projectScreens";
 import { createBrowserProject } from "../src/editor/projectStorage";
@@ -106,6 +108,43 @@ describe("live CLI batches", () => {
     expect(stale).toMatchObject({ edits: [], hash: finalHash, diagnostics: [{ code: "stale_hash" }] });
     expect(await plan(snapshot, pending, { screen, expectHash: finalHash, operations: [] }))
       .toMatchObject({ edits: [], hash: finalHash, diagnostics: [] });
+  });
+
+  it("uses the current trigger in live and browser edits and publishes no partial mixed batch", async () => {
+    const snapshot = await createBrowserProject("Live");
+    const created = await plan(snapshot, [], { operations: [createScreen] });
+    const items = await plan(snapshot, created.edits, { screen, operations: [
+      addButton, { op: "addItem", type: "HmiRectangle", name: "Reader", layer: "Layer_0" },
+    ] });
+    expect(items.diagnostics).toEqual([]);
+    const base = [...created.edits, ...items.edits];
+    const trigger = { op: "setPropertyScript", item: "Reader", property: "BackColor",
+      script: 'return Screen.Items("Start").BackColor;' } as const;
+    const drop = { op: "deleteItem", item: "Start" } as const;
+    const failed = await plan(snapshot, base, { screen, operations: [
+      { op: "createTagTable", path: table }, trigger, drop,
+    ] });
+    expect(failed).toMatchObject({ edits: [], hash: items.hash, diagnostics: [{ code: "item_reference_found" }] });
+    const bound = await plan(snapshot, base, { screen, operations: [trigger] });
+    expect(bound.diagnostics).toEqual([]);
+    const pending = [...base, ...bound.edits];
+    const before = structuredClone(pending);
+    const rejected = await plan(snapshot, pending, { screen, expectHash: bound.hash, operations: [drop] });
+    expect(rejected).toMatchObject({ edits: [], hash: bound.hash, diagnostics: [{ code: "item_reference_found" }] });
+    const entries = projectEntries(snapshot, pending);
+    const opened = await readBundle(entries);
+    if (!opened.ok) throw new Error(opened.errors.join("\n"));
+    const path = bound.selected!;
+    const view = JSON.parse(new TextDecoder().decode(file(bound.edits, path))) as ScreenView;
+    await expect(planProjectScreenEdits(entries, view, path, [drop], opened.bundle))
+      .rejects.toThrow(/VirtualTriggerModule\.Deifinu_BackColor_Trigger_1/u);
+    expect(pending).toEqual(before);
+    const allowed = await plan(snapshot, pending, { screen, operations: [
+      { op: "renameItem", item: "Reader", name: "Indicator" },
+    ] });
+    expect(allowed.diagnostics).toEqual([]);
+    expect(await plan(snapshot, [...pending, ...allowed.edits], { screen, operations: [] }))
+      .toMatchObject({ edits: [], hash: allowed.hash, diagnostics: [] });
   });
 
   it("stages new scripts and tags with screen edits, and rejects an invalid mixed batch atomically", async () => {

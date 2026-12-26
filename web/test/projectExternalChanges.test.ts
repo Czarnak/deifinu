@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { externalProjectItemId, rebaseProjectChanges } from "../src/editor/projectExternalChanges";
-import { projectVersion, type ProjectChange, type ProjectSnapshot } from "../src/editor/projectFiles";
+import { projectEntries, projectVersion, type ProjectChange, type ProjectSnapshot } from "../src/editor/projectFiles";
+import { planProjectScreenEdits } from "../src/editor/projectScreenEdits";
 import { screenEventSuffix, screenSuffix, screenTriggerSuffix } from "../src/editor/projectScreenLifecycle";
 import { projectVciScreen } from "../src/editor/projection";
 import type { Bundle, ScreenView } from "../src/generated/types";
@@ -216,6 +217,9 @@ describe("rebasing app edits after an external project change", () => {
       const same = await rebaseProjectChanges(await snapshot(base), await snapshot(identical), localChanges(base, identical));
       expect(same).toMatchObject({ changes: [], conflicts: [] });
       const scripted = withModule(source.replace("21 # B", "24 # B"), 'Screen.Items("A").Left');
+      const current = await snapshot(scripted);
+      await expect(planProjectScreenEdits(projectEntries(current), JSON.parse(scripted[viewPath]!) as ScreenView,
+        viewPath, [{ op: "renameItem", item: "A", name: "X" }])).rejects.toThrow(/Module\.B_Read/u);
       for (const [local, latest] of [[renamed, scripted], [scripted, renamed]] as const) {
         const before = await snapshot(base);
         const after = await snapshot(latest);
