@@ -97,6 +97,28 @@ describe("VCI property scripts", () => {
     expect(result.triggerModule).toBe(triggerModule + `export function Deifinu_BackColor_Trigger_2(item, triggerDataSet) {\n${script}\n}\n`);
   });
 
+  it("keeps checking a retained export after rebinding until its last reference is removed", () => {
+    const original = source("Height: 40") + "          A:\n            ObjectType: HmiRectangle\n";
+    const lookup = 'return Screen.Items("A").BackColor;';
+    const first = edit({ source: original }, operation(lookup));
+    const rebound = edit(first, operation("return 42;"));
+    expect(rebound.diagnostics).toEqual([]);
+    expect(rebound.source).toContain("VirtualTriggerModule.Deifinu_BackColor_Trigger_2");
+    expect(rebound.triggerModule).toContain(first.triggerModule!);
+    const remove = (triggerModule: string) => editScreen({
+      source: rebound.source, triggerModule, sourceStem: "Captured",
+      batch: { screen: "Demo", operations: [{ op: "deleteItem", item: "A" }] },
+    });
+    const blocked = remove(rebound.triggerModule!);
+    expect(blocked.diagnostics[0]?.message).toContain("VirtualTriggerModule.Deifinu_BackColor_Trigger_1");
+    expect(blocked.source).toBe(rebound.source);
+    const cleared = rebound.triggerModule!.replace(lookup, "return 21;");
+    const allowed = remove(cleared);
+    expect(allowed.diagnostics).toEqual([]);
+    expect(allowed.source).not.toContain("          A:");
+    expect(allowed.triggerModule).toBe(cleared);
+  });
+
   it("rejects malformed or multi-export bodies and keeps the original module", () => {
     const files = { source: source("Height: 40", declared), triggerModule: "// native trigger header\n" };
     for (const body of ["return (;", "return 7; }\nexport function Extra() {"]) {

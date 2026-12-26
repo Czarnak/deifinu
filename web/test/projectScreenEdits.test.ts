@@ -67,6 +67,22 @@ describe("editor project property changes", () => {
     expect(updated).toContain("GraphicCollection.Pump badge");
   });
 
+  it.each(["VirtualEventModule", "VirtualTriggerModule"])(
+    "does not read the unrelated %s during a single-script UI edit", async (other) => {
+      const entries = project([]);
+      const path = `source/Screens/Demo.screen.${other}.hmi.js`;
+      const manifest = JSON.parse(await entries[0]!.read()) as { contents: { sources: string[] } };
+      manifest.contents.sources.push(path);
+      entries[0] = { path: "bundle.json", read: () => Promise.resolve(JSON.stringify(manifest)) };
+      entries.push({ path, read: () => { throw new Error("Unrelated script opened"); } });
+      const changes = await planProjectScreenEdits(entries, view, viewPath, other === "VirtualEventModule"
+        ? [{ op: "setPropertyScript", item: "Label", property: "Text", script: 'return "Live";' }]
+        : [{ op: "setEvent", item: "Label", event: "Tapped", action: { kind: "script", script: "return;" } }]);
+      expect(changes.some(change => change.path.endsWith(".hmi.js"))).toBe(true);
+      expect(changes.some(change => change.path === path)).toBe(false);
+    },
+  );
+
   it("publishes a first automatic property script companion and projects its binding", async () => {
     const changes = await planProjectScreenEdits(project([]), view, viewPath, [
       { op: "setPropertyScript", item: "Label", property: "Text", script: 'return "Running";' },
