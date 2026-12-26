@@ -161,6 +161,12 @@ taking precedence when enabled.
   TIA Portal panel offers it as "Compile device…" after a confirmation. The "Save the project after compiling"
   choice starts off and is remembered in the WebView's `localStorage`. After a save, the panel reads the current
   workspace's screens again when that workspace is the live read of the compiled device.
+- `host.tia.resultDisplayed` takes the compile's `{requestId}` after React renders its outcome. The desktop
+  returns `{confirmed}` for the pending reply only. A shared lock orders dispatch against close and restart.
+  Until display is confirmed, the host refuses close, restart and navigation. If posting fails or the viewer
+  does not acknowledge the result within 30 seconds of posting, a native warning reports the save status.
+  This delivery deadline never limits execution in TIA Portal. Direct import reports its result in the
+  native review dialog while the host still holds the reservation.
 - While a read or compile runs, the host posts progress messages for its request id, in the worker protocol's form
   `{id, progress: {done, total, message}}`. They all arrive before the response.
 - The UI never passes a path: the project comes from the attach, and the workspace folder from the host.

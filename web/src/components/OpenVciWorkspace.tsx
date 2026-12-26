@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { rememberDesktopArchive } from "../scripts/archiveTrust";
 import type { BundleEntry } from "../bundle";
 import { errorMessage } from "../errorMessage";
@@ -33,6 +33,7 @@ interface OpenVciWorkspaceProps {
   transport: HostTransport;
   onOpen: (entries: Promise<BundleEntry[]>, desktopProduced?: boolean, previewGaps?: VciRequiredGap[]) => Promise<void>;
   onWorkspaceChange: () => void;
+  onLiveBusyChange?: (busy: boolean) => void;
   hasLiveCheckIssue?: boolean;
   onShowSystemCheck?: (feature: SystemCheckFeature, opener: HTMLButtonElement) => void;
 }
@@ -41,6 +42,7 @@ export function OpenVciWorkspace({
   transport,
   onOpen,
   onWorkspaceChange,
+  onLiveBusyChange,
   hasLiveCheckIssue = false,
   onShowSystemCheck,
 }: OpenVciWorkspaceProps) {
@@ -52,6 +54,10 @@ export function OpenVciWorkspace({
     "picking" | "picking-compiled" | "building" | "exporting" | null
   >(null);
   const [liveBusy, setLiveBusy] = useState(false);
+  const liveActivity = useCallback((active: boolean) => {
+    setLiveBusy(active);
+    onLiveBusyChange?.(active);
+  }, [onLiveBusyChange]);
   const workspaceBusy = busy !== null || liveBusy;
   const [problem, setProblem] = useState<string | null>(null);
   const [previewOffer, setPreviewOffer] = useState<{ previewConsentToken: string; requiredGaps: VciRequiredGap[] } | null>(null);
@@ -281,7 +287,7 @@ export function OpenVciWorkspace({
         transport={transport}
         disabled={busy !== null}
         liveTarget={workspace?.liveTarget ?? null}
-        onBusyChange={setLiveBusy}
+        onBusyChange={liveActivity}
         onWorkspaceOffline={makeWorkspaceOffline}
         onRead={openRead}
       />

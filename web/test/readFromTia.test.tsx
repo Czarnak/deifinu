@@ -559,6 +559,7 @@ it.each(["compile", "refresh"])("keeps the App result when opening the editor du
   if (phase === "compile") flushSync(() => editor.click());
   finishCompile?.(compiled({ saved: true }));
   await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
+  await vi.waitFor(() => expect(container.textContent).toContain("Compiled and saved."));
   if (phase === "refresh") flushSync(() => editor.click());
   expect(requests("host.tia.cancelRead")).toHaveLength(0);
   expect(editor.disabled).toBe(true);
@@ -572,6 +573,31 @@ it.each(["compile", "refresh"])("keeps the App result when opening the editor du
   ]);
   expect(editor.disabled).toBe(false);
 });
+
+it.each(["compile only", "refused", "compiler errors", "failed request"])(
+  "reports %s once at App level without saving again or refreshing",
+  async (outcome) => {
+    await startAppCompile(outcome !== "compile only");
+    const editor = button(/^Screen editor$/);
+    flushSync(() => editor.click());
+    const expected = {
+      "compile only": "Save the project in TIA Portal so Deifinu reads this compile.",
+      refused: "Save refused because the project changed.",
+      "compiler errors": "Project was not saved because compilation failed.",
+      "failed request": "The compiler service failed.",
+    }[outcome]!;
+    if (outcome === "compile only") finishCompile?.(compiled());
+    else if (outcome === "compiler errors")
+      finishCompile?.(compiled({ state: "Error", errorCount: 1, notSavedReason: expected }));
+    else failCompile?.(new HostError(outcome === "refused" ? "project_modified" : "internal_error", expected));
+
+    await vi.waitFor(() => expect(requests("host.tia.resultDisplayed")).toHaveLength(1));
+    expect(container.textContent?.split(expected)).toHaveLength(2);
+    expect(requests("host.tia.compile")).toHaveLength(1);
+    expect(requests("host.tia.read")).toHaveLength(1);
+    expect(editor.disabled).toBe(false);
+  },
+);
 
 it("compiles without saving after the confirmation and reminds to save", async () => {
   await connect();

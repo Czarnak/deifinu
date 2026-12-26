@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage } from "../errorMessage";
 import { HostError, type HostProgress, type HostTransport } from "../transport";
 import {
@@ -165,7 +165,7 @@ export function ReadFromTia({
     stage.kind === "compiling" ||
     (stage.kind === "attached" && stage.screens === null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onBusyChange?.(liveBusy);
   }, [liveBusy, onBusyChange]);
 
@@ -608,7 +608,7 @@ export function ReadFromTia({
           answer there.
         </p>
       )}
-      {notice && stage.kind !== "reading" && <p role="status">{notice}</p>}
+      {notice && <p role="status">{notice}</p>}
       {compiled && compileResult && stage.kind !== "compiling" && (
         <div className="tia-compile-result">
           <p>{compileSummary(compileResult)}</p>
