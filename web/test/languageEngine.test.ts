@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LanguageEngine, dependencyProblems, overlayProject } from "../src/language/engine";
+import { answer } from "../src/language/intelligence";
 import type { ProjectFacts } from "../src/language/contracts";
 
 const base: ProjectFacts = {
@@ -17,6 +18,41 @@ function issues(facts: ProjectFacts, script = caller) {
   return c.service.getSemanticDiagnostics(c.fileName).map(d => d.code);
 }
 describe("isolated JS language service", () => {
+  it("isolates a Core draft from Tools at the same path, even while Tools itself has edits", () => {
+    const path = "source/A/Scripts/Core.hmi.yml";
+    const tools = { name: "Tools", path, source: "export function original() {}" };
+    const core = { name: "Core", path, draftId: "new:1", source: "export function pending() {}" };
+    const project = { ...base, modules: [tools] };
+    const text = 'import * as t from "Tools"; t.original();';
+    const caller = { ...input(text), path: "source/A/Scripts/Caller.hmi.yml" };
+    const file = engine.context(caller, project, {}).dependencies.get("Tools")!.fileName!;
+    for (const overlays of [[core], [core, { ...tools, draftId: path, source: tools.source + "\nexport const edited = 1;" }]]) {
+      const facts = overlayProject(project, overlays);
+      const active = engine.context({ ...input(core.source), path, kind: "new", draftId: core.draftId }, facts, {});
+      expect(active.fileName).not.toBe(file);
+      expect(active.file.text).toContain("pending");
+      expect(active.program.getSourceFile(file)?.text).toContain("original");
+      const activeSuggestions = (text: string, offset = text.length) => answer(engine.context({
+        ...input(text), path, kind: "new", draftId: core.draftId,
+      }, facts, {}), "complete", offset, true).suggestions;
+      expect(activeSuggestions("orig")?.find(s => s.label === "original")?.changes[0]?.insert).toContain('from "Tools"');
+      const from = 'import * as t from "To";';
+      expect(activeSuggestions(from, from.indexOf('";'))?.map(s => s.label)).toContain("Tools");
+      const context = engine.context(caller, facts, {});
+      expect(context.dependencies.get("Tools")?.fileName).toBe(file);
+      const names = answer(context, "complete", text.indexOf("original"), true).suggestions?.map(s => s.label);
+      expect(names).toContain("original");
+      expect(names).not.toContain("pending");
+      expect(names?.includes("edited")).toBe(overlays.length > 1);
+      expect(answer(context, "definition", text.indexOf("original") + 2, true).destinations?.[0])
+        .toMatchObject({ name: "original", path });
+      const suggestions = (prefix: string) => answer(engine.context({ ...caller, text: prefix }, facts, {}),
+        "complete", prefix.length, true).suggestions;
+      expect(suggestions("orig")?.find(s => s.label === "original")?.changes[0]?.insert).toContain('from "Tools"');
+      expect(suggestions("pend")?.some(s => s.label === "pending")).toBeFalsy();
+    }
+  });
+
   it("keeps the same virtual module identities on edits and switches", () => {
     const first = engine.context(caller, base, {});
     const motor = first.dependencies.get("Motor")!.fileName!;
@@ -43,10 +79,18 @@ describe("isolated JS language service", () => {
     expect(issues({ ...base, device: "B", modules: [] })).toContain(2307);
     expect(issues(base)).not.toContain(2307);
   });
-  it.each([true, false])("rejects same-device case collisions before offering imports (draft %s)", draft => {
+  it("isolates conflicting new names and reserved paths without hiding existing modules", () => {
+    const project = { ...base, modulePaths: ["A/Broken.hmi.yml", "A/Missing.hmi.js"] };
+    for (const [name, path] of [["motor", "A/other.hmi.yml"], ["Alias", "A/MOTOR.hmi.yml"],
+      ["broken", "A/broken.hmi.yml"], ["missing", "A/missing.hmi.yml"]] as const) {
+      const facts = overlayProject(project, [{ name, path, source: "export const speed = 0;", draftId: "new:1" }]);
+      expect(facts.modules).toEqual(base.modules);
+      expect(issues(facts)).toEqual([]);
+    }
+  });
+  it("rejects ambiguous same-device applied names before offering imports", () => {
     const other = { name: "motor", path: "A/other.hmi.yml", source: "export const speed = 0;" };
-    const facts = draft ? overlayProject(base, [{ ...other, draftId: "new:1" }]) :
-      { ...base, modules: [...base.modules, other] };
+    const facts = { ...base, modules: [...base.modules, other] };
     const context = engine.context(caller, facts, {});
     expect(context.dependencies.get("Motor")?.state).toBe("ambiguous");
     expect([...context.modules.values()].map(m => m.name)).toEqual(["Relay"]);

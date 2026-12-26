@@ -15,6 +15,38 @@ ScriptModules:
 `;
 
 describe("global script edits", () => {
+  it("reserves editable declarations with extra YAML aliases", () => {
+    const metadata = definition.replace("Shared.hmi.js", "Core.hmi.js") + "Meta: &m foo\nCopy: *m\n";
+    const files = { [directory + "/Core.hmi.yml"]: metadata, [directory + "/Core.hmi.js"]: "" };
+    expect(globalScriptInventory(files)).toMatchObject([{ name: "Shared" }]);
+    const operation = { op: "createGlobalScript", directory, name: "Shared", source: "export function run() {}" };
+    expect(editGlobalScripts({ files, baseline: [], operations: [operation] }).diagnostics)
+      .toMatchObject([{ code: "global_script_exists" }]);
+  });
+
+  it("uses the complete device path before Scripts to scope names", () => {
+    const operation = { op: "createGlobalScript", directory: "source/Faceplates/A/Scripts",
+      name: "Shared", source: "export function run() {}" };
+    const files = { "source/Faceplates/B/Scripts/Shared.hmi.js": "" };
+    expect(editGlobalScripts({ files, baseline: [], operations: [operation] }).diagnostics).toEqual([]);
+  });
+
+  it("reserves each file and every known device-local module name, including incomplete captures", () => {
+    const operation = { op: "createGlobalScript", directory, name: "shared", source: "export function run() {}" };
+    const create = (files: Record<string, string>) => editGlobalScripts({ files, baseline: [], operations: [operation] });
+    const alias = directory + "/Area/Core.hmi.yml";
+    const occupied: Record<string, string>[] = [
+      { [path]: "ScriptModules: [" }, { [scriptPath]: "" },
+      { [alias]: definition.replace("Shared.hmi.js", "Core.hmi.js") },
+      { [alias]: "ScriptModules:\n  Shared: {}" },
+      { [directory + "/Area/Shared.hmi.js"]: "" },
+    ];
+    for (const files of occupied) {
+      expect(create(files)).toMatchObject({ changes: {}, diagnostics: [{ code: "global_script_exists" }] });
+    }
+    expect(create({ ["source/Other/Scripts/Shared.hmi.js"]: "" }).diagnostics).toEqual([]);
+  });
+
   it("creates a paired VCI script and places the Siemens marker after the definition area", () => {
     const source = 'import * as shared from "Other";\r\nconst initial = 2;\r\nexport function old() { return initial; }\r\n';
     const { changes, diagnostics } = editGlobalScripts({ files: {}, baseline: [], operations: [

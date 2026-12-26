@@ -120,6 +120,12 @@ modules on the same device. **Apply script** affects just the active module. Che
 dependencies separately before running or exporting. Use **Module actions** for supported
 renames and deletions. Resolve affected drafts first and review any warnings about references.
 
+A new module needs a unique name on its device and two free files in the chosen folder,
+`<name>.hmi.yml` and `<name>.hmi.js`. Capitalization alone cannot distinguish them. A conflict
+keeps your text in the editor while other scripts continue to see the existing module.
+Choose a free destination or discard the draft. **Create script** checks again when you submit,
+even if language assistance is unavailable.
+
 ## Suggestions, snippets and JSDoc
 
 - Type a dot after an object or press `Ctrl + Space` at the cursor. In recognized arguments
@@ -157,6 +163,8 @@ and can differ from findings in an open draft.
 Use the [diagnostic reference](script-diagnostics.md) to look up a rule ID and compare
 examples. For a finding with a quick fix, press `Ctrl + .`, read the proposed change and
 select it only if it matches your intent. Use `Ctrl + Z` to undo it. Review the result again.
+Tag spelling fixes preserve every array index. A capture can omit individual elements.
+Check the declared bounds and the intended index before changing a read or write.
 
 Use **Check settings** to choose a profile. **Recommended** is the default. **Essential** keeps high-confidence checks.
 **Strict** adds checks that need more judgment, including repeated reads and discarded
@@ -228,7 +236,8 @@ Focus the code first. Use the editor controls if your browser reserves a shortcu
   and selected Unified operations. It does not assume browser or Node globals are available
   to the HMI. Check the target's documentation before relying on a host-specific function.
 
-The checks examine source locally. They cannot establish operator intent, live PLC values,
+These local checks are advisory and cannot certify Unified Runtime behavior.
+They cannot establish operator intent, live PLC values,
 permissions, timing or the result of execution. A script such as `return !running.Read();`
 can have the right type and still invert the intended behavior. Verify the expected result
 separately before deploying changes.

@@ -2,6 +2,9 @@ import { parse, type AnyNode, type Identifier, type Literal, type Program } from
 import { fullAncestor } from "acorn-walk";
 import { isMap, isScalar, parseDocument } from "yaml";
 import { record } from "../render/normalize/values";
+import { scriptDevice } from "../scripts/appliedScriptModules";
+import { destinationOccupied } from "../scripts/scriptDestination";
+import { declaredModuleName } from "../scripts/scriptCatalog";
 import { scopeApplies, scopes } from "../scripts/scriptIsolation";
 import { validateVciFileStem } from "./importDiagnostics";
 import { vciSourceBytes, MAX_VCI_SOURCE_BYTES } from "./projection/yaml";
@@ -151,6 +154,23 @@ function readOperation(raw: unknown): GlobalScriptOperation {
   throw new ScriptEditError("invalid_global_script_operation", "Supply a complete global script operation.");
 }
 
+// A retained declaration can reserve a name even if the package is incomplete or read-only.
+function* reservedModules(files: ReadonlyMap<string, string>, device: string | undefined) {
+  const paths = new Map([...files.keys()].map(path => [path.toLowerCase(), path]));
+  for (const [path, metadata] of files) {
+    if (scriptDevice(path, "scripts") !== device) continue;
+    const key = path.toLowerCase();
+    if (key.endsWith(yamlSuffix)) {
+      if (vciSourceBytes(metadata) > MAX_VCI_SOURCE_BYTES) continue;
+      const name = declaredModuleName(metadata, paths.get(key.slice(0, -yamlSuffix.length) + scriptSuffix)) ??
+        scriptDetails(path, metadata)?.name;
+      if (name) yield { path, name };
+    } else if (key.endsWith(scriptSuffix) && !paths.has(key.slice(0, -scriptSuffix.length) + yamlSuffix)) {
+      yield { path, name: path.split("/").at(-1)!.slice(0, -scriptSuffix.length) };
+    }
+  }
+}
+
 function scriptDestination(files: ReadonlyMap<string, string>, directory: string, name: string) {
   if (!scriptDirectory(directory)) {
     throw new ScriptEditError("invalid_script_directory", "Choose a source directory inside the HMI device's Scripts folder.");
@@ -160,9 +180,7 @@ function scriptDestination(files: ReadonlyMap<string, string>, directory: string
   const stem = `${directory}/${name}`;
   const path = stem + yamlSuffix;
   const scriptPath = stem + scriptSuffix;
-  const occupied = new Set([...files.keys()].map((item) => item.toLowerCase()));
-  if (occupied.has(path.toLowerCase()) || occupied.has(scriptPath.toLowerCase()) ||
-      scriptFiles(files).some((file) => deviceOf(file.path) === deviceOf(path) && file.name.toLowerCase() === name.toLowerCase())) {
+  if (destinationOccupied({ path, name }, reservedModules(files, scriptDevice(path, "scripts")), files.keys())) {
     throw new ScriptEditError("global_script_exists", `A script already occupies '${name}' on this device.`, path);
   }
   return { path, scriptPath };

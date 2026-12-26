@@ -51,9 +51,15 @@ function oneEdit(a: string, b: string): boolean {
     (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
 }
 
+// An index is a destination, even when it differs from a captured element by just one digit.
+function indices(name: string) {
+  return name.match(/\[[^[\]]*\]/gu)?.join("");
+}
+
 export function spelling(name: string, candidates: readonly { name: string }[]) {
   if (name.length > 200) return;
   const key = name.toLowerCase();
+  const expectedIndices = indices(name);
   let result: string | undefined;
   let ambiguous = false;
   let caseMatch = false;
@@ -65,7 +71,7 @@ export function spelling(name: string, candidates: readonly { name: string }[]) 
       caseMatch = true;
       ambiguous = false;
       result = candidate.name;
-    } else if (!caseMatch && !ambiguous && oneEdit(key, lower)) {
+    } else if (!caseMatch && !ambiguous && oneEdit(key, lower) && indices(candidate.name) === expectedIndices) {
       if (result !== undefined) ambiguous = true;
       result = candidate.name;
     }
