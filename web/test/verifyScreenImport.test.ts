@@ -136,6 +136,7 @@ describe("renumbered event exports", () => {
 
   it.each([
     ["literal", "return 'run'", "return 'run1'"],
+    ["overflowing number", "return 1e500", "return null"],
     ["shorthand", "return {run}", "return {run1}"],
     ["observed name", "return run.name", "return run1.name"],
     ["indirect observation", "const f = run; return f.name", "const f = run1; return f.name"],
@@ -172,6 +173,14 @@ describe("renumbered event exports", () => {
       expect(verifyScreenImport(invalid, invalid).equal).toBe(false);
     }
   });
+
+  it.each(["VirtualEventModule.", "VirtualTriggerModule", "", "null", "{}", "[]"])(
+    "refuses a malformed script binding %j even against itself", (script) => {
+      const source = handlers("").source.replace("VirtualEventModule.run", script);
+      expect(validateExpectedScreen({ source }).differences)
+        .toContainEqual(expect.objectContaining({ code: "expected_verification_unavailable" }));
+      expect(verifyScreenImport({ source }, { source }).equal).toBe(false);
+    });
 });
 
 describe("semantic SIMATIC SD import verification", () => {

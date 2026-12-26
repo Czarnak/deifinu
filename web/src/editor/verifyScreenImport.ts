@@ -159,6 +159,22 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
   }
 
   function normalized(node: unknown, field: string, path: string, parents: ReadonlySet<string> = new Set(), dataType?: string): Value {
+    if (field === "Script") {
+      const script = scalar(node);
+      if (!script?.trim() || /^(?:null|~)$/iu.test(script)) {
+        invalid(path, "Expected a script function reference.");
+        return null;
+      }
+      const match = /^(VirtualEventModule|VirtualTriggerModule)\.(.+)$/u.exec(script);
+      if (match) {
+        const handler = modules.get(match[1]!)?.bind(match[2]!, path);
+        if (!handler) invalid(path, `Cannot uniquely resolve the declared script function ${script}.`);
+        return handler ?? script;
+      }
+      if (/^Virtual(?:Event|Trigger)Module\b/u.test(script.trim()))
+        invalid(path, "The virtual module reference must name an exported function.");
+      return script;
+    }
     if (isMap(node)) {
       const type = scalarAt(node, "DataType");
       return new Map(entries(node).map(([key, child]) => [key, normalized(child, key, `${path}.${key}`, parents, type)]));
@@ -178,12 +194,6 @@ function canonical(files: ScreenVerificationFiles, side: Side, diagnostics: Scre
         return value;
       }
       return normalized(converter, field, path, new Set([...parents, value]));
-    }
-    const scriptMatch = field === "Script" ? /^(VirtualEventModule|VirtualTriggerModule)\.(.+)$/u.exec(value) : null;
-    if (scriptMatch) {
-      const handler = modules.get(scriptMatch[1]!)?.bind(scriptMatch[2]!, path);
-      if (!handler) invalid(path, `Cannot uniquely resolve the declared script function ${value}.`);
-      return handler ?? value;
     }
     if (field.endsWith("Color") || (field === "Value" && dataType === "Color")) return parseColor(value) ?? value;
     if (numbers.has(field)) return decimal(value) ?? value;

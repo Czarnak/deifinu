@@ -20,6 +20,8 @@ function shape(value: unknown, symbols: WeakMap<Node, SymbolKey>): string {
     const { type } = this as { type?: string };
     if (type !== undefined && (key === "start" || key === "end" || (type === "Literal" && key === "raw"))) return undefined;
     if (typeof part === "bigint") return { bigint: String(part) };
+    // JSON would otherwise collapse a finite-looking literal such as 1e500 to null.
+    if (typeof part === "number" && !Number.isFinite(part)) return { number: String(part) };
     return symbols.get(part as Node) ?? part;
   });
 }
