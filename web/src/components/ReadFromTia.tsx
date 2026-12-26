@@ -135,6 +135,15 @@ export function ReadFromTia({
     result: TiaCompile;
     save: boolean;
   } | null>(null);
+  const [displayedRequest, setDisplayedRequest] = useState<string | null>(null);
+
+  // WebView2 posting succeeds before React has committed the outcome. Keep the desktop
+  // reservation until this effect runs, including for a refusal or a failed compile.
+  useEffect(() => {
+    if (displayedRequest === null) return;
+    void transport.request("host.tia.resultDisplayed", { requestId: displayedRequest })
+      .catch(() => undefined); // The desktop reports unconfirmed delivery independently.
+  }, [displayedRequest, transport]);
   const activeRead = useRef<string | null>(null);
   const pendingOfflineRead = useRef<{ requestId: string; workspaceId: string } | null>(null);
   const lastRead = useRef<LastRead | null>(null);
@@ -429,6 +438,7 @@ export function ReadFromTia({
       return;
     const owner = lifetime.current;
     const save = saveAfterCompile;
+    const requestId = crypto.randomUUID();
     const from: DeviceView = {
       attachment: stage.attachment,
       device: stage.device,
@@ -443,7 +453,7 @@ export function ReadFromTia({
     try {
       const result = await compileInTia(
         transport,
-        crypto.randomUUID(),
+        requestId,
         from.device,
         save,
         (progress) => {
@@ -461,6 +471,7 @@ export function ReadFromTia({
         },
       };
       setCompiled({ result, save });
+      setDisplayedRequest(requestId);
       setWarnings(result.warnings);
       setStage({ kind: "attached", ...after });
       if (!result.saved) return;
@@ -470,6 +481,7 @@ export function ReadFromTia({
     } catch (error: unknown) {
       if (lifetime.current !== owner) return;
       setProblem(errorMessage(error));
+      setDisplayedRequest(requestId);
       const refused =
         error instanceof HostError && error.code === "project_modified";
       setStage({

@@ -94,8 +94,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             );
             return new { Files = new[] { file } };
         };
+        HostBridge? active = null;
+        HostRestartBlocker? closeAtEnd = null;
         workers.Handlers["hmi.import.end"] = (_, _) =>
         {
+            closeAtEnd = active!.TryReserveClose(active.EditorChanges);
             calls.Enqueue("end");
             return new { Ended = true };
         };
@@ -125,6 +128,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                     Task.FromResult<string?>(request is null ? "ready" : EditorScriptHost.VerifyScreen(request))
             )
         );
+        active = bridge;
         Result(Call(bridge, HostMethods.TiaAttach, new { processId = 42 }));
         var sessionId = Result(Call(bridge, "host.editor.open")).GetProperty("project").GetProperty("sessionId");
         var target = Result(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }))
@@ -136,6 +140,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             devicePath = Device,
         }));
         var status = review.GetProperty("direct").GetProperty("status").GetString();
+        Assert.Equal(HostRestartBlocker.TiaOperation, closeAtEnd);
+        Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
         if (drift)
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());

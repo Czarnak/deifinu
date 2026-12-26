@@ -775,11 +775,11 @@ public sealed class TiaLiveBridgeTests : IDisposable
         using var bridge = Bridge();
         Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
         var received = CompileRequest();
-        Assert.False(bridge.EditorChanges.Unsaved);
-        bridge.Dispose();
+        Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
         var response = ProtocolJson.ParseResponse(bridge.Handle(Source, received)!);
         Assert.Equal(ErrorCodes.Cancelled, response.Error?.Code);
         Assert.Equal(0, compiles);
+        bridge.Dispose();
         Assert.True(_workers.Current.HasExited);
         Assert.Empty(_exports);
     }
@@ -800,28 +800,41 @@ public sealed class TiaLiveBridgeTests : IDisposable
         using var bridge = Bridge();
         Assert.True(Send(bridge, HostMethods.TiaAttach, new { processId = 42 }).Ok);
         var received = CompileRequest();
-        var dispatch = Task.Run(() => bridge.Handle(Source, received)!);
-        bool closeWhileRunning;
+        var posted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatch = bridge.HandleWebMessageAsync(Source, received, response =>
+        {
+            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryReserveClose(bridge.EditorChanges));
+            posted.SetResult(response);
+            return true;
+        }, Assert.Fail);
         try
         {
             await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            closeWhileRunning = !bridge.EditorChanges.Unsaved;
+            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryReserveClose(bridge.EditorChanges));
+            Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate());
+            Assert.Equal(HostRestartBlocker.TiaOperation, (await bridge.TryReserveRestartAsync(default)).Blocker);
             Assert.False(_workers.Current.HasExited);
         }
         finally
         {
             release.Set();
         }
-        var reply = await dispatch.WaitAsync(TimeSpan.FromSeconds(10));
-        var closeBeforePosting = !bridge.EditorChanges.Unsaved;
-        var posted = new List<string> { reply };
-        var closeBeforeDisplay = !bridge.EditorChanges.Unsaved;
-        Assert.True(Result(ProtocolJson.ParseResponse(Assert.Single(posted))).GetProperty("saved").GetBoolean());
+        var reply = await posted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(Result(ProtocolJson.ParseResponse(reply)).GetProperty("saved").GetBoolean());
+        Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryReserveClose(bridge.EditorChanges));
+        Assert.Equal(HostRestartBlocker.TiaOperation, bridge.TryNavigate());
+        Assert.Equal(HostRestartBlocker.TiaOperation, (await bridge.TryReserveRestartAsync(default)).Blocker);
+        Assert.False(_workers.Current.HasExited);
+        Assert.False(Result(Send(bridge, HostBridge.ResultDisplayedMethod, new { requestId = "old" }))
+            .GetProperty("confirmed").GetBoolean());
+        Assert.False(dispatch.IsCompleted);
+        Assert.True(Result(Send(bridge, HostBridge.ResultDisplayedMethod, new { requestId = "save" }))
+            .GetProperty("confirmed").GetBoolean());
+        await dispatch.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(1, compiles);
         Assert.Empty(_exports);
-        Assert.False(closeWhileRunning);
-        Assert.False(closeBeforePosting);
-        Assert.False(closeBeforeDisplay);
+        Assert.Equal(HostRestartBlocker.None, bridge.TryNavigate());
+        Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
         bridge.Dispose();
         Assert.True(_workers.Current.HasExited);
     }

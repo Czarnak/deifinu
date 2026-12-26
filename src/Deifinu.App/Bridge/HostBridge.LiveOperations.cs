@@ -1,0 +1,118 @@
+using System.Text.Json;
+using Deifinu.Contracts.Protocol;
+using Deifinu.Core.HostMessages;
+
+namespace Deifinu.App.Bridge;
+
+public sealed partial class HostBridge
+{
+    internal const string ResultDisplayedMethod = "host.tia.resultDisplayed";
+    private bool _closeReserved;
+    private int _document;
+    private WebDelivery? _pendingLive;
+
+    // Called after any modal close prompt. The dispatcher can receive messages while it is open.
+    internal HostRestartBlocker TryReserveClose(EditorChangeState reviewed)
+    {
+        lock (_workspaceGate)
+        {
+            if (_disposed || _closeReserved) return HostRestartBlocker.HostClosed;
+            if (_restartReserved) return HostRestartBlocker.RestartInProgress;
+            if (_pendingLive is not null) return HostRestartBlocker.TiaOperation;
+            if (_editorChanges.Unsaved && _editorChanges != reviewed)
+                return HostRestartBlocker.EditorUnsaved;
+            _closeReserved = true;
+            return HostRestartBlocker.None;
+        }
+    }
+
+    internal HostRestartBlocker TryNavigate()
+    {
+        lock (_workspaceGate)
+        {
+            if (_disposed || _closeReserved) return HostRestartBlocker.HostClosed;
+            if (_restartReserved) return HostRestartBlocker.RestartInProgress;
+            if (_pendingLive is not null) return HostRestartBlocker.TiaOperation;
+            if (_editorChanges.Unsaved) return HostRestartBlocker.EditorUnsaved;
+            // Invalidate queued requests received in the document we are leaving.
+            _document++;
+            return HostRestartBlocker.None;
+        }
+    }
+
+    private sealed class WebDelivery(int document)
+    {
+        internal int Document { get; } = document;
+        internal string? Method { get; set; }
+        internal string? Id { get; set; }
+        internal TaskCompletionSource? Displayed { get; set; }
+    }
+
+    // Called under _workspaceGate. Only a React commit for this specific reply can finish it.
+    private RpcResponse ConfirmDisplay(RpcRequest request)
+    {
+        if (request.Params is not { ValueKind: JsonValueKind.Object } fields ||
+            !fields.TryGetProperty("requestId", out var id) || id.ValueKind != JsonValueKind.String)
+            return UnexpectedParameters(request);
+        var confirmed = _pendingLive is { Displayed: { } displayed } live &&
+            live.Id == id.GetString() && displayed.TrySetResult();
+        return RpcResponse.Success(request.Id, new { confirmed });
+    }
+
+    // Enter on the dispatcher. Only dirty notifications need synchronous dispatch. The
+    // continuation returns to the dispatcher to post the response or report a delivery failure.
+    internal async Task HandleWebMessageAsync(
+        string source,
+        string message,
+        Func<string, bool> postResponse,
+        Action<string> reportUndelivered,
+        TimeSpan? displayTimeout = null
+    )
+    {
+        WebDelivery delivery;
+        lock (_workspaceGate) delivery = new WebDelivery(_document);
+        try
+        {
+            var response = IsEditorChangeReport(message)
+                ? Handle(source, message, delivery)
+                : await Task.Run(() => Handle(source, message, delivery));
+            if (response is null) return;
+            lock (_workspaceGate)
+            {
+                if (_disposed || _closeReserved || delivery.Document != _document) return;
+                if (delivery.Method == HostMethods.TiaCompile)
+                    delivery.Displayed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            if (postResponse(response))
+            {
+                // Direct import reports the result in its native modal review before returning.
+                if (delivery.Displayed is not { } displayed) return;
+                try
+                {
+                    await displayed.Task.WaitAsync(displayTimeout ?? TimeSpan.FromSeconds(30));
+                    return;
+                }
+                catch (TimeoutException) { }
+            }
+            if (delivery.Method is not null) reportUndelivered(UndeliveredResult(delivery.Method, response));
+        }
+        finally
+        {
+            lock (_workspaceGate)
+            {
+                if (_pendingLive == delivery) _pendingLive = null;
+            }
+        }
+    }
+
+    private static string UndeliveredResult(string method, string response)
+    {
+        if (method == EditorProjectBridge.ReviewDirectImportMethod)
+            return DesktopText.Get("DirectImportDeliveryFailed");
+        var reply = ProtocolJson.ParseResponse(response);
+        return DesktopText.Get(reply.Ok && reply.Result is { } result &&
+            result.TryGetProperty("saved", out var saved) && saved.ValueKind == JsonValueKind.True
+            ? "CompileSavedDeliveryFailed"
+            : "CompileDeliveryFailed");
+    }
+}

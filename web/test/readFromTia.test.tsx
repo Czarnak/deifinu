@@ -153,6 +153,8 @@ const transport: HostTransport = {
           finishCompile = (value) => resolve(value as T);
           failCompile = reject;
         });
+      case "host.tia.resultDisplayed":
+        return Promise.resolve({ confirmed: true } as T);
       default:
         return Promise.reject(new Error(`Unexpected request: ${method}`));
     }
@@ -594,6 +596,7 @@ it("compiles without saving after the confirmation and reminds to save", async (
   expect(container.textContent).toContain("1/1: Compiling HMI_A");
   expect(button(/Cancel/).disabled).toBe(true);
   expect(container.textContent).toContain("can't be stopped");
+  expect(requests("host.tia.resultDisplayed")).toHaveLength(0);
 
   finishCompile?.(compiled());
   await vi.waitFor(() =>
@@ -604,6 +607,8 @@ it("compiles without saving after the confirmation and reminds to save", async (
   expect(container.textContent).toContain(
     "Save the project in TIA Portal so Deifinu reads this compile.",
   );
+  await vi.waitFor(() => expect(requests("host.tia.resultDisplayed").map((call) => call.params))
+    .toEqual([{ requestId: compileCall()?.options?.requestId }]));
   expect(calls.filter((call) => call.method === "host.tia.read")).toHaveLength(
     0,
   );

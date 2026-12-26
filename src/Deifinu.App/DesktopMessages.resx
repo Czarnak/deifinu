@@ -80,6 +80,18 @@
   <data name="TiaReadinessMissingRequest" xml:space="preserve">
     <value>A request ID is needed to cancel the TIA integration check.</value>
   </data>
+  <data name="LiveOperationBusy" xml:space="preserve">
+    <value>Wait for the TIA Portal compile or direct import result before closing or reloading Deifinu.</value>
+  </data>
+  <data name="CompileSavedDeliveryFailed" xml:space="preserve">
+    <value>TIA Portal confirmed the save. The viewer did not confirm showing the result. If the viewer is stuck, reload it and read the screens again. Do not repeat the save.</value>
+  </data>
+  <data name="CompileDeliveryFailed" xml:space="preserve">
+    <value>The viewer did not confirm showing the compile result. No save is confirmed. Check the project in TIA Portal before retrying. Reload the viewer if necessary.</value>
+  </data>
+  <data name="DirectImportDeliveryFailed" xml:space="preserve">
+    <value>The viewer could not receive the direct import result. Check the native import review, backup and target in TIA Portal before retrying.</value>
+  </data>
   <data name="DesktopWorkspaceOperationBusy" xml:space="preserve">
     <value>Wait for the current workspace operation to finish.</value>
   </data>
