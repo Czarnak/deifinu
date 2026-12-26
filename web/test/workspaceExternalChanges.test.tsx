@@ -55,6 +55,7 @@ function desktopHost(disk: Map<string, string>) {
   return vi.fn().mockImplementation(async (method: string, params: {
     sessionId: string; path: string; changes: { path: string; base64: string }[];
   }) => {
+    if (method === "host.editor.setLiveLink") return { state: "on" };
     if (method === "host.editor.read") {
       return { base64: Buffer.from(sessions.get(params.sessionId)!.get(params.path)!).toString("base64") };
     }
@@ -198,6 +199,43 @@ describe("ProjectWorkspace concurrent edits", () => {
     const files = await entriesFromArchive(archive);
     expect(await files.find(entry => entry.path === sourceFile)?.read()).toContain("X:");
     expect(folder.onDisk.get(sourceFile)).toBe(external);
+  });
+
+  it("does not publish a refused live batch or insert an undo step", async () => {
+    let receive!: (params: unknown) => void;
+    const subscribe = (method: string, handler: typeof receive) => {
+      if (method === "host.editor.liveBatch") receive = handler;
+      return () => undefined;
+    };
+    const original = new Map(folder.onDisk);
+    act(() => root.render(<ProjectWorkspace transport={{ mode: "desktop", request, subscribe }} onBack={vi.fn()} />));
+    await click("Open project");
+    await click("Enable live link");
+    async function batch(id: string, operations: object[], ok: boolean) {
+      act(() => receive({ id, sessionId: "session-0", expiresAt: Date.now() + 60_000,
+        batch: { screen: "Demo", operations }, dryRun: false }));
+      await settle();
+      const reply = request.mock.calls.findLast(([method]) => method === "host.editor.liveLinkResult");
+      expect(reply?.[1]).toMatchObject({
+        id, sessionId: "session-0",
+        result: ok ? { ok } : { ok, changed: [], diagnostics: [{ code: "item_not_found" }] },
+      });
+    }
+
+    await batch("move", [{ op: "moveItem", item: "B", left: 37 }], true);
+    expect(host.textContent).toContain("A=11, B=37");
+    expect(button("Undo").disabled).toBe(false);
+    expect(recovery.writeProjectRecovery).toHaveBeenCalledTimes(1);
+    await batch("refused", [
+      { op: "moveItem", item: "A", left: 60 },
+      { op: "moveItem", item: "Missing", left: 61 },
+    ], false);
+    expect(host.textContent).toContain("A=11, B=37");
+    expect(recovery.writeProjectRecovery).toHaveBeenCalledTimes(1);
+    await click("Undo");
+    expect(host.textContent).toContain("A=11, B=21");
+    expect(button("Undo").disabled).toBe(true);
+    expect(folder.onDisk).toEqual(original);
   });
 
   describe.each(["desktop", "web"] as const)("%s", mode => {

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Deifinu.Core.Editor;
 using Xunit;
+using YamlDotNet.RepresentationModel;
 
 namespace Deifinu.Tests.Cli;
 
@@ -138,6 +139,9 @@ public sealed partial class CliEditorProjectTests(Xunit.Abstractions.ITestOutput
             var paths = contents["screens"]!.Deserialize<string[]>()!;
             Assert.Equal(custom, paths[0]);
             Assert.Equal(expectedNames.Length, paths.Length);
+            Assert.Equal(paths.Order(), state.Keys.Where(path =>
+                path.StartsWith("views/", StringComparison.Ordinal)
+                || path.StartsWith("screens/", StringComparison.Ordinal)).Order());
             var expectedSources = new List<string>();
             for (var index = 0; index < paths.Length; index++)
             {
@@ -150,9 +154,11 @@ public sealed partial class CliEditorProjectTests(Xunit.Abstractions.ITestOutput
                 foreach (var child in new[] { "Layer_0", "Outer", "Inner", "Lamp" })
                     node = node["children"]!.AsArray().Single(item => item!["name"]!.GetValue<string>() == child)!;
                 Assert.Equal(8 + 5 + 3, node["geometry"]!["x"]!.GetValue<double>());
-                var button = view["root"]!["children"]![0]!["children"]!.AsArray()
-                    .Single(item => item!["name"]!.GetValue<string>() == "Start")!;
+                var layer = view["root"]!["children"]![0]!["children"]!.AsArray();
+                var button = layer.Single(item => item!["name"]!.GetValue<string>() == "Start")!;
                 Assert.Equal(prefix == 0 ? 12 : 14, button["geometry"]!["x"]!.GetValue<double>());
+                var start = button["properties"]!;
+                var light = layer.Single(item => item!["name"]!.GetValue<string>() == "Light")!["properties"]!;
 
                 var path = "source/" + stem + ".hmi.yml";
                 expectedSources.Add(path);
@@ -160,19 +166,69 @@ public sealed partial class CliEditorProjectTests(Xunit.Abstractions.ITestOutput
                 var text = Encoding.UTF8.GetString(state[path]);
                 Assert.Contains($"Left: 3 # Łódź – 灯{newline}", text);
                 Assert.Contains($"Left: {(prefix == 0 ? 12 : 14)} # Original position{newline}", text);
-                if (prefix >= 2)
+                var items = ParseYaml(text.TrimStart('\uFEFF'))["Screens"][name]["Layers"]["Layer_0"]["Items"];
+                var label = start["Text"]!.GetValue<string>();
+                Assert.Equal(items["Start"]["Text"].ToString(), label);
+                if (prefix < 2)
                 {
-                    expectedSources.Add("source/" + stem + ".TextLibrary.hmi.yml");
-                    expectedSources.Add("source/" + stem + ".FontLibrary.hmi.yml");
-                    Assert.Contains("Włącz", Encoding.UTF8.GetString(state["source/" + stem + ".TextLibrary.hmi.yml"]));
+                    Assert.Equal("Start", label);
+                    Assert.Null(start["Font"]);
                 }
-                if (prefix >= 3)
+                else
                 {
-                    foreach (var module in new[] { "VirtualEventModule", "VirtualTriggerModule" })
+                    var font = start["Font"]!["Description"]!.GetValue<string>();
+                    Assert.Equal(items["Start"]["Font"]["Description"].ToString(), font);
+                    Assert.StartsWith("TextLibrary.", label);
+                    Assert.StartsWith("FontLibrary.", font);
+                    var texts = Companion("TextLibrary")["TextLibraries"]["TextLibrary"];
+                    var fonts = Companion("FontLibrary")["FontDescLibraries"]["FontLibrary"];
+                    foreach (var library in new[] { texts, fonts })
                     {
-                        expectedSources.Add("source/" + stem + $".{module}.hmi.js");
-                        Assert.Contains($"{name}.screen.{module}.hmi.js", text);
+                        var languages = (YamlSequenceNode)library["Languages"];
+                        Assert.Equal(new[] { "pl-PL", "en-US" }, languages.Children.Select(value => value.ToString()));
                     }
+                    var labels = (YamlSequenceNode)texts["Entries"][label["TextLibrary.".Length..]]["Text"];
+                    var descriptions = (YamlSequenceNode)fonts["Entries"][font["FontLibrary.".Length..]]["FontDescription"];
+                    Assert.Equal(new[] { "Włącz", "Run" }, labels.Children.Select(value => value.ToString()));
+                    Assert.Equal(new[] { "Arial;20;0;0;0;400", "Arial;16;0;0;0;400" },
+                        descriptions.Children.Select(value => value.ToString()));
+                }
+
+                var modules = view["root"]!["properties"]!["ScriptModules"];
+                if (prefix < 3)
+                {
+                    Assert.Null(start["EventHandlers"]);
+                    Assert.Null(light["Dynamics"]);
+                    Assert.Null(modules);
+                }
+                else
+                {
+                    var tapped = start["EventHandlers"]!["EventHandler_0"]!["Script"]!.GetValue<string>();
+                    var trigger = light["Dynamics"]!["BackColor"]!["Script"]!.GetValue<string>();
+                    Assert.Equal(items["Start"]["EventHandlers"]["EventHandler_0"]["Script"].ToString(), tapped);
+                    Assert.Equal(items["Light"]["Dynamics"]["BackColor"]["Script"].ToString(), trigger);
+                    Script("VirtualEventModule", tapped, "return;");
+                    Script("VirtualTriggerModule", trigger, "return 0xFFAABBCC;");
+                }
+
+                YamlNode Companion(string library)
+                {
+                    var file = $"source/{stem}.{library}.hmi.yml";
+                    expectedSources.Add(file);
+                    return ParseYaml(Encoding.UTF8.GetString(state[file]).TrimStart('\uFEFF'));
+                }
+
+                void Script(string module, string binding, string body)
+                {
+                    Assert.StartsWith(module + ".", binding);
+                    var file = $"source/{stem}.{module}.hmi.js";
+                    expectedSources.Add(file);
+                    Assert.Equal(Path.GetFileName(file), modules![module]!["ScriptFile"]!.GetValue<string>());
+                    Assert.Contains(Path.GetFileName(file), text);
+                    var code = Encoding.UTF8.GetString(state[file]);
+                    var declaration = module == "VirtualEventModule" ? "export async function" : "export function";
+                    Assert.Contains($"{declaration} {binding[(module.Length + 1)..]}(", code);
+                    Assert.Contains(body, code);
                 }
             }
             Assert.Equal(expectedSources.Order(), contents["sources"]!.Deserialize<string[]>()!.Order());
