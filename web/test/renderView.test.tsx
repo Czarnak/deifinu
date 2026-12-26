@@ -1209,6 +1209,7 @@ describe("static screen view", () => {
     const scene = buildViewScene(model.screens[0]!, model, entries);
     await act(async () => {
       root.render(<ScreenScene scene={scene} language="en-US" selection={null} selectItem={vi.fn()} />);
+      await Promise.resolve();
     });
     expect(requests).toEqual(["graphics/graphic-11.png"]);
     expect(host.querySelectorAll("img")).toHaveLength(1);

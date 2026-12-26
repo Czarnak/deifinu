@@ -441,9 +441,8 @@ async function verifyGraphicIdentity() {
       // Combine the requested screen with the excluded index from the neighbor-only export.
       const partial = normalizeBundle({ ...unrelated, screens: compiled.screens });
       const preview = buildViewScene(partial.screens[0]!, partial, unrelated.entries);
-      expect(preview.issues).toContainEqual(expect.objectContaining({
-        code: "missing-graphic", message: expect.stringContaining("GraphicCollection.graphic-7"),
-      }));
+      const gap = preview.issues.find(({ code }) => code === "missing-graphic");
+      expect(gap?.message).toContain("GraphicCollection.graphic-7");
       expect(preview.visibleImages).toEqual(new Set(["graphics/graphic-11.svg"]));
       expect(preview.images.has("graphics/graphic-7.png")).toBe(false);
 
