@@ -126,15 +126,22 @@ describe("simulator tag store", () => {
     expect(store.tagTimestamp(popupLocal)).toBeUndefined();
   });
 
-  it("rejects an invalid mirror batch without applying a preceding value", () => {
+  it.each([
+    ["invalid calendar date", "Until", "2026-02-29T12:00Z"],
+    ["overflow", "Flags", "18446744073709551616"],
+    ["duplicate leaf", "Speed", 30],
+    ["unavailable reference", "Missing", 25],
+    ["non-leaf", "Motor", 0],
+  ] as const)("rejects an invalid mirror batch (%s) without applying a preceding value", (_, path, value) => {
     const { store, ref } = fixture();
     const result = store.applyScriptValues([
       { ref: ref("Speed"), value: 25, timestamp: 1_000 },
-      { ref: ref("Missing"), value: 25, timestamp: 1_000 },
+      { ref: ref(path), value, timestamp: 1_000 },
     ]);
     expect(result.ok).toBe(false);
     expect(store.read(ref("Speed"))?.value).toBe(5);
     expect(store.tagTimestamp(ref("Speed"))).toBeUndefined();
+    expect(store.snapshotScriptValues()).toEqual([]);
     expect(store.log).toEqual([]);
   });
 
