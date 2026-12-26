@@ -506,8 +506,19 @@ The batch names the `screen` and lists its `operations`. Value edits include `mo
 `left` and/or `top`, `setProperty` with `property` and `value`, `setText` with `text` and an optional
 `language`, and `bindTag` with `property` and `tag`. Each also takes an `item` name. `bindTag` retargets
 an existing direct binding and keeps its TIA metadata. Supply `expectHash` to guard edits against changes
-in the screen, text library or event module since the last read. A dry run with an empty batch returns
-the current fingerprint.
+in any member since the last read. A dry run with an empty batch returns the current fingerprint.
+
+The CLI and live editor fingerprint five roles in order. These are screen YAML (required), text library, font
+library, event module, trigger module. Each absent role contributes a single byte `00`. Each present
+role contributes `01` followed by the 32 raw bytes of SHA-256 over its exact file bytes, including
+any UTF-8 BOM and line endings. SHA-256 over these five concatenated records, encoded as 64 lowercase
+hex digits, is the screen hash. An empty file is present. The [shared vectors](../tests/fixtures/screen-fingerprints.json)
+use UTF-8 strings and JSON null for absent roles.
+
+Paths are outside the digest. A single case-insensitive match for a role keeps its original spelling
+when editing in place. Ambiguous aliases, unknown same-stem `.screen.` companions and project resources
+shared with the package are refused. Project edits use declared sources and guard the original bytes
+and absent paths independently of the hash. Standalone edits discover siblings in the input directory.
 
 Object operations include `addItem` (`type`, `name`, optional `layer`, `set` and multilingual `text`),
 `copyItem` and `renameItem` (`item`, `name`), `deleteItem` (`item`), `orderItem` (`item`, zero-based `index`

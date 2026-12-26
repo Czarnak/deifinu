@@ -40,9 +40,47 @@ deifinu-cli check Lab.deifinu
 deifinu-cli render Lab.deifinu --screen Pumps --out pumps.png
 ```
 
-Check `ok`, `changed`, `hash` and `diagnostics` in the JSON reply. If the hash is stale, inspect again
-and re-evaluate the operation against the new state. `edit undo Lab.deifinu` restores the previous
-batch when the affected files still match. Rendering also produces `pumps.layout.json`.
+Check `ok`, `changed`, `hash` and `diagnostics` in the JSON reply. `edit undo Lab.deifinu` restores
+the previous batch when the affected files still match. Rendering also produces `pumps.layout.json`.
+
+### Guard a screen edit with `expectHash`
+
+The screen hash covers the exact bytes of the screen YAML, text library, font library, event module
+and trigger module. Adding or removing a companion changes it, even for an empty file. Line endings
+and the UTF-8 BOM count. Inspect again before using a hash from an older CLI version.
+
+Omit `expectHash` to skip this comparison. When present it must be a string of 64 hexadecimal digits
+in either case. A malformed value, including `null`, yields `invalid_batch`. A valid value that no
+longer matches yields `stale_hash`, `ok: false` and an empty `changed` list. Neither refusal writes
+the batch. A missing required file yields `file_error` and invalid UTF-8 yields `invalid_encoding`.
+
+For example, if the trigger module changed after you inspected Pumps, the guarded apply above will
+refuse the move. Run these reads again.
+
+```powershell
+deifinu-cli project inspect Lab.deifinu --screen Pumps --kind screens
+deifinu-cli project inspect Lab.deifinu --screen Pumps --kind objects
+deifinu-cli diff Lab.deifinu --screen Pumps
+```
+
+Review the changed module and confirm that the target and position still make sense. Revise or
+discard the operation as needed. Only then put the newly inspected `data.screens[0].hash` in
+`edit.json` and repeat the dry run and apply. A successful dry run reports the proposed result
+hash. Keep the **input** hash in the batch until you apply it.
+
+For a standalone export, save `{"screen":"Pumps","operations":[]}` as `read.json`. Read the
+current package before editing and after any stale refusal. A successful write creates a new
+directory, and the original files stay in place.
+
+```powershell
+deifinu-cli edit screen-file .\Pumps.screen.hmi.yml --ops read.json --dry-run
+deifinu-cli edit screen-file .\Pumps.screen.hmi.yml --ops edit.json --out .\Pumps-edited
+```
+
+The standalone reply uses filenames in `changed`. Project apply reports project-relative source
+paths. A successful copy or rename returns the destination hash. A delete returns `hash: null`.
+Omit the expectation for creation because there is no previous screen. A batch that only edits
+global scripts or tags rejects a screen expectation with `invalid_batch`.
 
 Use a separate batch to create or copy a screen. For example,
 `{"operations":[{"op":"createScreen","name":"Overview","width":640,"height":360}]}`.
@@ -137,9 +175,17 @@ deifinu-cli edit apply Lab.deifinu --ops edit.json --live
 
 Use the same JSON batch as for file edits. A live `--dry-run` validates against the editor's
 current draft. The reply uses the usual `ok`, `changed`, `hash` and `diagnostics` fields.
-An `expectHash` in the batch checks the current draft. `project inspect`, `check`, `diff` and
-`render` still read the saved folder. If those commands return an older state, ask the operator
-to save or use the latest fingerprint from the live response before retrying a stale edit.
+An `expectHash` in the batch checks the five files in the current draft. `project inspect`,
+`check`, `diff` and `render` still read the saved folder. Use the empty `read.json` batch
+[shown above](#guard-a-screen-edit-with-expecthash) to read the draft hash.
+
+```powershell
+deifinu-cli edit apply Lab.deifinu --ops read.json --live --dry-run
+```
+
+After `stale_hash`, review the draft changes with the operator and reconsider the edit. If the
+operator saves first, inspect the saved files again. Use the current input hash for the revised
+live batch.
 
 A successful live batch appears in the editor as unsaved changes and is one **Undo** step.
 The operator saves it with **Save project** and can pause, resume or disable the live link at

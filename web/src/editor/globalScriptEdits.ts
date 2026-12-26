@@ -332,7 +332,7 @@ function updateReferences(files: Map<string, string>, target: ScriptFile, diagno
       }
       continue;
     }
-    if (!path.endsWith(scriptSuffix)) continue;
+    if (!lowerPath.endsWith(scriptSuffix)) continue;
     let program: Program;
     try { program = parseModule(source); }
     catch (error) {

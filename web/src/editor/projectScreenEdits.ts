@@ -8,7 +8,7 @@ import { canUseProjectBindingTag, findProjectBindingTag, projectBindingTags } fr
 import type { ProjectChange } from "./projectFiles";
 import { capturedProjectGraphics } from "./projectGraphics";
 import {
-  projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenSuffix, screenTextSuffix, screenTriggerSuffix,
+  projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenPackageFiles, screenSuffix, screenTextSuffix, screenTriggerSuffix,
 } from "./projectScreenLifecycle";
 import { entryBytes, faceplateLinks, withOriginalEncoding } from "./projectScreens";
 import { projectVciScreen } from "./projection";
@@ -34,7 +34,7 @@ export async function planProjectScreenEdits(
   bundle?: OpenedBundle,
   onSeriesPreview?: (preview: readonly SeriesPreviewRow[]) => void,
 ): Promise<ProjectChange[]> {
-  const { changes, result } = await planProjectScreenEditBatch(entries, screen, viewPath, operations, bundle);
+  const { changes, result } = await planProjectScreenEditBatch(entries, screen, viewPath, operations, bundle, "ui");
   if (result.diagnostics.some(({ severity }) => severity === "error")) {
     throw new Error(result.diagnostics.map(({ message }) => message).join("\n"));
   }
@@ -44,7 +44,7 @@ export async function planProjectScreenEdits(
 
 export async function planProjectScreenEditBatch(
   entries: readonly BundleEntry[], screen: ScreenView, viewPath: string,
-  operations: readonly ScreenEditOperation[], bundle?: OpenedBundle,
+  operations: readonly ScreenEditOperation[], bundle?: OpenedBundle, mode: "ui" | "live" = "live",
 ): Promise<{ changes: ProjectChange[]; result: ScreenEditResult }> {
   if (!screen.sourcePath.toLowerCase().endsWith(screenSuffix)) throw new Error("This screen has no editable VCI source.");
   const files = new Map(entries.map((entry) => [entry.path, entry]));
@@ -74,14 +74,14 @@ export async function planProjectScreenEditBatch(
   }
   const stem = projectSourcePrefix + screen.sourcePath.slice(0, -screenSuffix.length);
   const sourcePath = projectSourcePrefix + screen.sourcePath;
-  const companionPaths = new Map((manifest.contents.sources ?? []).map((path) => [path.toLowerCase(), path]));
-  const companion = (suffix: string) => companionPaths.get((stem + suffix).toLowerCase()) ?? stem + suffix;
+  const members = screenPackageFiles(screen.sourcePath, manifest.contents.sources ?? [],
+    manifest.contents.resources ?? [], [...files.keys()]);
+  const companion = (suffix: string) => members.find((member) => member.suffix === suffix)?.path ?? stem + suffix;
   const paths = { text: companion(screenTextSuffix), font: companion(screenFontSuffix),
     event: companion(screenEventSuffix), trigger: companion(screenTriggerSuffix) };
-  // A single-script edit does not need the other companion's bytes. Mixed and structural
-  // operations still read both so all existing reference checks continue to run.
-  const eventOnly = operations.length > 0 && operations.every(operation => operation.op === "setEvent");
-  const propertyOnly = operations.length > 0 && operations.every(operation => operation.op === "setPropertyScript");
+  // Only UI-only edits can skip an unrelated script. Live batches use the entire checked package.
+  const eventOnly = mode === "ui" && operations.length > 0 && operations.every(operation => operation.op === "setEvent");
+  const propertyOnly = mode === "ui" && operations.length > 0 && operations.every(operation => operation.op === "setPropertyScript");
   const [source, text, font, event, trigger] = await Promise.all([
     sourceFile(files.get(sourcePath)), sourceFile(files.get(paths.text)),
     sourceFile(files.get(paths.font)), propertyOnly ? undefined : sourceFile(files.get(paths.event)),
