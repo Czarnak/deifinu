@@ -1,0 +1,101 @@
+// @vitest-environment node
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readProjectDirectory, saveProjectDirectory } from "../src/editor/projectDirectory";
+import { folderFixture } from "./projectFolderFixture";
+
+const first = "source/Edited.screen.hmi.yml";
+const second = "source/Other.screen.hmi.yml";
+const created = "source/New.screen.hmi.yml";
+const change = (path: string, value: string) => ({ path, bytes: new TextEncoder().encode(value) });
+
+async function setup() {
+  const folder = folderFixture();
+  const original = new Map(folder.onDisk);
+  const files = await readProjectDirectory(folder.root);
+  const save = (...changes: ReturnType<typeof change>[]) =>
+    saveProjectDirectory(folder.root, "fixture", files, changes);
+  return { ...folder, original, save };
+}
+
+describe("browser folder save boundaries", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it.each(["write", "close", "closed"] as const)("compensates a failed %s, including its current path", async phase => {
+    const { save, step, original, onDisk } = await setup();
+    let interrupted = false;
+    step.mockImplementation((at, path) => {
+      if (!interrupted && at === phase && path === second) {
+        interrupted = true;
+        throw new Error("storage failure");
+      }
+    });
+    await expect(save(change(first, "one"), change(second, "two"))).rejects.toThrow("storage failure");
+    expect(interrupted).toBe(true);
+    expect(onDisk).toEqual(original);
+  });
+
+  it("preserves an external replacement observed just before close", async () => {
+    const { save, step, onDisk, original } = await setup();
+    step.mockImplementation((at, path) => {
+      if (at === "write" && path === second) onDisk.set(second, "external");
+    });
+    await expect(save(change(first, "one"), change(second, "two"))).rejects.toThrow(second);
+    expect(onDisk).toEqual(original.set(second, "external"));
+  });
+
+  it("names the current placeholder and every failed compensation, preserving newer external bytes", async () => {
+    const { save, step, onDisk } = await setup();
+    let compensating = false;
+    step.mockImplementation((at, path) => {
+      if (path === created && at === "write") {
+        compensating = true;
+        onDisk.set(first, "external");
+        throw new Error("write failed");
+      }
+      if ((at === "remove" && path === created) || (compensating && at === "close" && path === second)) {
+        throw new Error("cleanup failed");
+      }
+    });
+    const error: unknown = await save(change(first, "one"), change(second, "two"), change(created, "three"))
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
+    for (const path of [first, second, created]) expect((error as Error).message).toContain(path);
+    expect((error as Error).message).toMatch(/reopen.*ZIP/iu);
+    expect(onDisk.get(first)).toBe("external");
+    expect(onDisk.get(second)).toBe("two");
+    expect(onDisk.get(created)).toBe("");
+  });
+
+  it("names the current path when close committed but a competing edit prevents recovery", async () => {
+    const { save, step, onDisk, original } = await setup();
+    step.mockImplementation((at, path) => {
+      if (at === "closed" && path === second) {
+        onDisk.set(second, "external");
+        throw new Error("lost acknowledgement");
+      }
+    });
+    await expect(save(change(first, "one"), change(second, "two"))).rejects.toThrow(second);
+    expect(onDisk).toEqual(original.set(second, "external"));
+  });
+
+  it("removes a newly committed file if its close acknowledgement was lost", async () => {
+    const { save, step, original, onDisk } = await setup();
+    step.mockImplementation((at, path) => {
+      if (at === "closed" && path === created) throw new Error("lost acknowledgement");
+    });
+    await expect(save(change(created, "new"))).rejects.toThrow("lost acknowledgement");
+    expect(onDisk).toEqual(original);
+  });
+
+  it("does not mistake an externally emptied file for an uncommitted placeholder", async () => {
+    const { save, step, original, onDisk } = await setup();
+    step.mockImplementation((at, path) => {
+      if (at === "write" && path === second) {
+        onDisk.set(created, "");
+        throw new Error("storage failure");
+      }
+    });
+    await expect(save(change(created, "new"), change(second, "two"))).rejects.toThrow(created);
+    expect(onDisk).toEqual(original.set(created, ""));
+  });
+});

@@ -20,25 +20,37 @@ export function folderFixture(onDisk = new Map([
   ["source/Edited.screen.hmi.yml", "Name: Edited"],
   ["source/Other.screen.hmi.yml", "Name: Other"],
 ])) {
+  type Phase = "write" | "close" | "closed" | "remove";
+  const step = vi.fn<(phase: Phase, path: string) => void | Promise<void>>();
+  const identities = new Map<string, symbol>();
   const write = vi.fn((path: string) => {
     let pending = "";
     return Promise.resolve({
-      write(bytes: Uint8Array) {
+      async write(bytes: Uint8Array) {
+        await step("write", path);
         pending = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
-        return Promise.resolve();
       },
-      close() {
+      async close() {
+        await step("close", path);
         onDisk.set(path, pending);
-        return Promise.resolve();
+        await step("closed", path);
       },
       abort: () => Promise.resolve(),
     });
   });
-  function file(path: string) {
+  function file(path: string, create = false) {
+    if (create && !onDisk.has(path)) {
+      onDisk.set(path, "");
+      identities.delete(path);
+    }
     const current = onDisk.get(path);
     if (current === undefined) throw new DOMException("Missing", "NotFoundError");
+    const identity = identities.get(path) ?? Symbol(path);
+    identities.set(path, identity);
     return {
       kind: "file",
+      identity,
+      isSameEntry: (other: { identity: symbol }) => Promise.resolve(other.identity === identity),
       getFile: () => {
         const file = new File([current], path);
         const read = file.arrayBuffer.bind(file);
@@ -56,11 +68,18 @@ export function folderFixture(onDisk = new Map([
       throw new DOMException("Missing", "NotFoundError");
     }
     const getDirectoryHandle = (name: string) => Promise.resolve().then(() => directory(prefix + name + "/"));
-    const getFileHandle = (name: string) => Promise.resolve().then(() => file(prefix + name));
+    const getFileHandle = (name: string, options?: { create?: boolean }) =>
+      Promise.resolve().then(() => file(prefix + name, options?.create));
     return {
       kind: "directory",
       getDirectoryHandle,
       getFileHandle,
+      async removeEntry(name: string) {
+        const path = prefix + name;
+        await step("remove", path);
+        onDisk.delete(path);
+        identities.delete(path);
+      },
       async *entries() {
         const names = new Set([...onDisk.keys()].filter((path) => path.startsWith(prefix))
           .map((path) => path.slice(prefix.length).split("/")[0]!));
@@ -71,5 +90,5 @@ export function folderFixture(onDisk = new Map([
       },
     } as unknown as FileSystemDirectoryHandle;
   }
-  return { root: directory(""), onDisk, write };
+  return { root: directory(""), onDisk, write, step };
 }

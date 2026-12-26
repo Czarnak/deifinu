@@ -125,54 +125,61 @@ async function getCurrentVersion(root: FileSystemDirectoryHandle, path: string):
   return file === null ? null : projectVersion(new Uint8Array(await file.arrayBuffer()));
 }
 
-async function replaceFile(
+interface SaveAttempt {
+  path: string;
+  before: Uint8Array<ArrayBuffer> | null;
+  version: string;
+  handle?: FileSystemFileHandle;
+  phase?: "closing" | "closed";
+}
+
+async function writeFile(
   root: FileSystemDirectoryHandle,
   path: string,
   expected: string | null,
-  bytes: Uint8Array<ArrayBuffer> | null,
+  bytes: Uint8Array<ArrayBuffer>,
+  attempt?: SaveAttempt,
 ): Promise<void> {
   await assertNativeLockReadable(root);
   await assertNoInterruptedTransaction(root);
-  if (bytes === null) {
-    // Only rollback can remove a file here. Recheck the version immediately
-    // before removing the file the failed save had just created.
-    const { directory, name } = await parentDirectory(root, path, false);
-    const file = await (await directory.getFileHandle(name)).getFile();
-    if (await projectVersion(new Uint8Array(await file.arrayBuffer())) !== expected) throw changedOnDisk(path);
-    await directory.removeEntry(name);
-    return;
-  }
-
   if (await getCurrentVersion(root, path) !== expected) throw changedOnDisk(path);
   const { directory, name } = await parentDirectory(root, path, true);
   const handle = await directory.getFileHandle(name, { create: expected === null });
+  if (attempt) attempt.handle = handle; // A create has already published an empty placeholder.
   const newFileVersion = expected === null ? await projectVersion(new Uint8Array()) : expected;
+  const writable = await handle.createWritable(exclusiveWrite);
   try {
-    const writable = await handle.createWritable(exclusiveWrite);
-    try {
-      await writable.write(bytes);
-      if (await getCurrentVersion(root, path) !== newFileVersion) throw changedOnDisk(path);
-      await assertNativeLockReadable(root);
-      await assertNoInterruptedTransaction(root);
-      await writable.close();
-    } catch (error) {
-      await writable.abort().catch(() => undefined);
-      throw error;
-    }
+    await writable.write(bytes);
+    await assertNativeLockReadable(root);
+    await assertNoInterruptedTransaction(root);
+    if (await getCurrentVersion(root, path) !== newFileVersion) throw changedOnDisk(path);
+    if (attempt) attempt.phase = "closing"; // close can reject after the new bytes become visible.
+    await writable.close();
+    if (attempt) attempt.phase = "closed";
   } catch (error) {
-    // getFileHandle creates an empty file before the writable stream is committed.
-    // Remove it only when its handle and content still match the file we created.
-    if (expected === null) {
-      try {
-        const current = await directory.getFileHandle(name);
-        if (await current.isSameEntry(handle) && await getCurrentVersion(root, path) === newFileVersion) {
-          await directory.removeEntry(name);
-        }
-      } catch {
-        // The original save error takes precedence.
-      }
-    }
+    await writable.abort().catch(() => undefined);
     throw error;
+  }
+}
+
+async function compensate(root: FileSystemDirectoryHandle, attempt: SaveAttempt): Promise<void> {
+  const { path, before, version, handle, phase } = attempt;
+  if (!handle || (!phase && before !== null)) return;
+  await assertNativeLockReadable(root);
+  await assertNoInterruptedTransaction(root);
+  const { directory, name } = await parentDirectory(root, path, false);
+  const current = await directory.getFileHandle(name);
+  if (!await current.isSameEntry(handle)) throw changedOnDisk(path);
+  const original = await projectVersion(before ?? new Uint8Array());
+  const observed = await getCurrentVersion(root, path);
+  if (before === null) {
+    // Remove only our untouched placeholder or the exact version we attempted to commit.
+    const placeholder = phase !== "closed" && observed === original;
+    if (!placeholder && !(phase && observed === version)) throw changedOnDisk(path);
+    await directory.removeEntry(name);
+  } else if (observed !== original) {
+    if (observed !== version) throw changedOnDisk(path);
+    await writeFile(root, path, version, before);
   }
 }
 
@@ -223,14 +230,15 @@ export async function saveProjectDirectory(
       pending.add(key);
     }
 
-    const applied: { path: string; version: string; before: Uint8Array<ArrayBuffer> | null }[] = [];
+    const attempts: SaveAttempt[] = [];
     try {
       for (const { path, bytes } of writes.toSorted((left, right) => changeOrder(left) - changeOrder(right))) {
         const oldFile = previous.get(path);
         const before = oldFile ? await oldFile.readBytes() : null;
         const version = await projectVersion(bytes);
-        await replaceFile(root, path, oldFile?.version ?? null, bytes);
-        applied.push({ path, version, before });
+        const attempt = { path, version, before };
+        attempts.push(attempt);
+        await writeFile(root, path, oldFile?.version ?? null, bytes, attempt);
         expected.set(path, version);
       }
       const saved = await readProjectDirectory(root);
@@ -238,15 +246,16 @@ export async function saveProjectDirectory(
       return saved;
     } catch (error) {
       const failures: string[] = [];
-      for (const { path, version, before } of applied.reverse()) {
+      for (const attempt of attempts.reverse()) {
         try {
-          await replaceFile(root, path, version, before);
+          await compensate(root, attempt);
         } catch {
-          failures.push(path);
+          failures.push(attempt.path);
         }
       }
       if (failures.length) {
-        throw new Error(`The save was interrupted. Reopen the project and check these files: ${failures.join(", ")}.`, { cause: error });
+        throw new Error(`The save was interrupted. Reopen the project and check these files: ${failures.join(", ")}. `
+          + "Download the project ZIP to keep your draft.", { cause: error });
       }
       throw error;
     }
