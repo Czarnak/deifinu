@@ -8,6 +8,7 @@ namespace Deifinu.Tests.Core;
 public class WorkerClientProgressTests
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(3);
 
     [Fact]
     public async Task ProgressLinesReachTheCallerBeforeTheResult()
@@ -65,13 +66,35 @@ public class WorkerClientProgressTests
             new WorkerClientOptions { CancelGrace = Patience }
         );
 
+        // Start the pipes and worker before timing the request that should receive a cancel.
+        await client.PingAsync();
         var timeout = await Assert.ThrowsAsync<WorkerTimeoutException>(() =>
-            client.CallAsync<Exported>("wait", timeout: TimeSpan.FromMilliseconds(300))
+            client.CallAsync<Exported>("wait", timeout: RequestTimeout)
         );
 
         Assert.Contains("keeps running", timeout.Message);
         await client.PingAsync();
         Assert.Equal(1, factory.Starts);
+    }
+
+    [Fact]
+    public async Task ATimeoutDuringWriteStopsTheWorkerWithoutSendingACancel()
+    {
+        using var factory = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
+        using var client = new WorkerClient(factory);
+        await client.PingAsync();
+        using var blocked = new BlockedWriteInput();
+        factory.Current.InputOverride = blocked;
+
+        var timeout = await Assert.ThrowsAsync<WorkerTimeoutException>(() =>
+            client.SendAsync("ping", timeout: TimeSpan.FromMilliseconds(300)).WaitAsync(Patience)
+        );
+
+        Assert.Contains("stopped", timeout.Message);
+        Assert.Equal(1, blocked.Writes);
+        Assert.Equal(1, factory.ForcedStops);
+        await client.PingAsync();
+        Assert.Equal(2, factory.Starts);
     }
 
     [Fact]
@@ -99,21 +122,21 @@ public class WorkerClientProgressTests
     public async Task AResultThatBeatsTheTimeoutsCancelIsStillReturned()
     {
         using var factory = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
-        // Finishes only once the timeout's cancel has reached it, then ignores the cancel: the
-        // result arrives inside the grace. Waiting for the cancel, not a fixed sleep, keeps the
-        // order fixed when a loaded test run delays the request's write.
+        // Return a successful result during the grace period after observing the cancel.
         factory.Handlers["slow"] = (_, context) =>
         {
-            context.Cancellation.WaitHandle.WaitOne(Patience);
-            return new Exported { Count = 1 };
+            var sawCancel = context.Cancellation.WaitHandle.WaitOne(Patience);
+            return new Exported { Count = 1, SawCancel = sawCancel };
         };
         using var client = new WorkerClient(
             factory,
             new WorkerClientOptions { CancelGrace = Patience }
         );
 
-        var result = await client.CallAsync<Exported>("slow", timeout: TimeSpan.FromSeconds(1));
+        await client.PingAsync();
+        var result = await client.CallAsync<Exported>("slow", timeout: RequestTimeout);
 
+        Assert.True(result.SawCancel);
         Assert.Equal(1, result.Count);
         Assert.Equal(1, factory.Starts);
     }
@@ -138,6 +161,18 @@ public class WorkerClientProgressTests
     private sealed class Exported
     {
         public int Count { get; set; }
+        public bool SawCancel { get; set; }
+    }
+
+    private sealed class BlockedWriteInput : StringWriter
+    {
+        public int Writes { get; private set; }
+
+        public override Task WriteLineAsync(string? value)
+        {
+            Writes++;
+            return new TaskCompletionSource().Task;
+        }
     }
 
     /// <summary>Reports on the reporting thread; <see cref="Progress{T}"/> would post them later.</summary>
