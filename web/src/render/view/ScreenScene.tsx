@@ -5,7 +5,7 @@ import {
 import { getItemDescription } from "../../editor/catalogue";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
-import { numberValue } from "../normalize/values";
+import { localizedValue, numberValue } from "../normalize/values";
 import { BasicControls } from "./BasicControls";
 import { formatIoOutput, parseIoInput } from "./formatIo";
 import type { ViewIssue, ViewNode, ViewScene } from "./scene";
@@ -48,14 +48,6 @@ const SceneInteraction = createContext<Interaction>({
   highlightFallbacks: false,
   stretchEmbeds: false,
 });
-
-function localized<T>(values: Readonly<Record<string, T>> | undefined, language: string): T | undefined {
-  if (!values) return undefined;
-  if (Object.hasOwn(values, language)) return values[language];
-  const baseLanguage = language.split("-")[0]?.toLowerCase();
-  const related = Object.entries(values).find(([culture]) => culture.split("-")[0]?.toLowerCase() === baseLanguage);
-  return related?.[1] ?? Object.values(values)[0];
-}
 
 const alignVertical = { top: "flex-start", center: "center", bottom: "flex-end" } as const;
 const fontFallback = '"Siemens Sans", Arial, "Liberation Sans", sans-serif';
@@ -144,13 +136,13 @@ const ScreenText = memo(function ScreenText({ item, node }: { item: RenderItem; 
   const { onWriteTag } = useContext(SceneInteraction);
   const { field, style } = item;
   const { trim, padding, wrap, multiline } = style;
-  const font = localized(item.fonts, language) ?? style.font;
-  const unit = localized(field?.unit, language);
+  const font = localizedValue(item.fonts, language) ?? style.font;
+  const unit = localizedValue(field?.unit, language);
   const process = item.bindingResults?.ProcessValue;
   const dataType = process?.status === "resolved" && (process.strategy === "direct" || process.strategy === "property-link")
     ? process.tag?.dataType : undefined;
   const formatted = field ? formatIoOutput(field.value, field.format, language, dataType) : "";
-  const localizedLabel = localized(item.text, language);
+  const localizedLabel = localizedValue(item.text, language);
   const value = item.kind === "symbolic-io" || !field ? localizedLabel ?? formatted : formatted;
   const text = unit ? `${value} ${unit}` : value;
   const writable = field && node && !node.authorizationRequired && onWriteTag ? inputTag(item) : undefined;

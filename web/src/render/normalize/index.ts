@@ -32,6 +32,7 @@ import type {
 } from "./types";
 import {
   booleanValue,
+  localizedValue,
   numberValue,
   parseColor,
   parseFillPattern,
@@ -611,10 +612,7 @@ export function readScriptItemValue(item: RenderItem, property: string, language
     case "Text":
     case "AlternateText": {
       const translations = property === "Text" ? item.text : item.alternateText;
-      if (!translations) return "";
-      const base = language.split("-")[0]?.toLowerCase();
-      const related = Object.entries(translations).find(([culture]) => culture.split("-")[0]?.toLowerCase() === base);
-      return translations[language] ?? related?.[1] ?? Object.values(translations)[0] ?? "";
+      return localizedValue(translations, language) ?? "";
     }
     case "Graphic":
       return item.image?.name ?? "";

@@ -60,6 +60,19 @@ const index: BundleListsIndex = {
 };
 
 describe("resolveResourceList", () => {
+  it("matches an exact locale case-insensitively before the first related translation", () => {
+    const text = { "en-US": "Ready", "de-AT": "Bereit", "de-DE": "Fertig", "pl-PL": "" };
+    Object.setPrototypeOf(text, { "fr-CA": "Inherited" });
+    const lists: BundleListsIndex = {
+      ...index, textLists: { Labels: { mode: "value", entries: [{ value: 1, text }] } },
+    };
+    for (const [language, value] of [
+      ["DE-de", "Fertig"], ["de-CH", "Bereit"], ["pl-PL", ""], ["fr-CA", "Ready"], ["DE-de", "Fertig"],
+    ] as const) {
+      expect(resolveResourceList(lists, "text", "Labels", 1, language)).toMatchObject({ ok: true, value });
+    }
+  });
+
   it.each(lookupFixture.cases)("agrees with Core on $kind reference $reference", ({ kind, reference, expected }) => {
     const result = resolveResourceList(
       lookupIndex,

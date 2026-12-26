@@ -3,7 +3,7 @@ import {
   type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode,
 } from "react";
 import type { RenderImage, RenderItem } from "../normalize";
-import { booleanValue, numberValue, parseColor, record, stringValue } from "../normalize/values";
+import { booleanValue, localizedValue, numberValue, parseColor, record, stringValue } from "../normalize/values";
 import "./basicControls.css";
 
 interface ControlProps {
@@ -42,13 +42,6 @@ function areaStyle(item: RenderItem): CSSProperties {
   };
 }
 
-function valueForLanguage<T>(values: Readonly<Record<string, T>> | undefined, language: string): T | undefined {
-  if (!values) return undefined;
-  const baseLanguage = language.split("-")[0]?.toLowerCase();
-  const candidate = Object.entries(values).find(([culture]) => culture.split("-")[0]?.toLowerCase() === baseLanguage);
-  return values[language] ?? candidate?.[1] ?? Object.values(values)[0];
-}
-
 function ToggleSwitch({ item, running, language = "", writeToggle, onToggleChanged, renderToggleGraphic }: ControlProps) {
   const [local, setLocal] = useState<boolean>();
   const source = flag(item, "IsAlternateState");
@@ -66,9 +59,9 @@ function ToggleSwitch({ item, running, language = "", writeToggle, onToggleChang
   }, [running, state, onToggleChanged]);
   const baseColor = color(property(item, "BackColor"), "#f2f4ff");
   const activeColor = color(property(item, "AlternateBackColor"), "#e6e6eb");
-  const label = valueForLanguage(checked ? item.alternateText ?? item.text : item.text, language);
+  const label = localizedValue(checked ? item.alternateText ?? item.text : item.text, language);
   const image = checked ? item.alternateImage ?? item.image : item.image;
-  const font = valueForLanguage(item.fonts, language) ?? item.style.font;
+  const font = localizedValue(item.fonts, language) ?? item.style.font;
   return (
     <button
       type="button" className="render-control render-toggle" role="switch" aria-label={label || item.name}
@@ -343,7 +336,7 @@ function CheckboxGroup({ item, running, language = "" }: ControlProps) {
       {selection.map(({ key, option }, index) => {
         const checked = (operable ? local[key] : undefined) ?? booleanValue(option.IsSelected) ?? false;
         const rawText = stringValue(option.Text);
-        const label = valueForLanguage(item.controlTexts?.[key], language) ??
+        const label = localizedValue(item.controlTexts?.[key], language) ??
           (rawText?.startsWith("TextLibrary.") ? undefined : rawText);
         return (
           <button
