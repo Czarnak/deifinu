@@ -88,10 +88,10 @@ function Assert-DraftReports([IO.DirectoryInfo]$Directory, $Reports) {
         }
     }
     if ($remaining.Count) { throw 'Incomplete release report bindings.' }
+    $allowed = [Collections.Generic.HashSet[string]]::new($paths, [StringComparer]::Ordinal)
+    $allowed.UnionWith([string[]]@('release-manifest.json', 'release-notes.md'))
     foreach ($entry in $Directory.EnumerateFileSystemInfos()) {
-        if ($entry.Name -cnotin $paths -and $entry.Name -cnotin 'release-manifest.json', 'release-notes.md') {
-            throw 'Unexpected evidence entry.'
-        }
+        if (-not $allowed.Contains($entry.Name)) { throw 'Unexpected evidence entry.' }
     }
 }
 

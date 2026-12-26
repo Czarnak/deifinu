@@ -124,6 +124,12 @@ function Assert-CandidateRejected($Context, [scriptblock]$Change, [string]$Expec
 }
 
 function Test-ReportFailures($Context) {
+    Assert-CandidateRejected $Context {
+        param($set)
+        # A soft hyphen can disappear in linguistic comparisons of file names.
+        $copy = Join-Path $set.EvidenceDirectory "current-`u{00AD}build.json"
+        [IO.File]::Copy((Join-Path $set.EvidenceDirectory 'current-build.json'), $copy)
+    } 'unexpected evidence entry'
     for ($i = 0; $i -lt $reportNames.Count; $i++) {
         $name = $reportNames[$i]
         $other = $reportNames[($i + 1) % $reportNames.Count]
