@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text.Json;
 using Deifinu.App.Bridge;
 using Deifinu.Cli;
@@ -12,10 +13,11 @@ using Deifinu.Tests.Core;
 using Deifinu.Worker.Dispatch;
 using Deifinu.Worker.Export;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Deifinu.Tests.App;
 
-public sealed class EditorDirectImportBridgeTests : IDisposable
+public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisposable
 {
     private const string Source = "https://app.deifinu.local/index.html";
     private const string Device = "Station/HMI_RT";
@@ -23,6 +25,16 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     private const string Next = Device + "/Screens/Next.screen.hmi.yml";
     private const string Module = Device + "/Screens/Next.screen.VirtualEventModule.hmi.js";
     private const string TagPath = Device + "/HMI tags/Local.hmi.yml";
+    private const string ScriptPath = Device + "/Scripts/Probe.hmi.yml";
+    private const string ScriptBody = Device + "/Scripts/Probe.hmi.js";
+    private const string Script = """
+        #Version: 2.0
+        #DirectExport
+        ScriptModules:
+          Probe:
+            ObjectType: HmiScriptModule
+            ScriptFile: Probe.hmi.js
+        """;
     private const string Tags = """
         #Version: 2.0
         #DirectExport
@@ -65,6 +77,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     [InlineData(false, "swapped receipts")]
     [InlineData(false, "invalid staged input")]
     [InlineData(false, "tag merge")]
+    [InlineData(false, "mixed items")]
     [InlineData(false, "changed staged item")]
     [InlineData(false, "changed durable plan")]
     [InlineData(false, "lost begin")]
@@ -89,6 +102,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     public void LiveApprovalStopsOnDriftOrUnverifiedReadback(bool drift, string? failure)
     {
         var source = _root.CreateSubdirectory("source").FullName;
+        var includeTags = failure is "tag merge" or "mixed items";
+        var includeScript = failure == "mixed items";
         var next = Original.Replace("Home:", "Next:", StringComparison.Ordinal);
         if (failure == "invalid second screen")
             next += "\n    ScriptModules:\n      VirtualEventModule:\n        ObjectType: HmiScriptModule\n        ScriptFile: Next.screen.VirtualEventModule.hmi.js\n"
@@ -96,10 +111,16 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         void WriteTarget(string folder, string home)
         {
             WriteScreen(folder, home);
-            if (failure == "tag merge")
+            if (includeTags)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, TagPath))!);
                 File.WriteAllText(Path.Combine(folder, TagPath), Tags);
+            }
+            if (includeScript)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, ScriptPath))!);
+                File.WriteAllText(Path.Combine(folder, ScriptPath), Script);
+                File.WriteAllText(Path.Combine(folder, ScriptBody), "export function read() { return 1; }");
             }
             if (failure is not null)
                 File.WriteAllText(Path.Combine(folder, Next), next);
@@ -111,8 +132,10 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         EditorProject.Create(project, source);
         var edited = Original.Replace("Width: 800", "Width: 640", StringComparison.Ordinal);
         File.WriteAllText(Path.Combine(project, "source", Screen), edited);
-        if (failure == "tag merge")
+        if (includeTags)
             File.WriteAllText(Path.Combine(project, "source", TagPath), Tags.Replace("True", "False", StringComparison.Ordinal));
+        if (includeScript)
+            File.WriteAllText(Path.Combine(project, "source", ScriptBody), "export function read() { return 2; }");
         if (failure is not null)
         {
             if (failure == "invalid second screen")
@@ -259,7 +282,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                     reviewId = review.Plan.PlanId;
                     var replacements = new HashSet<string>(StringComparer.Ordinal) { Screen };
                     if (failure is not null) replacements.Add(Next);
-                    if (failure == "tag merge") replacements.Add(TagPath);
+                    if (includeTags) replacements.Add(TagPath);
+                    if (includeScript) replacements.Add(ScriptPath);
                     if (failure == "backup failed") File.WriteAllText(backup, "occupied");
                     if (failure == "not ready")
                     {
@@ -323,6 +347,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
         var sessionId = Result(Call(bridge, "host.editor.open")).GetProperty("project").GetProperty("sessionId");
         var target = Result(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }))
             .GetProperty("target");
+        using var operations = new Activity("Direct import").Start();
         var review = Result(Call(bridge, "host.editor.reviewDirectImport", new
         {
             sessionId,
@@ -385,7 +410,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
             return;
         }
-        if (failure == "tag merge" || (failure is null && !drift))
+        if (includeTags || (failure is null && !drift))
         {
             var bytes = File.ReadAllBytes(Path.Combine(backup, "plan.json"));
             using var approved = JsonDocument.Parse(bytes);
@@ -395,6 +420,11 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Equal(approvedId, result.RootElement.GetProperty("planId").GetString());
             Assert.Equal(reviewId, result.RootElement.GetProperty("reviewPlanId").GetString());
             Assert.Equal(VciImportFileHashes.Digest(bytes), result.RootElement.GetProperty("planDigest").GetString());
+            string[] ordered = includeScript ? [TagPath, ScriptPath, Screen, Next] : includeTags ? [TagPath, Screen, Next] : [Screen];
+            Assert.Equal(ordered, result.RootElement.GetProperty("completed").EnumerateArray().Select(value => value.GetString()));
+            Assert.Empty(result.RootElement.GetProperty("notStarted").EnumerateArray());
+            Assert.Equal(JsonValueKind.Null, result.RootElement.GetProperty("error").ValueKind);
+            AssertReadCounts(operations, ordered.Length);
         }
         if (drift)
         {
@@ -418,11 +448,14 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.Contains("Not started (2)", status, StringComparison.Ordinal);
             if (failure == "backup failed") Assert.Equal("occupied", File.ReadAllText(backup));
         }
-        else if (failure == "tag merge")
+        else if (includeTags)
         {
-            Assert.Equal(new[] { "capture", "begin", "capture", "preflight", "import", "import", "import", "end" }, calls.ToArray());
-            Assert.Contains("Completed and verified (3)", status, StringComparison.Ordinal);
+            var count = includeScript ? 4 : 3;
+            Assert.Equal(["capture", "begin", "capture", "preflight", .. Enumerable.Repeat("import", count), "end"], calls.ToArray());
+            Assert.Contains($"Completed and verified ({count})", status, StringComparison.Ordinal);
             Assert.Equal(Tags, File.ReadAllText(Path.Combine(backup, "backup", TagPath)));
+            if (includeScript)
+                Assert.Equal("export function read() { return 1; }", File.ReadAllText(Path.Combine(backup, "backup", ScriptBody)));
         }
         else if (failure is "changed staged item" or "changed durable plan")
         {
@@ -449,6 +482,20 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             Assert.True(File.Exists(Path.Combine(backup, "direct-result.json")));
         }
         Assert.Equal(HostRestartBlocker.None, bridge.TryReserveClose(bridge.EditorChanges));
+    }
+
+    private void AssertReadCounts(Activity activity, int items)
+    {
+        int Count(string name) => activity.Events.Count(e => e.Name == name);
+        var reads = Count("deifinu.import.plan.read");
+        var parses = Count("deifinu.import.plan.parse");
+        var indexes = Count("deifinu.import.plan.index");
+        var fresh = Count("deifinu.import.fresh.read");
+        log.WriteLine($"items={items} planReads={reads} parses={parses} indexPairs={indexes} freshReads={fresh}");
+        Assert.Equal(4 + 3 * items, reads);
+        Assert.Equal(3 + 3 * items, parses);
+        Assert.Equal(items, indexes);
+        Assert.Equal(items, fresh);
     }
 
     private static void WriteScreen(string root, string source)

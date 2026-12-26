@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -136,6 +137,7 @@ internal sealed class EditorImportComparison
             row => row.Edited,
             StringComparer.Ordinal
         );
+        Activity.Current?.AddEvent(new("deifinu.import.plan.index"));
         var inDevice = fresh
             .Screens.Where(package => package.DevicePath == plan.DevicePath)
             .ToArray();
@@ -222,6 +224,7 @@ internal sealed class EditorImportComparison
         var plan = ReadPlan(EditorProjectPaths.Resolve(handoff, "plan.json"), approvedPlanDigest);
         var approved = EditorProjectPaths.Resolve(handoff, "approved");
         var fresh = VciWorkspaceReader.Read(actualRoot);
+        Activity.Current?.AddEvent(new("deifinu.import.fresh.read"));
         return new(approved, plan, fresh);
     }
 
@@ -398,6 +401,7 @@ internal sealed class EditorImportComparison
             )
         )
             throw new InvalidDataException("The selected approved import plan has changed.");
+        Activity.Current?.AddEvent(new("deifinu.import.plan.read"));
         return bytes;
     }
 
@@ -407,6 +411,7 @@ internal sealed class EditorImportComparison
         if (json.StartsWith(Encoding.UTF8.Preamble))
             json = json[Encoding.UTF8.Preamble.Length..];
         var plan = JsonSerializer.Deserialize<VciImportPlan>(json, PlanJson);
+        Activity.Current?.AddEvent(new("deifinu.import.plan.parse"));
         // A saved proposal can still await choices. Only a fully resolved handoff enters readback.
         if (
             plan is not { Version: PlanVersion, Diagnostics.Count: 0, Screens: not null }
