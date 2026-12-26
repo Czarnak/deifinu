@@ -80,6 +80,11 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
     [InlineData(false, "mixed items")]
     [InlineData(false, "changed staged item")]
     [InlineData(false, "changed durable plan")]
+    [InlineData(false, "changed plan during readback")]
+    [InlineData(false, "changed checked input")]
+    [InlineData(false, "changed checked backup")]
+    [InlineData(false, "changed durable input")]
+    [InlineData(false, "changed durable backup")]
     [InlineData(false, "lost begin")]
     [InlineData(false, "malformed begin")]
     [InlineData(false, "wrong begin id")]
@@ -154,6 +159,8 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
         var checkedScreens = new List<string>();
         string? reviewId = null;
         string? secondFile = null;
+        string? checkedHandoff = null;
+        string? changedPackage = null;
         using var workers = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
         workers.Lister.Result.Portals.Add(new() { ProcessId = 42, ProjectPath = tiaProject });
         workers.Handlers[WorkerMethods.SessionAttach] = (_, _) => new SessionAttachResult
@@ -199,6 +206,15 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
         {
             calls.Enqueue("begin");
             var begin = ProtocolJson.ReadParams<DirectImportBeginParams>(request);
+            checkedHandoff = Path.Combine(begin.WorkFolder, "checked");
+            changedPackage = failure switch
+            {
+                "changed checked input" => Path.Combine(checkedHandoff, "approved", Next),
+                "changed checked backup" => Path.Combine(checkedHandoff, "backup", Next),
+                "changed durable input" => Path.Combine(backup, "approved", Next),
+                "changed durable backup" => Path.Combine(backup, "backup", Next),
+                _ => null,
+            };
             run = begin.ImportId;
             Assert.NotEqual(Guid.Empty, run);
             batch = new(run, begin.WorkFolder, begin.Items);
@@ -220,8 +236,7 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                     File.AppendAllText(Path.Combine(parameters.Items[1].SourceFolder, parameters.Items[1].MainFile), "\n# changed");
                 var receipts = batch!.Preflight(parameters);
                 if (failure == "changed checked plan")
-                    File.WriteAllText(Directory.EnumerateFiles(Path.Combine(_root.FullName, "work"), "plan.json",
-                        SearchOption.AllDirectories).Single(), "{}");
+                    File.WriteAllText(Path.Combine(checkedHandoff!, "plan.json"), "{}");
                 if (failure == "swapped receipts") Array.Reverse(receipts);
                 return new
                 {
@@ -243,6 +258,8 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                     File.WriteAllText(table, VciTagTableText.ToVciForm(File.ReadAllText(table), target.Name));
                 }
                 var manifest = WorkFolderManifest.Describe(output);
+                if (failure == "changed plan during readback")
+                    File.AppendAllText(Path.Combine(checkedHandoff!, "plan.json"), " ");
                 if (failure == "changed readback")
                     File.AppendAllText(Path.Combine(output, target.MainFile), "\n# changed after export");
                 if (failure == "contaminated comparison")
@@ -309,8 +326,7 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                         checkedScreens.Add(input.RootElement.GetProperty("expected").GetProperty("sourceStem").GetString()!);
                         if (failure == "oversized plan" && checkedScreens.Count == 1)
                         {
-                            var path = Directory.EnumerateFiles(Path.Combine(_root.FullName, "work"), "plan.json", SearchOption.AllDirectories).Single();
-                            using var file = File.OpenWrite(path);
+                            using var file = File.OpenWrite(Path.Combine(checkedHandoff!, "plan.json"));
                             file.SetLength(16 * 1024 * 1024 + 1);
                         }
                         return Task.FromResult<string?>(failure switch
@@ -322,6 +338,7 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                     }
                     if (failure == "changed staged item") File.AppendAllText(secondFile!, "\n# changed after preflight");
                     if (failure == "changed durable plan") File.AppendAllText(Path.Combine(backup, "plan.json"), " ");
+                    if (changedPackage is not null) File.AppendAllText(changedPackage, "\n# changed after preflight");
                     if (failure == "worker loss")
                     {
                         workers.Current.Kill();
@@ -457,11 +474,19 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
             if (includeScript)
                 Assert.Equal("export function read() { return 1; }", File.ReadAllText(Path.Combine(backup, "backup", ScriptBody)));
         }
-        else if (failure is "changed staged item" or "changed durable plan")
+        else if (failure is "changed staged item" or "changed durable plan" || changedPackage is not null)
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "preflight", "import", "end" }, calls.ToArray());
             Assert.Contains("Completed and verified (1)", status, StringComparison.Ordinal);
-            Assert.Contains(Next, status, StringComparison.Ordinal);
+            // Staged file drift is detected by the worker after dispatch. The host cannot confirm its outcome.
+            if (failure == "changed staged item")
+                Assert.Contains("Failed or unverified: " + Next, status, StringComparison.Ordinal);
+            else
+                Assert.Contains("Not started (1): " + Next, status, StringComparison.Ordinal);
+            if (changedPackage is not null)
+                Assert.Contains($"The approved package changed or is incomplete at '{Next}'.", status, StringComparison.Ordinal);
+            if (failure == "changed durable plan")
+                Assert.Contains("The selected approved import plan has changed.", status, StringComparison.Ordinal);
         }
         else if (failure is not null)
         {
@@ -470,6 +495,8 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
             Assert.Contains("Failed or unverified: " + Screen, status, StringComparison.Ordinal);
             Assert.Contains("Not started (1): " + Next, status, StringComparison.Ordinal);
             if (failure == "unsupported") Assert.Contains("Unsupported binding.", status, StringComparison.Ordinal);
+            if (failure == "changed plan during readback")
+                Assert.Contains("The selected approved import plan has changed.", status, StringComparison.Ordinal);
             Assert.False(Call(bridge, "host.editor.pickDirectImportTarget", new { sessionId }).Ok);
         }
         else
@@ -493,8 +520,8 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
         var fresh = Count("deifinu.import.fresh.read");
         log.WriteLine($"items={items} planReads={reads} parses={parses} indexPairs={indexes} freshReads={fresh}");
         Assert.Equal(4 + 3 * items, reads);
-        Assert.Equal(3 + 3 * items, parses);
-        Assert.Equal(items, indexes);
+        Assert.Equal(1, parses);
+        Assert.Equal(1, indexes);
         Assert.Equal(items, fresh);
     }
 
