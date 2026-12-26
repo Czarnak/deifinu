@@ -33,6 +33,10 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Test release checks with synthetic assets
+        shell: pwsh
+        run: ./tests/release/Test-ReleaseDraft.ps1
+
       # No TIA Portal on the runner: everything compiles against the committed stubs.
       - name: Build reference stubs
         run: dotnet build reference-stubs/Deifinu.ReferenceStubs.slnx -c Release

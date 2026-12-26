@@ -1,0 +1,21 @@
+#Version: 2.0
+Screens:
+  Overview:
+    ObjectType: HmiScreen
+    Width: 240
+    Height: 120
+    Layers:
+      Main:
+        ObjectType: HmiLayerPart
+        Items:
+          Requested:
+            ObjectType: HmiGraphicView
+            Width: 96
+            Height: 48
+            Graphic: GraphicCollection.graphic-7
+          Neighbor:
+            ObjectType: HmiGraphicView
+            Left: 120
+            Width: 96
+            Height: 48
+            Graphic: GraphicCollection.graphic-11

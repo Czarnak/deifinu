@@ -31,6 +31,8 @@ export interface ProjectFacts {
   tags: readonly Resource[];
   screens: readonly Resource[];
   modules: readonly ModuleFact[];
+  /** Includes retained files that could not be decoded as modules. */
+  modulePaths?: readonly string[];
   partial: readonly string[];
 }
 

@@ -182,17 +182,20 @@ $sourceEvidence = [ordered]@{
     'viewer-inventory.json' = $Context.ViewerInventory
     'full-supplemental.json' = Join-Path (Split-Path -Parent $Context.Artifacts.PortableSupplementalInventory) 'full-supplemental.json'
     'portable-supplemental.json' = $Context.Artifacts.PortableSupplementalInventory
-    'release-notes.md' = $notes.FullName
 }
-foreach ($name in $sourceEvidence.Keys) {
+[IO.File]::Copy($notes.FullName, (Join-Path $evidence 'release-notes.md'))
+$reports = foreach ($name in $sourceEvidence.Keys) {
     $source = Get-ReleaseInput $sourceEvidence[$name]
-    [IO.File]::Copy($source.FullName, (Join-Path $evidence $name))
+    $destination = Join-Path $evidence $name
+    [IO.File]::Copy($source.FullName, $destination)
+    [ordered]@{ path = $name; size = $source.Length; sha256 = Get-ReleaseHash $destination }
 }
 $manifest = Join-Path $evidence 'release-manifest.json'
 Write-ReleaseJson $manifest ([ordered]@{
-    schemaVersion = 1; packageId = $product; version = $version; tag = "v$version"; channel = $channel
+    schemaVersion = 2; packageId = $product; version = $version; tag = "v$version"; channel = $channel
     runtimeIdentifier = $runtimeIdentifier; commitSha = $CommitSha
-    notesSha256 = Get-ReleaseHash (Join-Path $evidence 'release-notes.md'); files = $records.ToArray()
+    notesSha256 = Get-ReleaseHash (Join-Path $evidence 'release-notes.md')
+    reports = @($reports); files = $records.ToArray()
 })
 
 [pscustomobject][ordered]@{

@@ -86,8 +86,8 @@ function category(ctx: AnalysisContext, literal: ts.StringLiteralLike): Category
 function candidates(ctx: AnalysisContext, kind: Category): readonly Resource[] {
   if (kind === "tag") return ctx.facts.tags;
   if (kind === "screen") return ctx.facts.screens;
-  if (kind === "module") return [...ctx.modules.values()].filter(m => m.path !== ctx.input.path)
-    .map(m => ({ name: m.name, owner: m.path, type: m.draftId ? "Unapplied module" : "Module" }));
+  if (kind === "module") return [...ctx.modules].filter(([file]) => file !== ctx.fileName)
+    .map(([, m]) => ({ name: m.name, owner: m.path, type: m.draftId ? "Unapplied module" : "Module" }));
   const screens = ctx.facts.screens.filter(s => s.name === ctx.binding.screen || s.owner === ctx.input.path);
   return screens.length === 1 ? screens[0]?.members ?? [] : [];
 }

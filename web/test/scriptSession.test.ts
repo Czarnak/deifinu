@@ -145,6 +145,7 @@ class WorkerFixture {
 function fixture(options: { decisions?: Map<string, ScriptTrustDecision>; desktopProduced?: boolean;
   policy?: boolean; hash?: string | null; realHash?: boolean; now?: () => number; holdFirstLoad?: boolean;
   scriptCatalog?: ScriptCatalog;
+  observeMirror?: (mirror: ScriptTagMirror) => void;
   tagTables?: readonly BundleTagTable[]; report?: (invocation: ScriptInvocation) => ScriptInvocationReport;
   applyUiEffects?: (origin: ScriptUiOrigin, effects: readonly ScriptUiEffect[]) => readonly ScriptUiProblem[] | void } = {}) {
   const decisions = options.decisions ?? new Map<string, ScriptTrustDecision>();
@@ -163,6 +164,18 @@ function fixture(options: { decisions?: Map<string, ScriptTrustDecision>; deskto
     ...(options.applyUiEffects && { applyUiEffects: options.applyUiEffects }),
     createWorker(observers) {
       const worker = new WorkerFixture(observers, workers.length === 0 && options.holdFirstLoad === true, options.report);
+      if (options.observeMirror) {
+        let mirror: ScriptTagMirror;
+        worker.initialize.mockImplementation((snapshot) => {
+          mirror = new ScriptTagMirror(snapshot);
+          options.observeMirror?.(mirror);
+          return Promise.resolve();
+        });
+        worker.synchronize.mockImplementation((delta) => {
+          mirror.synchronize(delta);
+          return Promise.resolve();
+        });
+      }
       workers.push(worker);
       return worker;
     },
@@ -322,6 +335,147 @@ describe("script dynamization scheduling", () => {
     }
   });
 
+  function readReplayState(mirror: ScriptTagMirror) {
+    const context = createScriptRuntime({ store: mirror.store, timestampOf: mirror.timestampOf,
+      commitWrites: mirror.commitWrites }).createContext("screen");
+    const observed = context.run({ scope: "", startTime: mirror.startTime }, () => {
+      const { Tags, HMIRuntime } = context.globals;
+      const read = (path: string) => {
+        const sample = Tags(path);
+        const value = sample.Read();
+        return [value, Number(sample.TimeStamp)];
+      };
+      return { bit: read("Bit"), other: read("OtherBit"), omitted: read("Untouched"),
+        language: read("@CurrentLanguage"), user: read("@UserName"), role: HMIRuntime.UserManagement.HasUserRole("Stop") };
+    });
+    if (!observed.ok) throw observed.error;
+    return observed;
+  }
+
+  it("replays the same mounted A/B schedule, reads and cyclic deadlines after a prior run", async () => {
+    async function replay(reuse: boolean) {
+      vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      let mirror: ScriptTagMirror;
+      const trace: { name: string; time: number; data: ScriptInvocation["triggerData"]; reads: unknown }[] = [];
+      const user = { name: "Operator", roles: ["Start"] };
+      const { session, store, workers } = fixture({
+        desktopProduced: true,
+        tagTables: triggerTables,
+        scriptCatalog: triggerCatalog([
+          ["A", { kind: "tag", tags: ["Bit", "Untouched"] }],
+          ["B", { kind: "tag", tags: ["OtherBit"] }],
+          ["Clock", { kind: "cyclic", cycle: "T100ms" }],
+        ]),
+        observeMirror: (active) => { mirror = active; },
+        report: ({ exportName, triggerData }) => {
+          const observed = readReplayState(mirror);
+          trace.push({ name: exportName, time: performance.now(), data: triggerData, reads: observed.value });
+          return completed(undefined, observed.effects.reads);
+        },
+      });
+      const flush = () => vi.advanceTimersByTimeAsync(0);
+      try {
+        if (reuse) {
+          // Leave A at the back of the round-robin queue and a timestamp
+          // behind for a tag omitted from both replays.
+          const omitted = { scope: "", path: "Untouched" };
+          store.write(omitted, true);
+          store.reset(omitted);
+          store.applyScenario("", { Bit: true });
+          session.resetFromStore();
+          await session.requestRun();
+          await flush();
+          expect(workers[0]?.invocations()).toEqual(["Loaded", "A"]);
+          trace.length = 0;
+        }
+        await vi.advanceTimersByTimeAsync(50);
+        store.setLanguage("pl-PL");
+        expect(store.applyScenario("", { Bit: false, OtherBit: false }, [], [], user)).toEqual({ ok: true });
+        session.resetFromStore();
+        if (!reuse) await session.requestRun();
+        await flush();
+        const worker = workers.at(-1)!;
+        expect(worker.initialize).toHaveBeenCalledOnce();
+        expect(worker.invocations()).toEqual(["Loaded", "A", "B"]);
+        expect(trace[1]).toMatchObject({
+          time: 50, data: [
+            { name: "Bit", changed: false, value: false, timeStamp: 1_050 },
+            { name: "Untouched", changed: false, value: false, timeStamp: 1_050 },
+          ],
+          reads: { bit: [false, 1_050], other: [false, 1_050], omitted: [false, 1_050],
+            language: [1045, 1_050], user: ["Operator", 1_050], role: false },
+        });
+
+        // A requeues while it runs, but B must receive its turn first.
+        await vi.advanceTimersByTimeAsync(10);
+        worker.delay = "A";
+        store.write(tag, true);
+        await flush();
+        expect(worker.pending?.origin.exportName).toBe("A");
+        store.write(tag, false);
+        store.write(otherTag, true);
+        worker.delay = undefined;
+        worker.finish(result());
+        await flush();
+        expect(worker.invocations().slice(-3)).toEqual(["A", "B", "A"]);
+        expect(trace.at(-1)?.data?.[0]).toEqual({ name: "Bit", changed: true, value: false, timeStamp: 1_060 });
+
+        // A same-value write must not move one clock without the other or
+        // retrigger A. Its next invocation reads the unchanged Bit as a peer.
+        const beforeRepeat = trace.length;
+        await vi.advanceTimersByTimeAsync(5);
+        store.write(tag, false);
+        await flush();
+        expect(trace).toHaveLength(beforeRepeat);
+        await vi.advanceTimersByTimeAsync(5);
+        store.write({ scope: "", path: "Untouched" }, true);
+        await flush();
+        expect(trace.at(-1)).toMatchObject({
+          name: "A", data: [
+            { name: "Bit", changed: false, value: false, timeStamp: 1_060 },
+            { name: "Untouched", changed: true, value: true, timeStamp: 1_070 },
+          ],
+          reads: { bit: [false, 1_060], omitted: [true, 1_070] },
+        });
+        await vi.advanceTimersByTimeAsync(79);
+        expect(worker.invocations()).not.toContain("Clock");
+        await vi.advanceTimersByTimeAsync(1);
+        expect(trace.at(-1)).toMatchObject({ name: "Clock", time: 150 });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(trace.at(-1)).toMatchObject({ name: "Clock", time: 250 });
+
+        // Repeat a fixed stream of writes and per-leaf resets in both runs.
+        // The extra worker starts with a snapshot between two cyclic ticks.
+        let seed = 12;
+        for (let step = 0; step < 16; step++) {
+          seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+          await vi.advanceTimersByTimeAsync(5);
+          const target = seed & 1 ? tag : otherTag;
+          if (seed % 5 === 0) store.reset(target);
+          else expect(store.write(target, (seed & 16) !== 0)).toEqual({ ok: true });
+          if (step === 7) session.resetFromStore();
+          await flush();
+        }
+        expect(workers.at(-1)).not.toBe(worker);
+        expect(workers.at(-1)?.initialize).toHaveBeenCalledOnce();
+        store.reset();
+        session.resetFromStore();
+        await flush();
+        expect(workers.at(-1)?.invocations()).toEqual(["Loaded"]);
+        expect(trace.at(-1)?.reads).toMatchObject({ bit: [false, 1_330], other: [false, 1_330],
+          language: [1045, 1_330], user: ["", 1_330], role: true });
+        expect(session.getSnapshot().problems).toEqual([]);
+        return trace;
+      } finally {
+        session.disconnect();
+        vi.useRealTimers();
+      }
+    }
+
+    const cold = await replay(false);
+    expect(await replay(true)).toEqual(cold);
+  });
+
   it("coalesces Inspect changes and reports scenario values as load data", async () => {
     const { session, store, workers } = fixture({
       desktopProduced: true, tagTables: triggerTables, now: () => 100,
@@ -352,6 +506,36 @@ describe("script dynamization scheduling", () => {
       const dataset = workers[1]?.invokeScript.mock.calls[1]?.[0].triggerData;
       expect(dataset?.map(({ name, value, changed }) => [name, value, changed])).toEqual([
         ["Bit", true, false], ["OtherBit", false, false], ["Untouched", false, false],
+      ]);
+    } finally {
+      session.disconnect();
+    }
+  });
+
+  it("keeps an omitted Bool dormant after prior edits without admitting stale writes", async () => {
+    const { session, store, workers } = fixture({ desktopProduced: true,
+      scriptCatalog: triggerCatalog([["OnBit", { kind: "tag", tags: ["Bit"] }]]) });
+    try {
+      await enter(session);
+      expect(store.write(tag, true).ok).toBe(true);
+      await vi.waitFor(() => expect(workers[0]?.invocations()).toEqual(["Loaded", "OnBit"]));
+      expect(store.applyScenario("", {}).ok).toBe(true);
+      session.resetFromStore();
+      const current = workers[1]!;
+      await vi.waitFor(() => expect(current.invocations()).toEqual(["Loaded"]));
+      current.delay = "Down";
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(current.pending).toBeDefined());
+      current.finish(result([{ path: tag.path, ref: tag, previousValue: true, value: true }]));
+      await vi.waitFor(() => expect(current.synchronize).toHaveBeenCalledOnce());
+      expect(store.read(tag)?.value).toBe(false);
+      expect(workers).toHaveLength(2);
+      expect(session.getSnapshot().problems).toEqual([]);
+      expect(store.applyScenario("", { Bit: false }).ok).toBe(true);
+      session.resetFromStore();
+      await vi.waitFor(() => expect(workers[2]?.invocations()).toEqual(["Loaded", "OnBit"]));
+      expect(workers[2]?.invokeScript.mock.calls[1]?.[0].triggerData).toMatchObject([
+        { name: "Bit", value: false, changed: false },
       ]);
     } finally {
       session.disconnect();
@@ -952,6 +1136,37 @@ describe("script session lifetime", () => {
     }));
     expect(worker.synchronize.mock.invocationCallOrder[0]).toBeLessThan(worker.invokeScript.mock.invocationCallOrder[0]!);
     session.disconnect();
+  });
+
+  it("discards queued work and late effects from a failed mirror before loading a fresh snapshot", async () => {
+    const { session, workers, store } = fixture({ desktopProduced: true });
+    try {
+      await enter(session);
+      const old = workers[0]!;
+      await vi.waitFor(() => expect(old.invocations()).toEqual(["Loaded"]));
+      const mirror = new ScriptTagMirror(old.initialize.mock.calls[0]![0]);
+      old.synchronize.mockImplementationOnce((update) => {
+        mirror.synchronize({ ...update, values: [
+          ...update.values ?? [], { ref: { scope: "", path: "Missing" }, value: true, timestamp: 100 },
+        ] });
+        return Promise.resolve();
+      });
+      store.write(tag, true);
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(workers[1]?.invocations()).toEqual(["Loaded"]));
+      expect(old.terminate).toHaveBeenCalledOnce();
+      expect(old.invocations()).toEqual(["Loaded"]);
+      expect(() => mirror.startTime).toThrow("full resynchronization");
+      const timer = old.origin(old.invokeScript.mock.calls[0]![0], "timer");
+      old.observers.onBegin?.(timer);
+      old.observers.onBackgroundReport?.(timer, result([{ path: "Bit", ref: tag, previousValue: true, value: false }]));
+      expect(store.read(tag)?.value).toBe(true);
+      const current = workers[1]!;
+      expect(current.initialize.mock.invocationCallOrder[0]).toBeLessThan(current.invokeScript.mock.invocationCallOrder[0]!);
+      expect(new ScriptTagMirror(current.initialize.mock.calls[0]![0]).store.read(tag)?.value).toBe(true);
+    } finally {
+      session.disconnect();
+    }
   });
 
   it("uses fresh scene contexts after reset and does not apply old or cross-scope reports", async () => {

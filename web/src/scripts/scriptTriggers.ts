@@ -32,7 +32,9 @@ interface Schedule {
 }
 
 export class ScriptTriggerScheduler {
+  // Keep the mounted order stable while rotating service within a run.
   readonly #schedules = new Map<ScriptTriggerTarget, Schedule>();
+  #rotation = new Set<ScriptTriggerTarget>();
   #running = false;
   #timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -45,6 +47,7 @@ export class ScriptTriggerScheduler {
       const period = trigger.kind === "cyclic" ? scriptCycleMilliseconds(trigger.cycle) : undefined;
       const tags = trigger.kind === "tag" ? trigger.tags : trigger.kind === "automatic" ? trigger.staticTags ?? [] : [];
       const staticDependencies = new Set(tags.map((path) => tagRefKey(this.store.resolve({ scope: target.scope, path }))));
+      this.#rotation.add(target);
       this.#schedules.set(target, {
         pending: this.#startsPending(target), changed: new Set(), staticDependencies,
         dependencies: new Set(staticDependencies),
@@ -57,13 +60,16 @@ export class ScriptTriggerScheduler {
 
   removeInstance(instanceKey: string): void {
     for (const target of this.#schedules.keys()) {
-      if (target.instanceKey === instanceKey) this.#schedules.delete(target);
+      if (target.instanceKey !== instanceKey) continue;
+      this.#schedules.delete(target);
+      this.#rotation.delete(target);
     }
     this.#arm();
   }
 
   reset(): void {
     const now = performance.now();
+    this.#rotation = new Set(this.#schedules.keys());
     for (const [target, schedule] of this.#schedules) {
       if (target.definition.trigger.kind === "automatic") schedule.dependencies = new Set(schedule.staticDependencies);
       schedule.pending = this.#startsPending(target);
@@ -93,8 +99,8 @@ export class ScriptTriggerScheduler {
 
   next(): ScriptTriggerTarget | undefined {
     if (!this.#running) return undefined;
-    for (const [target, schedule] of this.#schedules) {
-      if (schedule.pending) return target;
+    for (const target of this.#rotation) {
+      if (this.#schedules.get(target)?.pending) return target;
     }
     return undefined;
   }
@@ -115,14 +121,14 @@ export class ScriptTriggerScheduler {
       const sample = this.store.read(ref);
       return {
         name, value: sample?.value, changed: schedule.changed.has(tagRefKey(sample?.ref ?? this.store.resolve(ref))),
-        timeStamp: sample && (this.store.tagTimestamp(ref) ?? startTime),
+        timeStamp: sample && this.store.scriptTimestamp(ref, startTime),
       };
     }) : undefined;
     this.discard(target);
     schedule.inFlightChanges = trigger.kind === "automatic" ? new Set() : undefined;
     // Rotate served entries so a fast recurring trigger cannot starve the rest.
-    this.#schedules.delete(target);
-    this.#schedules.set(target, schedule);
+    this.#rotation.delete(target);
+    this.#rotation.add(target);
     return data;
   }
 
@@ -186,12 +192,7 @@ export class ScriptTriggerScheduler {
 
   #startsPending({ definition: { trigger }, scope }: ScriptTriggerTarget): boolean {
     if (trigger.kind === "automatic") return true;
-    return trigger.kind === "tag" && trigger.tags.some((path) => {
-      const ref = { scope, path };
-      // Unified Runtime evaluates a configured start of 0 on entry. A write of
-      // the type default likewise supplies a value, even without a value change.
-      return this.store.read(ref)?.source === "start" || this.store.tagTimestamp(ref) !== undefined;
-    });
+    return trigger.kind === "tag" && trigger.tags.some((path) => this.store.isTriggerReady({ scope, path }));
   }
 
   #arm(): void {

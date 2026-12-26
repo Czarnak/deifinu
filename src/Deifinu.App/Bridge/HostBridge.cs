@@ -21,7 +21,7 @@ internal enum HostRestartBlocker
 }
 
 /// <summary>Answers the web messages of the UI. Same envelope as the worker protocol.</summary>
-public sealed class HostBridge(
+public sealed partial class HostBridge(
     string appVersion,
     Func<DoctorResult> runDoctor,
     Func<string?>? pickVciWorkspace = null,
@@ -122,14 +122,16 @@ public sealed class HostBridge(
     /// Returns the response JSON, or null when the message does not come from the app origin and is
     /// ignored.
     /// </summary>
-    public string? Handle(string source, string messageJson)
+    public string? Handle(string source, string messageJson) => Handle(source, messageJson, null);
+
+    private string? Handle(string source, string messageJson, WebDelivery? delivery)
     {
         if (!AppOrigin.IsAppUri(source))
         {
             return null;
         }
 
-        var response = Respond(messageJson);
+        var response = Respond(messageJson, delivery);
         if (!response.Ok)
         {
             log?.Write(LocalLogEvent.BridgeRequestFailed);
@@ -137,7 +139,7 @@ public sealed class HostBridge(
         return ProtocolJson.SerializeLine(response);
     }
 
-    private RpcResponse Respond(string messageJson)
+    private RpcResponse Respond(string messageJson, WebDelivery? delivery)
     {
         RpcRequest request;
         try
@@ -150,7 +152,7 @@ public sealed class HostBridge(
             return RpcResponse.Failure(id, exception.Code, exception.Message);
         }
 
-        var response = Dispatch(request);
+        var response = Dispatch(request, delivery);
         if (!response.Ok && !DiagnosticsBridge.IsDiagnosticsMethod(request.Method))
         {
             diagnostics?.RememberFailure(response.Error?.Code);
@@ -159,14 +161,20 @@ public sealed class HostBridge(
         return response;
     }
 
-    private RpcResponse Dispatch(RpcRequest request)
+    private RpcResponse Dispatch(RpcRequest request, WebDelivery? delivery)
     {
         var changesWorkspace = ChangesWorkspace(request.Method);
         var tiaRequest = request.Method.StartsWith("host.tia.", StringComparison.Ordinal);
         var liveRequest = tiaRequest && request.Method != HostMethods.TiaStatus;
+        var protect = request.Method is HostMethods.TiaCompile or EditorProjectBridge.ReviewDirectImportMethod;
+        // A rejected command can also lose its reply. Preserve recovery guidance without
+        // acquiring a reservation for a rejected command or a cancellable read.
+        if (delivery is not null && (protect || request.Method == HostMethods.TiaRead))
+            delivery.Method = request.Method;
         lock (_workspaceGate)
         {
-            if (_disposed)
+            if (_disposed || _closeReserved || delivery is not null &&
+                (delivery.Document != _document || protect && delivery.Navigating))
             {
                 return RpcResponse.Failure(
                     request.Id,
@@ -181,6 +189,10 @@ public sealed class HostBridge(
                     HostErrorCodes.WorkspaceBusy,
                     DesktopText.Get("DesktopRestartReserved")
                 );
+            }
+            if (request.Method == ResultDisplayedMethod)
+            {
+                return ConfirmDisplay(request);
             }
             if (request.Method == EditorDirtyMethod && _editor is not null)
             {
@@ -206,7 +218,7 @@ public sealed class HostBridge(
                     )
                 );
             }
-            if (changesWorkspace && _workspaceBusy)
+            if (changesWorkspace && _workspaceBusy || protect && _pendingLive is not null)
             {
                 return RpcResponse.Failure(
                     request.Id,
@@ -217,6 +229,12 @@ public sealed class HostBridge(
             if (liveRequest && _tiaReadiness is not null)
             {
                 return TiaReadinessBusy(request);
+            }
+            if (protect)
+            {
+                _pendingLive = delivery ?? new WebDelivery(_document);
+                _pendingLive.Method = request.Method;
+                _pendingLive.Id = request.Id;
             }
             if (changesWorkspace)
             {
@@ -313,6 +331,10 @@ public sealed class HostBridge(
         {
             lock (_workspaceGate)
             {
+                if (protect && delivery is null)
+                {
+                    _pendingLive = null;
+                }
                 if (changesWorkspace)
                 {
                     _workspaceBusy = false;
@@ -501,7 +523,7 @@ public sealed class HostBridge(
         TiaLiveBridge? tia;
         lock (_workspaceGate)
         {
-            if (_disposed)
+            if (_disposed || _closeReserved)
             {
                 return (null, HostRestartBlocker.HostClosed);
             }
@@ -509,7 +531,7 @@ public sealed class HostBridge(
             {
                 return (null, HostRestartBlocker.RestartInProgress);
             }
-            if (_activeTiaRequests > 0 || _tiaReadiness is not null)
+            if (_activeTiaRequests > 0 || _tiaReadiness is not null || _pendingLive is not null)
             {
                 return (null, HostRestartBlocker.TiaOperation);
             }

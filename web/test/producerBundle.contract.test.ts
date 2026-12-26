@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { entriesFromFileList, readBundle, type BundleEntry, type OpenedBundle } from "../src/bundle";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
+import { normalizeBundle } from "../src/render/normalize";
+import { buildViewScene } from "../src/render/view";
 import type { HostTransport } from "../src/transport";
 import { buildVciSession } from "../src/transport/vciSession";
 
@@ -398,6 +400,65 @@ it.skipIf(skipProducer)("opens a compiled selection without graphics or lists", 
   });
 }, 35_000);
 
+async function verifyGraphicIdentity() {
+  await withCompiledFixture(async ({ root, saved, useScreen, cliArgs, bundle }) => {
+    const identity = join(compiledFixture, "graphic-identity");
+    await useScreen("graphic-identity/Overview.screen.hmi.yml");
+    await cp(join(identity, "ChromIdentification.rdf"), join(saved, "general/ChromIdentification.rdf"));
+    await cp(join(identity, "excluded.rdf"), join(saved, imageLibrary));
+    for (const archive of [false, true]) {
+      const output = join(root, archive ? "excluded.deifinu" : "excluded");
+      const result = spawnSync("dotnet", [...cliArgs(output, archive), "--json"], { encoding: "utf8", timeout: 15_000 });
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        code: "compiled-dependencies-incomplete",
+        diagnostics: [{ code: "required-graphic" }],
+      });
+      expect(result.stderr).toContain("GraphicCollection.graphic-7");
+      await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+
+    const sourcePath = join(root, "workspace", screenPath);
+    const source = await readFile(sourcePath, "utf8");
+    await writeFile(sourcePath, source.replace("GraphicCollection.graphic-7", "GraphicCollection.graphic-11"));
+    const unrelated = await bundle(join(root, "neighbor-only"), false);
+    expect(unrelated.graphics?.diagnostics).toContainEqual(expect.objectContaining({
+      code: "unsupported-graphic", name: "graphic-7", id: 9,
+    }));
+    const neighbor = normalizeBundle(unrelated);
+    const view = buildViewScene(neighbor.screens[0]!, neighbor, unrelated.entries);
+    expect(view.visibleImages).toEqual(new Set(["graphics/graphic-11.svg"]));
+
+    await writeFile(sourcePath, source);
+    await cp(join(identity, "available.rdf"), join(saved, imageLibrary));
+    const expected = new Map([
+      ["graphics/graphic-7.svg", "3f339bad841ab18610c57b1c0fc8d65b8fe417587709cf416ae96d2f9e7de7b6"],
+      ["graphics/graphic-11.svg", "65f42970c36cc1f1f942cefbae490e03886ba073d9f49aab48454b32d46d465d"],
+    ]);
+    for (const archive of [false, true]) {
+      const compiled = await bundle(join(root, archive ? "available.deifinu" : "available"), archive);
+      // Combine the requested screen with the excluded index from the neighbor-only export.
+      const partial = normalizeBundle({ ...unrelated, screens: compiled.screens });
+      const preview = buildViewScene(partial.screens[0]!, partial, unrelated.entries);
+      const gap = preview.issues.find(({ code }) => code === "missing-graphic");
+      expect(gap?.message).toContain("GraphicCollection.graphic-7");
+      expect(preview.visibleImages).toEqual(new Set(["graphics/graphic-11.svg"]));
+      expect(preview.images.has("graphics/graphic-7.png")).toBe(false);
+
+      const model = normalizeBundle(compiled);
+      const scene = buildViewScene(model.screens[0]!, model, compiled.entries);
+      expect(scene.visibleImages).toEqual(new Set(expected.keys()));
+      for (const path of scene.visibleImages) {
+        const request = scene.images.get(path);
+        if (!request?.readBytes) throw new Error(`Missing requested image ${path}`);
+        expect(request.path).toBe(path);
+        expect(createHash("sha256").update(await request.readBytes()).digest("hex")).toBe(expected.get(path));
+      }
+    }
+  });
+}
+
 it.skipIf(skipProducer)("rejects a missing required compiled image for folder and ZIP", async () => {
   await withCompiledFixture(async ({ root, saved, cliArgs, bundle }) => {
     const archive = join(root, "protected.deifinu");
@@ -424,7 +485,8 @@ it.skipIf(skipProducer)("rejects a missing required compiled image for folder an
     expect(spawnSync("dotnet", cliArgs(archive, true), { timeout: 15_000 }).status).toBe(1);
     expect(await readFile(archive)).toEqual(priorArchive);
   });
-}, 35_000);
+  await verifyGraphicIdentity();
+}, 60_000);
 
 it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in folder and ZIP", async () => {
   await withCompiledFixture(async ({ root, saved, useScreen, cliArgs, run, open }) => {

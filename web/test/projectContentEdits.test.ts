@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planProjectInternalTagEdit } from "../src/editor/projectContentEdits";
+import { planProjectGlobalScriptEdit, planProjectInternalTagEdit } from "../src/editor/projectContentEdits";
 import { memoryEntries } from "./helpers";
 
 const table = "source/PC/Runtime/HMI tags/Test.hmi.yml";
@@ -14,6 +14,23 @@ const fixture = memoryEntries({
   ".editor/project.json": JSON.stringify({ version: 1, baseline: [{ path: table, hash: "captured" }] }),
   [table]: source,
   [baseline]: source + "        InitialValue: True\n",
+});
+
+it("rechecks a pending Create against newly occupied files and incomplete declarations", async () => {
+  const directory = "source/A/Scripts";
+  const create = { op: "createGlobalScript", directory, name: "Tools", source: "export function run() {}" } as const;
+  expect((await planProjectGlobalScriptEdit(fixture, create)).edits).toHaveLength(3);
+  for (const [file, text] of [
+    ["tools.hmi.YML", "ScriptModules: ["], ["TOOLS.hmi.js", "broken("],
+    ["Area/Core.HMI.YML", "ScriptModules:\n  tools: {}"],
+  ] as const) {
+    const path = directory + "/" + file;
+    const occupied = memoryEntries({
+      "bundle.json": JSON.stringify({ contents: { resources: [path], sources: [] } }),
+      ".editor/project.json": JSON.stringify({ baseline: [] }), [path]: text,
+    });
+    await expect(planProjectGlobalScriptEdit(occupied, create)).rejects.toThrow("already occupies");
+  }
 });
 
 describe("project tag table editing", () => {

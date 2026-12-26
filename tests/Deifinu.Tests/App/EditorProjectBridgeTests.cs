@@ -19,6 +19,27 @@ public sealed class EditorProjectBridgeTests : IDisposable
     private string Project => Path.Combine(_root.FullName, "Draft.deifinu");
 
     [Fact]
+    public async Task CloseRechecksReceiptOrderedChangesAfterThePrompt()
+    {
+        using var host = Host();
+        var clean = host.EditorChanges;
+        var dirty = ProtocolJson.SerializeLine(
+            RpcRequest.Create("dirty", HostBridge.EditorDirtyMethod, new { dirty = true })
+        );
+        var receipt = host.HandleWebMessageAsync(Source, dirty, _ => true, Assert.Fail);
+        Assert.True(host.EditorChanges.Applied);
+        Assert.Equal(HostRestartBlocker.EditorUnsaved, host.TryReserveClose(clean));
+        var reviewed = host.EditorChanges;
+        Assert.True(Call(host, HostBridge.EditorDirtyMethod, new { drafts = new[] { "New script" } }).Ok);
+        Assert.Equal(HostRestartBlocker.EditorUnsaved, host.TryReserveClose(reviewed));
+        Assert.Equal(HostRestartBlocker.EditorUnsaved, host.TryNavigate(1));
+        Assert.Equal(HostRestartBlocker.None, host.TryReserveClose(host.EditorChanges));
+        Assert.Equal(HostRestartBlocker.HostClosed, (await host.TryReserveRestartAsync(default)).Blocker);
+        Assert.False(Call(host, HostBridge.EditorDirtyMethod, new { dirty = false }).Ok);
+        await receipt;
+    }
+
+    [Fact]
     public async Task UnsavedEditBlocksUpdateRestartAndAnActiveRestartRejectsNewEdits()
     {
         using var host = Host();
@@ -44,6 +65,8 @@ public sealed class EditorProjectBridgeTests : IDisposable
         using var reservation = allowed.Reservation;
         Assert.NotNull(reservation);
         Assert.Equal(HostRestartBlocker.None, allowed.Blocker);
+        Assert.Equal(HostRestartBlocker.RestartInProgress, host.TryReserveClose(host.EditorChanges));
+        Assert.Equal(HostRestartBlocker.RestartInProgress, host.TryNavigate(1));
         Assert.False(Call(host, method, new { dirty = true }).Ok);
         Assert.False(host.HasUnsavedEditorChanges);
     }

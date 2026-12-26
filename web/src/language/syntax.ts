@@ -13,6 +13,7 @@ import type { Problem } from "./contracts";
 export interface SyntaxInput {
   kind: "event" | "property" | "new" | "global";
   path: string;
+  draftId?: string;
   text: string;
   original: string;
   retained?: string;

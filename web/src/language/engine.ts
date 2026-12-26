@@ -30,11 +30,7 @@ function checked(text: string) {
   return source + text.slice(from);
 }
 
-export function overlayProject(project: ProjectFacts, drafts: readonly ModuleFact[]): ProjectFacts {
-  if (!drafts.length || !project.device) return project;
-  const paths = new Set(drafts.filter(d => d.path === d.draftId).map(d => d.path));
-  return { ...project, modules: [...project.modules.filter(m => !paths.has(m.path)), ...drafts] };
-}
+export { overlayProject } from "./moduleOverlay";
 
 function withItem(document: ProspectiveDocument, binding: BindingContext, input: SyntaxInput): ProspectiveDocument {
   if (!document.handler || !binding.itemType) return document;
@@ -154,8 +150,9 @@ export class LanguageEngine {
     }
     // Keep an editor switch from renumbering every file and evicting the whole TS program.
     // Unnamed or colliding new drafts still need their own isolated editing scope.
+    const identity = input.kind === "new" ? input.draftId : input.path;
     const active = globals && facts.modules.find(m => m.path === input.path &&
-      counts.get(m.name.toLowerCase()) === 1 && (input.kind === "global" || m.draftId !== undefined));
+      counts.get(m.name.toLowerCase()) === 1 && (m.draftId ?? m.path) === identity);
     const fileName = active ? this.moduleFile(active.path) : "/active.js";
     if (active) this.files.delete("/active.js");
     this.update(fileName, checked(document.source));

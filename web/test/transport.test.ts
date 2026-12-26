@@ -8,6 +8,7 @@ import {
   type WebViewMessageEvent,
 } from "../src/transport";
 import { buildVciSession } from "../src/transport/vciSession";
+import { compileInTia } from "../src/transport/tiaLive";
 
 /** Minimal stand-in for window.chrome.webview. */
 class FakeWebView implements WebViewLike {
@@ -273,6 +274,28 @@ describe("WebView2Transport", () => {
     webview.emit({ id: "req-3", ok: true, result: { content: "AP+J" } });
     await expect(json).resolves.toBe("{}");
     await expect(bytes).resolves.toEqual(Uint8Array.of(0, 255, 137));
+  });
+
+  it("never replays a pending compile or delivers its late result to a replacement viewer", async () => {
+    const progress = vi.fn();
+    const compile = compileInTia(transport, "old", "Panel_A", true, progress);
+    transport.dispose();
+    await expect(compile).rejects.toMatchObject({ code: "disposed" });
+    const replacement = new WebView2Transport(webview, { createId: () => "new" });
+    try {
+      const current = replacement.request("host.tia.status");
+      webview.emit({ id: "old", progress: { done: 1 } });
+      webview.emit({ id: "old", ok: true, result: { saved: true } });
+      webview.emit({ id: "new", ok: true, result: { attachment: "lost" } });
+      await expect(current).resolves.toEqual({ attachment: "lost" });
+      expect(progress).not.toHaveBeenCalled();
+      expect(webview.posted).toEqual([
+        { id: "old", method: "host.tia.compile", params: { device: "Panel_A", save: true } },
+        { id: "new", method: "host.tia.status", params: null },
+      ]);
+    } finally {
+      replacement.dispose();
+    }
   });
 
   it("dispose rejects pending requests, removes the listener and refuses new requests", async () => {
