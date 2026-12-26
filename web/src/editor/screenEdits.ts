@@ -5,7 +5,8 @@ import type { FaceplateInterfaceBinding } from "./faceplateInterfaceEdits";
 import { isResourceReference, validResourceReference } from "./importDiagnostics";
 import type { ClipboardTagReference } from "./itemClipboard";
 import type { SeriesPreviewRow } from "./itemSeries";
-import { applyObjectOperation, isObjectOperation, isObjectOperationName, type ObjectEditOperation } from "./objectEdits";
+import { geometryChange, isGeometryField, isGeometryInteger, readGeometryNumber, usesCenter } from "./itemGeometryEdits";
+import { applyObjectOperation, editableGroupChild, isObjectOperation, isObjectOperationName, type ObjectEditOperation } from "./objectEdits";
 import { SourcePatches, sourceDocument, type EditValue } from "./sourcePatches";
 import { reject, StructuralEditError, StructuralYaml } from "./structuralYaml";
 
@@ -67,9 +68,6 @@ const editableTypes = new Set([
   "HmiCircularArc", "HmiEllipticalArc", "HmiCircleSegment", "HmiEllipseSegment", "HmiTextItem",
   "HmiTextBox", "HmiIOField", "HmiSymbolicIOField", "HmiButton", "HmiGraphicView", "HmiFaceplateContainer",
   "HmiGroup", "HmiScreenWindow",
-]);
-const centeredTypes = new Set([
-  "HmiCircle", "HmiEllipse", "HmiCircularArc", "HmiEllipticalArc", "HmiCircleSegment", "HmiEllipseSegment",
 ]);
 
 function parseSource(source: string): ScreenDocument | undefined {
@@ -183,7 +181,7 @@ function editScalars(files: ScreenSourceFiles, screenName: string, operations: r
         : { code: "item_not_found", message: "No object with this name exists in the requested screen or layer." };
       return fail(error, operation.item);
     }
-    const item = matching[0]!.item;
+    const { item, depth } = matching[0]!;
     const type = String(item.get("ObjectType"));
     const toggleBinding = operation.op === "bindTag" && type === "HmiToggleSwitch" && operation.property === "IsAlternateState";
     if (!editableTypes.has(type) && !toggleBinding) {
@@ -191,11 +189,26 @@ function editScalars(files: ScreenSourceFiles, screenName: string, operations: r
     }
 
     let error: EditError | undefined;
+    if (operation.op === "moveItem" || (operation.op === "setProperty" && isGeometryField(operation.property))) {
+      const children = type === "HmiGroup" ? mapValue(item.get("Items", true)) : undefined;
+      if (depth > 1 || children?.items.some(({ value }) => !isMap(value) || !editableGroupChild(String(value.get("ObjectType"))))) {
+        return fail({ code: "locked_item", message: "A group contains an unsupported object or a nested group." }, operation.item);
+      }
+      try {
+        if (operation.op === "moveItem") {
+          if (operation.left !== undefined) error = moveAxis(edits, item, "Left", operation.left);
+          if (!error && operation.top !== undefined) error = moveAxis(edits, item, "Top", operation.top);
+        } else {
+          error = setScalar(edits, item, operation.property, operation.value);
+        }
+      } catch (issue) {
+        if (!(issue instanceof StructuralEditError)) throw issue;
+        return fail({ code: issue.code, message: issue.message, ...(issue.property && { property: issue.property }) }, operation.item);
+      }
+      if (error) return fail(error, operation.item);
+      continue;
+    }
     switch (operation.op) {
-      case "moveItem":
-        if (operation.left !== undefined) error = moveAxis(edits, item, "Left", operation.left);
-        if (!error && operation.top !== undefined) error = moveAxis(edits, item, "Top", operation.top);
-        break;
       case "setProperty":
         error = setProperty(edits, item, operation.property, operation.value);
         break;
@@ -275,8 +288,8 @@ function addScreenProperties(source: string, screen: YAMLMap, additions: AddedSc
   return layout.patch([{ start: offset, end: offset, text: fields + ", " }]);
 }
 
-function indexItems(screen: YAMLMap): Map<string, { layer: string; item: YAMLMap }[]> {
-  const index = new Map<string, { layer: string; item: YAMLMap }[]>();
+function indexItems(screen: YAMLMap) {
+  const index = new Map<string, { layer: string; item: YAMLMap; depth: number }[]>();
   const layers = mapValue(screen.get("Layers", true));
   if (!layers) return index;
   for (const pair of layers.items) {
@@ -284,16 +297,17 @@ function indexItems(screen: YAMLMap): Map<string, { layer: string; item: YAMLMap
     const layer = pair.key.value;
     const layerItems = mapValue(mapValue(pair.value)?.get("Items", true));
     if (!layerItems) continue;
-    const pending = [layerItems];
+    const pending = [{ items: layerItems, depth: 0 }];
     while (pending.length) {
-      for (const child of pending.pop()!.items) {
+      const { items, depth } = pending.pop()!;
+      for (const child of items.items) {
         if (!isScalar(child.key) || typeof child.key.value !== "string" || !isMap(child.value)) continue;
         const [name, item] = [child.key.value, child.value];
         const existing = index.get(name);
-        if (existing) existing.push({ layer, item });
-        else index.set(name, [{ layer, item }]);
+        if (existing) existing.push({ layer, item, depth });
+        else index.set(name, [{ layer, item, depth }]);
         const children = item.get("ObjectType") === "HmiGroup" ? mapValue(item.get("Items", true)) : undefined;
-        if (children) pending.push(children);
+        if (children) pending.push({ items: children, depth: depth + 1 });
       }
     }
   }
@@ -303,19 +317,26 @@ function indexItems(screen: YAMLMap): Map<string, { layer: string; item: YAMLMap
 function setScalar(edits: SourcePatches, item: YAMLMap, property: string, value: EditValue): EditError | undefined {
   const node = scalarValue(item, property);
   if (!node) return { code: "property_not_found", property, message: "This object has no editable scalar with this property key." };
+  if (isGeometryField(property)) {
+    const staged = (key: string) => readGeometryNumber(edits.value(scalarValue(item, key)));
+    if (!geometryChange(item, property, edits.value(node), value, staged)) return;
+  }
   return edits.replace(node, value) ? undefined
     : { code: "property_not_editable", property, message: "This property's YAML form cannot be edited in place." };
 }
 
 function moveAxis(edits: SourcePatches, item: YAMLMap, property: "Left" | "Top", position: number): EditError | undefined {
-  if (!centeredTypes.has(String(item.get("ObjectType"))) || (!item.has("CenterX") && !item.has("CenterY"))) {
+  if (!isGeometryInteger(position)) {
+    return { code: "invalid_geometry", property, message: "Supply an integer position in the supported coordinate range." };
+  }
+  if (!usesCenter(item, String(item.get("ObjectType")))) {
     return setScalar(edits, item, property, position);
   }
   // The arc and ellipse use the bounding box of the full ellipse in the screen projector.
   const axis = property === "Left" ? "X" : "Y";
   const rawRadius = edits.value(scalarValue(item, `Radius${axis}`) ?? scalarValue(item, "Radius"));
-  const radius = typeof rawRadius === "number" || typeof rawRadius === "string" ? Number(rawRadius) : NaN;
-  if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(position + radius)) {
+  const radius = readGeometryNumber(rawRadius);
+  if (!isGeometryInteger(radius) || radius <= 0) {
     return { code: "invalid_geometry", property, message: "The centered shape has no valid radius on this axis." };
   }
   return setScalar(edits, item, `Center${axis}`, position + radius);
