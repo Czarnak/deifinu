@@ -14,7 +14,7 @@ using YamlDotNet.RepresentationModel;
 
 namespace Deifinu.Tests.Cli;
 
-public sealed class CliEditorProjectTests : IDisposable
+public sealed partial class CliEditorProjectTests : IDisposable
 {
     private const string SourcePath = "Station/Panel/Screens/Test.screen.hmi.yml";
     private const string Source = """
