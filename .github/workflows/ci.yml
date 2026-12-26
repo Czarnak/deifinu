@@ -102,20 +102,8 @@ jobs:
       - name: Verify the native desktop producer contracts
         shell: pwsh
         run: |
-          $report = Join-Path $env:RUNNER_TEMP 'native-desktop-producer.trx'
           dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~NativeRdfDesktopContractTests' --logger 'trx;LogFileName=native-desktop-producer.trx' --results-directory $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          [xml]$results = Get-Content -LiteralPath $report -Raw
-          $passed = @($results.TestRun.Results.UnitTestResult | Where-Object outcome -eq 'Passed')
-          $expected = @(
-              'SharedBinaryFixtureProducesTheSameAssetsListsAndLinksInPreviewAndZip'
-              'ImageFreeSelectionExportsButAMissingRequiredImageKeepsTheCurrentViewer'
-          )
-          foreach ($case in $expected) {
-              if (@($passed | Where-Object { $_.testName.EndsWith(".NativeRdfDesktopContractTests.$case") }).Count -ne 1) {
-                  throw "The desktop producer contract did not pass exactly once for '$case'."
-              }
-          }
 
       - name: Validate compiled producer output against the web schemas
         working-directory: web
@@ -127,22 +115,13 @@ jobs:
           $report = Join-Path $env:RUNNER_TEMP 'producer-contract.json'
           npm test -- test/producerBundle.contract.test.ts --reporter=default --reporter=json "--outputFile=$report"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $results = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
-          $expected = @(
-              'opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts'
-              'opens compiled graphics and lists from a folder and ZIP'
-              'opens a genuine image-free compiled list selection'
-              'opens compiled graphics without lists'
-              'opens a compiled selection without graphics or lists'
-              'rejects a missing required compiled image for folder and ZIP'
-              'reopens compiled nested faceplates with exact links in folder and ZIP'
-          )
-          $passed = @($results.testResults.assertionResults | Where-Object status -eq 'passed' | ForEach-Object title)
-          foreach ($case in $expected) {
-              if (@($passed | Where-Object { $_ -ceq $case }).Count -ne 1) {
-                  throw "The producer contract did not pass exactly once for '$case'."
-              }
-          }
+
+      - name: Require each producer contract to pass exactly once
+        shell: pwsh
+        run: |
+          ./tests/contracts/Test-ProducerReports.ps1 `
+            -NativeReport (Join-Path $env:RUNNER_TEMP 'native-desktop-producer.trx') `
+            -WebReport (Join-Path $env:RUNNER_TEMP 'producer-contract.json')
 
       - name: Upload test results
         if: always()
