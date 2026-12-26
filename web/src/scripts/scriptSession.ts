@@ -151,6 +151,7 @@ interface AdmittedOwner {
 interface InvokeTask {
   readonly kind: "invoke";
   readonly emitter?: MountedInstance;
+  readonly triggerDepth?: number;
   readonly invocation: ScriptInvocation;
   readonly owner: InvocationOwner;
   readonly loaded?: MountedInstance;
@@ -250,7 +251,7 @@ export class ScriptSession {
   readonly #triggers: ScriptTriggerScheduler;
   readonly #retirements = new Map<MountedInstance, () => void>();
   #applyUiEffects: SessionOptions["applyUiEffects"];
-  #replayingTrigger: { readonly target: ScriptTriggerTarget; readonly depth: number; ownChange: boolean } | undefined;
+  #replayingTrigger: { readonly target: ScriptTriggerTarget | undefined; readonly depth: number; ownChange: boolean } | undefined;
   #replayingWorkerWrite = false;
   #mounts = new Map<string, MountedInstance>();
   #tasks: SessionTask[] = [];
@@ -754,7 +755,7 @@ export class ScriptSession {
     return grant;
   }
 
-  async #invoke(state: WorkerState, { invocation, owner, loaded, emitter }: InvokeTask): Promise<void> {
+  async #invoke(state: WorkerState, { invocation, owner, loaded, emitter, triggerDepth = 0 }: InvokeTask): Promise<void> {
     const { trigger } = owner;
     if (this.#snapshot.disabled.has(stoppedHandlerKey(invocation))) {
       if (loaded) loaded.loaded = true;
@@ -826,8 +827,16 @@ export class ScriptSession {
           this.#problem("script-trigger-feedback-limit", text.triggerFeedbackLimit(triggerDepthLimit), owner);
           return;
         }
-        current.admitted = { ...current.admitted, triggerDepth: pending.depth };
+        triggerDepth = pending.depth;
         if (pending.data) current.invocation = { ...current.invocation, triggerData: pending.data };
+      }
+      if (triggerDepth > 0) {
+        // A continuation can arrive after this same handler ran at another
+        // depth. The worker echoes the opaque target, so key admission by
+        // bounded depth as well as item grant, without retaining every run.
+        const targetId = JSON.stringify([current.invocation.targetId, "depth", triggerDepth]);
+        current.invocation = { ...current.invocation, targetId };
+        current.admitted = { ...current.admitted, triggerDepth };
       }
       const result = await state.worker.invokeScript(current.invocation);
       if (state === this.#worker && current.started) {
@@ -930,7 +939,7 @@ export class ScriptSession {
     let ownTriggerWrite = false;
     for (const { ref, value } of writes) {
       if (state !== this.#worker) return false;
-      const replay = trigger && { target: trigger, depth, ownChange: this.#triggers.watches(trigger, ref) };
+      const replay = { target: trigger, depth, ownChange: !!trigger && this.#triggers.watches(trigger, ref) };
       this.#replayingTrigger = replay;
       this.#replayingWorkerWrite = true;
       let applied: ReturnType<TagStore["write"]>;
@@ -939,7 +948,7 @@ export class ScriptSession {
         this.#replayingWorkerWrite = false;
         this.#replayingTrigger = undefined;
       }
-      ownTriggerWrite ||= replay?.ownChange === true;
+      ownTriggerWrite ||= replay.ownChange;
       if (!applied.ok || store.read(ref)?.value !== value) {
         this.#mirrorDiverged(owner);
         return false;
@@ -960,7 +969,7 @@ export class ScriptSession {
       }
     }
     if (raised.length && state === this.#worker && !this.#pauseRequested) {
-      for (const task of raised) this.#tasks.push(task);
+      for (const task of raised) this.#tasks.push({ ...task, triggerDepth: depth });
       this.#schedule();
     }
     if (uiEffects.length && state === this.#worker) {
@@ -976,19 +985,23 @@ export class ScriptSession {
   #applyUiBatch(state: WorkerState, owner: InvocationOwner, effects: readonly ScriptUiEffect[],
     source: "script" | "timer", depth: number): void {
     const { mount, trigger } = owner;
-    if (effects.some(isLogout)) {
-      // Only the admitted UserManagement call can write the simulated system user.
-      const replay = trigger && { target: trigger, depth, ownChange: false };
-      this.#replayingTrigger = replay;
-      try { this.#options.store.setSimulatedUser({ name: "", roles: [] }, source, owner.exportName); }
-      finally { this.#replayingTrigger = undefined; }
-      if (replay?.ownChange) this.#noteOwnTriggerWrite(owner);
+    // Both logout and the viewer's language router update system tags synchronously.
+    const replay = { target: trigger, depth, ownChange: false };
+    this.#replayingTrigger = replay;
+    try {
+      if (effects.some(isLogout)) {
+        // Only the admitted UserManagement call can write the simulated system user.
+        this.#options.store.setSimulatedUser({ name: "", roles: [] }, source, owner.exportName);
+      }
+      if (state !== this.#worker || this.#mounts.get(mount.key) !== mount) return;
+      const viewerEffects = effects.filter((effect) => effect.kind !== "logout");
+      if (viewerEffects.length === 0) return;
+      const problems = this.#applyUiEffects?.({ sourcePath: mount.sourcePath, instanceKey: mount.key }, viewerEffects);
+      if (problems && state === this.#worker) this.#recordProblems(problems, owner);
+    } finally {
+      this.#replayingTrigger = undefined;
+      if (replay.ownChange && state === this.#worker) this.#noteOwnTriggerWrite(owner);
     }
-    if (state !== this.#worker || this.#mounts.get(mount.key) !== mount) return;
-    const viewerEffects = effects.filter((effect) => effect.kind !== "logout");
-    if (viewerEffects.length === 0) return;
-    const problems = this.#applyUiEffects?.({ sourcePath: mount.sourcePath, instanceKey: mount.key }, viewerEffects);
-    if (problems) this.#recordProblems(problems, owner);
   }
 
   #noteOwnTriggerWrite(owner: InvocationOwner): void {

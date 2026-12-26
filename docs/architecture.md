@@ -517,6 +517,8 @@ applies the rest of the report.
 The simulator caps a chain of tag and automatic triggers at 256 invocations along any one
 dependency path. Each independent input starts at depth one. Siblings share the same depth.
 A trigger write adds one level, and coalesced changes retain the greatest contributing depth.
+Causality is preserved across interface event handlers, synchronous system tag updates and
+late script continuations. The worker echoes the originating depth in its opaque target ID.
 Cyclic deadlines and timer callbacks start new chains when they write tags.
 
 Before calling a 257th trigger, the session returns to Inspect, records the affected script,

@@ -423,6 +423,112 @@ describe("peer-trigger feedback", () => {
     }
   });
 
+  it("suppresses a trigger's own language change routed through the viewer", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const { session, store } = fixture({
+      desktopProduced: true,
+      scriptCatalog: triggerCatalog([["Language", { kind: "tag", tags: ["@CurrentLanguage"] }]]),
+      report: ({ exportName }) => {
+        if (exportName !== "Language" || ++calls > limit + 32) return result();
+        const lcid = store.language === "de-DE" ? 1033 : 1031;
+        return { ...result(), effects: { ...result().effects, ui: [{ kind: "language", lcid }] } };
+      },
+      applyUiEffects: (_, effects) => {
+        for (const effect of effects) {
+          if (effect.kind === "language") store.setLanguage(effect.lcid === 1031 ? "de-DE" : "en-US");
+        }
+      },
+    });
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(1);
+      expect(store.language).toBe("de-DE");
+      expect(session.getSnapshot().problems.map(({ code }) => code)).toEqual(["own-trigger-write"]);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it("carries trigger depth through an interface event back to the same device tag", async () => {
+    vi.useFakeTimers();
+    const scripts = faceplateCatalog();
+    const inner = scripts.faceplates.get(faceplateType)!;
+    const receive = "export function Receive(item) {}";
+    const receiver = { ...scripts.modules.get(moduleId)!, source: receive, functions: new Map([["Receive", receive]]) };
+    const scriptCatalog: ScriptCatalog = {
+      ...scripts, modules: new Map([...scripts.modules, [moduleId, receiver]]),
+      screens: new Map([[path, { events: [{ itemId: "one", itemPath: ["one"], event: "Pulse", moduleId,
+        functionName: "Receive", source: receive }], dynamizations: [] }]]),
+      faceplates: new Map([[faceplateType, {
+        ...inner, events: [], interfaceEvents: [{ name: "Pulse", params: [] }],
+        dynamizations: [{ itemId: "control", itemPath: ["Control"], property: "Text", propertyPath: ["Text"],
+          trigger: { kind: "tag", tags: ["Alias"] }, moduleId: faceplateType,
+          functionName: "Down", source: "export function Down() {}" }],
+      }]]),
+    };
+    const placement = { ...faceplate("one"), interfaceTarget: { parentKey: "root", itemId: "one" } };
+    let calls = 0;
+    const { session, store } = fixture({ desktopProduced: true, scriptCatalog, report: ({ exportName }) => {
+      if (exportName === "Receive") {
+        const previousValue = store.read(tag)?.value === true;
+        return result([{ path: tag.path, ref: tag, previousValue, value: !previousValue }]);
+      }
+      if (exportName !== "Down" || ++calls > limit + 32) return result();
+      return { ...result(), effects: { ...result().effects, raisedEvents: [{ name: "Pulse", params: {} }] } };
+    } });
+    store.registerInstance(placement.tagScope, [{ name: "Alias", dataType: "Bool" }], "", { Alias: "Bit" });
+    session.setInstances([instance, placement]);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(limit);
+      expect(session.getSnapshot().problems[0]?.code).toBe("script-trigger-feedback-limit");
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["shallow", "deep", "timer"] as const)("attributes a late %s write to the originating run", async (mode) => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const { session, store, workers, calls } = peerFixture("mutual", limit - 1);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(limit);
+      const worker = workers[0]!;
+      const original = mode === "shallow" ? worker.invocationOrigins[2]! : worker.invocationOrigins.at(-1)!;
+      expect(original.exportName).toBe("B");
+      if (mode === "deep") {
+        store.write(otherTag, !store.read(otherTag)?.value);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls).toHaveLength(limit + 1);
+      }
+      const late = { ...worker.origin(original, mode === "timer" ? "timer" : "continuation"), runId: original.id };
+      const previousValue = store.read(tag)?.value === true;
+      worker.observers.onBegin?.(late);
+      worker.observers.onBackgroundReport?.(late, result([{ path: tag.path, ref: tag, previousValue, value: !previousValue }]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toHaveLength(limit + 1);
+      const snapshot = session.getSnapshot();
+      if (mode === "deep") expect(snapshot.problems[0]?.code).toBe("script-trigger-feedback-limit");
+      else {
+        expect(calls.at(-1)).toBe("A");
+        expect(snapshot.problems).toEqual([]);
+      }
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   it("allows a chain that ends at the limit and later independent user writes", async () => {
     vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const { session, store, calls } = peerFixture("mutual", limit - 1);
