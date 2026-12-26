@@ -8,7 +8,11 @@ using static Deifinu.Cli.CliFiles;
 
 namespace Deifinu.Cli;
 
-internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceStore workspaces)
+internal sealed class ScreenFileCommands(
+    TextWriter output,
+    TemporaryWorkspaceStore workspaces,
+    TextWriter? error = null
+)
 {
     private const string Command = "edit screen-file";
     internal const string ScreenSuffix = ".screen.hmi.yml";
@@ -128,7 +132,14 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
                 );
             }
 
-            return Report(Success, changes, newHash, result.Diagnostics, result.SeriesPreview);
+            return Report(
+                Success,
+                changes,
+                newHash,
+                result.Diagnostics,
+                result.SeriesPreview,
+                published: options.OutputDirectory is not null
+            );
         }
         catch (JsonException)
         {
@@ -228,23 +239,56 @@ internal sealed class ScreenFileCommands(TextWriter output, TemporaryWorkspaceSt
         IReadOnlyList<string> changed,
         string? hash,
         IReadOnlyList<EditorDiagnostic> diagnostics,
-        SeriesPreviewRow[]? seriesPreview = null
+        SeriesPreviewRow[]? seriesPreview = null,
+        bool published = false
     )
     {
-        output.WriteLine(
-            ProtocolJson.Serialize(
-                new ScreenFileReport(
-                    "1.0",
-                    Command,
-                    exitCode == Success,
-                    changed,
-                    hash,
-                    diagnostics,
-                    seriesPreview is { Length: > 0 } ? new(seriesPreview) : null
-                )
-            )
+        return WriteEditorReport(
+            output,
+            error,
+            exitCode,
+            new ScreenFileReport(
+                "1.0",
+                Command,
+                exitCode == Success,
+                changed,
+                hash,
+                diagnostics,
+                seriesPreview is { Length: > 0 } ? new(seriesPreview) : null
+            ),
+            published ? "The edited copy was published. Inspect the destination before retrying." : null
         );
-        return exitCode;
+    }
+
+    // A failed pipe can already contain part of the JSON. Never send a second result.
+    internal static int WriteEditorReport<T>(
+        TextWriter output,
+        TextWriter? error,
+        int exitCode,
+        T report,
+        string? recovery
+    )
+    {
+        try
+        {
+            output.WriteLine(ProtocolJson.Serialize(report));
+            return exitCode;
+        }
+        catch (Exception ex) when (IsFileError(ex) || ex is InvalidOperationException)
+        {
+            try
+            {
+                if (!ReferenceEquals(error, output))
+                    error?.WriteLine("Deifinu could not write the JSON result." + (recovery is null ? "" : " " + recovery));
+            }
+            catch (Exception diagnosticError) when (
+                IsFileError(diagnosticError) || diagnosticError is InvalidOperationException
+            )
+            {
+                // Both streams are unavailable. The nonzero exit code is still observable.
+            }
+            return Failure;
+        }
     }
 
     internal sealed record BridgeRequest(
