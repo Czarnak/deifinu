@@ -18,6 +18,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     private const string Source = "https://app.deifinu.local/index.html";
     private const string Device = "Station/HMI_RT";
     private const string Screen = Device + "/Screens/Home.screen.hmi.yml";
+    private const string Next = Device + "/Screens/Next.screen.hmi.yml";
     private const string Original = """
         #Version: 2.0
         Screens:
@@ -29,16 +30,33 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-direct-approval-");
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void LiveApprovalBacksUpBeforeImportAndRefusesDrift(bool drift)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "not ready")]
+    [InlineData(false, "malformed")]
+    [InlineData(false, "no answer")]
+    [InlineData(false, "unsupported")]
+    [InlineData(false, "null difference")]
+    [InlineData(false, "wrong screen")]
+    [InlineData(false, "missing screen")]
+    [InlineData(false, "duplicate verdict")]
+    [InlineData(false, "unsupported shape")]
+    public void LiveApprovalStopsOnDriftOrUnverifiedReadback(bool drift, string? failure)
     {
         var source = _root.CreateSubdirectory("source").FullName;
-        WriteScreen(source, Original);
+        void WriteTarget(string folder, string home)
+        {
+            WriteScreen(folder, home);
+            if (failure is not null)
+                File.WriteAllText(Path.Combine(folder, Next), Original.Replace("Home:", "Next:", StringComparison.Ordinal));
+        }
+        WriteTarget(source, Original);
         var project = Path.Combine(_root.FullName, "Draft.deifinu");
         EditorProject.Create(project, source);
         var edited = Original.Replace("Width: 800", "Width: 640", StringComparison.Ordinal);
         File.WriteAllText(Path.Combine(project, "source", Screen), edited);
+        if (failure is not null)
+            File.WriteAllText(Path.Combine(project, "source", Next), edited.Replace("Home:", "Next:", StringComparison.Ordinal));
 
         var tiaProject = Path.Combine(_root.CreateSubdirectory("Plant").FullName, "Plant.ap21_1");
         File.WriteAllText(tiaProject, "");
@@ -56,7 +74,7 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             WorkerAttachmentId = exactWorker,
             Devices = [new()
             {
-                DeviceName = "Station", SoftwareName = "HMI_RT", ScreenCount = 1, IsPcStation = true,
+                DeviceName = "Station", SoftwareName = "HMI_RT", ScreenCount = failure is null ? 1 : 2, IsPcStation = true,
             }],
         };
         workers.Handlers[WorkerMethods.HmiExport] = (request, _) =>
@@ -67,8 +85,8 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             var capture = ++captureCount == 2 && drift
                 ? Original.Replace("Width: 800", "Width: 900", StringComparison.Ordinal)
                 : Original;
-            WriteScreen(parameters.WorkFolder, capture);
-            return new HmiExportResult
+            WriteTarget(parameters.WorkFolder, capture);
+            var result = new HmiExportResult
             {
                 DeviceName = "Station",
                 SoftwareName = "HMI_RT",
@@ -77,6 +95,12 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                 ExportedScreens = [new() { Name = "Home", Path = Screen }],
                 Manifest = WorkFolderManifest.Describe(parameters.WorkFolder),
             };
+            if (failure is not null)
+            {
+                result.AvailableScreens.Add(new() { Name = "Next" });
+                result.ExportedScreens.Add(new() { Name = "Next", Path = Next });
+            }
+            return result;
         };
         workers.Handlers["hmi.import.begin"] = (_, _) =>
         {
@@ -115,14 +139,36 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
                     Assert.Equal(new[] { "capture" }, calls.ToArray());
                     Assert.NotNull(review.ImportDirectly);
                     var replacements = new HashSet<string>(StringComparer.Ordinal) { Screen };
+                    if (failure is not null) replacements.Add(Next);
+                    if (failure == "not ready")
+                    {
+                        var error = Assert.Throws<InvalidOperationException>(() =>
+                        {
+                            _ = review.ImportDirectly(replacements, backup).GetAwaiter().GetResult();
+                        });
+                        Assert.Contains("comparator is unavailable", error.Message);
+                        return;
+                    }
                     review.ImportDirectly(replacements, backup).GetAwaiter().GetResult();
                     Assert.Throws<ProtocolException>(() =>
                     {
                         _ = review.ImportDirectly(replacements, backup);
                     });
                 },
-                VerifyDirectImportScreen: request =>
-                    Task.FromResult<string?>(request is null ? "ready" : EditorScriptHost.VerifyScreen(request))
+                VerifyDirectImportScreen: request => Task.FromResult<string?>(request is null
+                    ? failure == "not ready" ? "unsupported" : "ready"
+                    : failure switch
+                    {
+                        "malformed" => "{",
+                        "no answer" => null,
+                        "unsupported" => """{"screen":"Home","equal":false,"differences":[{"code":"actual_verification_unavailable","message":"Unsupported binding."}]}""",
+                        "null difference" => """{"screen":"Home","equal":false,"differences":[null]}""",
+                        "wrong screen" => """{"screen":"Other","equal":true,"differences":[]}""",
+                        "missing screen" => """{"equal":true,"differences":[]}""",
+                        "duplicate verdict" => """{"screen":"Home","equal":false,"equal":true,"differences":[]}""",
+                        "unsupported shape" => """{"screen":"Home","equal":true,"differences":[],"unsupported":true}""",
+                        _ => EditorScriptHost.VerifyScreen(request),
+                    })
             )
         );
         Result(Call(bridge, HostMethods.TiaAttach, new { processId = 42 }));
@@ -135,12 +181,26 @@ public sealed class EditorDirectImportBridgeTests : IDisposable
             targetId = target.GetProperty("targetId"),
             devicePath = Device,
         }));
+        if (failure == "not ready")
+        {
+            Assert.Equal(new[] { "capture" }, calls.ToArray());
+            Assert.False(Directory.Exists(backup));
+            return;
+        }
         var status = review.GetProperty("direct").GetProperty("status").GetString();
         if (drift)
         {
             Assert.Equal(new[] { "capture", "begin", "capture", "end" }, calls.ToArray());
             Assert.False(Directory.Exists(backup));
             Assert.Contains("Not started (1)", status, StringComparison.Ordinal);
+        }
+        else if (failure is not null)
+        {
+            Assert.Equal(new[] { "capture", "begin", "capture", "import", "end" }, calls.ToArray());
+            Assert.Contains("Completed and verified (0)", status, StringComparison.Ordinal);
+            Assert.Contains("Failed or unverified: " + Screen, status, StringComparison.Ordinal);
+            Assert.Contains("Not started (1): " + Next, status, StringComparison.Ordinal);
+            if (failure == "unsupported") Assert.Contains("Unsupported binding.", status, StringComparison.Ordinal);
         }
         else
         {

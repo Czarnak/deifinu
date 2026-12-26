@@ -57,6 +57,40 @@ internal sealed record EditorImportVerificationDiagnostic(
     public string Severity => "error";
 }
 
+/// <summary>Validate the same comparator response on the desktop and in the CLI.</summary>
+internal sealed record EditorImportVerificationResult(
+    bool Equal,
+    EditorImportVerificationDiagnostic[] Differences,
+    string? Screen = null
+)
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+        PropertyNameCaseInsensitive = false,
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    };
+
+    public static EditorImportVerificationResult Parse(string response, string? approvedScreen)
+    {
+        var result = JsonSerializer.Deserialize<EditorImportVerificationResult>(response, Json);
+        if (
+            result?.Differences is null
+            || result.Equal != (result.Differences.Length == 0)
+            || (result.Equal && string.IsNullOrWhiteSpace(result.Screen))
+            || (approvedScreen is not null && result.Screen is not null && result.Screen != approvedScreen)
+            || result.Differences.Any(issue =>
+                issue is null
+                || string.IsNullOrWhiteSpace(issue.Code)
+                || string.IsNullOrWhiteSpace(issue.Message)
+            )
+        )
+            throw new InvalidDataException("The screen comparison returned an invalid result.");
+        return result;
+    }
+}
+
 /// <summary>Prepares exact SIMATIC SD packages for the existing semantic screen comparator.</summary>
 internal sealed class EditorImportComparison
 {
