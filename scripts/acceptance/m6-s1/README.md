@@ -1,8 +1,8 @@
-# M6 S1 WinCC Unified import and export session
+# WinCC Unified import and export session
 
-Run this session on a disposable copy of UnifiedLab in TIA Portal V21.1 with the WinCC Unified PC Runtime device. The
-fixtures use synthetic screens, scripts and internal tags. Keep the fixture files, exports, logs and screenshots
-under the local ignored `priv/acceptance/m6-s1/` folder.
+Run this session on a disposable copy of a synthetic project in TIA Portal V21.1 with a WinCC Unified PC Runtime device.
+The fixtures use synthetic screens, scripts and internal tags. Keep exports, logs and screenshots in an ignored
+local evidence directory separate from the fixtures, workspace and project folders.
 
 ## Prepare the copy and fixtures
 
@@ -17,7 +17,7 @@ under the local ignored `priv/acceptance/m6-s1/` folder.
    ```
 
    The command prints the fixture directory. Use a new run name for another generation. The faceplate case defaults
-   to `DF_ArrowPlate_V_0_0_1`, the released type used by `DF_Strokes`. Verify that the type exists in the copy.
+   to `DF_ArrowPlate_V_0_0_1`. Verify that the released type exists in the copy.
    Pass `-FaceplateType <released-type-name>` if the lab's equivalent type differs.
 
 4. Start an evidence record with the TIA Portal version, device and device kind, disposable project path, the workspace
@@ -26,7 +26,7 @@ under the local ignored `priv/acceptance/m6-s1/` folder.
 
 ## A. Import through VCI
 
-If the workspace has no device folders yet, export one existing DF_ screen into it to establish the layout.
+If the workspace has no device folders yet, export one existing synthetic screen into it to establish the layout.
 Copy one case's package into the matching device folder of the disposable VCI workspace. Keep companion files
 together and use the exact path TIA Portal assigned. For a new object, drag the primary package file from the
 workspace pane onto the matching collection in the project pane. For a replacement, update the files at the
@@ -103,7 +103,7 @@ Start each probe case with a saved, clean copy. Save only deliberately establish
 after verifying their evidence. Following a deliberate failure or unexpected partial change, keep the observations
 and close the copy without saving, then reopen it before the next case. The probe never saves.
 
-## C. Capture PC Runtime defaults and the five new controls
+## C. Capture PC Runtime defaults and five control samples
 
 1. Create `DF_M6S1_ControlDefaults` in TIA Portal with one unmodified toggle switch, bar, slider, checkbox and
    clock. Give each control a distinctive name. Record its type name and values shown for editable properties.
@@ -114,7 +114,7 @@ and close the copy without saving, then reopen it before the next case. The prob
    Runtime response and any tags used. Export the edited screen and all companion files.
 3. Capture the two screens in WinCC Runtime on the disposable project. Exercise the switch, slider and checkbox.
    Record the corresponding internal tag changes where bound. Exercise the bar at both limits and one intermediate
-   value, and capture the clock display. Retain the Runtime and export evidence for S17.
+   value, and capture the clock display. Retain the Runtime observations alongside the exports.
 4. Capture ordinary PC Runtime defaults with the existing CLI probe. It adds and removes a scratch screen and can
    leave the copy modified. Finish the sample setup first and save the copy in TIA Portal before running the probe.
    Pin the current portal process and the full disposable project path.
@@ -126,7 +126,7 @@ and close the copy without saving, then reopen it before the next case. The prob
 
    Retain `defaults.json` and the export. For catalogue types absent from the probe, place fresh instances in TIA
    Portal and read the default values from their property panels. For a faceplate also record the released type,
-   which affects the interface. Capture the button and IO-field property panes for the S5 comparison.
+   which affects the interface. Capture the button and IO-field property panes for comparison with the exports.
 5. In TIA Portal create `DF_M6S1_Responsive` with a responsive container and a deliberately named child. Record
    the container, nesting and child in the UI baseline. Attempt a VCI export and a read-only Openness export.
    Record refusal, warnings, omissions, and any marker in the exported files that can identify the screen as
@@ -137,8 +137,7 @@ and close the copy without saving, then reopen it before the next case. The prob
 - Check the layer interface for a lock control. If present, confirm whether locking prevents object selection
   and movement, including by keyboard, and whether the lock is visible in an export.
 - Ask the operator which TIA Portal editing shortcuts they use most often.
-- Ask whether the operator edited `DF_Converters` manually after the December 14 import. Record the answer before
-  attributing its export differences to the import.
+- Record any manual edits between import and export before attributing differences to the import.
 
 ## Evidence summary
 
@@ -153,5 +152,5 @@ means the intended rejection occurred and the prior contents survived.
 | B01 | Global script | Openness | Pending | New module created and read back | |
 | B01 | Internal tag table | Openness | Pending | New table and tags created and read back | |
 
-Record which kinds support direct import for S23, whether omitting a tag preserves it for S20, the PC Runtime
-defaults and unsupported export features for S5 and S6, and the five control samples for S17.
+Record which kinds support direct import, whether omitted tags survive, the PC Runtime defaults,
+unsupported export features and the five control samples.

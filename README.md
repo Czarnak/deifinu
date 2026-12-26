@@ -27,6 +27,8 @@ Deifinu 0.1.0 is unsigned. Check the Setup or portable ZIP against `SHA256SUMS.t
 
 Fresh installations check GitHub for stable updates at startup. In **About and updates**, use **Check now**, then **Download**. Keep working until you are ready to save, disconnect from TIA and choose **Restart to update**. For an offline PC, use a trusted folder with both stable feed files and the full package. [Update options and removal](docs/guide/installation.md#update-deifinu)
 
+If a restart was blocked while connected to TIA, confirm that the viewer says **Disconnected from TIA Portal**. Reopen **About and updates** and retry **Restart to update**. The earlier warning can remain visible until you retry. If the restart is still blocked, follow the [update troubleshooting steps](docs/guide/troubleshooting.md#an-update-does-not-apply).
+
 Open **System check** → **Help** in the desktop app for the offline guide. The CLI's `deifinu-cli doctor` reports both desktop and optional live requirements. Missing live prerequisites can cause exit code `1` on a PC ready for offline use. [Troubleshooting](docs/guide/troubleshooting.md)
 
 ## Target devices
@@ -54,6 +56,8 @@ A default script tag write becomes visible to cached reads when the current hand
 ## Work with your own export
 
 The desktop and CLI use exported SIMATIC SD engineering sources. The matching Saved compile can supply additional resources for rendering. The editor keeps engineering changes in the retained sources. You can compare the exported result with the intended device before approving an import.
+
+The [CLI editing example](docs/guide/screen-editor-cli.md#read-and-edit) assumes a screen named `Pumps` with a `Start` button whose text library includes `en-US`. Substitute your own names and screen hash. If the button stores its text directly, omit `language` from `setText`. Preview the edit with `--dry-run` before applying it.
 
 ### Inventory an existing VCI export
 
@@ -93,13 +97,20 @@ The [bundle format](schema/README.md) stores screen data and resources as files 
 
 For implementation details, see the [architecture guide](docs/architecture.md). The [synthetic example](examples/render-demo.deifinu/) is also available as a folder for local development.
 
-## Contributing
+## Support and contributions
 
-Build, test and repository rules are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Bug reports and feature requests are welcome in [Issues](https://github.com/Czarnak/deifinu/issues/new/choose). Try to reproduce the problem with the built-in example. Keep customer projects, personal paths, screenshots and raw logs out of public reports.
+
+In 0.1.0, **System check → Copy diagnostics** copies a short report locally. Review it in a text editor before pasting any part into an issue. For a suspected vulnerability, use the [security policy](SECURITY.md). See the [code of conduct](.github/CODE_OF_CONDUCT.md) for private reporting of abuse.
+
+Pull requests are limited to maintainers and invited collaborators. See [Contributing](CONTRIBUTING.md) for the reporting, build and test instructions.
 
 ## License
 
 MIT, see [`LICENSE`](LICENSE).
+
+Parts of Deifinu are adapted from [tia-portal-mcp](https://github.com/Czarnak/tia-portal-mcp).
+The [upstream MIT license](https://github.com/Czarnak/tia-portal-mcp/blob/main/LICENSE) credits Copyright (c) 2026 Łukasz Czarnacki.
 
 ---
 

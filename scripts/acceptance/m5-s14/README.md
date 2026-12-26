@@ -1,13 +1,13 @@
-# M5 Windows acceptance follow-up
+# Windows upgrade tests for rc.5 and rc.6
 
-Run on the primary PC as the designated test account in a regular PowerShell
-window. Keep the two verified candidates and all test evidence available for
-follow-up. The three basic package-route runs are already recorded in
-[upgrade results](upgrade-results.md).
+These historical procedures require a separately assembled, checksummed test kit,
+a designated disposable account and a regular PowerShell window. The kit contains
+version-specific installers, local feeds, verification scripts and synthetic fixtures.
+See [upgrade results](upgrade-results.md) for the three observed package routes.
 
-Use this guide after the follow-up kit has been assembled and checksummed.
-The real local channel fixtures still need to be built. The existing kit
-continues to contain the three inputs used for the completed runs.
+The test kit is outside the repository. Use these instructions only with the matching
+artifacts. For the current installation and update process, use the
+[installation guide](../../../docs/guide/installation.md). Keep all logs, screenshots and inventories local.
 
 ## Start here
 
@@ -16,7 +16,7 @@ Run both read-only checks from that directory.
 
 ```powershell
 & .\powershell\pwsh.exe -NoProfile -File .\s14\Test-S14Kit.ps1
-if ($LASTEXITCODE -ne 0) { throw 'Kit verification failed. Share the error before continuing.' }
+if ($LASTEXITCODE -ne 0) { throw 'Kit verification failed. Review the error before continuing.' }
 & .\powershell\pwsh.exe -NoProfile -File .\test-upgrade.ps1
 ```
 
@@ -38,9 +38,9 @@ under the `DeifinuUpgradeEvidence` directory in the test profile.
 4. Follow [network and offline observations](network-offline.md) on the same
    installation for both network conditions.
 
-Keep the observed results and evidence directories for review before the
-live TIA session. Use the original private rc.5 and rc.6 candidate pair for
-that session.
+Separate any approved live TIA checks from these package tests. Verify the
+candidate identities and use a disposable project before testing a live
+connection. Record which worker version ran in each session.
 
 ## Reset between clean installations
 
@@ -93,4 +93,4 @@ if ($after.roots.Settings.status -ceq 'Present') {
 
 The final inventory should show a clean profile for the next run. Keep the
 receipt and retained settings with this run. If PATH differs from the baseline,
-send the two inventories for review before changing PATH or proceeding.
+review the two inventories locally before changing PATH or proceeding.

@@ -1,4 +1,4 @@
-# S14e installed worker identity
+# Installed worker identity for rc.5 and rc.6
 
 Run this at the rc.5, rc.6, and rc.6 reinstall checkpoints in [lifecycle.md](lifecycle.md). Use one Windows account, the same installed location, and the same app mode for every observation. Save the PowerShell JSON output and the visible App or CLI result. Close unrelated Deifinu windows and commands normally. The collector reads the actual worker and parent executable images from Windows while both processes are live. It checks every cached worker file against the installed lock and checks the executable's pinned UTC timestamp.
 
@@ -60,6 +60,6 @@ $samples | Select-Object label, applicationVersion, workerVersion, workerExecuta
 
 The worker identities match if all six samples pass, including file names, hashes, sizes and the pinned executable timestamp. PID and capture time can differ. The JSON retains UTC timestamps for all worker files.
 
-## Prepare the TIA-machine handoff
+## Compare with a live TIA session
 
-Keep the verified rc.5 and rc.6 pair and the original feed for S15. On the TIA machine verify the same Setup, feed index, package and worker-lock hashes against the private kit manifest. Coordinate the time, the approved disposable V21.1 lab project, the owner administrator profile, and the temporary standard Openness account before entering S15. S15 starts on rc.5 and defers the actual upgrade until the live restart block and clean disconnect are observed. Keep the two accounts' consent and first-run observations separate. A pending live check on the TIA machine does not change the result of the primary-PC worker observations.
+This procedure compares two packages that ship the same worker. When testing a different pair, check each worker against its own lock. A changed worker can have a new cache directory and prompt for Openness approval again.\n\nFor a separately authorized live check, verify the installer, feed, package and worker identities. Keep the same Windows account and elevation across both versions. Read a known screen in an approved disposable TIA Portal V21.1 project. Verify that attachment blocks restart, disconnect, update and repeat the read. Record both prompts and results separately from the installed worker observations.

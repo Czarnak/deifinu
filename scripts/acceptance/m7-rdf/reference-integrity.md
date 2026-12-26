@@ -1,17 +1,26 @@
-# M7 private reference integrity
+# RDF reference integrity
 
-The frozen S1a manifest assigns each assertion to field comparison, complete offline behavior, or parse-only observation. Its artifact records carry SHA-256 digests, snapshot provenance, and relative paths under private acceptance and project roots. Historical metadata that could not be established is marked unavailable. An S8–S16 supplement must identify the frozen manifest by digest and link new evidence to its stable case IDs.
+Use [reference_manifest.py](reference_manifest.py) to check the inputs to an
+[RDF comparison](comparison.md). Keep source archives, expectations, traces and reports outside
+the tracked tree. Record the manifest's SHA-256 alongside each result so subsequent runs can
+identify the same cases and evidence.
 
-| Cohort | Frozen result |
+| Classification | Evidence required |
 | --- | --- |
-| Historical industrial faceplates | All 57 archived XML files matched distinct registry XML files by SHA-256. The matching registry entries retain 57 definitions, 57 selections, and 163 adjacent graphics. |
-| Current industrial faceplates | 49 of the 57 archived RDF files matched by SHA-256 among the 59 current RDF files. The current identification and image libraries differ from the archive and cannot supply its missing inputs. |
-| Lab faceplates | All ten current faceplate RDF files matched their earlier capture inputs by SHA-256. Archived XML and legacy JSON remain paired with those inputs. |
-| Field evidence | 67 faceplate assertions plus six graphics or list assertions are eligible for independent field comparisons. |
-| Offline behavior | All 67 archived faceplate behavior assertions have evidence gaps. Historical capture manifests or resource libraries and independent traces are missing. |
-| Parse-only | Seven saved snapshot inventories retain inputs for replay. Four panel inventories lack independent graphics and list references. |
+| `field-comparison` | Verified source and an independent field expectation. An older projection can be used if the paired source is verified. |
+| `complete-offline-behavior` | Verified source, all dependencies and an independent expectation from the same snapshot. A matching source file alone cannot establish that the resource libraries match. |
+| `parse-only` | Verified source and any other required inputs. This classification establishes no field or behavior comparison. |
 
-The manifest tracks all 12 unresolved references in six lab captures and all 42 diagnostics in ten industrial definitions. The industrial cohort includes 30 tag, six ID, and six converter diagnostics. S16 must give each diagnostic an expected disposition, compare it with new evidence where available, and record its impact on completeness. List modes, signed bounds, genuinely differing lower-bound candidates, localization, and independent offline traces remain in the private comparison queue. The held-out type stays reserved for acceptance.
+The UTF-8 JSON manifest has `format_version` 1 and a `cases` object keyed by case ID.
+Each case has a `source` identity with `type`, `version` and `sha256`, a `files` object keyed
+by role and an `assertions` array. The source digest must match `files.source.sha256`. Each
+file entry records its `root` (`acceptance` or `projects`), a relative `path` with forward slashes
+and a lowercase SHA-256 digest. Use an `unavailable` entry for missing evidence.
+
+Each assertion identifies its `classification`, `required_files` roles and, for comparisons,
+its `expectation` role. Behavioral assertions also need a common `snapshot` on the assertion and
+every referenced file. The [synthetic cases](test_reference_manifest.py) exercise swapped
+libraries, missing evidence, mixed snapshots and expectations that duplicate the input.
 
 ## Verify the reference evidence
 
@@ -21,14 +30,19 @@ Run the independently authored integrity tests from the repository root.
 python -B -m unittest discover -s scripts/acceptance/m7-rdf -p test_reference_manifest.py
 ```
 
-In the private evidence workspace, recheck the frozen cohort and verify the field evidence before running an output comparison.
+To check your field evidence, specify the manifest and the two local directories used to
+resolve relative paths. For a different classification, change the last argument.
 
 ```powershell
-python -B priv/acceptance/m7-stage-0/freeze_references.py --check
+$manifest = Read-Host 'Path to the reference manifest'
+$evidenceRoot = Read-Host 'Path to the acceptance evidence directory'
+$projectRoot = Read-Host 'Path to the projects directory'
 python -B scripts/acceptance/m7-rdf/reference_manifest.py `
-  priv/acceptance/m7-stage-0/reference-manifest.json `
-  --acceptance priv/acceptance --projects ../TIA_Projects `
+  $manifest --acceptance $evidenceRoot --projects $projectRoot `
   --classification field-comparison
 ```
 
-An eligible assertion has the indexed inputs needed to attempt its check. Equality or behavioral acceptance comes from running the corresponding comparison. A field assertion can use an older independent reference when the paired source is verified. Complete offline behavior requires verified artifacts from the same snapshot, including an independently authored expectation whose digest differs from its inputs. Swapping two resource libraries triggers digest differences while the faceplate source stays identical. A removed expectation reports an explicit gap. The behavior-only preflight currently exits with a failure status and counts all 67 blocked assertions.
+Exit 0 means the selected assertions are eligible for their checks. Run the corresponding
+comparison to establish equality or behavior. Exit 1 can mean the filter selected no assertions
+or the summary contains evidence gaps. Inspect `assertions` and `gaps` before proceeding.
+Record each unresolved reference or diagnostic and its impact on the comparison.

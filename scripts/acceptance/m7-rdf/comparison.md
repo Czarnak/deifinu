@@ -6,14 +6,14 @@ Run the comparator tests from the repository root with Python 3.10 or later.
 python -B -m unittest discover -s scripts/acceptance/m7-rdf -p test_compare.py
 ```
 
-The tests use independently authored expected fields, JSON and asset bytes, with hand-built actual values in place of
-the future reader and writer. They cover changed properties, swapped IDs, reordered and extra records, missing files
+The tests compare independently authored expected fields, JSON and asset bytes with hand-built actual values.
+They cover changed properties, swapped IDs, reordered and extra records, missing files
 and references, source identity mismatches, and the difference between absent, empty, null and default values.
 
 ## Compare a case
 
-For private cases, keep both envelopes, archives and generated output in the ignored evidence area. Verify their
-manifest and classify the case before comparing. Complete offline behavior requires verified dependencies from one
+For private cases, keep both envelopes, archives and generated output in the ignored evidence area.
+[Verify the manifest](reference-integrity.md) and classify the case before comparing. Complete offline behavior requires verified dependencies from one
 snapshot and an independent expectation. An archived XML projection can establish field equality for a case with
 incomplete dependencies. A parse-only observation has no comparison result.
 

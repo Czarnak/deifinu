@@ -1,18 +1,17 @@
 # Deifinu architecture
 
 This document describes Deifinu's components, data flows, and contracts. It is the companion to the
-[README](../README.md). M1 and M2 are complete for offline delivery. Live verification of the V21.1 Openness
-integration remains deferred. M2 uses existing VCI exports and can use V21.0 screenshots for visual comparison.
+[README](../README.md). Offline workflows use bundles, exported VCI sources and compiled resources.
+Live engineering checks cover attachment, selected reads and reviewed imports in TIA Portal V21.1.
+See the [known limitations](known-limitations.md) for the scope of simulation and device verification.
 
 All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
 ## Goals and audience
 
-- Deifinu is for **PLC programmers**, not terminal users. Everything a user needs is reachable from the desktop
-  app; the CLI exists for automation and support.
-- Reading from TIA Portal happens **once per change**; viewing, simulating and debugging happen **without TIA
-  Portal**, as often as needed, in under a second.
-- The same UI runs inside the **desktop app** (Windows) and as **Deifinu Web**, a static web app that works on any OS.
+- **PLC programmers** can inspect, simulate and edit projects in the desktop app. The CLI supports automation and diagnostics.
+- A capture can be reopened and simulated offline without reconnecting to TIA Portal. Read the project again to pick up engineering changes.
+- The Windows desktop app and Deifinu Web share the viewer and editor. Live engineering requires the Windows host.
 
 ## Components and data flow
 
@@ -37,7 +36,7 @@ flowchart LR
         Web["Renderer + debugger<br/>React, Vite"]
     end
 
-    TIA -. "Live acquisition pending verification" .-> Worker
+    TIA -. "Openness" .-> Worker
     VCI --> Core
     Capture --> Core
     Worker <-- "stdio NDJSON" --> Core
@@ -89,14 +88,14 @@ Large results never travel over stdio. The host creates an empty work folder and
 `{"files":[{"path":"Screens/Main.yml","bytes":123,"sha256":"..."}]}` with forward-slash paths relative to the folder.
 The host checks the manifest against the folder (sizes, hashes, no unlisted files, no paths that leave the folder).
 
-M0 methods:
+The worker supports these checks before attachment.
 
 | Method        | Result                                                      | Notes                                                                                                                 |
 | ------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `ping`        | `{"protocolVersion","workerVersion","framework","is64Bit"}` | Never loads Siemens assemblies, so it works without TIA Portal.                                                       |
 | `listPortals` | `{"portals":[{"processId","projectPath"\|null,"mode"}]}`    | Uses `TiaPortal.GetProcesses()`. Never attaches, and never disposes process handles (disposing can close TIA Portal). |
 
-Live methods (step L1 of the live-Openness plan):
+The following methods handle live attachment and reads.
 
 - `session.attach` takes `{"processId","projectPath"}` and returns
   `{"processId","projectPath","isModified","devices":[{"deviceName","softwareName","typeIdentifier","screenCount"}],"warnings"}`.
@@ -105,7 +104,7 @@ Live methods (step L1 of the live-Openness plan):
 - Its codes: `target_not_found` (no such process, no user interface, or another project open), `project_not_visible`
   (TIA Portal shows the project but gives Openness an empty project list, as when the project uses products that are
   not installed), `openness_access_denied`, `session_lost` and `not_attached`.
-- `hmi.export` (step L6) takes `{"processId","projectPath","device","screens","allScreens","tags","scripts","workFolder"}`
+- `hmi.export` takes `{"processId","projectPath","device","screens","allScreens","tags","scripts","workFolder"}`
   and returns
   `{"deviceName","softwareName","devicePath","availableScreens":[{"name","group"}],"exportedScreens":[{"name","path"}],"notFound","isModified","warnings","manifest"}`.
   `device` is a Unified device name or its HMI software name. The worker writes the chosen
@@ -138,14 +137,14 @@ Shared `host.*` method names, result types, app error codes and the bridge versi
 A few names that only one class needs stay in `Deifinu.App`. None of them are in `Deifinu.Contracts`, which ships with the
 worker, so a new app message never changes the worker's files.
 
-M0 host methods: `host.info` returns `{appVersion, protocolVersion, mode: "desktop"}`; `host.doctor` returns
+`host.info` returns `{appVersion, protocolVersion, mode: "desktop"}`. `host.doctor` returns
 `{checks: [{id, title, status: "pass" | "warn" | "fail", detail, fix | null}]}`.
 
 The desktop host reads the initial theme when the viewer is ready. Later changes arrive through `host.viewer.theme`
 with `{ theme: "light" | "dark" }`. The native footer and dialogs follow that palette, with Windows contrast colors
 taking precedence when enabled.
 
-"Read from TIA" (live-Openness L6) goes through the same worker as the CLI:
+**Read from TIA Portal** uses the same worker as the CLI.
 
 - `host.tia.listPortals` returns the worker's `{portals}`.
 - `host.tia.attach` takes `{processId}`, attaches to the project open there, and returns the `session.attach` result.
@@ -240,20 +239,20 @@ For offline and live `vci bundle`, `--json` writes one result to standard output
 diagnostic messages go to standard error. The exit code records success (`0`), operation failure (`1`) or
 usage error (`2`). Structured failures include diagnostic codes that callers can use without parsing messages.
 
-Deifinu reads only `Saved` (decision Q58). A compile without saving goes to `IM/HMI/I/<device>/Context`. Saving
+Deifinu reads compiled resources from `Saved`. A compile without saving goes to `IM/HMI/I/<device>/Context`. Saving
 moves it into `Saved`, but closing TIA Portal without saving leaves it behind as discarded work. When a device's
-`Context` holds a file that `Saved` lacks or holds differently (`config/config.levelDelta` aside, decision Q63), the
+`Context` holds a file that `Saved` lacks or holds differently (excluding `config/config.levelDelta`), the
 graphics index gets an `unsaved-compile` diagnostic that asks the user to save the project in TIA Portal.
 
-Openness can compile a Unified device (live spike W2, `hmi.compile`, CLI `live compile`), but only through
-`Device.GetService<ICompilable>()`: the HMI software and its device item offer no compile service. The device
+The worker's `hmi.compile` method and the CLI's `live compile` command use
+`Device.GetService<ICompilable>()`. The HMI software and its device item offer no compile service. The device
 compile covers the hardware configuration and the HMI software, marks a clean project modified, and writes only
 `Context`. `Saved` stays untouched until the project is saved. With no engineering change since the last save, the
 new `Context` equals `Saved` apart from a `config/config.levelDelta` file. TIA Portal also writes `Context` by
 itself after engineering changes.
 
-Deifinu saves a project only in one case: a compile with save chosen (decision Q65; `hmi.compile` with
-`"save": true`, CLI `live compile --save`). The rules, in `CompilePlan`:
+Deifinu can save a TIA project only when the user explicitly requests it during a compile
+(`hmi.compile` with `"save": true`, CLI `live compile --save`). `CompilePlan` applies these rules.
 
 | Situation                                                  | Compile                                       | Save                                                  |
 | ---------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------- |
@@ -392,11 +391,10 @@ also use the viewer language for localization. Missing entries or graphics surfa
 
 ### Offline simulator verification
 
-CI checks the synthetic scenarios and stress screen. For an opt-in corpus check, set `DEIFINU_PRIVATE_CORPUS`
-to a complete local 0.4 bundle folder or archive and run
-`node node_modules/vitest/vitest.mjs run test/privateLiveCorpus.test.ts --disableConsoleIntercept` from `web/`.
-The report prints counts by evaluation status. A list with a tracked tag dependency can be
-evaluated with no matching entry at the current value. The report keeps tag names, values, and images out of the output.
+CI checks the synthetic scenarios and stress screen. To inspect a scenario manually, open the
+[example](../README.md#try-the-example), switch between **All OK** and **Faulted** on **Dynamics** and
+inspect a selected indicator's **Bindings**. A list can have a tracked tag dependency even when
+its current value matches no entry.
 
 ## Reading from TIA Portal
 
@@ -408,7 +406,7 @@ evaluated with no matching entry at the current value. The report keeps tag name
   the current bundle or be reviewed for explicit registry registration.
 - **Instances** reference a compiled type and exact version through `ContainedType`. For example,
   `Motor_V_1_0_2` identifies `Motor` version `1.0.2`.
-- Faceplate types are **read-only** for Deifinu for now; editing them is planned after the first public version. The user's faceplate library is assumed to exist in the TIA project.
+- Faceplate types are **read-only**. The target TIA project must already contain the required faceplate library.
 
 ## Faceplate registry
 
@@ -418,7 +416,7 @@ and reused.
 - **Registry selection** uses a local folder chosen by the user. The desktop app can remember one explicitly
   selected default. The registry must be outside the Saved source folder.
 - **Identity** uses the contained type (name and version) and the semantic content hash. A library version GUID, when
-  available, is retained as metadata. Its stability across projects is pending live verification.
+  available, is retained as metadata. Its stability across projects remains unverified.
 - **Conflicts** (same name and version, different content) are kept, not overwritten. The conflict is flagged and the
   user picks which variant screens resolve to.
 - **Capture review** shows the Saved definitions, dependencies, diagnostics and registry differences.
@@ -441,13 +439,12 @@ selection and script approval grant no authorization. See the [review and recove
 
 ## Renderer and debugger
 
-The UI is built in layers, each usable before the next exists:
+The viewer combines three layers.
 
-1. **Static renderer** (M2): screens and faceplates as they look at rest.
-2. **Dynamization engine** (M3): tag-driven property dynamizations, driven by the tag simulator and scenarios.
-   This comes first because it covers most of what operators see.
-3. **Script runner** (M4): Unified scripts run word for word against a mock runtime API built on JavaScript
-   `Proxy` objects, so every access to the API is observed.
+1. The **static renderer** draws screens and faceplates at rest.
+2. The **dynamization engine** evaluates property bindings against simulated tags and scenarios.
+3. The **script runner** executes approved scripts against a simulated Runtime API. JavaScript
+   `Proxy` objects intercept access to that API.
     - **Tier 1 gaps** (runtime API members the mock does not implement yet) **stop the script** with a clear error.
       They never silently "work".
     - **Server-only subsystems** (for example alarms, logging, user management) log **"not simulated"** and continue.
@@ -498,7 +495,7 @@ applies the rest of the report.
 
 ## Screen editor and agent CLI
 
-Milestone M6 adds an editor for WinCC Unified screens and CLI commands for AI agents.
+The [screen editor](guide/screen-editor.md) and [CLI](guide/screen-editor-cli.md) share operations on retained SIMATIC SD sources.
 
 The file-scoped command `edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run)`
 accepts a UTF-8 VCI screen and its standard text, font, event and trigger companions. It writes the
@@ -597,9 +594,9 @@ property paths, choices and events with their evidence sources. A measured defau
 The inspector warns when the bundle's device type or TIA version falls outside the measured profile
 or is unknown. Unmeasured fields appear without a default or a range.
 
-**Scope of the first public version:** screens with their elements, scripts and internal tags. Text and graphic lists,
-PLC tags, graphics, user data types and faceplate types must already exist in the TIA Portal project. Screens can use
-them. Editing them comes later.
+**Editable resources.** Deifinu edits screens and their elements, scripts and internal tags. Screens can reference
+existing text and graphic lists, PLC tags, graphics, user data types and faceplate types. These resources must
+already exist in the target TIA Portal project.
 
 **One project, TIA Portal's own files.** The `.deifinu` folder becomes the editable project. The editor changes the VCI
 files that the bundle already keeps under `source/` and preserves unrecognized content. The viewer's screen
@@ -656,8 +653,8 @@ See [Import into TIA Portal](guide/screen-editor.md#import-into-tia-portal) for 
 - Renaming or deleting a screen, script or tag that already exists in TIA Portal is blocked, and so is clearing a value
   that is already set there, because an import cannot carry that over.
 
-**First device and elements.** The first editor targets WinCC Unified PC Runtime and warns that limits are not checked
-on screens for other devices. It has 20 element types: rectangle, circle,
+**Device and elements.** The editor targets WinCC Unified PC Runtime and warns that limits are not checked
+on screens for other devices. The 20 supported element types are rectangle, circle,
 line, polyline, polygon, elliptical arc, text, text box, IO field, symbolic IO field, button, graphic view, faceplate
 container, group, screen window, toggle switch, bar, slider, checkbox and clock. Other elements are kept unchanged and
 shown as locked boxes. Dynamic properties can use tags, value ranges, single bits, existing lists and scripts.
@@ -671,16 +668,17 @@ shown as locked boxes. Dynamic properties can use tags, value ranges, single bit
   The live engineering checks cover .NET Framework 4.8, TIA Portal V21.1, Openness assemblies and membership
   in the "Siemens TIA Openness" group. Saved RDF decoding uses the local desktop app or CLI.
 - The desktop app and the CLI ship with the worker in a `worker\` folder next to their executables. The desktop app
-  needs the WebView2 Evergreen runtime (included with Windows 11).
-- Deifinu Web needs nothing installed: it is a static site that opens bundles from a local folder.
+  requires [WebView2 Evergreen](guide/installation.md#requirements), including on offline PCs.
+- Deifinu Web is a static site that opens bundles from a local folder or ZIP archive.
 
 ## Openness AllowList
 
-When an application first connects to TIA Portal through Openness, TIA Portal asks the user to allow it and
-remembers the decision in an AllowList entry. That entry identifies the application by **path, date and file hash**.
-Every change to the worker executable therefore triggers the prompt again. Consequences:
+TIA Portal can ask the user to approve an Openness connection. Its AllowList identifies an application by
+**path, date and file hash**. A changed worker can require another approval.
 
-- The worker is the **only** process that connects to Openness, and its install path stays **stable across updates**.
+- The worker is the **only** process that connects to Openness. The packaged hosts verify the worker files
+  and cache them in a directory named by their combined hash. Updates with the same worker files reuse
+  that path. A changed file set gets a different directory.
 - Worker changes are kept small and infrequent; most features live in the host and the UI.
 - `Deifinu.Contracts` ships with the worker, so it contains only the worker protocol. A test lists its public types and
   error codes and fails when something else is added.
@@ -726,7 +724,7 @@ For verified per-user installations, Setup's desktop hooks add the directory con
 | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | Compiled runtime file format is undocumented and may change between TIA updates.                                            | Decoding is isolated in the reader; bundles record `tiaVersion`; registry stores decoded results so a change only affects new reads.          |
 | Openness behaviour differs between TIA updates.                                                                             | CI validates the reference-stub build. Runtime behaviour needs verification on a matching TIA Portal installation.                            |
-| Earlier V21 Update 3 research found that items created in an Openness transaction received no layer and crashed the editor. | The planned editor writes VCI files instead of creating items; direct import will not use a transaction. Both still need the live V21.1 test. |
+| TIA Portal can omit items during an import or leave changes unsaved after a failure. | Direct import uses the device's native import routes and reads back each item. Review the result and retain the backup until verification is complete. |
 | Mock runtime silently diverging from the real runtime.                                                                      | Unimplemented API members stop the script; Problems panel; screens must still be checked in the real runtime before commissioning.            |
 | Private data leaking into the public repository.                                                                            | `priv/` is ignored; `scripts/check-private-data.ps1` runs in CI; examples are synthetic.                                                      |
 | Redistributing Siemens binaries by accident.                                                                                | Only compile-only stubs are committed; real assemblies are resolved from the local installation at run time.                                  |
@@ -742,9 +740,9 @@ For verified per-user installations, Setup's desktop hooks add the directory con
 | TypeScript, React and Vite for the UI.                                                                   | Unified scripts are JavaScript; the renderer runs them natively.                                                              |
 | JSON Schema (draft 2020-12) as the single source of truth; types and validators generated at build time. | The UI's types and validators follow the schemas; no runtime code generation in the UI.                                       |
 | Bundle = plain folder with optional zip.                                                                 | Easy to inspect, diff and share.                                                                                              |
-| Faceplate types decoded from compiled runtime files, read-only.                                          | Openness does not export faceplate type contents; Deifinu does not write faceplate types for now.                             |
+| Faceplate types decoded from compiled runtime files, read-only.                                          | The screen export does not include faceplate type definitions. |
 | Several named faceplate registries in user-chosen folders; conflicts kept and flagged.                   | Libraries are shared across projects and teams; silent overwrites would hide real differences.                                |
-| Library version GUID stability remains a live check with two projects that share a global library (Q16). | Offline registry resolution uses the contained type and content hash.                                                         |
+| Treat a library version GUID as metadata. | Offline registry resolution uses the contained type and content hash without assuming GUID stability across projects. |
 | Dynamization engine before script runner.                                                                | Covers most visible behaviour first.                                                                                          |
 | No Python in the shipped product.                                                                        | Fewer runtimes for users to install.                                                                                          |
 | The editor changes TIA Portal's own VCI files inside the `.deifinu` folder.                              | Keeps everything Deifinu does not understand, including layers and groups.                                                    |

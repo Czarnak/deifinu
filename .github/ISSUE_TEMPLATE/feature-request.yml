@@ -1,0 +1,22 @@
+name: Feature request
+description: Explain a task you want to accomplish in Deifinu.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This discussion is public. Describe a synthetic example without customer names,
+        personal paths, credentials, screenshots, project files or raw logs.
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Mention whether you use the desktop app, CLI or web viewer.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What would a good result look like?
+      description: Describe the behavior you want and any workaround you use today.
+    validations:
+      required: true

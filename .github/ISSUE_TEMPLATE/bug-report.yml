@@ -1,0 +1,47 @@
+name: Bug report
+description: Describe a problem using the built-in example or synthetic data.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue will be public.** Do not attach projects, screenshots, exports or raw logs.
+        Remove customer names, credentials, personal paths and other identifiers.
+        For a suspected vulnerability, stop here and follow the [security policy](https://github.com/Czarnak/deifinu/security/policy).
+  - type: input
+    id: version
+    attributes:
+      label: Deifinu version and environment
+      description: Include the version and whether you used Setup, the portable ZIP, the CLI or a web browser.
+      placeholder: 0.1.0, portable ZIP, Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with Open example if possible. Otherwise describe a minimal synthetic example in words.
+      placeholder: |
+        1. Open the example and select Dynamics.
+        2. Change Scenario from All OK to Faulted.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual behavior
+      description: Describe the difference and how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Reviewed diagnostics (optional)
+      description: Use System check → Copy diagnostics if available. Review the text locally and remove sensitive details before sharing. Leave this blank if unsure.
+      render: json
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: I reviewed this report and removed private information and attachments.
+          required: true

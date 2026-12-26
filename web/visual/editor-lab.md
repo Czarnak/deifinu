@@ -1,4 +1,4 @@
-# Unified JavaScript editor comparison · S0
+# Unified JavaScript editor comparison
 
 **CodeMirror 6 was selected for web and desktop.** It displayed the correct diagnostic range and hover on both hosts, passed the offline checks under the shipping content security policy (CSP), and met the measured timing targets. Monaco 0.58.0 failed the CSP and feedback checks. It remains available in the isolated comparison build.
 
@@ -31,9 +31,9 @@ The fixture uses 22 global modules, a rectangle and a button. Apply runs existin
 
 Baseline `cd18a3f`. Local fields used seven-row textareas and wrapped Acorn checks on edits. Global creation and editing used 14 and 18 rows, with validation on submission. Neither had expansion, typed completion or hover.
 
-**F17** · The retained [rename test](../test/scriptEditorBaseline.test.ts) compares exact bytes, including Polish text, mixed line endings, JSDoc and the Siemens separator. A rename without BOM changed JavaScript from 238 to 238 bytes, YAML from 133 to 135 and the caller from 100 to 101. With BOM the same files changed from 241 to 238, 136 to 135 and 103 to 104. Only the moved JS and YAML lost the three-byte prefix. The S1 fix must change the characterization to require preservation.
+**Rename fidelity.** The baseline lost the three-byte UTF-8 byte order mark in moved JavaScript and YAML files. The [rename regression test](../test/scriptEditorBaseline.test.ts) now requires preservation for the moved files and the caller. It compares exact bytes, including Polish text, mixed line endings, JSDoc and the Siemens separator.
 
-**F10** · Each case disconnected after asset readiness and before opening the editor. Both candidates initialized, answered tag and method queries, accepted completion by keyboard, opened bundled help, restarted the worker and rechecked callers with zero subsequent HTTP requests observed. Interrupting the Web worker asset download disabled Open and showed a recovery message. The fresh desktop profile used local assets with external name resolution disabled. Both distribution notice sets and the copied viewer file hashes were checked.
+**Offline use.** Each case disconnected after asset readiness and before opening the editor. Both candidates initialized, answered tag and method queries, accepted completion by keyboard, opened bundled help, restarted the worker and rechecked callers with zero subsequent HTTP requests observed. Interrupting the Web worker asset download disabled Open and showed a recovery message. The fresh desktop profile used local assets with external name resolution disabled. Both distribution notice sets and the copied viewer file hashes were checked.
 
 | Behavior | CodeMirror 6 | Monaco 0.58.0 |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ Baseline `cd18a3f`. Local fields used seven-row textareas and wrapped Acorn chec
 
 The unadapted Monaco stylesheet control also triggered five blocked style elements in the Web smoke run. The comparison keeps the existing CSP. Both Monaco builds use the audited npm copies of DOMPurify and marked to avoid unmanaged embedded versions. The audit includes the bundled diff implementation, icon font, TypeScript worker and raw standard library declarations.
 
-### F12 · Responsiveness
+### Responsiveness
 
 Windows build 26300, Ryzen 7 4800H, 16 logical CPUs, 31.4 GiB RAM. Headless Chromium 156.0.8078.4 at 1360 × 840 and desktop WebView2 159.0.4402.72 at 1264 × 711. Both measured about 60 frames/s. Each row used a fresh document and worker. Web cases used fresh browser contexts. Desktop cases reused one isolated host. Times are milliseconds.
 
