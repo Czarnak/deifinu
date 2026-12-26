@@ -37,6 +37,20 @@ function fixture() {
 }
 
 describe("simulator tag store", () => {
+  it("keeps earlier log snapshots stable when the next write wraps the buffer", () => {
+    const { store, ref } = fixture();
+    const speed = ref("Speed");
+    const empty = store.log;
+    for (let value = 1; value <= 2_000; value++) store.write(speed, value);
+    const full = store.log;
+    store.write(speed, 2_001);
+    expect(full[0]?.newValue).toBe(1);
+    expect(full.at(-1)?.newValue).toBe(2_000);
+    expect(empty).toHaveLength(0);
+    expect(store.log[0]?.newValue).toBe(2);
+    expect(store.log.at(-1)?.newValue).toBe(2_001);
+  });
+
   it("evicts only the oldest changes and keeps ordered script diagnostics across wraparound", () => {
     const { store, ref } = fixture();
     const speed = ref("Speed");

@@ -252,11 +252,11 @@ export class TagStore {
 
   get language(): string { return this.culture; }
   get simulatedUser(): SimulatedUser | undefined { return this.user; }
-  /** Retain the newest changes in a ring, and expose them oldest first. */
+  /** Expose a stable snapshot of the ring, ordered oldest first. */
   get log(): readonly TagWrite[] {
     const entries = this.logEntries;
     if (!entries) return [];
-    if (entries.length < writeLogCapacity || this.nextLogIndex === 0) return entries;
+    if (entries.length < writeLogCapacity || this.nextLogIndex === 0) return entries.slice();
     return entries.slice(this.nextLogIndex).concat(entries.slice(0, this.nextLogIndex));
   }
   get revision(): number { return this.version; }
