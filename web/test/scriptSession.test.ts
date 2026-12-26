@@ -317,6 +317,71 @@ describe("peer-trigger feedback", () => {
     return { session, store, workers, calls };
   }
 
+  it("only reaches a queued Pause after the test ceiling with immediate mutual reports", async () => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const ceiling = 64;
+    const { session, store, workers, calls } = peerFixture("mutual", ceiling);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      let pauseAt = 0;
+      setTimeout(() => {
+        pauseAt = calls.length;
+        session.inspect();
+      }, 0);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(0);
+      // Immediate fake reports form one microtask chain. The real worker
+      // transport delivers separate tasks, characterized below.
+      expect(pauseAt).toBe(ceiling + 1);
+      expect(workers[0]?.setPaused).toHaveBeenCalledWith(true);
+      expect(session.getSnapshot()).toMatchObject({ mode: "inspect", pausing: false });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["finite", "mutual"] as const)("services cyclic deadlines and Pause between %s worker tasks", async (mode) => {
+    vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const { session, store, workers, calls } = peerFixture(mode, 256);
+    try {
+      await session.requestRun();
+      await vi.advanceTimersByTimeAsync(0);
+      const worker = workers[0]!;
+      const invoke = worker.invokeScript.getMockImplementation()!;
+      worker.invokeScript.mockImplementation(async (invocation) => {
+        const report = await invoke(invocation);
+        await new Promise<void>((resolve) => setTimeout(resolve, 1));
+        return report;
+      });
+      let pauseAt = 0;
+      setTimeout(() => {
+        pauseAt = calls.length;
+        session.inspect();
+      }, 220);
+      store.write(tag, true);
+      await vi.advanceTimersByTimeAsync(225);
+      if (mode === "finite") {
+        expect(calls).toEqual(["A", "B", "C", "Clock", "Clock"]);
+        expect(pauseAt).toBe(5);
+      } else {
+        expect(calls.flatMap((name, index) => name === "Clock" ? [index] : [])).toEqual([100, 200]);
+        expect(pauseAt).toBe(220);
+        expect(calls).toHaveLength(pauseAt);
+      }
+      expect(worker.setPaused).toHaveBeenCalledWith(true);
+      expect(session.getSnapshot()).toMatchObject({ mode: "inspect", pausing: false, problems: [] });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(calls).toHaveLength(pauseAt);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      session.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["finite", "self", "mutual"] as const)("distinguishes %s writes from scheduled cycles", async (mode) => {
     vi.useFakeTimers({ now: 1_000, toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const ceiling = 64;
