@@ -20,7 +20,7 @@ public sealed class NativeRdfCaptureLookupTests(ITestOutputHelper output)
     [InlineData(500, 1, 1)]
     [InlineData(500, 500, 1)]
     [InlineData(500, 1, 500)]
-    public void MeasuresIndependentRootLookups(int roots, int lists, int graphics)
+    public void IndependentRootsShareAllResourceLookups(int roots, int lists, int graphics)
     {
         var entries = Enumerable.Range(1, roots).Select(i => Entry($"Gauge{i}")).ToArray();
         // A matched set of invalid links bypasses the walkers but still builds the catalogs.
@@ -29,17 +29,17 @@ public sealed class NativeRdfCaptureLookupTests(ITestOutputHelper output)
         var control = Measure(invalid, lists, graphics);
         Assert.Equal(roots, control.Diagnostics.Count);
         Assert.All(control.Diagnostics, gap => Assert.Equal("required-faceplate-link", gap.Code));
-        Assert.Equal(roots, control.ListScans);
-        Assert.Equal(roots, control.GraphicScans);
+        Assert.Equal(1, control.ListScans);
+        Assert.Equal(1, control.GraphicScans);
 
         _ = Measure(entries, lists, graphics); // Warm up outside the sample.
         var samples = Enumerable.Range(0, 3).Select(_ => Measure(entries, lists, graphics)).ToArray();
         foreach (var sample in samples)
         {
             Assert.Empty(sample.Diagnostics);
-            Assert.Equal(roots, sample.StagedScans);
-            Assert.Equal(roots, sample.GraphicScans);
-            Assert.Equal(roots * 2, sample.ListScans);
+            Assert.Equal(1, sample.StagedScans);
+            Assert.Equal(1, sample.GraphicScans);
+            Assert.Equal(control.ListScans, sample.ListScans);
             Assert.Equal(entries.Select(entry => entry.ContentHash), sample.Evidence.Select(e => e.DefinitionHash));
             Assert.All(sample.Evidence, record =>
             {

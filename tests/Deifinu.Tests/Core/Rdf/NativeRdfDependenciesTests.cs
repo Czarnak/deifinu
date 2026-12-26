@@ -340,9 +340,9 @@ public sealed class NativeRdfDependenciesTests
         var legacy = new CompiledGraphicsExport(
             Images(), [], new(0, 0, 0, 0, 0) { SavedContentId = "synthetic" }
         ) { Lists = Lists() };
-        Assert.NotEmpty(NativeRdfDependencies.CheckCapture(entry, legacy, null, [entry], out _, out _));
+        Assert.NotEmpty(new NativeRdfDependencies.Capture(legacy, [entry]).Check(entry, out _, out _));
         var panel = legacy with { ResourceSystemId = 2 };
-        Assert.Empty(NativeRdfDependencies.CheckCapture(entry, panel, null, [entry], out var targets, out _));
+        Assert.Empty(new NativeRdfDependencies.Capture(panel, [entry]).Check(entry, out var targets, out _));
         Assert.Equal(FaceplateDependencyKind.TextList, Assert.Single(targets).Kind);
     }
 
@@ -445,7 +445,7 @@ public sealed class NativeRdfDependenciesTests
         var export = new CompiledGraphicsExport(
             Images(), [], new(0, 0, 0, 0, 0) { SavedContentId = "synthetic" }
         ) { Lists = Lists() };
-        return NativeRdfDependencies.CheckCapture(outer, export, null, [outer, inner], out _, out _);
+        return new NativeRdfDependencies.Capture(export, [outer, inner]).Check(outer, out _, out _);
     }
 
     [Fact]

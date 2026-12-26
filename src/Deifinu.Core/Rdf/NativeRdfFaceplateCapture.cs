@@ -191,10 +191,14 @@ internal static class NativeRdfFaceplateCapture
         List<FaceplateDependencyEvidence> evidence
     )
     {
+        if (entries.Count == 0)
+            return;
+        budget.Check();
+        var capture = new NativeRdfDependencies.Capture(export, entries);
         foreach (var entry in entries)
         {
             budget.Check();
-            var gaps = NativeRdfDependencies.CheckCapture(entry, export, null, entries, out var requirements, out var catalog);
+            var gaps = capture.Check(entry, out var requirements, out var catalog);
             diagnostics.AddRange(gaps.Select(gap => new FaceplateDiagnostic(entry.ContainedType, gap.Message)
             {
                 Code = gap.Code,
