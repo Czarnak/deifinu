@@ -93,6 +93,21 @@ describe("WebView2Transport", () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 
+  it("never treats a notice with stray response fields as a reply or progress", async () => {
+    const progress = vi.fn();
+    const listener = vi.fn();
+    const method = "host.editor.liveBatch";
+    transport.subscribe(method, listener);
+    const pending = transport.request("host.editor.liveLinkResult", { id: "batch" }, { onProgress: progress });
+    const mixed = { method, params: { id: "batch" }, id: "req-1" };
+    webview.emit({ ...mixed, progress: { done: 1 } });
+    webview.emit(JSON.stringify({ ...mixed, ok: true, result: "not a response" }));
+    webview.emit({ id: "req-1", ok: true, result: { accepted: true } });
+    await expect(pending).resolves.toEqual({ accepted: true });
+    expect(progress).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it("passes params through", () => {
     // Never answered: dispose() rejects it after the test.
     transport.request("demo.echo", { value: 1 }).catch(() => undefined);

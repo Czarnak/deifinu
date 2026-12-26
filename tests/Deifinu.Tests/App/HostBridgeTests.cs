@@ -192,6 +192,22 @@ public sealed class HostBridgeTests
     }
 
     [Fact]
+    public void PostedNoticesAndUnknownEditorMethodsAreNotCallable()
+    {
+        using var bridge = new HostBridge(
+            "1.2.3",
+            () => new(),
+            editorOptions: new(() => null, () => null, () => null)
+        );
+        foreach (var method in new[] { HostMethods.TiaAttachmentChanged, "host.editor.liveBatch", "host.editor.unknown" })
+        {
+            var response = Send(bridge, method);
+            Assert.Equal("vci", response.Id);
+            Assert.Equal(ErrorCodes.UnknownMethod, response.Error?.Code);
+        }
+    }
+
+    [Fact]
     public void MessagesFromOtherOriginsAreIgnored()
     {
         var answer = Bridge()

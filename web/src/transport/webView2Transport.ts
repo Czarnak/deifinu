@@ -50,6 +50,7 @@ export function parseHostProgress(
   const value = parseJson(data);
   if (
     !isRecord(value) ||
+    "method" in value ||
     typeof value.id !== "string" ||
     !isRecord(value.progress)
   )
@@ -69,7 +70,7 @@ export function parseHostProgress(
 /** Accepts messages posted by the host either as JSON (PostWebMessageAsJson) or as a JSON string. */
 export function parseHostResponse(data: unknown): HostResponse | null {
   const value = parseJson(data);
-  if (!isRecord(value) || typeof value.id !== "string") return null;
+  if (!isRecord(value) || "method" in value || typeof value.id !== "string") return null;
   if (value.ok === true)
     return { id: value.id, ok: true, result: value.result };
   if (value.ok === false) {
