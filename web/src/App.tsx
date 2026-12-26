@@ -62,6 +62,7 @@ export function App({ transport }: { transport: HostTransport }) {
   const isDesktop = transport.mode === "desktop";
   const { theme, toggleTheme } = useTheme(transport);
   const [editing, setEditing] = useState(false);
+  const [liveBusy, setLiveBusy] = useState(false);
   const [systemCheck, setSystemCheck] = useState<SystemCheckRequest | null>(() =>
     isDesktop && showFirstRun() ? { firstRun: true } : null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -152,7 +153,9 @@ export function App({ transport }: { transport: HostTransport }) {
         </div>
         <div className="app-header__actions">
           {!editing && (
-            <button type="button" className="btn-secondary" onClick={() => setEditing(true)}>
+            <button type="button" className="btn-secondary" disabled={liveBusy}
+              title={liveBusy ? "Wait for the TIA Portal operation to finish." : undefined}
+              onClick={() => setEditing(true)}>
               <EditIcon size={15} />
               Screen editor
             </button>
@@ -202,6 +205,7 @@ export function App({ transport }: { transport: HostTransport }) {
             {isDesktop && (
               <OpenVciWorkspace
                 transport={transport}
+                onLiveBusyChange={setLiveBusy}
                 onOpen={(entries, desktopProduced, previewGaps) => {
                   clearExampleFragment();
                   return openVciBundle(entries, desktopProduced, previewGaps);

@@ -45,6 +45,14 @@ Choose **Open bundle** for the folder containing `bundle.json` or **Open ZIP bun
 
 Live access needs TIA Portal V21.1, .NET Framework 4.8 and Openness permissions. Open the intended project in TIA Portal. In Deifinu, choose **Read from TIA Portal**, confirm the instance, project and device, then select and read the screens. Verify any Openness request in TIA Portal, including a renewed prompt after a worker update. Choose **Disconnect from TIA** when finished. [Importing changes](screen-editor.md#import-into-tia-portal) requires separate review and approval.
 
+When you reopen the same live device, Deifinu refreshes the screen list on the existing connection. The device list, software names and project status may have changed in TIA Portal. Choose **Disconnect from TIA** and reconnect to refresh those details before compiling. Disconnecting leaves the previous read available offline. Read the screens again to make them the live selection for a later refresh.
+
+Choose **Compile device…** and review **Save the project after compiling** each time. The checkbox starts off and remembers your last choice. Compiling can mark the project modified. To protect existing changes, Deifinu refuses compile-and-save if the project already has unsaved changes.
+
+Wait for the result before closing or reloading Deifinu. **Screen editor** stays unavailable during live operations. After a confirmed save, Deifinu reads the same screens once if the workspace still belongs to that project and device. You can cancel the read. A cancelled or failed refresh leaves the save confirmed. Use **Read from TIA Portal** to refresh the screens again.
+
+If Deifinu cannot confirm the compile result, check the project and compiler messages in TIA Portal before deciding whether to repeat the operation. If the desktop reports a confirmed save but the viewer is stuck, reload the viewer and read the screens again without repeating the save.
+
 The editor targets Unified PC Runtime V21.1. Offline checks cover selected compiled resources from Unified PC targets 21.0.1.0 and 21.1.0.0 and Unified Basic 21.0.1.0. Full Runtime behavior on both PC versions and physical Basic and Comfort panels remains unverified. See **Known limitations** in the guide.
 
 ### Keep the web viewer open while offline
