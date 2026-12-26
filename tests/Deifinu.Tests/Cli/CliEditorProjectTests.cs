@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Faceplates;
+using Deifinu.Core.Hosting;
 using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Vci.ImportPlanning;
@@ -146,6 +147,45 @@ public sealed class CliEditorProjectTests : IDisposable
         var current = await InspectHash(project);
         Assert.Equal(current, preview.RootElement.GetProperty("hash").GetString());
         Assert.Equal(current, applied.RootElement.GetProperty("hash").GetString());
+    }
+
+    [Theory]
+    [InlineData(".screen.VirtualEventModule.hmi.js")]
+    [InlineData(".screen.VirtualTriggerModule.hmi.js")]
+    public async Task RewrittenImportsCannotOverwriteConcurrentCompanionChanges(string suffix)
+    {
+        var (project, ops, member) = await CreateImportProject(suffix);
+        var external = File.ReadAllText(member) + "// external change\r\n";
+        var before = Snapshot();
+        using var output = new StringWriter();
+        var commands = new EditorProjectCommands(
+            output,
+            new TemporaryWorkspaceStore(Path.Combine(_root.FullName, "workspaces")),
+            request =>
+            {
+                var result = ScreenFileCommands.Edit(request);
+                Assert.Contains("Left: 40", result.Source);
+                File.WriteAllText(member, external);
+                return result;
+            }
+        );
+        var exit = await commands.RunAsync(CliCommandKind.ProjectApply, new(project, Batch: ops));
+        using var report = JsonDocument.Parse(output.ToString());
+        Assert.Equal(1, exit);
+        Assert.Equal("file_error", ErrorCode(report));
+        var issue = Assert.Single(report.RootElement.GetProperty("diagnostics").EnumerateArray());
+        Assert.Contains("changed while preparing the save", issue.GetProperty("message").GetString());
+        Assert.Empty(report.RootElement.GetProperty("changed").EnumerateArray());
+        Assert.Equal(Encoding.UTF8.GetBytes(external), File.ReadAllBytes(member));
+        var after = Snapshot();
+        Assert.Equal(before.Keys.Order(), after.Keys.Order());
+        foreach (var (path, bytes) in before)
+            Assert.Equal(bytes, after[path]);
+
+        Dictionary<string, byte[]> Snapshot() =>
+            Directory.EnumerateFiles(project, "*", SearchOption.AllDirectories)
+                .Where(path => path != Path.GetFullPath(member))
+                .ToDictionary(path => path, File.ReadAllBytes);
     }
 
     [Theory]

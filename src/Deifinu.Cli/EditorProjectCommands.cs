@@ -10,7 +10,11 @@ using static Deifinu.Cli.ScreenFileCommands;
 
 namespace Deifinu.Cli;
 
-internal sealed partial class EditorProjectCommands(TextWriter output, TemporaryWorkspaceStore workspaces)
+internal sealed partial class EditorProjectCommands(
+    TextWriter output,
+    TemporaryWorkspaceStore workspaces,
+    Func<BridgeRequest, BridgeResult>? screenEditor = null
+)
 {
     private const string SourcePrefix = "source/";
     private const int MaximumDiffLines = 100;
@@ -247,7 +251,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 TriggerModule: files.TriggerModule?.Text,
                 FaceplateEvents: ReadFaceplateEvents(project, target, operations, guards)
             );
-            var result = Edit(request);
+            var result = (screenEditor ?? Edit)(request);
             if (result.Diagnostics?.Any(diagnostic => diagnostic.Severity == "error") == true)
             {
                 return Report(Failure, diagnostics: result.Diagnostics);
@@ -297,6 +301,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
                 names
             );
             var staged = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            var checkedInputs = new Dictionary<string, EditorFile>(StringComparer.Ordinal);
             AddFile(files.Path, files.Source, source);
             AddFile(textPath, files.Library, library);
             AddFile(eventPath, files.EventModule, eventModule);
@@ -307,7 +312,7 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
             ContentPlan? contentPlan = null;
             if (contentOperations.Length > 0)
             {
-                contentPlan = PlanContent(project, contentOperations, changes, eventPath);
+                contentPlan = PlanContent(project, contentOperations, changes, eventPath, checkedInputs);
                 diagnostics = [.. diagnostics, .. contentPlan.Diagnostics];
                 if (diagnostics.Any(issue => issue.Severity == "error"))
                     return Report(Failure, diagnostics: diagnostics);
@@ -401,6 +406,8 @@ internal sealed partial class EditorProjectCommands(TextWriter output, Temporary
 
             void AddFile(string path, EditorFile? before, EditorFile? after)
             {
+                if (before is not null)
+                    checkedInputs.Add(path, before);
                 if (after is not null)
                     staged.Add(path[SourcePrefix.Length..], after.Bytes);
                 if (before != after)
