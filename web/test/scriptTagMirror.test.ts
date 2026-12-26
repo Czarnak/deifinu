@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ScalarTagValue } from "../src/render/bindings/tagInput";
 import { TagStore } from "../src/render/bindings/tagStore";
+import { createScriptRuntime } from "../src/scripts/scriptRuntime";
 import { ScriptTagMirror } from "../src/scripts/scriptTagMirror";
 
 const userRef = new TagStore([]).resolve({ scope: "", path: "@UserName" });
@@ -68,6 +69,74 @@ describe("replaying typed starts", () => {
   }
 });
 
+describe("replay validation", () => {
+  it.each([
+    ["DateTime", "0", "2028-02-29T12:34Z"],
+    ["Date", "2026-02-29", "2028-02-29"],
+    ["Int", "1.0", 5],
+    ["USInt", "256", 12],
+    ["Time", "1e2", 500],
+    ["String[2]", "abc", "ok"],
+  ] as const)("never accepts a malformed captured %s start (%s) as a default", (dataType, startValue, edit) => {
+    const ref = { scope: "", path: "Value" };
+    const tables = [{ name: "Synthetic", path: "Synthetic.hmi.yml", tags: [
+      { name: ref.path, dataType, startValue, members: [] },
+    ] }];
+    const store = new TagStore(tables);
+    expect(store.write(ref, edit)).toEqual({ ok: true });
+    store.reset(ref);
+    const values = store.snapshotScriptValues();
+    expect(() => new ScriptTagMirror({ tables, startTime: 0, values })).toThrow("requires a valid");
+  });
+
+  it("only replays implicit temporal zero through the mirror", () => {
+    const ref = { scope: "", path: "Until" };
+    const tables = [{ name: "Synthetic", path: "Synthetic.hmi.yml", tags: [
+      { name: ref.path, dataType: "DateTime", members: [] },
+    ] }];
+    const store = new TagStore(tables);
+    expect(store.write(ref, 0).ok).toBe(false);
+    expect(store.planScalarWrite(ref, 0).ok).toBe(false);
+    expect(store.applyScenario("", { Until: 0 }).ok).toBe(false);
+    for (const value of ["0", 1, false]) {
+      expect(store.applyScriptValues([{ ref, value, timestamp: 1 }]).ok).toBe(false);
+    }
+    expect(store.tagTimestamp(ref)).toBeUndefined();
+  });
+
+  it("blocks slices after an invalid mixed delta until a full snapshot replaces the mirror", () => {
+    const ref = { scope: "placement", path: "Local" };
+    const snapshot = { tables: [], startTime: 50, user: { name: "First", roles: [] } };
+    const mirror = new ScriptTagMirror(snapshot);
+    const registrations = [{ scope: ref.scope, upstream: "", aliases: {}, localTags: [
+      { name: ref.path, dataType: "Int" }, { name: "Bad", dataType: "Date" },
+    ] }];
+    const delta = { registrations, language: "pl-PL", user: { name: "Next", roles: ["View"] },
+      values: [{ ref, value: 7, timestamp: 100 }] };
+    expect(() => mirror.synchronize({ ...delta, values: [
+      ...delta.values, { ref: { ...ref, path: "Bad" }, value: "2026-02-29", timestamp: 100 },
+    ] })).toThrow("requires a valid Date");
+    expect(mirror.store.read(ref)?.value).toBe(0);
+    expect(mirror.store.tagTimestamp(ref)).toBeUndefined();
+    expect(() => mirror.synchronize(delta)).toThrow("full resynchronization");
+    expect(() => mirror.commitWrites([{ ref, value: 9 }])).toThrow("full resynchronization");
+
+    const handler = vi.fn(() => "ran");
+    function run(active: ScriptTagMirror) {
+      const context = createScriptRuntime({ store: active.store, timestampOf: active.timestampOf,
+        commitWrites: active.commitWrites }).createContext("screen");
+      return context.run({ scope: ref.scope, startTime: active.startTime }, handler);
+    }
+    expect(() => run(mirror)).toThrow("full resynchronization");
+    expect(handler).not.toHaveBeenCalled();
+    const fresh = new ScriptTagMirror({ ...snapshot, ...delta });
+    expect(fresh.store.language).toBe(delta.language);
+    expect(fresh.store.simulatedUser).toEqual(delta.user);
+    expect(fresh.store.read(ref)?.value).toBe(7);
+    expect(run(fresh)).toMatchObject({ ok: true, value: "ran" });
+  });
+});
+
 describe("committing planned tag writes", () => {
   it("requires a fresh snapshot after a failed commit, including after a partial application", () => {
     const snapshot = { tables: [{
@@ -80,6 +149,8 @@ describe("committing planned tag writes", () => {
     expect(() => mirror.commitWrites([{ ref, value: 7 }, { ref: { ...ref, path: "Missing" }, value: 8 }]))
       .toThrow("Tag Missing is unavailable.");
     expect(mirror.store.read(ref)?.value).toBe(7);
+    expect(() => mirror.startTime).toThrow("full resynchronization");
+    expect(() => mirror.commitWrites([{ ref, value: 8 }])).toThrow("full resynchronization");
     expect(() => mirror.timestampOf(ref)).toThrow("Script tags need a full resynchronization.");
     expect(() => mirror.synchronize({})).toThrow("Script tags need a full resynchronization.");
     expect(new ScriptTagMirror(snapshot).store.read(ref)?.value).toBe(4);

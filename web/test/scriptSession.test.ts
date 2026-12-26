@@ -954,6 +954,37 @@ describe("script session lifetime", () => {
     session.disconnect();
   });
 
+  it("discards queued work and late effects from a failed mirror before loading a fresh snapshot", async () => {
+    const { session, workers, store } = fixture({ desktopProduced: true });
+    try {
+      await enter(session);
+      const old = workers[0]!;
+      await vi.waitFor(() => expect(old.invocations()).toEqual(["Loaded"]));
+      const mirror = new ScriptTagMirror(old.initialize.mock.calls[0]![0]);
+      old.synchronize.mockImplementationOnce((update) => {
+        mirror.synchronize({ ...update, values: [
+          ...update.values ?? [], { ref: { scope: "", path: "Missing" }, value: true, timestamp: 100 },
+        ] });
+        return Promise.resolve();
+      });
+      store.write(tag, true);
+      session.invokeEvent("root", "button", "Down");
+      await vi.waitFor(() => expect(workers[1]?.invocations()).toEqual(["Loaded"]));
+      expect(old.terminate).toHaveBeenCalledOnce();
+      expect(old.invocations()).toEqual(["Loaded"]);
+      expect(() => mirror.startTime).toThrow("full resynchronization");
+      const timer = old.origin(old.invokeScript.mock.calls[0]![0], "timer");
+      old.observers.onBegin?.(timer);
+      old.observers.onBackgroundReport?.(timer, result([{ path: "Bit", ref: tag, previousValue: true, value: false }]));
+      expect(store.read(tag)?.value).toBe(true);
+      const current = workers[1]!;
+      expect(current.initialize.mock.invocationCallOrder[0]).toBeLessThan(current.invokeScript.mock.invocationCallOrder[0]!);
+      expect(new ScriptTagMirror(current.initialize.mock.calls[0]![0]).store.read(tag)?.value).toBe(true);
+    } finally {
+      session.disconnect();
+    }
+  });
+
   it("uses fresh scene contexts after reset and does not apply old or cross-scope reports", async () => {
     const { session, workers, store } = fixture({ desktopProduced: true });
     await enter(session);

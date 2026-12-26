@@ -2,7 +2,7 @@ import type { BundleTag, BundleTagTable } from "../../bundle/types";
 import type { ScriptTagRegistration } from "../../scripts/scriptTagMirror";
 import type { TagSample, TagValue } from "./evaluate";
 import { languageId } from "./languageId";
-import { coerceTagInput } from "./tagInput";
+import { coerceTagInput, isCalendarType } from "./tagInput";
 import type { ScalarTagValue } from "./tagInput";
 import { compiledTag, deviceScope, record, samples, tagMemberKey, tagMemberPath } from "./tagValues";
 
@@ -391,8 +391,15 @@ export class TagStore {
           !Number.isFinite(timestamp) || timestamp < 0) {
         return { ok: false, error: "The script tag mirror contains an invalid scalar update." };
       }
-      const result = planWrite(entry, value, writes);
-      if (!result.ok) return result;
+      // Only a calendar tag with no captured start uses the numeric zero
+      // sentinel. It is never a valid user, scenario or script input.
+      if (!entry.inferenceConflict && entry.sample.source === "zero" && value === 0 && entry.start === value
+        && isCalendarType(entry.sample.dataType)) {
+        writes.set(entry, value);
+      } else {
+        const result = planWrite(entry, value, writes);
+        if (!result.ok) return result;
+      }
       timestamps.set(entry, timestamp);
     }
     this.update(writes, "script", [], { timestamps });
