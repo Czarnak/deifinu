@@ -9,7 +9,10 @@ import { ProjectWorkspace } from "../src/components/ProjectWorkspace";
 import { projectEntries } from "../src/editor/projectFiles";
 import * as recovery from "../src/editor/projectRecovery";
 import { createBrowserProject } from "../src/editor/projectStorage";
+import { projectVciScreen } from "../src/editor/projection";
+import type { Bundle } from "../src/generated/types";
 import { WebView2Transport, type WebViewLike, type WebViewMessageEvent } from "../src/transport";
+import { source, sourceFile, sourcePath, viewPath } from "./projectFolderFixture";
 
 vi.mock("../src/components/ProjectScreenEditor", () => ({ ProjectScreenEditor: () => null }));
 vi.mock("../src/components/BundleView", () => ({ BundleView: () => null }));
@@ -35,10 +38,11 @@ class Desktop implements WebViewLike {
   candidate = "";
   pick: "same" | "other" | "cancel" = "same";
   rejectSave = false;
+  rejectAcceptance = false;
   failDirtyReset = false;
-  hold: "save" | "acceptReload" | null = null;
+  hold: "save" | "acceptReload" | "close" | null = null;
   release?: () => void;
-  readFailure: "metadata" | "manifest" | "external" | null = null;
+  readFailure: "metadata" | "manifest" | "external" | "screen" | null = null;
   private notify?: (event: WebViewMessageEvent) => void;
 
   constructor(readonly disk: Map<string, string>) {}
@@ -84,6 +88,12 @@ class Desktop implements WebViewLike {
       if (session !== this.active && session !== this.candidate) return fail("editor_session_unavailable");
       const path = params!.path!;
       if (session === this.active && session !== "s1") {
+        if (this.readFailure === "screen") {
+          const yaml = source.replace("11 # A", "15 # A");
+          this.disk.set(sourceFile, yaml);
+          this.disk.set(viewPath, JSON.stringify(projectVciScreen({ sourcePath, source: yaml.slice(1) })));
+          this.readFailure = null;
+        }
         if (this.readFailure === "external") {
           this.disk.set(manifest, this.disk.get(manifest)!.replace("Edited", "External"));
           this.readFailure = null;
@@ -103,10 +113,21 @@ class Desktop implements WebViewLike {
     }
     if (method === "acceptReload") {
       if (session !== this.candidate) return fail("editor_reload_stale");
+      if (this.rejectAcceptance) {
+        this.disk.set(metadata, this.disk.get(metadata)! + "\n");
+        return fail("editor_reload_stale");
+      }
       this.active = session;
     } else {
       if (session !== this.active) return fail("editor_session_unavailable");
-      if (method === "close") return ok({ closed: true });
+      if (method === "close") {
+        this.active = "";
+        if (this.hold === "close") {
+          this.release = () => ok({ closed: true });
+          return;
+        }
+        return ok({ closed: true });
+      }
       const prior = this.sessions.get(session)!;
       const changed = [...this.disk].some(([path, text]) => prior.get(path) !== text);
       if (method === "reload") {
@@ -152,6 +173,12 @@ describe("desktop project session recovery", () => {
     });
     const entries = projectEntries(await createBrowserProject("Lab"));
     host = new Desktop(new Map(await Promise.all(entries.map(async file => [file.path, await file.read()] as const))));
+    const header = JSON.parse(host.disk.get(manifest)!) as Bundle;
+    header.contents.screens = [viewPath];
+    header.contents.sources = [sourceFile];
+    host.disk.set(manifest, JSON.stringify(header));
+    host.disk.set(sourceFile, source);
+    host.disk.set(viewPath, JSON.stringify(projectVciScreen({ sourcePath, source: source.slice(1) })));
     transport = new WebView2Transport(host);
     element = document.createElement("div");
     document.body.append(element);
@@ -259,6 +286,42 @@ describe("desktop project session recovery", () => {
     expect(host.ids("close")).toEqual(["s3"]);
   });
 
+  it("can refresh when a changed screen invalidates the acknowledged view before the first read", async () => {
+    host.readFailure = "screen";
+    await click("Save project");
+    await click("Refresh preview");
+    expect(host.ids("acceptReload")).toEqual(["s3"]);
+    expect(button("Save project").disabled).toBe(false);
+    expect(host.ids("save")).toEqual(["s1"]);
+  });
+
+  it("keeps the accepted baseline under an overlay through a second disk edit", async () => {
+    host.disk.set(metadata, host.disk.get(metadata)! + "\n");
+    await tick();
+    await settle();
+    expect(host.active).toBe("s2");
+    host.disk.set(manifest, host.disk.get(manifest)!.replace("Lab", "External"));
+    await tick();
+    await settle();
+    expect(element.textContent).toContain("Resolve changes on disk");
+    expect(host.ids("save")).toEqual([]);
+  });
+
+  it("preserves pending edits for review if the accepted screen changed before its first preview", async () => {
+    host.disk.set(metadata, host.disk.get(metadata)! + "\n");
+    host.readFailure = "screen";
+    await tick();
+    await settle();
+    const pending = draft;
+    await click("Refresh preview");
+    expect(draft).toBe(pending);
+    await click("Reopen project");
+    expect(element.textContent).toContain("changed after the recovery copy");
+    expect(button("Save project").disabled).toBe(true);
+    expect(draft).toBe(pending);
+    expect(host.ids("save")).toEqual([]);
+  });
+
   async function loseSaveResponse() {
     host.hold = "save";
     act(() => button("Save project").click());
@@ -329,6 +392,55 @@ describe("desktop project session recovery", () => {
     expect(host.ids("save")).toEqual(["s1"]);
   });
 
+  it("reacquires the same folder to close an uncertain session without dropping its draft", async () => {
+    await loseSaveResponse();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const pending = draft;
+    await click("Close project");
+    expect(host.ids("close")).toEqual(["s3"]);
+    expect(host.active).toBe("");
+    expect(draft).toBe(pending);
+  });
+
+  it("stops polling when a close is committed but its reply never arrives", async () => {
+    host.hold = "close";
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const pending = draft;
+    act(() => button("Close project").click());
+    await tick(10_001);
+    await settle();
+    expect(host.active).toBe("");
+    await tick();
+    expect(host.ids("reload")).toEqual([]);
+    await click("Reopen project");
+    act(() => host.release!());
+    expect(draft).toBe(pending);
+    await click("Restore draft");
+    await click("Save project");
+    expect(host.ids("save")).toEqual(["s2"]);
+  });
+
+  it("protects the durable draft if a stale reload also fails to restore its recovery record", async () => {
+    const original = draft!;
+    const write = vi.mocked(recovery.writeProjectRecovery);
+    write.mockImplementationOnce(write.getMockImplementation()!).mockRejectedValueOnce(new Error("Cannot restore recovery"));
+    host.rejectAcceptance = true;
+    host.disk.set(metadata, host.disk.get(metadata)! + "\n");
+    await tick();
+    await settle();
+    expect(element.textContent).toContain("Cannot restore recovery");
+    expect(draft!.id).not.toBe(original.id);
+    expect(draft!.changes).toEqual(original.changes);
+    const pending = draft;
+    expect(button("Save project").disabled).toBe(true);
+    await tick();
+    expect(host.ids("reload")).toEqual(["s1"]);
+    await click("Reopen project");
+    expect(element.textContent).toContain("changed after the recovery copy");
+    expect(draft).toBe(pending);
+    expect(host.ids("save")).toEqual([]);
+  });
+
   it("recovers the rebased draft when the reload acceptance response is lost", async () => {
     host.disk.set(metadata, host.disk.get(metadata)! + "\n");
     host.hold = "acceptReload";
@@ -348,6 +460,26 @@ describe("desktop project session recovery", () => {
     expect(host.ids("save")).toEqual([]);
     await click("Save project");
     expect(host.ids("save")).toEqual(["s3"]);
+  });
+
+  it.each([false, true])("rechecks an available draft against a third version (lost second reply %s)", async lost => {
+    await loseSaveResponse();
+    host.disk.set(manifest, host.sessions.get("s1")!.get(manifest)!);
+    host.readFailure = "metadata";
+    await click("Reopen project");
+    host.disk.set(manifest, host.disk.get(manifest)!.replace("Lab", "Third"));
+    if (lost) {
+      host.hold = "acceptReload";
+      await act(async () => { button("Refresh preview").click(); await delay(1); });
+      await tick(10_001);
+      await settle();
+      expect(element.textContent).not.toContain("Restore draft");
+      await click("Reopen project");
+    } else await click("Refresh preview");
+    expect(element.textContent).toContain("changed after the recovery copy");
+    expect(element.textContent).not.toContain("Restore draft");
+    expect(button("Save project").disabled).toBe(true);
+    expect(draft).not.toBeNull();
   });
 
   async function failCleanup() {
@@ -438,5 +570,26 @@ describe("desktop project session recovery", () => {
     await click("Retry cleanup");
     expect(draft).toBeNull();
     expect(host.ids("save")).toEqual(["s1"]);
+  });
+
+  it("retains a pending cleanup ID across a later lost save response", async () => {
+    await failCleanup();
+    await loseSaveResponse();
+    await click("Reopen project");
+    await rename("Next");
+    expect(element.textContent).not.toContain("Newer draft");
+  });
+
+  it("retires the closed session even if resetting the warning fails", async () => {
+    host.failDirtyReset = true;
+    await click("Save project");
+    await click("Close project");
+    expect(host.active).toBe("");
+    expect(element.textContent).not.toContain("Save project");
+    host.failDirtyReset = false;
+    await click("Retry cleanup");
+    await tick();
+    expect(host.ids("close")).toEqual(["s2"]);
+    expect(host.ids("reload")).toEqual([]);
   });
 });

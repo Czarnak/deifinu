@@ -81,11 +81,14 @@ If you see **Project saved** and the preview is unavailable, the desktop app has
 write. Choose **Refresh preview**. This checks for newer files and reads the project again without
 repeating the save. Editing resumes when the preview is ready.
 
-If the desktop app could not confirm a save or reload, choose **Reopen project** and select the
+If the desktop app could not confirm a save, reload or close, choose **Reopen project** and select the
 same project folder. The editor pauses writes while the result is unknown. If the files match
 your intended changes, the editor reports that they were saved. If the original files remain,
 choose **Restore draft**. A different revision needs review. Keep the recovery copy until you have
 checked that revision. Canceling the picker or selecting a different folder preserves the draft.
+If you close the editor while the result is unknown, select the same folder when prompted so the
+desktop app can close its current session. Closing keeps the recovery copy. If you have unapplied
+scripts, reopen the folder before deciding what to do with those scripts.
 
 Use **Retry cleanup** if the old recovery copy remains or the desktop close warning could not be
 updated. This retries only the unfinished steps. It leaves a newer recovery copy from another

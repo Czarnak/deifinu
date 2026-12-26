@@ -21,9 +21,9 @@ export interface ProjectSnapshot {
   /** Rescan before a script submission, even when there is no watcher event. */
   checkFresh?(): Promise<ProjectSnapshot | null>;
   reload?(): Promise<ProjectSnapshot | null>;
-  acceptReload?(): Promise<ProjectSnapshot>;
+  acceptReload?(overlays?: readonly ProjectChange[]): Promise<ProjectSnapshot>;
   /** Retry reads without reusing a failed preview's cached bytes or changing the accepted session. */
-  resetPreviewCache?(): ProjectSnapshot;
+  resetPreviewCache?(overlays?: readonly ProjectChange[]): ProjectSnapshot;
   close?(): Promise<void>;
 }
 

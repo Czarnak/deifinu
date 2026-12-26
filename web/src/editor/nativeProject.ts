@@ -35,10 +35,13 @@ function writeBase64(bytes: Uint8Array<ArrayBuffer>): string {
   return pieces.join("");
 }
 
+type CachedFile = { version: string; bytes: Uint8Array<ArrayBuffer> };
+
 function snapshot(
   transport: HostTransport,
   project: NativeProject,
   candidate = false,
+  cached = new Map<string, CachedFile>(),
 ): ProjectSnapshot {
   const { sessionId, recoveryKey, name, files } = project;
   async function reload(force: boolean): Promise<ProjectSnapshot | null> {
@@ -47,14 +50,29 @@ function snapshot(
     });
     return latest && snapshot(transport, latest, true);
   }
+  // Preview reads the overlay instead of its original bytes. Retain proven base
+  // bytes for the next rebase, never a read callback bound to a retired session.
+  function retain(overlays: readonly ProjectChange[] = []) {
+    const result = new Map<string, CachedFile>();
+    for (const { path } of overlays) {
+      const base = cached.get(path);
+      if (base) result.set(path, base);
+    }
+    return result;
+  }
   const projectFiles = files.map((file) => {
-    let bytes: Promise<Uint8Array<ArrayBuffer>> | undefined;
+    const base = cached.get(file.path);
+    let bytes = base?.version === file.version ? Promise.resolve(base.bytes) : undefined;
     return {
       ...file,
       readBytes: () => {
         bytes ??= transport.request<{ base64: string }>("host.editor.read", {
           sessionId, path: file.path, version: file.version,
-        }).then(({ base64 }) => readBase64(base64)).catch((error: unknown) => {
+        }).then(({ base64 }) => {
+          const value = readBase64(base64);
+          cached.set(file.path, { version: file.version, bytes: value });
+          return value;
+        }).catch((error: unknown) => {
           bytes = undefined;
           throw error;
         });
@@ -68,9 +86,9 @@ function snapshot(
     name,
     files: projectFiles,
     ...(candidate ? {
-      acceptReload: async () => {
+      acceptReload: async (overlays?: readonly ProjectChange[]) => {
         const reply = await transport.request<NativeProjectResponse>("host.editor.acceptReload", { sessionId });
-        return snapshot(transport, acknowledged(reply, recoveryKey));
+        return snapshot(transport, acknowledged(reply, recoveryKey), false, retain(overlays));
       },
     } : {
       save: async (changes: readonly ProjectChange[]) => {
@@ -82,7 +100,7 @@ function snapshot(
       },
       reload: () => reload(false),
       checkFresh: () => reload(true),
-      resetPreviewCache: () => snapshot(transport, project),
+      resetPreviewCache: (overlays?: readonly ProjectChange[]) => snapshot(transport, project, false, retain(overlays)),
       close: async () => {
         await transport.request("host.editor.close", { sessionId });
       },
