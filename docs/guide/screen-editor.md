@@ -62,10 +62,18 @@ finish dragging or leave the active input. Check **Agent changes loaded from dis
 paths and look for **Agent edit** beside affected screens and identified objects. The app combines
 unsaved changes to different objects when it can identify them safely.
 
-When both sides edit the same object, **Resolve agent changes** asks which version to keep. Choose
-**Keep my edit** or **Keep disk version** for each conflict, then choose **Apply choices**. Some
-changes, such as ambiguous object or companion edits, need a choice for the whole file. Saving
-waits for the choices. Earlier undo steps that overlap incoming edits may be unavailable.
+When both sides edit the same object, **Resolve changes on disk** asks which version to keep.
+For ambiguous changes such as two different names for one object, the choice covers the whole
+screen and its associated files, including its event and trigger modules. **Keep my edit** replaces
+all disk edits to that package when you save. **Keep disk version** discards your edits to that
+package, including edits to other objects on the screen. Check the scope of each choice, then
+choose **Apply choices**. Saving waits for the choices. Undo stops before a conflicting rename.
+If you keep your package, you can still undo a later property edit to an unchanged object when
+that edit can be reversed independently.
+
+The browser checks an editable folder for changes when applying script edits. If **Save project**
+detects a stale folder, use **Download project ZIP** to keep your draft, then reopen the folder to
+review the latest disk version. Downloading a ZIP leaves the original folder untouched.
 
 ### Live link
 

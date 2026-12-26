@@ -21,7 +21,12 @@ const circleTypes = new Set(["HmiCircle", "HmiCircularArc", "HmiCircleSegment"])
 const ellipseTypes = new Set(["HmiEllipse", "HmiEllipticalArc", "HmiEllipseSegment"]);
 const pointTypes = new Set(["HmiLine", "HmiPolyline", "HmiPolygon"]);
 const centerFields = ["CenterX", "CenterY", "Radius", "RadiusX", "RadiusY"];
+const geometryFields = new Set([...centerFields, "Left", "Top", "Width", "Height", "X1", "Y1", "X2", "Y2"]);
 const intMax = 2_147_483_647;
+
+export function isGeometryField(property: string): boolean {
+  return geometryFields.has(property);
+}
 
 export function isGeometryInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= -intMax - 1 && value <= intMax;
@@ -36,18 +41,18 @@ function isExtent(value: unknown): value is number {
   return isGeometryInteger(value) && value >= 0;
 }
 
-function readNumber(value: unknown): number | undefined {
+export function readGeometryNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value
     : typeof value === "string" ? decimal(value) : undefined;
 }
 
 function coordinate(item: YAMLMap, property: string, defaultValue = 0): number {
   if (!item.has(property)) return defaultValue;
-  return readNumber(item.get(property)) ??
+  return readGeometryNumber(item.get(property)) ??
     reject("invalid_geometry", `${property} is not a valid coordinate in the source.`, property);
 }
 
-function usesCenter(item: YAMLMap, type: string): boolean {
+export function usesCenter(item: YAMLMap, type: string): boolean {
   if (!circleTypes.has(type) && !ellipseTypes.has(type)) return false;
   return (type !== "HmiCircle" && type !== "HmiEllipse") || centerFields.some((property) => item.has(property));
 }
@@ -98,7 +103,7 @@ export function readItemPoints(type: string, raw: Readonly<Record<string, unknow
   if (!pointTypes.has(type)) return null;
   if (type === "HmiLine") {
     const coordinate = (property: string): number | undefined =>
-      Object.hasOwn(raw, property) ? readNumber(raw[property]) : 0;
+      Object.hasOwn(raw, property) ? readGeometryNumber(raw[property]) : 0;
     const points = [
       { x: coordinate("X1"), y: coordinate("Y1") },
       { x: coordinate("X2"), y: coordinate("Y2") },
@@ -191,6 +196,37 @@ function requireStatic(item: YAMLMap, property: string): void {
   }
 }
 
+/** Check the final stored value, including any earlier scalar patches in the batch. */
+export function geometryChange(
+  item: YAMLMap, property: string, previous: unknown, value: unknown,
+  staged?: (name: string) => number | undefined,
+): boolean {
+  if (!isGeometryInteger(value)) {
+    return reject("invalid_geometry", `${property} exceeds the supported integer coordinate range.`, property);
+  }
+  if (readGeometryNumber(previous) === value) return false;
+  const type = String(item.get("ObjectType"));
+  const dimension = property === "Width" || property === "Height";
+  if (dimension && type === "HmiGroup") {
+    return reject("unsupported_geometry", "Resize the items in the group individually.", property);
+  }
+  if ((property.startsWith("Radius") && value <= 0) || (dimension && value < (pointTypes.has(type) ? 0 : 1))) {
+    return reject("invalid_geometry", `Invalid dimension for ${property}.`, property);
+  }
+  // Structural edits validate both final axes together. A scalar edit sees earlier staged fields.
+  if (staged && dimension && value === 0 && staged(property === "Width" ? "Height" : "Width") === 0) {
+    return reject("invalid_geometry", "Both dimensions cannot be zero.", property);
+  }
+  if (staged && type === "HmiLine" && /^[XY][12]$/u.test(property)) {
+    const opposite = property[0]! + (property[1] === "1" ? "2" : "1");
+    if (!isExtent(Math.abs(value - (staged(opposite) ?? 0)))) {
+      return reject("invalid_geometry", "Line span exceeds the supported coordinate range.", property);
+    }
+  }
+  requireStatic(item, property);
+  return true;
+}
+
 function applyCoordinates(
   yaml: StructuralYaml, item: YAMLMap, values: PropertyUpdates, points: [Scalar, EditValue][],
   sequencePatch?: Span & { text: string },
@@ -198,12 +234,8 @@ function applyCoordinates(
   const scalars = [...points];
   const missing: PropertyUpdates = {};
   for (const [property, value] of Object.entries(values)) {
-    if (!isGeometryInteger(value)) {
-      return reject("invalid_geometry", `${property} exceeds the supported integer coordinate range.`, property);
-    }
     const node = scalarAt(item, property);
-    if (node && readNumber(node.value) === value) continue;
-    requireStatic(item, property);
+    if (!geometryChange(item, property, node?.value, value)) continue;
     if (node) scalars.push([node, value]);
     else if (!item.has(property)) missing[property] = value;
     else return reject("invalid_geometry", `${property} is not a scalar property.`, property);
