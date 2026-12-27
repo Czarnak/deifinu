@@ -1,0 +1,107 @@
+import type { OpenedBundle } from "../bundle";
+import { isProjectPath, isTransientProjectPath } from "./projectDirectory";
+import { projectVersion, type ProjectFile, type ProjectSnapshot } from "./projectFiles";
+import { browserProjectFromEntries } from "./projectStorage";
+
+const metadataPath = ".editor/project.json";
+const baselinePrefix = ".editor/baseline/";
+const screenSuffix = ".screen.hmi.yml";
+
+/** True when an opened bundle carries retained SIMATIC SD screen sources that can be edited. */
+export function canEditOpenedBundle(bundle: OpenedBundle): boolean {
+  if (bundle.entries.has(metadataPath)) return true;
+  if (bundle.manifest.source.tiaVersion !== "V21.1") return false;
+  if (bundle.manifest.contents.sources === undefined) return false;
+  return bundle.screens.some((screen) =>
+    screen.sourcePath.toLowerCase().endsWith(screenSuffix) &&
+    bundle.entries.has(`source/${screen.sourcePath}`));
+}
+
+/** Promote an opened read-only bundle (with retained VCI sources) into a portable editable ProjectSnapshot. */
+export async function projectFromOpenedBundle(bundle: OpenedBundle): Promise<ProjectSnapshot> {
+  if (!canEditOpenedBundle(bundle)) {
+    throw new Error("This bundle has no retained SIMATIC SD sources to edit.");
+  }
+
+  const encoder = new TextEncoder();
+  if (bundle.entries.has(metadataPath)) {
+    return browserProjectFromEntries([...bundle.entries.values()]);
+  }
+
+  const files: ProjectFile[] = [];
+  const names = new Set<string>();
+  const baseline: { path: string; hash: string }[] = [];
+  const baselineFiles: ProjectFile[] = [];
+
+  const addFile = async (relative: string, bytes: Uint8Array<ArrayBuffer>): Promise<void> => {
+    const key = relative.toLowerCase();
+    if (names.has(key)) return;
+    names.add(key);
+    const version = await projectVersion(bytes);
+    files.push({ path: relative, version, size: bytes.byteLength, readBytes: () => Promise.resolve(bytes) });
+    if (relative.startsWith("source/")) {
+      baseline.push({ path: relative, hash: version });
+      baselineFiles.push({
+        path: baselinePrefix + relative,
+        version,
+        size: bytes.byteLength,
+        readBytes: () => Promise.resolve(bytes),
+      });
+    }
+  };
+  const jsonBytes = (value: unknown): Uint8Array<ArrayBuffer> =>
+    encoder.encode(JSON.stringify(value, null, 2) + "\n");
+
+  for (const entry of bundle.entries.values()) {
+    const relative = entry.path.replace(/\\/g, "/");
+    if (isTransientProjectPath(relative)) continue;
+    if (relative.toLowerCase().startsWith(".editor/")) continue;
+    const key = relative.toLowerCase();
+    if (!isProjectPath(relative) || names.has(key)) {
+      throw new Error(`The bundle contains an invalid or duplicate path: ${relative}.`);
+    }
+    const bytes = entry.readBytes ? await entry.readBytes() : encoder.encode(await entry.read());
+    await addFile(relative, bytes);
+  }
+
+  // readBundle keeps declared resource entries in bundle.entries and parses top-level JSON metadata separately.
+  await addFile("bundle.json", jsonBytes(bundle.manifest));
+  for (const [index, path] of bundle.manifest.contents.screens.entries()) {
+    const screen = bundle.screens[index];
+    if (screen) await addFile(path, jsonBytes(screen));
+  }
+  for (const { path, scenario } of bundle.scenarios) {
+    await addFile(path, jsonBytes(scenario));
+  }
+  for (const { reference, definition } of bundle.faceplates.values()) {
+    await addFile(reference.path, jsonBytes(definition));
+  }
+  if (bundle.manifest.contents.graphics && bundle.graphics) {
+    await addFile(bundle.manifest.contents.graphics, jsonBytes(bundle.graphics));
+  }
+  if (bundle.manifest.contents.lists && bundle.lists) {
+    await addFile(bundle.manifest.contents.lists, jsonBytes(bundle.lists));
+  }
+
+  baseline.sort((left, right) => left.path.localeCompare(right.path));
+  const metadataBytes = encoder.encode(
+    JSON.stringify({ version: 2, baseline, drafts: [] }, null, 2) + "\n",
+  );
+  files.push(...baselineFiles, {
+    path: metadataPath,
+    version: await projectVersion(metadataBytes),
+    size: metadataBytes.byteLength,
+    readBytes: () => Promise.resolve(metadataBytes),
+  });
+
+  const digestInput = files
+    .map(({ path, version }) => `${path}\t${version}`)
+    .sort()
+    .join("\n");
+  const recoveryKey = `portable:${await projectVersion(encoder.encode(digestInput))}`;
+  return {
+    name: bundle.manifest.name,
+    recoveryKey,
+    files,
+  };
+}
