@@ -3,7 +3,7 @@ import type { ScreenEditOperation } from "../editor/screenEdits";
 import type { ScreenView } from "../generated/types";
 import {
   AlignBottomIcon, AlignCenterXIcon, AlignCenterYIcon, AlignLeftIcon, AlignRightIcon, AlignTopIcon,
-  BringForwardIcon, BringFrontIcon, CopyIcon, GroupIcon, PasteIcon, SendBackIcon, SendBackwardIcon, UngroupIcon,
+  BringForwardIcon, BringFrontIcon, CopyIcon, GroupIcon, PasteIcon, SendBackIcon, SendBackwardIcon, TrashIcon, UngroupIcon,
 } from "./Icons";
 import type { CanvasAlignment, EditorItemTarget } from "./projectCanvasGeometry";
 import { canArrangeObject, type EditorObject } from "./ProjectObjectTools";
@@ -29,6 +29,7 @@ interface ArrangeProps {
   onAlign: (alignment: CanvasAlignment) => void;
   onCopy: () => void;
   onPaste: (layer: string) => void;
+  onDelete?: (() => void) | undefined;
 }
 
 function nextGroupName(objects: readonly EditorObject[]): string {
@@ -39,7 +40,7 @@ function nextGroupName(objects: readonly EditorObject[]): string {
 }
 
 export function ProjectArrangeTools({
-  screen, objects, selected, clipboardCount, canPaste, disabled, onEdit, onSelect, onAlign, onCopy, onPaste,
+  screen, objects, selected, clipboardCount, canPaste, disabled, onEdit, onSelect, onAlign, onCopy, onPaste, onDelete,
 }: ArrangeProps) {
   const [chosenLayer, setChosenLayer] = useState<string | null>(null);
   const first = selected[0];
@@ -147,6 +148,12 @@ export function ProjectArrangeTools({
             <PasteIcon size={14} />
             Paste into layer
           </button>
+          {onDelete && (
+            <button type="button" className="btn-danger" disabled={disabled || selected.length === 0} onClick={onDelete}>
+              <TrashIcon size={14} />
+              Delete selected
+            </button>
+          )}
           {clipboardCount > 0 && <span className="muted" role="status">{clipboardCount} copied</span>}
         </div>
       </div>

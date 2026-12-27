@@ -43,10 +43,18 @@ const CATEGORIES: readonly { id: string; label: string; types: readonly string[]
   },
 ];
 
+export interface RegistryFaceplateOption {
+  registryId: string;
+  containedType: string;
+  contentHash: string;
+  label: string;
+}
+
 export interface DroppedComponent {
   type: string;
   layer: string;
   faceplateToken?: string;
+  registryFaceplate?: RegistryFaceplateOption;
 }
 
 export interface Placement {
@@ -54,6 +62,7 @@ export interface Placement {
   layer: string;
   name: string;
   faceplate?: CapturedFaceplateChoice;
+  registryFaceplate?: RegistryFaceplateOption;
 }
 
 export interface EditorObject {
@@ -69,6 +78,7 @@ interface ToolboxEntry {
   label: string;
   subtitle?: string;
   faceplate?: CapturedFaceplateChoice;
+  registryFaceplate?: RegistryFaceplateOption;
 }
 
 export function canArrangeObject(node: ScreenNode): boolean {
@@ -104,13 +114,15 @@ export function createPlacement(
   objects: readonly EditorObject[],
   layer: string,
   faceplate?: CapturedFaceplateChoice,
+  registryFaceplate?: RegistryFaceplateOption,
 ): Placement {
-  const itemType = faceplate ? "HmiFaceplateContainer" : type;
+  const itemType = faceplate || registryFaceplate ? "HmiFaceplateContainer" : type;
   return {
     type: itemType,
     layer,
     name: nextName(itemType, objects),
     ...(faceplate && { faceplate }),
+    ...(registryFaceplate && { registryFaceplate }),
   };
 }
 
@@ -119,12 +131,20 @@ export function resolveDroppedPlacement(
   bundle: OpenedBundle,
   objects: readonly EditorObject[],
   fallbackLayer: string,
+  registryFaceplates: readonly RegistryFaceplateOption[] = [],
 ): Placement | null {
   const layer = payload.layer || fallbackLayer;
   if (payload.faceplateToken) {
     const faceplate = projectFaceplateChoices(bundle).find(({ token }) => token === payload.faceplateToken);
     if (!faceplate) return null;
     return createPlacement("HmiFaceplateContainer", objects, layer, faceplate);
+  }
+  if (payload.registryFaceplate) {
+    const match = registryFaceplates.find((item) =>
+      item.containedType === payload.registryFaceplate!.containedType &&
+      item.contentHash === payload.registryFaceplate!.contentHash);
+    if (!match) return null;
+    return createPlacement("HmiFaceplateContainer", objects, layer, undefined, match);
   }
   if (!supportsItemCreation(payload.type) || payload.type === "HmiFaceplateContainer") return null;
   return createPlacement(payload.type, objects, layer);
@@ -149,7 +169,10 @@ export function setComponentDragData(event: DragEvent<HTMLElement>, payload: Dro
   event.dataTransfer.effectAllowed = "copy";
 }
 
-function buildCategories(bundle: OpenedBundle): { id: string; label: string; items: ToolboxEntry[] }[] {
+function buildCategories(
+  bundle: OpenedBundle,
+  registryFaceplates: readonly RegistryFaceplateOption[] = [],
+): { id: string; label: string; items: ToolboxEntry[] }[] {
   const creatable = Object.entries(itemCatalogue).filter(
     ([type]) => supportsItemCreation(type) && type !== "HmiFaceplateContainer",
   );
@@ -188,6 +211,22 @@ function buildCategories(bundle: OpenedBundle): { id: string; label: string; ite
     });
   }
 
+  const embeddedTokens = new Set(faceplates.map(({ token }) => token));
+  const externalFaceplates = registryFaceplates.filter(({ containedType }) => !embeddedTokens.has(containedType));
+  if (externalFaceplates.length) {
+    groups.push({
+      id: "registry-faceplates",
+      label: "Registry faceplates",
+      items: externalFaceplates.map((option) => ({
+        key: `registry:${option.containedType}:${option.contentHash}`,
+        type: "HmiFaceplateContainer",
+        label: option.label,
+        subtitle: "From registry",
+        registryFaceplate: option,
+      })),
+    });
+  }
+
   return groups;
 }
 
@@ -198,6 +237,9 @@ export function ProjectObjectTools({
   disabled,
   placing,
   armedTool,
+  registryFaceplates = [],
+  registryName,
+  onPickRegistry,
   searchInputRef,
   onPlace,
   onArm,
@@ -209,6 +251,9 @@ export function ProjectObjectTools({
   disabled: boolean;
   placing: boolean;
   armedTool?: Placement | undefined;
+  registryFaceplates?: readonly RegistryFaceplateOption[];
+  registryName?: string | null | undefined;
+  onPickRegistry?: (() => void) | undefined;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onPlace: (placement: Placement, point: RenderPoint) => void;
   onArm: (placement: Placement) => void;
@@ -220,7 +265,7 @@ export function ProjectObjectTools({
   const [coordKey, setCoordKey] = useState("HmiRectangle");
   const activeLayer = layers.some(({ name }) => name === layer) ? layer : (layers[0]?.name ?? "");
 
-  const categories = useMemo(() => buildCategories(bundle), [bundle]);
+  const categories = useMemo(() => buildCategories(bundle, registryFaceplates), [bundle, registryFaceplates]);
   const allEntries = useMemo(() => categories.flatMap((group) => group.items), [categories]);
 
   const normalized = query.trim().toLowerCase();
@@ -244,13 +289,17 @@ export function ProjectObjectTools({
   };
 
   function makePlacement(entry: ToolboxEntry): Placement {
-    return createPlacement(entry.type, objects, activeLayer, entry.faceplate);
+    return createPlacement(entry.type, objects, activeLayer, entry.faceplate, entry.registryFaceplate);
   }
 
   function isArmed(entry: ToolboxEntry): boolean {
     if (!armedTool) return false;
     if (entry.faceplate) return armedTool.faceplate?.token === entry.faceplate.token;
-    return !armedTool.faceplate && armedTool.type === entry.type;
+    if (entry.registryFaceplate) {
+      return armedTool.registryFaceplate?.containedType === entry.registryFaceplate.containedType &&
+        armedTool.registryFaceplate?.contentHash === entry.registryFaceplate.contentHash;
+    }
+    return !armedTool.faceplate && !armedTool.registryFaceplate && armedTool.type === entry.type;
   }
 
   function submitExact(event: FormEvent<HTMLFormElement>): void {
@@ -328,6 +377,7 @@ export function ProjectObjectTools({
                             type: entry.type,
                             layer: activeLayer,
                             ...(entry.faceplate && { faceplateToken: entry.faceplate.token }),
+                            ...(entry.registryFaceplate && { registryFaceplate: entry.registryFaceplate }),
                           });
                         }}
                         onClick={() => {
@@ -367,6 +417,17 @@ export function ProjectObjectTools({
               </div>
             </section>
           ))}
+        </div>
+      )}
+
+      {onPickRegistry && (
+        <div className="project-toolbox__registry">
+          <p className="muted project-toolbox__hint">
+            {registryName ? `Registry: ${registryName}` : "No faceplate registry selected."}
+          </p>
+          <button type="button" className="btn-secondary" disabled={disabled} onClick={onPickRegistry}>
+            {registryName ? "Change faceplate registry…" : "Choose faceplate registry…"}
+          </button>
         </div>
       )}
 

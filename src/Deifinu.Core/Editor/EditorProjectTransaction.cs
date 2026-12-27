@@ -583,6 +583,7 @@ internal sealed class EditorProjectTransaction : IDisposable
                     path.StartsWith("source/", StringComparison.Ordinal)
                     || path.StartsWith("screens/", StringComparison.Ordinal)
                     || path.StartsWith("reports/", StringComparison.Ordinal)
+                    || path.StartsWith("faceplates/", StringComparison.Ordinal)
                     || viewPaths.Value.Contains(path)
                 )
             )
