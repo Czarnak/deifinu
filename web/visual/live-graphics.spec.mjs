@@ -3,6 +3,7 @@ import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { bundleFolderInput } from "./workspace.mjs";
 
 const demoFolder = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
 
@@ -109,7 +110,7 @@ async function trackGraphics(page, holdFirstDecode = false) {
 }
 
 async function openDynamics(page, folder, primaryWidth = 48) {
-  await page.locator("input[webkitdirectory]").setInputFiles(folder);
+  await bundleFolderInput(page).setInputFiles(folder);
   await expect(page.getByRole("status").filter({ hasText: `Graphics fixture ${primaryWidth}` })).toBeVisible();
   await page.getByRole("combobox", { name: "Screen", exact: true }).selectOption({ label: "Dynamics" });
   const scene = page.locator("[data-render-screen]").first();

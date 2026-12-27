@@ -1,27 +1,18 @@
-import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
+import { browserSettings, integrationOnly, siteServer, siteTests, webDirectory } from "./browser-settings.mjs";
 
-const webDirectory = fileURLToPath(new URL("../", import.meta.url));
 const url = "http://127.0.0.1:4179";
 
 export default defineConfig({
-  testDir: ".",
-  testMatch: "*.spec.mjs",
-  snapshotPathTemplate: "{testDir}/snapshots/{arg}{ext}",
-  forbidOnly: Boolean(process.env.CI),
-  workers: 1,
-  use: {
-    baseURL: url,
-    browserName: "chromium",
-    viewport: { width: 1440, height: 1000 },
-    deviceScaleFactor: 1,
-    locale: "en-US",
-    colorScheme: "light",
-    trace: "retain-on-failure",
-  },
-  webServer: {
+  ...browserSettings,
+  outputDir: "test-results/integration",
+  projects: [
+    { name: "viewer", testMatch: "*.spec.mjs", use: { baseURL: url } },
+    { name: "site", ...siteTests, grep: integrationOnly },
+  ],
+  webServer: [{
     cwd: webDirectory,
     command: "npm run preview -- --host 127.0.0.1 --port 4179 --strictPort",
     url,
-  },
+  }, siteServer],
 });

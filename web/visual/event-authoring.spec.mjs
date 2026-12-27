@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { archiveFixture, makeFixture, projectName, readArchive, source } from "./script-editing-fixture.mjs";
+import { bundleArchiveInput } from "./workspace.mjs";
 
 // The standalone editing fixture resolves Vite modules from the repository root.
 async function withFixtureRoot(action) {
@@ -15,15 +16,28 @@ async function withFixtureRoot(action) {
   }
 }
 
+async function openProject(page, buttonName, files) {
+  await page.goto("/");
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: buttonName, exact: true }).click(),
+  ]);
+  await chooser.setFiles(files);
+}
+
+async function downloadProject(page) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download ZIP", exact: true }).click(),
+  ]);
+  return readFile(await download.path());
+}
+
 test("an authored rectangle event survives ZIP export and runs on a physical tap", async ({ page }) => {
   const archive = await withFixtureRoot(async () => archiveFixture(await makeFixture()));
   const button = (name) => page.getByRole("button", { name, exact: true });
-  await page.goto("/");
-  await button("Screen editor").click();
-  const chooser = page.waitForEvent("filechooser");
-  await button("Open project ZIP").click();
-  await (await chooser).setFiles({ name: "Events.deifinu.zip", mimeType: "application/zip", buffer: archive });
-  await expect(page.getByRole("heading", { name: projectName, exact: true })).toBeVisible();
+  await openProject(page, "Open project ZIP", { name: "Events.deifinu.zip", mimeType: "application/zip", buffer: archive });
+  await expect(page.getByRole("region", { name: projectName, exact: true })).toBeVisible();
 
   await page.getByRole("tab", { name: "Screens & Objects" }).click();
   await page.getByRole("list", { name: "Objects" }).getByRole("button", { name: "Pump", exact: true }).click();
@@ -37,14 +51,12 @@ test("an authored rectangle event survives ZIP export and runs on a physical tap
   await button("Apply event").click();
   await expect(page.getByText("Applied to project.", { exact: true })).toBeVisible();
 
-  const download = page.waitForEvent("download");
-  await button("Download project ZIP").click();
-  const bytes = await readFile(await (await download).path());
+  const bytes = await downloadProject(page);
   const files = await withFixtureRoot(() => readArchive(bytes));
   expect(files.get(source + ".hmi.yml")).toContain("EventName: Tapped");
   expect(files.get(source + ".VirtualEventModule.hmi.js")).toContain(body);
 
-  await button("Inspect and run").click();
+  await button("Simulate").click();
   const rectangle = page.locator('[data-render-kind="rectangle"]');
   const trace = page.locator("summary").filter({ hasText: /^Trace \(/ });
   await rectangle.click();
@@ -63,12 +75,7 @@ const handoff = process.env.DEIFINU_PULSE_HANDOFF;
 if (handoff) {
   // Prepare Editable.deifinu with CLI project create --from folder in the handoff directory.
   test("an edited Pulse handler from the compiled bundle survives export without changing its sibling", async ({ page }) => {
-    const button = (name) => page.getByRole("button", { name, exact: true });
-    await page.goto("/");
-    await button("Screen editor").click();
-    const chooser = page.waitForEvent("filechooser");
-    await button("Open project folder").click();
-    await (await chooser).setFiles(resolve(handoff, "Editable.deifinu"));
+    await openProject(page, "Open project folder", resolve(handoff, "Editable.deifinu"));
     await page.getByRole("tab", { name: "Screens & Objects" }).click();
     await page.getByRole("list", { name: "Objects" }).getByRole("button", { name: "Valve", exact: true }).click();
     await page.getByRole("tab", { name: "Events", exact: true }).click();
@@ -79,12 +86,10 @@ if (handoff) {
     await editor.press("Control+a");
     await page.keyboard.insertText(body);
     await expect(editor).toContainText(body);
-    await button("Apply event").click();
+    await page.getByRole("button", { name: "Apply event", exact: true }).click();
     await expect(page.getByText("Applied to project.", { exact: true })).toBeVisible();
 
-    const download = page.waitForEvent("download");
-    await button("Download project ZIP").click();
-    const bytes = await readFile(await (await download).path());
+    const bytes = await downloadProject(page);
     const files = await withFixtureRoot(() => readArchive(bytes));
     const script = files.get("source/Demo/Panel/Screens/Overview.screen.VirtualEventModule.hmi.js");
     expect(script).toContain(body);
@@ -93,7 +98,7 @@ if (handoff) {
     // Reopen the downloaded bytes in the viewer, with no editor session or script trust.
     const viewer = await page.context().newPage();
     await viewer.goto("/");
-    await viewer.locator('input[accept*=".zip"]').setInputFiles({
+    await bundleArchiveInput(viewer).setInputFiles({
       name: "Edited.deifinu.zip", mimeType: "application/zip", buffer: bytes,
     });
     const triggers = viewer.locator('[data-render-kind="faceplate"] [data-render-kind="faceplate"] [data-render-kind="rectangle"]');

@@ -130,6 +130,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+body:has(.app-shell) {
+  overflow: hidden;
+}
+
 /* Skip link (WCAG 2.2 AA) */
 .skip-link {
   position: fixed;

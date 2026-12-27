@@ -3,8 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "playwright test",
-    "test:site": "playwright test --config site.config.mjs",
+    "test": "npm run test:integration && npm run test:compatibility && npm run test:fidelity",
+    "test:integration": "playwright test",
+    "test:compatibility": "playwright test --config site.config.mjs",
+    "test:fidelity": "playwright test --config fidelity.config.mjs",
+    "test:site": "npm run test:compatibility --",
     "smoke": "playwright test --grep @smoke"
   },
   "devDependencies": {

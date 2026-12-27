@@ -5,6 +5,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32, deflateRawSync } from "node:zlib";
 import { errors, expect, test } from "@playwright/test";
+import { bundleFolderInput } from "../workspace.mjs";
 
 export const renderDemoFolder = fileURLToPath(new URL("../../../examples/render-demo.deifinu/", import.meta.url));
 export const scriptDemoFolder = fileURLToPath(new URL("../../../examples/script-demo.deifinu/", import.meta.url));
@@ -35,7 +36,7 @@ export async function chooseBundle(page, buttonName, files) {
   }
 }
 
-export async function setBundleDirectory(page, directory, input = page.locator("input[webkitdirectory]")) {
+export async function setBundleDirectory(page, directory, input = bundleFolderInput(page)) {
   if (page.context().browser()?.browserType().name() !== "webkit") {
     await input.setInputFiles(directory);
     return;
@@ -71,7 +72,9 @@ export function openedBundle(page, name) {
 }
 
 export async function dropArchive(page, { name, mimeType, buffer }) {
-  return page.locator(".drop-zone").evaluate((zone, { filename, type, content }) => {
+  // Drop over the visible heading and let the events bubble to the enclosing drop zone.
+  const heading = page.getByRole("heading", { name: "Open a bundle", exact: true });
+  return heading.evaluate((target, { filename, type, content }) => {
     if (typeof DataTransfer !== "function" || typeof DragEvent !== "function") return false;
     const dataTransfer = new DataTransfer();
     const bytes = Uint8Array.from(atob(content), (character) => character.charCodeAt(0));
@@ -81,8 +84,8 @@ export async function dropArchive(page, { name, mimeType, buffer }) {
     if (drop.dataTransfer?.files.length !== 1 || typeof dataTransfer.items[0]?.webkitGetAsEntry !== "function") {
       return false;
     }
-    zone.dispatchEvent(new DragEvent("dragover", eventOptions));
-    zone.dispatchEvent(drop);
+    target.dispatchEvent(new DragEvent("dragover", eventOptions));
+    target.dispatchEvent(drop);
     if (!drop.defaultPrevented) throw new Error("The viewer did not handle the archive drop.");
     return true;
   }, { filename: name, type: mimeType, content: buffer.toString("base64") });

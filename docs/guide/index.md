@@ -1,8 +1,14 @@
 # Deifinu guide
 
-Choose **Open example** and select the **Dynamics** screen. Change **Scenario** from **All OK** to
-**Faulted** to see how tag values change the display. The desktop example works offline without
-Siemens software or project files.
+From the startup menu, choose **Open example** and select the **Dynamics** screen. Change
+**Scenario** from **All OK** to **Faulted** to see how tag values change the display. The desktop
+example works offline without Siemens software or project files.
+
+Use the **Edit** and **Simulate** switcher in the top bar to move between inspecting/simulating
+and editing on the same screen. Use the left activity rail to switch between **Canvas**,
+**Global scripts**, **Internal tags**, **TIA Portal & VCI**, **Problems & Info**, and the
+**Faceplate registry**, and open **Menu** at the top left at any time to open, save, or switch
+projects without losing your place.
 
 **Save scenario** keeps values you enter explicitly, including `false` and `0` on device and
 faceplate tags. When a scenario omits a tag, Deifinu restores its start value. A configured

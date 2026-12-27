@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
+import { bundleArchiveInput, bundleFolderInput } from "./workspace.mjs";
 
 // Independent consumer example. The optional producer check uses the unmodified
 // folder and archive from the paired CLI, with no registry or Saved files.
@@ -115,7 +116,8 @@ async function createExample(folder, { windowed = false, mismatch = false, guard
 
 async function openApproved(page, path, { archive = false, windowed = false } = {}) {
   await page.goto("/");
-  await page.locator(archive ? 'input[accept*=".zip"]' : "input[webkitdirectory]").setInputFiles(path);
+  const input = archive ? bundleArchiveInput(page) : bundleFolderInput(page);
+  await input.setInputFiles(path);
   const scope = windowed ? page.locator('[data-render-item="portal"]') : page;
   const rectangles = scope.locator('[data-render-kind="faceplate"] [data-render-kind="faceplate"] [data-render-kind="rectangle"]');
   await expect(rectangles).toHaveCount(2);

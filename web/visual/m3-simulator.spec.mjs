@@ -2,7 +2,7 @@ import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { expectSceneScreenshot } from "./scene-screenshot.mjs";
+import { bundleFolderInput } from "./workspace.mjs";
 
 const demoFolder = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
 const green = "rgb(41, 132, 94)";
@@ -12,7 +12,7 @@ const amber = "rgb(234, 180, 67)";
 async function openDemoScreen(page, screen, folder = demoFolder) {
   await page.goto("/");
   await page.context().setOffline(true);
-  await page.locator("input[webkitdirectory]").setInputFiles(folder);
+  await bundleFolderInput(page).setInputFiles(folder);
   await page.getByRole("combobox", { name: "Screen", exact: true }).selectOption({ label: screen });
   const scene = page.locator("[data-render-screen]").first();
   await expect(scene).toBeVisible();
@@ -21,9 +21,9 @@ async function openDemoScreen(page, screen, folder = demoFolder) {
 
 for (const scenario of [
   { name: "All OK", color: green, flashRow: green, text: "Ready", translated: "Gotowy",
-    image: /Pump badge/, snapshot: "dynamics-all-ok.png" },
+    image: /Pump badge/ },
   { name: "Faulted", color: red, flashRow: amber, text: "Needs attention", translated: "Wymaga uwagi",
-    image: /Valve indicator/, snapshot: "dynamics-faulted.png" },
+    image: /Valve indicator/ },
 ]) {
   test(`renders the ${scenario.name} scenario with flashing held at its first phase`, async ({ page }) => {
     const time = Date.UTC(2026, 0, 1, 0, 0, 0);
@@ -42,7 +42,6 @@ for (const scenario of [
     const graphic = scene.getByRole("img", { name: scenario.image });
     await expect(graphic).toBeVisible();
     await expect.poll(() => graphic.evaluate((image) => image.naturalWidth)).toBeGreaterThan(0);
-    await expectSceneScreenshot(scene, scenario.snapshot);
 
     await page.getByLabel("Language", { exact: true }).selectOption("pl-PL");
     await expect(scene.getByText(scenario.translated, { exact: true })).toHaveCount(2);

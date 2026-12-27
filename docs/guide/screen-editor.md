@@ -6,18 +6,21 @@ in TIA Portal V21.1.
 
 ## Open and edit a project
 
-1. Select **Screen editor**. Choose **Open project** for an editable `.deifinu` folder,
-   **New project** to start with an empty folder, or **New project from bundle** to make an editable
-   copy of a retained bundle. Start from a current TIA capture when you need its device, screens,
-   tags or other resources.
+1. From the startup menu (or **Menu** at the top left during work), choose **Open project** for
+   an editable `.deifinu` folder, **New project** to start with an empty folder, or **New project
+   from bundle** to make an editable copy of a retained bundle. You can also open a V21.1 bundle
+   or the built-in example and switch the top-bar mode toggle to **Edit** to work in a draft copy.
+   Start from a current TIA capture when you need its device, screens, tags or other resources.
 2. Select a screen or choose **New screen**. Widen the window if the editor asks for more room.
    Pick an object type to place on the canvas. Select an object to edit its position, size,
-   properties, localized text, bindings or events. Use **Global scripts** and **Internal tags** for
-   resources on the selected HMI device.
-3. Use **Inspect and run** to exercise the screen in the simulator. Check **Problems** before
-   exporting. Use **Undo** to reverse the last draft edit and **Save project** to write the draft to
-   your `.deifinu` folder. If the app offers **Restore draft** after an interruption, check that you
-   reopened the same project revision before restoring it.
+   properties, localized text, bindings or events. Use **Delete** (or **Delete selected**) to
+   remove an item and the rename button in the inspector header to rename it. Use the left
+   activity rail to open **Global scripts** and **Internal tags** for the selected HMI device.
+3. Switch the top-bar mode toggle to **Simulate** to exercise the screen in the simulator. Check
+   **Problems & Info** on the activity rail before exporting. Use **Undo** to reverse the last
+   draft edit and **Save** to write the draft to your `.deifinu` folder. If the app offers
+   **Restore draft** after an interruption, check that you reopened the same project revision
+   before restoring it.
 
 In Deifinu Web, choose **Download project ZIP** to keep an editable copy. Chrome and Edge also
 offer **Open project for in-place saving** for folders. Download a ZIP when the browser asks for

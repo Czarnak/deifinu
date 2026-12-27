@@ -1,4 +1,4 @@
-name: Visual regression
+name: Browser and HMI tests
 
 on:
   push:
@@ -13,44 +13,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  visual:
-    name: Synthetic render (Chromium, Linux)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    container:
-      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install web dependencies
-        run: npm ci
-
-      - name: Install Playwright
-        run: npm --prefix visual ci
-
-      - name: Build
-        run: npm run build
-
-      - name: Verify the synthetic render
-        run: npm --prefix visual test
-
-      - name: Upload visual differences
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: playwright-results
-          path: web/visual/test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  site:
-    name: Static site (Chromium, Firefox, WebKit)
+  playwright:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Cross-browser compatibility (Chromium, Firefox, WebKit)
+            suite: compatibility
+            prepare: build:site
+            results: site-test-results
+          - name: Browser integration (Chromium)
+            suite: integration
+            prepare: build:site
+            results: test-results/integration
+          - name: HMI rendering fidelity (Chromium, Linux)
+            suite: fidelity
+            prepare: generate
+            results: test-results/fidelity
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
@@ -71,19 +51,22 @@ jobs:
       - name: Install Playwright
         run: npm --prefix visual ci
 
-      - name: Assemble the static site
-        run: npm run build:site
+      - name: Prepare test inputs
+        run: npm run ${{ matrix.prepare }}
 
-      - name: Verify the assembled site
-        run: npm --prefix visual run test:site
+      - name: Run Playwright suite
+        run: npm --prefix visual run test:${{ matrix.suite }}
 
-      - name: Retain static-site failure traces
+      - name: Retain failure traces and screenshot differences
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-site-failures
+          name: playwright-${{ matrix.suite }}-failures
           path: |
-            web/visual/site-test-results/**/trace.zip
-            web/visual/site-test-results/**/error-context.md
+            web/visual/${{ matrix.results }}/**/trace.zip
+            web/visual/${{ matrix.results }}/**/error-context.md
+            web/visual/${{ matrix.results }}/**/*-actual.png
+            web/visual/${{ matrix.results }}/**/*-expected.png
+            web/visual/${{ matrix.results }}/**/*-diff.png
           if-no-files-found: ignore
           retention-days: 7

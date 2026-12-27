@@ -36,6 +36,7 @@ interface OpenVciWorkspaceProps {
   onLiveBusyChange?: (busy: boolean) => void;
   hasLiveCheckIssue?: boolean;
   onShowSystemCheck?: (feature: SystemCheckFeature, opener: HTMLButtonElement) => void;
+  showRegistry?: boolean;
 }
 
 export function OpenVciWorkspace({
@@ -45,6 +46,7 @@ export function OpenVciWorkspace({
   onLiveBusyChange,
   hasLiveCheckIssue = false,
   onShowSystemCheck,
+  showRegistry = true,
 }: OpenVciWorkspaceProps) {
   const [workspace, setWorkspace] = useState<VciWorkspace | null>(null);
   const [selection, setSelection] = useState(EMPTY_SELECTION);
@@ -299,7 +301,7 @@ export function OpenVciWorkspace({
           {strings.systemCheck.checkLiveRequirements}
         </button>
       )}
-      <VciRegistryControls transport={transport} />
+      {showRegistry && <VciRegistryControls transport={transport} />}
       {error && (
         <p role="alert" className="alert">
           {error}

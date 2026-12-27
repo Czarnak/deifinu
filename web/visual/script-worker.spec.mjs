@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { build } from "vite";
+import { bundleFolderInput } from "./workspace.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const entry = fileURLToPath(new URL("./script-worker-probe.mjs", import.meta.url));
@@ -92,9 +93,8 @@ test("a blob worker isolates contexts and recovers when the watchdog stops a loo
 });
 
 test("worker contexts share mirrored tags and a pending Promise does not stop another handler", async ({ page }) => {
-  await page.locator("input[webkitdirectory]").setInputFiles(demoFolder);
-  await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();
-  await expect(page.locator('[data-render-item="hold"]')).toContainText("Press and hold");
+  const hold = await openScriptDemo(page);
+  await expect(hold).toContainText("Press and hold");
   await expect(page.locator('[data-render-item="loop"]')).toContainText("Endless loop");
   const result = await page.evaluate(() => globalThis.deifinuScriptProbe.runSimulationProbe());
   const ref = { scope: "", path: "Counter" };
@@ -132,7 +132,7 @@ test("trigger Promises settle separately from their foreground and continuation 
 });
 
 async function openScriptDemo(page, folder = demoFolder) {
-  await page.locator("input[webkitdirectory]").setInputFiles(folder);
+  await bundleFolderInput(page).setInputFiles(folder);
   await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Inspect", exact: true })).toHaveAttribute("aria-pressed", "true");
   return page.locator('[data-render-item="hold"]');

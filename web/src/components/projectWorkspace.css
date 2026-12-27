@@ -1017,3 +1017,28 @@
     max-height: none;
   }
 }
+
+/* Embedded inside the viewport-locked Variant B shell */
+.project-workspace--embedded {
+  max-width: none;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.project-workspace--embedded .project-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.project-workspace--embedded .project-editor__panel {
+  max-height: none;
+  min-height: 0;
+}
+
+.project-workspace--embedded > .muted[role="status"]:empty {
+  display: none;
+}
