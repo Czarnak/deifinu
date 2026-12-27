@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MutableRefObject } from "react";
 import { entriesFromFileList, readBundle } from "../bundle";
 import { entriesFromArchive } from "../bundle/fromArchive";
 import { createNativeProject, pickNativeProject } from "../editor/nativeProject";
@@ -43,6 +43,7 @@ import { HostError, type HostTransport } from "../transport";
 import {
   AlertIcon, ArrowLeftIcon, CodeIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, SaveIcon, TagIcon, UndoIcon,
 } from "./Icons";
+import { BundleSummary } from "./BundleSummary";
 import { BundleView } from "./BundleView";
 import { ProjectGlobalScripts } from "./ProjectGlobalScripts";
 import { ProjectImportPanel } from "./ProjectImportPanel";
@@ -180,7 +181,66 @@ function observeEditorWidth(listener: () => void): () => void {
   return () => width?.removeEventListener("change", listener);
 }
 
-export function ProjectWorkspace({ transport, onBack }: { transport: HostTransport; onBack: () => void }) {
+export type WorkspacePanel = "edit" | "run" | "scripts" | "tags" | "problems" | "export";
+
+export interface WorkspaceShellExternalOpen {
+  id: number;
+  action: () => Promise<ProjectSnapshot | null>;
+  promotedFromBundle?: boolean;
+  initialPanel?: WorkspacePanel;
+}
+
+export interface WorkspaceShellState {
+  hasProject: boolean;
+  projectName: string | null;
+  dirty: boolean;
+  unsaved: boolean;
+  busy: boolean;
+  blocked: boolean;
+  draftCount: number;
+  hasSessions: boolean;
+  undoCount: number;
+  canSave: boolean;
+  zipRequired: boolean;
+  zipBlocked: boolean;
+  liveLink: LiveLinkState;
+  canLiveLink: boolean;
+  promotedFromBundle: boolean;
+  editorWide: boolean;
+  hasRecovery: boolean;
+  hasResourceBack: boolean;
+}
+
+export interface WorkspaceShellCommands {
+  undo: () => void;
+  save: () => void;
+  downloadZip: () => void;
+  close: () => void;
+  setLiveLink: (state: LiveLinkState) => void;
+  openDrafts: () => void;
+  backToScript: () => void;
+  openProject: () => void;
+  createProject: () => void;
+  createFromBundle: () => void;
+  openBrowserInPlace: () => void;
+  openBrowserFolder: () => void;
+  openBrowserZip: () => void;
+  createBrowserByName: (name: string) => void;
+}
+
+export interface WorkspaceShellBridge {
+  panel: WorkspacePanel;
+  onPanelChange: (panel: WorkspacePanel) => void;
+  externalOpen?: WorkspaceShellExternalOpen | null;
+  onStateChange?: ((state: WorkspaceShellState) => void) | undefined;
+  commandRef?: MutableRefObject<WorkspaceShellCommands | null>;
+}
+
+export function ProjectWorkspace({ transport, onBack, shell }: {
+  transport: HostTransport;
+  onBack: () => void;
+  shell?: WorkspaceShellBridge;
+}) {
   const desktop = transport.mode === "desktop";
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
@@ -189,10 +249,14 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const workspace = useRef<HTMLElement>(null);
   const conflictHeading = useRef<HTMLHeadingElement>(null);
   const canvasPointer = useRef<number | null>(null);
+  const lastExternalOpenId = useRef<number>(0);
   const [project, setProject] = useState<OpenProject | null>(null);
+  const [promotedFromBundle, setPromotedFromBundle] = useState(false);
   const [closeCleanup, setCloseCleanup] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [panel, setPanel] = useState<"edit" | "run" | "scripts" | "tags" | "problems" | "export">("edit");
+  const [localPanel, setLocalPanel] = useState<WorkspacePanel>("edit");
+  const panel = shell ? shell.panel : localPanel;
+  const setPanel = shell ? shell.onPanelChange : setLocalPanel;
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [liveLink, setLiveLink] = useState<LiveLinkState>("off");
@@ -392,7 +456,11 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
     });
   }
 
-  function open(choose: () => Promise<ProjectSnapshot | null>): void {
+  function open(
+    choose: () => Promise<ProjectSnapshot | null>,
+    initialPanel: WorkspacePanel = "edit",
+    fromBundle = false,
+  ): void {
     run(async () => {
       const snapshot = await choose();
       if (!snapshot) return;
@@ -400,8 +468,9 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       const opened: OpenProject = {
         snapshot, changes: [], draftId: null, preview: rendered, recovery: null, selected: null, undo: [],
       };
-      setPanel("edit");
+      setPanel(initialPanel);
       setLiveLink("off");
+      setPromotedFromBundle(fromBundle);
       setProject(opened);
       const draft = await readProjectRecovery(snapshot.recoveryKey);
       if (!draft) return;
@@ -412,6 +481,13 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       } else setProject({ ...opened, recovery: { state, draft } });
     });
   }
+
+  const externalOpen = shell?.externalOpen;
+  useEffect(() => {
+    if (!externalOpen || externalOpen.id === lastExternalOpenId.current) return;
+    lastExternalOpenId.current = externalOpen.id;
+    open(externalOpen.action, externalOpen.initialPanel ?? "edit", Boolean(externalOpen.promotedFromBundle));
+  });
 
   function newBrowserProject(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -904,6 +980,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
           throw cause;
         }
         setLiveLink("off");
+        setPromotedFromBundle(false);
         setExpanded("");
         selectModule("");
         setProject(null);
@@ -955,6 +1032,59 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   }
 
   const projectName = project?.preview.status === "ready" ? project.preview.bundle.manifest.name : project?.snapshot.name;
+  const hasResourceBack = Boolean(resource && book.get(resource.back.id));
+  const hasShell = Boolean(shell);
+  const publishShellState = useEffectEvent((state: WorkspaceShellState) => {
+    shell?.onStateChange?.(state);
+  });
+  useEffect(() => {
+    if (!hasShell) return;
+    publishShellState({
+      hasProject: Boolean(project),
+      projectName: projectName ?? null,
+      dirty,
+      unsaved,
+      busy,
+      blocked,
+      draftCount,
+      hasSessions,
+      undoCount: project?.undo.length ?? 0,
+      canSave: project?.snapshot.save !== undefined,
+      zipRequired,
+      zipBlocked,
+      liveLink,
+      canLiveLink: Boolean(desktop && project?.snapshot.nativeSessionId),
+      promotedFromBundle,
+      editorWide,
+      hasRecovery: Boolean(project?.recovery),
+      hasResourceBack,
+    });
+  }, [
+    hasShell, project, projectName, dirty, unsaved, busy, blocked, draftCount, hasSessions,
+    zipRequired, zipBlocked, liveLink, desktop, promotedFromBundle, editorWide, hasResourceBack,
+  ]);
+  if (shell?.commandRef) {
+    shell.commandRef.current = {
+      undo: () => { if (project) undoLast(project); },
+      save: () => finish("save"),
+      downloadZip: () => finish("zip"),
+      close: () => finish("close"),
+      setLiveLink: changeLiveLink,
+      openDrafts: () => { setError(""); setDestination("list"); },
+      backToScript: () => {
+        if (!resource) return;
+        language.reveal(resource.back);
+        openDocument(resource.back.id);
+      },
+      openProject: () => open(() => pickNativeProject(transport)),
+      createProject: () => open(() => createNativeProject(transport)),
+      createFromBundle: () => open(() => createNativeProject(transport, true)),
+      openBrowserInPlace: () => open(pickBrowserProject),
+      openBrowserFolder: () => folderInput.current?.click(),
+      openBrowserZip: () => zipInput.current?.click(),
+      createBrowserByName: (name) => open(() => createBrowserProject(name)),
+    };
+  }
   const activeRegistry = registrySelection?.registry ?? null;
   const registryFaceplates: RegistryFaceplateOption[] = (() => {
     if (!activeRegistry) return [];
@@ -990,7 +1120,8 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       return true;
     } }}>
     <ScriptContext.Provider value={scripts}>
-    <section ref={workspace} aria-labelledby="editor-heading" className="project-workspace" onPointerDownCapture={(event) => {
+    <section ref={workspace} aria-labelledby={shell ? undefined : "editor-heading"} aria-label={shell ? (projectName ?? "Screen editor") : undefined}
+      className={shell ? "project-workspace project-workspace--embedded" : "project-workspace"} onPointerDownCapture={(event) => {
       if (event.target instanceof Element && event.target.closest(".project-canvas")) canvasPointer.current = event.pointerId;
     }} onKeyDown={(event) => {
       if (!project || event.defaultPrevented || (!event.ctrlKey && !event.metaKey) || event.shiftKey) return;
@@ -1007,6 +1138,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
         undoLast(project);
       }
     }}>
+      {!shell && (
       <div className="project-studio-bar">
         <div className="project-studio-bar__left">
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => finish("back")}>
@@ -1110,6 +1242,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
           </>
         )}
       </div>
+      )}
       {project ? (
         <>
           {project.cleanup && !busy && !project.uncertain && (
@@ -1195,7 +1328,10 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
             <ProjectInternalTags resourceJump={resource?.jump} snapshot={project.snapshot} changes={project.changes} busy={blocked}
               onApply={(operation, done) => editInternalTags(project, operation, done)} />
           ) : panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
-            <ProjectProblems bundle={project.preview.bundle} />
+            <>
+              {shell && <BundleSummary bundle={project.preview.bundle} />}
+              <ProjectProblems bundle={project.preview.bundle} />
+            </>
           ) : panel === "export" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectImportPanel transport={transport} bundle={project.preview.bundle} snapshot={project.snapshot}
               unsaved={unsaved} busy={blocked} run={run} />
@@ -1243,7 +1379,8 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
                 project.preview.status === "ready" ? project.preview.bundle : undefined)} />
           ) : <>
             {!editorWide && <p className="muted">Widen the window to edit screens.</p>}
-            <BundleView state={project.preview} projectScriptKey={project.snapshot.recoveryKey} />
+            <BundleView state={project.preview} projectScriptKey={project.snapshot.recoveryKey}
+              showSummary={!shell} showReport={!shell} />
           </>}
         </>
       ) : closeCleanup ? (
@@ -1251,6 +1388,22 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
           <p>Project closed. The desktop close warning could not be updated.</p>
           <button type="button" disabled={busy} onClick={() => run(resetCloseWarning)}>Retry cleanup</button>
         </div>
+      ) : shell ? (
+        <>
+          <input ref={folderInput} type="file" hidden {...{ webkitdirectory: "" }} onChange={(event) => {
+            const files = event.currentTarget.files;
+            if (files?.length) {
+              const entries = entriesFromFileList(files);
+              open(() => browserProjectFromEntries(entries));
+            }
+            event.currentTarget.value = "";
+          }} />
+          <input ref={zipInput} type="file" hidden accept=".deifinu,.zip,application/zip" onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            if (file) open(async () => browserProjectFromEntries(await entriesFromArchive(file)));
+            event.currentTarget.value = "";
+          }} />
+        </>
       ) : desktop ? (
         <div className="project-actions">
           <button type="button" disabled={busy} onClick={() => open(() => pickNativeProject(transport))}>Open project</button>
