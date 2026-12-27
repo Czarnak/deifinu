@@ -2,6 +2,7 @@ import { cp, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import { bundleArchiveInput, exampleButton, openMenuItem } from "../workspace.mjs";
 import { deflatedBundle, openedBundle, scriptDemoFolder } from "./bundles.mjs";
 
 const site = fileURLToPath(new URL("../../../artifacts/site/", import.meta.url));
@@ -46,7 +47,6 @@ test("the viewer keeps local identifiers out of navigation and can run local scr
   const response = await request.get("app/index.html");
   expect((await response.body()).equals(await readFile(cleanViewer))).toBe(true);
 
-  const example = page.getByRole("button", { name: "Open example", exact: true });
   const run = page.getByRole("button", { name: "Run", exact: true });
   const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
   const hold = page.locator('[data-render-item="hold"]');
@@ -57,13 +57,17 @@ test("the viewer keeps local identifiers out of navigation and can run local scr
     for (const offline of [false, true]) {
       await test.step(offline ? "Repeat in the disconnected page" : "Load with only local site requests", async () => {
         await context.setOffline(offline);
-        await example.click();
+        if (offline) {
+          await openMenuItem(page, /^Open example\b/);
+        } else {
+          await exampleButton(page).click();
+        }
         await expect(openedBundle(page, "Mixer cell demo")).toBeVisible();
         if (!offline) {
           expect(attempted.some(({ url }) => /\/app\/assets\/render-demo-.+\.js$/.test(url))).toBe(true);
         }
 
-        await page.getByLabel("Bundle archive", { exact: true }).setInputFiles(archive);
+        await bundleArchiveInput(page).setInputFiles(archive);
         await expect(openedBundle(page, localName)).toBeVisible();
         await expect(page).toHaveURL(app);
         await run.click();

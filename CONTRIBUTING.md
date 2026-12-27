@@ -94,10 +94,33 @@ npm run dev
 This serves the UI in Deifinu Web mode (no desktop host). Open the printed local URL in a browser and use
 "Open bundle" with `examples/render-demo.deifinu/`.
 
-The visual workflow renders that synthetic bundle in the pinned Playwright Linux container declared in
-`.github/workflows/visual.yml`. With the same container and a web build, run
-`npm --prefix web/visual ci` and `npm --prefix web/visual test` from the repository root.
-Update the committed screenshots when an intended visual change warrants it.
+### Browser and HMI tests
+
+Use the pinned Linux Playwright image in [the workflow](.github/workflows/visual.yml).
+From the repository root, install both dependency sets with `npm --prefix web ci` and
+`npm --prefix web/visual ci`. Run `npm --prefix web run build:site` and then
+`npm --prefix web/visual test` for all three suites, or run one suite after its preparation step.
+
+| Suite | Preparation in `web` | Command from the repository root |
+| --- | --- | --- |
+| Cross-browser compatibility | `npm run build:site` | `npm --prefix web/visual run test:compatibility` |
+| Browser integration | `npm run build:site` | `npm --prefix web/visual run test:integration` |
+| HMI rendering fidelity | `npm run generate` | `npm --prefix web/visual run test:fidelity` |
+
+Pass filters to the individual suite, for example
+`npm --prefix web/visual run test:integration -- script-worker.spec.mjs`.
+The `smoke` script also needs `build:site` because it uses the integration servers.
+
+Use `site/*.site.mjs` for user journeys on the assembled site in Chromium, Firefox and WebKit.
+Tag site checks that only need Chromium with `@integration`. They run alongside the viewer's
+`*.spec.mjs` tests. Keep shared workspace controls in `web/visual/workspace.mjs`.
+
+The `fidelity/*.fidelity.mjs` tests mount the production renderer in a separate test page at
+native resolution. They use synthetic bundles and the committed PNGs in `web/visual/snapshots/`.
+Inspect the expected, actual and diff images before updating a baseline for an intentional
+change to HMI rendering. A change to workspace navigation should leave those PNGs untouched.
+
+### Optional local replay
 
 Optional local replay checks use separate fixtures. From `web/`, set the path to your own authorized
 test data for each run. Keep these files outside the tracked tree.

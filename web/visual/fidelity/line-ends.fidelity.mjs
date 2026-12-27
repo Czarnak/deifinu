@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { expectSceneScreenshot } from "./scene-screenshot.mjs";
+import { renderScene } from "./scene.mjs";
 
 const width = 384;
 const height = 238;
@@ -72,15 +72,7 @@ async function openLineEnds(page, testInfo, alphaProbe = false) {
     schemaVersion: manifest.schemaVersion, textLists: {}, graphicLists: {},
   }));
   await writeFile(join(folder, sourceFile), JSON.stringify({ Screens: { [name]: screen.root.properties } }));
-  await page.goto("/");
-  await page.context().setOffline(true);
-  await page.locator("input[webkitdirectory]").setInputFiles(folder);
-  const scene = page.locator("[data-render-screen]").first();
-  await expect(scene).toBeVisible();
-  await page.getByRole("button", { name: /^100\s*%$/ }).click();
-  await expect(scene).toHaveCSS("width", `${width}px`);
-  await expect(scene).toHaveCSS("height", `${height}px`);
-  return scene;
+  return renderScene(page, folder, { screen: name, width, height });
 }
 
 test("renders full shafts and solid arrowheads at the configured widths", async ({ page }, testInfo) => {
@@ -121,7 +113,7 @@ test("renders full shafts and solid arrowheads at the configured widths", async 
 
 test("matches the line-end snapshot", async ({ page }, testInfo) => {
   const scene = await openLineEnds(page, testInfo);
-  await expectSceneScreenshot(scene, "line-ends.png");
+  await expect(scene).toHaveScreenshot("line-ends.png", { animations: "disabled" });
 });
 
 test("composites 128/255 alpha independently on the shaft and marker", async ({ page }, testInfo) => {

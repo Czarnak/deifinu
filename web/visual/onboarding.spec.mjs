@@ -6,6 +6,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import { expect, test } from "@playwright/test";
+import { exampleButton, openMenuItem } from "./workspace.mjs";
 
 const scriptDemoFolder = fileURLToPath(new URL("../../examples/script-demo.deifinu/", import.meta.url));
 const renderDemoStatus = "Bundle opened: Mixer cell demo";
@@ -40,7 +41,7 @@ async function watchLocalScripts(page, baseURL) {
 
 async function openExample(page, scripts) {
   const startupScripts = new Set(scripts);
-  await activate(page, page.getByRole("button", { name: "Open example", exact: true }));
+  await activate(page, exampleButton(page));
   await expect(page.getByRole("status").filter({ hasText: renderDemoStatus })).toBeVisible();
   await expect.poll(() => [...scripts].filter((path) => !startupScripts.has(path)).length).toBeGreaterThan(0);
   await expect(page.locator("[data-render-screen]").first().getByText("Mixer cell", { exact: true })).toBeVisible();
@@ -49,7 +50,7 @@ async function openExample(page, scripts) {
 async function pickBundle(page, buttonName, files) {
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),
-    page.getByRole("button", { name: buttonName, exact: true }).click(),
+    openMenuItem(page, buttonName),
   ]);
   await chooser.setFiles(files);
 }
@@ -107,7 +108,7 @@ function tiaWork(methods) {
 test("the web welcome opens its lazy example and navigates screens and tags by keyboard @smoke", async ({ page, baseURL }) => {
   const scripts = await watchLocalScripts(page, baseURL);
   await page.goto("/", { waitUntil: "networkidle" });
-  await expect(page.getByRole("heading", { name: "Welcome to Deifinu" })).toBeVisible();
+  await expect(exampleButton(page)).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Application menu" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open VCI workspace" })).toHaveCount(0);
 
@@ -180,8 +181,8 @@ test("invalid and obsolete example links preserve the active screen and tag edit
 test("opening a local folder or ZIP clears the example bookmark @smoke", async ({ page }) => {
   const archive = await forgedProducerArchive();
   for (const [button, files] of [
-    ["Open bundle", scriptDemoFolder],
-    ["Open ZIP bundle", { name: "script-demo.zip", mimeType: "application/zip", buffer: archive }],
+    [/^Open bundle\b/, scriptDemoFolder],
+    [/^Open ZIP bundle\b/, { name: "script-demo.zip", mimeType: "application/zip", buffer: archive }],
   ]) {
     await page.goto("/#example=demo&screen=Dynamics");
     await expect(page.getByRole("status").filter({ hasText: renderDemoStatus })).toBeVisible();
@@ -202,10 +203,10 @@ test("a local picker open wins over a delayed example chunk @smoke", async ({ pa
 
   try {
     const requested = page.waitForRequest(exampleChunk);
-    await page.getByRole("button", { name: "Open example", exact: true }).click();
+    await exampleButton(page).click();
     const chunk = await requested;
     await expect(page).toHaveURL(/#example=demo$/);
-    await pickBundle(page, "Open bundle", scriptDemoFolder);
+    await pickBundle(page, /^Open bundle\b/, scriptDemoFolder);
     const localStatus = page.getByRole("status").filter({ hasText: "Bundle opened: Script runner demo" });
     await expect(localStatus).toBeVisible();
     await expect.poll(() => new URL(page.url()).hash).toBe("");

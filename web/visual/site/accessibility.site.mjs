@@ -2,6 +2,7 @@
 
 import axe from "axe-core";
 import { expect, test } from "@playwright/test";
+import { exampleButton } from "../workspace.mjs";
 import { activateWithKeyboard, chooseBundle, openedBundle, scriptDemoFolder } from "./bundles.mjs";
 
 async function scanWithAxe(page, state, selector) {
@@ -38,15 +39,15 @@ test("landing page scans and its keyboard skip link shows focus and reaches the 
   await expect(page.getByRole("main")).toBeFocused();
 });
 
-test("the empty web viewer scans", async ({ page }) => {
+test("the empty web viewer scans", { tag: "@integration" }, async ({ page }) => {
   await page.goto("app/");
-  await expect(page.getByRole("heading", { name: "Welcome to Deifinu", exact: true })).toBeVisible();
+  await expect(exampleButton(page)).toBeVisible();
   await scanWithAxe(page, "the empty viewer");
 });
 
-test("the rendered built-in screen and inspector scan", async ({ page }) => {
+test("the rendered built-in screen and inspector scan", { tag: "@integration" }, async ({ page }) => {
   await page.goto("app/");
-  await page.getByRole("button", { name: "Open example", exact: true }).click();
+  await exampleButton(page).click();
   await expect(openedBundle(page, "Mixer cell demo")).toBeVisible();
   await expect(page.locator("[data-render-screen]").first().getByText("Mixer cell", { exact: true })).toBeVisible();
   await scanWithAxe(page, "the built-in screen and inspector");

@@ -2,7 +2,7 @@ import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { expectSceneScreenshot } from "./scene-screenshot.mjs";
+import { bundleFolderInput } from "./workspace.mjs";
 
 const demoFolder = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
 const demoImage = fileURLToPath(new URL(
@@ -13,7 +13,7 @@ const demoImage = fileURLToPath(new URL(
 async function openDemo(page, folder = demoFolder) {
   await page.goto("/");
   await page.context().setOffline(true);
-  await page.locator("input[webkitdirectory]").setInputFiles(folder);
+  await bundleFolderInput(page).setInputFiles(folder);
 
   const scene = page.locator("[data-render-screen]").first();
   await expect(scene.getByText("Mixer cell", { exact: true })).toBeVisible();
@@ -103,6 +103,7 @@ test("renders named PNG and SVG graphics offline and reports a missing reference
   await expect(missing).toContainText("GraphicCollection.Unavailable badge");
   await page.getByText(/^Problems \(/).click();
   await expect(page.getByRole("button", { name: /Missing image.*Unavailable badge.*was not captured/ })).toBeVisible();
+  await page.getByRole("button", { name: "Problems & Info", exact: true }).click();
   await expect(page.getByText("Project graphics", { exact: true }).locator("+ dd")).toHaveText("2");
   await expect(page.getByText("Unnamed graphics", { exact: true }).locator("+ dd")).toHaveText("0");
 });
@@ -128,7 +129,7 @@ test("reports an unreadable project graphic in Problems @smoke", async ({ page }
   await expect(page.getByText("Graphic could not be loaded", { exact: false })).toHaveCount(0);
 });
 
-test("matches both renders at their configured resolutions", async ({ page }) => {
+test("shows each screen at its native resolution in the at-rest preview", async ({ page }) => {
   const scene = await openDemo(page);
   await page.getByRole("combobox", { name: "Preview", exact: true }).selectOption({ label: "At rest" });
   await expect(scene.locator("img")).toBeVisible();
@@ -136,11 +137,9 @@ test("matches both renders at their configured resolutions", async ({ page }) =>
   await actualSize.click();
   await expect(scene).toHaveCSS("width", "720px");
   await expect(scene).toHaveCSS("height", "400px");
-  await expectSceneScreenshot(scene, "overview.png");
 
   await page.getByRole("combobox", { name: "Screen", exact: true }).selectOption({ label: "Detail" });
   await actualSize.click();
   await expect(scene).toHaveCSS("width", "260px");
   await expect(scene).toHaveCSS("height", "150px");
-  await expectSceneScreenshot(scene, "detail.png");
 });

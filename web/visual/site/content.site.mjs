@@ -1,5 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { exampleButton } from "../workspace.mjs";
 
 const repo = new URL("../../../", import.meta.url);
 const schemaBase = "https://czarnak.github.io/deifinu/schema/v0/";
@@ -10,7 +11,7 @@ async function expectBytes(response, path) {
   expect((await response.body()).equals(bytes), path).toBe(true);
 }
 
-test("landing, guide and production viewer work from the site subpath", async ({ page, request, baseURL }) => {
+test("landing, guide and production viewer work from the site subpath", { tag: "@integration" }, async ({ page, request, baseURL }) => {
   await page.goto("./");
   await expect(page.getByRole("heading", { level: 1, name: "Inspect WinCC Unified screens" })).toBeVisible();
   await expect(page.getByRole("contentinfo")).toContainText(/Deifinu \d+\.\d+\.\d+/);
@@ -44,12 +45,12 @@ test("landing, guide and production viewer work from the site subpath", async ({
   await page.goto("./");
   await page.getByRole("link", { name: "Try Deifinu Web", exact: true }).click();
   await expect(page).toHaveURL(new URL("app/", baseURL).href);
-  await expect(page.getByRole("heading", { name: "Welcome to Deifinu", exact: true })).toBeVisible();
+  await expect(exampleButton(page)).toBeVisible();
   await page.reload();
-  await expect(page.getByRole("button", { name: "Open example", exact: true })).toBeVisible();
+  await expect(exampleButton(page)).toBeVisible();
 });
 
-test("the script guide links to local service definitions and diagnostic examples", async ({ page, baseURL }) => {
+test("the script guide links to local service definitions and diagnostic examples", { tag: "@integration" }, async ({ page, baseURL }) => {
   await page.goto("guide/");
   const main = page.getByRole("main");
   await main.getByRole("link", { name: "Write and check Unified JavaScript" }).click();
@@ -67,7 +68,7 @@ test("the script guide links to local service definitions and diagnostic example
   await expect(examples.last()).toContainText(".Read()");
 });
 
-test("all eight schema identifier paths serve the exact source and missing routes return 404", async ({ request }) => {
+test("all eight schema identifier paths serve the exact source and missing routes return 404", { tag: "@integration" }, async ({ request }) => {
   const names = (await readdir(new URL("schema/", repo))).filter((name) => name.endsWith(".schema.json"));
   expect(names).toHaveLength(8);
   expect(names).toContain("common.schema.json");

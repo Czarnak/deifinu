@@ -1,6 +1,7 @@
 import { cp, mkdir, mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { exampleButton } from "../workspace.mjs";
 import { chooseBundle, deflatedBundle, dropArchive, openedBundle, renderDemoFolder } from "./bundles.mjs";
 
 const demoName = "Mixer cell demo";
@@ -18,7 +19,7 @@ test("the lazy example renders PNG and SVG and responds to a simulated tag write
   const lazyChunk = page.waitForResponse((response) =>
     /^\/deifinu\/app\/assets\/render-demo-[^/]+\.js$/.test(new URL(response.url()).pathname),
   );
-  await page.getByRole("button", { name: "Open example", exact: true }).click();
+  await exampleButton(page).click();
   expect((await lazyChunk).ok()).toBe(true);
   await expect(openedBundle(page, demoName)).toBeVisible();
   const scene = mainScene(page);
