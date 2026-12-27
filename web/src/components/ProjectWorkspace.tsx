@@ -274,9 +274,9 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
   const draftButton = useRef<HTMLButtonElement>(null);
   const expandButton = useRef<HTMLElement | null>(null);
   // Only subscribe the canvas to changes in the list of drafts, never to the script text.
-  const draftLabels = useSyncExternalStore(book.subscribe, book.pendingLabels);
+  const draftLabels = useSyncExternalStore(book.subscribe, book.pendingLabels, () => []);
   const draftCount = draftLabels.length;
-  const hasSessions = useSyncExternalStore(book.subscribe, () => book.all().length > 0);
+  const hasSessions = useSyncExternalStore(book.subscribe, () => book.all().length > 0, () => false);
   const dirty = Boolean(project?.changes.length);
   const unsaved = dirty || draftCount > 0;
   const blocked = busy || Boolean(project?.review || project?.refresh || project?.uncertain);
@@ -297,10 +297,10 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
   }, [desktop, transport]);
 
   useEffect(() => {
-    if (!desktop) return;
+    if (!desktop || (shell && !project)) return;
     void transport.request("host.editor.dirty", { drafts: draftLabels })
       .catch((cause: unknown) => setError(errorMessage(cause)));
-  }, [desktop, transport, draftLabels]);
+  }, [desktop, transport, draftLabels, shell, project]);
 
   useEffect(() => {
     if (desktop || !unsaved) return;

@@ -14,6 +14,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 function directoryPicker(): DirectoryPicker | undefined {
+  if (typeof window === "undefined") return undefined;
   return (window as Window & { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker?.bind(window);
 }
 

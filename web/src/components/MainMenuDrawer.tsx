@@ -21,17 +21,17 @@ export interface MainMenuDrawerProps {
   zipBlocked: boolean;
   onNewProject: () => void;
   onOpenProject: () => void;
-  onNewProjectFromBundle?: () => void;
+  onNewProjectFromBundle?: (() => void) | undefined;
   onOpenBundleFolder: () => void;
   onOpenBundleZip: () => void;
   onOpenExample: () => void;
-  onSaveProject?: () => void;
-  onDownloadZip?: () => void;
-  onPromoteBundle?: () => void;
+  onSaveProject?: (() => void) | undefined;
+  onDownloadZip?: (() => void) | undefined;
+  onPromoteBundle?: (() => void) | undefined;
   onReturnHome: () => void;
-  onSelectTia?: () => void;
-  onSelectRegistry?: () => void;
-  onOpenSystemCheck?: (opener?: HTMLElement) => void;
+  onSelectTia?: (() => void) | undefined;
+  onSelectRegistry?: (() => void) | undefined;
+  onOpenSystemCheck?: ((opener?: HTMLElement) => void) | undefined;
 }
 
 const commit = import.meta.env.DEIFINU_COMMIT;

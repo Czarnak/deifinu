@@ -26,9 +26,9 @@ interface StartupMenuProps {
   onBrowserOpenInPlace: () => void;
   onBrowserOpenFolder: () => void;
   onBrowserOpenZip: () => void;
-  onOpenTiaHub?: () => void;
-  onOpenRegistry?: () => void;
-  onOpenSystemCheck?: (opener: HTMLButtonElement) => void;
+  onOpenTiaHub?: (() => void) | undefined;
+  onOpenRegistry?: (() => void) | undefined;
+  onOpenSystemCheck?: ((opener: HTMLButtonElement) => void) | undefined;
 }
 
 export function StartupMenu({
