@@ -296,11 +296,12 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
     return () => { activeRegistry = false; };
   }, [desktop, transport]);
 
+  const syncDrafts = desktop && (!shell || Boolean(project));
   useEffect(() => {
-    if (!desktop || (shell && !project)) return;
+    if (!syncDrafts) return;
     void transport.request("host.editor.dirty", { drafts: draftLabels })
       .catch((cause: unknown) => setError(errorMessage(cause)));
-  }, [desktop, transport, draftLabels, shell, project]);
+  }, [syncDrafts, transport, draftLabels]);
 
   useEffect(() => {
     if (desktop || !unsaved) return;

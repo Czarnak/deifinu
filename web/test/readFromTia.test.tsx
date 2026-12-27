@@ -631,16 +631,18 @@ it.each(["saved", "compile only", "unknown"])(
   },
 );
 
-it.each(["compile", "refresh"])("keeps the App result when opening the editor during %s", async (phase) => {
+it.each(["compile", "refresh"])("keeps the App result when switching rail views during %s", async (phase) => {
   await startAppCompile(true);
-  const editor = button(/^Screen editor$/);
-  if (phase === "compile") flushSync(() => editor.click());
+  const openProject = button(/^Open project$/);
+  const registry = container.querySelector<HTMLButtonElement>('button[aria-label="Faceplate registry"]')!;
+  const canvas = container.querySelector<HTMLButtonElement>('button[aria-label="Canvas"]')!;
+  if (phase === "compile") flushSync(() => registry.click());
   finishCompile?.(compiled({ saved: true }));
   await vi.waitFor(() => expect(requests("host.tia.read")).toHaveLength(2));
   await vi.waitFor(() => expect(container.textContent).toContain("Compiled and saved."));
-  if (phase === "refresh") flushSync(() => editor.click());
+  if (phase === "refresh") flushSync(() => registry.click());
   expect(requests("host.tia.cancelRead")).toHaveLength(0);
-  expect(editor.disabled).toBe(true);
+  expect(openProject.disabled).toBe(true);
   finishRead?.(liveRead);
   await vi.waitFor(() => expect(container.textContent).toContain("Compiled and saved. Read 2 screens"));
   expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
@@ -649,15 +651,17 @@ it.each(["compile", "refresh"])("keeps the App result when opening the editor du
     { device: "Panel_A", screens: ["Overview"], allScreens: false },
     { device: "Panel_A", screens: ["Overview"], allScreens: false },
   ]);
-  expect(editor.disabled).toBe(false);
+  flushSync(() => canvas.click());
+  expect(button(/^Open project$/).disabled).toBe(false);
 });
 
 it.each(["compile only", "refused", "compiler errors", "failed request"])(
   "reports %s once at App level without saving again or refreshing",
   async (outcome) => {
     await startAppCompile(outcome !== "compile only");
-    const editor = button(/^Screen editor$/);
-    flushSync(() => editor.click());
+    const registry = container.querySelector<HTMLButtonElement>('button[aria-label="Faceplate registry"]')!;
+    const canvas = container.querySelector<HTMLButtonElement>('button[aria-label="Canvas"]')!;
+    flushSync(() => registry.click());
     const expected = {
       "compile only": "Save the project in TIA Portal so Deifinu reads this compile.",
       refused: "Save refused because the project changed.",
@@ -673,7 +677,8 @@ it.each(["compile only", "refused", "compiler errors", "failed request"])(
     expect(container.textContent?.split(expected)).toHaveLength(2);
     expect(requests("host.tia.compile")).toHaveLength(1);
     expect(requests("host.tia.read")).toHaveLength(1);
-    expect(editor.disabled).toBe(false);
+    flushSync(() => canvas.click());
+    expect(button(/^Open project$/).disabled).toBe(false);
   },
 );
 
@@ -694,7 +699,7 @@ it.each(["compile", "refresh"])(
       expect(container.textContent?.match(/Compiled and saved\./g)).toHaveLength(1);
       expect(container.textContent).toContain("could not refresh");
     }
-    expect(button(/^Screen editor$/).disabled).toBe(false);
+    expect(button(/^Open project$/).disabled).toBe(false);
     flushSync(() => button(/^Read from TIA Portal$/).click());
     await vi.waitFor(() => expect(button(/^Read whole device/)).toBeDefined());
     flushSync(() => button(/^Read whole device/).click());
