@@ -71,6 +71,11 @@ internal sealed class EditorProjectSnapshot(
                     .Screens.Select(screen => screen.ViewPath)
                     .Where(path => path.StartsWith("screens/", StringComparison.Ordinal))
             )
+            .Concat(
+                EditorProject
+                    .ReferencedEntries(modified)
+                    .Where(path => path.StartsWith("faceplates/", StringComparison.Ordinal))
+            )
             .Append(EditorProject.ManifestFile)
             .Append(EditorProject.MetadataFile)
             .ToHashSet(StringComparer.Ordinal);

@@ -318,6 +318,8 @@ public sealed partial class HostBridge(
                 ),
                 HostMethods.ChooseFaceplateContent when _vci is not null =>
                     _vci.ChooseFaceplateContent(request),
+                HostMethods.ReadFaceplatePackage when _vci is not null =>
+                    _vci.ReadFaceplatePackage(request),
                 HostMethods.TiaListPortals when Tia is { } tia => tia.ListPortals(request),
                 HostMethods.TiaAttach when Tia is { } tia => tia.Attach(request),
                 HostMethods.TiaListScreens when Tia is { } tia => tia.ListScreens(request),

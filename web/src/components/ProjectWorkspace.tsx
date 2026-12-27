@@ -17,10 +17,18 @@ import {
 import {
   browserProjectFromEntries, canPickBrowserProject, createBrowserProject, downloadProjectZip, pickBrowserProject,
 } from "../editor/projectStorage";
+import {
+  planEmbedRegistryFaceplate, type EmbeddedRegistryFaceplateResult,
+} from "../editor/projectFaceplates";
 import { planProjectScreenChange, type ProjectScreenCommand } from "../editor/projectScreens";
 import { planProjectScreenEdits, previewProjectScreenSeries } from "../editor/projectScreenEdits";
 import { recordAuthoredGlobalScript } from "../editor/projectScripts";
 import type { OpenedBundle } from "../bundle";
+import type { RenderPoint } from "../render/normalize";
+import {
+  getFaceplateRegistry, pickFaceplateRegistry, readRegistryFaceplatePackage,
+  type FaceplateRegistryEntry, type FaceplateRegistrySelection,
+} from "../transport/faceplateRegistry";
 import { ScriptContext, ScriptDraftBook, type ScriptDraft, type ScriptWorkspace } from "../scriptEditing/drafts";
 import { ScriptExpansion, ScriptResolution, type Destination } from "../scriptEditing/ScriptDialogs";
 import { LanguageHost } from "../scriptEditing/LanguageTools";
@@ -40,6 +48,7 @@ import { ProjectGlobalScripts } from "./ProjectGlobalScripts";
 import { ProjectImportPanel } from "./ProjectImportPanel";
 import { ProjectInternalTags } from "./ProjectInternalTags";
 import { ProjectProblems } from "./ProjectProblems";
+import type { RegistryFaceplateOption } from "./ProjectObjectTools";
 import { ProjectScreenEditor } from "./ProjectScreenEditor";
 import "./projectWorkspace.css";
 
@@ -187,6 +196,7 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [liveLink, setLiveLink] = useState<LiveLinkState>("off");
+  const [registrySelection, setRegistrySelection] = useState<FaceplateRegistrySelection | null>(null);
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
   const [book] = useState(() => new ScriptDraftBook());
   const [language] = useState(() => new LanguageSession(book));
@@ -211,6 +221,16 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
 
   const review = project?.review;
   useEffect(() => { if (review) conflictHeading.current?.focus(); }, [review]);
+
+  useEffect(() => {
+    if (!desktop) return;
+    let activeRegistry = true;
+    void getFaceplateRegistry(transport).then(
+      (selection) => { if (activeRegistry) setRegistrySelection(selection); },
+      () => undefined,
+    );
+    return () => { activeRegistry = false; };
+  }, [desktop, transport]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -641,6 +661,37 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
       onDone?.();
     });
   }
+  function embedAndEditScreen(
+    current: OpenProject,
+    target: { screen: ScreenView; viewPath: string },
+    option: RegistryFaceplateOption,
+    buildOperations: (embedded: EmbeddedRegistryFaceplateResult) => readonly ScreenEditOperation[],
+    onDone?: () => void,
+  ): void {
+    run(async () => {
+      const pkg = await readRegistryFaceplatePackage(transport, option.registryId, option.containedType, option.contentHash);
+      const baseEntries = projectEntries(current.snapshot, current.changes);
+      const embedded = await planEmbedRegistryFaceplate(baseEntries, pkg);
+      const merged = await mergeProjectChanges(current.snapshot, current.changes, embedded.changes);
+      const nextEntries = projectEntries(current.snapshot, merged);
+      const nextPreview = await preview(current.snapshot, merged);
+      if (nextPreview.status !== "ready") {
+        throw new Error(nextPreview.status === "error" ? nextPreview.errors.join("\n") : "The project preview is unavailable.");
+      }
+      const operations = buildOperations(embedded);
+      const screenEdits = await planProjectScreenEdits(nextEntries, target.screen, target.viewPath, operations, nextPreview.bundle);
+      const combined = new Map<string, ProjectChange>();
+      for (const change of embedded.changes) combined.set(change.path, change);
+      for (const change of screenEdits) combined.set(change.path, change);
+      await applyEdit(current, [...combined.values()], target.viewPath);
+      onDone?.();
+    });
+  }
+  function pickRegistry(): void {
+    run(async () => {
+      setRegistrySelection(await pickFaceplateRegistry(transport));
+    });
+  }
   function editGlobalScript(
     current: OpenProject, operation: GlobalScriptOperation,
     done: (notices: readonly { message: string; path?: string }[]) => void,
@@ -904,6 +955,28 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
   }
 
   const projectName = project?.preview.status === "ready" ? project.preview.bundle.manifest.name : project?.snapshot.name;
+  const activeRegistry = registrySelection?.registry ?? null;
+  const registryFaceplates: RegistryFaceplateOption[] = (() => {
+    if (!activeRegistry) return [];
+    const grouped = new Map<string, FaceplateRegistryEntry[]>();
+    for (const entry of activeRegistry.entries) {
+      const list = grouped.get(entry.containedType);
+      if (list) list.push(entry);
+      else grouped.set(entry.containedType, [entry]);
+    }
+    const options: RegistryFaceplateOption[] = [];
+    for (const [containedType, list] of grouped) {
+      const chosen = list.length === 1 ? list[0] : list.find((item) => item.preferred);
+      if (!chosen) continue;
+      options.push({
+        registryId: activeRegistry.registryId,
+        containedType,
+        contentHash: chosen.contentHash,
+        label: `${chosen.type} ${chosen.version}`,
+      });
+    }
+    return options.sort((left, right) => left.label.localeCompare(right.label));
+  })();
 
   return (
     <LanguageHost.Provider value={{ session: language, open: openDocument, openResource(draft, target, back) {
@@ -1129,9 +1202,42 @@ export function ProjectWorkspace({ transport, onBack }: { transport: HostTranspo
           ) : editorWide && panel === "edit" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectScreenEditor resourceJump={resource?.jump} bundle={project.preview.bundle} draftViews={project.preview.draftViews ?? emptyDraftViews}
               selected={project.selected} disabled={blocked} external={project.external?.external}
+              registryFaceplates={registryFaceplates}
+              registryName={activeRegistry?.name ?? null}
+              onPickRegistry={desktop ? pickRegistry : undefined}
               onSelect={(selected) => setProject({ ...project, selected })}
               onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
               onEdit={({ screen, viewPath }, operations, onDone) => editScreen(project, screen, viewPath, operations, onDone)}
+              onPlaceRegistryFaceplate={(target, option, name, layer, point: RenderPoint, onDone) => {
+                embedAndEditScreen(project, target, option, (embedded) => {
+                  const ops: ScreenEditOperation[] = target.screen.root.children.length ? [] : [{ op: "createLayer", index: 0 }];
+                  ops.push({
+                    op: "addItem",
+                    type: "HmiFaceplateContainer",
+                    name,
+                    ...(layer && { layer }),
+                    set: {
+                      Left: Math.round(point.x),
+                      Top: Math.round(point.y),
+                      Width: embedded.width,
+                      Height: embedded.height,
+                      ContainedType: embedded.token,
+                    },
+                  });
+                  return ops;
+                }, onDone);
+              }}
+              onSetFaceplateType={(target, object, token, registryOption) => {
+                if (registryOption) {
+                  embedAndEditScreen(project, target, registryOption, (embedded) => [
+                    { op: "setTypedProperty", ...object.target, path: ["ContainedType"], value: embedded.token },
+                  ]);
+                } else {
+                  editScreen(project, target.screen, target.viewPath, [
+                    { op: "setTypedProperty", ...object.target, path: ["ContainedType"], value: token },
+                  ]);
+                }
+              }}
               onPreviewSeries={({ screen, viewPath }, operation) => previewProjectScreenSeries(
                 projectEntries(project.snapshot, project.changes), screen, viewPath, operation,
                 project.preview.status === "ready" ? project.preview.bundle : undefined)} />

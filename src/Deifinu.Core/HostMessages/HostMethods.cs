@@ -21,6 +21,7 @@ public static class HostMethods
     public const string RememberFaceplateRegistry = "host.faceplates.rememberRegistry";
     public const string ClearFaceplateRegistry = "host.faceplates.clearRegistry";
     public const string ChooseFaceplateContent = "host.faceplates.chooseContent";
+    public const string ReadFaceplatePackage = "host.faceplates.readPackage";
     public const string TiaListPortals = "host.tia.listPortals";
     public const string TiaAttach = "host.tia.attach";
     public const string TiaListScreens = "host.tia.listScreens";

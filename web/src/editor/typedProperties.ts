@@ -28,8 +28,19 @@ export function isGraphicPropertyPath(path: readonly string[]): boolean {
   return path.length === 1 && graphicProperties.has(path[0]!);
 }
 
+export function isScreenPropertyPath(path: readonly string[]): boolean {
+  return path.length === 1 && path[0] === "Screen";
+}
+
+export function isFaceplateTypePropertyPath(path: readonly string[]): boolean {
+  return path.length === 1 && path[0] === "ContainedType";
+}
+
 export function isTypedPropertyEditable(property: ItemProperty): boolean {
-  return property.kind === "reference" ? isGraphicPropertyPath(property.vciPath)
+  return property.kind === "reference"
+    ? isGraphicPropertyPath(property.vciPath)
+      || isScreenPropertyPath(property.vciPath)
+      || isFaceplateTypePropertyPath(property.vciPath)
     : editableKinds.has(property.kind) && !libraryTextProperties.has(property.name);
 }
 

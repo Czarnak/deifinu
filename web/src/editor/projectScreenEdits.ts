@@ -8,13 +8,13 @@ import { canUseProjectBindingTag, findProjectBindingTag, projectBindingTags } fr
 import type { ProjectChange } from "./projectFiles";
 import { capturedProjectGraphics } from "./projectGraphics";
 import {
-  projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenPackageFiles, screenSuffix, screenTextSuffix, screenTriggerSuffix,
+  projectScreenRoots, projectSourcePrefix, screenEventSuffix, screenFontSuffix, screenPackageFiles, screenSuffix, screenTextSuffix, screenTriggerSuffix,
 } from "./projectScreenLifecycle";
 import { entryBytes, faceplateLinks, withOriginalEncoding } from "./projectScreens";
 import { projectVciScreen } from "./projection";
 import { editScreen, type ScreenEditOperation, type ScreenEditResult } from "./screenEdits";
 import { MAX_VCI_SOURCE_BYTES } from "./sourceBytes";
-import { isGraphicPropertyPath } from "./typedProperties";
+import { isFaceplateTypePropertyPath, isGraphicPropertyPath, isScreenPropertyPath } from "./typedProperties";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -69,6 +69,25 @@ export async function planProjectScreenEditBatch(
     for (const reference of graphicReferences) {
       if (!choices.has(reference)) {
         throw new Error(`The project has no unambiguous captured image for '${reference.slice(graphicPrefix.length)}'.`);
+      }
+    }
+  }
+  const currentDevice = projectScreenRoots([screen.sourcePath])[0]?.toLowerCase() ?? "";
+  for (const operation of operations) {
+    if (operation.op !== "setTypedProperty") continue;
+    if (isScreenPropertyPath(operation.path) && bundle) {
+      const targetName = operation.value;
+      const matches = typeof targetName === "string" && bundle.screens.some((candidate) =>
+        candidate.name === targetName &&
+        (projectScreenRoots([candidate.sourcePath])[0]?.toLowerCase() ?? "") === currentDevice);
+      if (!matches) {
+        throw new Error(`The screen device has no screen named '${String(targetName)}'.`);
+      }
+    }
+    if (isFaceplateTypePropertyPath(operation.path)) {
+      const token = operation.value;
+      if (typeof token !== "string" || !capturedFaceplates.has(token)) {
+        throw new Error("Choose a uniquely captured faceplate type from the project.");
       }
     }
   }

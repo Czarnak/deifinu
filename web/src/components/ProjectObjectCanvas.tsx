@@ -27,6 +27,7 @@ interface CanvasProps {
   editPoints?: boolean;
   place?: ((position: RenderPoint) => void) | undefined;
   onDropComponent?: ((payload: DroppedComponent, position: RenderPoint) => void) | undefined;
+  onDelete?: (() => void) | undefined;
   cancelPlacement: () => void;
   toolbarSlot?: ReactNode;
 }
@@ -69,7 +70,26 @@ function readDroppedComponent(dataTransfer: DataTransfer): DroppedComponent | nu
     const layer = "layer" in parsed && typeof parsed.layer === "string" ? parsed.layer : "";
     const faceplateToken = "faceplateToken" in parsed && typeof parsed.faceplateToken === "string"
       ? parsed.faceplateToken : undefined;
-    return { type: parsed.type, layer, ...(faceplateToken !== undefined && { faceplateToken }) };
+    const rawRegistry = "registryFaceplate" in parsed && parsed.registryFaceplate && typeof parsed.registryFaceplate === "object"
+      ? parsed.registryFaceplate as Record<string, unknown> : undefined;
+    const registryFaceplate = rawRegistry
+      && typeof rawRegistry.registryId === "string"
+      && typeof rawRegistry.containedType === "string"
+      && typeof rawRegistry.contentHash === "string"
+      && typeof rawRegistry.label === "string"
+      ? {
+          registryId: rawRegistry.registryId,
+          containedType: rawRegistry.containedType,
+          contentHash: rawRegistry.contentHash,
+          label: rawRegistry.label,
+        }
+      : undefined;
+    return {
+      type: parsed.type,
+      layer,
+      ...(faceplateToken !== undefined && { faceplateToken }),
+      ...(registryFaceplate !== undefined && { registryFaceplate }),
+    };
   } catch {
     return null;
   }
@@ -119,7 +139,7 @@ function PointPreview({ positions, closed, scale }: { positions: readonly Render
 }
 
 export function ProjectObjectCanvas({
-  scene, selected, select, edit, grid, snap, disabled, editPoints = false, place, onDropComponent, cancelPlacement, toolbarSlot,
+  scene, selected, select, edit, grid, snap, disabled, editPoints = false, place, onDropComponent, onDelete, cancelPlacement, toolbarSlot,
 }: CanvasProps) {
   const language = scene.screen.languages[0] ?? "";
   const viewport = useRef<HTMLDivElement>(null);
@@ -346,6 +366,11 @@ export function ProjectObjectCanvas({
       placeAt({ x: width / 2, y: height / 2 }, event.altKey);
       return;
     }
+    if ((event.key === "Delete" || event.key === "Backspace") && selected.length > 0 && !place && onDelete) {
+      event.preventDefault();
+      onDelete();
+      return;
+    }
     const direction = Object.hasOwn(arrows, event.key) ? arrows[event.key] : undefined;
     if (!direction || !nodes.length || place || event.metaKey) return;
     const step = event.shiftKey ? gridStep : 1;
@@ -415,7 +440,7 @@ export function ProjectObjectCanvas({
         </div>
       </div>
       <p className="project-canvas__hints muted">
-        {width} × {height} · Drag from toolbox · Space+drag pan · Ctrl+scroll zoom · Arrows nudge · Shift+Arrows grid nudge · Ctrl+Z undo
+        {width} × {height} · Drag from toolbox · Space+drag pan · Ctrl+scroll zoom · Arrows nudge · Shift+Arrows grid nudge · Ctrl+Z undo · Del delete
       </p>
     </>
   );

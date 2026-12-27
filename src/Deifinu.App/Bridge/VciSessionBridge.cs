@@ -305,6 +305,93 @@ internal sealed partial class VciSessionBridge(
             DesktopText.Get("FaceplatePreferenceSaveFailed")
         );
 
+    public RpcResponse ReadFaceplatePackage(RpcRequest request) =>
+        Respond(
+            request,
+            () =>
+            {
+                var parameters = RequireParams(request.Params);
+                var registryId = RequireId(parameters, "registryId");
+                var containedType = RequireString(parameters, "containedType");
+                string? contentHash = null;
+                if (parameters.TryGetProperty("contentHash", out var hashElement) && hashElement.ValueKind != JsonValueKind.Null)
+                {
+                    contentHash = RequireString(parameters, "contentHash");
+                }
+                lock (_gate)
+                {
+                    RequirePublication();
+                    var registry = _registry.Require(registryId);
+                    var snapshot = registry.Snapshot();
+                    var plan = new NativeFaceplateBundlePlan(token =>
+                        snapshot.Resolve(token, string.Equals(token, containedType, StringComparison.Ordinal) ? contentHash : null));
+                    string? problem = null;
+                    var root = plan.Root(containedType, message => problem ??= message);
+                    if (root.Status == FaceplateResolutionStatus.Conflict)
+                    {
+                        throw Invalid($"Faceplate '{containedType}' has conflicting definitions in the registry. Choose a preferred version first.");
+                    }
+                    if (root.Entry is null)
+                    {
+                        throw Invalid(problem ?? $"Faceplate '{containedType}' is not available in the active registry.");
+                    }
+
+                    var ordered = plan.Entries
+                        .OrderByDescending(entry => string.Equals(entry.ContentHash, root.Entry.ContentHash, StringComparison.Ordinal))
+                        .ToArray();
+                    var entries = ordered.Select(entry =>
+                    {
+                        var files = new List<object>();
+                        foreach (var file in entry.Files)
+                        {
+                            var isDefinition = file.RelativePath == FaceplateEntry.DefinitionPath;
+                            if (!isDefinition && !file.RelativePath.StartsWith("graphics/", StringComparison.Ordinal))
+                            {
+                                continue;
+                            }
+                            var limit = isDefinition ? MaximumTextBytes : MaximumGraphicBytes;
+                            if (file.Content.Length > limit)
+                            {
+                                throw Invalid(DesktopText.Get("VciFileTooLarge"));
+                            }
+                            files.Add(new
+                            {
+                                file.RelativePath,
+                                Base64 = Convert.ToBase64String(file.Content.Span),
+                            });
+                        }
+
+                        var children = plan.Children(entry).Select(child => new
+                        {
+                            child.ItemId,
+                            child.Entry.Type,
+                            child.Entry.Version,
+                            child.Entry.ContainedType,
+                            child.Entry.ContentHash,
+                        }).ToArray();
+
+                        return new
+                        {
+                            entry.Type,
+                            entry.Version,
+                            entry.ContainedType,
+                            entry.ContentHash,
+                            VersionGuid = entry.VersionGuid?.ToString(),
+                            Children = children,
+                            Files = files,
+                        };
+                    }).ToArray();
+
+                    return new
+                    {
+                        RegistryName = registry.Name,
+                        Root = new { root.Entry.ContainedType, root.Entry.ContentHash },
+                        Entries = entries,
+                    };
+                }
+            }
+        );
+
     public RpcResponse Plan(RpcRequest request) => Respond(request, () =>
         {
             var selection = ParseSelection(request.Params);

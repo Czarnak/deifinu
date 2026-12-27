@@ -3,15 +3,19 @@ import type { OpenedBundle } from "../bundle";
 import { catalogueTarget, getItemDescription, supportsItemGeometry, type ItemProperty } from "../editor/catalogue";
 import { hasNumericControlValue } from "../editor/controlParts";
 import { capturedProjectGraphics } from "../editor/projectGraphics";
+import { projectScreenRoots } from "../editor/projectScreenLifecycle";
 import type { ScreenEditOperation } from "../editor/screenEdits";
-import { isTypedPropertyDynamic, isTypedPropertyEditable } from "../editor/typedProperties";
+import {
+  isFaceplateTypePropertyPath, isGraphicPropertyPath, isScreenPropertyPath, isTypedPropertyDynamic, isTypedPropertyEditable,
+} from "../editor/typedProperties";
+import type { ScreenView } from "../generated/types";
 import { booleanValue, numberValue, parseColor, record } from "../render/normalize/values";
 import { useImages } from "../render/view/useImages";
 import type { EditorObject } from "./ProjectObjectTools";
 import "./projectPropertyEditor.css";
 
 type Value = string | number | boolean;
-type Control = "integer" | "number" | "boolean" | "color" | "choice" | "graphic" | "text";
+type Control = "integer" | "number" | "boolean" | "color" | "choice" | "graphic" | "screen" | "text";
 
 interface Field {
   label: string;
@@ -60,7 +64,11 @@ function controlFor(properties: readonly ItemProperty[], values: readonly unknow
     case "color":
     case "choice":
     case "text": return kind;
-    case "reference": return "graphic";
+    case "reference": {
+      const path = properties[0]!.vciPath;
+      if (isScreenPropertyPath(path)) return "screen";
+      return isGraphicPropertyPath(path) ? "graphic" : undefined;
+    }
     case "value": {
       const observed = values.find((value) => value !== null && value !== undefined);
       const type = typeof observed;
@@ -87,11 +95,28 @@ function projectedValue(control: Control, value: unknown, choices: readonly stri
       return choices.find((choice) => choice.toLowerCase() === name) ?? value;
     }
     case "text":
-    case "graphic": return typeof value === "string" ? value : undefined;
+    case "graphic":
+    case "screen": return typeof value === "string" ? value : undefined;
   }
 }
 
-function fieldsFor(bundle: OpenedBundle, selected: readonly EditorObject[], graphics: ReadonlyMap<string, string>): Field[] {
+function screenChoicesFor(bundle: OpenedBundle, screen: ScreenView | undefined): string[] {
+  const device = screen ? (projectScreenRoots([screen.sourcePath])[0]?.toLowerCase() ?? "") : undefined;
+  const names = new Set<string>();
+  for (const candidate of bundle.screens) {
+    if (screen && candidate.sourcePath === screen.sourcePath) continue;
+    if (device !== undefined && (projectScreenRoots([candidate.sourcePath])[0]?.toLowerCase() ?? "") !== device) continue;
+    names.add(candidate.name);
+  }
+  return [...names].sort((left, right) => left.localeCompare(right));
+}
+
+function fieldsFor(
+  bundle: OpenedBundle,
+  selected: readonly EditorObject[],
+  graphics: ReadonlyMap<string, string>,
+  screen: ScreenView | undefined,
+): Field[] {
   const catalogue = selected.map(({ node }) => getItemDescription(node.objectType));
   const first = catalogue[0];
   if (!first || selected.some(({ node }) => !supportsItemGeometry(node.objectType))) return [];
@@ -103,7 +128,7 @@ function fieldsFor(bundle: OpenedBundle, selected: readonly EditorObject[], grap
   for (const property of first.properties) {
     const path = property.vciPath;
     const label = path.join(".");
-    if (geometry.has(label) || !isTypedPropertyEditable(property)) continue;
+    if (geometry.has(label) || isFaceplateTypePropertyPath(path) || !isTypedPropertyEditable(property)) continue;
     const matches = catalogue.flatMap((description) => {
       const match = description?.properties.find((candidate) =>
         candidate.vciPath.join(".") === label && isTypedPropertyEditable(candidate));
@@ -118,8 +143,12 @@ function fieldsFor(bundle: OpenedBundle, selected: readonly EditorObject[], grap
     const control = label === "ProcessValue" && selected.every(({ node }) => hasNumericControlValue(node.objectType))
       ? "number" : controlFor(matches, raw);
     if (!control) continue;
-    const choices = control === "graphic" ? [...graphics.keys()] : (property.choices?.values ?? []).filter((choice) =>
-      matches.every((entry) => entry.choices?.values.includes(choice)));
+    const choices = control === "graphic"
+      ? [...graphics.keys()]
+      : control === "screen"
+        ? screenChoicesFor(bundle, screen)
+        : (property.choices?.values ?? []).filter((choice) =>
+          matches.every((entry) => entry.choices?.values.includes(choice)));
     if (control === "choice" && !choices.length) continue;
 
     const minimums = matches.flatMap(({ range }) => typeof range?.minimum === "number" ? [range.minimum] : []);
@@ -137,6 +166,7 @@ function fieldsFor(bundle: OpenedBundle, selected: readonly EditorObject[], grap
     if (selected.some(({ node }) => isTypedPropertyDynamic(node.properties, path))) unavailable = "Driven by a dynamic binding";
     else if (selected.some(({ node }) => !compatibleContainer(node.properties, path))) unavailable = "The exported property group is read-only";
     else if (control === "graphic" && !choices.length) unavailable = "No named graphics are captured in this project";
+    else if (control === "screen" && !choices.length) unavailable = "Create another screen on this device to choose a target screen";
     else if (control === "color" && raw.some((value, index) => value != null && typeof values[index] !== "string")) {
       unavailable = "The exported color cannot be read";
     }
@@ -178,7 +208,8 @@ function scalarInput(field: Field, input: string): Value | undefined {
     }
     case "boolean": return input === "true" ? true : input === "false" ? false : undefined;
     case "choice":
-    case "graphic": return field.choices.includes(input) ? input : undefined;
+    case "graphic":
+    case "screen": return field.choices.includes(input) ? input : undefined;
     case "text": return input;
     case "color": return undefined;
   }
@@ -199,7 +230,7 @@ function ScalarField({ field, disabled, apply, bundle, graphics }: FormProps & {
   const [changedInput, setChangedInput] = useState(false);
   const edit = scalarInput(field, input);
   const changed = changedInput && edit !== undefined && field.values.some((value) => value !== edit);
-  const choice = field.control === "choice" || field.control === "graphic";
+  const choice = field.control === "choice" || field.control === "graphic" || field.control === "screen";
   const numeric = field.control === "integer" || field.control === "number";
   const display = choice && !field.choices.includes(input) || field.control === "boolean" && input !== "false" && input !== "true" ? "" : input;
   const graphic = field.control === "graphic" ? graphics.get(input) : undefined;
@@ -287,14 +318,15 @@ function ColorField({ field, disabled, apply }: FormProps) {
   );
 }
 
-export function ProjectPropertyEditor({ bundle, selected, disabled, onEdit }: {
+export function ProjectPropertyEditor({ bundle, screen, selected, disabled, onEdit }: {
   bundle: OpenedBundle;
+  screen?: ScreenView | undefined;
   selected: readonly EditorObject[];
   disabled: boolean;
   onEdit: (operations: readonly ScreenEditOperation[]) => void;
 }) {
   const graphics = useMemo(() => graphicsFrom(bundle), [bundle]);
-  const fields = useMemo(() => fieldsFor(bundle, selected, graphics), [bundle, selected, graphics]);
+  const fields = useMemo(() => fieldsFor(bundle, selected, graphics, screen), [bundle, selected, graphics, screen]);
   if (!fields.length) return null;
 
   function apply(field: Field, values: readonly Value[]): void {
@@ -309,8 +341,9 @@ export function ProjectPropertyEditor({ bundle, selected, disabled, onEdit }: {
   }
 
   const targets = selected.map(({ target }) => [target.layer, target.item]);
+  const defaultOpen = selected.some(({ node }) => node.objectType === "HmiScreenWindow");
   return (
-    <details className="project-properties">
+    <details className="project-properties" open={defaultOpen || undefined}>
       <summary>Properties</summary>
       {fields.map((field) => {
         const key = JSON.stringify([targets, field.path, field.values]);

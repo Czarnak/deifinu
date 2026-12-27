@@ -4,6 +4,7 @@ import { getItemDescription } from "../editor/catalogue";
 import { readItemPoints } from "../editor/itemGeometryEdits";
 import type { DuplicateSeriesOperation, SeriesPreviewRow } from "../editor/itemSeries";
 import { externalProjectItemId } from "../editor/projectExternalChanges";
+import { projectFaceplateChoices } from "../editor/projectFaceplates";
 import {
   projectScreenRoots, projectSourcePrefix, screenFontSuffix, screenSuffix, screenTextSuffix,
 } from "../editor/projectScreenLifecycle";
@@ -27,7 +28,8 @@ import { ProjectSeriesEditor } from "./ProjectSeriesEditor";
 import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
 import {
   canArrangeObject, createPlacement, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools,
-  QUICK_INSERT_TYPES, resolveDroppedPlacement, setComponentDragData, type DroppedComponent, type Placement,
+  QUICK_INSERT_TYPES, resolveDroppedPlacement, setComponentDragData,
+  type DroppedComponent, type EditorObject, type Placement, type RegistryFaceplateOption,
 } from "./ProjectObjectTools";
 import { canvasAlignmentOperations, projectCanvasScene, type CanvasAlignment } from "./projectCanvasGeometry";
 
@@ -43,9 +45,26 @@ interface ScreenEditorProps {
   resourceJump?: ResourceJump | undefined;
   disabled: boolean;
   external?: readonly string[] | undefined;
+  registryFaceplates?: readonly RegistryFaceplateOption[];
+  registryName?: string | null | undefined;
+  onPickRegistry?: (() => void) | undefined;
   onSelect: (path: string) => void;
   onScreenCommand: (command: ProjectScreenCommand, onDone?: () => void) => void;
   onEdit: (target: ScreenSelection, operations: readonly ScreenEditOperation[], onDone?: () => void) => void;
+  onPlaceRegistryFaceplate?: ((
+    target: ScreenSelection,
+    option: RegistryFaceplateOption,
+    name: string,
+    layer: string,
+    point: RenderPoint,
+    onDone?: () => void,
+  ) => void) | undefined;
+  onSetFaceplateType?: ((
+    target: ScreenSelection,
+    object: EditorObject,
+    token: string,
+    registryOption?: RegistryFaceplateOption,
+  ) => void) | undefined;
   onPreviewSeries: (target: ScreenSelection, operation: DuplicateSeriesOperation) => Promise<readonly SeriesPreviewRow[]>;
 }
 
@@ -155,10 +174,60 @@ function moveTabFocus(event: KeyboardEvent<HTMLElement>, ids: readonly string[],
   buttons[next]?.focus();
 }
 
+function FaceplateTypeForm({ bundle, object, registryFaceplates, disabled, onSelectType }: {
+  bundle: OpenedBundle;
+  object: EditorObject;
+  registryFaceplates: readonly RegistryFaceplateOption[];
+  disabled: boolean;
+  onSelectType: (token: string, registryOption?: RegistryFaceplateOption) => void;
+}) {
+  const captured = projectFaceplateChoices(bundle);
+  const embeddedTokens = new Set(captured.map(({ token }) => token));
+  const external = registryFaceplates.filter(({ containedType }) => !embeddedTokens.has(containedType));
+  const current = object.node.faceplateType ?? "";
+  const [choice, setChoice] = useState(current);
+  const changed = choice !== "" && choice !== current;
+
+  function submit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    if (!changed || disabled) return;
+    const registryOption = external.find(({ containedType }) => containedType === choice);
+    onSelectType(choice, registryOption);
+  }
+
+  return (
+    <form className="project-editor__fields" aria-label="Faceplate type" onSubmit={submit}>
+      <label>
+        Contained faceplate
+        <select value={choice} disabled={disabled || (!captured.length && !external.length)}
+          onChange={(event) => setChoice(event.currentTarget.value)}>
+          <option value="" disabled>{current || "Choose faceplate"}</option>
+          {captured.length > 0 && (
+            <optgroup label="Captured in project">
+              {captured.map(({ token, label }) => <option key={token} value={token}>{label}</option>)}
+            </optgroup>
+          )}
+          {external.length > 0 && (
+            <optgroup label="From registry">
+              {external.map(({ containedType, label }) => (
+                <option key={containedType} value={containedType}>{label}</option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+      </label>
+      <button type="submit" className="btn-secondary" disabled={disabled || !changed}>Apply faceplate</button>
+    </form>
+  );
+}
+
 export function ProjectScreenEditor({
-  bundle, draftViews, selected, resourceJump, disabled, external, onSelect, onScreenCommand, onEdit, onPreviewSeries,
+  bundle, draftViews, selected, resourceJump, disabled, external,
+  registryFaceplates = [], registryName, onPickRegistry,
+  onSelect, onScreenCommand, onEdit, onPlaceRegistryFaceplate, onSetFaceplateType, onPreviewSeries,
 }: ScreenEditorProps) {
   const [form, setForm] = useState<ScreenForm | null>(null);
+  const [renamingObject, setRenamingObject] = useState(false);
   const [leftTab, setLeftTab] = useState<LeftTab>("components");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("design");
   const [objectQuery, setObjectQuery] = useState("");
@@ -237,6 +306,12 @@ export function ProjectScreenEditor({
   const formHeading = form === "copy" ? "Copy screen" : form === "rename" ? "Rename screen" : "New screen";
   const activeInspectorTab: InspectorTab = !object && inspectorTab !== "design" ? "design" : inspectorTab;
   const defaultLayer = target?.screen.root.children[0]?.name ?? "";
+  const [renameScope, setRenameScope] = useState<string>("");
+  const currentRenameScope = `${target?.viewPath ?? ""}:${object?.node.id ?? ""}`;
+  if (renameScope !== currentRenameScope) {
+    setRenameScope(currentRenameScope);
+    setRenamingObject(false);
+  }
 
   useEffect(() => {
     if (form) nameInput.current?.focus();
@@ -280,19 +355,45 @@ export function ProjectScreenEditor({
 
   function place(placementTool: Placement, point: RenderPoint): void {
     if (!target) return;
-    const operations: ScreenEditOperation[] = target.screen.root.children.length ? [] : [{ op: "createLayer", index: 0 }];
-    operations.push(placeObject(placementTool, point));
-    onEdit(target, operations, () => {
+    const onDone = () => {
       setPlacement(null);
       selectObject({ item: placementTool.name, layer: placementTool.layer || "Layer_0" });
       focusCanvas();
-    });
+    };
+    if (placementTool.registryFaceplate && onPlaceRegistryFaceplate) {
+      onPlaceRegistryFaceplate(target, placementTool.registryFaceplate, placementTool.name, placementTool.layer, point, onDone);
+      return;
+    }
+    const operations: ScreenEditOperation[] = target.screen.root.children.length ? [] : [{ op: "createLayer", index: 0 }];
+    operations.push(placeObject(placementTool, point));
+    onEdit(target, operations, onDone);
   }
 
   function dropComponent(payload: DroppedComponent, point: RenderPoint): void {
     if (!target) return;
-    const nextTool = resolveDroppedPlacement(payload, bundle, objects, defaultLayer);
+    const nextTool = resolveDroppedPlacement(payload, bundle, objects, defaultLayer, registryFaceplates);
     if (nextTool) place(nextTool, point);
+  }
+
+  function deleteSelected(): void {
+    if (!target || !selectedObjects.length || disabled) return;
+    const byId = new Map(objects.map((entry) => [entry.node.id, entry]));
+    const selectedIds = new Set(selectedObjects.map(({ node }) => node.id));
+    const roots = selectedObjects.filter((entry) => {
+      let parentId = entry.parent;
+      while (parentId) {
+        if (selectedIds.has(parentId)) return false;
+        parentId = byId.get(parentId)?.parent ?? "";
+      }
+      return true;
+    });
+    const operations: ScreenEditOperation[] = roots.map(({ target: item }) => ({ op: "deleteItem", ...item }));
+    setArrangeError("");
+    onEdit(target, operations, () => {
+      setSelection(null);
+      setPointMode(null);
+      focusCanvas();
+    });
   }
 
   function align(alignment: CanvasAlignment): void {
@@ -330,10 +431,17 @@ export function ProjectScreenEditor({
 
   return (
     <div className="project-editor" onKeyDown={(event) => {
-      if (disabled || event.defaultPrevented || (!event.ctrlKey && !event.metaKey) ||
+      if (disabled || event.defaultPrevented ||
           (event.target instanceof Element && event.target.closest(".script-code, [contenteditable=true]")) ||
           event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
           event.target instanceof HTMLSelectElement) return;
+      if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Delete" &&
+          selectedItems.length && !(event.target instanceof Element && event.target.closest("form"))) {
+        event.preventDefault();
+        deleteSelected();
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey) return;
       if (event.key.toLowerCase() === "c" && selectedItems.length) {
         event.preventDefault();
         copy();
@@ -453,6 +561,9 @@ export function ProjectScreenEditor({
                   disabled={disabled}
                   placing={Boolean(tool)}
                   armedTool={tool}
+                  registryFaceplates={registryFaceplates}
+                  registryName={registryName}
+                  onPickRegistry={onPickRegistry}
                   searchInputRef={toolboxSearch}
                   onPlace={place}
                   onArm={(nextTool) => {
@@ -588,6 +699,7 @@ export function ProjectScreenEditor({
               disabled={disabled}
               place={tool ? (point) => place(tool, point) : undefined}
               onDropComponent={dropComponent}
+              onDelete={selectedItems.length ? deleteSelected : undefined}
               cancelPlacement={() => setPlacement(null)}
               editPoints={Boolean(pointEditing)}
               toolbarSlot={(
@@ -672,6 +784,7 @@ export function ProjectScreenEditor({
                 onAlign={align}
                 onCopy={copy}
                 onPaste={paste}
+                onDelete={selectedItems.length ? deleteSelected : undefined}
               />
               {arrangeError && <p role="alert" className="alert">{arrangeError}</p>}
             </div>
@@ -689,6 +802,28 @@ export function ProjectScreenEditor({
                     {object ? `${object.target.layer} · ${getItemDescription(object.node.objectType)?.label ?? object.node.objectType}` : "Multi-selection"}
                   </p>
                 </div>
+                {object && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-icon"
+                    aria-label="Rename object"
+                    title="Rename object"
+                    disabled={disabled}
+                    onClick={() => setRenamingObject((current) => !current)}
+                  >
+                    <EditIcon size={15} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-danger btn-icon"
+                  aria-label="Delete selected"
+                  title="Delete selected (Delete)"
+                  disabled={disabled}
+                  onClick={deleteSelected}
+                >
+                  <TrashIcon size={15} />
+                </button>
                 <button
                   type="button"
                   className="btn-ghost btn-icon"
@@ -699,6 +834,36 @@ export function ProjectScreenEditor({
                   <SettingsIcon size={15} />
                 </button>
               </div>
+              {renamingObject && object && (
+                <form
+                  key={object.node.id}
+                  className="project-editor__screen-form"
+                  aria-label="Rename object"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const raw = new FormData(event.currentTarget).get("objectName");
+                    const name = typeof raw === "string" ? raw.trim() : "";
+                    if (!name || name === object.node.name) {
+                      setRenamingObject(false);
+                      return;
+                    }
+                    onEdit(target, [{ op: "renameItem", ...object.target, name }], () => {
+                      setRenamingObject(false);
+                      selectObject({ item: name, layer: object.target.layer });
+                      focusCanvas();
+                    });
+                  }}
+                >
+                  <label>
+                    Object name
+                    <input name="objectName" required autoComplete="off" defaultValue={object.node.name} disabled={disabled} />
+                  </label>
+                  <div className="project-editor__heading">
+                    <button type="submit" disabled={disabled}>Rename</button>
+                    <button type="button" className="btn-secondary" onClick={() => setRenamingObject(false)}>Cancel</button>
+                  </div>
+                </form>
+              )}
 
               <div
                 className="project-editor__tablist project-editor__tablist--4"
@@ -747,7 +912,23 @@ export function ProjectScreenEditor({
                         toggleEditing={(enabled) => setPointMode(enabled ? { viewPath: target.viewPath, item: object.target } : null)}
                         onApply={(next) => onEdit(target, [{ op: "setItemPoints", ...object.target, points: next }])} />
                     )}
-                    <ProjectPropertyEditor bundle={bundle} selected={selectedObjects} disabled={disabled}
+                    {object && object.node.objectType === "HmiFaceplateContainer" && (
+                      <FaceplateTypeForm
+                        key={`${object.node.id}-${object.node.faceplateType ?? ""}`}
+                        bundle={bundle}
+                        object={object}
+                        registryFaceplates={registryFaceplates}
+                        disabled={disabled}
+                        onSelectType={(token, registryOption) => {
+                          if (onSetFaceplateType) {
+                            onSetFaceplateType(target, object, token, registryOption);
+                          } else {
+                            onEdit(target, [{ op: "setTypedProperty", ...object.target, path: ["ContainedType"], value: token }]);
+                          }
+                        }}
+                      />
+                    )}
+                    <ProjectPropertyEditor bundle={bundle} screen={target.screen} selected={selectedObjects} disabled={disabled}
                       onEdit={(operations) => onEdit(target, operations)} />
                     <ProjectTextFontEditor bundle={bundle} screen={target.screen} selected={selectedObjects} disabled={disabled}
                       onEdit={(operations) => onEdit(target, operations)} />
@@ -764,6 +945,7 @@ export function ProjectScreenEditor({
                       onAlign={align}
                       onCopy={copy}
                       onPaste={paste}
+                      onDelete={deleteSelected}
                     />
                   </div>
                 )}

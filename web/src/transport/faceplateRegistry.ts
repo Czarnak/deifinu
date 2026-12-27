@@ -172,3 +172,40 @@ export function chooseFaceplateContent(
     contentHash,
   });
 }
+
+export interface RegistryFaceplatePackageChild {
+  itemId: string;
+  type: string;
+  version: string;
+  containedType: string;
+  contentHash: string;
+}
+
+export interface RegistryFaceplatePackageEntry {
+  type: string;
+  version: string;
+  containedType: string;
+  contentHash: string;
+  versionGuid: string | null;
+  children: RegistryFaceplatePackageChild[];
+  files: { relativePath: string; base64: string }[];
+}
+
+export interface RegistryFaceplatePackage {
+  registryName: string;
+  root: { containedType: string; contentHash: string };
+  entries: RegistryFaceplatePackageEntry[];
+}
+
+export function readRegistryFaceplatePackage(
+  transport: HostTransport,
+  registryId: string,
+  containedType: string,
+  contentHash?: string,
+): Promise<RegistryFaceplatePackage> {
+  return transport.request("host.faceplates.readPackage", {
+    registryId,
+    containedType,
+    ...(contentHash !== undefined && { contentHash }),
+  });
+}
