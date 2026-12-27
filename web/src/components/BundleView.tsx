@@ -118,7 +118,7 @@ function Resources({ coverage }: { coverage: BundleResourceCoverage }) {
   );
 }
 
-function Report({ inventory }: { inventory: BundleInventory }) {
+export function BundleReport({ inventory }: { inventory: BundleInventory }) {
   const { resources, faceplates } = inventory;
   return (
     <div className="bundle-report">
@@ -161,11 +161,21 @@ function statusMessage(state: BundleState): string {
 }
 
 /** What came out of the last selection: progress, the errors, or the opened bundle. */
-export function BundleView({ state, desktopProduced = false, persistScriptDecisions = false, projectScriptKey, onExampleScreenChange }: {
+export function BundleView({
+  state,
+  desktopProduced = false,
+  persistScriptDecisions = false,
+  projectScriptKey,
+  showSummary = true,
+  showReport = true,
+  onExampleScreenChange,
+}: {
   state: BundleState;
   desktopProduced?: boolean;
   persistScriptDecisions?: boolean;
   projectScriptKey?: string;
+  showSummary?: boolean;
+  showReport?: boolean;
   onExampleScreenChange?: (route: ExampleRoute) => void;
 }) {
   return (
@@ -186,7 +196,7 @@ export function BundleView({ state, desktopProduced = false, persistScriptDecisi
       )}
       {state.status === "ready" && (
         <>
-          <BundleSummary bundle={state.bundle} />
+          {showSummary && <BundleSummary bundle={state.bundle} />}
           {state.bundle.screens.length > 0 ? (
             <BundleInspector key={state.openId} bundle={state.bundle} desktopProduced={desktopProduced}
               persistScriptDecisions={persistScriptDecisions} projectScriptKey={projectScriptKey} example={state.example}
@@ -195,8 +205,8 @@ export function BundleView({ state, desktopProduced = false, persistScriptDecisi
             <ScriptInventoryPanel key={state.openId} inventory={state.bundle.scriptCatalog.apiInventory}
               diagnostics={state.bundle.scriptCatalog.diagnostics} />
           )}
-          {state.bundle.inventory !== null && (
-            <Report inventory={state.bundle.inventory} />
+          {showReport && state.bundle.inventory !== null && (
+            <BundleReport inventory={state.bundle.inventory} />
           )}
         </>
       )}

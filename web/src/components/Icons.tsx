@@ -405,6 +405,71 @@ export function SparklesIcon(props: IconProps) {
   );
 }
 
+export function MenuIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13" />
+    </Svg>
+  );
+}
+
+export function FolderIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M2.8 5.5a1.5 1.5 0 0 1 1.5-1.5h3.3l1.6 1.8h6.5a1.5 1.5 0 0 1 1.5 1.5v7.2a1.5 1.5 0 0 1-1.5 1.5H4.3a1.5 1.5 0 0 1-1.5-1.5V5.5Z" />
+    </Svg>
+  );
+}
+
+export function TiaSyncIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m13.5 3.5 3 3-3 3" />
+      <path d="M16.5 6.5h-13" />
+      <path d="m6.5 16.5-3-3 3-3" />
+      <path d="M3.5 13.5h13" />
+    </Svg>
+  );
+}
+
+export function RegistryIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="5.8" height="5.8" rx="1" />
+      <rect x="11.2" y="3" width="5.8" height="5.8" rx="1" />
+      <rect x="3" y="11.2" width="5.8" height="5.8" rx="1" />
+      <rect x="11.2" y="11.2" width="5.8" height="5.8" rx="1" />
+    </Svg>
+  );
+}
+
+export function ShieldCheckIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M10 2.5 16.2 5v4.6c0 4-2.6 6.8-6.2 8-3.6-1.2-6.2-4-6.2-8V5L10 2.5Z" />
+      <path d="m7.3 10.1 1.9 1.9 3.6-3.8" />
+    </Svg>
+  );
+}
+
+export function InfoIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="10" cy="10" r="7" />
+      <path d="M10 9.2v4.3M10 6.5h.01" />
+    </Svg>
+  );
+}
+
+export function HomeIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m3 9.2 7-5.7 7 5.7v6.6a1.4 1.4 0 0 1-1.4 1.4H4.4A1.4 1.4 0 0 1 3 15.8V9.2Z" />
+      <path d="M7.8 17.2v-5h4.4v5" />
+    </Svg>
+  );
+}
+
 export function ItemTypeIcon({ type, size = 18, className, label }: IconProps & { type: string }) {
   const props: IconProps = { size, ...(className !== undefined && { className }), ...(label !== undefined && { label }) };
   switch (type) {
