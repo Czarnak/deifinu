@@ -16,7 +16,7 @@ fn key(name: &str) -> String {
     name.nfc().collect::<String>().to_lowercase()
 }
 
-fn package_paths(path: &str) -> [String; 5] {
+pub(super) fn package_paths(path: &str) -> [String; 5] {
     // All callers select files by the ASCII suffix, including malformed
     // case variants which must appear in the report instead of disappearing.
     let stem = &path[..path.len() - SCREEN_SUFFIX.len()];

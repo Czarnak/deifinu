@@ -27,6 +27,11 @@ pub fn catalogue(kind: &str) -> Option<&'static Value> {
     item_catalogue().iter().find(|row| row["type"] == kind)
 }
 
+#[cfg(feature = "desktop")]
+pub(crate) fn handoff_yaml(document: &Value) -> String {
+    yaml::dump(document)
+}
+
 pub fn edit_screen(request: &Value) -> Result<Value> {
     screen::edit(request)
 }

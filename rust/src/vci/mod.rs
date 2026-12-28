@@ -91,6 +91,7 @@ struct Inventory {
 
 #[derive(Default)]
 pub struct Workspace {
+    from_folder: bool,
     root: PathBuf,
     sources: BTreeMap<String, Source>,
     // Retain original case for display and export, matching Windows paths on every OS.
@@ -113,12 +114,19 @@ impl Workspace {
         let files = source_paths(&root)?;
         let mut ws = Self {
             root: root.clone(),
+            from_folder: true,
             ..Self::default()
         };
         ws.index(files, |path, remaining| {
             read_file(&root.join(path), remaining)
         })?;
         Ok(ws)
+    }
+
+    /// Only folder exports can be re-read during a handoff. Never
+    /// enumerate the TIA project directory of an in-memory capture.
+    pub fn from_folder(&self) -> bool {
+        self.from_folder
     }
 
     /// Consume the exact bytes verified against a worker manifest. The live
