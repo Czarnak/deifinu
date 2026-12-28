@@ -3,25 +3,26 @@
 use super::*;
 
 pub(super) fn inspect(
-    doc: &Document,
     kind: &str,
     props: &Value,
-    definition: &str,
+    mut prepare: impl FnMut(&Value) -> Result<bool>,
     (has_box, missing_points): (bool, bool),
     mut report: impl FnMut(&'static str),
-) -> Option<&'static str> {
+) -> Result<Option<&'static str>> {
     let placeholder = match kind {
         "HmiButton" | "HmiToggleSwitch" | "HmiGraphicView" => {
-            let missing = |key| {
+            let mut missing = |key| -> Result<bool> {
                 let graphic = &props[key];
                 let required = kind == "HmiGraphicView" && key == "Graphic";
-                (required || graphic.is_object() || !matches!(text(graphic), "" | "(none)"))
-                    && !graphics::available(doc, definition, graphic)
+                Ok(
+                    (required || graphic.is_object() || !matches!(text(graphic), "" | "(none)"))
+                        && !prepare(graphic)?,
+                )
             };
-            if kind != "HmiGraphicView" && missing("AlternateGraphic") {
+            if kind != "HmiGraphicView" && missing("AlternateGraphic")? {
                 report("Alternate graphic unavailable");
             }
-            if missing("Graphic") {
+            if missing("Graphic")? {
                 if kind == "HmiGraphicView" {
                     Some("Graphic unavailable")
                 } else {
@@ -87,7 +88,7 @@ pub(super) fn inspect(
     } else if !has_box {
         report("Missing item dimensions");
     }
-    placeholder
+    Ok(placeholder)
 }
 
 pub(super) fn draw(svg: &mut String, message: &str, item: &Hit, g: &Geometry) -> Result<()> {
@@ -123,5 +124,5 @@ pub(super) fn draw(svg: &mut String, message: &str, item: &Hit, g: &Geometry) ->
         caption.push_str(" · ");
         caption.extend(detail.chars().take(128).filter(|c| !c.is_control()));
     }
-    labels::draw(svg, &caption, &LABEL, "HmiTextBox", (w, h), true)
+    labels::draw(svg, &caption, None, &LABEL, "HmiTextBox", (w, h), true)
 }

@@ -198,3 +198,137 @@ fn pressing_one_button_paints_only_its_translated_caption_and_available_artwork(
         [255, 0, 0]
     );
 }
+
+#[test]
+fn dynamic_markers_hold_the_last_rendered_end_until_a_valid_code_returns() {
+    let line = json!({"id":"line","name":"Indicator","objectType":"HmiLine",
+        "properties":{"Left":12,"Top":20,"X2":82,"LineWidth":3,"EndType":"Arrow",
+            "Dynamics":{"EndType":{"ObjectType":"HmiTagDynamic","Tag":"Marker"}}}});
+    let screen = |name| screen(name, 108, 40, json!([line]));
+    let doc = Document::default();
+    let frame = |value, name, writes: &Overlays| {
+        simulation(&doc, &BTreeMap::from([("Marker".into(), json!(value))]))
+            .scene(&screen(name), writes)
+            .unwrap()
+    };
+    let id = Address {
+        id: "line".into(),
+        ..Default::default()
+    };
+    let writes = Overlays::default();
+    let mut previous = Scene::default();
+    let sim = simulation(&doc, &doc.start);
+    for (sample, expected, invalid) in [
+        (3, 3, false),
+        (4, 3, true),
+        (6, 6, false),
+        (7, 6, true),
+        (0, 0, false),
+    ] {
+        let mut scene = frame(sample, "Main", &writes);
+        scene.retain_line_ends(&previous);
+        assert_eq!(scene.find(&id).unwrap().properties["EndType"], expected);
+        assert_eq!(
+            scene
+                .problems
+                .iter()
+                .any(|issue| issue.contains("invalid-enum-value") && issue.contains("EndType")),
+            invalid
+        );
+        if invalid {
+            assert_eq!(
+                sim.render_scene(&scene).unwrap().data(),
+                sim.render_scene(&previous).unwrap().data()
+            );
+        }
+        previous = scene;
+    }
+    let mut other = frame(4, "Other", &writes);
+    other.retain_line_ends(&previous);
+    assert_eq!(other.find(&id).unwrap().properties["EndType"], 2);
+    let mut writes = writes;
+    writes.properties.insert(id.clone(), json!({"EndType":5}));
+    let mut scripted = frame(4, "Main", &writes);
+    scripted.retain_line_ends(&previous);
+    assert_eq!(scripted.find(&id).unwrap().properties["EndType"], 5);
+    assert_eq!(scripted.binding_inputs[&id]["EndType"], 4);
+}
+
+#[test]
+fn demo_positions_direct_input_units_separately_and_ignores_graphic_borders() {
+    let doc = Document::open(Path::new("../examples/render-demo.deifinu")).unwrap();
+    let tags = doc.scenario(Some(0));
+    let sim = simulation(&doc, &tags);
+    let overview = &doc.screens[doc.screen("Overview").unwrap()];
+    let speed = Address {
+        id: "13".into(),
+        ..Default::default()
+    };
+    let mut overlays = Overlays::default();
+    for split in [true, false] {
+        let scene = sim.scene(overview, &overlays).unwrap();
+        assert_eq!(scene.find(&speed).unwrap().input_layout(), split);
+        let mut canvas = Canvas {
+            svg: String::new(),
+            remaining: 1000,
+            scale: 1.,
+            now: chrono::DateTime::UNIX_EPOCH.naive_utc(),
+        };
+        scene.draw(&sim, &mut canvas).unwrap();
+        assert_eq!(canvas.svg.contains(">rpm</text>"), split);
+        if split {
+            assert!(canvas.svg.contains("x='158'") && canvas.svg.contains("text-anchor='end'"));
+        } else {
+            assert!(canvas.svg.contains(" rpm</text>"));
+        }
+        overlays
+            .properties
+            .insert(speed.clone(), json!({"IOFieldType":"Output"}));
+    }
+    let dynamics = &doc.screens[doc.screen("Dynamics").unwrap()];
+    let image = sim.render(dynamics).unwrap();
+    // List graphic has a generic BorderWidth=1, ignored for HmiGraphicView.
+    assert_eq!(pixel(&image, 492, 340), [255, 255, 255]);
+    assert_eq!(pixel(&image, 699, 340), [255, 255, 255]);
+}
+
+#[test]
+fn undecodable_graphics_report_problems_and_never_hide_a_pressed_button() {
+    let host = screen(
+        "Host",
+        192,
+        60,
+        json!([
+            {"id":"button","name":"Start","objectType":"HmiButton","properties":{"Width":96,"Height":60,
+                "Graphic":"GraphicCollection.Pump badge","AlternateGraphic":"GraphicCollection.Partial"}},
+            {"id":"graphic","name":"Broken","objectType":"HmiGraphicView","properties":{"Left":96,"Width":96,"Height":60,
+                "Graphic":"GraphicCollection.BadSvg"}}
+        ]),
+    );
+    let mut doc = Document::open(Path::new("../examples/render-demo.deifinu")).unwrap();
+    // Complete IHDR, no pixels.
+    let header = doc.files["graphics/pump-badge.png"][..33].to_vec();
+    for (name, path, bytes) in [
+        ("Partial", "graphics/cut.png", header),
+        ("BadSvg", "graphics/bad.svg", b"<svg><".to_vec()),
+    ] {
+        doc.graphics.insert(name.into(), path.into());
+        doc.files.insert(path.into(), bytes);
+    }
+    let sim = simulation(&doc, &doc.start);
+    let mut scene = sim.scene(&host, &Overlays::default()).unwrap();
+    assert!(
+        scene
+            .problems
+            .iter()
+            .any(|s| s.contains("Alternate graphic unavailable") && s.contains("Start"))
+    );
+    assert_eq!(
+        scene.hit(125., 12.).unwrap().presentation.placeholder,
+        Some("Graphic unavailable")
+    );
+    let initial = sim.render_scene(&scene).unwrap();
+    let button = scene.hit(25., 12.).unwrap().address.clone();
+    assert!(scene.set_pressed_button(Some(&button)));
+    assert!(initial.data() == sim.render_scene(&scene).unwrap().data());
+}

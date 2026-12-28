@@ -1,9 +1,10 @@
 //! Images are resolved only against bundle entries. Intrinsic-size and tiled
 //! previews use the very same format and resource limits as stretched images.
 use super::{FONTS, escaped, style};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use resvg::usvg;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -31,17 +32,79 @@ pub(super) fn path(
     doc.files.contains_key(&path).then_some(path)
 }
 
-pub(super) fn available(doc: &crate::bundle::Document, definition: &str, graphic: &Value) -> bool {
-    let Some(path) = path(doc, definition, graphic) else {
-        return false;
-    };
-    let Some(bytes) = doc.files.get(&path) else {
-        return false;
-    };
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_dimensions(bytes).is_some()
-    } else {
-        supported_svg(path.as_str(), bytes)
+/// Keep one validated entry per bundle path, including failed lookups. usvg
+/// asks for the image once per placement, and resvg still decodes each PNG
+/// during painting, so bound repeated work as well as individual assets.
+#[derive(Default, Debug)]
+pub(super) struct Assets {
+    entries: BTreeMap<String, Option<Image>>,
+    source_bytes: usize,
+    pixels: u64,
+    svg_nodes: usize,
+}
+
+struct Image {
+    kind: usvg::ImageKind,
+    size: (f64, f64),
+    svg_nodes: usize,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Image").field(&self.size).finish()
+    }
+}
+
+impl Assets {
+    pub(super) fn prepare(
+        &mut self,
+        doc: &crate::bundle::Document,
+        definition: &str,
+        graphic: &Value,
+    ) -> Result<bool> {
+        let Some(path) = path(doc, definition, graphic) else {
+            return Ok(false);
+        };
+        let Some(bytes) = doc.files.get(&path) else {
+            return Ok(false);
+        };
+        let png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+        if png {
+            let Some((w, h)) = png_dimensions(bytes) else {
+                return Ok(false);
+            };
+            self.pixels += u64::from(w) * u64::from(h);
+            ensure!(
+                self.pixels <= 67_108_864,
+                "Scene exceeds the graphic pixel limit"
+            );
+        } else if !supported_svg(&path, bytes) {
+            return Ok(false);
+        }
+        self.source_bytes = self.source_bytes.saturating_add(bytes.len());
+        ensure!(
+            self.source_bytes <= 128 * 1024 * 1024,
+            "Scene exceeds the graphic data limit"
+        );
+        let entry = self
+            .entries
+            .entry(path)
+            .or_insert_with(|| decode(bytes, png));
+        let Some(image) = entry else { return Ok(false) };
+        self.svg_nodes += image.svg_nodes;
+        ensure!(
+            self.svg_nodes <= 200_000,
+            "Scene exceeds the SVG object limit"
+        );
+        Ok(true)
+    }
+
+    pub(super) fn size(&self, path: &str) -> Option<(f64, f64)> {
+        Some(self.entries.get(path)?.as_ref()?.size)
+    }
+
+    pub(super) fn resolve(&self, path: &str) -> Option<usvg::ImageKind> {
+        Some(self.entries.get(path)?.as_ref()?.kind.clone())
     }
 }
 
@@ -53,44 +116,60 @@ fn supported_svg(path: &str, bytes: &[u8]) -> bool {
 }
 
 fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.get(8..16)? != b"\x00\x00\x00\x0dIHDR" {
+        return None;
+    }
     let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
     let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
     (width > 0 && height > 0 && width.checked_mul(height)? <= 16_777_216).then_some((width, height))
 }
 
-pub(super) fn resolve(
-    path: &str,
-    bytes: &[u8],
-    opts: &usvg::Options<'_>,
-) -> Option<usvg::ImageKind> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png_dimensions(bytes)?;
-        return Some(usvg::ImageKind::PNG(Arc::new(bytes.to_vec())));
+fn decode(bytes: &[u8], png: bool) -> Option<Image> {
+    if png {
+        // Use the exact same decoder as resvg. An IHDR alone cannot show
+        // that the image can actually be painted.
+        let pixels = resvg::tiny_skia::Pixmap::decode_png(bytes).ok()?;
+        let size = (f64::from(pixels.width()), f64::from(pixels.height()));
+        return Some(Image {
+            kind: usvg::ImageKind::PNG(Arc::new(bytes.to_vec())),
+            size,
+            svg_nodes: 0,
+        });
     }
     // usvg disables nested references in sub-SVGs. Restrict inputs to plain
     // SVG so compressed data cannot exceed the source-size bound on expansion.
-    if supported_svg(path, bytes) {
-        let resolver = usvg::ImageHrefResolver::default_data_resolver();
-        return resolver("image/svg+xml", Arc::new(bytes.to_vec()), opts);
-    }
-    None
-}
-
-fn native_size(path: &str, bytes: &[u8]) -> Option<(f64, f64)> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        let (w, h) = png_dimensions(bytes)?;
-        return Some((f64::from(w), f64::from(h)));
-    }
     let opts = usvg::Options {
         fontdb: FONTS.clone(),
         ..Default::default()
     };
-    let usvg::ImageKind::SVG(tree) = resolve(path, bytes, &opts)? else {
+    let resolver = usvg::ImageHrefResolver::default_data_resolver();
+    let kind = resolver("image/svg+xml", Arc::new(bytes.to_vec()), &opts)?;
+    let usvg::ImageKind::SVG(tree) = &kind else {
         return None;
     };
-    let size = tree.size();
-    let (w, h) = (f64::from(size.width()), f64::from(size.height()));
-    (w.ceil() * h.ceil() <= 16_777_216.).then_some((w, h))
+    let size = (
+        f64::from(tree.size().width()),
+        f64::from(tree.size().height()),
+    );
+    if size.0.ceil() * size.1.ceil() > 16_777_216. {
+        return None;
+    }
+    fn count(group: &usvg::Group) -> usize {
+        group
+            .children()
+            .iter()
+            .map(|node| match node {
+                usvg::Node::Group(g) => 1 + count(g),
+                _ => 1,
+            })
+            .sum()
+    }
+    let svg_nodes = count(tree.root());
+    Some(Image {
+        kind,
+        size,
+        svg_nodes,
+    })
 }
 
 pub(super) fn draw(
@@ -100,14 +179,11 @@ pub(super) fn draw(
     mode: &Value,
     fill_default: bool,
     (w, h): (f64, f64),
-    (path, bytes): (&str, &[u8]),
+    (path, (iw, ih)): (&str, (f64, f64)),
 ) -> Result<()> {
     let href = escaped(path);
     let fit = match style::variant(mode).as_str() {
         "0" | "none" | "4" | "tiled" => {
-            let Some((iw, ih)) = native_size(path, bytes) else {
-                return Ok(());
-            };
             if matches!(style::variant(mode).as_str(), "4" | "tiled") {
                 if super::pattern_fits(scale, iw, ih) {
                     write!(
@@ -141,11 +217,11 @@ pub(super) fn draw(
 fn image_dimensions_and_scaled_patterns_are_bounded() {
     let mut png = vec![0; 24];
     png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    png[8..16].copy_from_slice(b"\x00\x00\x00\x0dIHDR");
     png[16..20].copy_from_slice(&4096u32.to_be_bytes());
     png[20..24].copy_from_slice(&4097u32.to_be_bytes());
-    assert!(native_size("a.png", &png).is_none());
-    assert!(resolve("a.png", &png, &Default::default()).is_none());
-    assert!(resolve("a.svg", &[0x1f, 0x8b], &Default::default()).is_none());
+    assert!(png_dimensions(&png).is_none());
+    assert!(!supported_svg("a.svg", &[0x1f, 0x8b]));
     assert!(!super::pattern_fits(1e6, 6., 6.));
     assert!(super::pattern_fits(1., 4096., 4096.));
 }
@@ -155,6 +231,26 @@ mod tests {
     use crate::bundle::Document;
     use serde_json::{Value, json};
     use std::path::Path;
+
+    #[test]
+    fn repeated_pngs_share_encoded_data_and_count_each_rasterization() {
+        let demo = Document::open(Path::new("../examples/render-demo.deifinu")).unwrap();
+        let mut assets = super::Assets::default();
+        let key = json!("GraphicCollection.Pump badge");
+        let path = "graphics/pump-badge.png";
+        for _ in 0..2 {
+            assert!(assets.prepare(&demo, "", &key).unwrap());
+        }
+        let png = || match assets.resolve(path).unwrap() {
+            resvg::usvg::ImageKind::PNG(bytes) => bytes,
+            _ => panic!("Expected a PNG"),
+        };
+        assert!(std::sync::Arc::ptr_eq(&png(), &png()));
+        assert_eq!(assets.entries.len(), 1);
+        assert_eq!(assets.pixels, 96 * 60 * 2);
+        assets.pixels = 67_108_864;
+        assert!(assets.prepare(&demo, "", &key).is_err());
+    }
 
     #[test]
     fn ambiguous_and_excluded_graphics_never_substitute_unnamed_images() {

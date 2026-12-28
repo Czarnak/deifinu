@@ -2,10 +2,13 @@
 //! Inspect, so showing a hidden object cannot make it a simulation target.
 use super::*;
 use deifinu::render::PreviewOptions;
+mod problems;
 
 #[derive(Default)]
 pub(super) struct View {
     pub options: PreviewOptions,
+    pub reference: Option<reference::Reference>,
+    pub navigation: viewport::Navigation,
     pub paused: bool,
     pub screen_filter: String,
     pub dark: bool,
@@ -21,6 +24,7 @@ pub(super) struct View {
 struct Info {
     issues: Vec<Value>,
     checked: bool,
+    severity: &'static str,
     filter: String,
     tab: Tab,
     support: support::Support,
@@ -43,6 +47,8 @@ impl View {
 
     pub fn reset_document(&mut self) {
         self.info = None;
+        self.reference = None;
+        self.navigation = Default::default();
         self.screen_filter.clear();
         self.options.visibility.clear();
         self.paused = false;
@@ -68,12 +74,14 @@ impl Desk {
     }
 
     pub(super) fn displayed_scene(&self, screen: &Value) -> Result<Scene> {
-        self.simulation().scene_at(
+        let mut scene = self.simulation().scene_at(
             screen,
             &self.scripts.overlays,
             self.using_preview().then_some(&self.view.options),
             self.flash_phases(),
-        )
+        )?;
+        scene.retain_line_ends(&self.scene);
+        Ok(scene)
     }
 
     pub(super) fn set_visibility(&mut self, address: Address, visible: bool) {
@@ -113,6 +121,18 @@ impl Desk {
             }
             let mut changed = false;
             ui.add_enabled_ui(inspect, |ui| {
+                if ui.button("Compare screenshot…").clicked() {
+                    ui.close();
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Screenshot", &["png", "jpg", "jpeg", "webp", "bmp"])
+                        .pick_file()
+                    {
+                        match reference::Reference::load(ui.ctx(), &path) {
+                            Ok(image) => self.view.reference = Some(image),
+                            Err(err) => self.error = Some(format!("Cannot open screenshot. {err}")),
+                        }
+                    }
+                }
                 let options = &mut self.view.options;
                 ui.horizontal(|ui| {
                     changed |= ui
@@ -192,6 +212,7 @@ impl Desk {
         self.view.info = Some(Info {
             issues,
             checked: false,
+            severity: "",
             filter: String::new(),
             tab,
             support: Default::default(),
@@ -219,96 +240,110 @@ impl Desk {
         let mut details = None;
         let mut scenario = None;
         let count = info.issues.len() + self.doc.warnings.len() + self.scene.problems.len();
-        egui::Window::new("Problems & info").default_size([610.,440.]).open(&mut open).show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{
-                ui.selectable_value(&mut info.tab,Tab::Summary,"Summary");
-                if ui.selectable_value(&mut info.tab,Tab::Issues,format!("Problems ({count})")).changed() {
-                    ctx.request_repaint();
+        egui::Window::new("Problems & info")
+            .default_size([610., 440.])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut info.tab, Tab::Summary, "Summary");
+                    if ui
+                        .selectable_value(&mut info.tab, Tab::Issues, format!("Problems ({count})"))
+                        .changed()
+                    {
+                        ctx.request_repaint();
+                    }
+                    ui.selectable_value(&mut info.tab, Tab::Files, "Files");
+                    ui.selectable_value(&mut info.tab, Tab::System, "System");
+                    ui.selectable_value(&mut info.tab, Tab::Help, "Help");
+                    ui.selectable_value(&mut info.tab, Tab::About, "About");
+                });
+                ui.separator();
+                if matches!(info.tab, Tab::Issues | Tab::Files) {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut info.filter)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Filter results"),
+                    );
                 }
-                ui.selectable_value(&mut info.tab,Tab::Files,"Files");
-                ui.selectable_value(&mut info.tab,Tab::System,"System");
-                ui.selectable_value(&mut info.tab,Tab::Help,"Help");
-                ui.selectable_value(&mut info.tab,Tab::About,"About");
-            });
-            ui.separator();
-            if matches!(info.tab,Tab::Issues|Tab::Files) {
-                ui.add(egui::TextEdit::singleline(&mut info.filter).desired_width(f32::INFINITY).hint_text("Filter results"));
-            }
-            let query=info.filter.to_lowercase();
-            egui::ScrollArea::vertical().id_salt(("info", info.tab as usize)).show(ui,|ui|match info.tab {
-                Tab::Summary=>{
-                    summary(ui,&self.doc);
-                    section(ui,"Scenarios");
-                    if self.doc.scenarios.is_empty(){ui.weak("No scenarios in this bundle.");}
-                    for (i,s) in self.doc.scenarios.iter().enumerate(){
-                        ui.push_id(i,|ui|{
-                            ui.horizontal_wrapped(|ui|{
-                                ui.strong(text(&s["name"]));
-                                ui.weak(format!("{} inputs",s["values"].as_object().map_or(0,|m|m.len())));
-                                if self.inspection_mode() && ui.button("Apply").clicked(){scenario=Some(i);}
-                            });
-                            ui.label(text(&s["description"]));
-                            ui.monospace(text(&self.doc.manifest["contents"]["scenarios"][i]));
-                            ui.separator();
-                        });
-                    }
-                }
-                Tab::Issues if !info.checked=>{ ui.weak("Checking project…"); }
-                Tab::Issues=>{
-                    let mut visible=0;
-                    for issue in &info.issues {
-                        if !issue.to_string().to_lowercase().contains(&query){continue;}
-                        visible+=1;
-                        ui.push_id(visible,|ui|{
-                            ui.horizontal_wrapped(|ui|{
-                                ui.strong(text(&issue["severity"]));
-                                ui.monospace(text(&issue["code"]));
-                                if let Some(index)=issue["screen"].as_str().and_then(|name|self.doc.screen(name).ok())
-                                && ui.link(format!("Open {}",text(&issue["screen"]))).clicked(){jump=Some(index);}
-                            });
-                            ui.label(text(&issue["message"]));
-                            if let Some(hint)=issue["suggestion"].as_str(){ui.weak(hint);}
-                            ui.separator();
-                        });
-                    }
-                    for (scope,items) in [("Bundle",&self.doc.warnings),("Current screen",&self.scene.problems)]{
-                        for message in items.iter().filter(|s|s.to_lowercase().contains(&query)){
-                            visible+=1;
-                            ui.strong(scope);
-                            ui.label(message);
-                            ui.separator();
-                        }
-                    }
-                    if visible==0 {
-                        ui.weak(if count==0{"No project, bundle or current layout issues."}else{"No matching issues."});
-                    }
-                    ui.weak("Script diagnostics are available from the script toolbar and editor.");
-                }
-                Tab::Files=>{
-                    let mut found=false;
-                    for (path,data) in &self.doc.files {
-                        if !path.to_lowercase().contains(&query){continue;}
-                        found=true;
-                        ui.horizontal_wrapped(|ui|{
-                            let extension=Path::new(path).extension().and_then(|e|e.to_str()).unwrap_or_default();
-                            let is_text=matches!(extension.to_ascii_lowercase().as_str(),"yml"|"yaml"|"js"|"json"|"svg"|"txt");
-                            if ui.add_enabled(is_text && data.len()<=1024*1024,egui::Link::new(path)).clicked(){
-                                details=Some((path.clone(),String::from_utf8_lossy(data).into_owned()));
+                let query = info.filter.to_lowercase();
+                egui::ScrollArea::vertical()
+                    .id_salt(("info", info.tab as usize))
+                    .show(ui, |ui| match info.tab {
+                        Tab::Summary => {
+                            summary(ui, &self.doc);
+                            section(ui, "Scenarios");
+                            if self.doc.scenarios.is_empty() {
+                                ui.weak("No scenarios in this bundle.");
                             }
-                            ui.weak(format!("{} bytes",data.len()));
-                        });
-                    }
-                    if !found{ui.weak("No matching files.");}
-                    ui.weak("Read-only text previews are limited to 1 MiB.");
-                    ui.weak("Scripts are never executed here.");
-                }
-                Tab::System=>info.support.system(ui),
-                Tab::Help=>info.support.help(ui),
-                Tab::About=>info.support.about(ui),
+                            for (i, s) in self.doc.scenarios.iter().enumerate() {
+                                ui.push_id(i, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.strong(text(&s["name"]));
+                                        ui.weak(format!(
+                                            "{} inputs",
+                                            s["values"].as_object().map_or(0, |m| m.len())
+                                        ));
+                                        if self.inspection_mode() && ui.button("Apply").clicked() {
+                                            scenario = Some(i);
+                                        }
+                                    });
+                                    ui.label(text(&s["description"]));
+                                    ui.monospace(text(
+                                        &self.doc.manifest["contents"]["scenarios"][i],
+                                    ));
+                                    ui.separator();
+                                });
+                            }
+                        }
+                        Tab::Issues if !info.checked => {
+                            ui.weak("Checking project…");
+                        }
+                        Tab::Issues => jump = problems::show(ui, self, &mut info, &query),
+                        Tab::Files => {
+                            let mut found = false;
+                            for (path, data) in &self.doc.files {
+                                if !path.to_lowercase().contains(&query) {
+                                    continue;
+                                }
+                                found = true;
+                                ui.horizontal_wrapped(|ui| {
+                                    let extension = Path::new(path)
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .unwrap_or_default();
+                                    let is_text = matches!(
+                                        extension.to_ascii_lowercase().as_str(),
+                                        "yml" | "yaml" | "js" | "json" | "svg" | "txt"
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            is_text && data.len() <= 1024 * 1024,
+                                            egui::Link::new(path),
+                                        )
+                                        .clicked()
+                                    {
+                                        details = Some((
+                                            path.clone(),
+                                            String::from_utf8_lossy(data).into_owned(),
+                                        ));
+                                    }
+                                    ui.weak(format!("{} bytes", data.len()));
+                                });
+                            }
+                            if !found {
+                                ui.weak("No matching files.");
+                            }
+                            ui.weak("Read-only text previews are limited to 1 MiB.");
+                            ui.weak("Scripts are never executed here.");
+                        }
+                        Tab::System => info.support.system(ui),
+                        Tab::Help => info.support.help(ui),
+                        Tab::About => info.support.about(ui),
+                    });
             });
-        });
-        if let Some(index) = jump {
-            self.choose_screen(index);
+        if let Some(action) = jump
+            && action.follow(self, &info.issues)
+        {
             open = false;
         }
         if let Some(index) = scenario {

@@ -56,7 +56,13 @@ as JSON. Find packaged dependency notices in **View → About & licenses…**.
 Use **View → Outline hidden objects** in **Inspect** to reveal hidden items.
 The checkboxes in **Objects** affect the current preview only. Open **View →
 Problems & info** to review project checks, browse retained files, or read the
-bundle summary. **Export render model** creates a private diagnostic JSON file.
+bundle summary. Select a linked rendering problem to find the affected
+placement, including inside a repeated window. **Export render model** creates a private diagnostic JSON file.
+
+To compare with a reference image, choose **View → Compare screenshot…**.
+Adjust the blend and the X and Y offsets. The screenshot stays out of exports.
+Click **Remove screenshot** when finished. In Edit or Inspect, hold Space and
+drag to pan. Use Ctrl+scroll or pinch to zoom at the pointer.
 
 To include compiled resources with a folder export, open **VCI workspace**,
 select screens from one device and expand **Include Saved resources**.

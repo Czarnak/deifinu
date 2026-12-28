@@ -241,9 +241,15 @@ pub(super) fn area(
             background(canvas, props, fill, alternate)?
         },
         paint("stroke", &props["BorderColor"], stroke),
-        number(&props["BorderWidth"])
-            .unwrap_or(width)
-            .clamp(0., 1e6),
+        // A graphic paints only its background and image. Imported
+        // BorderWidth sometimes survives from a generic item template.
+        if kind == "HmiGraphicView" {
+            0.
+        } else {
+            number(&props["BorderWidth"])
+                .unwrap_or(width)
+                .clamp(0., 1e6)
+        },
     ))
 }
 

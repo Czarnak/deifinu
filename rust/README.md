@@ -318,6 +318,22 @@ Use **Pause flashing** to hold the current phase. Custom rendering disables
 direct field writes in Inspect. Operate, Edit and approved scripts always use
 their ordinary layout and permissions.
 
+Use **View → Problems & info…** to review render warnings. Follow a linked
+warning to its object in the current screen. An issue without a unique target
+remains available as text.
+
+Choose **View → Compare screenshot…** to line up the current screen with a
+local PNG, JPEG, BMP or WebP. The slider starts at 50%. Move it to 100% to
+show just the reference behind the selection. Adjust **X** and **Y** in screen
+pixels. **Remove screenshot** or a screen change clears it. The comparison
+is private to Inspect and never appears in the exported PNG or project.
+Files are limited to 32 MiB and 16 megapixels. The maximum side is 8,192
+pixels or the GPU limit, whichever is smaller.
+
+In Edit or Inspect, use Ctrl+scroll (Command+scroll on macOS) or pinch to
+zoom at the pointer. Hold Space and drag to pan. **Fit** recenters the whole
+screen and **100%** shows its design size.
+
 **View → Theme** follows the system unless you choose Light or Dark.
 The native preview remembers just that preference in `Deifinu/native-theme`
 in your user settings folder. **View → Offline help…** searches this guide.

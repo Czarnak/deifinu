@@ -10,7 +10,7 @@ project scripts. It can run without Node.js, a webview or a Siemens installation
 | Workflow | Native behavior and evidence |
 | --- | --- |
 | Open and export | Folder and ZIP bundles, VCI selections, dependencies, reviewed registry captures and explicit offline Saved pairing. The [producer contract](../web/test/producerBundle.contract.test.ts) reopens native output in the web loader. It checks localized lists, image identities, missing resources and exact nested versions. |
-| Inspect a screen | Screen and object search, wireframe, hidden outlines, view overrides, localized properties, issue lists, references, PNG and scene export. The [scene comparison](../web/test/nativeScene.ts) checks both demo scenarios across five screens. It compares paint order, visibility, operability, untransformed root bounds, group offsets and selected binding results. |
+| Inspect a screen | Screen and object search, wireframe, hidden outlines, view overrides, localized properties, issue lists, references, local screenshot overlay, PNG and scene export. The [scene comparison](../web/test/nativeScene.ts) checks both demo scenarios across five screens. It compares paint order, visibility, operability, untransformed root bounds, group offsets and selected binding results. |
 | Simulate input | Device-specific tag trees, arrays, structure leaves, start values and explicit inputs, simulated users, scenarios, write history and local faceplate inputs. See [tag tests](src/bundle/tags.rs) and [input tests](src/desktop/scripts/tests/input_events.rs). |
 | Run scripts | Explicit approval per run, bounded calls, callbacks, traces, event lists, properties, tag triggers, mounted window navigation and popup lifecycle. The [executable test](tests/scripts.rs) exercises the actual child-process pipe, including unavailable host APIs. |
 | Edit objects | Toolbox and layers, multi-selection, geometry, reusable object series, supported common and localized fields, direct bindings and converters. The [editor contract](../web/test/nativeEditor.contract.test.ts) compares the item catalogue and representative edit results. |
@@ -21,7 +21,8 @@ project scripts. It can run without Node.js, a webview or a Siemens installation
 
 ## Differences to keep in mind
 
-- Scene tests compare the evaluated model. Desktop and browser fonts, line
+- Scene tests compare the evaluated model. [Raster tests](tests/browser_snapshots.rs)
+  compare flat areas in four browser snapshots. Desktop and browser fonts, line
   breaking, device scaling, animations and anti-aliasing can differ. The browser
   screenshot jobs exercise the web renderer. Check native rendering on the
   actual operating systems and target displays.

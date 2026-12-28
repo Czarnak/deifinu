@@ -223,14 +223,14 @@ impl Desk {
             {
                 continue;
             }
-            let Some(hit) = self
+            let Some(on) = self
                 .scene
                 .find(&slot.address)
-                .filter(|h| h.operable && h.kind == "HmiToggleSwitch")
+                .filter(|h| h.operable)
+                .and_then(Hit::toggle_state)
             else {
                 continue;
             };
-            let on = controls::toggle_on(&hit.properties);
             if s.switches.get(&index).is_some_and(|old| *old != on) {
                 changes.push((index, on));
             }

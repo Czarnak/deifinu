@@ -26,6 +26,7 @@ pub use scene::{
     child_definition, plate_restricted, resolve_screen, restricted, script_bounds,
 };
 use serde_json::Value;
+pub use shapes::line_end;
 use std::fmt::Write;
 use std::sync::{Arc, LazyLock};
 pub use style::argb;
@@ -133,11 +134,8 @@ impl Simulation<'_> {
         // Only resolve bundle keys. An imported SVG cannot load local files,
         // external images or nested data resources.
         options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
-        options.image_href_resolver.resolve_string = Box::new(|href, opts| {
-            let path = href.strip_prefix("bundle:")?;
-            let bytes = self.document.files.get(path)?;
-            graphics::resolve(path, bytes, opts)
-        });
+        options.image_href_resolver.resolve_string =
+            Box::new(|href, _| scene.graphics.resolve(href.strip_prefix("bundle:")?));
         let tree = usvg::Tree::from_str(&canvas.svg, &options)?;
         check_layers(tree.root(), 67_108_864.)?;
         let mut pixels = Pixmap::new(w, h).context("Cannot allocate the screen preview")?;
@@ -152,6 +150,7 @@ impl Simulation<'_> {
         geom: &Geometry,
         definition: &str,
         pressed: bool,
+        assets: &graphics::Assets,
     ) -> Result<()> {
         let kind = hit.kind.as_str();
         let p = &hit.properties;
@@ -191,22 +190,21 @@ impl Simulation<'_> {
         } else {
             display(caption)
         };
-        let graphic = if alternate
-            && !p["AlternateGraphic"].is_null()
-            && p["AlternateGraphic"] != ""
-            && p["AlternateGraphic"] != "(none)"
-            && (!pressed || graphics::available(self.document, definition, &p["AlternateGraphic"]))
-        {
-            &p["AlternateGraphic"]
-        } else {
-            &p["Graphic"]
-        };
-        if graphic.is_object() || !matches!(text(graphic), "" | "(none)") {
-            let path = graphics::path(self.document, definition, graphic);
-            if let Some((path, bytes)) = path
-                .as_deref()
-                .and_then(|path| self.document.files.get(path).map(|bytes| (path, bytes)))
-            {
+        if matches!(kind, "HmiButton" | "HmiToggleSwitch" | "HmiGraphicView") {
+            let image = |key: &str| {
+                let path = graphics::path(self.document, definition, &p[key])?;
+                let size = assets.size(&path)?;
+                Some((path, size))
+            };
+            let alternate_image = alternate
+                && !matches!(&p["AlternateGraphic"], Value::Null)
+                && !matches!(p["AlternateGraphic"].as_str(), Some("" | "(none)"));
+            let image = if alternate_image {
+                image("AlternateGraphic").or_else(|| if pressed { image("Graphic") } else { None })
+            } else {
+                image("Graphic")
+            };
+            if let Some((path, size)) = image {
                 graphics::draw(
                     svg,
                     canvas.remaining,
@@ -214,10 +212,11 @@ impl Simulation<'_> {
                     &p["GraphicStretchMode"],
                     kind == "HmiGraphicView" && definition.is_empty(),
                     (width, h),
-                    (path, bytes),
+                    (&path, size),
                 )?;
             }
         }
+        let mut trailing_unit = None;
         if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
             if kind == "HmiIOField" || caption.is_null() {
                 let process = typed(p, "ProcessValue");
@@ -243,8 +242,12 @@ impl Simulation<'_> {
                 unit
             };
             if let Some(unit) = unit.as_str().filter(|u| !u.is_empty()) {
-                label.push(' ');
-                label.push_str(unit);
+                if hit.input_layout() {
+                    trailing_unit = Some(unit);
+                } else {
+                    label.push(' ');
+                    label.push_str(unit);
+                }
             }
         }
         if matches!(kind, "HmiFaceplateContainer" | "HmiScreenWindow") {
@@ -253,8 +256,16 @@ impl Simulation<'_> {
                 label = display(&p["Screen"])
             }
         }
-        if !label.is_empty() {
-            labels::draw(svg, &label, p, kind, (width, h), definition.is_empty())?;
+        if !label.is_empty() || trailing_unit.is_some() {
+            labels::draw(
+                svg,
+                &label,
+                trailing_unit,
+                p,
+                kind,
+                (width, h),
+                definition.is_empty(),
+            )?;
         }
         if switch {
             svg.push_str("</svg>");
