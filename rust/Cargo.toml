@@ -37,7 +37,7 @@ num-bigint = "0.4"
 regex = "1"
 rquickjs = { version = "0.15", features = ["loader"], optional = true }
 resvg = "0.45"
-rfd = { version = "0.16", optional = true }
+rfd = { version = "0.17", optional = true }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
