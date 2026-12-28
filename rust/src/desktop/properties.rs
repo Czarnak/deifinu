@@ -7,8 +7,10 @@ use deifinu::render::{argb, display};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+mod common;
 mod graphics;
 mod localized;
+pub(super) use common::Panel;
 pub(super) use localized::languages;
 
 fn path_of(p: &Value) -> Vec<&str> {
@@ -114,13 +116,12 @@ fn current<'a>(
     Some(value)
 }
 
-fn typed_operation(
+fn editable_value<'a>(
     doc: &Document,
-    screen: &Value,
-    node: &Value,
+    node: &'a Value,
     spec: &Value,
-    prop: &Value,
-) -> Result<Value, &'static str> {
+    prop: &'a Value,
+) -> Result<&'a Value, &'static str> {
     let path = path_of(prop);
     let props = &node["properties"];
     if dynamic(props, &path) {
@@ -148,6 +149,18 @@ fn typed_operation(
     if raw.is_object() || raw.is_array() {
         return Err("Non-scalar value");
     }
+    Ok(raw)
+}
+
+fn typed_operation(
+    doc: &Document,
+    screen: &Value,
+    node: &Value,
+    spec: &Value,
+    prop: &Value,
+) -> Result<Value, &'static str> {
+    let path = path_of(prop);
+    let raw = editable_value(doc, node, spec, prop)?;
     let value = match text(&prop["kind"]) {
         "color" if raw.is_null() => json!("#000000ff"),
         "color" => json!(format!(

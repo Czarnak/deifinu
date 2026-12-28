@@ -1,5 +1,7 @@
 //! Metadata is only an advisory signal. Every review compares actual saved
 //! file versions and every acceptance verifies both revisions and recovery.
+#[path = "disk/objects.rs"]
+mod objects;
 use super::*;
 use std::collections::{BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -124,6 +126,7 @@ struct Review {
     skip: BTreeSet<usize>,
     affected: BTreeSet<String>,
     confirmed: bool,
+    objects: Option<objects::Merge>,
 }
 
 // Screen YAML, libraries, modules and the projected view form one unit.
@@ -190,6 +193,7 @@ impl Review {
             changes.insert(path.clone(), label);
         }
         let mut blocked = None;
+        let mut objects = None;
         let mut skip = BTreeSet::new();
         let mut affected = BTreeSet::new();
         if !current.pending().is_empty() && !changes.is_empty() {
@@ -220,6 +224,9 @@ impl Review {
                 blocked = Some(
                     "Some overlapping edits are outside the undo history. This draft cannot be separated safely.",
                 );
+            } else if let Ok(merge) = objects::Merge::inspect(current, disk, steps, &skip, &changes)
+            {
+                objects = Some(merge);
             } else if skip.len() == steps.len() {
                 blocked = Some(
                     "No independent edits remain. Export a project ZIP to preserve your draft before using Discard draft to load the disk version.",
@@ -234,13 +241,17 @@ impl Review {
             skip,
             affected,
             confirmed: false,
+            objects,
         }
     }
 
     fn allowed(&self) -> bool {
         !self.changes.is_empty()
             && self.blocked.is_none()
-            && (self.skip.is_empty() || self.confirmed)
+            && self.objects.as_ref().map_or(
+                self.skip.is_empty() || self.confirmed,
+                objects::Merge::ready,
+            )
     }
 
     fn show(&mut self, ui: &mut egui::Ui, draft: &Draft) -> bool {
@@ -256,7 +267,9 @@ impl Review {
                 for (path, action) in &self.changes {
                     ui.monospace(format!("{action}  {path}"));
                 }
-                if !self.skip.is_empty() {
+                if let Some(merge) = &mut self.objects {
+                    merge.show(ui);
+                } else if !self.skip.is_empty() {
                     section(ui, "Overlapping local edits");
                     for &index in &self.skip {
                         if let Some(step) = draft.history.applied().get(index) {
@@ -276,6 +289,8 @@ impl Review {
         }
         let label = if draft.recovery.is_none() {
             "Reload reviewed files"
+        } else if self.objects.is_some() {
+            "Apply choices"
         } else if self.skip.is_empty() {
             "Reapply draft"
         } else {
@@ -331,7 +346,7 @@ impl Desk {
         }
     }
 
-    fn review_disk(&mut self) -> Result<()> {
+    pub(super) fn review_disk(&mut self) -> Result<()> {
         ensure!(
             self.ready_for_disk(),
             "Finish open edits and script drafts first"
@@ -378,22 +393,33 @@ impl Desk {
             current.revision() == review.draft && next.revision() == review.disk,
             "The draft or disk files changed again. Review the current versions."
         );
+        let saved = review
+            .objects
+            .as_ref()
+            .map(|m| next.read(&m.source))
+            .transpose()?;
         let focus = Selection::current(self);
         let mut draft = Draft::default();
         for (index, step) in self.draft.history.applied().iter().enumerate() {
-            if review.skip.contains(&index) {
+            let overlapping = review.skip.contains(&index);
+            if overlapping && !review.objects.as_ref().is_some_and(|m| m.retained(index)) {
                 continue;
             }
-            let plan = batch::apply(&next, &step.request)?;
+            let request = review
+                .objects
+                .as_ref()
+                .and_then(|merge| merge.adjusted.get(&index))
+                .unwrap_or(&step.request);
+            let plan = batch::apply(&next, request)?;
             ensure!(
-                !plan
-                    .changes
-                    .keys()
-                    .any(|p| review.affected.contains(&p.to_lowercase())),
+                plan.changes.keys().all(|p| if overlapping {
+                    review.objects.as_ref().is_some_and(|m| m.member(p))
+                } else {
+                    !review.affected.contains(&p.to_lowercase())
+                }),
                 "This operation would change a reviewed disk package."
             );
-            let (staged, mut replayed) =
-                stage(&next, step.request.clone(), plan, step.before.clone())?;
+            let (staged, mut replayed) = stage(&next, request.clone(), plan, step.before.clone())?;
             replayed.after = step.after.clone();
             draft.history.push(replayed);
             next = staged;
@@ -404,15 +430,28 @@ impl Desk {
             .pending()
             .iter()
             .filter(|(path, _)| !review.affected.contains(&path.to_lowercase()));
+        if let (Some(merge), Some(bytes)) = (&review.objects, saved) {
+            merge.validate(current, &next, &bytes)?;
+        }
+        let independent = next
+            .pending()
+            .iter()
+            .filter(|(p, _)| !review.objects.as_ref().is_some_and(|m| m.member(p)));
         ensure!(
-            kept.eq(next.pending().iter()) && expected.is_none() == next.pending().is_empty(),
+            kept.eq(independent)
+                && (expected.is_some() || next.pending().is_empty())
+                && (review.objects.is_some() || expected.is_none() == next.pending().is_empty()),
             "Independent edits no longer produce the reviewed draft. No changes were made."
         );
         let doc = Document::from_project(&next)?;
         if let Some(expected) = expected {
-            let bytes = recovery::encode(&next, draft.history.applied().iter(), &focus)?;
-            next.replace_reviewed_recovery(expected, &bytes)?;
-            draft.recovery = Some(bytes);
+            if next.pending().is_empty() {
+                next.clear_reviewed_recovery(expected)?;
+            } else {
+                let bytes = recovery::encode(&next, draft.history.applied().iter(), &focus)?;
+                next.replace_reviewed_recovery(expected, &bytes)?;
+                draft.recovery = Some(bytes);
+            }
         } else {
             next.verify_draft(None)?;
         }
@@ -596,6 +635,140 @@ mod tests {
         std::os::unix::fs::symlink(&root, root.join("alias"))?;
         assert!(stamp(&root, &[("file".into(), 1)]).is_some());
         assert!(stamp(&root, &[("alias/file".into(), 1)]).is_none());
+        Ok(())
+    }
+
+    fn object_fixture() -> Result<(tempfile::TempDir, PathBuf, Desk)> {
+        let (dir, root, mut desk) = fixture()?;
+        for name in ["LeftTile", "RightTile"] {
+            let disk = Project::open(&root)?;
+            let mut request = edit("Main", name);
+            request["operations"][0]["set"] = json!({"Left":10,"Top":10});
+            let plan = batch::apply(&disk, &request)?;
+            ensure!(plan.success(), "{:?}", plan.diagnostics);
+            disk.save(plan.changes)?;
+        }
+        desk.open(&root)?;
+        Ok((dir, root, desk))
+    }
+
+    fn move_to(name: &str, x: i32) -> Value {
+        json!({"screen":"Main","operations":[{"op":"moveItem","item":name,"left":x,"top":17}]})
+    }
+
+    fn shift_local(desk: &mut Desk, name: &str, x: i32) -> Result<()> {
+        let request = move_to(name, x);
+        let plan = batch::apply(desk.project.as_ref().unwrap(), &request)?;
+        ensure!(plan.success(), "{:?}", plan.diagnostics);
+        desk.apply_checked(request, plan)
+    }
+
+    fn shift_disk(root: &Path, name: &str, x: i32) -> Result<Project> {
+        let current = Project::open(root)?;
+        let plan = batch::apply(&current, &move_to(name, x))?;
+        ensure!(plan.success(), "{:?}", plan.diagnostics);
+        current.save(plan.changes)
+    }
+
+    fn left(desk: &Desk, name: &str) -> f64 {
+        let screen = &desk.doc.screens[0];
+        let node = nodes(screen)
+            .into_iter()
+            .find(|n| n["name"] == name)
+            .unwrap();
+        number(&node["properties"]["Left"]).unwrap()
+    }
+
+    #[test]
+    fn two_objects_share_the_screen_without_losing_disk_changes_or_recovery() -> Result<()> {
+        let (_dir, root, mut desk) = object_fixture()?;
+        shift_local(&mut desk, "LeftTile", 36)?;
+        let disk = shift_disk(&root, "RightTile", 221)?;
+        let pending = review(&mut desk)?;
+        assert!(
+            pending.objects.is_some() && pending.allowed(),
+            "{:?}",
+            pending.changes
+        );
+        desk.accept_disk(&pending)?;
+        assert_eq!(left(&desk, "LeftTile"), 36.);
+        assert_eq!(left(&desk, "RightTile"), 221.);
+        assert_eq!(Project::open(&root)?.revision(), disk.revision());
+        let mut reopened = Desk::default();
+        reopened.open(&root)?;
+        let Some(Dialog::Recover(record)) = reopened.draft.dialog.take() else {
+            panic!("missing recovery");
+        };
+        reopened.restore_draft(&record)?;
+        assert_eq!(left(&reopened, "LeftTile"), 36.);
+        assert_eq!(left(&reopened, "RightTile"), 221.);
+        reopened.history_step(false)?;
+        assert_eq!(
+            reopened.project.as_ref().unwrap().revision(),
+            disk.revision()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_positions_need_a_choice_and_neither_choice_writes_source() -> Result<()> {
+        for keep_local in [true, false] {
+            let (_dir, root, mut desk) = object_fixture()?;
+            shift_local(&mut desk, "LeftTile", 42)?;
+            let disk = shift_disk(&root, "LeftTile", 217)?;
+            let before = disk.read_recovery()?;
+            let mut pending = review(&mut desk)?;
+            pending.confirmed = true;
+            assert!(!pending.allowed());
+            assert!(desk.accept_disk(&pending).is_err());
+            assert_eq!(disk.read_recovery()?, before);
+            pending.objects.as_mut().unwrap().pick(keep_local);
+            assert!(pending.allowed());
+            desk.accept_disk(&pending)?;
+            assert_eq!(left(&desk, "LeftTile"), if keep_local { 42. } else { 217. });
+            assert_eq!(desk.dirty(), keep_local);
+            assert_eq!(disk.read_recovery()?.is_some(), keep_local);
+            assert_eq!(disk.revision(), Project::open(&root)?.revision());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn disk_choice_preserves_independent_object_and_rejects_late_disk_changes() -> Result<()> {
+        let (_dir, root, mut desk) = object_fixture()?;
+        shift_local(&mut desk, "LeftTile", 42)?;
+        shift_local(&mut desk, "RightTile", 137)?;
+        shift_disk(&root, "LeftTile", 217)?;
+        let mut pending = review(&mut desk)?;
+        pending.objects.as_mut().unwrap().pick(false);
+        let saved = shift_disk(&root, "LeftTile", 328)?;
+        let recovery = saved.read_recovery()?;
+        assert!(desk.accept_disk(&pending).is_err());
+        assert_eq!(saved.read_recovery()?, recovery);
+        let mut checked = review(&mut desk)?;
+        checked.objects.as_mut().unwrap().pick(false);
+        desk.accept_disk(&checked)?;
+        assert_eq!(left(&desk, "LeftTile"), 328.);
+        assert_eq!(left(&desk, "RightTile"), 137.);
+        assert_eq!(desk.draft.history.applied().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn retaining_a_relative_drag_preserves_its_reviewed_destination_and_undo() -> Result<()> {
+        let (_dir, root, mut desk) = object_fixture()?;
+        let request = json!({"screen":"Main","operations":[{"op":"moveItemBy","item":"LeftTile","dx":4,"dy":7}]});
+        let plan = batch::apply(desk.project.as_ref().unwrap(), &request)?;
+        desk.apply_checked(request, plan)?;
+        let saved = shift_disk(&root, "LeftTile", 74)?;
+        let mut pending = review(&mut desk)?;
+        pending.objects.as_mut().unwrap().pick(true);
+        desk.accept_disk(&pending)?;
+        assert_eq!(left(&desk, "LeftTile"), 14.);
+        desk.history_step(false)?;
+        assert_eq!(desk.project.as_ref().unwrap().revision(), saved.revision());
+        desk.history_step(true)?;
+        assert_eq!(left(&desk, "LeftTile"), 14.);
         Ok(())
     }
 }

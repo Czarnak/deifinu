@@ -99,6 +99,17 @@ it directly after the check. Editing any field invalidates the check.
   and **Internal tags**. Update affected references when renaming or deleting
   a tag. **Advanced batch (JSON)** accepts other
   [edit operations](../docs/guide/screen-editor-cli.md).
+- Shift-click several items and open **Shared properties** in the inspector.
+  Review a single batch for the common property, color, translation or font.
+  Unchanged fields keep their individual values. For a line, polygon or
+  polyline, edit point coordinates in the inspector. Lines keep two endpoints.
+- Use **Tag and list bindings** to choose a same-device tag, a single bit,
+  numeric color ranges with a fallback, or a captured text or graphic list
+  where supported. The checked batch validates types and converter ranges.
+- In **Project → Global scripts**, choose the module and select **Rename
+  function…**, **Rename module…** or **Delete local module…** when offered.
+  Apply or discard open script drafts first. Review the affected sources before
+  applying changes. A captured module cannot be removed this way.
 - Use **Project → Project name…** to change the display name. The folder,
   device and TIA project keep their names. Choose a device folder when creating
   or copying a screen. Set its size and background, including transparency.
@@ -197,7 +208,17 @@ Select **Disk…** in Edit for a full revision check. The button changes to
 **Check disk…** when a background metadata check detects possible changes.
 A clean project can reload the reviewed files and restore the active selection.
 With applied edits, review the external changes and affected batches first.
-**Reapply independent edits** keeps disk versions of overlapping packages and
+You can also reach this dialog from **Check external changes… → Review overlaps…**.
+
+For compatible property and geometry edits on the same screen, the dialog
+shows changes by object. Independent edits are retained. For a conflict,
+choose **Keep my edit** or **Keep disk version** and select **Apply choices**.
+The app rechecks the exact objects and saved revision. If it cannot reproduce
+the selected versions, the draft stays open. Reordering objects, renaming,
+editing companions and mixing several targets in one batch can prevent this
+comparison. Export a separate ZIP before discarding work.
+
+For changes that require package review, **Reapply independent edits** keeps disk versions of overlapping packages and
 requires explicit confirmation before dropping any affected local batches from
 the draft and recovery copy. Remaining edits must reproduce the same bytes.
 The review cannot save files into the project sources. It resets the live link

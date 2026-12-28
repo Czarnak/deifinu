@@ -72,7 +72,7 @@ pub(super) fn field(ui: &mut egui::Ui, doc: &Document, value: &mut Value, choice
             .add(
                 egui::TextEdit::singleline(&mut query)
                     .hint_text("Filter named graphics…")
-                    .desired_width(200.),
+                    .desired_width(ui.available_width().min(200.)),
             )
             .changed()
         {
@@ -88,7 +88,7 @@ pub(super) fn field(ui: &mut egui::Ui, doc: &Document, value: &mut Value, choice
             })
             .collect::<Vec<_>>();
         egui::ComboBox::from_id_salt("retained graphics")
-            .width(275.)
+            .width(ui.max_rect().width().min(275.))
             .selected_text(text(value).trim_start_matches("GraphicCollection."))
             .show_ui(ui, |ui| {
                 if hits.is_empty() {
@@ -125,7 +125,7 @@ pub(super) fn field(ui: &mut egui::Ui, doc: &Document, value: &mut Value, choice
         texture
     };
     if let Some(texture) = texture {
-        ui.image(&texture);
+        ui.add(egui::Image::new(&texture).max_width(ui.available_width()));
     } else {
         ui.small("Preview unavailable.");
     }

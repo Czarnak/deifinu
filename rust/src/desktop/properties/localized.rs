@@ -52,7 +52,7 @@ pub(crate) fn languages(
     }
 }
 
-fn value<'a>(
+pub(super) fn value<'a>(
     doc: &'a Document,
     screen: &Value,
     raw: &'a str,
@@ -72,7 +72,7 @@ fn value<'a>(
     }
 }
 
-fn parse_font(raw: &str) -> Option<Value> {
+pub(super) fn parse_font(raw: &str) -> Option<Value> {
     let fields = raw.split(';').collect::<Vec<_>>();
     let [family, size, italic, underline, strikeout, weight] = fields.as_slice() else {
         return None;
@@ -93,7 +93,7 @@ fn parse_font(raw: &str) -> Option<Value> {
     )
 }
 
-fn source<'a>(
+pub(super) fn source<'a>(
     doc: &Document,
     node: &'a Value,
     spec: &'a Value,

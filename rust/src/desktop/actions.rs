@@ -184,8 +184,14 @@ impl Desk {
             self.start_edit(json!({"operations":[op]}));
             ui.close();
         }
-        if let Some(op) =
-            script_edit::global_actions(ui, &self.doc, self.doc.screens.get(self.screen))
+        if let Some(project) = &self.project
+            && let Some(op) = script_edit::global_actions(
+                ui,
+                &self.doc,
+                self.doc.screens.get(self.screen),
+                project,
+                self.script_drafts.is_empty(),
+            )
         {
             self.start_edit(json!({"operations":[op]}));
             ui.close();
@@ -421,6 +427,7 @@ impl Desk {
 
     fn checked_request(&self, edit: &Edit) -> Result<Value> {
         let request = serde_json::from_str(&edit.input)?;
+        self.script_drafts.guard_module_actions(&request)?;
         if let Some(script) = &edit.script {
             script.validate(
                 self.project.as_ref().context("Open a project")?,
