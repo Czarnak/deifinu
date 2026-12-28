@@ -26,6 +26,13 @@ font rasterization or start project scripts. The native settings file holds a
 theme preference. Support diagnostics contain only the version and local
 platform, editor and optional worker checks.
 
+The [reference overlay](../rust/src/desktop/reference.rs) uses a separate
+texture clipped to the inspected screen. It is never a scene item, script
+target or export input. Scroll position accounts for the centered canvas
+when zooming past the viewport size. [Raster comparisons](../rust/tests/browser_snapshots.rs)
+sample flat neighborhoods in four existing Playwright snapshots to check
+native fills independently of glyph shapes and edge antialiasing.
+
 The [structured assignment check](../rust/src/editor/structures.rs) compares
 a pinned declaration with a unique, same-device internal structure. It rejects
 incomplete or unsupported members. The operation changes a retained source

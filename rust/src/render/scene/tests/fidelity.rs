@@ -130,6 +130,21 @@ fn unavailable_items_show_placeholders_without_replacing_valid_button_captions()
     let sim = simulation(&doc, &doc.start);
     let scene = sim.scene(&main, &Overlays::default()).unwrap();
     assert_eq!(scene.problems.len(), 6, "{:?}", scene.problems);
+    let issues: Vec<_> = scene
+        .layout_issues()
+        .map(|(_, severity, item)| (severity, item.unwrap().address.id.as_str()))
+        .collect();
+    assert_eq!(
+        issues,
+        [
+            ("warning", "trend"),
+            ("error", "art"),
+            ("warning", "embed"),
+            ("error", "button"),
+            ("error", "button"),
+            ("warning", "format")
+        ]
+    );
     assert!(
         scene
             .problems
@@ -218,4 +233,49 @@ fn polygon_without_points_uses_declared_box_for_warning_only() {
     let image = sim.render_scene(&scene).unwrap();
     assert_eq!(pixel(&image, 13, 2), [232, 235, 238]);
     assert_eq!(pixel(&image, 68, 2), [232, 235, 238]);
+}
+
+#[test]
+fn layout_issues_retain_the_exact_placement_and_omit_ambiguous_targets() {
+    let host = screen(
+        "Host",
+        200,
+        80,
+        json!([
+            {"id":"left","objectType":"HmiScreenWindow","properties":{"Width":100,"Height":80,"Screen":"Child"}},
+            {"id":"right","objectType":"HmiScreenWindow","properties":{"Left":100,"Width":100,"Height":80,"Screen":"Child"}}
+        ]),
+    );
+    let child = screen(
+        "Child",
+        100,
+        80,
+        json!([
+            {"id":"same","name":"Fault","objectType":"HmiGraphicView","properties":{"Width":100,"Height":80,"Graphic":"Missing"}}
+        ]),
+    );
+    let mut doc = Document {
+        screens: vec![host, child],
+        ..Default::default()
+    };
+    let scene = simulation(&doc, &doc.start)
+        .scene(&doc.screens[0], &Overlays::default())
+        .unwrap();
+    let addresses: Vec<_> = scene
+        .layout_issues()
+        .map(|(_, _, hit)| &hit.unwrap().address)
+        .collect();
+    assert_eq!(addresses.len(), 2);
+    assert_eq!(addresses[0].id, addresses[1].id);
+    assert_eq!(addresses[0].route[0].item_id, "left");
+    assert_eq!(addresses[1].route[0].item_id, "right");
+    // A hidden duplicate won't be a hit. It still makes the source ambiguous.
+    doc.screens[1]["root"]["children"].as_array_mut().unwrap().push(json!({
+        "id":"same","name":"Other","visible":false,"objectType":"HmiRectangle","properties":{"Width":10,"Height":10}
+    }));
+    let scene = simulation(&doc, &doc.start)
+        .scene(&doc.screens[0], &Overlays::default())
+        .unwrap();
+    assert_eq!(scene.problems.len(), 4);
+    assert!(scene.layout_issues().all(|(_, _, item)| item.is_none()));
 }

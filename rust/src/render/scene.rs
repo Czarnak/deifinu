@@ -53,15 +53,36 @@ pub struct Scene {
     /// binding has a null sample, distinct from a property with no binding.
     pub binding_inputs: BTreeMap<Address, BTreeMap<String, Value>>,
     pub problems: Vec<String>,
+    // Keep diagnostic targets in paint order, without copying potentially long
+    // routes or changing the strings used by the inspector and model export.
+    problem_sources: Vec<ProblemSource>,
     pub(super) flash_rates: u8,
     // Sorted indexes avoid duplicating long routes and scanning an entire
     // scene for every script handler. items remains in paint order.
     by_address: Vec<usize>,
     pressed_button: Option<usize>,
+    root_path: String,
+    pub(super) graphics: graphics::Assets,
 }
+
+#[derive(Debug)]
+struct ProblemSource {
+    item: Option<usize>,
+    severity: &'static str,
+}
+
+#[derive(Default, Clone, Debug)]
+struct BindingStatus {
+    toggle_unresolved: bool,
+    input_layout: bool,
+    invalid_ends: [bool; 2],
+}
+
+const LINE_ENDS: [&str; 2] = ["StartType", "EndType"];
 
 #[derive(Clone, Debug)]
 pub struct Hit {
+    bindings: BindingStatus,
     pub address: Address,
     pub parent: Option<Address>,
     pub name: String,
@@ -112,6 +133,17 @@ impl Viewport {
 }
 
 impl Hit {
+    /// An unresolved sample may paint the static switch, but it does not
+    /// represent a committed value for StateChanged.
+    pub fn toggle_state(&self) -> Option<bool> {
+        (self.kind == "HmiToggleSwitch" && !self.bindings.toggle_unresolved)
+            .then(|| controls::toggle_on(&self.properties))
+    }
+
+    pub(super) fn input_layout(&self) -> bool {
+        self.bindings.input_layout
+    }
+
     /// Ordered corners in root engineering pixels. The editor uses the same
     /// transforms as hit testing, including nested groups and fixed pivots.
     pub fn corners(&self) -> Option<[(f64, f64); 4]> {
@@ -213,6 +245,35 @@ impl Hit {
 }
 
 impl Scene {
+    /// Invalid dynamic enum values hold the preceding rendered marker on
+    /// this placement. Never transport state between roots or ambiguous IDs.
+    /// The caller supplies the prior live scene, so static exports stay pure.
+    pub fn retain_line_ends(&mut self, previous: &Self) {
+        if self.root_path.is_empty() || self.root_path != previous.root_path {
+            return;
+        }
+        for index in 0..self.items.len() {
+            let item = &self.items[index];
+            if item.bindings.invalid_ends == [false; 2] || self.index(&item.address) != Some(index)
+            {
+                continue;
+            }
+            let Some(prior) = previous
+                .find(&item.address)
+                .filter(|prior| prior.kind == item.kind && prior.name == item.name)
+            else {
+                continue;
+            };
+            let item = &mut self.items[index];
+            for (key, invalid) in LINE_ENDS.into_iter().zip(item.bindings.invalid_ends) {
+                if invalid {
+                    item.properties[key] =
+                        line_end(&prior.properties[key]).unwrap_or_default().into();
+                }
+            }
+        }
+    }
+
     /// Return the foremost item, including disabled items. Clicking a disabled
     /// item must never trigger the unrelated control painted behind it.
     pub fn hit(&self, x: f64, y: f64) -> Option<&Hit> {
@@ -221,6 +282,21 @@ impl Scene {
 
     pub fn find(&self, address: &Address) -> Option<&Hit> {
         self.index(address).map(|i| &self.items[i])
+    }
+
+    /// Diagnostic locations belong to this evaluation only. Never resolve a
+    /// location from a display name or choose one of two matching addresses.
+    pub fn layout_issues(&self) -> impl Iterator<Item = (&str, &'static str, Option<&Hit>)> {
+        self.problems
+            .iter()
+            .zip(&self.problem_sources)
+            .map(|(message, source)| {
+                let item = source.item.and_then(|i| {
+                    let hit = self.items.get(i)?;
+                    (self.index(&hit.address) == Some(i)).then_some(hit)
+                });
+                (message.as_str(), source.severity, item)
+            })
     }
 
     /// The press changes only painting. Bound properties, event dispatch
@@ -478,7 +554,14 @@ impl Scene {
                 {
                     issues::draw(&mut canvas.svg, issue, hit, shape)?;
                 } else {
-                    sim.shape(canvas, hit, shape, path, self.pressed_button == Some(index))?;
+                    sim.shape(
+                        canvas,
+                        hit,
+                        shape,
+                        path,
+                        self.pressed_button == Some(index),
+                        &self.graphics,
+                    )?;
                 }
                 canvas.svg.push_str("</g>");
             }

@@ -10,6 +10,7 @@ mod live;
 mod preferences;
 mod properties;
 mod readiness;
+mod reference;
 mod registry_ui;
 mod script_drafts;
 mod script_edit;
@@ -19,6 +20,7 @@ mod tag_panel;
 mod toolbox;
 mod usages;
 mod view;
+mod viewport;
 mod workspace;
 
 use anyhow::{Context, Result};
@@ -289,6 +291,9 @@ impl Desk {
         self.arrange.clear_selection();
         self.toolbox.cancel();
         self.view.options.visibility.clear();
+        self.view.reference = None;
+        self.view.navigation = Default::default();
+        self.scene = Scene::default();
         self.screen = index;
         self.load_device(false);
         self.mount_scripts(1);
@@ -327,7 +332,7 @@ impl Desk {
         let started = Instant::now();
         self.scene_dirty = false;
         self.scene_revision += 1;
-        self.scene = Scene::default();
+        let previous = std::mem::take(&mut self.scene);
         if let Some(screen) = self
             .scripts
             .preview
@@ -340,6 +345,7 @@ impl Desk {
                 preview.then_some(&self.view.options),
                 self.flash_phases(),
             )?;
+            self.scene.retain_line_ends(&previous);
             // A nested screen or faceplate can be the only flashing
             // object. Schedule by the active scene, not the root YAML.
             if self.scene.next_flash(Duration::ZERO).is_some() {
@@ -477,14 +483,23 @@ impl Desk {
                 if ui.button("Export PNG").clicked() {
                     self.choose(actions::Purpose::Png);
                 }
-                if ui.button("+").clicked() {
-                    self.zoom = Some((self.zoom.unwrap_or(1.) * 1.25).min(4.));
+                if ui
+                    .button("+")
+                    .on_hover_text("Zoom in · Ctrl+scroll")
+                    .clicked()
+                {
+                    self.zoom = Some(
+                        (self.zoom.or(self.view.navigation.scale).unwrap_or(1.) * 1.25).min(8.),
+                    );
                 }
                 if ui.button("−").clicked() {
-                    self.zoom = Some((self.zoom.unwrap_or(1.) / 1.25).max(0.1));
+                    self.zoom = Some(
+                        (self.zoom.or(self.view.navigation.scale).unwrap_or(1.) / 1.25).max(0.01),
+                    );
                 }
                 ui.selectable_value(&mut self.zoom, Some(1.), "100%");
-                ui.selectable_value(&mut self.zoom, None, "Fit");
+                ui.selectable_value(&mut self.zoom, None, "Fit")
+                    .on_hover_text("Space+drag to pan in Edit or Inspect");
             });
         });
     }
@@ -541,6 +556,16 @@ impl Desk {
                 ui.label(format!("{:.0}%", 100. * zoom));
             }
         });
+        let inspect = self.inspection_mode();
+        if inspect
+            && self
+                .view
+                .reference
+                .as_mut()
+                .is_some_and(|image| image.controls(ui))
+        {
+            self.view.reference = None;
+        }
         if self.failed_frame {
             return Ok(());
         }
@@ -566,10 +591,22 @@ impl Desk {
         let header = self.scripts.popup_header();
         let mut close = false;
         let mut activate = None;
-        let scale = self.zoom.unwrap_or_else(|| {
+        let mut scale = self.zoom.unwrap_or_else(|| {
             let ratio = (viewport - vec2(26., 26. + header)) / extent;
             ratio.x.min(ratio.y).clamp(0.01, 2.)
         });
+        let editing = self.editing();
+        let navigate = (editing || inspect)
+            && !self.workspace_modal()
+            && self.edit.is_none()
+            && self.path.is_none()
+            && self.error.is_none()
+            && !self.view.information_open();
+        let salt = ("canvas", self.screen, self.scripts.canvas_owner());
+        let (scroll, panning) =
+            self.view
+                .navigation
+                .prepare(ui, &salt, navigate, &mut scale, &mut self.zoom, extent);
         let size = texture.size_vec2() * scale;
         let mut interaction = None;
         let selected = self
@@ -584,70 +621,76 @@ impl Desk {
                 })
             });
         let sense = self.canvas_sense();
-        let editing = self.editing();
-        egui::ScrollArea::both()
-            .auto_shrink(false)
-            .id_salt(("canvas", self.screen, self.scripts.canvas_owner()))
-            .show(ui, |ui| {
-                let (area, _) = ui.allocate_exact_size(
-                    viewport.max(extent * scale + vec2(12., 12. + header)),
-                    egui::Sense::hover(),
-                );
-                let (frame, dismiss, mut layer) = self.scripts.draw_popups(ui, area, size, scale);
-                close = dismiss;
-                ui.painter().rect_filled(
-                    frame.translate(vec2(0., 3.)).expand(3.),
-                    3.,
-                    Color::from_black_alpha(16),
-                );
-                let response = ui.put(
-                    frame,
-                    egui::Image::new(texture)
-                        .fit_to_exact_size(size)
-                        .sense(sense),
-                );
-                self.scripts
-                    .overlay_popups(ui, area, frame, scale, &mut layer);
-                if layer.covered {
-                    activate = layer.activate;
-                    // Release an existing drag, but never start a second
-                    // gesture on a control behind an inactive surface.
-                    if self.scripts.has_capture() {
-                        interaction = Some((response, frame, None));
-                    }
-                    return;
+        scroll.show(ui, |ui| {
+            let (area, _) = ui.allocate_exact_size(
+                viewport.max(extent * scale + vec2(12., 12. + header)),
+                egui::Sense::hover(),
+            );
+            let (frame, dismiss, mut layer) = self.scripts.draw_popups(ui, area, size, scale);
+            close = dismiss;
+            ui.painter().rect_filled(
+                frame.translate(vec2(0., 3.)).expand(3.),
+                3.,
+                Color::from_black_alpha(16),
+            );
+            let tint = self
+                .view
+                .reference
+                .as_ref()
+                .filter(|_| inspect)
+                .map_or(Color::WHITE, |image| image.backdrop(ui, frame, scale));
+            let response = ui.put(
+                frame,
+                egui::Image::new(texture)
+                    .tint(tint)
+                    .fit_to_exact_size(size)
+                    .sense(sense),
+            );
+            self.scripts
+                .overlay_popups(ui, area, frame, scale, &mut layer);
+            if panning {
+                return;
+            }
+            if layer.covered {
+                activate = layer.activate;
+                // Release an existing drag, but never start a second
+                // gesture on a control behind an inactive surface.
+                if self.scripts.has_capture() {
+                    interaction = Some((response, frame, None));
                 }
-                let bounds = |[x, y, w, h]: [f64; 4]| {
-                    egui::Rect::from_min_size(
-                        frame.min + vec2(x as f32, y as f32) * scale,
-                        vec2(w as f32, h as f32) * scale,
-                    )
-                };
-                let hovered = response.hover_pos().and_then(|pos| {
-                    let p = (pos - frame.min) / scale;
-                    self.scene.hit(p.x as f64, p.y as f64)
-                });
-                if let Some(hit) = hovered {
-                    ui.painter().rect_stroke(
-                        bounds(hit.bounds),
-                        0.,
-                        (1., ACCENT),
-                        egui::StrokeKind::Outside,
-                    );
-                    response.clone().on_hover_text(&hit.name);
-                }
-                if let Some(hit) = selected
-                    && (!editing || self.inspected.is_some())
-                {
-                    ui.painter().rect_stroke(
-                        bounds(hit.bounds).expand(2.),
-                        1.,
-                        (2., Color::from_rgb(0, 132, 221)),
-                        egui::StrokeKind::Outside,
-                    );
-                }
-                interaction = Some((response, frame, hovered.map(|hit| hit.address.clone())));
+                return;
+            }
+            let bounds = |[x, y, w, h]: [f64; 4]| {
+                egui::Rect::from_min_size(
+                    frame.min + vec2(x as f32, y as f32) * scale,
+                    vec2(w as f32, h as f32) * scale,
+                )
+            };
+            let hovered = response.hover_pos().and_then(|pos| {
+                let p = (pos - frame.min) / scale;
+                self.scene.hit(p.x as f64, p.y as f64)
             });
+            if let Some(hit) = hovered {
+                ui.painter().rect_stroke(
+                    bounds(hit.bounds),
+                    0.,
+                    (1., ACCENT),
+                    egui::StrokeKind::Outside,
+                );
+                response.clone().on_hover_text(&hit.name);
+            }
+            if let Some(hit) = selected
+                && (!editing || self.inspected.is_some())
+            {
+                ui.painter().rect_stroke(
+                    bounds(hit.bounds).expand(2.),
+                    1.,
+                    (2., Color::from_rgb(0, 132, 221)),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            interaction = Some((response, frame, hovered.map(|hit| hit.address.clone())));
+        });
         if close {
             self.close_popup();
             return Ok(());

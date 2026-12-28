@@ -4,6 +4,7 @@ use super::catalog::{Binding, Trigger, device};
 use super::protocol::{Call, Property, Report, Values};
 use super::*;
 use anyhow::ensure;
+use deifinu::render::line_end;
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -189,33 +190,6 @@ pub(super) fn fields(kind: &str, p: &Value) -> Value {
 
 // Unified reserves code 4. A missing or invalid declaration cannot take
 // over from a valid script write. VCI names may be qualified.
-fn line_end(value: &Value) -> Option<u8> {
-    if let Some(n) = value.as_f64() {
-        return matches!(n, 0. | 1. | 2. | 3. | 5. | 6.).then_some(n as u8);
-    }
-    let raw = value.as_str()?.trim();
-    let token = if raw.contains('.') {
-        if !raw.split('.').all(|part| {
-            part.starts_with(|c: char| c.is_ascii_alphabetic())
-                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        }) {
-            return None;
-        }
-        raw.rsplit('.').next()?
-    } else {
-        raw
-    };
-    Some(match token.to_ascii_lowercase().as_str() {
-        "0" | "line" => 0,
-        "1" | "emptyarrow" | "empty-arrow" => 1,
-        "2" | "arrow" => 2,
-        "3" | "reversedarrow" | "reversed-arrow" => 3,
-        "5" | "emptycircle" | "empty-circle" => 5,
-        "6" | "circle" => 6,
-        _ => return None,
-    })
-}
-
 pub(super) fn coerce(kind: &str, value: &Value) -> Option<Value> {
     let kind = kind.to_ascii_lowercase();
     let kind = kind.strip_prefix("chromdatatype_").unwrap_or(&kind);

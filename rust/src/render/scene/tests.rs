@@ -552,7 +552,7 @@ fn io_rendering_preserves_numeric_looking_text_and_localizes_units() {
         json!([
             {"id":"field","objectType":"HmiIOField","properties":{"Width":200,"Height":50,"OutputFormat":"{I}",
                 "Dynamics":{"Source":{"ObjectType":"HmiTagDynamic","Property":".ProcessValue","Tag":"Serial"}},
-                "Unit AS String":{"de-DE":"Stück","en-US":"pcs"}}}
+                "IOFieldType":"Output","Unit AS String":{"de-DE":"Stück","en-US":"pcs"}}}
         ]),
     );
     let mut doc = Document::default();

@@ -275,6 +275,9 @@ pub(super) fn build(
     };
     builder.enter(&surface, None, 0)?;
     let mut scene = builder.scene;
+    if builder.root_path.len() <= 4096 {
+        scene.root_path = builder.root_path.to_owned();
+    }
     scene.flash_rates = builder.flash.rates;
     scene.by_address = (0..scene.items.len()).collect();
     scene
@@ -297,8 +300,11 @@ struct Builder<'a> {
 }
 
 impl<'a> Builder<'a> {
-    fn problem(&mut self, issue: &str, name: &str) {
+    fn problem(&mut self, issue: &str, name: &str, severity: &'static str, item: Option<usize>) {
         if self.scene.problems.len() < 256 {
+            self.scene
+                .problem_sources
+                .push(ProblemSource { item, severity });
             self.scene.problems.push(format!(
                 "{issue} · {}",
                 name.chars().take(256).collect::<String>()
@@ -364,12 +370,22 @@ impl<'a> Builder<'a> {
         surface: &Surface<'_>,
         node: &Value,
         address: &Address,
-    ) -> Result<Value> {
+    ) -> Result<(Value, BindingStatus)> {
         // Capture the binding itself, before localization, fallback and
         // masking. A write to Visible can hide the item from the final scene.
         let updates = self.overlays.properties.get(address);
         let mut inputs = BTreeMap::new();
+        let mut status = BindingStatus::default();
         let observe = |key: &str, sample: Option<&Value>| {
+            match key {
+                "IsAlternateState" => status.toggle_unresolved |= sample.is_none(),
+                "ProcessValue" => status.input_layout = sample.is_some(),
+                "StartType" | "EndType" => {
+                    let end = usize::from(key == "EndType");
+                    status.invalid_ends[end] = sample.is_some_and(|v| line_end(v).is_none());
+                }
+                _ => {}
+            }
             if updates.is_some_and(|writes| writes.get(key).is_some()) {
                 let input = inputs.entry(key.to_owned()).or_default();
                 if let Some(value) = sample {
@@ -406,7 +422,7 @@ impl<'a> Builder<'a> {
             self.scene.binding_inputs.insert(address.clone(), inputs);
         }
 
-        Ok(props)
+        Ok((props, status))
     }
 
     fn apply_writes(kind: &str, props: &mut Value, updates: Option<&Value>) {
@@ -455,7 +471,7 @@ impl<'a> Builder<'a> {
         };
         let mut props =
             if root["properties"]["Dynamics"].is_object() || root["dynamics"].is_object() {
-                self.properties(surface, root, &address)?
+                self.properties(surface, root, &address)?.0
             } else {
                 root["properties"].clone()
             };
@@ -478,7 +494,7 @@ impl<'a> Builder<'a> {
             self.scene.items[i].operable = false;
         }
         if !surface.layout.duplicates.is_empty() {
-            self.problem("Ambiguous item IDs", name);
+            self.problem("Ambiguous item IDs", name, "error", None);
         }
         if let Some(index) = surface.index
             && operable
@@ -492,6 +508,7 @@ impl<'a> Builder<'a> {
             name: name.into(),
             kind: "HmiScreen".into(),
             field_type: None,
+            bindings: BindingStatus::default(),
             properties: props,
             bounds: bounds(viewport.world, 0., 0., viewport.width, viewport.height),
             viewport: viewport.clone(),
@@ -563,14 +580,34 @@ impl<'a> Builder<'a> {
 
     // Formatting needs the declared type to distinguish literal text such
     // as "0001" from a 64-bit integer stored losslessly as a string.
-    fn field_type(&mut self, surface: &Surface<'_>, node: &Value, p: &Value) -> Option<String> {
+    fn field_type(
+        &self,
+        surface: &Surface<'_>,
+        node: &Value,
+        p: &Value,
+        input: &mut bool,
+    ) -> Option<String> {
         let typed = p
             .as_object()?
             .keys()
             .find_map(|k| k.strip_prefix("ProcessValue AS "));
+        // This only chooses the visual input layout. The desktop validates
+        // write permissions and resolves its target independently.
+        let mode = crate::render::typed(p, "IOFieldType");
+        *input &= mode.is_null()
+            || matches!(
+                style::variant(mode).as_str(),
+                "1" | "2" | "input" | "inout" | "inputoutput"
+            );
         let kind = if let Some(values) = &surface.plate {
             let dynamic = &node["dynamics"]["ProcessValue"];
             let tag = &dynamic["tagDynamic"];
+            *input &= dynamic["dynamicType"] == "TagDynamic"
+                && dynamic["valueConverter"].is_null()
+                && tag["isDirect"] != false
+                && tag["twoWay"] != false
+                && !controls::flag(&tag["affectsCurrentQuality"], false)
+                && !text(&tag["direction"]).eq_ignore_ascii_case("bidirectional");
             if dynamic["valueConverter"].is_null() && tag["isDirect"] != false {
                 plate::tag_name(surface.source, &tag["tag"])
                     .and_then(|n| values.types.get(n))
@@ -597,6 +634,7 @@ impl<'a> Builder<'a> {
                     .then(|| b["Tag"].as_str())
                     .flatten()
                 });
+            *input &= tag.is_some_and(|s| !s.is_empty());
             tag.and_then(|name| self.tag_types.get(name).map(String::as_str))
         };
         kind.or(typed).filter(|k| k.len() <= 256).map(str::to_owned)
@@ -614,7 +652,12 @@ impl<'a> Builder<'a> {
             self.embedded += 1;
             if self.embedded > MAX_EMBEDDED {
                 if self.embedded == MAX_EMBEDDED + 1 {
-                    self.problem("Embedded item limit exceeded", surface.path());
+                    self.problem(
+                        "Embedded item limit exceeded",
+                        surface.path(),
+                        "error",
+                        None,
+                    );
                 }
                 return Ok(());
             }
@@ -633,12 +676,7 @@ impl<'a> Builder<'a> {
             route: surface.route.clone(),
             id: id.into(),
         };
-        let mut props = self.properties(surface, node, &address)?;
-        let field_type = if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
-            self.field_type(surface, node, &props)
-        } else {
-            None
-        };
+        let (mut props, mut bindings) = self.properties(surface, node, &address)?;
         if surface.plate.is_some() {
             self.sim.localize_labels(surface.source, &mut props);
             if node["dynamics"].is_object() {
@@ -659,6 +697,30 @@ impl<'a> Builder<'a> {
             props["StartAngle"] = 270.into();
         }
         let updates = self.overlays.properties.get(&address);
+        let first_issue = self.scene.problem_sources.len();
+        if matches!(
+            kind,
+            "HmiLine" | "HmiPolyline" | "HmiCircularArc" | "HmiEllipticalArc"
+        ) {
+            for (key, invalid) in LINE_ENDS.into_iter().zip(&mut bindings.invalid_ends) {
+                if *invalid {
+                    // The initial frame has only the captured marker or the
+                    // measured default. A valid manual write still wins.
+                    props[key] = line_end(&node["properties"][key])
+                        .unwrap_or_default()
+                        .into();
+                    *invalid = updates.is_none_or(|p| p.get(key).is_none());
+                    self.problem(
+                        &format!("invalid-enum-value · {key}"),
+                        node["name"].as_str().unwrap_or(id),
+                        "warning",
+                        None,
+                    );
+                }
+            }
+        } else {
+            bindings.invalid_ends = [false; 2];
+        }
         let normalized = updates.and_then(|writes| {
             if !["Left", "Top", "Width", "Height"]
                 .iter()
@@ -671,6 +733,11 @@ impl<'a> Builder<'a> {
             Some(shape)
         });
         Self::apply_writes(kind, &mut props, updates);
+        let field_type = if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
+            self.field_type(surface, node, &props, &mut bindings.input_layout)
+        } else {
+            None
+        };
         let at_rest = if self.preview.is_some() {
             // The producer projects inherited visibility onto every
             // descendant. Recover its own default when an ancestor was
@@ -698,6 +765,7 @@ impl<'a> Builder<'a> {
             && (surface.plate.is_none() || element_id(&node["elementId"]).is_some())
             && !id.is_empty()
             && !surface.layout.duplicates.contains(id);
+        bindings.input_layout &= operable;
         let name = node["name"]
             .as_str()
             .or_else(|| props["Name"].as_str())
@@ -742,17 +810,30 @@ impl<'a> Builder<'a> {
             } else {
                 ""
             };
+            let mut issues = Vec::new();
             presentation.placeholder = issues::inspect(
-                self.sim.document,
                 kind,
                 &props,
-                definition,
-                (shape.is_some(), missing_points),
-                |reason| {
-                    let item = format!("{:.128} ({:.128})", name, kind);
-                    self.problem(reason, &item)
+                |value| {
+                    self.scene
+                        .graphics
+                        .prepare(self.sim.document, definition, value)
                 },
-            );
+                (shape.is_some(), missing_points),
+                |reason| issues.push(reason),
+            )?;
+            for reason in issues {
+                let item = format!("{:.128} ({:.128})", name, kind);
+                let severity = if matches!(
+                    reason,
+                    "Graphic unavailable" | "Alternate graphic unavailable"
+                ) {
+                    "error"
+                } else {
+                    "warning"
+                };
+                self.problem(reason, &item, severity, None);
+            }
         }
         let world = surface.viewport.world.compose(placement);
         let rect = shape
@@ -769,6 +850,7 @@ impl<'a> Builder<'a> {
             name,
             kind: kind.into(),
             properties: props,
+            bindings,
             field_type,
             bounds: rect,
             operable: operable && !missing_points,
@@ -785,6 +867,13 @@ impl<'a> Builder<'a> {
                 Role::Paint
             },
         })?;
+        // An early return for a hidden item leaves its issues unlinked. The
+        // next item in paint order must never inherit its diagnostics.
+        if !id.is_empty() && !surface.layout.duplicates.contains(id) {
+            for source in &mut self.scene.problem_sources[first_issue..] {
+                source.item = Some(index);
+            }
+        }
         if matches!(kind, "HmiScreenWindow" | "HmiFaceplateContainer") && !self.sim.wireframe {
             self.embed(surface, node, index, depth + 1)?;
         }
@@ -815,13 +904,21 @@ impl<'a> Builder<'a> {
         let resolved = self.embedded_surface(surface, node, parent);
         let Some(child) = resolved else {
             let name = parent.name.clone();
+            let id = &parent.address.id;
+            let source =
+                (!id.is_empty() && !surface.layout.duplicates.contains(id)).then_some(index);
             self.scene.items[index].presentation.placeholder =
                 Some(if parent.kind == "HmiScreenWindow" {
                     "Screen unavailable"
                 } else {
                     "Faceplate unavailable"
                 });
-            self.problem("Unavailable, ambiguous or recursive embedded target", &name);
+            self.problem(
+                "Unavailable, ambiguous or recursive embedded target",
+                &name,
+                "warning",
+                source,
+            );
             self.scene.items[index].operable = false;
             return Ok(());
         };

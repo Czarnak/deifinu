@@ -1,7 +1,6 @@
 //! A decorated stroke keeps its entire shaft. Its independent solid marker is
 //! centered on the exact endpoint, even for a short or reversed segment.
 use super::{Result, Write};
-use crate::render::style::variant;
 use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -14,14 +13,43 @@ pub(super) enum End {
     EmptyCircle,
 }
 
+/// Siemens line marker codes are not contiguous. The simulator also accepts
+/// normalized names from the viewer when assigning a marker from a script.
+pub fn line_end(value: &Value) -> Option<u8> {
+    if let Some(n) = value.as_f64() {
+        return matches!(n, 0. | 1. | 2. | 3. | 5. | 6.).then_some(n as u8);
+    }
+    let raw = value.as_str()?.trim();
+    let token = if raw.contains('.') {
+        if !raw.split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphabetic())
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        }) {
+            return None;
+        }
+        raw.rsplit('.').next()?
+    } else {
+        raw
+    };
+    Some(match token.to_ascii_lowercase().as_str() {
+        "0" | "line" => 0,
+        "1" | "emptyarrow" | "empty-arrow" => 1,
+        "2" | "arrow" => 2,
+        "3" | "reversedarrow" | "reversed-arrow" => 3,
+        "5" | "emptycircle" | "empty-circle" => 5,
+        "6" | "circle" => 6,
+        _ => return None,
+    })
+}
+
 impl End {
     pub fn from(v: &Value) -> Self {
-        match variant(v).as_str() {
-            "1" | "emptyarrow" => Self::EmptyArrow,
-            "2" | "arrow" => Self::Arrow,
-            "3" | "reversedarrow" => Self::ReversedArrow,
-            "5" | "emptycircle" => Self::EmptyCircle,
-            "6" | "circle" => Self::Circle,
+        match line_end(v) {
+            Some(1) => Self::EmptyArrow,
+            Some(2) => Self::Arrow,
+            Some(3) => Self::ReversedArrow,
+            Some(5) => Self::EmptyCircle,
+            Some(6) => Self::Circle,
             _ => Self::Line,
         }
     }

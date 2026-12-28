@@ -132,6 +132,23 @@ fn bound_toggle_observes_committed_changes_without_running_scripts_in_operate() 
     drain(&mut desk);
     assert_eq!(desk.scripts.trace.len(), 2);
     assert!(desk.scripts.trace.back().unwrap().message.ends_with("true"));
+
+    // Losing the tag paints the static false fallback. Neither that frame
+    // nor the first good sample afterwards is a committed transition.
+    desk.tags.remove("Pressed");
+    desk.invalidate();
+    drain(&mut desk);
+    let fallback = desk.scene.find(&item).unwrap();
+    assert_eq!(fallback.properties["IsAlternateState"], false);
+    assert_eq!(fallback.toggle_state(), None);
+    desk.tags.insert("Pressed".into(), json!(true));
+    desk.invalidate();
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&item).unwrap().toggle_state(), Some(true));
+    assert_eq!(desk.scripts.trace.len(), 2);
+    desk.set_tag("Pressed".into(), json!(false));
+    drain(&mut desk);
+    assert_eq!(desk.scripts.trace.len(), 3);
 }
 
 #[test]

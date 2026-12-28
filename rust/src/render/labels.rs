@@ -55,7 +55,15 @@ impl<'a> Font<'a> {
         }
     }
 
-    fn lines(&self, label: &str, width: f64, height: f64, wrap: bool, trim: bool) -> Vec<String> {
+    fn lines(
+        &self,
+        label: &str,
+        width: f64,
+        height: f64,
+        wrap: bool,
+        trim: bool,
+        unit: Option<&str>,
+    ) -> (Vec<String>, f64) {
         let max_lines = if trim {
             (height / (self.size * 1.2)).floor().max(1.) as usize
         } else {
@@ -69,11 +77,20 @@ impl<'a> Font<'a> {
                 });
                 fraction.unwrap_or(0.55) * self.size
             };
-            layout(label, width, wrap, max_lines, advance)
+            // Input fields reserve the unit's own width and a 0.3 em gap.
+            // Center and right alignment apply to the remaining text box.
+            let reserved = unit.map_or(0., |s| {
+                s.chars().map(advance).sum::<f64>() + self.size * 0.3
+            });
+            let remaining = (width - reserved).max(0.);
+            (
+                layout(label, remaining, wrap, max_lines, advance),
+                remaining,
+            )
         };
         // Most labels preserve explicit line breaks with no wrap or ellipsis.
         // Look up glyph advances only if we actually need to measure a line.
-        if (wrap || trim)
+        if (wrap || trim || unit.is_some())
             && let Some(id) = FONTS.query(&Query {
                 families: &[
                     Family::Name(self.family),
@@ -164,12 +181,16 @@ fn layout(
 pub(super) fn draw(
     svg: &mut String,
     label: &str,
+    unit: Option<&str>,
     p: &Value,
     kind: &str,
     (w, h): (f64, f64),
     screen: bool,
 ) -> Result<()> {
-    ensure!(label.len() <= 256 * 1024, "Label too large to render");
+    ensure!(
+        label.len() + unit.map_or(0, str::len) <= 256 * 1024,
+        "Label too large to render"
+    );
     let field = |k: &str| p.get(k).unwrap_or(&p["Content"][k]);
     let mut font = Font::read(super::typed(p, "Font"));
     font.italic = super::controls::flag(&p["Font.Italic"], font.italic);
@@ -209,7 +230,8 @@ pub(super) fn draw(
     } else {
         label.split_whitespace().collect::<Vec<_>>().join(" ")
     };
-    let lines = font.lines(&label, width, height, wrap, trim);
+    let input = unit.is_some();
+    let (lines, width) = font.lines(&label, width, height, wrap && !input, trim && !input, unit);
     ensure!(lines.len() <= LINE_LIMIT, "Too many lines in label");
     let line_height = font.size * 1.2;
     let space = height - lines.len() as f64 * line_height;
@@ -235,7 +257,7 @@ pub(super) fn draw(
     let mut y = top + offset + line_height * 0.5 + font.size * 0.34;
     let color = paint("fill", &p["ForeColor"], 0xff000000);
     let italic = if font.italic { "italic" } else { "normal" };
-    if trim {
+    if trim && !input {
         write!(svg, "<svg width='{w}' height='{h}' overflow='hidden'>")?;
     }
     write!(
@@ -245,6 +267,20 @@ pub(super) fn draw(
         font.weight,
         escaped(font.family)
     )?;
+    if let Some(unit) = unit {
+        write!(
+            svg,
+            "<text x='{}' y='{y}' text-anchor='end' text-decoration='{}'>{}</text>",
+            w - right,
+            font.decoration,
+            escaped(unit)
+        )?;
+        write!(
+            svg,
+            "<svg x='{left}' width='{width}' height='{h}' overflow='hidden'>"
+        )?;
+    }
+    let x = if input { x - left } else { x };
     for line in lines {
         if !line.is_empty() {
             write!(
@@ -256,8 +292,11 @@ pub(super) fn draw(
         }
         y += line_height;
     }
+    if input {
+        svg.push_str("</svg>");
+    }
     svg.push_str("</g>");
-    if trim {
+    if trim && !input {
         svg.push_str("</svg>");
     }
     Ok(())
@@ -284,6 +323,7 @@ fn compiled_content_alignment_padding_and_font_styles_are_applied() {
     draw(
         &mut svg,
         "A & B\r\n<C>",
+        None,
         &p,
         "HmiTextBox",
         (100., 60.),
@@ -306,7 +346,16 @@ fn dynamic_italic_can_override_the_localized_font_in_either_direction() {
         let p = serde_json::json!({"Font":format!("Arial;14;{};0;0;400",u8::from(!active)),
             "Font.Italic":active,"HorizontalTextAlignment":"Unknown"});
         let mut svg = String::new();
-        draw(&mut svg, "Value", &p, "HmiTextBox", (100., 40.), false).unwrap();
+        draw(
+            &mut svg,
+            "Value",
+            None,
+            &p,
+            "HmiTextBox",
+            (100., 40.),
+            false,
+        )
+        .unwrap();
         assert_eq!(svg.contains("font-style='italic'"), active);
         assert!(svg.contains("text-anchor='start'"));
     }

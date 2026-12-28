@@ -5,6 +5,7 @@ mod ends;
 mod tests;
 use super::{Canvas, Geometry, number, paint, style};
 use anyhow::Result;
+pub use ends::line_end;
 use ends::{End, Marker, Point};
 use serde_json::Value;
 use std::fmt::Write;
