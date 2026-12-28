@@ -1,4 +1,5 @@
 use super::*;
+mod archive;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -248,7 +249,10 @@ pub(super) fn read(
     saved: Option<&Snapshot>,
 ) -> Result<(Bundle, State)> {
     // A draft must not silently adopt new manifest or view bytes from another editor.
-    let read = |path: &str| read_json(root, path, pending, saved);
+    read_with(|path| read_json(root, path, pending, saved))
+}
+
+fn read_with(read: impl Fn(&str) -> Result<Value>) -> Result<(Bundle, State)> {
     let state: State = serde_json::from_value(read(METADATA)?)?;
     ensure!(
         match state.version {
@@ -332,9 +336,16 @@ fn stage_snapshot(stage: &Path, doc: &crate::bundle::Document) -> Result<()> {
     let bundle = Bundle::load_with(|path| decode_json(bytes(path)?, path))?;
     // Only the validated manifest and transitive references become files.
     // Unlisted archive entries and unrelated folder contents stay out.
+    stage_files(stage, doc, bundle.references)
+}
+
+fn stage_files(stage: &Path, doc: &crate::bundle::Document, paths: BTreeSet<String>) -> Result<()> {
     fs::create_dir(stage)?;
-    for path in bundle.references {
-        let data = bytes(&path)?;
+    for path in paths {
+        let data = doc
+            .files
+            .get(&path)
+            .with_context(|| format!("Missing bundle file '{path}'."))?;
         ensure!(
             data.len() <= MAX_FILE,
             "Bundle file '{path}' exceeds 32 MiB."
@@ -346,16 +357,8 @@ fn stage_snapshot(stage: &Path, doc: &crate::bundle::Document) -> Result<()> {
     Ok(())
 }
 
-fn create_project(
-    path: &Path,
-    from: Option<&Path>,
-    snapshot: Option<&crate::bundle::Document>,
-) -> Result<()> {
+fn destination(path: &Path) -> Result<PathBuf> {
     let destination = absolute(path)?;
-    let name = destination
-        .file_stem()
-        .and_then(|n| n.to_str())
-        .context("Choose a project name.")?;
     ensure!(
         destination
             .extension()
@@ -363,6 +366,19 @@ fn create_project(
             && !destination.try_exists()?,
         "Choose a new project directory ending in .deifinu."
     );
+    Ok(destination)
+}
+
+fn create_project(
+    path: &Path,
+    from: Option<&Path>,
+    snapshot: Option<&crate::bundle::Document>,
+) -> Result<()> {
+    let destination = destination(path)?;
+    let name = destination
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .context("Choose a project name.")?;
     let input = from.map(absolute).transpose()?;
     if let Some(source) = &input {
         // A Windows picker may use a drive path while the original is a

@@ -58,6 +58,15 @@ fn tools(doc: &Document) -> Vec<Tool> {
             capture: None,
         });
     }
+    list.extend(captures(doc).into_values());
+    list
+}
+
+pub(super) fn captured_types(doc: &Document) -> Vec<String> {
+    captures(doc).into_keys().map(str::to_owned).collect()
+}
+
+fn captures(doc: &Document) -> BTreeMap<&str, Tool> {
     // Only embedded, uniquely identified captures can be placed. A bare
     // container has no resolvable definition or verified dimensions.
     let mut seen = BTreeSet::new();
@@ -101,8 +110,7 @@ fn tools(doc: &Document) -> Vec<Tool> {
             },
         );
     }
-    list.extend(captured.into_values());
-    list
+    captured
 }
 
 impl Tool {

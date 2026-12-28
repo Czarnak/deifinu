@@ -59,6 +59,10 @@ Problems & info** to review project checks, browse retained files, or read the
 bundle summary. Select a linked rendering problem to find the affected
 placement, including inside a repeated window. **Export render model** creates a private diagnostic JSON file.
 
+To replace a faceplate in Edit, select one container and open **Edit
+properties → ContainedType**. Choose a type already captured in the project.
+Review its interfaces and events for compatibility before saving.
+
 To compare with a reference image, choose **View → Compare screenshot…**.
 Adjust the blend and the X and Y offsets. The screenshot stays out of exports.
 Click **Remove screenshot** when finished. In Edit or Inspect, hold Space and
@@ -212,9 +216,11 @@ stay blocked. Reapplying clears redo history.
 **Close and keep draft** stores applied edits for review when you next open the
 same folder. Keep `.editor/native-draft.json` private. If saved files changed,
 the desktop will flag a conflict. To keep a separate editable copy of an open
-draft, choose **Project → Export project ZIP…**. Extract the ZIP to a new
-`.deifinu` folder before editing. The archive includes the original sources
-and excludes recovery and undo history.
+draft, choose **Project → Export project ZIP…**. The archive includes the
+original sources and excludes recovery and undo history. Choose **Project →
+Open project ZIP…** and select a new `.deifinu` folder to continue editing.
+If you used **Open ZIP** to inspect the archive first, choose **Project →
+Edit opened project ZIP…** while it is open.
 
 Use **Disk…** in Edit to review external changes, or **Check disk…** when a
 change is detected. You can reload a clean project or review independent draft

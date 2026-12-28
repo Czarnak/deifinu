@@ -8,6 +8,8 @@ use serde_json::json;
 pub enum Purpose {
     Open,
     Archive,
+    OpenProjectZip,
+    ExtractProject,
     Vci,
     Registry,
     Bundle,
@@ -22,7 +24,9 @@ impl Purpose {
     fn title(self) -> &'static str {
         match self {
             Self::Open => "Open bundle or project folder",
-            Self::Archive => "Open ZIP bundle",
+            Self::Archive => "Inspect ZIP bundle or project",
+            Self::OpenProjectZip => "Open editable project ZIP",
+            Self::ExtractProject => "Extract editable project",
             Self::Vci => "Open VCI workspace",
             Self::Registry => "Use faceplate registry",
             Self::Bundle => "Export ZIP bundle",
@@ -66,23 +70,40 @@ impl Desk {
         if primary(ui, "Open folder") {
             self.choose(Purpose::Open);
         }
-        if ui.button("Open ZIP").clicked() {
+        if ui
+            .button("Open ZIP")
+            .on_hover_text("Inspect a bundle or project ZIP read-only. Use Project to edit a copy.")
+            .clicked()
+        {
             self.choose(Purpose::Archive);
         }
         if ui.button("VCI workspace").clicked() {
             self.choose(Purpose::Vci);
         }
         ui.menu_button("Project", |ui| {
-            let can_copy = self.project.is_none()
-                && self.doc.manifest["source"]["tiaVersion"] == "V21.1"
-                && self.doc.manifest["contents"]["sources"].is_array();
-            if ui
-                .add_enabled(can_copy, egui::Button::new("Create editable copy…"))
-                .on_disabled_hover_text("Open a V21.1 bundle with retained sources to make a copy.")
-                .clicked()
-            {
-                self.choose(Purpose::EditableCopy);
+            if ui.button("Open project ZIP…").clicked() {
+                self.choose(Purpose::OpenProjectZip);
                 ui.close();
+            }
+            if self.project.is_none() && Project::archive_metadata(&self.doc) {
+                if ui.button("Edit opened project ZIP…").clicked() {
+                    self.choose(Purpose::ExtractProject);
+                    ui.close();
+                }
+            } else {
+                let can_copy = self.project.is_none()
+                    && self.doc.manifest["source"]["tiaVersion"] == "V21.1"
+                    && self.doc.manifest["contents"]["sources"].is_array();
+                if ui
+                    .add_enabled(can_copy, egui::Button::new("Create editable copy…"))
+                    .on_disabled_hover_text(
+                        "Open a V21.1 bundle with retained sources to make a copy.",
+                    )
+                    .clicked()
+                {
+                    self.choose(Purpose::EditableCopy);
+                    ui.close();
+                }
             }
             if ui.button("Create empty project…").clicked() {
                 self.choose(Purpose::Project);
@@ -244,12 +265,50 @@ impl Desk {
         ensure!(!picker.path.trim().is_empty(), "Select a path");
         if matches!(
             picker.purpose,
-            Purpose::Project | Purpose::EditableCopy | Purpose::Import | Purpose::Vci
+            Purpose::Project
+                | Purpose::EditableCopy
+                | Purpose::OpenProjectZip
+                | Purpose::ExtractProject
+                | Purpose::Import
+                | Purpose::Vci
         ) {
             self.ensure_can_replace()?;
         }
         match picker.purpose {
-            Purpose::Open | Purpose::Archive => self.open(path)?,
+            Purpose::Open | Purpose::Archive => {
+                if picker.purpose == Purpose::Archive {
+                    ensure!(path.is_file(), "Choose a ZIP file.");
+                }
+                self.open(path)?;
+                if self.project.is_none() && Project::archive_metadata(&self.doc) {
+                    self.status =
+                        "Project ZIP opened read-only · Project → Edit opened project ZIP…".into();
+                }
+            }
+            Purpose::OpenProjectZip => {
+                ensure!(path.is_file(), "Choose an editable project ZIP.");
+                let doc = Document::open(path)?;
+                ensure!(
+                    Project::archive_metadata(&doc),
+                    "This bundle has no project metadata. Use Open ZIP, then Project → Create editable copy…"
+                );
+                Project::check_archive(&doc)?;
+                self.install(doc, None);
+                self.status =
+                    "Project ZIP opened read-only · Project → Edit opened project ZIP…".into();
+                self.choose(Purpose::ExtractProject);
+            }
+            Purpose::ExtractProject => {
+                ensure!(
+                    self.project.is_none()
+                        && self.bundle_root.is_none()
+                        && Project::archive_metadata(&self.doc),
+                    "Open an editable project ZIP first."
+                );
+                self.stop_scripts();
+                Project::restore_archive(path, &self.doc)?;
+                self.open_copy(path, "Editable project extracted")?;
+            }
             Purpose::EditableCopy => self.editable_copy(path)?,
             Purpose::Project => {
                 editor::create(path, picker.from.as_deref())?;
@@ -324,6 +383,10 @@ impl Desk {
         ensure!(self.project.is_none(), "Open a source bundle first.");
         self.stop_scripts();
         editor::create_from_document(path, &self.doc, self.bundle_root.as_deref())?;
+        self.open_copy(path, "Editable copy created")
+    }
+
+    fn open_copy(&mut self, path: &Path, status: &str) -> Result<()> {
         // Keep the user's scenario inputs and language in memory. The copy
         // starts from the retained files, never simulated script output.
         let (screen, scenario, language) = (self.screen, self.scenario, self.language.clone());
@@ -345,7 +408,7 @@ impl Desk {
         }
         self.inputs = inputs;
         self.switch_screen(self.screen);
-        self.status = "Editable copy created".into();
+        self.status = status.into();
         Ok(())
     }
 
@@ -598,6 +661,17 @@ impl Desk {
                 if let Some(from) = &picker.from {
                     ui.label(format!("Copy from {}", from.display()));
                 }
+                if purpose == Purpose::Archive {
+                    ui.label("The ZIP opens read-only. Use Project to edit a copy.");
+                }
+                if purpose == Purpose::OpenProjectZip {
+                    ui.label("Choose a ZIP saved with Project → Export project ZIP…");
+                    ui.label("Next, choose a new folder for editing.");
+                }
+                if purpose == Purpose::ExtractProject {
+                    ui.label(format!("Extract {} with the original sources and draft screens.", text(&self.doc.manifest["name"])));
+                    ui.label("The ZIP stays unchanged. The new project starts with an empty undo history.");
+                }
                 if purpose == Purpose::EditableCopy {
                     ui.label(format!(
                         "Copy the opened bundle {}",
@@ -609,7 +683,7 @@ impl Desk {
                     ui.label("The ZIP includes applied edits and original sources. It leaves the open project and its save history unchanged.");
                     ui.label("Choose a new .zip or .deifinu file outside the project folder.");
                 }
-                if matches!(purpose, Purpose::Project | Purpose::EditableCopy) {
+                if matches!(purpose, Purpose::Project | Purpose::EditableCopy | Purpose::ExtractProject) {
                     ui.label("Choose a new folder name ending in .deifinu.");
                 }
                 ui.horizontal(|ui| {
@@ -627,10 +701,10 @@ impl Desk {
                             Purpose::Open | Purpose::Vci | Purpose::Registry | Purpose::Import => {
                                 dialog.pick_folder()
                             }
-                            Purpose::Archive => {
-                                dialog.add_filter("Bundle", &["deifinu", "zip"]).pick_file()
+                            Purpose::Archive | Purpose::OpenProjectZip => {
+                                dialog.add_filter("ZIP archive", &["deifinu", "zip"]).pick_file()
                             }
-                            Purpose::Bundle | Purpose::Project | Purpose::EditableCopy => {
+                            Purpose::Bundle | Purpose::Project | Purpose::EditableCopy | Purpose::ExtractProject => {
                                 dialog.set_file_name("Project.deifinu").save_file()
                             }
                             Purpose::ExportProject => dialog.set_file_name("Project.zip").save_file(),
@@ -1040,6 +1114,56 @@ mod tests {
         assert!(desk.dirty() && desk.editing());
         let disk = Project::open(&path)?;
         assert!(disk.screens().is_empty() && disk.read_recovery()?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn read_only_zip_and_two_step_project_open_keep_archive_edits_and_original_draft() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let source = root.join("Source.deifinu");
+        editor::create(&source, None)?;
+        let mut desk = Desk::default();
+        desk.open(&source)?;
+        desk.new_screen();
+        let request = serde_json::from_str(&desk.edit.take().unwrap().input)?;
+        let plan = batch::apply(desk.project.as_ref().unwrap(), &request)?;
+        desk.apply_checked(request, plan)?;
+        let zip = root.join("Draft.zip");
+        let archive = |purpose| Picker {
+            purpose,
+            path: zip.to_string_lossy().to_string(),
+            from: None,
+        };
+        desk.execute(&archive(Purpose::ExportProject))?;
+        let bytes = std::fs::read(&zip)?;
+        assert!(desk.execute(&archive(Purpose::OpenProjectZip)).is_err());
+        assert!(desk.dirty());
+        let mut other = Desk::default();
+        other.execute(&archive(Purpose::Archive))?;
+        assert!(
+            other.project.is_none()
+                && other.path.is_none()
+                && Project::archive_metadata(&other.doc)
+        );
+        other.execute(&archive(Purpose::OpenProjectZip))?;
+        let mut picker = other.path.take().unwrap();
+        assert!(picker.purpose == Purpose::ExtractProject && other.project.is_none());
+        let copy = root.join("Restored.deifinu");
+        picker.path = copy.to_string_lossy().to_string();
+        other.execute(&picker)?;
+        assert!(other.editing() && !other.dirty() && !other.scripts.running());
+        let project = other.project.as_ref().unwrap();
+        assert!(project.screen("Main")?.draft);
+        assert_eq!(project.root(), copy);
+        other.edit_screen(json!({"op":"addItem","type":"HmiRectangle","name":"Panel"}));
+        save_form(&mut other)?;
+        assert_eq!(nodes(&other.doc.screens[0])[0]["name"], "Panel");
+        other.undo()?;
+        assert!(nodes(&other.doc.screens[0]).is_empty());
+        assert_eq!(std::fs::read(&zip)?, bytes);
+        assert!(Project::open(&source)?.screens().is_empty());
         Ok(())
     }
 

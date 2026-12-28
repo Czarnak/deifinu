@@ -202,8 +202,22 @@ project changed, reopen read-only to keep the recovery copy.
 **Project → Export project ZIP…** creates a separate snapshot of the current
 preview, including applied edits and original sources. Pick a new file outside
 the project. The ZIP excludes recovery data and undo history. Exporting leaves
-your draft open. To continue editing the snapshot, extract it to a new folder
-ending in `.deifinu` and choose **Open folder**.
+your draft open.
+
+To continue editing, choose **Project → Open project ZIP…**. Select the
+archive and choose a new `.deifinu` folder under an existing directory.
+The app validates the original sources and saved edits before opening the
+new project. The ZIP remains unchanged. **Open ZIP** opens a read-only
+preview. Choose **Project → Edit opened project ZIP…** to make its editable
+copy. A bundle without editor metadata still uses **Create editable copy**.
+
+### Change a placed faceplate
+
+Select one editable container and open **Edit properties → ContainedType**.
+Choose a captured type and review the change. To make another type available,
+embed it through **Project → Faceplate registry…** first. The placement,
+assignments and events stay in the source. Check that the new type supports
+them before saving.
 
 ### Review changes on disk
 
