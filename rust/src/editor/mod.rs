@@ -4,6 +4,8 @@
 mod bundle;
 mod embed;
 mod export;
+#[cfg(feature = "desktop")]
+mod handoff;
 mod history;
 mod inventory;
 mod journal;
@@ -25,6 +27,8 @@ use std::sync::Arc;
 use bundle::{Bundle, State};
 pub use bundle::{Screen, create, create_from_document};
 pub use embed::EmbedPlan;
+#[cfg(feature = "desktop")]
+pub use handoff::Handoff;
 pub use history::undo;
 pub use links::validate_links;
 pub use paths::move_new;

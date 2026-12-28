@@ -679,6 +679,19 @@ impl Desk {
             .open(&mut open)
             .default_width(560.)
             .show(ctx, |ui| {
+                let ready = self.editing()
+                    && !self.dirty()
+                    && self.script_drafts.is_empty()
+                    && self.edit.is_none()
+                    && self.path.is_none()
+                    && !self.workspace_modal();
+                if ws.comparison.reviewing() {
+                    if let Some(project) = &self.project {
+                        let result = ws.comparison.show(ui, project, &ws.workspace, ready);
+                        self.report(result);
+                    }
+                    return;
+                }
                 ui.label("Select screens to preview or export with their dependencies.");
                 if let Err(error) = ws.select_screens(ui) {
                     self.error = Some(error.to_string());
@@ -712,7 +725,7 @@ impl Desk {
                 });
                 if let Some(project) = &self.project
                     && !opened
-                    && let Err(error) = ws.comparison.show(ui, project, &ws.workspace)
+                    && let Err(error) = ws.comparison.show(ui, project, &ws.workspace, ready)
                 {
                     self.error = Some(format!("{error:#}"));
                 }

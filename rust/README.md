@@ -427,6 +427,32 @@ Exit code 1 indicates a blocked comparison or failure. A successful comparison
 does not approve an import. Check tags, global scripts, other resources and the
 live target separately. The report cannot change the project or TIA Portal.
 
+### Prepare a manual SIMATIC SD handoff
+
+1. Save your edits. In Edit, open a complete, fresh **VCI workspace** export
+   outside the editable project. Select the intended device and choose
+   **Review SIMATIC SD handoff…**. This reviews the device regardless of any
+   screen selection used for preview. A live memory capture cannot be used.
+2. Check each proposed package and its backup. Click a file to read its first
+   1 MiB. Resolve any blockers and check dependencies in the intended project.
+   Approve each replacement or merge individually. Only changed supported
+   internal tags are included in a merge. Unrelated target rows stay in place.
+3. Confirm that the target export is complete and fresh. Choose a new folder
+   outside both inputs, with an existing parent. **Approve export** rechecks
+   both inputs and creates the folder. It contains a native plan, approved
+   packages, original packages where present, instructions and an empty
+   workspace folder. Keep these files private. No import has taken place.
+4. Keep this review open. Follow `instructions.txt` manually with a disposable
+   TIA project. Capture a new export from the same device to a separate
+   folder. Choose **Compare fresh export after import**. Check any differences
+   before saving in TIA. Closing the review ends that comparison session.
+   A comparison checks supported screen semantics, tag rows and global module
+   pairs. It cannot certify compilation, runtime behavior or completeness of
+   the target export.
+
+The native handoff format is `deifinu.native-handoff.1`. Its plan cannot
+authorize the Windows app or the Openness worker to make a direct import.
+
 ## Read from an open TIA Portal project
 
 This preview path needs validation on Windows x64 with TIA Portal V21.1,
@@ -479,8 +505,8 @@ with a disposable project.
   during the current turn.
   Use the web editor for full JavaScript language service features. Server operations
   cannot run in the simulator.
-- Use the existing Windows app for paired Saved resources, import planning
-  and human-approved TIA imports. The Rust preview is read-only toward Portal.
+- Use the existing Windows app for paired Saved resources and direct,
+  human-approved TIA imports. The Rust preview is read-only toward Portal.
 - The standalone browser viewer still uses React. Automatic updates and
   signed Windows release packaging remain with the existing app.
 

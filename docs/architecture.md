@@ -39,7 +39,7 @@ and automation output. Both use the following modules.
   the item catalogue and representative edit results with the browser editor.
 - `worker` verifies the original worker file set against the embedded lock and communicates
   over its existing NDJSON protocol. Native live operations on Windows x64 are
-  read-only. Import approval remains in the existing Windows desktop.
+  read-only. Direct import approval remains in the existing Windows desktop.
 
 A native [capture](../rust/src/worker/capture.rs) checks the selected process,
 project, device and software on a fresh attachment. It uses one worker for
@@ -54,6 +54,15 @@ project under its review lock, then compares each screen and four companions
 with the recorded baseline and the chosen VCI snapshot. It preserves absent
 files as a distinct state. This advisory report has no approval token, import
 payload or write path. Both workflows still need live TIA Portal validation.
+
+A separate [manual handoff](../rust/src/editor/handoff.rs) uses a fresh
+folder export and a saved editor project. It checks package identity, captured
+baselines and tag merge eligibility. Explicit per-item decisions and a
+freshness acknowledgement are local to the desktop review. Publication
+rechecks both input revisions and moves a complete staged folder to a new
+destination. The retained review checks the plan and all package bytes again
+before comparing a separate readback export. Neither the CLI nor the worker
+consumes the native plan as approval.
 
 The native [project workspace](../rust/src/desktop/workspace.rs) stages checked
 batches against a versioned snapshot. The editor combines changes by path and

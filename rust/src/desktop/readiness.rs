@@ -1,21 +1,34 @@
 //! Compare two in-memory snapshots. This panel has no Openness client and
 //! produces no approval token or executable import plan.
+mod handoff;
 use super::*;
 use deifinu::vci::Workspace;
 
 #[derive(Default)]
 pub(super) struct Comparison {
+    review: Option<handoff::Review>,
     device: Option<String>,
     result: Option<Value>,
 }
 
 impl Comparison {
+    pub(super) fn reviewing(&self) -> bool {
+        self.review.is_some()
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         project: &Project,
         workspace: &Workspace,
+        ready: bool,
     ) -> Result<()> {
+        if let Some(review) = &mut self.review {
+            if review.show(ui, project, ready)? {
+                self.review = None;
+            }
+            return Ok(());
+        }
         ui.separator();
         ui.strong("Compare with open project");
         ui.small("Checks all screen packages against this workspace snapshot. This does not authorize or perform an import.");
@@ -52,6 +65,20 @@ impl Comparison {
         });
         if let Some(e) = error {
             return Err(e);
+        }
+        if workspace.from_folder()
+            && ui
+                .add_enabled(
+                    ready && self.device.is_some(),
+                    egui::Button::new("Review SIMATIC SD handoff…"),
+                )
+                .on_disabled_hover_text(
+                    "Choose a device, then finish and save all edits in Edit mode.",
+                )
+                .clicked()
+            && let Some(device) = self.device.as_deref()
+        {
+            self.review = Some(handoff::Review::start(project, workspace, device)?);
         }
         if let Some(report) = &self.result {
             if report["projectRevision"] != project.revision() {

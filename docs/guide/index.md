@@ -53,6 +53,13 @@ export in a separate folder. Choose a device under **Compare with open
 project** and click **Compare screens**. Expand a screen to see edits and
 changes in the export. This comparison alone cannot authorize an import.
 
+For a manual SIMATIC SD handoff, save the project, open a complete, fresh
+export as a VCI workspace and select the target device. Choose **Review
+SIMATIC SD handoff…**. Confirm each replacement or merge and the freshness
+of the export. **Approve export** writes a new folder for manual use. Keep the
+review open to compare a fresh export afterward. See the [handoff guide](https://github.com/Czarnak/deifinu/blob/main/rust/README.md#prepare-a-manual-simatic-sd-handoff)
+for the scope of these checks.
+
 The Windows x64 preview also offers **Project → Read from TIA Portal…**.
 It needs the pinned worker, TIA Portal V21.1 and Openness permissions.
 Verify the process and path before choosing **Inspect devices**. Select
