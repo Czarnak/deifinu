@@ -288,7 +288,9 @@ fn live_capture_requires_an_explicit_pair_and_never_replaces_output() {
 #[test]
 fn offline_readiness_reports_target_drift_without_publishing() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    // macOS can expose its temporary directory through the /var symlink.
+    // Use the physical path that the CLI sees as its working directory.
+    let root = &dir.path().canonicalize().unwrap();
     let file = root.join("export/Device/Screens/Main.screen.hmi.yml");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     let source = "#Version: 2.0\n#DirectExport\nScreens:\n  Main:\n    ObjectType: HmiScreen\n    Width: 640\n    Height: 480\n";
