@@ -15,7 +15,7 @@ project scripts. It can run without Node.js, a webview or a Siemens installation
 | Run scripts | Explicit approval per run, bounded calls, callbacks, traces, event lists, properties, tag triggers, mounted window navigation and popup lifecycle. The [executable test](tests/scripts.rs) exercises the actual child-process pipe, including unavailable host APIs. |
 | Edit objects | Toolbox and layers, multi-selection, geometry, reusable object series, supported common and localized fields, direct bindings and converters. The [editor contract](../web/test/nativeEditor.contract.test.ts) compares the item catalogue and representative edit results. |
 | Edit scripts | Local drafts, symbol navigation, API help, signature hints, scoped completion, diagnostics and proposed fixes. Editing cannot run project JavaScript. See the [editor tests](src/desktop/script_edit/assist_tests.rs). |
-| Review and save | Draft undo and redo, guarded recovery and save, reviewed disk conflict choices, opt-in local CLI edits and ZIP export. See [external change tests](src/desktop/disk.rs) and [link tests](src/link/tests.rs). |
+| Review and save | Draft undo and redo, guarded recovery and save, reviewed disk conflict choices, opt-in local CLI edits, ZIP export and editable project restoration. See [external change tests](src/desktop/disk.rs) and [link tests](src/link/tests.rs). |
 | Prepare for TIA | Compare saved packages to a fresh folder export. Review individual changes, prepare a manual handoff and compare a readback. The [handoff tests](src/editor/handoff/tests.rs) use synthetic inputs. |
 | Local help | Offline guide search, local system checks, copied diagnostics, theme preference, license and packaged dependency notices. See the [support tests](src/desktop/support.rs). |
 

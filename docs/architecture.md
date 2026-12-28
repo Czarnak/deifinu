@@ -33,6 +33,13 @@ when zooming past the viewport size. [Raster comparisons](../rust/tests/browser_
 sample flat neighborhoods in four existing Playwright snapshots to check
 native fills independently of glyph shapes and edge antialiasing.
 
+The [editable archive reader](../rust/src/editor/bundle/archive.rs) stages
+a validated snapshot under the destination parent. It checks retained
+sources and metadata, reopens the staged project and publishes into a new
+folder. It preserves the original editing baseline. Changing the type of a
+single editable faceplate uses the existing typed property operation and a
+captured definition. The user reviews compatibility of existing assignments.
+
 The [structured assignment check](../rust/src/editor/structures.rs) compares
 a pinned declaration with a unique, same-device internal structure. It rejects
 incomplete or unsupported members. The operation changes a retained source

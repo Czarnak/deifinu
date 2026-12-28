@@ -8,6 +8,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 mod common;
+mod faceplates;
 mod graphics;
 mod localized;
 pub(super) use common::Panel;
@@ -45,6 +46,11 @@ fn editable(p: &Value) -> bool {
         "integer" | "number" | "color" | "value" | "boolean" | "text" => true,
         _ => false,
     }
+}
+
+// A type change requires reviewing the specific placement's existing wiring.
+fn single_editable(p: &Value) -> bool {
+    editable(p) || p["name"] == "ContainedType" && p["kind"] == "reference"
 }
 
 fn dynamic(props: &Value, path: &[&str]) -> bool {
@@ -93,6 +99,7 @@ fn choices(doc: &Document, screen: &Value, prop: &Value) -> Vec<String> {
                 .collect()
         }
         "Graphic" | "AlternateGraphic" => graphics::choices(doc),
+        "ContainedType" => toolbox::captured_types(doc),
         _ => array(&prop["choices"]["values"])
             .iter()
             .map(|v| text(v).to_owned())
@@ -172,6 +179,13 @@ fn typed_operation(
         "boolean" => {
             json!(raw == true || raw == 1 || raw == "1" || text(raw).eq_ignore_ascii_case("true"))
         }
+        "reference" if prop["name"] == "ContainedType" => {
+            if !choices(doc, screen, prop).iter().any(|t| t != text(raw)) {
+                return Err("Embed another type via Project → Faceplate registry…");
+            }
+            // An unresolved instance has no safe default replacement.
+            json!(text(raw))
+        }
         "choice" | "reference" => {
             let items = choices(doc, screen, prop);
             let name = if prop["kind"] == "choice" {
@@ -232,10 +246,13 @@ pub(super) fn show(
     }
     let mut op = None;
     egui::CollapsingHeader::new("Edit properties")
-        .default_open(node["objectType"] == "HmiScreenWindow")
+        .default_open(matches!(
+            text(&node["objectType"]),
+            "HmiScreenWindow" | "HmiFaceplateContainer"
+        ))
         .id_salt(("typed", node["id"].as_str()))
         .show(ui, |ui| {
-            for p in props.iter().filter(|p| editable(p)) {
+            for p in props.iter().filter(|p| single_editable(p)) {
                 let name = path_of(p).join(".");
                 let value = current(doc, node, spec, p);
                 let mut summary = value
@@ -454,7 +471,7 @@ pub(super) fn fields(ui: &mut egui::Ui, doc: &Document, path: &Value, op: &mut V
         &check
     } else if let Some(p) = array(&spec["properties"])
         .iter()
-        .find(|p| p["vciPath"] == op["path"] && editable(p))
+        .find(|p| p["vciPath"] == op["path"] && single_editable(p))
     {
         p
     } else {
@@ -470,10 +487,10 @@ pub(super) fn fields(ui: &mut egui::Ui, doc: &Document, path: &Value, op: &mut V
     );
     if let Some(value) = op.get_mut("value") {
         let options = choices(doc, screen, prop);
-        if matches!(text(&prop["name"]), "Graphic" | "AlternateGraphic") {
-            graphics::field(ui, doc, value, &options);
-        } else {
-            scalar(ui, value, prop, &options, object_type);
+        match text(&prop["name"]) {
+            "Graphic" | "AlternateGraphic" => graphics::field(ui, doc, value, &options),
+            "ContainedType" => faceplates::field(ui, doc, node, value, &options),
+            _ => scalar(ui, value, prop, &options, object_type),
         }
     }
 }
