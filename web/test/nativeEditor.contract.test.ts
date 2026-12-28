@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
+import { compareNativeScenes } from "./nativeScene";
 import { catalogueTarget, itemCatalogue } from "../src/editor/catalogue";
 import { editScreen, type ScreenEditOperation } from "../src/editor/screenEdits";
 
@@ -103,3 +104,7 @@ it.skipIf(!executable).each(cases)("matches browser edits for $name", ({ operati
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+it.skipIf(!executable)("compares evaluated native scenes with the web viewer across both scenarios", async () => {
+  await compareNativeScenes(executable!);
+}, 60_000);

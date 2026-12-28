@@ -151,10 +151,16 @@ impl Hit {
         (shape.width > 0. && shape.height > 0.).then_some((shape.width, shape.height))
     }
 
+    // Groups and layers propagate enablement to their descendants, but
+    // are never interaction targets themselves.
+    pub fn interaction_target(&self) -> bool {
+        matches!(self.role, Role::Paint | Role::Embed)
+    }
+
     fn contains(&self, x: f64, y: f64) -> bool {
         let Some(g) = &self.shape else { return false };
         if (!self.visible && !self.outlined())
-            || !matches!(self.role, Role::Paint | Role::Embed)
+            || !self.interaction_target()
             || !self.viewport.contains(x, y)
         {
             return false;

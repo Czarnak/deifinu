@@ -2,7 +2,6 @@
 //! Inspect, so showing a hidden object cannot make it a simulation target.
 use super::*;
 use deifinu::render::PreviewOptions;
-use serde::Serialize;
 
 #[derive(Default)]
 pub(super) struct View {
@@ -10,6 +9,7 @@ pub(super) struct View {
     pub paused: bool,
     pub screen_filter: String,
     pub dark: bool,
+    pub system_theme: bool,
     pub compact: bool,
     pub hide_inspector: bool,
     pub hide_navigator: bool,
@@ -23,6 +23,7 @@ struct Info {
     checked: bool,
     filter: String,
     tab: Tab,
+    support: support::Support,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,8 @@ enum Tab {
     Issues,
     Files,
     About,
+    System,
+    Help,
 }
 
 impl View {
@@ -93,6 +96,10 @@ impl Desk {
             }
             if ui.button("Retained files…").clicked() {
                 self.open_info(Tab::Files);
+                ui.close();
+            }
+            if ui.button("Offline help…").clicked() {
+                self.open_info(Tab::Help);
                 ui.close();
             }
             if ui.button("About & licenses…").clicked() {
@@ -161,9 +168,7 @@ impl Desk {
                 }
             }
             ui.separator();
-            if ui.checkbox(&mut self.view.dark, "Dark theme").changed() {
-                apply_theme(ui.ctx(), self.view.dark);
-            }
+            self.theme_menu(ui);
             ui.checkbox(&mut self.view.hide_navigator, "Hide navigator");
             ui.checkbox(&mut self.view.hide_inspector, "Hide inspector");
             ui.checkbox(&mut self.view.compact, "Focus canvas");
@@ -178,6 +183,10 @@ impl Desk {
         self.open_info(Tab::Issues);
     }
 
+    pub(super) fn open_system_check(&mut self) {
+        self.open_info(Tab::System);
+    }
+
     fn open_info(&mut self, tab: Tab) {
         let issues = vec![];
         self.view.info = Some(Info {
@@ -185,6 +194,7 @@ impl Desk {
             checked: false,
             filter: String::new(),
             tab,
+            support: Default::default(),
         });
     }
 
@@ -216,6 +226,8 @@ impl Desk {
                     ctx.request_repaint();
                 }
                 ui.selectable_value(&mut info.tab,Tab::Files,"Files");
+                ui.selectable_value(&mut info.tab,Tab::System,"System");
+                ui.selectable_value(&mut info.tab,Tab::Help,"Help");
                 ui.selectable_value(&mut info.tab,Tab::About,"About");
             });
             ui.separator();
@@ -290,13 +302,9 @@ impl Desk {
                     ui.weak("Read-only text previews are limited to 1 MiB.");
                     ui.weak("Scripts are never executed here.");
                 }
-                Tab::About=>{
-                    ui.heading(concat!("Deifinu ",env!("CARGO_PKG_VERSION")));
-                    ui.label("Native offline preview. Verify behavior in the target Runtime before commissioning.");
-                    ui.label("The preview archive includes dependency and Rust license notices.");
-                    ui.separator();
-                    ui.label(include_str!("../../../LICENSE"));
-                }
+                Tab::System=>info.support.system(ui),
+                Tab::Help=>info.support.help(ui),
+                Tab::About=>info.support.about(ui),
             });
         });
         if let Some(index) = jump {
@@ -327,58 +335,11 @@ impl Desk {
             !self.scene.items.is_empty(),
             "No evaluated scene available."
         );
-        let items: Vec<_> = self
-            .scene
-            .items
-            .iter()
-            .map(|hit| ModelItem {
-                address: &hit.address,
-                parent: hit.parent.as_ref(),
-                name: &hit.name,
-                kind: &hit.kind,
-                bounds: hit.bounds,
-                visible: hit.visible,
-                operable: hit.operable,
-                properties: &hit.properties,
-            })
-            .collect();
-        let data = Model {
-            schema: "deifinu.native-scene.1",
-            name: text(&root["name"]),
-            source_path: text(&root["sourcePath"]),
-            language: &self.language,
-            items,
-            problems: &self.scene.problems,
-        };
-        let mut bytes = Vec::new();
-        serde_json::to_writer_pretty(Limited(&mut bytes), &data)?;
+        let bytes = self.scene.model(root, &self.language)?;
         deifinu::bundle::write_new(path, &bytes)?;
         self.status = "Render model exported".into();
         Ok(())
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Model<'a> {
-    schema: &'static str,
-    name: &'a str,
-    source_path: &'a str,
-    language: &'a str,
-    items: Vec<ModelItem<'a>>,
-    problems: &'a [String],
-}
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ModelItem<'a> {
-    address: &'a Address,
-    parent: Option<&'a Address>,
-    name: &'a str,
-    kind: &'a str,
-    bounds: [f64; 4],
-    visible: bool,
-    operable: bool,
-    properties: &'a Value,
 }
 
 fn summary(ui: &mut egui::Ui, doc: &Document) {
@@ -432,20 +393,6 @@ fn summary(ui: &mut egui::Ui, doc: &Document) {
     }
 }
 
-struct Limited<'a>(&'a mut Vec<u8>);
-impl std::io::Write for Limited<'_> {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        if data.len() > 32 * 1024 * 1024 - self.0.len() {
-            return Err(std::io::Error::other("Render model exceeds 32 MiB."));
-        }
-        self.0.extend_from_slice(data);
-        Ok(data.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,7 +432,14 @@ mod tests {
         desk.view.dark = true;
         apply_theme(&ctx, true);
         desk.view.options.show_hidden = true;
-        for tab in [Tab::Summary, Tab::Files, Tab::Issues, Tab::About] {
+        for tab in [
+            Tab::Summary,
+            Tab::Files,
+            Tab::Issues,
+            Tab::About,
+            Tab::Help,
+            Tab::System,
+        ] {
             desk.view.compact = matches!(tab, Tab::Files | Tab::About);
             desk.open_info(tab);
             let input = egui::RawInput {

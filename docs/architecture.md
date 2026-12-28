@@ -15,6 +15,14 @@ The script host checks popup targets against mounted window paths on the same
 device, resolves relative names within the active branch and keeps covered
 workers suspended. Script language changes require one matching bundle culture.
 
+The desktop and CLI share a bounded diagnostic [scene model](../rust/src/render/model.rs).
+The [web comparison](../web/test/nativeScene.ts) exercises the built-in screens
+and scenarios, including placement order, visibility, group-relative geometry,
+operability, selected bindings and localized resources. It does not evaluate
+font rasterization or start project scripts. The native settings file holds a
+theme preference. Support diagnostics contain only the version and local
+platform, editor and optional worker checks.
+
 The native simulator and CLI select tag declarations by the screen device.
 The bounded tag inventory indexes dotted structure members and bracketed array
 indices. Duplicate paths are unavailable. The desktop stores explicit inputs
