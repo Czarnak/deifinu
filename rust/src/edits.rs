@@ -8,6 +8,7 @@ mod lifecycle;
 mod screen;
 mod verify;
 mod yaml;
+pub use check::{file_stem, read as read_source, tia_name};
 pub use screen::scripts::interface_parameters;
 
 use anyhow::Result;

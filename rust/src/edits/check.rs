@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-pub(super) fn tia_name(name: &str) -> Option<&'static str> {
+pub fn tia_name(name: &str) -> Option<&'static str> {
     if name.trim().is_empty() {
         Some("A TIA name must contain a non-whitespace character.")
     } else if name
@@ -18,7 +18,7 @@ pub(super) fn tia_name(name: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) fn file_stem(name: &str) -> Option<&'static str> {
+pub fn file_stem(name: &str) -> Option<&'static str> {
     let stem = name
         .split('.')
         .next()
@@ -44,7 +44,7 @@ pub(super) fn file_stem(name: &str) -> Option<&'static str> {
     tia_name(name)
 }
 
-pub(super) fn read(source: &str) -> Result<Value> {
+pub fn read(source: &str) -> Result<Value> {
     ensure!(
         source.len() <= 32 * 1024 * 1024,
         "SIMATIC SD source exceeds the 32 MiB file limit."

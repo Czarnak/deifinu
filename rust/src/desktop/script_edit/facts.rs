@@ -15,6 +15,7 @@ pub(super) struct Scope<'a> {
     pub screen: Option<&'a Value>,
     pub path: &'a str,
     pub item: &'a str,
+    pub expected: Option<&'a str>,
     pub params: Option<&'a str>,
     pub imports: &'a Value,
 }
@@ -30,8 +31,16 @@ impl<'a> Scope<'a> {
             screen,
             path: screen.map_or("", |s| text(&s["sourcePath"])),
             item,
+            expected: None,
             params: Some(params),
             imports,
+        }
+    }
+
+    pub fn property_script(screen: Option<&'a Value>, item: &'a str, property: &'a str) -> Self {
+        Self {
+            expected: Some(property),
+            ..Self::handler(screen, item, "item, triggerDataSet", &Value::Null)
         }
     }
 
@@ -40,6 +49,7 @@ impl<'a> Scope<'a> {
             screen: None,
             path,
             item: "",
+            expected: None,
             params: None,
             imports: &Value::Null,
         }
@@ -63,6 +73,7 @@ pub(super) struct Target {
     pub detail: String,
     pub path: String,
     pub ambiguous: bool,
+    pub source: Option<String>,
     pub members: BTreeMap<String, String>,
 }
 
@@ -185,6 +196,7 @@ impl Facts {
             if let Some(left) = budget.checked_sub(source.len()) {
                 budget = left;
                 target.members = syntax::exports(source);
+                target.source = Some(source.to_owned());
             } else {
                 facts.clipped = true;
             }

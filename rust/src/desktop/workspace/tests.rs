@@ -464,3 +464,35 @@ fn comparison_snapshot_survives_same_project_save_and_discard_only() -> Result<(
     assert!(desk.workspace.is_none());
     Ok(())
 }
+
+#[test]
+fn display_name_is_recoverable_without_renaming_sources_or_folders() -> Result<()> {
+    let (_dir, root, mut desk) = blank()?;
+    let original = desk.doc.manifest.clone();
+    let edit = |name: &str| json!({"operations":[{"op":"setProjectName","name":name}]});
+    assert!(apply(&mut desk, edit("  ")).is_err());
+    apply(&mut desk, edit("  Łódź • Line 1  "))?;
+    assert_eq!(desk.doc.manifest["name"], "Łódź • Line 1");
+    assert_eq!(
+        desk.project
+            .as_ref()
+            .unwrap()
+            .pending()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["bundle.json"]
+    );
+    desk.history_step(false)?;
+    assert_eq!(desk.doc.manifest, original);
+    desk.history_step(true)?;
+    drop(desk);
+    let mut again = Desk::default();
+    again.open(&root)?;
+    recover(&mut again)?;
+    assert_eq!(again.doc.manifest["name"], "Łódź • Line 1");
+    again.publish(Changes::new(), None)?;
+    assert_eq!(Project::open(&root)?.name(), "Łódź • Line 1");
+    editor::undo(&root)?;
+    assert_eq!(Project::open(&root)?.manifest(), &original);
+    Ok(())
+}

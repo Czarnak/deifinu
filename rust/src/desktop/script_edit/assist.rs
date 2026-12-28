@@ -11,6 +11,7 @@ use std::sync::Arc;
 #[derive(Default, Clone)]
 struct State {
     context: Option<egui::Id>,
+    navigation: navigation::Navigation,
     facts: Arc<Facts>,
     draft: Option<String>,
     analysis: Arc<Analysis>,
@@ -28,7 +29,8 @@ impl State {
         width: f32,
     ) -> Arc<egui::Galley> {
         if self.draft.as_deref() != Some(source) {
-            self.analysis = Arc::new(Analysis::read(source, scope.params));
+            self.navigation.changed();
+            self.analysis = Arc::new(Analysis::check(source, scope, &self.facts));
             self.draft = Some(source.to_owned());
             self.selected = 0;
         }
@@ -79,7 +81,7 @@ fn byte_at(source: &str, index: usize) -> usize {
         .map_or(source.len(), |(i, _)| i)
 }
 
-fn location(source: &str, offset: usize) -> String {
+pub(super) fn location(source: &str, offset: usize) -> String {
     let prefix = &source[..offset];
     let row = 1 + prefix.matches('\n').count();
     let col = 1 + prefix.rsplit('\n').next().unwrap_or("").chars().count();
@@ -89,7 +91,7 @@ fn location(source: &str, offset: usize) -> String {
 fn references(ui: &mut egui::Ui, ctx: &Context<'_>, source: &str) -> Option<Range<usize>> {
     let analysis = ctx.analysis;
     let mut jump = None;
-    if analysis.limited || ctx.facts.clipped {
+    if analysis.limited || ctx.facts.clipped || analysis.review.limited {
         ui.small(
             "Analysis limits reached or references unavailable. Use Check changes for validation.",
         );
@@ -134,6 +136,19 @@ fn references(ui: &mut egui::Ui, ctx: &Context<'_>, source: &str) -> Option<Rang
     jump
 }
 
+pub(super) fn modules(ui: &egui::Ui) -> Vec<String> {
+    let id = ui.make_persistent_id("javascript editor");
+    ui.data_mut(|d| {
+        d.get_temp_mut_or_default::<State>(id)
+            .facts
+            .entries(facts::Kind::Module)
+            .filter(|(_, m)| !m.ambiguous)
+            .take(1000)
+            .map(|(name, _)| name.clone())
+            .collect()
+    })
+}
+
 pub(super) fn code(
     ui: &mut egui::Ui,
     doc: &Document,
@@ -155,6 +170,7 @@ pub(super) fn code(
         scope.path,
         scope.item,
         scope.params,
+        scope.expected,
         scope.imports.to_string(),
     ));
     if state.context != Some(context) {
@@ -174,6 +190,9 @@ pub(super) fn code(
             {
                 state.open = true;
                 state.selected = 0;
+            }
+            if state.navigation.input(input) {
+                state.open = false;
             }
             if state.open {
                 if input.consume_key(Modifiers::NONE, Key::Escape) {
@@ -251,16 +270,32 @@ pub(super) fn code(
                 }
             }
         });
+        state.navigation.toolbar(
+            ui,
+            ctx.analysis.issues.len() + ctx.analysis.review.findings.len(),
+        );
         ui.small(location(source, selection.end));
         if let Some(sig) = ctx.signature(source, selection.end) {
             ui.monospace(sig);
         }
     });
+    if out.response.changed()
+        && selection.is_empty()
+        && source[..selection.end].ends_with('.')
+        && !ctx.choices(source, selection.clone()).is_empty()
+    {
+        state.open = true;
+        state.selected = 0;
+    }
     if state.open {
         let options = ctx.choices(source, selection.clone());
         state.selected = state.selected.min(options.len().saturating_sub(1));
         if options.is_empty() {
-            ui.small("No matching completions here.");
+            if out.response.changed() {
+                state.open = false;
+            } else {
+                ui.small("No matching completions here.");
+            }
         } else {
             let first = state.selected.saturating_sub(3);
             egui::ScrollArea::vertical()
@@ -283,7 +318,30 @@ pub(super) fn code(
             state.open = false;
         }
     }
-    let jump = references(ui, &ctx, source);
+    if let Some((_, entry)) = ctx
+        .analysis
+        .review
+        .help
+        .iter()
+        .find(|(span, _)| span.start <= selection.end && selection.end <= span.end)
+    {
+        ui.small(format!(
+            "{}{} · {}",
+            entry.path, entry.signature, entry.description
+        ));
+    }
+    if let Some(finding) = ctx.analysis.review.findings.first() {
+        let line = location(source, finding.range.start);
+        if ui.link(format!("{line} · {}", finding.message)).clicked() {
+            state.navigation.problems();
+        }
+    }
+    let mut jump = references(ui, &ctx, source);
+    match state.navigation.panel(ui, &ctx, source, &selection) {
+        Some(navigation::Change::Select(span)) => jump = Some(span),
+        Some(navigation::Change::Edit(choice)) => insert = Some(choice),
+        None => {}
+    }
     let select = insert.map(|choice| choice.apply(source)).or(jump);
     if let Some(select) = select {
         let index = |i| CCursor::new(source[..i].chars().count());

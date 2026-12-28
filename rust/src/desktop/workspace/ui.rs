@@ -75,6 +75,7 @@ impl Desk {
             || self.registry_ui.open()
             || self.usages.open()
             || self.live.open()
+            || self.script_drafts.open()
     }
 
     pub(crate) fn set_simulation(&mut self, simulate: bool) {
@@ -125,6 +126,13 @@ impl Desk {
                 self.report(result);
             }
         }
+        if !self.script_drafts.is_empty()
+            && ui
+                .button(format!("Script drafts ({})…", self.script_drafts.count()))
+                .clicked()
+        {
+            self.show_script_drafts(false);
+        }
         if self.dirty() {
             let count = self.draft.history.applied().len();
             ui.strong(if count == 1 {
@@ -140,7 +148,7 @@ impl Desk {
                 self.stop_scripts();
                 self.draft.dialog = Some(Dialog::Discard);
             }
-        } else {
+        } else if self.script_drafts.is_empty() {
             ui.label("No unsaved changes");
         }
     }
@@ -150,6 +158,11 @@ impl Desk {
             if self.edit.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.error = Some("Finish or cancel the open edit before closing Deifinu.".into());
+            } else if !self.script_drafts.is_empty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if !self.workspace_modal() {
+                    self.show_script_drafts(true);
+                }
             } else if self.dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.stop_scripts();
@@ -178,8 +191,12 @@ impl Desk {
             } else if i.consume_key(Modifiers::COMMAND, Key::Z) {
                 Some(false)
             } else {
-                if i.consume_key(Modifiers::COMMAND, Key::S) && self.dirty() {
-                    self.draft.dialog = Some(Dialog::Save);
+                if i.consume_key(Modifiers::COMMAND, Key::S) {
+                    if self.dirty() {
+                        self.draft.dialog = Some(Dialog::Save);
+                    } else if !self.script_drafts.is_empty() {
+                        self.script_drafts.show(false);
+                    }
                 }
                 None
             }
@@ -201,6 +218,7 @@ impl Desk {
             return;
         };
         ui.heading("Review project changes");
+        self.script_drafts.warning(ui);
         ui.label(p.root().display().to_string());
         ui.label("Saving writes all applied edits as one transaction and resets the simulator.");
         egui::ScrollArea::vertical()
@@ -293,7 +311,8 @@ impl Desk {
                 ui.label("The unsaved edits in this copy will be removed. The saved project stays unchanged.");
             }
             Dialog::Discard => {
-                ui.heading("Discard all unsaved edits?");
+                ui.heading("Discard all applied edits?");
+                self.script_drafts.warning(ui);
                 ui.label("This removes the recovery copy and reopens the saved project.");
             }
             Dialog::CloseConflict(reason) => {
