@@ -200,6 +200,7 @@ impl Desk {
                 });
                 if let Some(module) = filter.rows(ui, log, &self.scripts.catalog) {
                     self.scripts.review_source = Some(module);
+                    self.scripts.inventory.active = false;
                     self.scripts.review = true;
                 }
             });
@@ -253,6 +254,8 @@ impl Desk {
         let mut allow = false;
         let mut close = false;
         let running = s.running();
+        let inspect = !s.operating() && self.edit.is_none();
+        let mut target = None;
         let response = egui::Modal::new("script review".into()).show(ctx, |ui| {
             let size = ctx.content_rect().size();
             ui.set_width((size.x - 90.).clamp(320., 820.));
@@ -270,15 +273,20 @@ impl Desk {
             );
             ui.small(format!("{counts}  ·  SHA-256 {}", catalog.digest));
             ui.separator();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui
-                    .selectable_label(s.review_source.is_none(), "Bindings")
+                    .selectable_label(!s.inventory.active && s.review_source.is_none(), "Bindings")
                     .clicked()
                 {
                     s.review_source = None;
+                    s.inventory.active = false;
+                }
+                if ui.selectable_label(s.inventory.active, "API inventory").clicked() {
+                    s.inventory.active = true;
+                    s.review_source = None;
                 }
                 egui::ComboBox::from_id_salt("review sources")
-                    .width(420.)
+                    .width(ui.available_width().clamp(170., 420.))
                     .selected_text(
                         s.review_source
                             .as_deref()
@@ -286,13 +294,17 @@ impl Desk {
                     )
                     .show_ui(ui, |ui| {
                         for path in catalog.modules.keys() {
-                            ui.selectable_value(&mut s.review_source, Some(path.clone()), path);
+                            if ui.selectable_value(&mut s.review_source, Some(path.clone()), path).clicked() {
+                                s.inventory.active = false;
+                            }
                         }
                     });
             });
             let controls = if running { 300. } else if s.nonmodal { 390. } else { 350. };
             let height = (size.y - controls).clamp(90., 480.);
-            if let Some(source) = s
+            if s.inventory.active {
+                target = s.inventory.show(ui, height, catalog, &self.doc.screens, self.project.as_ref().map(Project::root).or(self.bundle_root.as_deref()), inspect);
+            } else if let Some(source) = s
                 .review_source
                 .as_ref()
                 .and_then(|path| catalog.modules.get(path))
@@ -349,7 +361,20 @@ impl Desk {
                 }
             });
         });
-        if allow {
+        if let Some(binding) = target
+            .and_then(|i| catalog.bindings.get(i))
+            .filter(|_| inspect)
+        {
+            let screen = binding.screen;
+            let address = binding.address(&vec![]);
+            self.scripts.review = false;
+            self.scripts.nonmodal = false;
+            self.scripts.schedule = Default::default();
+            if screen != self.screen {
+                self.switch_screen(screen);
+            }
+            self.select_address(address);
+        } else if allow {
             if let Err(e) = self.allow_scripts() {
                 self.script_failure(e);
             }

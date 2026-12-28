@@ -14,6 +14,7 @@ mod facts;
 mod lexical;
 mod modules;
 mod navigation;
+mod profiles;
 mod syntax;
 
 use assist::code;
@@ -412,7 +413,13 @@ fn event_exports(doc: &Document, screen: &Value, params: &str) -> Vec<String> {
         .collect()
 }
 
-fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Option<&Value>) {
+fn event_fields(
+    ui: &mut egui::Ui,
+    op: &mut Value,
+    doc: &Document,
+    screen: Option<&Value>,
+    drafts: &script_drafts::Drafts,
+) {
     section(ui, "Event action");
     let event = text(&op["event"]).to_owned();
     let item_name = text(&op["item"]).to_owned();
@@ -464,7 +471,8 @@ fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Optio
                 doc,
                 &mut action["script"],
                 &format!("Handler body for {event}({params})"),
-                Scope::handler(screen, &item_name, &params, &imports),
+                Scope::handler(screen, &item_name, &params, &imports)
+                    .with_drafts(drafts.module_paths()),
             );
             let candidates = assist::modules(ui);
             ui.collapsing("Add module imports", |ui| {
@@ -567,13 +575,19 @@ fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Optio
     }
 }
 
-pub(super) fn fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Option<&Value>) {
+pub(super) fn fields(
+    ui: &mut egui::Ui,
+    op: &mut Value,
+    doc: &Document,
+    screen: Option<&Value>,
+    drafts: &script_drafts::Drafts,
+) {
     if let Some(item) = op["item"].as_str() {
         let field = op["event"].as_str().unwrap_or(text(&op["property"]));
         ui.strong(format!("{item} · {field}"));
     }
     match text(&op["op"]) {
-        "setEvent" => event_fields(ui, op, doc, screen),
+        "setEvent" => event_fields(ui, op, doc, screen, drafts),
         "setPropertyScript" => {
             section(ui, "Property script");
             let item = text(&op["item"]).to_owned();
@@ -591,7 +605,7 @@ pub(super) fn fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: 
                         _ => "a property value",
                     }
                 ),
-                Scope::property_script(screen, &item, &property),
+                Scope::property_script(screen, &item, &property).with_drafts(drafts.module_paths()),
             );
         }
         "bindTag" | "setItemBinding" => bindings::fields(ui, op, doc, screen),
@@ -614,7 +628,7 @@ pub(super) fn fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: 
                 doc,
                 &mut op["source"],
                 "JavaScript module source",
-                Scope::module(&path),
+                Scope::module(&path).with_drafts(drafts.module_paths()),
             );
         }
         _ => {}
@@ -736,7 +750,7 @@ mod tests {
                     json!({"op":"setEvent","item":"Box","event":"Tapped"}),
                 ].into_iter().enumerate() {
                     let mut input = json!({"operations":[op]}).to_string();
-                    ui.push_id(idx,|ui|assert!(!form::form(ui,&mut input,"en-US",&doc,None)));
+                    ui.push_id(idx,|ui|assert!(!form::form(ui,&mut input,"en-US",&doc,None, &Default::default())));
                 }
             });
         });

@@ -18,6 +18,7 @@ pub(super) struct Scope<'a> {
     pub expected: Option<&'a str>,
     pub params: Option<&'a str>,
     pub imports: &'a Value,
+    pub drafts: Vec<&'a str>,
 }
 
 impl<'a> Scope<'a> {
@@ -34,6 +35,7 @@ impl<'a> Scope<'a> {
             expected: None,
             params: Some(params),
             imports,
+            drafts: vec![],
         }
     }
 
@@ -52,7 +54,13 @@ impl<'a> Scope<'a> {
             expected: None,
             params: None,
             imports: &Value::Null,
+            drafts: vec![],
         }
+    }
+
+    pub fn with_drafts(mut self, paths: impl Iterator<Item = &'a str>) -> Self {
+        self.drafts = paths.collect();
+        self
     }
 
     pub fn property(&self) -> bool {
@@ -73,6 +81,7 @@ pub(super) struct Target {
     pub detail: String,
     pub path: String,
     pub ambiguous: bool,
+    pub pending: bool,
     pub source: Option<String>,
     pub members: BTreeMap<String, String>,
 }
@@ -108,6 +117,35 @@ impl Facts {
         target.path = path.into();
         target.detail = detail.into();
         Some(target)
+    }
+
+    // Check only applied, device-scoped sources. A pending draft supplies
+    // a path for an advisory, never replacement symbols or executable code.
+    fn mark_pending(&mut self, drafts: &[&str]) {
+        let Some(modules) = self.symbols.get_mut(&Kind::Module) else {
+            return;
+        };
+        let mut parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut todo = vec![];
+        for (name, target) in modules.iter().filter(|(_, t)| !t.ambiguous) {
+            if drafts.contains(&target.path.as_str()) {
+                todo.push(name.clone());
+            }
+            if let Some(source) = &target.source {
+                for dependency in syntax::aliases(source).into_values() {
+                    parents.entry(dependency).or_default().push(name.clone());
+                }
+            }
+        }
+        while let Some(name) = todo.pop() {
+            if let Some(target) = modules.get_mut(&name)
+                && !target.pending
+                && !target.ambiguous
+            {
+                target.pending = true;
+                todo.extend(parents.remove(&name).unwrap_or_default());
+            }
+        }
     }
 
     pub fn read(doc: &Document, scope: &Scope<'_>) -> Self {
@@ -202,6 +240,9 @@ impl Facts {
             }
         }
 
+        if !scope.drafts.is_empty() {
+            facts.mark_pending(&scope.drafts);
+        }
         if scope.params.is_some() {
             let module = if scope.property() {
                 "VirtualTriggerModule"

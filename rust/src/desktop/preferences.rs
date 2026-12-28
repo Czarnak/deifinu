@@ -1,9 +1,9 @@
-//! Remember only the theme. Keep projects, input values, script approvals,
+//! Local theme and script advice settings. Keep projects, input values, script approvals,
 //! window titles and other egui state out of the user's preferences.
 use super::*;
 use std::io::{Read, Write};
 
-fn settings() -> Result<PathBuf> {
+pub(super) fn settings() -> Result<PathBuf> {
     let get = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)
@@ -40,6 +40,17 @@ fn read(path: &Path) -> Option<bool> {
 }
 
 fn save(path: &Path, dark: Option<bool>) -> Result<()> {
+    write(
+        path,
+        match dark {
+            Some(true) => b"dark",
+            Some(false) => b"light",
+            None => b"system",
+        },
+    )
+}
+
+pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let folder = path.parent().context("No settings directory.")?;
     std::fs::create_dir_all(folder)?;
     anyhow::ensure!(
@@ -47,14 +58,13 @@ fn save(path: &Path, dark: Option<bool>) -> Result<()> {
         "Unexpected settings directory."
     );
     if path.try_exists()? {
-        anyhow::ensure!(path.symlink_metadata()?.is_file(), "Unexpected theme file.");
+        anyhow::ensure!(
+            path.symlink_metadata()?.is_file(),
+            "Unexpected settings file."
+        );
     }
     let mut next = tempfile::NamedTempFile::new_in(folder)?;
-    next.write_all(match dark {
-        Some(true) => b"dark",
-        Some(false) => b"light",
-        None => b"system",
-    })?;
+    next.write_all(bytes)?;
     next.persist(path)?;
     Ok(())
 }

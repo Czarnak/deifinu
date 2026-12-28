@@ -22,8 +22,12 @@ The desktop and CLI share a bounded diagnostic [scene model](../rust/src/render/
 The [web comparison](../web/test/nativeScene.ts) exercises the built-in screens
 and scenarios, including placement order, visibility, group-relative geometry,
 operability, selected bindings and localized resources. It does not evaluate
-font rasterization or start project scripts. The native settings file holds a
-theme preference. Support diagnostics contain only the version and local
+font rasterization or start project scripts. Local settings can hold the theme
+and an explicitly saved script advice profile. The [rule catalogue](../rust/src/desktop/script_edit/rules.json)
+is checked against the web reference. Filtering never suppresses syntax
+errors or mandatory project validation. The editor follows supported
+same-device imports to identify unapplied dependencies. Only applied module
+sources contribute to completion and signature lookup. Support diagnostics contain only the version and local
 platform, editor and optional worker checks.
 
 The [reference overlay](../rust/src/desktop/reference.rs) uses a separate
@@ -174,6 +178,12 @@ ambiguous owners and limits imports to in-memory modules from the same device.
 The review dialog shows the source and a SHA-256 fingerprint. The desktop recomputes
 the fingerprint before starting a run. It stores no standing permission. The digest
 detects changes to the reviewed catalog and provides no evidence of authorship.
+
+A separate [API inventory](../rust/src/desktop/scripts/inventory.rs) scans
+the reviewed source snapshot without starting a script worker. It resolves
+known lexical aliases and reports module initialization and function usage.
+Input and traversal limits keep the scan bounded. Links are available only in
+Inspect. The export excludes script bodies and user-defined names.
 
 Each top-level screen runs in a disposable desktop child process. The child receives
 bounded frames over anonymous pipes. It has a cleared environment, no project handle

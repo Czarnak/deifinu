@@ -29,6 +29,7 @@ pub fn form(
     language: &str,
     doc: &Document,
     mut table: Option<&mut TagTable>,
+    drafts: &script_drafts::Drafts,
 ) -> bool {
     if let Some(table) = table.as_mut() {
         table.conflict = false;
@@ -75,7 +76,7 @@ pub fn form(
             .screens
             .iter()
             .find(|s| s["sourcePath"] == original["screen"]);
-        script_edit::fields(ui, op, doc, screen);
+        script_edit::fields(ui, op, doc, screen, drafts);
     } else if op["op"] == "duplicateSeries" {
         arrange::series::form(ui, op);
     } else if op["op"] == "addItem" {

@@ -396,13 +396,15 @@ impl Navigation {
                             ui.small(entry.description);
                         }
                         Tool::Problems=>{
-                            if review.findings.is_empty() && ctx.analysis.issues.is_empty(){ui.small("No findings from these checks. Check changes validates the full operation.");}
+                            let findings = profiles::Settings::session(ui).visible(review);
+                            if findings.is_empty() && ctx.analysis.issues.is_empty(){ui.small("No findings match these settings. Check changes validates the full operation.");}
                             for (span,message) in &ctx.analysis.issues{
                                 if ui.link(format!("{} · {message}",assist::location(source,span.start))).clicked(){jump=Some(span.clone());}
                             }
-                            for finding in &review.findings{
+                            for finding in findings{
                                 let location=assist::location(source,finding.range.start);
                                 if ui.link(format!("{} · {location} · {}",finding.rule,finding.message)).clicked(){jump=Some(finding.range.clone());}
+                                ui.push_id((finding.rule, finding.range.start), |ui| profiles::explain(ui, finding.rule));
                                 if let Some(fix)=&finding.replacement
                                     && ui.small_button(if finding.range.is_empty(){format!("Insert {fix}")}else{format!("Replace with {fix}")}).clicked(){
                                     edit=Some(Choice::new(finding.range.clone(),fix,""));

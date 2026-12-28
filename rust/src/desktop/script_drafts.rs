@@ -286,6 +286,15 @@ fn destination(request: &Value) -> String {
 }
 
 impl Drafts {
+    pub(super) fn module_paths(&self) -> impl Iterator<Item = &str> {
+        self.entries
+            .iter()
+            .filter_map(|edit| match &edit.script.as_ref()?.target {
+                Target::Module(path) => Some(path.as_str()),
+                _ => None,
+            })
+    }
+
     pub(super) fn guard_module_actions(&self, request: &Value) -> Result<()> {
         ensure!(
             self.is_empty()

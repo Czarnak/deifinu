@@ -533,6 +533,7 @@ impl Desk {
                         &self.language,
                         &self.doc,
                         edit.table.as_mut(),
+                        &self.script_drafts,
                     ) {
                         edit.preview = None;
                     }

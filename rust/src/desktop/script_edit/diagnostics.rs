@@ -7,6 +7,8 @@ use super::{
 };
 use std::ops::Range;
 use tree_sitter::Node;
+mod advice;
+mod variables;
 
 pub(super) struct Finding {
     pub rule: &'static str,
@@ -17,6 +19,7 @@ pub(super) struct Finding {
 #[derive(Default)]
 pub(super) struct Review {
     pub findings: Vec<Finding>,
+    pub advisories: Vec<Finding>,
     pub help: Vec<(Range<usize>, &'static api::Entry)>,
     pub limited: bool,
 }
@@ -123,6 +126,21 @@ fn falls_through(node: Node<'_>, depth: usize) -> Option<bool> {
 }
 
 impl Checker<'_> {
+    fn advise(&mut self, rule: &'static str, range: Span, message: impl Into<String>) {
+        if self.out.advisories.len() >= 100 {
+            self.out.limited = true;
+            return;
+        }
+        if !range.is_empty() {
+            self.out.advisories.push(Finding {
+                rule,
+                range,
+                message: message.into(),
+                replacement: None,
+            });
+        }
+    }
+
     fn span(&self, n: Node<'_>) -> Span {
         let pos = |x: usize| x.clamp(self.visible.start, self.visible.end) - self.visible.start;
         pos(n.start_byte())..pos(n.end_byte())
@@ -135,6 +153,9 @@ impl Checker<'_> {
                 return;
             }
             if let Some(target) = self.facts.find(r.kind, &r.name) {
+                if target.pending && !target.ambiguous {
+                    self.advise("project.draft",r.range.clone(),"An imported module or one of its dependencies has an unapplied draft. This check uses the applied source.");
+                }
                 if target.ambiguous {
                     self.out.add(
                         "project.uncertain",
@@ -255,6 +276,14 @@ impl Checker<'_> {
             None => self.facts.aliases.get(raw),
         };
         if let Some(module) = module {
+            if self.scope.params.is_some()
+                && self
+                    .facts
+                    .find(Kind::Module, module)
+                    .is_some_and(|t| t.pending && !t.ambiguous)
+            {
+                self.advise("project.draft",self.span(object),"This module or a dependency has an unapplied draft. Only applied code is available.");
+            }
             if let Some(target) = self
                 .facts
                 .find(Kind::Module, module)
@@ -567,6 +596,9 @@ pub(super) fn review(
     check.references();
     if !root.has_error() {
         check.visit(root, 0, false);
+        check.variables(root);
+        check.advice(root, 0);
+        check.feedback(root);
         if scope.property()
             && let Some(body) = root
                 .named_child(0)

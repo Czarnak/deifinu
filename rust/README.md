@@ -145,6 +145,18 @@ known scalar tag reads and shows the active argument in a call. Review
 suggested return fixes in the draft. It cannot infer arbitrary dynamic
 names, runtime types or all paths.
 
+Open **Checks** to choose Essential, Recommended or Strict script advice.
+Filter by severity or category. Expand a rule to compare examples. Individual
+rule choices override the profile. **Restore defaults** resets the session.
+Choose **Save settings** to remember choices locally. Syntax errors and
+mandatory project checks remain active under every profile.
+
+The editor warns about recognized trigger feedback, repeated tag reads,
+non-waiting writes and unsupported host calls. It flags known imports with
+unapplied module drafts. Suggestions use the applied sources. Some checks
+require a complete declaration or a literal name. Use the web editor for
+full TypeScript inference.
+
 Choose **Keep for later** on an event, property script or global module.
 **Project → Script drafts** reopens, reviews or discards unapplied drafts.
 They remain in memory and block closing or replacing the project. They are
@@ -349,8 +361,9 @@ zoom at the pointer. Hold Space and drag to pan. **Fit** recenters the whole
 screen and **100%** shows its design size.
 
 **View → Theme** follows the system unless you choose Light or Dark.
-The native preview remembers just that preference in `Deifinu/native-theme`
-in your user settings folder. **View → Offline help…** searches this guide.
+The native preview stores the theme in `Deifinu/native-theme` and explicitly
+saved script preferences in `Deifinu/native-checks.json` in your user settings
+folder. Neither file contains project names, scripts or approvals. **View → Offline help…** searches this guide.
 **System check** shows the local platform, editor and optional worker checks.
 Choose **Copy diagnostics** to copy those checks and the version as JSON.
 **View → About & licenses…** displays the app license. Choose **Dependency
@@ -444,6 +457,14 @@ Filter **Trace** and **Problems** by severity or search for a message, placement
 function or module. Select the handler to review its code. Trace keeps the last
 2,000 messages in order. Problems groups repeated reports from the same source
 and keeps up to 2,000 groups.
+
+To inspect script usage without running a handler, choose **Scripts → API
+inventory**. Review counts by module and function, including initialization
+code. In Inspect, follow an available binding link to its object. Choose
+**Export API inventory…** to save a JSON summary outside the open project.
+The report omits source text and private project names. Computed calls can
+be missed. Large or unsupported modules may be skipped. Review warnings
+before interpreting counts.
 
 Supported scripts can read and write simulated tags, update selected item
 properties, raise declared faceplate events, navigate and schedule callbacks.

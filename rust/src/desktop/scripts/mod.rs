@@ -5,6 +5,7 @@ mod diagnostics;
 pub(crate) use catalog::device;
 mod engine;
 mod interface;
+mod inventory;
 mod local_inputs;
 mod operator;
 mod placements;
@@ -40,6 +41,7 @@ pub(super) struct Scripts {
     catalog: Catalog,
     review: bool,
     review_source: Option<String>,
+    inventory: inventory::Panel,
     active: Option<Session>,
     pub(super) preview: Option<Value>,
     pub(super) overlays: Overlays,
