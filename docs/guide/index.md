@@ -114,14 +114,25 @@ and keeps up to 2,000 groups.
 In the script example, choose **Switch display** in the lower left window. The
 window to its right should show **Details ready**. Try the two **Toggle bit**
 buttons and compare their independent counts in **Trace**. Choose **Open details**
-and drag the title bar. The screen underneath pauses. Close the popup to resume
+and drag the title bar. By default the screen underneath pauses. Close the popup to resume
 where you left off. If a script hides the close button, **Inspect** still stops
 all scripts and returns to the underlying screen. Within a popup, a script can
 use `~` to change the popup screen or `//` to change the underlying root.
 If a handler opened several popups at the same parent, use **Popup** to
-switch between them. Only the foreground popup runs handlers and timers.
-A close waits for pending changes.
+switch between them. A close waits for pending changes.
 **Tags → System tags** shows the language and its Windows ID.
+
+To work with several windows, select **Allow switching between open popups
+and the main screen** when reviewing a run. Click an exposed area once to
+activate that window or choose it from the list. Click again to use a control.
+To keep simulated values changing behind a popup, also select **Run timers
+and triggers on inactive screens**. Background scripts can change simulated
+tags and their own controls. Only the active screen can navigate, move focus,
+change language or request login. Both options start off.
+
+Scripts can move a named group and read complete device structures. Changing
+a copy of a structure has no effect on the simulator. Write a supported
+scalar member to update its value and notify handlers watching the structure.
 
 In **Inspect**, click a nested control or expand its window in **Objects**.
 Follow the links in the inspector to select a parent. **Open owning screen**

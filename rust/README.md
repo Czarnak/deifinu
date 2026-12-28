@@ -5,6 +5,9 @@ The Rust workspace builds a native desktop app (`deifinu`) and a command-line to
 renderer. The desktop uses egui and opens the synthetic example on first launch.
 The current Windows release and Deifinu Web remain available during the migration.
 
+See the [desktop parity checklist](PARITY.md) for what the offline checks cover,
+remaining differences and the tests that require TIA Portal.
+
 ## Build and launch
 
 Install current stable Rust with Cargo (edition 2024), a C compiler and a linker.
@@ -419,13 +422,21 @@ in-memory module loader. The project API has no access to the filesystem,
 network, PLC or TIA. These limits reduce risk but do not make unknown code safe.
 See the [isolation details](../docs/architecture.md#native-rust-migration).
 
+A script can read a complete device structure as a detached snapshot. Editing
+that copy cannot change the tag. Write individual supported scalar members
+instead. A changed leaf also notifies handlers watching its parent structures.
+Whole arrays, incomplete structures and whole-record writes are unavailable.
+A named, unprotected group can expose properties even when the export gives
+it no bounding box. Moving the group moves its contents. A structural group
+cannot receive focus.
+
 ### Navigation and event behavior
 
 A popup can use the path of an operable mounted window in the calling scene.
 Relative paths are resolved at that placement. Within a popup, `ChangeScreen`
 with `~`, `~/` or `.` replaces its content. An empty path or `//` targets the
 underlying root. The new backdrop appears while the popup is open. The root
-handles unloading when it resumes. Only the top popup processes events and
+handles unloading when it resumes. By default only the top popup processes events and
 timers. A close waits for pending effects. Programmatic focus changes dispatch
 activation and deactivation events. Canceling a touch releases the control
 without a tap. Keyboard events use the modifiers held at release.
@@ -434,8 +445,20 @@ A handler can request several compatible popup operations. The simulator
 checks up to 64 requests in order and permits at most four open popups.
 Use the **Popup** list to switch between siblings opened together by that
 handler at the same parent. A path can close or toggle a sibling. Each
-placement keeps its own state. The covered sessions remain suspended.
+placement keeps its own state.
 Mixed requests that would change the caller partway through may be refused.
+
+For a run with several interactive windows, select **Allow switching between
+open popups and the main screen** in the script review. Select a window from
+the list or click its exposed area to activate it. The first click activates
+the window. Click again to use a control. By default, scripts on inactive
+screens pause. Watched values are checked again on activation.
+
+Optionally select **Run timers and triggers on inactive screens** before
+starting that run. Scripts still run one call at a time. An inactive screen
+can change shared simulated tags and its own items. Navigation, focus changes,
+language changes and login requests require the active screen. **Inspect**
+stops the entire run.
 
 The renderer applies opacity to complete groups, windows and faceplates.
 Compiled faceplate list references use their own definition. Contested
@@ -594,9 +617,9 @@ with a disposable project.
   faceplate input is limited to supported direct private fields. Structured
   assignments are available only for verified member trees in the editor. Fonts depend on the machine. Check results in the target Runtime
   before deployment.
-- Script simulation supports a subset of Unified. Up to four modal popups
-  can open above the original screen. Only the top screen runs handlers and
-  timers. Arbitrary cross-popup targeting and concurrent non-modal popups remain unsupported.
+- Script simulation supports a subset of Unified. Up to four popups
+  can open above the original screen. Popup switching and inactive timers
+  require separate opt-ins. Arbitrary cross-popup targeting is unavailable.
   Only verified same-device window targets, declared faceplate
   events and supported property writes are available. Promises must settle
   during the current turn.

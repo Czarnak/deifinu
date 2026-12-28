@@ -108,7 +108,18 @@ impl Desk {
         {
             s.login = Some((s.user.clone(), s.roles.join(", ")));
         }
-        if let Some((_, popup)) = &s.popup {
+        if s.nonmodal && !s.parents.is_empty() {
+            let selected = s.surface_selector(ui);
+            let close = s.popup.as_ref().is_some_and(|(_, p)| !p.hide_close)
+                && ui
+                    .add_enabled(s.navigation.is_empty(), egui::Button::new("Close popup"))
+                    .clicked();
+            if close {
+                self.close_popup();
+            } else if let Some(path) = selected {
+                self.activate_surface(&path);
+            }
+        } else if let Some((_, popup)) = &s.popup {
             let ready = s.navigation.is_empty();
             let title = if popup.title.is_empty() {
                 &popup.name
@@ -279,7 +290,8 @@ impl Desk {
                         }
                     });
             });
-            let height = (size.y - 300.).clamp(100., 480.);
+            let controls = if running { 300. } else if s.nonmodal { 390. } else { 350. };
+            let height = (size.y - controls).clamp(90., 480.);
             if let Some(source) = s
                 .review_source
                 .as_ref()
@@ -315,6 +327,19 @@ impl Desk {
                     });
             }
             ui.separator();
+            if !running {
+                ui.checkbox(&mut s.nonmodal, "Allow switching between open popups and the main screen");
+                if s.nonmodal {
+                    ui.checkbox(&mut s.schedule.enabled, "Run timers and triggers on inactive screens");
+                } else {
+                    s.schedule.enabled = false;
+                }
+                if s.schedule.enabled {
+                    ui.small("One call at a time. Background scripts may write simulated tags and their own controls. Navigation, focus, language and login require the active screen.");
+                } else {
+                    ui.small("Click an exposed area to activate it. Inactive scripts and timers pause until activation.");
+                }
+            }
             ui.horizontal(|ui| {
                 close = ui
                     .button(if running { "Close" } else { "Keep Inspect" })
@@ -330,6 +355,10 @@ impl Desk {
             }
         } else if close || response.should_close() {
             self.scripts.review = false;
+            if !running {
+                self.scripts.nonmodal = false;
+                self.scripts.schedule = Default::default();
+            }
         }
     }
 

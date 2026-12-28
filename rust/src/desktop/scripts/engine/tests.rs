@@ -13,6 +13,10 @@ fn call(source: &str) -> Call {
         item: "Button".into(),
         tags: BTreeMap::from([("Count".into(), json!(2)), ("Enabled".into(), json!(true))]),
         items: BTreeMap::from([("Button".into(), json!({"Width":42}))]),
+        writable: BTreeMap::from([(
+            "Button".into(),
+            super::super::scope::writable_fields("HmiButton"),
+        )]),
         ..Call::default()
     }
 }
@@ -371,7 +375,15 @@ fn faceplate_records_are_read_only_and_declared_unresolved_is_distinct_from_unkn
 #[test]
 fn marker_readback_and_trace_severity_cross_the_bridge_as_typed_values() -> Result<()> {
     use super::super::protocol::Severity;
-    let report = Engine::new()?.invoke(call(r#"
+    let line = |source: &str| {
+        let mut input = call(source);
+        input.writable.insert(
+            "Button".into(),
+            super::super::scope::writable_fields("HmiLine"),
+        );
+        input
+    };
+    let report = Engine::new()?.invoke(line(r#"
         export function Run(item) {
             item.StartType = "HmiLineEnd.ReversedArrow";
             item.EndType = "empty-circle";
@@ -401,7 +413,7 @@ fn marker_readback_and_trace_severity_cross_the_bridge_as_typed_values() -> Resu
         "HMIRuntime.Trace('bad', 5);",
     ] {
         let source = format!("export function Run(item) {{ {body} }}");
-        assert!(Engine::new()?.invoke(call(&source)).is_err());
+        assert!(Engine::new()?.invoke(line(&source)).is_err());
     }
     Ok(())
 }

@@ -1,8 +1,14 @@
-//! A modal popup suspends its caller. No suspended worker has a pending
-//! request. Run-wide failure and timeout limits follow the active surface.
+//! Only one root or popup receives input and worker time at once. In
+//! nonmodal mode users can activate any open surface, without expanding
+//! script navigation authority or the run-wide failure and timeout budgets.
 use super::*;
 mod batch;
+mod interaction;
+mod schedule;
 pub(super) use batch::Batch;
+pub(super) use interaction::BackdropState;
+use interaction::SurfaceHit;
+pub(super) use schedule::Schedule;
 
 const MAX_POPUPS: usize = 4;
 const BAR: f32 = 26.;
@@ -24,6 +30,32 @@ pub(super) struct Parent {
     inspected: Option<Address>,
     focused: Option<Address>,
     zoom: Option<f32>,
+}
+
+impl Session {
+    fn sync_failures(&mut self, root: usize) {
+        if self.failures.is_empty() {
+            return;
+        }
+        // A popup can revisit the same screen. Don't resurrect a handler
+        // disabled while running there under a different popup name.
+        let failed = self
+            .instances
+            .iter()
+            .filter_map(|(&i, slot)| {
+                if self.disabled.contains(&i) {
+                    return None;
+                }
+                self.failures
+                    .get(&(root, slot.index))
+                    .is_some_and(|routes| routes.contains(&slot.window))
+                    .then_some(i)
+            })
+            .collect::<Vec<_>>();
+        for i in failed {
+            self.disable(root, i);
+        }
+    }
 }
 
 impl Parent {
@@ -75,7 +107,11 @@ impl Scripts {
     // The active popup can navigate the main display without taking over
     // its suspended worker. Unload the old root when its turn resumes.
     pub(super) fn redirect_root(&mut self, next: Transition) -> Result<()> {
-        let root = self.parents.first_mut().context("No suspended root")?;
+        let root = self
+            .parents
+            .iter_mut()
+            .find(|p| p.popup.is_none())
+            .context("No suspended root")?;
         if root.target() != next.target {
             root.texture = None;
             root.redirect = Some(next);
@@ -217,7 +253,7 @@ impl Desk {
             session: caller,
             preview: self.scripts.preview.take(),
             overlays: std::mem::take(&mut self.scripts.overlays),
-            texture: self.texture.take(),
+            texture: self.texture.take().filter(|_| !self.scripts.has_capture()),
             tags: self.tags.clone(),
             language: self.language.clone(),
             user: self.scripts.user.clone(),
@@ -241,6 +277,7 @@ impl Desk {
             depth <= MAX_DEPTH && s.pending.is_none() && s.leaving.is_none(),
             "Popup cannot interrupt a transition or exceed the trigger limit"
         );
+        let zoom = self.zoom;
         let parent = self.suspend_surface(s);
         self.scripts.parents.push(parent);
         self.scripts.popup_sequence = popup.group;
@@ -254,7 +291,11 @@ impl Desk {
                 window: None,
                 depth,
             },
-        )
+        )?;
+        if self.scripts.nonmodal {
+            self.zoom = zoom;
+        }
+        Ok(())
     }
 
     pub(crate) fn close_popup(&mut self) {
@@ -266,7 +307,7 @@ impl Desk {
         }
         let next = Transition::resume(*target, 1);
         if let Some(mut s) = self.scripts.active.take() {
-            if s.leaving.is_some() || s.pending.is_some() {
+            if s.leaving.is_some() || s.pending.is_some() || self.scripts.schedule.pending() {
                 // Don't tear down a pending worker or supersede Unloaded.
                 s.dismiss = s.leaving.is_none();
                 self.scripts.active = Some(s);
@@ -297,6 +338,7 @@ impl Desk {
         {
             *from = previous.target();
         }
+        let zoom = self.zoom;
         self.switch_screen(parent.screen);
         self.scripts.preview = parent.preview;
         self.scripts.overlays = parent.overlays;
@@ -304,48 +346,40 @@ impl Desk {
         self.scripts.request_focus = self.scripts.focused.is_some();
         self.selected = parent.selected;
         self.inspected = parent.inspected;
-        self.zoom = parent.zoom;
+        self.zoom = if self.scripts.nonmodal {
+            zoom
+        } else {
+            parent.zoom
+        };
         let child = std::mem::replace(s, parent.session);
         s.failures = child.failures;
         s.interruptions = child.interruptions;
         s.scene_revision = None;
         s.next_depth = depth;
-        // A popup can revisit the same screen. Don't resurrect a handler
-        // disabled while running there under a different popup name.
-        let failed = s
-            .instances
-            .iter()
-            .filter_map(|(&i, slot)| {
-                s.failures
-                    .get(&(self.screen, slot.index))
-                    .is_some_and(|routes| routes.contains(&slot.window))
-                    .then_some(i)
-            })
-            .collect::<Vec<_>>();
-        for i in failed {
-            s.disable(self.screen, i);
-        }
+        s.sync_failures(self.screen);
         if let Some(mut next) = parent.redirect {
             next.depth = next.depth.max(depth);
             self.sync_windows(s)?;
             return self.leave_screen(s, next);
         }
-        let watched = s
-            .watched
-            .values()
-            .flatten()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        for name in watched {
-            let changed = match name.as_str() {
-                "@CurrentLanguage" => self.language != parent.language,
-                "@UserName" => {
-                    self.scripts.user != parent.user || self.scripts.roles != parent.roles
+        if !self.scripts.schedule.enabled {
+            let watched = s
+                .watched
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            for name in watched {
+                let changed = match name.as_str() {
+                    "@CurrentLanguage" => self.language != parent.language,
+                    "@UserName" => {
+                        self.scripts.user != parent.user || self.scripts.roles != parent.roles
+                    }
+                    _ => s.records.changed(&name, &parent.tags, &self.tags),
+                };
+                if changed {
+                    s.changed(&name, depth, None)?;
                 }
-                _ => self.tags.get(&name) != parent.tags.get(&name),
-            };
-            if changed {
-                s.changed(&name, depth, None)?;
             }
         }
         if let Some(address) = parent.resume_focus {
@@ -357,6 +391,7 @@ impl Desk {
 
 impl Desk {
     pub(crate) fn prepare_backdrops(&mut self, ctx: &egui::Context) -> Result<()> {
+        self.refresh_backdrops();
         for i in 0..self.scripts.parents.len() {
             let parent = &self.scripts.parents[i];
             if parent.texture.is_some() {
@@ -366,8 +401,16 @@ impl Desk {
             // the caller's first frame has been uploaded.
             let simulation = Simulation {
                 document: &self.doc,
-                tags: &parent.tags,
-                language: &parent.language,
+                tags: if self.scripts.nonmodal {
+                    &self.tags
+                } else {
+                    &parent.tags
+                },
+                language: if self.scripts.nonmodal {
+                    &self.language
+                } else {
+                    &parent.language
+                },
                 alternate: false,
                 wireframe: self.wireframe,
             };
@@ -418,34 +461,24 @@ impl Scripts {
         area: egui::Rect,
         size: egui::Vec2,
         scale: f32,
-    ) -> (egui::Rect, bool) {
-        let Some((_, popup)) = &mut self.popup else {
-            return (egui::Rect::from_center_size(area.center(), size), false);
-        };
-        let mut origin = area.min;
-        for parent in &mut self.parents {
-            let Some(texture) = &parent.texture else {
-                continue;
-            };
-            let extent = texture.size_vec2() * scale;
-            let frame = if let Some((_, p)) = &mut parent.popup {
-                shell(ui, p, area, origin, extent, scale, false).0
-            } else {
-                egui::Rect::from_center_size(area.center(), extent)
-            };
-            if parent.popup.is_none() {
-                origin = frame.min;
+    ) -> (egui::Rect, bool, SurfaceHit) {
+        let mut hit = SurfaceHit::default();
+        if self.popup.is_some() {
+            let origin = self.paint_inactive(ui, area, area.min, scale, &mut hit);
+            let (_, popup) = self.popup.as_mut().unwrap();
+            let (frame, close) = shell(ui, popup, area, origin, size, scale, true);
+            let outer = egui::Rect::from_min_max(frame.min - vec2(0., popup.header()), frame.max);
+            if ui.input(|i| i.pointer.interact_pos().is_some_and(|p| outer.contains(p))) {
+                hit = SurfaceHit::default();
             }
-            ui.painter().image(
-                texture.id(),
-                frame,
-                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
-                Color::WHITE,
-            );
-            ui.painter()
-                .rect_filled(frame, 0., Color::from_black_alpha(65));
+            (frame, close, hit)
+        } else {
+            (
+                egui::Rect::from_center_size(area.center(), size),
+                false,
+                hit,
+            )
         }
-        shell(ui, popup, area, origin, size, scale, true)
     }
 }
 
@@ -471,7 +504,7 @@ fn shell(
     ui.painter().rect_filled(bar, 0., NAVY);
     ui.painter()
         .rect_stroke(frame, 0., (1., NAVY), egui::StrokeKind::Outside);
-    let id = ui.id().with(("popup", popup.path()));
+    let id = ui.id().with(("popup", popup.group, popup.path()));
     let mut close = false;
     if !popup.hide_close && size.x >= BAR {
         bar.max.x -= BAR;

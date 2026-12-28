@@ -12,8 +12,8 @@ All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 Native rendering records the subtree range of each placement in paint order.
 A translucent container composites its complete subtree before applying opacity.
 The script host checks popup targets against mounted window paths on the same
-device, resolves relative names within the active branch and keeps covered
-workers suspended. An ordered navigation batch is checked on a provisional
+device, resolves relative names within the active branch and pauses covered
+workers by default. An ordered navigation batch is checked on a provisional
 stack before the desktop runs lifecycle handlers. Sibling selection requires
 a shared opening invocation and parent. Closing a sibling retires its session
 and callbacks. Script language changes require one matching bundle culture.
@@ -36,6 +36,14 @@ The bounded tag inventory indexes dotted structure members and bracketed array
 indices. Duplicate paths are unavailable. The desktop stores explicit inputs
 separately from transient script output for each device. Operator edits use
 the declared type. Worker reports and bound I/O retain independent checks.
+
+A [record view](../rust/src/desktop/scripts/scope/records.rs) can combine
+available scalar leaves into a detached script value. The index allows 12
+levels, 256 nodes per record and 1 MiB of relationships. Changes notify the
+captured ancestor chain. Protected, partial and ambiguous structures provide
+no record access. No record can grant a new write. The host also checks the
+per-item capabilities of named groups. A geometry-free group has no focus
+target. Its property changes affect only the addressed placement.
 
 The [Rust workspace](../rust/README.md) adds two entry points to the same library.
 `rust/src/desktop` owns the native egui interface and `rust/src/cli` owns command parsing
@@ -184,6 +192,13 @@ validation. Closing unloads the active popup and resumes its caller without
 another Loaded event. The desktop rechecks watched values and keeps failure
 and interruption limits for the whole run. Inspect drops all suspended workers.
 Each active or paused surface can retain its own worker and texture.
+
+An opt-in window selector can activate another popup or the main screen after
+pending operations finish. When the separate [background scheduling option](../rust/src/desktop/scripts/popups/schedule.rs)
+is enabled, the UI services inactive sessions in turn. Only one call can be
+in flight. The host revalidates the owning surface, handler and item placement
+before applying a reply. All sessions share queue, binding and timer limits.
+Navigation and other changes to the active UI stay with the foreground session.
 
 Each call has a two-second parent watchdog in addition to the interpreter interrupt.
 Each runtime has a 32 MiB heap limit and a 256 KiB stack limit. The worker budgets
