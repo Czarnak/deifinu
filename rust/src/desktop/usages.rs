@@ -289,6 +289,18 @@ fn source_view(doc: &Document, row: &Row) -> (String, String) {
 }
 
 impl Desk {
+    pub(super) fn tag_uses(&mut self, name: String, device: Option<String>) {
+        self.stop_scripts();
+        let mut view = View::new(&self.doc);
+        view.filter.related = Some(Symbol {
+            name,
+            kind: Kind::Tag,
+            scope: device.unwrap_or_default(),
+        });
+        view.filter.role = Some(Role::Use);
+        view.refresh();
+        self.usages.0 = Some(view);
+    }
     pub(super) fn usage_menu(&mut self, ui: &mut egui::Ui) {
         if ui.button("Project references…").clicked() {
             self.stop_scripts();

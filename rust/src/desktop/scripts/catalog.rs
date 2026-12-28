@@ -119,25 +119,7 @@ fn records(v: &Value) -> &[Value] {
 
 /// A root-level Screens, Scripts or HMI tags folder belongs to device ".".
 /// Unknown and nested ownership must never resolve to the root device.
-pub fn device(path: &str, marker: &str) -> Option<String> {
-    let path = path.replace('\\', "/").to_lowercase();
-    let relative = path.strip_prefix("source/").unwrap_or(&path);
-    let mut parts = vec![];
-    for part in relative.rsplit_once('/')?.0.split('/') {
-        if part.eq_ignore_ascii_case(marker) {
-            return Some(if parts.is_empty() {
-                ".".to_owned()
-            } else {
-                parts.join("/")
-            });
-        }
-        if matches!(part, "screens" | "scripts" | "hmi tags" | "." | ".." | "") {
-            return None;
-        }
-        parts.push(part);
-    }
-    None
-}
+pub use deifinu::bundle::tags::device;
 
 #[derive(Default)]
 struct Module {

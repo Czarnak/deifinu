@@ -576,10 +576,16 @@ impl Desk {
             );
         }
         let owner_screen = b.screen;
+        let origin = if p.request.timer.is_some() {
+            "Timer"
+        } else {
+            "Script"
+        };
+        let source = format!("{origin} · {:.128}", b.function);
         for (name, value) in effects.writes {
             if self.tags.get(&name) != Some(&value) {
                 // Script writes are transient and never become scenario inputs.
-                self.record_tag(name.clone(), value);
+                self.record_tag(name.clone(), value, &source);
                 session.changed(&name, depth, except)?;
             }
         }

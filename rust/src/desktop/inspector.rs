@@ -151,7 +151,11 @@ impl Desk {
         ui.add(
             egui::TextEdit::singleline(&mut self.query)
                 .desired_width(f32::INFINITY)
-                .hint_text("Filter by name"),
+                .hint_text(if self.show_tags {
+                    "Find table, tag or type"
+                } else {
+                    "Filter by name"
+                }),
         );
         let query = self.query.to_lowercase();
         if !self.show_tags {
@@ -166,27 +170,7 @@ impl Desk {
             }
             return;
         }
-        egui::ScrollArea::vertical()
-            .id_salt(("inventory", self.show_tags, self.screen))
-            .show(ui, |ui| {
-                let mut changes = Vec::new();
-                for (name, value) in &self.tags {
-                    if !name.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    ui.push_id(name, |ui| {
-                        ui.label(name);
-                        let mut input = value.clone();
-                        if tag_input(ui, &mut input) {
-                            changes.push((name.clone(), input));
-                        }
-                        ui.separator();
-                    });
-                }
-                for (name, value) in changes {
-                    self.set_tag(name, value);
-                }
-            });
+        self.show_tag_panel(ui, query.trim());
     }
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {

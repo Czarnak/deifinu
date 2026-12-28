@@ -61,7 +61,7 @@ impl Source {
 pub(super) struct Symbol {
     pub kind: Kind,
     pub name: String,
-    scope: String,
+    pub(super) scope: String,
 }
 
 pub(super) struct Row {
@@ -293,21 +293,34 @@ impl Index {
             }
         }
         let mut globals = BTreeMap::new();
-        for (path, yaml) in &doc.libraries {
-            let tag_source = Source::new(path, "hmi tags");
-            if !tag_source.device.is_empty() {
-                for (table, data) in yaml["TagTables"].as_object().into_iter().flatten() {
-                    for (name, tag) in data["SimpleTags"].as_object().into_iter().flatten() {
-                        index.add(
-                            &tag_source,
-                            Kind::Tag,
-                            Role::Definition,
-                            name,
-                            &format!("{table} · {}", text(&tag["DataType"])),
-                        );
-                    }
+        fn declare(
+            index: &mut Index,
+            source: &Source,
+            table: &str,
+            tag: &deifinu::bundle::tags::Tag,
+        ) {
+            index.add(
+                source,
+                Kind::Tag,
+                Role::Definition,
+                &tag.path,
+                &format!("{table} · {}", tag.kind),
+            );
+            for child in &tag.children {
+                declare(index, source, table, child);
+            }
+        }
+        let inventory = deifinu::bundle::tags::Inventory::read(doc, None);
+        index.limited |= inventory.limited;
+        for table in &inventory.tables {
+            let source = Source::new(&table.source, "hmi tags");
+            if !source.device.is_empty() {
+                for tag in &table.tags {
+                    declare(&mut index, &source, &table.name, tag);
                 }
             }
+        }
+        for (path, yaml) in &doc.libraries {
             let source = Source::new(path, "scripts");
             if !source.device.is_empty()
                 && let Some(modules) = yaml["ScriptModules"].as_object()

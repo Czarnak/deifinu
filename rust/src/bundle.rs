@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod list_tests;
 mod lists;
+pub mod tags;
 use anyhow::{Context, Result, ensure};
 pub use lists::ResourceLists;
 pub(crate) use lists::integer_value;
