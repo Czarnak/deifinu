@@ -460,6 +460,7 @@ impl Desk {
 
     fn canvas(&mut self, ui: &mut egui::Ui) -> Result<()> {
         self.refresh_scene()?;
+        self.update_clock(ui.ctx());
         let Some(screen) = self
             .scripts
             .preview
@@ -496,7 +497,9 @@ impl Desk {
         }
         if self.texture.is_none() {
             self.failed_frame = true;
-            let frame = self.simulation().render_scene(&self.scene)?;
+            let frame = self
+                .simulation()
+                .render_scene_at(&self.scene, self.scripts.clock())?;
             let limit = ui.ctx().input(|i| i.max_texture_side);
             anyhow::ensure!(
                 frame.width() as usize <= limit && frame.height() as usize <= limit,
@@ -684,6 +687,8 @@ impl Desk {
                             "Edit"
                         } else if self.scripts.running() {
                             "Run"
+                        } else if self.scripts.operating() {
+                            "Operate"
                         } else {
                             "Inspect"
                         });

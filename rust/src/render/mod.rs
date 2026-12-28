@@ -1,14 +1,15 @@
 //! One rasterizer for desktop previews and CLI captures. All geometry is in
 //! engineering pixels. The desktop scales only the finished frame.
-mod controls;
+pub mod controls;
 mod dynamics;
+pub mod io;
 mod plate;
 mod scene;
 mod style;
 use crate::bundle::array;
 use crate::projection::{Geometry, Transform};
 use anyhow::{Context, Result, ensure};
-pub use dynamics::{Simulation, display, number, text};
+pub use dynamics::{Simulation, display, identity_converter, number, text, typed};
 pub use plate::{PlateValues, plate_alias, plate_scalar_type, plate_start, plate_values};
 use resvg::{tiny_skia::Pixmap, usvg};
 pub use scene::{
@@ -55,6 +56,7 @@ static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
 struct Canvas {
     svg: String,
     remaining: usize,
+    now: chrono::NaiveDateTime,
 }
 
 impl Simulation<'_> {
@@ -62,7 +64,18 @@ impl Simulation<'_> {
         self.render_with(screen, &Overlays::default())
     }
 
+    /// Static previews use the original capture time so CLI exports do not
+    /// vary with the machine's time zone or the timing of the command.
     pub fn render_scene(&self, scene: &Scene) -> Result<Pixmap> {
+        let now = self.document.manifest["createdAt"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.naive_local())
+            .unwrap_or(chrono::DateTime::UNIX_EPOCH.naive_utc());
+        self.render_scene_at(scene, now)
+    }
+
+    pub fn render_scene_at(&self, scene: &Scene, now: chrono::NaiveDateTime) -> Result<Pixmap> {
         let root = scene.items.first().context("Missing screen root")?;
         let (w, h) = (root.bounds[2].ceil() as u32, root.bounds[3].ceil() as u32);
         ensure!(
@@ -74,7 +87,9 @@ impl Simulation<'_> {
                 "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='{w}' height='{h}'>"
             ),
             remaining: 50_000,
+            now,
         };
+        canvas.svg.push_str(controls::PAINTS);
         scene.draw(self, &mut canvas)?;
         canvas.svg.push_str("</svg>");
         let mut options = usvg::Options {
@@ -109,12 +124,14 @@ impl Simulation<'_> {
 
     fn shape(
         &self,
-        svg: &mut String,
-        kind: &str,
-        p: &Value,
+        canvas: &mut Canvas,
+        hit: &Hit,
         geom: &Geometry,
         definition: &str,
     ) -> Result<()> {
+        let svg = &mut canvas.svg;
+        let kind = hit.kind.as_str();
+        let p = &hit.properties;
         let (w, h) = (geom.width, geom.height);
         let open = matches!(
             kind,
@@ -149,9 +166,14 @@ impl Simulation<'_> {
                 h / 2.
             )?;
         } else {
+            let radius = match kind {
+                "HmiToggleSwitch" => 6,
+                "HmiCheckBoxGroup" => 4,
+                _ => 0,
+            };
             write!(
                 svg,
-                "<rect width='{w}' height='{h}' {fill} {stroke} stroke-width='{width}'/>"
+                "<rect width='{w}' height='{h}' rx='{radius}' {fill} {stroke} stroke-width='{width}'/>"
             )?;
         }
         if self.wireframe {
@@ -159,44 +181,72 @@ impl Simulation<'_> {
         }
         match kind {
             "HmiBar" | "HmiSlider" => controls::meter(svg, p, w, h, kind == "HmiSlider")?,
-            "HmiToggleSwitch" => controls::switch(svg, p, w, h)?,
-            "HmiClock" => controls::clock(svg, p, w, h)?,
+            "HmiCheckBoxGroup" => controls::checkboxes(svg, p, w, h)?,
+            "HmiClock" => controls::clock(svg, p, w, h, canvas.now, self.language)?,
             _ => {}
         }
-        let alternate = kind == "HmiToggleSwitch" && controls::toggle_on(p);
+        let switch = kind == "HmiToggleSwitch";
+        let alternate = switch && controls::toggle_on(p);
+        let width = if switch {
+            let thumb = h.min(w / 2.);
+            let offset = if alternate { thumb } else { 0. };
+            let width = w - thumb;
+            write!(
+                svg,
+                "<svg x='{offset}' width='{width}' height='{h}' overflow='hidden'>"
+            )?;
+            width
+        } else {
+            w
+        };
         let mut label = if alternate && !p["AlternateText"].is_null() {
             display(&p["AlternateText"])
         } else {
             display(&p["Text"])
         };
-        if p["Graphic"].is_object() || !matches!(text(&p["Graphic"]), "" | "(none)") {
-            let path = if let Some(relative) = p["Graphic"]["graphic"].as_str() {
+        let graphic = if alternate
+            && !p["AlternateGraphic"].is_null()
+            && p["AlternateGraphic"] != ""
+            && p["AlternateGraphic"] != "(none)"
+        {
+            &p["AlternateGraphic"]
+        } else {
+            &p["Graphic"]
+        };
+        if graphic.is_object() || !matches!(text(graphic), "" | "(none)") {
+            let path = if let Some(relative) = graphic["graphic"].as_str() {
                 definition
                     .rsplit_once('/')
                     .map(|(dir, _)| format!("{dir}/{relative}"))
             } else {
                 self.document
                     .graphics
-                    .get(text(&p["Graphic"]).trim_start_matches("GraphicCollection."))
+                    .get(text(graphic).trim_start_matches("GraphicCollection."))
                     .cloned()
             };
             if let Some(key) = path.filter(|s| self.document.files.contains_key(s)) {
                 write!(
                     svg,
-                    "<image width='{w}' height='{h}' xlink:href='bundle:{}'/>",
+                    "<image width='{width}' height='{h}' xlink:href='bundle:{}'/>",
                     escaped(&key)
                 )?;
             } else {
                 label = "Missing graphic".into();
             }
         }
-        if kind == "HmiIOField" || kind == "HmiSymbolicIOField" && label.is_empty() {
-            label = match (number(&p["ProcessValue"]), text(&p["OutputFormat"])) {
-                (Some(n), "{F1}") => format!("{n:.1}"),
-                (Some(n), "{F2}") => format!("{n:.2}"),
-                _ => display(&p["ProcessValue"]),
-            };
-            if let Some(unit) = p["Unit"].as_str() {
+        if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
+            if kind == "HmiIOField" || label.is_empty() {
+                label = io::format_io_output(
+                    dynamics::typed(p, "ProcessValue"),
+                    text(dynamics::typed(p, "OutputFormat")),
+                    self.language,
+                    hit.field_type.as_deref().unwrap_or_default(),
+                );
+            }
+            if let Some(unit) = dynamics::typed(p, "Unit")
+                .as_str()
+                .filter(|u| !u.is_empty())
+            {
                 label.push(' ');
                 label.push_str(unit);
             }
@@ -221,10 +271,7 @@ impl Simulation<'_> {
                 400
             };
             let (anchor, x) = match text(&p["HorizontalTextAlignment"]) {
-                _ if kind == "HmiToggleSwitch" => {
-                    let offset = h.min(w / 2.) / 2.;
-                    ("middle", w / 2. + if alternate { offset } else { -offset })
-                }
+                _ if switch => ("middle", width / 2.),
                 "Left" => ("start", 3.),
                 "Right" => ("end", w - 3.),
                 _ => ("middle", w / 2.),
@@ -235,6 +282,10 @@ impl Simulation<'_> {
                 "<text x='{x}' y='{y}' text-anchor='{anchor}' {color} font-size='{px}' font-weight='{weight}' font-family='Arial, Liberation Sans, DejaVu Sans, sans-serif'>{}</text>",
                 escaped(&label)
             )?;
+        }
+        if switch {
+            svg.push_str("</svg>");
+            controls::switch(svg, p, w, h)?;
         }
         Ok(())
     }

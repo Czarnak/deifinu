@@ -43,6 +43,14 @@ removing it. Recovery requires user review, revalidates the operations through
 the batch editor and checks the resulting revision before installing the preview.
 Undo data, script permissions and runtime overlays stay out of the recovery file.
 
+The [operator controls](../rust/src/desktop/scripts/operator.rs) share the scene's
+hit testing and inverse transforms. Operate creates no script worker. Switches,
+checkboxes and sliders without bindings update per-placement overlays. Direct
+tag input checks the mounted route, authorization, declaration, original value
+and type before accepting a write. The worker receives events only in an
+approved run. Locale and radix conversion are shared by the renderer and input
+editor, with whole-number formatting kept exact for wide integer tags.
+
 Script execution lives only in [desktop/scripts](../rust/src/desktop/scripts/mod.rs).
 The desktop opens bundles in Inspect and editable projects in Edit, with scripts off in both modes. It catalogs declared modules and bindings, rejects
 ambiguous owners and limits imports to in-memory modules from the same device.

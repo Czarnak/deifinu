@@ -4,6 +4,7 @@ mod catalog;
 mod engine;
 mod interface;
 mod local_inputs;
+mod operator;
 mod placements;
 mod plate;
 mod process;
@@ -13,6 +14,7 @@ mod scope;
 #[cfg(test)]
 mod tests;
 mod ui;
+pub(crate) mod writable;
 
 use super::*;
 use anyhow::ensure;
@@ -30,6 +32,7 @@ const MAX_PENDING: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct Scripts {
+    operator: operator::Operator,
     catalog: Catalog,
     review: bool,
     review_source: Option<String>,
@@ -55,6 +58,7 @@ pub(super) struct Scripts {
 
 #[derive(Default)]
 struct Session {
+    switches: BTreeMap<usize, bool>,
     queue: VecDeque<Request>,
     pending: Option<Pending>,
     leaving: Option<Transition>,
@@ -359,9 +363,10 @@ impl Scripts {
 
 impl Desk {
     pub(super) fn stop_scripts(&mut self) {
-        if self.scripts.active.take().is_some() {
+        if self.scripts.active.take().is_some() || self.scripts.operator.manual {
             self.status = "Inspect".into();
         }
+        self.scripts.operator.manual = false;
         self.scripts.review = false;
         self.scripts.pressed = None;
         self.scripts.focused = None;
@@ -751,6 +756,7 @@ impl Desk {
 
 impl Scripts {
     fn reset_overlays(&mut self, screen: usize) {
+        self.clear_controls();
         self.overlays = Overlays::default();
         if self.popup.is_none()
             && let Some(values) = self.instance_inputs.get(&screen)

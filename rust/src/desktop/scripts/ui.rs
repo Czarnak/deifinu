@@ -9,7 +9,7 @@ pub(super) enum Panel {
 impl Desk {
     pub(crate) fn script_controls(&mut self, ui: &mut egui::Ui) {
         let s = &mut self.scripts;
-        if s.active.is_some() {
+        if s.operating() {
             if ui
                 .button("Inspect")
                 .on_hover_text("Stop scripts and clear simulated item changes")
@@ -19,12 +19,22 @@ impl Desk {
                 return;
             }
         } else if ui
-            .add_enabled(
-                !s.catalog.bindings.is_empty() && self.edit.is_none(),
-                egui::Button::new("Run…"),
-            )
-            .on_hover_text("Review the project scripts before running")
+            .add_enabled(!self.doc.screens.is_empty(), egui::Button::new("Operate"))
+            .on_hover_text("Use local controls with project scripts off")
             .clicked()
+        {
+            s.operator.manual = true;
+            self.status = "Operate · Scripts off".into();
+            ui.ctx().request_repaint();
+        }
+        if !s.running()
+            && ui
+                .add_enabled(
+                    !s.catalog.bindings.is_empty() && self.edit.is_none(),
+                    egui::Button::new("Run…"),
+                )
+                .on_hover_text("Review the project scripts before running")
+                .clicked()
         {
             s.review = true;
         }
@@ -113,6 +123,7 @@ impl Desk {
 
     pub(crate) fn script_dialogs(&mut self, ctx: &egui::Context) {
         self.local_input_dialog(ctx);
+        self.field_dialog(ctx);
         if self.scripts.review {
             self.review_scripts(ctx);
         }
@@ -254,48 +265,6 @@ impl Desk {
         self.input_at(&Address { route: vec![], id }, name, value);
     }
 
-    pub(crate) fn input_at(&mut self, address: &Address, name: String, value: Value) {
-        if self.tags.get(&name) == Some(&value) {
-            return;
-        }
-        if self.scripts.running() || !address.route.is_empty() {
-            if !self
-                .scene
-                .find(address)
-                .is_some_and(|h| h.operable && h.kind == "HmiIOField")
-            {
-                return;
-            }
-            let Some(&screen) = self.scene.screens.get(&address.route) else {
-                return;
-            };
-            let local;
-            let types = if let Some(session) = &self.scripts.active {
-                if session.windows.get(&address.route) != Some(&screen) {
-                    return;
-                }
-                &session.types
-            } else {
-                local = scope::tag_types(&self.doc, &self.doc.screens[screen]).0;
-                &local
-            };
-            let Some(v) = types
-                .get(&name)
-                .and_then(|kind| scope::coerce(kind, &value))
-            else {
-                self.scripts
-                    .problem(format!("Invalid or unavailable input for {name}"));
-                return;
-            };
-            if self.tags.get(&name) != Some(&v) {
-                self.set_tag(name, v.clone());
-                self.fire_at(address, "InputFinished", vec![v]);
-            }
-        } else {
-            self.set_tag(name, value);
-        }
-    }
-
     fn change_focus(&mut self, next: Option<Address>) {
         if self.scripts.focused == next {
             return;
@@ -319,7 +288,27 @@ impl Desk {
         scale: f32,
         hovered: Option<Address>,
     ) {
-        if !self.scripts.running() || self.scripts.review || self.scripts.login.is_some() {
+        if self.editing()
+            || self.scripts.review
+            || self.scripts.login.is_some()
+            || self.scripts.operator.field.is_some()
+            || self.workspace_modal()
+            || self.error.is_some()
+            || self.path.is_some()
+            || self.scripts.local_draft.is_some()
+            || response.ctx.memory(|m| m.top_modal_layer().is_some())
+        {
+            self.end_drag();
+            self.scripts.pressed = None;
+            self.scripts.key_press = None;
+            return;
+        }
+        if response.clicked()
+            && let Some(id) = &hovered
+        {
+            self.open_field(id);
+        }
+        if !self.scripts.operating() {
             return;
         }
         if std::mem::take(&mut self.scripts.request_focus) {
@@ -360,12 +349,29 @@ impl Desk {
             response.request_focus();
             self.change_focus(Some(id.clone()));
             self.scripts.pressed = Some((id.clone(), pos));
+            if !self.wireframe {
+                let p = (pos - frame.min) / scale;
+                self.begin_control(id, p.x.into(), p.y.into());
+            }
             self.fire_at(id, "Down", coords(self, id, pos, trigger));
+        }
+        if !self.wireframe
+            && !down
+            && response.ctx.input(|i| i.focused)
+            && let Some(pos) = pos
+        {
+            let p = (pos - frame.min) / scale;
+            self.drag_control(p.x.into(), p.y.into());
+        }
+        if up {
+            self.end_drag();
         }
         if up && let Some((id, start)) = self.scripts.pressed.take() {
             let end = pos.unwrap_or(start);
             self.fire_at(&id, "Up", coords(self, &id, end, trigger));
             if hovered.as_ref() == Some(&id) && response.ctx.input(|i| i.focused) {
+                let p = (end - frame.min) / scale;
+                self.activate_control(&id, Some((p.x.into(), p.y.into())));
                 let kind = self.scene.find(&id).map(|h| h.kind.as_str());
                 match kind {
                     Some("HmiTouchArea") => {
@@ -414,6 +420,9 @@ impl Desk {
         });
         for (key, mods, pressed) in keys {
             let mods = modifiers(mods);
+            if pressed && !self.wireframe {
+                self.control_key(&id, key);
+            }
             if pressed
                 && matches!(key, egui::Key::Space | egui::Key::Enter)
                 && self.scripts.key_press.is_none()
@@ -447,6 +456,8 @@ impl Desk {
             {
                 self.fire_at(&original, "Up", args.clone());
                 if original == id {
+                    self.activate_control(&id, None);
+                    self.open_field(&id);
                     self.fire_at(&id, "Tapped", args);
                 }
             }

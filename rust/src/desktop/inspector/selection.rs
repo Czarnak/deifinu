@@ -156,7 +156,7 @@ impl<'a> Inspection<'a> {
             && self.props["IOFieldType"] == "InputOutput"
             && (self.props["Authorization"].is_null() || self.props["Authorization"] == "None")
             && key == "ProcessValue"
-            && direct(binding)
+            && matches!(self.owner,Owner::Screen(_,screen) if direct(binding,&screen["root"]["properties"]["ValueConverters"]))
             && self.node["properties"]["Dynamics"]
                 .as_object()
                 .is_some_and(|entries| {
@@ -169,13 +169,13 @@ impl<'a> Inspection<'a> {
     }
 }
 
-fn direct(binding: &Value) -> bool {
+fn direct(binding: &Value, definitions: &Value) -> bool {
     binding["ObjectType"] == "HmiTagDynamic"
         && binding["Direction"] == "biDirectional"
         && !text(&binding["Tag"]).is_empty()
         && (binding["Property"].is_null()
             || matches!(text(&binding["Property"]), "ProcessValue" | ".ProcessValue"))
-        && binding["ValueConverter"].is_null()
+        && deifinu::render::identity_converter(&binding["ValueConverter"], definitions)
         && (binding["Indirect"].is_null()
             || binding["Indirect"] == false
             || text(&binding["Indirect"]).eq_ignore_ascii_case("false"))
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn only_direct_bidirectional_process_values_can_be_written() {
         let mut binding = json!({"ObjectType":"HmiTagDynamic","Tag":"Speed","Property":"ProcessValue","Direction":"biDirectional","Indirect":"False"});
-        assert!(direct(&binding));
+        assert!(direct(&binding, &Value::Null));
         for (key, value) in [
             ("ObjectType", json!("HmiScriptDynamic")),
             ("Direction", json!("toTag")),
@@ -198,7 +198,7 @@ mod tests {
         ] {
             let previous = binding[key].take();
             binding[key] = value;
-            assert!(!direct(&binding));
+            assert!(!direct(&binding, &Value::Null));
             binding[key] = previous;
         }
     }

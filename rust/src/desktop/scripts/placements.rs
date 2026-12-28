@@ -397,6 +397,7 @@ impl Desk {
                 s.next_depth,
             )?;
         }
+        self.observe_switches(s)?;
         s.next_depth = 1;
         Ok(())
     }

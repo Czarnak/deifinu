@@ -51,6 +51,7 @@ pub struct Hit {
     pub properties: Value,
     pub bounds: [f64; 4],
     pub operable: bool,
+    pub field_type: Option<String>,
     viewport: Arc<Viewport>,
     placement: Transform,
     shape: Option<Geometry>,
@@ -105,6 +106,23 @@ impl Hit {
     /// pixels. Release events can be outside the original shape or viewport.
     pub fn local(&self, x: f64, y: f64) -> (f64, f64) {
         self.viewport.world.inverse(x, y)
+    }
+
+    /// Convert a root canvas point into the object's own coordinates, undoing
+    /// window scaling, group transforms and rotation. Out-of-bounds points
+    /// are valid during pointer capture.
+    pub fn item_point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let shape = self.shape.as_ref()?;
+        let (x, y) = self.local(x, y);
+        let (u, v) = self.placement.inverse(x, y);
+        let point = (u - shape.x, v - shape.y);
+        (point.0.is_finite() && point.1.is_finite()).then_some(point)
+    }
+
+    /// Dimensions in native engineering pixels, before any rotation.
+    pub fn native_size(&self) -> Option<(f64, f64)> {
+        let shape = self.shape.as_ref()?;
+        (shape.width > 0. && shape.height > 0.).then_some((shape.width, shape.height))
     }
 
     fn contains(&self, x: f64, y: f64) -> bool {
@@ -337,7 +355,7 @@ impl Scene {
                     .map(|s| s.target_path.as_str())
                     .filter(|p| sim.document.definitions.contains_key(*p))
                     .unwrap_or_default();
-                sim.shape(&mut canvas.svg, &hit.kind, &hit.properties, shape, path)?;
+                sim.shape(canvas, hit, shape, path)?;
                 canvas.svg.push_str("</g>");
             }
         }

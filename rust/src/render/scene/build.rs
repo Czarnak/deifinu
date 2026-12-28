@@ -214,6 +214,7 @@ pub(super) fn build(sim: &Simulation<'_>, root: &Value, overlays: &Overlays) -> 
         overlays,
         scene: Scene::default(),
         embedded: 0,
+        tag_types: None,
         budget: 128 * 1024 * 1024,
         root_path: text(&root["sourcePath"]),
     };
@@ -255,6 +256,7 @@ struct Builder<'a> {
     scene: Scene,
     root_path: &'a str,
     embedded: usize,
+    tag_types: Option<BTreeMap<&'a str, Option<&'a str>>>,
     budget: usize,
 }
 
@@ -333,6 +335,7 @@ impl<'a> Builder<'a> {
             },
             name: name.into(),
             kind: "HmiScreen".into(),
+            field_type: None,
             properties: props.clone(),
             bounds: bounds(viewport.world, 0., 0., viewport.width, viewport.height),
             viewport: viewport.clone(),
@@ -397,6 +400,65 @@ impl<'a> Builder<'a> {
         Ok(())
     }
 
+    // Formatting needs the declared type to distinguish literal text such
+    // as "0001" from a 64-bit integer stored losslessly as a string.
+    fn field_type(&mut self, surface: &Surface<'_>, node: &Value, p: &Value) -> Option<String> {
+        let typed = p
+            .as_object()?
+            .keys()
+            .find_map(|k| k.strip_prefix("ProcessValue AS "));
+        let kind = if let Some(values) = &surface.plate {
+            let tag = &node["dynamics"]["ProcessValue"]["tagDynamic"]["tag"];
+            tag["name"]
+                .as_str()
+                .and_then(|n| values.types.get(n))
+                .map(String::as_str)
+        } else {
+            let tag = p["Dynamics"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .find_map(|(key, b)| {
+                    let target = b["Property"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(key);
+                    (target.trim_start_matches('.') == "ProcessValue"
+                        && b["ObjectType"] == "HmiTagDynamic"
+                        && identity_converter(
+                            crate::render::typed(b, "ValueConverter"),
+                            &surface.source["root"]["properties"]["ValueConverters"],
+                        ))
+                    .then(|| b["Tag"].as_str())
+                    .flatten()
+                });
+            tag.and_then(|name| {
+                let libraries = &self.sim.document.libraries;
+                let tags = self.tag_types.get_or_insert_with(|| {
+                    let mut types = BTreeMap::new();
+                    for doc in libraries.values() {
+                        for table in doc["TagTables"]
+                            .as_object()
+                            .into_iter()
+                            .flat_map(|m| m.values())
+                        {
+                            for (name, tag) in table["SimpleTags"].as_object().into_iter().flatten()
+                            {
+                                types
+                                    .entry(name.as_str())
+                                    .and_modify(|v| *v = None)
+                                    .or_insert(tag["DataType"].as_str());
+                            }
+                        }
+                    }
+                    types
+                });
+                tags.get(name).copied().flatten()
+            })
+        };
+        kind.or(typed).filter(|k| k.len() <= 256).map(str::to_owned)
+    }
+
     fn node(
         &mut self,
         surface: &Surface<'_>,
@@ -429,10 +491,21 @@ impl<'a> Builder<'a> {
                 self.sim.properties(surface.source, node),
             )
         };
+        let field_type = if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
+            self.field_type(surface, node, &props)
+        } else {
+            None
+        };
         let address = Address {
             route: surface.route.clone(),
             id: id.into(),
         };
+        if surface.plate.is_some() {
+            self.sim.localize_labels(surface.source, &mut props);
+            if node["dynamics"].is_object() {
+                props["Dynamics"] = node["dynamics"].clone();
+            }
+        }
         if let Some(updates) = self
             .overlays
             .properties
@@ -440,7 +513,24 @@ impl<'a> Builder<'a> {
             .and_then(Value::as_object)
             && let Some(map) = props.as_object_mut()
         {
-            map.extend(updates.clone());
+            for (key, update) in updates {
+                // A checkbox override only changes its selection. Keep the
+                // current language's caption and all captured bindings.
+                if kind == "HmiCheckBoxGroup" && key == "SelectionItems" {
+                    if let Some(parts) = map.get_mut(key).and_then(Value::as_object_mut) {
+                        for (choice, state) in update.as_object().into_iter().flatten() {
+                            if let Some(part) = parts.get_mut(choice)
+                                && part["ObjectType"] == "HmiSelectionItemPart"
+                                && state["IsSelected"].is_boolean()
+                            {
+                                part["IsSelected"] = state["IsSelected"].clone();
+                            }
+                        }
+                    }
+                } else {
+                    map.insert(key.clone(), update.clone());
+                }
+            }
         }
         let visible = !off(&props["Visible"])
             && (node["visible"] != false
@@ -493,6 +583,7 @@ impl<'a> Builder<'a> {
             name,
             kind: kind.into(),
             properties: props,
+            field_type,
             bounds: rect,
             operable,
             viewport: surface.viewport.clone(),
