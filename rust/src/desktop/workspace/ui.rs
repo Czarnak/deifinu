@@ -71,7 +71,7 @@ fn requests<'a>(ui: &mut egui::Ui, batches: impl Iterator<Item = &'a Value>) {
 
 impl Desk {
     pub(crate) fn workspace_modal(&self) -> bool {
-        self.draft.dialog.is_some()
+        self.draft.dialog.is_some() || self.registry_ui.open() || self.usages.open()
     }
 
     pub(crate) fn set_simulation(&mut self, simulate: bool) {
@@ -224,6 +224,13 @@ impl Desk {
         let result = match response.inner {
             Some(Choice::Cancel) => return,
             Some(Choice::Save) => self.publish(Changes::new(), None),
+            Some(Choice::CheckDisk) => self.review_external_edits(),
+            Some(Choice::Refresh) => {
+                let Dialog::Refresh(review) = &dialog else {
+                    unreachable!()
+                };
+                self.refresh_draft(review)
+            }
             Some(Choice::Discard) => self.discard_draft(),
             Some(Choice::Open(next)) => {
                 self.draft.dialog = Some(next);
@@ -276,6 +283,7 @@ impl Desk {
 
     fn show_dialog(&self, ui: &mut egui::Ui, dialog: &Dialog) -> Option<Choice> {
         match dialog {
+            Dialog::Refresh(review) => review.show(ui),
             Dialog::Save => self.save_review(ui),
             Dialog::Forget => {
                 ui.heading("Discard the recovery copy?");
@@ -325,6 +333,14 @@ impl Desk {
             match dialog {
                 Dialog::Save => {
                     select("Save project", Choice::Save, true);
+                    select("Check external changes…", Choice::CheckDisk, false);
+                    select("Cancel", Choice::Cancel, false);
+                }
+                Dialog::Refresh(review) => {
+                    if review.can_replay() {
+                        select("Reapply draft", Choice::Refresh, true);
+                    }
+                    select("Back to review", Choice::Open(Dialog::Save), false);
                     select("Cancel", Choice::Cancel, false);
                 }
                 Dialog::Forget => {
@@ -361,6 +377,8 @@ impl Desk {
 }
 
 enum Choice {
+    CheckDisk,
+    Refresh,
     Save,
     Cancel,
     Open(Dialog),

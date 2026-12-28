@@ -43,6 +43,20 @@ removing it. Recovery requires user review, revalidates the operations through
 the batch editor and checks the resulting revision before installing the preview.
 Undo data, script permissions and runtime overlays stay out of the recovery file.
 
+The [reference browser](../rust/src/desktop/usages.rs) indexes the open
+document, including applied draft changes. The [external change review](../rust/src/desktop/workspace/refresh.rs)
+compares the open draft's saved file versions with disk. It replays checked
+operations on the reviewed revision only. Every intermediate write must avoid
+external changes and final pending bytes must match the original draft exactly.
+The journal lock protects both the saved revision and recovery copy comparison.
+
+[Registry reviews](../rust/src/registry/review.rs) keep capture contents and
+variant choices separate from [project embedding](../rust/src/editor/embed.rs).
+A clean project can receive a reviewed graph of definitions and graphics with
+pinned identities. Only the embedding path and its checked undo can add or
+remove those files. Ordinary batch edits and recovery records cannot supply
+asset writes. Existing embedded variants stay pinned.
+
 The [script editor](../rust/src/desktop/script_edit.rs) uses Tree-sitter for
 local syntax feedback and project data for device-scoped suggestions. It
 does not run scripts. The batch editor still validates submitted operations.

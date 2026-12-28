@@ -184,7 +184,7 @@ pub(super) fn commit(
 
 fn usual_path(path: &str) -> bool {
     matches!(path, MANIFEST | METADATA | HISTORY)
-        || ["source/", "screens/", "reports/", "faceplates/"]
+        || ["source/", "screens/", "reports/"]
             .iter()
             .any(|prefix| path.starts_with(prefix))
 }
@@ -210,31 +210,127 @@ fn authorize(root: &Path, items: &[Item]) -> Result<()> {
                 .context("Invalid project metadata backup.")?;
     }
     let mut allowed = BTreeSet::new();
-    if items.iter().any(|i| !usual_path(&i.path)) {
-        let add =
-            |allowed: &mut BTreeSet<String>, path: PathBuf, expected: Option<&str>| -> Result<()> {
-                let bytes = binary(&path, MAX_JSON)?;
-                ensure!(
-                    expected.is_none_or(|value| value == hash(&bytes)),
-                    changed(MANIFEST)
-                );
-                let manifest: Value =
-                    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
-                allowed.extend(
-                    bundle::list(&manifest["contents"], "screens")?
-                        .into_iter()
-                        .map(str::to_owned),
-                );
-                Ok(())
-            };
+    // Legacy journals could include a standalone faceplates/ creation.
+    // A retry can leave that entry untouched if publication never happened
+    // or the previous rollback already removed it. A saved path alone can
+    // never authorize removing or restoring an existing unrelated file.
+    for (index, item) in items.iter().enumerate() {
+        if item.path.starts_with("faceplates/")
+            && !embed::reserved(&item.path)
+            && item.before_hash.is_none()
+            && (part(root, &format!("{index}.stage"))?.try_exists()?
+                || !resolve(root, &item.path)?.try_exists()?)
+        {
+            allowed.insert(item.path.clone());
+        }
+    }
+    if items
+        .iter()
+        .any(|i| !usual_path(&i.path) && !allowed.contains(&i.path))
+    {
+        let add = |allowed: &mut BTreeSet<String>,
+                   path: PathBuf,
+                   expected: Option<&str>|
+         -> Result<Value> {
+            let bytes = binary(&path, MAX_JSON)?;
+            ensure!(
+                expected.is_none_or(|value| value == hash(&bytes)),
+                changed(MANIFEST)
+            );
+            let manifest: Value =
+                serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
+            allowed.extend(
+                bundle::list(&manifest["contents"], "screens")?
+                    .into_iter()
+                    .filter(|name| !embed::reserved(name))
+                    .map(str::to_owned),
+            );
+            Ok(manifest)
+        };
         if let Some(manifest) = items.iter().find(|item| item.path == MANIFEST) {
+            let mut snapshots = Vec::new();
             for (file, expected) in [
                 ("manifest.before", &manifest.before_hash),
                 ("manifest.after", &manifest.after_hash),
             ] {
                 if let Some(value) = expected {
-                    add(&mut allowed, part(root, file)?, Some(value))?;
+                    snapshots.push(add(&mut allowed, part(root, file)?, Some(value))?);
                 }
+            }
+            if let Some(first) = items.iter().find(|i| embed::reserved(&i.path)) {
+                let [before, after] = snapshots.as_slice() else {
+                    bail!("Incomplete registry save journal.")
+                };
+                let current = digest(&resolve(root, MANIFEST)?)?;
+                let index = items
+                    .iter()
+                    .position(|i| i.path == MANIFEST)
+                    .context("Missing save manifest.")?;
+                ensure!(
+                    current == manifest.before_hash
+                        || current == manifest.after_hash
+                        || (current.is_none()
+                            && digest(&part(root, &format!("{index}.before"))?)?
+                                == manifest.before_hash),
+                    "The saved manifests do not belong to this project."
+                );
+                let adding = first.before_hash.is_none();
+                let (base, full) = if adding {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                let mut assets = embed::added_paths(base, full)?;
+                for item in items {
+                    if embed::reserved(&item.path) {
+                        ensure!(
+                            assets.remove(&item.path)
+                                && item.before_hash.is_none() == adding
+                                && item.after_hash.is_some() == adding,
+                            "Invalid registry asset in save journal."
+                        );
+                        allowed.insert(item.path.clone());
+                    } else {
+                        ensure!(
+                            matches!(item.path.as_str(), MANIFEST | HISTORY)
+                                || allowed.contains(&item.path),
+                            "Unrelated target in registry save journal."
+                        );
+                    }
+                }
+                ensure!(
+                    assets.is_empty(),
+                    "Incomplete registry package in save journal."
+                );
+                // Some bytes may still be staged, others already published
+                // or moved aside by a previous interrupted rollback attempt.
+                let locations: BTreeMap<_, _> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| (item.path.as_str(), (i, item)))
+                    .collect();
+                embed::verify_packages(base, full, |path| {
+                    let (i, item) = locations.get(path).context("Missing registry asset.")?;
+                    let stamp = item
+                        .after_hash
+                        .as_ref()
+                        .or(item.before_hash.as_ref())
+                        .context("Missing registry asset stamp.")?;
+                    for candidate in [
+                        resolve(root, path)?,
+                        part(root, &format!("{i}.before"))?,
+                        part(root, &format!("{i}.stage"))?,
+                        part(root, &format!("{i}.displaced"))?,
+                    ] {
+                        if candidate.is_file() {
+                            let bytes = binary(&candidate, MAX_FILE)?;
+                            if hash(&bytes) == *stamp {
+                                return Ok(bytes);
+                            }
+                        }
+                    }
+                    bail!("Cannot verify an interrupted faceplate package.")
+                })?;
             }
         } else if let Some(expected) = &items[0].unchanged_manifest_hash {
             add(&mut allowed, part(root, "manifest.before")?, Some(expected))?;

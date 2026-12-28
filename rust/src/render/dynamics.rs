@@ -66,7 +66,7 @@ pub fn identity_converter(reference: &Value, definitions: &Value) -> bool {
 }
 
 #[path = "expression.rs"]
-mod expression;
+pub(super) mod expression;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {

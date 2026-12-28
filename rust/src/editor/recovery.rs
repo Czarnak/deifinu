@@ -97,6 +97,21 @@ impl Project {
         expected: Option<&[u8]>,
         replacement: Option<&[u8]>,
     ) -> Result<()> {
+        self.write_recovery(expected, replacement, false)
+    }
+
+    /// Replacing the recovery copy after reapplying a draft requires both
+    /// the reviewed disk revision and the previous recovery bytes.
+    pub fn replace_reviewed_recovery(&self, expected: &[u8], replacement: &[u8]) -> Result<()> {
+        self.write_recovery(Some(expected), Some(replacement), true)
+    }
+
+    fn write_recovery(
+        &self,
+        expected: Option<&[u8]>,
+        replacement: Option<&[u8]>,
+        reviewed: bool,
+    ) -> Result<()> {
         ensure!(replacement.is_none_or(|b| b.len() <= MAX_JSON), LIMIT);
         let root = absolute(self.root())?;
         let _lock = journal::lock(&root)?;
@@ -110,6 +125,9 @@ impl Project {
             None
         };
         verify(&root, expected)?;
+        if reviewed {
+            self.verify_saved()?;
+        }
         match (staged, expected) {
             (Some(file), Some(_)) => {
                 file.persist(&path)?;

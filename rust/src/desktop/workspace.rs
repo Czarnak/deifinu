@@ -1,6 +1,7 @@
 //! A project has one saved revision, one current view and a bounded undo
 //! history. Only a reviewed save publishes changes to the engineering files.
 mod recovery;
+mod refresh;
 mod ui;
 pub(super) use ui::describe_batch;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub(super) struct Draft {
 }
 
 enum Dialog {
+    Refresh(refresh::Review),
     Save,
     Discard,
     Forget,

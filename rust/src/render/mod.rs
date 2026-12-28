@@ -12,6 +12,7 @@ mod style;
 use crate::bundle::array;
 use crate::projection::{Geometry, Transform};
 use anyhow::{Context, Result, ensure};
+pub use dynamics::expression::expression_tags;
 pub use dynamics::{Simulation, display, identity_converter, number, text, typed};
 pub use plate::{PlateValues, plate_alias, plate_scalar_type, plate_start, plate_values};
 use resvg::{tiny_skia::Pixmap, usvg};

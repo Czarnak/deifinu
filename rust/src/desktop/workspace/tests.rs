@@ -364,3 +364,86 @@ fn desktop_buttons_apply_recover_and_review_before_saving() -> Result<()> {
     assert_eq!(Project::open(&root)?.screens()[0].name, "Main");
     Ok(())
 }
+
+fn parallel_edits(external_screen: &str) -> Result<(tempfile::TempDir, PathBuf, Desk)> {
+    let (dir, root, mut desk) = blank()?;
+    create(&mut desk)?;
+    apply(
+        &mut desk,
+        json!({"operations":[{"op":"createScreen","name":"Side","width":320,"height":200}]}),
+    )?;
+    desk.publish(Changes::new(), None)?;
+    add(&mut desk, "Local")?;
+    external(&root, external_screen, "Remote")?;
+    desk.review_external_edits()?;
+    Ok((dir, root, desk))
+}
+
+fn external(root: &Path, screen: &str, name: &str) -> Result<()> {
+    let disk = Project::open(root)?;
+    let plan = batch::apply(
+        &disk,
+        &json!({"screen":screen,"operations":[{"op":"addItem","type":"HmiRectangle","name":name}]}),
+    )?;
+    ensure!(plan.success(), "{:?}", plan.diagnostics);
+    disk.save(plan.changes)?;
+    Ok(())
+}
+
+#[test]
+fn refresh_keeps_unrelated_edits_across_recovery_and_undo() -> Result<()> {
+    let (_dir, root, mut desk) = parallel_edits("Side")?;
+    let disk = Project::open(&root)?;
+    let remote = disk.revision();
+    let recovery_before = disk.read_recovery()?;
+    let Some(Dialog::Refresh(review)) = desk.draft.dialog.take() else {
+        unreachable!()
+    };
+    assert!(review.can_replay());
+    assert!(desk.publish(Changes::new(), None).is_err());
+    desk.refresh_draft(&review)?;
+    assert_eq!(Project::open(&root)?.revision(), remote);
+    assert_ne!(disk.read_recovery()?, recovery_before);
+    assert!(desk.dirty());
+    assert_eq!(desk.project.as_ref().unwrap().base_revision(), remote);
+    let mut second = Desk::default();
+    second.open(&root)?;
+    recover(&mut second)?;
+    assert_eq!(nodes(&second.doc.screens[0])[0]["name"], "Local");
+    assert_eq!(nodes(&second.doc.screens[1])[0]["name"], "Remote");
+    second.history_step(false)?;
+    assert_eq!(second.project.as_ref().unwrap().revision(), remote);
+    second.history_step(true)?;
+    second.publish(Changes::new(), None)?;
+    editor::undo(&root)?;
+    assert_eq!(Project::open(&root)?.revision(), remote);
+    Ok(())
+}
+
+#[test]
+fn refresh_cannot_overwrite_overlap_a_newer_disk_revision_or_another_draft() -> Result<()> {
+    for case in ["overlap", "changed", "recovery"] {
+        let (_dir, root, mut desk) =
+            parallel_edits(if case == "overlap" { "Panel" } else { "Side" })?;
+        let Some(Dialog::Refresh(review)) = desk.draft.dialog.take() else {
+            unreachable!()
+        };
+        match case {
+            "overlap" => assert!(!review.can_replay()),
+            "changed" => external(&root, "Side", "Another")?,
+            _ => {
+                let current = Project::open(&root)?;
+                current
+                    .update_recovery(current.read_recovery()?.as_deref(), Some(b"other draft"))?;
+            }
+        }
+        let disk = Project::open(&root)?;
+        let before = disk.read_recovery()?;
+        let original = desk.project.as_ref().unwrap().revision();
+        assert!(desk.refresh_draft(&review).is_err());
+        assert_eq!(desk.project.as_ref().unwrap().revision(), original);
+        assert_eq!(disk.read_recovery()?, before);
+        assert_eq!(Project::open(&root)?.revision(), disk.revision());
+    }
+    Ok(())
+}

@@ -92,6 +92,29 @@ it directly after the check. Editing any field invalidates the check.
   redo and saving reload the preview and reset simulated values. Save any
   scenario inputs you want to keep first.
 
+### Trace project references
+
+Use **Project → Project references…** in a bundle or draft. Filter by name,
+location, kind or role. **Find uses** narrows the results to the selected
+definition. Open a source preview or jump to its owner or target. The index
+uses literal names and device scope. It flags ambiguous and dynamic uses.
+A source preview can show the first text match in YAML or JSON. Large inputs
+may reach the indexing limits shown in the dialog. Opening it stops simulation.
+
+### Add a faceplate from a registry
+
+1. Choose **Project → Faceplate registry…**. Open a dedicated registry or an
+   empty folder outside the project. Choose a decoded capture folder and
+   select **Review capture**. Check any missing graphics and invalid entries.
+   **Add to registry** adds the listed new definitions.
+2. Select a contained type. When variants conflict, check the hash and use
+   **Set preference… → Save preference**. Existing embedded definitions keep
+   their current versions.
+3. Open an editable project and save any draft first. Return to the registry,
+   choose **Embed in project…** and review the definitions, graphics and
+   affected containers. **Embed and save** writes one transaction immediately.
+   Use **Project → Undo last save** to revert it before saving other changes.
+
 ### Review, save and recover
 
 Use **Undo** and **Redo** for applied edits. The desktop keeps up to 50 steps
@@ -105,8 +128,15 @@ reverts the whole saved transaction. **Discard draft…** reopens the saved proj
 the edits before selecting **Restore draft**. Only applied edits are recoverable.
 The file `.editor/native-draft.json` can contain private text, scripts and tag
 values. Keep it with the project. Save before exceeding 512 applied edits or a
-16 MiB recovery file. If another tool changed the project, automatic merging is
-unavailable. The desktop offers read-only access and keeps the recovery copy.
+16 MiB recovery file.
+
+While a draft is open, **Save project… → Check external changes…** lists files
+changed on disk. **Reapply draft** replays the applied edits on the newer
+project, clears redo history and replaces the recovery copy. The preview must
+produce exactly the same edited bytes without touching externally changed
+files. Review the result and save separately. Changes to the same files or the
+original baseline block replay. If you have already closed the draft and the
+project changed, reopen read-only to keep the recovery copy.
 
 **Project → Export project ZIP…** creates a separate snapshot of the current
 preview, including applied edits and original sources. Pick a new file outside

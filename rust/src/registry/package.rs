@@ -1,8 +1,7 @@
-use super::{Budget, Entry, canonical, directory, json_file};
+use super::{Budget, Entry, content_hash, directory, json_file};
 use crate::{bundle::validate_faceplate, vci::validate_path};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use sha2::Digest;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -82,11 +81,8 @@ impl Entry {
                 "Definition identity does not match its capture directory."
             );
         }
-        let mut digest = canonical::definition(super::unbom(&raw))?;
-        let mut files = BTreeMap::from([("definition.json".to_owned(), raw)]);
-        if let Some(xml) = budget.read(dir, &xml)? {
-            files.insert("decoded.xml".to_owned(), xml);
-        }
+        let mut files = BTreeMap::new();
+        let decoded = budget.read(dir, &xml)?;
         let mut paths = HashSet::new();
         graphics(&root, &mut paths)?;
         let mut paths: Vec<_> = paths.into_iter().collect();
@@ -99,14 +95,16 @@ impl Entry {
                 "Faceplate graphic paths differ only by case."
             );
             if let Some(bytes) = budget.read(dir, &path)? {
-                canonical::block(&mut digest, path.as_bytes());
-                canonical::block(&mut digest, &bytes);
                 files.insert(path, bytes);
             } else {
                 missing.push(path);
             }
         }
-        let hash = format!("{:x}", digest.finalize());
+        let hash = content_hash(&raw, &files)?;
+        files.insert("definition.json".into(), raw);
+        if let Some(xml) = decoded {
+            files.insert("decoded.xml".into(), xml);
+        }
         let metadata = json!({"type":family,"version":version,"containedType":token,"contentHash":hash,"versionGuid":guid});
         Ok(Entry {
             metadata,
