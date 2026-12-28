@@ -191,7 +191,7 @@ impl Desk {
                     .file_stem()
                     .and_then(|v| v.to_str())
                     .context("Choose a scenario name")?;
-                self.doc.save_scenario(path, name, &self.tags)?;
+                self.doc.save_scenario(path, name, &self.inputs)?;
                 self.status = "Scenario saved".into();
             }
             Purpose::Vci => {
@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn screen_form_preview_save_and_undo_use_the_same_files_as_the_cli() {
         let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("Demo.deifinu");
+        let path = root.path().canonicalize().unwrap().join("Demo.deifinu");
         editor::create(&path, None).unwrap();
         let mut desk = Desk::default();
         desk.open(&path).unwrap();

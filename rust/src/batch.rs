@@ -2,7 +2,7 @@
 //! operates on text, while the host owns paths, byte encodings and publication.
 use crate::{
     bundle::{Files, array},
-    editor::{Changes, Project, Screen, move_new},
+    editor::{Changes, Problem, Project, Screen, move_new},
     edits::invoke,
     projection,
     render::text,
@@ -15,11 +15,13 @@ use std::fs;
 use std::path::Path;
 
 const SUFFIX: &str = ".screen.hmi.yml";
+const EVENT_SUFFIX: &str = ".screen.VirtualEventModule.hmi.js";
+// Fingerprint order is part of the shared screen edit protocol.
 const PACKAGE: [(&str, &str); 5] = [
     ("source", SUFFIX),
     ("textLibrary", ".screen.TextLibrary.hmi.yml"),
-    ("eventModule", ".screen.VirtualEventModule.hmi.js"),
     ("fontLibrary", ".screen.FontLibrary.hmi.yml"),
+    ("eventModule", EVENT_SUFFIX),
     ("triggerModule", ".screen.VirtualTriggerModule.hmi.js"),
 ];
 const BOM: &[u8] = b"\xef\xbb\xbf";
@@ -67,7 +69,7 @@ impl Plan {
     }
     fn check(&mut self, expected: &Value, actual: &str) -> bool {
         if !expected.is_null() && !text(expected).eq_ignore_ascii_case(actual) {
-            self.diagnostics.push(json!({"code":"stale_hash","severity":"error","message":"The screen changed. Read it again before editing."}));
+            self.diagnostics.push(json!({"code":"stale_hash","severity":"error","message":"The screen or one of its companion files changed. Read the screen package again before editing."}));
             return false;
         }
         true
@@ -88,53 +90,101 @@ impl Plan {
 }
 
 fn fingerprint(files: &Files, stem: &str) -> Result<String> {
-    let source = files
-        .get(&format!("{stem}{SUFFIX}"))
-        .context("Missing retained screen source.")?;
-    let mut hash = Sha256::digest(source);
-    for (field, suffix) in &PACKAGE[1..3] {
-        if let Some(bytes) = files.get(&format!("{stem}{suffix}")) {
-            let mut state = Sha256::new();
-            state.update(hash);
-            if *field == "eventModule" {
-                state.update([0x45]);
-            }
-            state.update(Sha256::digest(bytes));
-            hash = state.finalize();
+    let mut hash = Sha256::new();
+    for (_, suffix) in PACKAGE {
+        let path = format!("{stem}{suffix}");
+        let bytes = files
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&path))
+            .map(|(_, data)| data);
+        ensure!(
+            suffix != SUFFIX || bytes.is_some(),
+            "Missing retained screen source."
+        );
+        hash.update([u8::from(bytes.is_some())]);
+        if let Some(data) = bytes {
+            hash.update(Sha256::digest(data));
         }
     }
-    Ok(format!("{hash:x}"))
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+// Resolve names once with Windows case semantics and retain the original
+// spelling when publishing a copy. Unknown or duplicate roles are ambiguous.
+fn member_names<'a>(
+    stem: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+    declared: Option<&BTreeSet<String>>,
+) -> Result<BTreeMap<String, String>> {
+    let prefix = format!("{stem}.screen.");
+    let mut names = BTreeMap::new();
+    for path in paths {
+        if !path
+            .get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(&prefix))
+            || path[prefix.len()..].contains('/')
+        {
+            continue;
+        }
+        if declared.is_some_and(|sources| !sources.contains(path)) {
+            return Err(Problem(
+                "untracked_screen_companion",
+                format!("The retained screen package does not declare '{path}'."),
+            )
+            .into());
+        }
+        let invalid = || {
+            Problem(
+                "unsupported_screen_companion",
+                format!("Unsupported or ambiguous screen companion '{path}'."),
+            )
+        };
+        let suffix = &path[stem.len()..];
+        let (_, role) = PACKAGE
+            .iter()
+            .find(|(_, s)| s.eq_ignore_ascii_case(suffix))
+            .ok_or_else(invalid)?;
+        if names
+            .insert(format!("{stem}{role}"), path.to_owned())
+            .is_some()
+        {
+            return Err(invalid().into());
+        }
+    }
+    Ok(names)
 }
 
 impl Project {
-    fn package_files(
-        &self,
-        screen: &Screen,
-        changes: &Changes,
-        only_hashed: bool,
-    ) -> Result<(String, Files)> {
-        let stem = format!(
-            "source/{}",
-            screen
-                .source_path
-                .strip_suffix(SUFFIX)
-                .context("Invalid source suffix.")?
-        );
-        let mut files = Files::new();
-        for (field, suffix) in PACKAGE {
-            if only_hashed && matches!(field, "fontLibrary" | "triggerModule") {
-                continue;
+    fn package_files(&self, screen: &Screen, changes: &Changes) -> Result<(String, Files)> {
+        let path = format!("source/{}", screen.source_path);
+        let stem = screen_stem(&path)?.to_owned();
+        let names = member_names(
+            &stem,
+            self.files().keys().map(String::as_str),
+            Some(self.sources()),
+        )?;
+        let resources = array(&self.manifest()["contents"]["resources"]);
+        for name in names.values() {
+            if resources.iter().any(|r| text(r).eq_ignore_ascii_case(name)) {
+                return Err(Problem(
+                    "unsupported_screen_companion",
+                    format!("A screen companion cannot also be a shared resource: '{name}'."),
+                )
+                .into());
             }
+        }
+        let mut files = Files::new();
+        for (_, suffix) in PACKAGE {
             let key = format!("{stem}{suffix}");
-            let existing = self.sources().iter().find(|p| p.eq_ignore_ascii_case(&key));
+            let existing = names.get(&key);
             let path = existing.unwrap_or(&key);
             match changes.get(path) {
                 Some(Some(data)) => {
                     files.insert(key, data.clone());
                 }
                 None if existing.is_some() => {
-                    let data = self.read(path)?;
-                    files.insert(key, data);
+                    let bytes = self.read(path)?;
+                    files.insert(key, bytes);
                 }
                 _ => (),
             }
@@ -143,7 +193,7 @@ impl Project {
     }
 
     pub fn fingerprint(&self, screen: &Screen) -> Result<String> {
-        let (stem, files) = self.package_files(screen, &Changes::new(), true)?;
+        let (stem, files) = self.package_files(screen, &Changes::new())?;
         fingerprint(&files, &stem)
     }
 }
@@ -221,24 +271,54 @@ fn edit(
     )
 }
 
-pub fn package(path: &Path) -> Result<(String, Files)> {
-    let stem = path
+pub fn screen_stem(name: &str) -> Result<&str> {
+    name.split_at_checked(name.len().saturating_sub(SUFFIX.len()))
+        .filter(|(stem, suffix)| !stem.is_empty() && suffix.eq_ignore_ascii_case(SUFFIX))
+        .map(|(stem, _)| stem)
+        .context("Choose a .screen.hmi.yml file")
+}
+
+struct Package {
+    stem: String,
+    files: Files,
+    names: BTreeMap<String, String>,
+}
+
+fn package(path: &Path) -> Result<Package> {
+    let path = std::path::absolute(path)?;
+    let name = path
         .file_name()
         .and_then(|v| v.to_str())
-        .and_then(|s| s.strip_suffix(SUFFIX))
-        .context("Choose a .screen.hmi.yml file")?;
-    let mut files = Files::new();
-    for (_, suffix) in PACKAGE {
-        let key = format!("{stem}{suffix}");
-        let file = path.with_file_name(&key);
-        if suffix == SUFFIX || file.try_exists()? {
-            files.insert(key, read(&file)?);
+        .context("Missing file name")?;
+    let stem = screen_stem(name)?.to_owned();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(path.parent().context("Missing screen directory")?)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir()
+            && let Ok(name) = entry.file_name().into_string()
+        {
+            entries.push(name);
         }
     }
-    Ok((stem.into(), files))
+    let names = member_names(&stem, entries.iter().map(String::as_str), None)?;
+    ensure!(
+        names.contains_key(&format!("{stem}{SUFFIX}")),
+        "Missing screen source."
+    );
+    let mut files = Files::new();
+    for (role, original) in &names {
+        let member = path.with_file_name(original);
+        ensure!(
+            member.symlink_metadata()?.is_file(),
+            "Expected a regular screen file"
+        );
+        files.insert(role.clone(), read(&member)?);
+    }
+    Ok(Package { stem, files, names })
 }
+
 pub fn screen_files(path: &Path) -> Result<Value> {
-    let (stem, files) = package(path)?;
+    let Package { stem, files, .. } = package(path)?;
     let mut out = json!({});
     for (key, suffix) in PACKAGE {
         if let Some(file) = files.get(&format!("{stem}{suffix}")) {
@@ -249,7 +329,11 @@ pub fn screen_files(path: &Path) -> Result<Value> {
 }
 
 pub fn screen_file(path: &Path, batch: &Value, output: Option<&Path>) -> Result<Plan> {
-    let (stem, mut files) = package(path)?;
+    let Package {
+        stem,
+        mut files,
+        names,
+    } = package(path)?;
     let original = files.clone();
     let mut plan = Plan::default();
     edit(&mut files, &stem, batch, None, &mut plan)?;
@@ -260,13 +344,14 @@ pub fn screen_file(path: &Path, batch: &Value, output: Option<&Path>) -> Result<
             let stage = temp.path().join("edited");
             fs::create_dir(&stage)?;
             for (name, data) in &files {
-                fs::write(stage.join(name), data)?;
+                fs::write(stage.join(names.get(name).unwrap_or(name)), data)?;
             }
             move_new(&stage, &out)?;
         }
         for (name, data) in files {
             if original.get(&name) != Some(&data) {
-                plan.changes.insert(name, Some(data));
+                plan.changes
+                    .insert(names.get(&name).cloned().unwrap_or(name), Some(data));
             }
         }
     }
@@ -490,7 +575,7 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
     };
     if let Some(screen) = target {
         let source = &screen.source_path;
-        let (stem, mut files) = project.package_files(screen, &Changes::new(), false)?;
+        let (stem, mut files) = project.package_files(screen, &Changes::new())?;
         let request =
             json!({"screen":screen.name,"operations":screen_ops,"expectHash":batch["expectHash"]});
         checks = edit(
@@ -547,13 +632,17 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
         );
     }
     if !content.is_empty() {
-        let event_path = target.map(|s| {
-            format!(
-                "source/{}{}",
-                s.source_path.trim_end_matches(SUFFIX),
-                PACKAGE[2].1
-            )
-        });
+        let event_path = target
+            .map(|s| -> Result<String> {
+                let path = format!("source/{}{EVENT_SUFFIX}", screen_stem(&s.source_path)?);
+                Ok(project
+                    .sources()
+                    .iter()
+                    .find(|p| p.eq_ignore_ascii_case(&path))
+                    .cloned()
+                    .unwrap_or(path))
+            })
+            .transpose()?;
         checks["eventImports"] =
             edit_content(project, &content, &mut manifest, &mut plan, event_path)?;
         if !plan.success() {
@@ -575,7 +664,7 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
             plan.hash = Some(project.fingerprint(screen)?);
         } else if !content.is_empty() {
             // A script rename can also change the event module after the screen edit.
-            let (stem, files) = project.package_files(screen, &plan.changes, true)?;
+            let (stem, files) = project.package_files(screen, &plan.changes)?;
             plan.hash = Some(fingerprint(&files, &stem)?);
         }
     }
@@ -649,9 +738,10 @@ fn edit_content(
         } else {
             None
         };
+        let lower = path.to_ascii_lowercase();
         ensure!(
             path.starts_with("source/")
-                && (path.ends_with(".hmi.yml") || path.ends_with(".hmi.js")),
+                && (lower.ends_with(".hmi.yml") || lower.ends_with(".hmi.js")),
             "Invalid script or tag path"
         );
         ensure!(
@@ -661,9 +751,7 @@ fn edit_content(
                     .contains_key(&format!(".editor/baseline/{path}")),
             "Cannot remove a captured source"
         );
-        let event = path
-            .to_ascii_lowercase()
-            .ends_with(".screen.virtualeventmodule.hmi.js");
+        let event = lower.ends_with(".screen.virtualeventmodule.hmi.js");
         if !event && (!exists || value.is_null()) {
             let contents = &mut manifest["contents"];
             if contents["resources"].is_null() {
@@ -685,4 +773,33 @@ fn edit_content(
         )?;
     }
     Ok(result["eventImports"].clone())
+}
+
+#[test]
+fn matches_shared_screen_package_fingerprints() {
+    let vectors: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/screen-fingerprints.json"
+    ))
+    .unwrap();
+    assert_eq!(array(&vectors).len(), 26);
+    for row in array(&vectors) {
+        let mut files = Files::new();
+        for (role, suffix) in [
+            ("source", ".screen.hmi.yml"),
+            ("text", ".screen.TextLibrary.hmi.yml"),
+            ("font", ".screen.FontLibrary.hmi.yml"),
+            ("event", ".screen.VirtualEventModule.hmi.js"),
+            ("trigger", ".screen.VirtualTriggerModule.hmi.js"),
+        ] {
+            if let Some(value) = row[role].as_str() {
+                files.insert(format!("Panel{suffix}"), value.as_bytes().to_vec());
+            }
+        }
+        assert_eq!(
+            fingerprint(&files, "Panel").unwrap(),
+            row["hash"],
+            "{}",
+            row["name"]
+        );
+    }
 }

@@ -304,3 +304,91 @@ fn captured_screen_edits_keep_existing_warnings_and_preserve_the_original_identi
     run(root, &["edit", "undo", "Lab.deifinu"], true);
     assert_eq!(fs::read_to_string(path).unwrap(), before.to_string());
 }
+
+#[test]
+fn standalone_guard_covers_all_companions_and_retains_original_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "Test.screen.hmi.yml";
+    fs::write(root.join(source), "#Version: 2.0\nScreens:\n  Test:\n    ObjectType: HmiScreen\n    Width: 640\n    Height: 360\n").unwrap();
+    let ops = root.join("ops.json");
+    let empty = json!({"screen":"Test","operations":[]});
+    fs::write(&ops, empty.to_string()).unwrap();
+    let preview = [
+        "edit",
+        "screen-file",
+        source,
+        "--ops",
+        "ops.json",
+        "--dry-run",
+    ];
+    let publish = [
+        "edit",
+        "screen-file",
+        source,
+        "--ops",
+        "ops.json",
+        "--out",
+        "copy",
+    ];
+    let before = run(root, &preview, true);
+    let font = "Test.screen.fontlibrary.hmi.yml";
+    let trigger = "Test.screen.VirtualTriggerModule.HMI.JS";
+    fs::write(root.join(font), "\u{feff}# Łódź\r\nFontLibraries: {}\r\n").unwrap();
+    fs::write(root.join(trigger), []).unwrap();
+    fs::write(
+        &ops,
+        json!({"screen":"Test","operations":[],"expectHash":before["hash"]}).to_string(),
+    )
+    .unwrap();
+    let rejected = run(root, &publish, false);
+    assert_eq!(rejected["diagnostics"][0]["code"], "stale_hash");
+    assert!(!root.join("copy").exists());
+    fs::write(&ops, empty.to_string()).unwrap();
+    let copied = run(root, &publish, true);
+    assert_eq!(copied["changed"], json!([]));
+    assert_ne!(before["hash"], copied["hash"]);
+    assert!(copied.get("data").is_none());
+    for name in [source, font, trigger] {
+        assert_eq!(
+            fs::read(root.join(name)).unwrap(),
+            fs::read(root.join("copy").join(name)).unwrap()
+        );
+    }
+    fs::write(root.join("Test.screen.Other.hmi.yml"), "other").unwrap();
+    assert_eq!(
+        run(root, &preview, false)["diagnostics"][0]["code"],
+        "unsupported_screen_companion"
+    );
+}
+
+#[test]
+fn unlisted_project_companion_prevents_inspection_and_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    run(root, &["project", "create", "Draft.deifinu"], true);
+    let ops = root.join("ops.json");
+    let apply = ["edit", "apply", "Draft.deifinu", "--ops", "ops.json"];
+    fs::write(
+        &ops,
+        json!({"operations":[{"op":"createScreen","name":"Panel","width":800,"height":480}]})
+            .to_string(),
+    )
+    .unwrap();
+    run(root, &apply, true);
+    fs::write(
+        root.join("Draft.deifinu/source/Screens/Panel.screen.Other.hmi.yml"),
+        "other",
+    )
+    .unwrap();
+    fs::write(ops, json!({"screen":"Panel","operations":[]}).to_string()).unwrap();
+    for args in [
+        &apply[..],
+        &["project", "inspect", "Draft.deifinu", "--kind", "screens"],
+    ] {
+        assert_eq!(
+            run(root, args, false)["diagnostics"][0]["code"],
+            "untracked_screen_companion"
+        );
+    }
+}

@@ -56,10 +56,17 @@ fn object_actions(ui: &mut egui::Ui, item: &Value, props: &Value, language: &str
                 "width": dimension("Width"), "height": dimension("Height")
             }));
         }
-        if props["Text"].is_string() && ui.button("Text…").clicked() {
-            edit = Some(json!({
-                "op": "setText", "item": name, "language": language, "text": props["Text"]
-            }));
+        if let Some(source) = item["properties"]["Text"].as_str()
+            && ui.button("Text…").clicked()
+        {
+            let mut op = json!({"op":"setText","item":name,"text":props["Text"]});
+            if source.starts_with("TextLibrary.") {
+                op["language"] = json!(language);
+            }
+            edit = Some(op);
+        }
+        if ui.button("Delete…").clicked() {
+            edit = Some(json!({"op":"deleteItem","item":name}));
         }
     });
     edit
@@ -117,24 +124,22 @@ impl Desk {
             .id_salt(("inventory", self.show_tags, self.screen))
             .show(ui, |ui| {
                 if self.show_tags {
-                    let mut changed = false;
-                    for (name, value) in &mut self.tags {
+                    let mut changes = Vec::new();
+                    for (name, value) in &self.tags {
                         if !name.to_lowercase().contains(&query) {
                             continue;
                         }
                         ui.push_id(name, |ui| {
                             ui.label(name);
-                            let old = display(value);
-                            if tag_input(ui, value) {
-                                self.writes
-                                    .push(format!("{name}    {old} -> {}", display(value)));
-                                changed = true;
+                            let mut input = value.clone();
+                            if tag_input(ui, &mut input) {
+                                changes.push((name.clone(), input));
                             }
                             ui.separator();
                         });
                     }
-                    if changed {
-                        self.invalidate();
+                    for (name, value) in changes {
+                        self.set_tag(name, value);
                     }
                 } else if let Some(screen) = self.doc.screens.get(self.screen) {
                     ui.spacing_mut().item_spacing.y = 2.;
@@ -216,13 +221,7 @@ impl Desk {
                 }
             });
         if let Some((tag, value)) = write {
-            self.writes.push(format!(
-                "{tag}    {} -> {}",
-                display(&self.tags[&tag]),
-                display(&value)
-            ));
-            self.tags.insert(tag, value);
-            self.invalidate();
+            self.set_tag(tag, value);
         }
         if let Some(op) = edit {
             self.edit_screen(op);

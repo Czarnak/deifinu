@@ -12,7 +12,7 @@ use deifinu::{
 use eframe::egui::{self, Color32 as Color, RichText as Text, vec2};
 use include_dir::{Dir, include_dir};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -106,7 +106,8 @@ struct Desk {
     alternate: bool,
     flash: Option<Instant>,
     failed_frame: bool,
-    writes: Vec<String>,
+    inputs: BTreeMap<String, Value>,
+    writes: VecDeque<String>,
 }
 
 impl Desk {
@@ -146,7 +147,6 @@ impl Desk {
 
     fn install(&mut self, doc: Document, project: Option<Project>) {
         self.scenario = (!doc.scenarios.is_empty()).then_some(0);
-        self.tags = doc.scenario(self.scenario);
         self.language = doc.manifest["languages"][0]
             .as_str()
             .unwrap_or("en-US")
@@ -163,7 +163,40 @@ impl Desk {
         self.edit = None;
         self.details = None;
         self.writes.clear();
+        self.apply_scenario();
         self.switch_screen(0);
+    }
+
+    fn apply_scenario(&mut self) {
+        self.inputs.clear();
+        if let Some(index) = self.scenario
+            && let Some(values) = self.doc.scenarios[index]["values"].as_object()
+        {
+            self.inputs.extend(values.clone());
+        }
+        self.tags = self.doc.scenario(self.scenario);
+        self.invalidate();
+    }
+
+    fn set_tag(&mut self, name: String, value: Value) {
+        let Some(old) = self.tags.get(&name) else {
+            return;
+        };
+        // An explicitly supplied zero or false must survive saving even if
+        // it matches the configured start value.
+        self.inputs.insert(name.clone(), value.clone());
+        if old != &value {
+            if self.writes.len() == 2_000 {
+                self.writes.pop_back();
+            }
+            self.writes.push_front(format!(
+                "{name}    {} -> {}",
+                deifinu::render::display(old),
+                deifinu::render::display(&value)
+            ));
+            self.tags.insert(name, value);
+            self.invalidate();
+        }
     }
 
     fn switch_screen(&mut self, index: usize) {
@@ -275,12 +308,9 @@ impl Desk {
                 .clicked()
             {
                 self.scenario = None;
-                self.tags = self.doc.start.clone();
-                self.invalidate();
-            }
-            if self.scenario != previous {
-                self.tags = self.doc.scenario(self.scenario);
-                self.invalidate();
+                self.apply_scenario();
+            } else if self.scenario != previous {
+                self.apply_scenario();
             }
             if ui.button("Save scenario").clicked() {
                 self.choose(actions::Purpose::Scenario);
@@ -493,7 +523,14 @@ impl Desk {
                         self.details = Some(("Issues".into(), self.doc.warnings.join("\n")));
                     }
                     if ui.button("Write log").clicked() {
-                        self.details = Some(("Write log".into(), self.writes.join("\n")));
+                        self.details = Some((
+                            "Write log".into(),
+                            self.writes
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        ));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.small("Project scripts disabled");
@@ -528,6 +565,29 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scenario_exports_only_explicit_inputs_and_bounds_the_write_log() {
+        let mut desk = Desk::default();
+        desk.example().unwrap();
+        desk.scenario = Some(1);
+        desk.apply_scenario();
+        assert_eq!(desk.inputs["DemoBit"], false);
+        assert!(desk.tags.contains_key("DemoSpeed") && !desk.inputs.contains_key("DemoSpeed"));
+        desk.scenario = None;
+        desk.apply_scenario();
+        assert!(desk.inputs.is_empty());
+        for v in (0..=2001).rev() {
+            desk.set_tag("DemoSpeed".into(), Value::from(v));
+        }
+        assert_eq!(desk.writes.len(), 2_000);
+        assert!(desk.writes[0].ends_with("1 -> 0"));
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("Zero.json");
+        desk.doc.save_scenario(&file, "Zero", &desk.inputs).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved["values"], serde_json::json!({"DemoSpeed":0}));
+    }
 
     #[test]
     fn native_workbench_displays_demo_and_resets_stale_selection() {

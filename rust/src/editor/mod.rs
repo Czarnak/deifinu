@@ -36,7 +36,7 @@ const SCREEN_SUFFIX: &str = ".screen.hmi.yml";
 pub type Changes = BTreeMap<String, Option<Vec<u8>>>;
 
 #[derive(Debug)]
-struct Problem(&'static str, String);
+pub(crate) struct Problem(pub(crate) &'static str, pub(crate) String);
 impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.1)

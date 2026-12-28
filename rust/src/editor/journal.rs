@@ -165,7 +165,7 @@ pub(super) fn commit(
 
 fn usual_path(path: &str) -> bool {
     matches!(path, MANIFEST | METADATA | HISTORY)
-        || ["source/", "screens/", "reports/"]
+        || ["source/", "screens/", "reports/", "faceplates/"]
             .iter()
             .any(|prefix| path.starts_with(prefix))
 }
@@ -215,6 +215,7 @@ fn authorize(root: &Path, items: &[Item]) -> Result<()> {
                     .before_hash
                     .iter()
                     .chain(&item.after_hash)
+                    .chain(&item.unchanged_manifest_hash)
                     .all(|s| paths::is_hash(s)),
             "Invalid project save journal."
         );
@@ -244,7 +245,11 @@ fn restore(root: &Path, index: usize, item: &Item) -> Result<()> {
                 digest(&restoring)? == item.before_hash,
                 "Rollback copy was modified."
             );
-            move_new(&restoring, &target)?;
+            match digest(&target)? {
+                None => move_new(&restoring, &target)?,
+                current if current == item.before_hash => fs::remove_file(&restoring)?,
+                _ => bail!(changed(&item.path)),
+            }
         }
         return Ok(());
     }
@@ -265,6 +270,13 @@ fn restore(root: &Path, index: usize, item: &Item) -> Result<()> {
     }
     let current = digest(&target)?;
     if current == item.before_hash {
+        // Another path may keep this journal pending. Mark this entry as
+        // unpublished so a retry never undoes a fresh write of the same bytes.
+        match (&item.before_hash, &item.after_hash) {
+            (None, _) => write(staged, &[])?,
+            (Some(_), None) => fs::remove_file(previous)?,
+            (Some(_), Some(_)) => fs::rename(previous, staged)?,
+        }
         return Ok(());
     }
     if current.is_none() {

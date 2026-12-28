@@ -33,6 +33,7 @@ pub fn form(ui: &mut egui::Ui, input: &mut String, language: &str) -> bool {
         ui,
         match operation.as_str() {
             "addItem" => "Add object",
+            "deleteItem" => "Delete object",
             "createScreen" => "Create screen",
             "moveItem" => "Move object",
             "resizeItem" => "Resize object",

@@ -8,6 +8,7 @@ use deifinu::{
     edits::invoke,
 };
 use serde_json::{Value, json};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const SUFFIX: &str = ".screen.hmi.yml";
@@ -146,6 +147,20 @@ impl Report {
             } else {
                 report.changed = plan.changes.into_keys().collect();
             }
+            // The CLI reports edits in bridge order, which differs from fingerprint order.
+            report.changed.sort_by_cached_key(|name| {
+                let name = name.to_ascii_lowercase();
+                [
+                    SUFFIX,
+                    ".screen.textlibrary.hmi.yml",
+                    ".screen.virtualeventmodule.hmi.js",
+                    ".screen.fontlibrary.hmi.yml",
+                    ".screen.virtualtriggermodule.hmi.js",
+                ]
+                .iter()
+                .position(|suffix| name.ends_with(suffix))
+                .unwrap_or(5)
+            });
             if let Some(preview) = plan.series_preview {
                 report.data["seriesPreview"] = preview;
             }
@@ -197,11 +212,15 @@ impl EditorCommand {
         } else {
             report.diagnostics.iter().all(|d| d["severity"] != "error")
         };
-        println!(
-            "{}",
-            json!({"contract":"1.0","command":command,"ok":ok,"changed":report.changed,
-            "hash":report.hash,"diagnostics":report.diagnostics,"data":report.data})
-        );
+        let mut response = json!({
+            "contract":"1.0","command":command,"ok":ok,"changed":report.changed,
+            "hash":report.hash,"diagnostics":report.diagnostics
+        });
+        if command != "edit screen-file" || !report.data.is_null() {
+            response["data"] = report.data;
+        }
+        writeln!(std::io::stdout().lock(), "{response}")
+            .context("Could not write JSON result. Inspect saved files before retrying.")?;
         Ok(ok)
     }
 
@@ -336,11 +355,11 @@ fn check_screen(path: &Path, screen: Option<&str>) -> Result<Vec<Value>> {
 fn verify(expected: &Path, actual: &Path) -> Result<Report> {
     let mut remaining = 64 * 1024 * 1024usize;
     let mut package = |path: &Path, required: bool| -> Result<Value> {
-        let stem = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.strip_suffix(SUFFIX))
-            .context("Choose a .screen.hmi.yml file.")?;
+        let stem = batch::screen_stem(
+            path.file_name()
+                .and_then(|s| s.to_str())
+                .context("Missing screen name")?,
+        )?;
         if !required && !path.try_exists()? {
             return Ok(Value::Null);
         }
@@ -363,7 +382,12 @@ fn verify(expected: &Path, actual: &Path) -> Result<Report> {
     let name = &result["screen"];
     let mut diagnostics = array(&result["differences"]).to_vec();
     ensure!(
-        result["differences"].is_array() && result["equal"] == diagnostics.is_empty(),
+        result["differences"].is_array()
+            && result["equal"] == diagnostics.is_empty()
+            && (!diagnostics.is_empty() || name.as_str().is_some_and(|s| !s.trim().is_empty()))
+            && diagnostics.iter().all(|d| ["code", "message"]
+                .iter()
+                .all(|key| d[*key].as_str().is_some_and(|s| !s.trim().is_empty()))),
         "Invalid screen comparison."
     );
     for issue in &mut diagnostics {

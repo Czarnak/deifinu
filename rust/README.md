@@ -36,7 +36,7 @@ executables requires neither Node, WebView2 nor a .NET installation.
    Select an object to inspect resolved properties and bindings. Change a simulated
    value under **Tags** and inspect **Write log**. **Reset** restores start values.
 2. Use **Open folder** or **Open ZIP** to inspect another bundle. **Save scenario**
-   writes the current tag values as JSON. **Export PNG** writes the displayed screen
+   writes explicitly supplied tag values as JSON. **Export PNG** writes the displayed screen
    at its engineering resolution. Choose a new file for each export.
 3. For an existing SIMATIC SD export, choose **VCI workspace**, select screens,
    review dependencies and optionally choose a faceplate registry. Use **Preview**
@@ -86,7 +86,8 @@ registries, compiled graphics inspection and offline screen comparisons.
 ## Migration boundaries
 
 - The native renderer supports a subset of controls, faceplates, tag bindings,
-  converters and expressions. Fonts depend on the machine. Check results in the
+  converters and expressions. Scenario export covers scalar tag inputs only. Simulated
+  users and faceplate-local scenario inputs still need the existing viewer. Fonts depend on the machine. Check results in the
   target Runtime before deployment. Structured faceplate tag assignments requiring
   additional type checks are blocked.
 - Project scripts may be edited as source. The native app does not execute them.

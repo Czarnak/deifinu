@@ -153,10 +153,14 @@ fn importing_a_workspace_keeps_the_engineering_bytes() {
         project.read(&source).unwrap(),
         fs::read(input.join(&screen.source_path)).unwrap()
     );
-    assert_eq!(
-        project.fingerprint(screen).unwrap(),
-        project.files()[&source].version.to_lowercase()
-    );
+    let copied = project.fingerprint(screen).unwrap();
+    let original = crate::batch::screen_file(
+        &input.join(&screen.source_path),
+        &json!({"screen":"Detail","operations":[]}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(original.hash.as_deref(), Some(copied.as_str()));
     assert!(
         project
             .check(Some("Detail"))
@@ -305,4 +309,52 @@ fn invalid_history_cannot_turn_a_missing_field_into_a_deletion() {
         "undo_history_invalid"
     );
     assert_eq!(project.read(MANIFEST).unwrap(), original);
+}
+
+#[test]
+fn retrying_a_partial_rollback_keeps_later_writes_identical_to_the_failed_save() {
+    let (_dir, path) = new_project();
+    let journal = path.join(".editor/transaction");
+    fs::create_dir(&journal).unwrap();
+    fs::create_dir(path.join("source")).unwrap();
+    fs::create_dir(path.join("faceplates")).unwrap();
+    let created = "faceplates/new.json";
+    let replaced = "source/replaced.hmi.yml";
+    let deleted = "source/deleted.hmi.yml";
+    let restoring = "source/restoring.hmi.yml";
+    let pending = json!([
+        {"Path":created,"BeforeHash":null,"AfterHash":hash(b"created")},
+        {"Path":replaced,"BeforeHash":hash(b"old"),"AfterHash":hash(b"new")},
+        {"Path":deleted,"BeforeHash":hash(b"original"),"AfterHash":null},
+        {"Path":restoring,"BeforeHash":hash(b"before"),"AfterHash":hash(b"after")}
+    ]);
+    fs::write(journal.join("pending.json"), pending.to_string()).unwrap();
+    fs::write(journal.join("1.before"), b"old").unwrap();
+    fs::write(path.join(replaced), b"old").unwrap();
+    fs::write(journal.join("2.before"), b"original").unwrap();
+    fs::write(path.join(deleted), b"external").unwrap();
+    fs::write(journal.join("3.before"), b"before").unwrap();
+    fs::write(journal.join("3.displaced"), b"after").unwrap();
+    fs::write(journal.join("3.restore"), b"before").unwrap();
+    fs::write(path.join(restoring), b"before").unwrap();
+
+    let error = Project::open(&path).unwrap_err();
+    assert!(error.to_string().contains(deleted));
+    assert_eq!(fs::read(path.join(deleted)).unwrap(), b"external");
+    assert!(!journal.join("3.restore").exists());
+
+    // A user writes the same bytes as the interrupted save after these
+    // entries have recovered, then resolves the remaining conflict.
+    fs::write(path.join(created), b"created").unwrap();
+    fs::write(path.join(replaced), b"new").unwrap();
+    fs::write(path.join(restoring), b"after").unwrap();
+    fs::rename(path.join(deleted), path.join("external.keep")).unwrap();
+    for _ in 0..2 {
+        let project = Project::open(&path).unwrap();
+        assert_eq!(project.read(created).unwrap(), b"created");
+        assert_eq!(project.read(replaced).unwrap(), b"new");
+        assert_eq!(project.read(deleted).unwrap(), b"original");
+        assert_eq!(project.read(restoring).unwrap(), b"after");
+        assert!(!journal.exists());
+    }
 }
