@@ -49,14 +49,45 @@ pub(super) fn normalized_fields(kind: &str, props: &mut Value, updates: Option<&
 pub(super) fn fields(p: &Value) -> Value {
     let mut result = json!({});
     for &key in FIELDS {
-        if let Some(v) = p
-            .get(key)
-            .filter(|v| v.is_string() || v.is_boolean() || v.is_number())
-        {
+        let v = deifinu::render::typed(p, key);
+        if matches!(key, "StartType" | "EndType") {
+            if let Some(code) = line_end(v) {
+                result[key] = code.into();
+            }
+        } else if v.is_string() || v.is_boolean() || v.is_number() {
             result[key] = v.clone();
         }
     }
     result
+}
+
+// Unified reserves code 4. A missing or invalid declaration cannot take
+// over from a valid script write. VCI names may be qualified.
+fn line_end(value: &Value) -> Option<u8> {
+    if let Some(n) = value.as_f64() {
+        return matches!(n, 0. | 1. | 2. | 3. | 5. | 6.).then_some(n as u8);
+    }
+    let raw = value.as_str()?.trim();
+    let token = if raw.contains('.') {
+        if !raw.split('.').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphabetic())
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        }) {
+            return None;
+        }
+        raw.rsplit('.').next()?
+    } else {
+        raw
+    };
+    Some(match token.to_ascii_lowercase().as_str() {
+        "0" | "line" => 0,
+        "1" | "emptyarrow" | "empty-arrow" => 1,
+        "2" | "arrow" => 2,
+        "3" | "reversedarrow" | "reversed-arrow" => 3,
+        "5" | "emptycircle" | "empty-circle" => 5,
+        "6" | "circle" => 6,
+        _ => return None,
+    })
 }
 
 pub(super) fn coerce(kind: &str, value: &Value) -> Option<Value> {
@@ -122,10 +153,10 @@ pub(super) fn coerce(kind: &str, value: &Value) -> Option<Value> {
     })
 }
 
-fn valid_property(key: &str, v: &Value) -> bool {
+pub(super) fn valid_property(key: &str, v: &Value) -> bool {
     let finite = |low: f64, high: f64| v.as_f64().is_some_and(|x| (low..=high).contains(&x));
     match key {
-        "Visible" | "Enabled" => v.is_boolean(),
+        "Visible" | "Enabled" | "Font.Italic" => v.is_boolean(),
         "Text" | "AlternateText" | "Graphic" | "AlternateGraphic" | "Screen" => {
             v.as_str().is_some_and(|s| s.len() <= 65536)
         }
@@ -142,8 +173,9 @@ fn valid_property(key: &str, v: &Value) -> bool {
                     matches!(s.len(), 6 | 8) && s.bytes().all(|c| c.is_ascii_hexdigit())
                 })
         }
-        "StartType" | "EndType" | "FillDirection" => {
-            finite(0., 255.)
+        "StartType" | "EndType" => line_end(v).is_some(),
+        "FillDirection" => {
+            (finite(0., 255.) && v.as_f64().is_some_and(|n| n.fract() == 0.))
                 || matches!(
                     text(v),
                     "BottomToTop" | "TopToBottom" | "LeftToRight" | "RightToLeft"
@@ -268,12 +300,11 @@ pub(super) fn snapshot_at(
     let mut duplicate = BTreeSet::new();
     let mut add = |name: String, props: &Value| -> Result<()> {
         charge(&mut budget, &name, &Value::Null)?;
-        for key in FIELDS {
-            if let Some(v) = props.get(*key) {
-                charge(&mut budget, key, v)?;
-            }
+        let fields = fields(props);
+        for (key, v) in fields.as_object().unwrap() {
+            charge(&mut budget, key, v)?;
         }
-        if !duplicate.contains(&name) && call.items.insert(name.clone(), fields(props)).is_some() {
+        if !duplicate.contains(&name) && call.items.insert(name.clone(), fields).is_some() {
             call.items.remove(&name);
             duplicate.insert(name);
         }
@@ -288,17 +319,20 @@ pub(super) fn snapshot_at(
             }
             if node["geometry"].is_object() || node["kind"] == "screen" {
                 owner_in_scope |= node["id"] == binding.item;
-                let mut properties = sim.properties_with_types(screen, node, types);
+                let mut properties =
+                    sim.properties_with_types_at(screen, node, types, desk.flash_phases());
                 let host = Address {
                     route: window.clone(),
                     id: text(&node["id"]).to_owned(),
                 };
                 let updates = desk.scripts.overlays.properties.get(&host);
                 normalized_fields(text(&node["objectType"]), &mut properties, updates);
-                if node["objectType"] == "HmiScreenWindow"
-                    && let Some(reference) = updates.and_then(|v| v.get("Screen"))
+                // Render and read script overlays after display localization.
+                // A literal caption can itself start with "TextLibrary.".
+                if let Some(changes) = updates.and_then(Value::as_object)
+                    && let Some(map) = properties.as_object_mut()
                 {
-                    properties["Screen"] = reference.clone();
+                    map.extend(changes.clone());
                 }
                 add(text(&node["name"]).to_owned(), &properties)?;
             }
@@ -359,7 +393,7 @@ pub(super) struct Effects {
     pub language: Option<String>,
 }
 
-fn equivalent(a: &Value, b: &Value) -> bool {
+pub(super) fn equivalent(a: &Value, b: &Value) -> bool {
     a == b || (a.is_number() && b.is_number() && a.as_f64() == b.as_f64())
 }
 
@@ -375,13 +409,7 @@ pub(super) fn validate_at(
         report.writes.len() <= 1024
             && report.properties.len() <= 1024
             && report.reads.len() <= 1024
-            && report.issues.len() <= 256
-            && report.trace.len() <= 256
-            && report
-                .issues
-                .iter()
-                .chain(&report.trace)
-                .all(|s| s.len() <= 2048),
+            && report.bounded_messages(),
         "Too many script effects"
     );
     let mut staged = Values::new();
@@ -444,6 +472,15 @@ pub(super) fn validate_at(
             "Read outside the simulator snapshot"
         );
     }
+    // A nested font result is allowed for a declared property trigger only.
+    // The worker has no general-purpose setter for nested item properties.
+    ensure!(
+        report
+            .properties
+            .iter()
+            .all(|w| w.property != "Font.Italic"),
+        "Font.Italic requires a property script"
+    );
     if let Some(v) = report.result.take() {
         let key = match &binding.trigger {
             Trigger::Event(_) => None,
@@ -474,13 +511,16 @@ pub(super) fn validate_at(
     let mut compiled = Vec::new();
     let mut change = None;
     let mut updates = vec![];
-    for w in std::mem::take(&mut report.properties) {
+    for mut w in std::mem::take(&mut report.properties) {
         ensure!(
             pending.items.contains(&w.item) && valid_property(&w.property, &w.value),
             "Invalid item write to {}.{}",
             w.item,
             w.property
         );
+        if matches!(w.property.as_str(), "StartType" | "EndType") {
+            w.value = line_end(&w.value).context("Invalid line marker")?.into();
+        }
         if binding.faceplate.is_some() {
             ensure!(
                 w.property != "Screen",
@@ -618,13 +658,10 @@ pub(super) fn apply_properties(
     window: &Route,
     overlays: &mut BTreeMap<Address, Value>,
 ) {
-    // Name checks alone cannot prove a geometry overlay belongs to a
-    // unique item ID. Count all nodes, including inaccessible subtrees.
+    // Name checks alone cannot prove an overlay belongs to a unique
+    // item ID. Count all nodes, including inaccessible subtrees.
     let mut duplicates = BTreeSet::new();
-    if writes
-        .iter()
-        .any(|w| BOX_FIELDS.contains(&w.property.as_str()))
-    {
+    if !writes.is_empty() {
         let mut ids = BTreeSet::new();
         let mut pending = vec![&screen["root"]];
         while let Some(node) = pending.pop() {
@@ -661,9 +698,22 @@ pub(super) fn apply_properties(
                 && deifinu::render::script_bounds(text(&node["objectType"]), &node["properties"])
                     .is_some();
             for (key, value) in props {
-                if derived && BOX_FIELDS.contains(&key.as_str()) {
-                    // Preserve authored points and radii on the transient
-                    // screen. Reapply the normalized box after tag evaluation.
+                let bound = node["properties"]["Dynamics"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .any(|(name, binding)| {
+                        binding["ObjectType"] != "HmiScriptDynamic"
+                            && binding["Property"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(name)
+                                .trim_start_matches('.')
+                                == key
+                    });
+                if bound || (derived && BOX_FIELDS.contains(&key.as_str())) {
+                    // Keep original bindings, points and radii. Apply the
+                    // write after evaluating each placement's current inputs.
                     let id = text(&node["id"]);
                     if !id.is_empty() && !duplicates.contains(id) {
                         overlays
@@ -678,17 +728,15 @@ pub(super) fn apply_properties(
                 if key == "Visible" {
                     node["visible"] = value.clone();
                 }
-                let p = &mut node["properties"];
-                if let Some(d) = p.get_mut("Dynamics").and_then(Value::as_object_mut) {
-                    d.retain(|name, v| {
-                        v["Property"]
-                            .as_str()
-                            .unwrap_or(name)
-                            .trim_start_matches('.')
-                            != key
-                    });
-                }
-                p[key] = value.clone();
+                // A library lookup uses the first dot as a separator.
+                // A script result is already the literal display string.
+                node["properties"][key] = if matches!(key.as_str(), "Text" | "AlternateText")
+                    && text(value).contains('.')
+                {
+                    json!({"text": value})
+                } else {
+                    value.clone()
+                };
             }
         }
         for child in node["children"].as_array_mut().into_iter().flatten() {
@@ -746,4 +794,85 @@ fn shape_box_writes_stay_on_the_calling_placement_and_keep_original_points() {
         }));
     apply_properties(&mut screen, vec![write("Left", 11)], &route, &mut overlays);
     assert_eq!(overlays[&address]["Left"], 80);
+}
+
+#[test]
+fn typed_script_captions_read_after_localization_and_later_overrides_are_literal() -> Result<()> {
+    let mut desk = Desk {
+        language: "pl-PL".into(),
+        ..Default::default()
+    };
+    let mut source = json!({"name":"Main","sourcePath":"Device/Screens/Main.screen.hmi.yml",
+    "width":200,"height":80,"root":{"id":"root","children":[
+        {"id":"button","name":"Start","objectType":"HmiButton","geometry":{},
+            "properties":{"Text AS String":{"text":{"en-US":"Ready","pl-PL":"Gotowy"}},"AlternateText":"Stopped"}}
+    ]}});
+    let binding = Binding {
+        screen: 0,
+        item: "button".into(),
+        name: "Start".into(),
+        module: String::new(),
+        function: String::new(),
+        faceplate: None,
+        trigger: Trigger::Automatic("Text".into()),
+    };
+    desk.doc.screens.push(source.clone());
+    let read = |desk: &Desk| snapshot_at(desk, &binding, &BTreeMap::new(), &vec![]);
+    assert_eq!(read(&desk)?.items["Start"]["Text"], "Gotowy");
+    desk.scripts.overlays.properties.insert(
+        Address {
+            route: vec![],
+            id: "button".into(),
+        },
+        json!({"Text":"TextLibrary.literal"}),
+    );
+    assert_eq!(read(&desk)?.items["Start"]["Text"], "TextLibrary.literal");
+    source["root"]["children"][0]["properties"]["Text"] = json!({"text":"TextLibrary.literal"});
+    desk.scripts.overlays.properties.clear();
+    desk.scripts.preview = Some(source);
+    assert_eq!(read(&desk)?.items["Start"]["Text"], "TextLibrary.literal");
+    assert!(valid_property("Font.Italic", &json!(true)));
+    assert!(valid_property("Font.Italic", &json!(false)));
+    for bad in [json!("true"), json!(1), json!({"value":true})] {
+        assert!(!valid_property("Font.Italic", &bad));
+    }
+    Ok(())
+}
+
+#[test]
+fn line_markers_require_a_known_integer_or_named_end() {
+    for (name, code) in [
+        ("Line", 0),
+        ("EmptyArrow", 1),
+        ("Arrow", 2),
+        ("ReversedArrow", 3),
+        ("EmptyCircle", 5),
+        ("Circle", 6),
+    ] {
+        for value in [
+            json!(name),
+            json!(format!("HmiLineEnd.{name}")),
+            json!(code),
+            json!(code.to_string()),
+        ] {
+            assert!(valid_property("StartType", &value));
+            assert_eq!(fields(&json!({"EndType":value}))["EndType"], code);
+        }
+    }
+    for value in [
+        json!(4),
+        json!(3.5),
+        json!("4"),
+        json!("BottomToTop"),
+        json!("x..Arrow"),
+        json!(false),
+    ] {
+        assert!(!valid_property("EndType", &value));
+        assert!(
+            fields(&json!({"StartType":value}))
+                .get("StartType")
+                .is_none()
+        );
+    }
+    assert!(valid_property("FillDirection", &json!("BottomToTop")));
 }

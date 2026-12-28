@@ -49,10 +49,15 @@ pub struct PreviewOptions {
 pub struct Scene {
     pub items: Vec<Hit>,
     pub screens: BTreeMap<Route, usize>,
+    /// Regular binding results hidden by transient writes. An unresolved
+    /// binding has a null sample, distinct from a property with no binding.
+    pub binding_inputs: BTreeMap<Address, BTreeMap<String, Value>>,
     pub problems: Vec<String>,
+    pub(super) flash_rates: u8,
     // Sorted indexes avoid duplicating long routes and scanning an entire
     // scene for every script handler. items remains in paint order.
     by_address: Vec<usize>,
+    pressed_button: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -209,14 +214,34 @@ impl Scene {
     }
 
     pub fn find(&self, address: &Address) -> Option<&Hit> {
+        self.index(address).map(|i| &self.items[i])
+    }
+
+    /// The press changes only painting. Bound properties, event dispatch
+    /// and hit tests keep their original values, even for a repeated window.
+    pub fn set_pressed_button(&mut self, address: Option<&Address>) -> bool {
+        let pressed = address.and_then(|a| self.index(a)).filter(|&i| {
+            let item = &self.items[i];
+            item.kind == "HmiButton"
+                && item.operable
+                && item.visible
+                && (!typed(&item.properties, "AlternateText").is_null()
+                    || !item.properties["AlternateGraphic"].is_null())
+        });
+        let changed = self.pressed_button != pressed;
+        self.pressed_button = pressed;
+        changed
+    }
+
+    fn index(&self, address: &Address) -> Option<usize> {
         let start = self
             .by_address
             .partition_point(|&i| &self.items[i].address < address);
         unique(
             self.by_address[start..]
                 .iter()
-                .map(|&i| &self.items[i])
-                .take_while(|hit| &hit.address == address),
+                .copied()
+                .take_while(|&i| &self.items[i].address == address),
         )
     }
 }
@@ -344,7 +369,7 @@ pub fn script_bounds(kind: &str, properties: &Value) -> Option<[f64; 4]> {
 
 impl Simulation<'_> {
     pub fn scene(&self, root: &Value, overlays: &Overlays) -> Result<Scene> {
-        build::build(self, root, overlays, None)
+        self.scene_at(root, overlays, None, FlashPhases::still(self.alternate))
     }
 
     /// Retain hidden rows for inspection and apply per-placement choices.
@@ -355,7 +380,23 @@ impl Simulation<'_> {
         overlays: &Overlays,
         options: &PreviewOptions,
     ) -> Result<Scene> {
-        build::build(self, root, overlays, Some(options))
+        self.scene_at(
+            root,
+            overlays,
+            Some(options),
+            FlashPhases::still(self.alternate),
+        )
+    }
+
+    /// Resolve a live scene at a single instant for all its placements.
+    pub fn scene_at(
+        &self,
+        root: &Value,
+        overlays: &Overlays,
+        preview: Option<&PreviewOptions>,
+        phases: FlashPhases,
+    ) -> Result<Scene> {
+        build::build(self, root, overlays, preview, phases)
     }
     pub fn render_with(&self, root: &Value, overlays: &Overlays) -> Result<Pixmap> {
         self.render_scene(&self.scene(root, overlays)?)
@@ -431,7 +472,7 @@ impl Scene {
                 {
                     issues::draw(&mut canvas.svg, issue, hit, shape)?;
                 } else {
-                    sim.shape(canvas, hit, shape, path)?;
+                    sim.shape(canvas, hit, shape, path, self.pressed_button == Some(index))?;
                 }
                 canvas.svg.push_str("</g>");
             }

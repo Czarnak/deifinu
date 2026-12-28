@@ -178,16 +178,10 @@ impl Instance {
             report.reads.len() <= 1024
                 && report.writes.len() <= 1024
                 && report.properties.len() <= 1024
-                && report.trace.len() <= 256
-                && report.issues.len() <= 256
+                && report.bounded_messages()
                 && report.timers.len() <= 128
                 && report.raised.len() <= 64
-                && (self.faceplate || report.raised.is_empty())
-                && report
-                    .trace
-                    .iter()
-                    .chain(&report.issues)
-                    .all(|s| s.len() <= 2048),
+                && (self.faceplate || report.raised.is_empty()),
             "Script exceeded the effects limit"
         );
         Ok(report)

@@ -262,6 +262,22 @@
   const fields = ["Visible", "Enabled", "Text", "ProcessValue", "ForeColor", "BackColor",
     "AlternateBackColor", "AlternateText", "Left", "Top", "Width", "Height", "RotationAngle",
     "Opacity", "Graphic", "AlternateGraphic", "Screen", "LineColor", "StartType", "EndType", "FillDirection"];
+  // Read-after-write must observe the same numeric code as the next
+  // invocation, even if a script assigned a qualified enum name.
+  function lineEnd(value) {
+    if (typeof value !== "string" && typeof value !== "number") fail("invalid line marker");
+    let key = String(value).trim().toLowerCase();
+    if (/^[a-z]\w*(?:\.[a-z]\w*)+$/.test(key)) key = key.slice(key.lastIndexOf(".") + 1);
+    switch (key) {
+      case "0": case "line": return 0;
+      case "1": case "emptyarrow": case "empty-arrow": return 1;
+      case "2": case "arrow": return 2;
+      case "3": case "reversedarrow": case "reversed-arrow": return 3;
+      case "5": case "emptycircle": case "empty-circle": return 5;
+      case "6": case "circle": return 6;
+      default: fail("invalid line marker");
+    }
+  }
   function item(fixedName) {
     const name = () => fixedName ?? input.item;
     return new Proxy(freeze(create(null)), {
@@ -275,6 +291,7 @@
         const item = name();
         if (!hasOwn(input.items, item) || !fields.includes(property)) fail("Item." + String(property));
         value = scalar(value);
+        if (property === "StartType" || property === "EndType") value = lineEnd(value);
         append(report.properties, { item, property, value });
         input.items[item][property] = value;
         return true;
@@ -320,6 +337,25 @@
     }
     append(report.raised, { name, payload }, 64);
   }
+  // Only JSON snapshots from the host enter this path. Copy data keys into
+  // frozen, prototype-free records so nested lookups never reach a prototype
+  // and a script cannot mutate a value seen by another lookup or invocation.
+  function readonlyProperties(values) {
+    let remaining = 4096;
+    function copy(value, depth, budget) {
+      if (value === null && depth === 0) return undefined;
+      if (depth > 24 || ((depth || typeof value === "object") &&
+          (--budget.left < 0 || --remaining < 0))) fail("oversized Faceplate.Properties");
+      if (typeof value !== "object") return scalar(value);
+      if (value === null || Array.isArray(value)) fail("invalid Faceplate.Properties");
+      const record = create(null);
+      for (const key of Object.keys(value)) record[key] = copy(value[key], depth + 1, budget);
+      return freeze(record);
+    }
+    const snapshot = create(null);
+    for (const key of Object.keys(values)) snapshot[key] = copy(values[key], 0, { left: 256 });
+    return freeze(snapshot);
+  }
   const Faceplate = freeze({
     Items: items,
     RaiseEvent: raiseEvent,
@@ -329,7 +365,7 @@
       },
       get(target, key) {
         if (!this.has(target, key)) fail("Faceplate.Properties." + String(key));
-        return scalar(input.faceplate_properties[key]);
+        return input.faceplate_properties[key];
       },
       set: gap("writing Faceplate.Properties"),
       defineProperty: gap("writing Faceplate.Properties"),
@@ -418,8 +454,8 @@
   const HMIRuntime = {
     UI, Tags, FileSystem: freeze(FileSystem), PlantModel, ParameterSetTypes: freeze(ParameterSetTypes),
     Trace(message, severity = 0) {
-      integer(severity, 4);
-      append(report.trace, bounded(String(message), 2048), 256);
+      const level = ["Info", "Verbose", "Warning", "Error", "Fatal"][integer(severity, 4)];
+      append(report.trace, { severity: level, message: bounded(String(message), 2048) }, 256);
     },
     Math: freeze({ RGBWeb: rgbWeb, RGB: (r, g, b, alpha) =>
       rgbWeb((integer(r, 255) << 16) | (integer(g, 255) << 8) | integer(b, 255), alpha) }),
@@ -459,6 +495,7 @@
   return {
     begin(snapshot) {
       input = JSON.parse(snapshot);
+      if (input.faceplate) input.faceplate_properties = readonlyProperties(input.faceplate_properties);
       pending = create(null);
       actions = 0;
       report = { reads: [], writes: [], properties: [], trace: [], issues: [], timers: [], raised: [] };

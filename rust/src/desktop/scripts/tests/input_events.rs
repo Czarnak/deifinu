@@ -41,7 +41,7 @@ fn scripted_focus_dispatches_once_on_change_and_preserves_input_order() {
     click(&mut desk, "hold");
     click(&mut desk, "hold");
     assert_eq!(desk.scripts.trace.len(), 1, "{:?}", desk.scripts.problems);
-    assert!(desk.scripts.trace[0].contains("Activated"));
+    assert!(desk.scripts.trace[0].message.contains("Activated"));
     desk.stop_scripts();
 
     let mut desk = demo();
@@ -63,8 +63,8 @@ fn scripted_focus_dispatches_once_on_change_and_preserves_input_order() {
     desk.scripts.active = Some(session);
     drain(&mut desk);
     assert_eq!(desk.scripts.trace.len(), 2, "{:?}", desk.scripts.problems);
-    assert!(desk.scripts.trace[0].contains("Deactivated"));
-    assert!(desk.scripts.trace[1].contains("Activated"));
+    assert!(desk.scripts.trace[0].message.contains("Deactivated"));
+    assert!(desk.scripts.trace[1].message.contains("Activated"));
 }
 
 fn draw(ctx: &egui::Context, desk: &mut Desk, events: Vec<Event>, focused: bool) {
@@ -128,7 +128,7 @@ fn touch_release_retains_trigger_and_cancellation_suppresses_taps() {
     let log = &desk.scripts.trace;
     assert_eq!(log.len(), 5, "{log:?} {:?}", desk.scripts.problems);
     for (line, event) in log.iter().zip(["Down", "Up", "Tapped", "Down", "Up"]) {
-        assert!(line.ends_with(&format!("{event} 0 1")), "{log:?}");
+        assert!(line.message.ends_with(&format!("{event} 0 1")), "{log:?}");
     }
 }
 
@@ -164,6 +164,6 @@ fn keyboard_release_uses_current_modifiers_and_blur_only_releases() {
         "Down 1 256",
         "Up 1 256",
     ]) {
-        assert!(line.ends_with(suffix), "{log:?}");
+        assert!(line.message.ends_with(suffix), "{log:?}");
     }
 }

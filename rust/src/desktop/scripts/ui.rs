@@ -120,10 +120,18 @@ impl Desk {
         let Some(panel) = self.scripts.panel else {
             return;
         };
-        let (heading, log) = if panel == Panel::Trace {
-            ("Script trace", &mut self.scripts.trace)
+        let (heading, log, filter) = if panel == Panel::Trace {
+            (
+                "Script trace",
+                &mut self.scripts.trace,
+                &mut self.scripts.trace_filter,
+            )
         } else {
-            ("Script problems", &mut self.scripts.problems)
+            (
+                "Script problems",
+                &mut self.scripts.problems,
+                &mut self.scripts.problems_filter,
+            )
         };
         egui::TopBottomPanel::bottom("script logs")
             .resizable(true)
@@ -131,6 +139,7 @@ impl Desk {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(heading);
+                    filter.controls(ui, heading);
                     if ui.button("Clear").clicked() {
                         log.clear();
                     }
@@ -140,16 +149,10 @@ impl Desk {
                         }
                     });
                 });
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        if log.is_empty() {
-                            ui.small("No entries.");
-                        }
-                        for line in log.iter() {
-                            ui.monospace(line);
-                        }
-                    });
+                if let Some(module) = filter.rows(ui, log, &self.scripts.catalog) {
+                    self.scripts.review_source = Some(module);
+                    self.scripts.review = true;
+                }
             });
     }
 
@@ -311,6 +314,25 @@ impl Desk {
             self.fire_at(id, "Activated", vec![]);
         }
         self.scripts.focused = next;
+    }
+
+    pub(crate) fn update_button_press(&mut self) -> bool {
+        let pressed = if self.scripts.operating() && !self.editing() && !self.wireframe {
+            self.scripts
+                .pressed
+                .as_ref()
+                .map(|p| &p.id)
+                .or_else(|| self.scripts.key_press.as_ref().map(|(id, _, _)| id))
+        } else {
+            None
+        };
+        let changed = self.scene.set_pressed_button(pressed);
+        if changed {
+            // Keep the materialized scene and script targets unchanged.
+            self.texture = None;
+            self.failed_frame = false;
+        }
+        changed
     }
 
     pub(crate) fn canvas_events(
@@ -709,4 +731,35 @@ fn source_review(ui: &mut egui::Ui, source: &str, height: f32, id: egui::Id) {
                     .selectable(true),
             );
         });
+}
+
+#[test]
+fn button_feedback_tracks_pointer_and_keyboard_without_changing_script_overlays() {
+    let mut desk = super::tests::demo();
+    desk.doc.screens[0]["root"]["children"][0]["properties"]["AlternateText"] = json!("Pressed");
+    desk.scripts.operator.manual = true;
+    desk.refresh_scene().unwrap();
+    let id = Address {
+        route: vec![],
+        id: "hold".into(),
+    };
+    assert_eq!(desk.scene.find(&id).unwrap().kind, "HmiButton");
+    let revision = desk.scene_revision;
+    desk.scripts.pressed = Some(Press {
+        id: id.clone(),
+        start: (1., 1.),
+        modifiers: 0,
+        trigger: 16,
+        context: false,
+    });
+    assert!(desk.update_button_press());
+    assert!(!desk.update_button_press());
+    desk.scripts.pressed = None;
+    assert!(desk.update_button_press());
+    desk.scripts.key_press = Some((id, egui::Key::Space, vec![]));
+    assert!(desk.update_button_press());
+    desk.scripts.operator.manual = false;
+    assert!(desk.update_button_press());
+    assert_eq!(revision, desk.scene_revision);
+    assert!(desk.scripts.overlays.properties.is_empty());
 }

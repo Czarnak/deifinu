@@ -115,7 +115,7 @@ fn faceplate_state_and_role_checks_are_local_to_the_simulator() {
         .scripts
         .trace
         .iter()
-        .map(|line| line.chars().last().unwrap())
+        .map(|line| line.message.chars().last().unwrap())
         .collect::<String>();
     assert_eq!(counts, "121");
     click(&mut desk, "guarded");
@@ -131,9 +131,17 @@ fn faceplate_state_and_role_checks_are_local_to_the_simulator() {
             .trace
             .back()
             .unwrap()
+            .message
             .contains("Simulator continued")
     );
-    assert!(desk.scripts.problems.back().unwrap().contains("ReadFile"));
+    assert!(
+        desk.scripts
+            .problems
+            .back()
+            .unwrap()
+            .message
+            .contains("ReadFile")
+    );
 }
 
 #[test]
@@ -170,7 +178,7 @@ fn watchdog_terminates_endless_loop_without_blocking_inspect_or_the_next_handler
         desk.scripts
             .problems
             .iter()
-            .any(|e| e.contains("timed out")),
+            .any(|e| e.message.contains("timed out")),
         "{:?}",
         desk.scripts.problems
     );
@@ -182,6 +190,7 @@ fn watchdog_terminates_endless_loop_without_blocking_inspect_or_the_next_handler
             .trace
             .back()
             .unwrap()
+            .message
             .contains("Synthetic trace message")
     );
 }
@@ -283,7 +292,14 @@ fn validate_the_whole_report_before_replay_and_drop_only_stale_tags() {
     desk.replay(&mut session, pending(), report).unwrap();
     assert_eq!(desk.tags["Pressed"], true);
     assert_eq!(desk.tags["Setpoint"], 22);
-    assert!(desk.scripts.problems.back().unwrap().contains("stale"));
+    assert!(
+        desk.scripts
+            .problems
+            .back()
+            .unwrap()
+            .message
+            .contains("stale")
+    );
 }
 
 #[test]
@@ -297,7 +313,14 @@ fn trigger_limit_is_per_path_and_inspect_cancels_pending_work() {
     s.changed("Setpoint", 256, None).unwrap();
     drain(&mut desk);
     assert!(!desk.scripts.running());
-    assert!(desk.scripts.problems.back().unwrap().contains("256"));
+    assert!(
+        desk.scripts
+            .problems
+            .back()
+            .unwrap()
+            .message
+            .contains("256")
+    );
 }
 
 fn handler(desk: &mut Desk, body: &str) {
@@ -336,7 +359,7 @@ fn interval_has_a_new_snapshot_and_inspect_cancels_the_remaining_timeout() {
         .unwrap()
         .due = Instant::now();
     drain(&mut desk);
-    assert!(desk.scripts.trace.back().unwrap().ends_with("99"));
+    assert!(desk.scripts.trace.back().unwrap().message.ends_with("99"));
     assert_eq!(desk.scripts.active.as_ref().unwrap().timers.len(), 1);
     desk.stop_scripts();
     drain(&mut desk);
@@ -508,7 +531,7 @@ export function onPulse(item, Code){ HMIRuntime.Trace(item.Name + "/" + Code); }
     assert!(desk.scripts.trace.is_empty());
     click(&mut desk, "toggle-left");
     assert_eq!(desk.scripts.trace.len(), 1, "{:?}", desk.scripts.problems);
-    assert!(desk.scripts.trace[0].ends_with("Left toggle/17"));
+    assert!(desk.scripts.trace[0].message.ends_with("Left toggle/17"));
 }
 
 #[test]
@@ -619,7 +642,7 @@ export function Main_OnUnloaded(item) {
     assert_eq!(desk.tags["Pressed"], true);
     assert_eq!(desk.screen, 1);
     assert_eq!(desk.selected, Some(0));
-    assert!(desk.scripts.trace[0].ends_with("Leaving Main"));
+    assert!(desk.scripts.trace[0].message.ends_with("Leaving Main"));
     desk.choose_screen(0);
     drain(&mut desk);
     desk.choose_screen(1);
@@ -665,7 +688,7 @@ fn unsaved_project_events_require_explicit_review_of_the_draft() -> Result<()> {
         desk.scripts
             .trace
             .back()
-            .is_some_and(|s| s.ends_with("draft")),
+            .is_some_and(|s| s.message.ends_with("draft")),
         "{:?}",
         desk.scripts.problems
     );
@@ -707,4 +730,33 @@ fn mounting_and_stepping_use_runtime_visibility_even_when_inspect_has_overrides(
     desk.switch_screen(1);
     assert!(desk.view.options.visibility.is_empty());
     Ok(())
+}
+
+#[test]
+fn invalid_line_binding_does_not_displace_a_valid_manual_marker() {
+    let mut desk = demo();
+    let line = desk.doc.screens[0]["root"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["id"] == "hint")
+        .unwrap();
+    line["objectType"] = json!("HmiLine");
+    line["properties"]["Dynamics"] =
+        json!({"EndType":{"ObjectType":"HmiTagDynamic","Tag":"Setpoint"}});
+    handler(&mut desk, r#"Screen.Items("Hint").EndType = "Arrow";"#);
+    desk.set_tag("Setpoint".into(), json!(3));
+    run(&mut desk);
+    let id = Address {
+        id: "hint".into(),
+        ..Address::default()
+    };
+    click(&mut desk, "hold");
+    assert_eq!(desk.scene.find(&id).unwrap().properties["EndType"], 2);
+    desk.set_tag("Setpoint".into(), json!(4));
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&id).unwrap().properties["EndType"], 2);
+    desk.set_tag("Setpoint".into(), json!(6));
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&id).unwrap().properties["EndType"], 6);
 }

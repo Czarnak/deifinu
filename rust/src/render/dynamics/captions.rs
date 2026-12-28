@@ -107,7 +107,7 @@ impl Simulation<'_> {
 
     /// Resolve only the display fields, keeping Dynamics and selection
     /// item IDs intact for the interaction layer.
-    pub(in crate::render) fn localize_labels(&self, screen: &Value, result: &mut Value) {
+    pub fn localize_labels(&self, screen: &Value, result: &mut Value) {
         let Some(properties) = result.as_object_mut() else {
             return;
         };
