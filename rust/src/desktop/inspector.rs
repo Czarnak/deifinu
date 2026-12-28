@@ -141,6 +141,9 @@ impl Desk {
             self.choose_screen(index);
         }
         ui.separator();
+        if self.editing() {
+            ui.collapsing("Toolbox", |ui| self.toolbox_ui(ui));
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.show_tags, false, "Objects");
             ui.selectable_value(&mut self.show_tags, true, "Tags");
@@ -155,7 +158,11 @@ impl Desk {
             if let Some(screen) = self.doc.screens.get(self.screen)
                 && let Some(address) = tree::show(ui, self, screen, &query)
             {
-                self.select_address(address);
+                if self.editing() {
+                    self.arrange_click(Some(address), ui.input(|i| i.modifiers.shift));
+                } else {
+                    self.select_address(address);
+                }
             }
             return;
         }
@@ -218,6 +225,11 @@ impl Desk {
                     && let Owner::Screen(_, screen) = s.owner
                 {
                     actions.edit = object_actions(ui, s.node, &s.props, &self.language);
+                    if let Some(op) =
+                        properties::show(ui, &self.doc, screen, s.node, &self.language)
+                    {
+                        actions.edit = Some(op);
+                    }
                     if let Some(op) = script_edit::object_actions(ui, &self.doc, screen, s.node) {
                         actions.edit = Some(op);
                     }

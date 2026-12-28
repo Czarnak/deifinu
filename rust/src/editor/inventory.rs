@@ -276,6 +276,7 @@ impl Project {
         let selected = selector.map(|s| self.screen(s)).transpose()?;
         let mut result = Vec::new();
         let baseline: BTreeMap<_, _> = self
+            .view
             .state
             .baseline
             .iter()
@@ -294,7 +295,7 @@ impl Project {
             let before = baseline.get(path).copied();
             if let Some(stamp) = before {
                 ensure!(
-                    self.files[&base_path].version.eq_ignore_ascii_case(stamp),
+                    self.files()[&base_path].version.eq_ignore_ascii_case(stamp),
                     Problem(
                         "baseline_changed",
                         format!("The original snapshot for '{path}' was modified.")
@@ -304,7 +305,7 @@ impl Project {
             let after = self
                 .sources()
                 .contains(path)
-                .then(|| self.files[path].version.to_lowercase());
+                .then(|| self.files()[path].version.to_lowercase());
             if before.is_some_and(|s| after.as_ref().is_some_and(|a| s.eq_ignore_ascii_case(a))) {
                 continue;
             }
@@ -332,7 +333,12 @@ impl Project {
         let mut requests = Vec::new();
         let mut batch_size = 0;
         if !self.sources().is_empty() {
-            let inventory = crate::vci::Workspace::read(&self.root.join("source"))?.inventory();
+            let inventory = crate::vci::Workspace::project_inventory(
+                self.files()
+                    .keys()
+                    .filter_map(|path| path.strip_prefix("source/")),
+                |path| self.read(&format!("source/{path}")),
+            )?;
             for issue in array(&inventory["diagnostics"]) {
                 let path = format!("source/{}", issue["path"].as_str().unwrap_or("."));
                 if !self.sources().contains(&path) || selected.is_some_and(|s| !s.contains(&path)) {

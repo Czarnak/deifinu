@@ -13,6 +13,7 @@ pub enum Purpose {
     Bundle,
     Project,
     EditableCopy,
+    ExportProject,
     Import,
     Scenario,
     Png,
@@ -27,6 +28,7 @@ impl Purpose {
             Self::Bundle => "Export ZIP bundle",
             Self::Project => "Create project folder",
             Self::EditableCopy => "Create editable copy",
+            Self::ExportProject => "Export editable project ZIP",
             Self::Import => "Select a VCI or bundle folder to copy",
             Self::Scenario => "Save scenario",
             Self::Png => "Export PNG",
@@ -87,8 +89,18 @@ impl Desk {
                 self.choose(Purpose::Import);
                 ui.close();
             }
+            if ui
+                .add_enabled(
+                    self.project.is_some(),
+                    egui::Button::new("Export project ZIP…"),
+                )
+                .clicked()
+            {
+                self.choose(Purpose::ExportProject);
+                ui.close();
+            }
             ui.separator();
-            ui.add_enabled_ui(self.project.is_some(), |ui| self.project_actions(ui));
+            ui.add_enabled_ui(self.editing(), |ui| self.project_actions(ui));
         });
         if ui.button("Example").clicked() {
             let result = self.example();
@@ -128,6 +140,17 @@ impl Desk {
                 let op = json!({"op":"renameScreen","screen":s["sourcePath"],"name":s["name"]});
                 self.start_edit(json!({"operations":[op]}));
                 ui.close();
+            } else if self
+                .project
+                .as_ref()
+                .and_then(|p| p.screens().get(self.screen))
+                .is_some_and(|s| s.draft)
+                && ui.button("Delete draft screen…").clicked()
+            {
+                self.start_edit(
+                    json!({"operations":[{"op":"deleteScreen","screen":s["sourcePath"]}]}),
+                );
+                ui.close();
             } else if ui.button("Screen size or batch…").clicked() {
                 self.edit_screen(
                     json!({"op":"setScreenProperties","width":s["width"],"height":s["height"]}),
@@ -145,7 +168,10 @@ impl Desk {
             self.start_edit(json!({"operations":[op]}));
             ui.close();
         }
-        if ui.button("Undo last save").clicked() {
+        if ui
+            .add_enabled(!self.dirty(), egui::Button::new("Undo last save"))
+            .clicked()
+        {
             let result = self.undo();
             self.report(result);
             ui.close();
@@ -188,6 +214,12 @@ impl Desk {
     fn execute(&mut self, picker: &Picker) -> Result<()> {
         let path = Path::new(&picker.path);
         ensure!(!picker.path.trim().is_empty(), "Select a path");
+        if matches!(
+            picker.purpose,
+            Purpose::Project | Purpose::EditableCopy | Purpose::Import | Purpose::Vci
+        ) {
+            self.ensure_can_replace()?;
+        }
         match picker.purpose {
             Purpose::Open | Purpose::Archive => self.open(path)?,
             Purpose::EditableCopy => self.editable_copy(path)?,
@@ -202,6 +234,16 @@ impl Desk {
                     path: String::new(),
                     from: Some(path.into()),
                 });
+            }
+            Purpose::ExportProject => {
+                let project = self.project.as_ref().context("Open an editable project")?;
+                project.export_zip(&self.doc, path)?;
+                self.status = if self.dirty() {
+                    "ZIP exported · Draft still unsaved"
+                } else {
+                    "Editable project ZIP exported"
+                }
+                .into();
             }
             Purpose::Png => {
                 let screen = self
@@ -298,16 +340,27 @@ impl Desk {
         );
     }
     pub fn edit_screen(&mut self, op: Value) {
+        self.edit_operations(vec![op]);
+    }
+
+    pub fn edit_operations(&mut self, ops: Vec<Value>) {
+        if ops.is_empty() {
+            return;
+        }
         if let Some(screen) = self.doc.screens.get(self.screen) {
-            self.start_edit(json!({"screen":screen["sourcePath"],"operations":[op]}));
+            self.start_edit(json!({"screen":screen["sourcePath"],"operations":ops}));
         } else {
             self.new_screen();
         }
     }
     fn start_edit(&mut self, value: Value) {
+        if !self.editing() || self.edit.is_some() || self.workspace_modal() {
+            return;
+        }
         self.stop_scripts();
         let op = &value["operations"][0];
-        let table = if op["op"] == "upsertInternalTags"
+        let table = if array(&value["operations"]).len() == 1
+            && op["op"] == "upsertInternalTags"
             && let Some(project) = &self.project
         {
             match form::TagTable::load(project, text(&op["path"])) {
@@ -331,35 +384,19 @@ impl Desk {
     }
 
     fn save(&mut self, plan: batch::Plan) -> Result<()> {
-        let project = self.project.as_ref().context("Open an editable project")?;
-        let index = self.screen;
-        let count = project.screens().len();
-        let language = self.language.clone();
-        let saved = project.save(plan.changes)?;
-        let document = Document::from_project(&saved)
-            .context("Changes saved. Reopen the project to refresh the preview")?;
-        self.install(document, Some(saved));
-        if array(&self.doc.manifest["languages"])
-            .iter()
-            .any(|lang| lang == &language)
-        {
-            self.language = language;
-        }
-        let last = self.doc.screens.len().saturating_sub(1);
-        self.switch_screen(if self.doc.screens.len() > count {
-            last
-        } else {
-            index.min(last)
-        });
-        self.status = "Project saved".into();
-        Ok(())
+        ensure!(
+            plan.success() && !self.dirty(),
+            "Review the full draft before saving"
+        );
+        self.publish(plan.changes, plan.source_path.as_deref())
     }
 
     fn undo(&mut self) -> Result<()> {
+        self.ensure_can_replace()?;
         self.stop_scripts();
         let project = self.project.as_ref().context("Open an editable project")?;
         let root = project.root().to_path_buf();
-        editor::undo(&root)?;
+        project.undo_reviewed()?;
         self.open(&root)?;
         self.status = "Last save undone".into();
         Ok(())
@@ -387,6 +424,9 @@ impl Desk {
                     ) {
                         edit.preview = None;
                     }
+                    if let Ok(request) = serde_json::from_str::<Value>(&edit.input) {
+                        workspace::describe_batch(ui, &request);
+                    }
                     ui.collapsing("Advanced batch (JSON)", |ui| {
                         egui::ScrollArea::vertical()
                             .max_height(240.)
@@ -408,6 +448,14 @@ impl Desk {
                     if let Some(plan) = &edit.preview {
                         for d in &plan.diagnostics {
                             ui.label(text(&d["message"]));
+                        }
+                        if plan.success()
+                            && let Some(series) = &plan.series_preview
+                        {
+                            arrange::series::preview(ui, series);
+                            ui.collapsing("Series details (JSON)", |ui| {
+                                ui.monospace(serde_json::to_string_pretty(series).unwrap());
+                            });
                         }
                         for path in plan.paths() {
                             ui.monospace(path);
@@ -442,11 +490,21 @@ impl Desk {
                     .preview
                     .as_ref()
                     .is_some_and(|p| p.success() && !p.changes.is_empty())
-                    && primary(ui, "Save changes")
+                    && ready
                 {
-                    let result = self.save(edit.preview.take().unwrap());
-                    saved = result.is_ok();
-                    self.report(result);
+                    if primary(ui, "Apply to draft") {
+                        let result = serde_json::from_str(&edit.input)
+                            .map_err(Into::into)
+                            .and_then(|request| {
+                                self.apply_checked(request, edit.preview.take().unwrap())
+                            });
+                        saved = result.is_ok();
+                        self.report(result);
+                    } else if !self.dirty() && ui.button("Save changes").clicked() {
+                        let result = self.save(edit.preview.take().unwrap());
+                        saved = result.is_ok();
+                        self.report(result);
+                    }
                 }
             });
         });
@@ -475,6 +533,10 @@ impl Desk {
                         text(&self.doc.manifest["name"])
                     ));
                 }
+                if purpose == Purpose::ExportProject {
+                    ui.label("The ZIP includes applied edits and original sources. It leaves the open project and its save history unchanged.");
+                    ui.label("Choose a new .zip or .deifinu file outside the project folder.");
+                }
                 if matches!(purpose, Purpose::Project | Purpose::EditableCopy) {
                     ui.label("Choose a new folder name ending in .deifinu.");
                 }
@@ -499,6 +561,7 @@ impl Desk {
                             Purpose::Bundle | Purpose::Project | Purpose::EditableCopy => {
                                 dialog.set_file_name("Project.deifinu").save_file()
                             }
+                            Purpose::ExportProject => dialog.set_file_name("Project.zip").save_file(),
                             Purpose::Png => dialog.set_file_name("Screen.png").save_file(),
                             Purpose::Scenario => dialog.set_file_name("Scenario.json").save_file(),
                         };
@@ -545,8 +608,9 @@ impl Desk {
                 });
                 ui.horizontal(|ui| {
                     if primary(ui, "Preview") {
-                        match ws
-                            .build()
+                        match self
+                            .ensure_can_replace()
+                            .and_then(|()| ws.build())
                             .and_then(|bundle| Document::from_files(bundle.files))
                         {
                             Ok(doc) => {
@@ -570,6 +634,7 @@ impl Desk {
         self.vci_window(ctx);
         self.edit_window(ctx);
         self.picker(ctx);
+        self.workspace_dialog(ctx);
         let mut open = true;
         if let Some((title, content)) = &self.details {
             egui::Window::new(title)
@@ -740,6 +805,32 @@ mod tests {
         desk.editable_copy(&root.join("Scripts.deifinu"))?;
         assert!(desk.project.is_some());
         assert!(!desk.scripts.running());
+        Ok(())
+    }
+
+    #[test]
+    fn exporting_a_draft_keeps_it_open_and_does_not_save_to_disk() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = root.join("Source.deifinu");
+        editor::create(&path, None)?;
+        let mut desk = Desk::default();
+        desk.open(&path)?;
+        desk.new_screen();
+        let request = serde_json::from_str(&desk.edit.take().unwrap().input)?;
+        let plan = batch::apply(desk.project.as_ref().unwrap(), &request)?;
+        desk.apply_checked(request, plan)?;
+        let zip = root.join("Draft.zip");
+        desk.execute(&Picker {
+            purpose: Purpose::ExportProject,
+            path: zip.to_string_lossy().to_string(),
+            from: None,
+        })?;
+        let (snapshot, _) = Document::open_with_project(&zip)?;
+        assert_eq!(snapshot.screens[0]["name"], "Main");
+        assert!(desk.dirty() && desk.editing());
+        let disk = Project::open(&path)?;
+        assert!(disk.screens().is_empty() && disk.read_recovery()?.is_some());
         Ok(())
     }
 

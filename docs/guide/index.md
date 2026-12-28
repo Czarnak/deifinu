@@ -64,10 +64,29 @@ faceplate can invalidate a scenario. Check **Problems** if it was skipped.
 
 To edit a V21.1 bundle with retained sources, choose **Project → Create editable copy…**
 and give it a new folder name ending in `.deifinu`. You can also create an empty project
-or start from VCI. Select an object to drag it, set up **Events** or **Bind tag**.
-To assign a faceplate input, select its container on the owning screen, expand
+or start from VCI. In **Edit**, choose **New screen…** if needed, then select
+**Check changes → Apply to draft**. Search **Toolbox** and click the canvas to
+place an object. Apply each change to see the updated preview.
+
+Shift-click objects on the canvas or in **Objects** to select several. **Arrange**
+aligns them to the first object or groups adjacent objects. Use **Layers** to
+move them to a different layer. **Selection → Duplicate series…** previews
+numbered copies and tag changes. Select an object to use **Edit properties**,
+**Text and fonts**, **Events** or **Bind tag** where supported.
+For a faceplate input, select its container on the owning screen, expand
 **Edit interface**, choose a supported member and select **Review assignment…**.
 The compiled definition stays read-only. Use **Project → Global scripts** for
-shared modules. Select **Check changes**,
-review the draft, then select **Save changes**. **Project → Undo last save** restores
-the previous version. The native preview cannot import changes into TIA Portal.
+shared modules.
+
+Choose **Simulate** to inspect the draft. Scripts require a fresh review before
+running. Return to **Edit** for **Undo** and **Redo**. **Save project…** reviews
+the applied changes together. **Project → Undo last save** reverts one saved
+transaction. **Save changes** is also available for a single checked edit when
+there is no pending draft. The native preview cannot import changes into TIA Portal.
+
+**Close and keep draft** stores applied edits for review when you next open the
+same folder. Keep `.editor/native-draft.json` private. If saved files changed,
+the desktop will flag a conflict. To keep a separate editable copy of an open
+draft, choose **Project → Export project ZIP…**. Extract the ZIP to a new
+`.deifinu` folder before editing. The archive includes the original sources
+and excludes recovery and undo history.

@@ -111,40 +111,75 @@ impl Workspace {
             .context("Cannot open the VCI workspace.")?;
         let files = source_paths(&root)?;
         let mut ws = Self {
-            root,
+            root: root.clone(),
             ..Self::default()
         };
+        ws.index(files, |path, remaining| {
+            read_file(&root.join(path), remaining)
+        })?;
+        Ok(ws)
+    }
+
+    /// Check the exact file set in the editor, including unsaved edits and
+    /// deletions. The project supplies its own version-checked byte reader.
+    pub(crate) fn project_inventory<'a>(
+        paths: impl Iterator<Item = &'a str>,
+        read: impl Fn(&str) -> Result<Vec<u8>>,
+    ) -> Result<Value> {
+        let mut files = Vec::new();
+        for path in paths.filter(|path| is_source(&path.to_lowercase())) {
+            validate_path(path)?;
+            files.push(path.to_owned());
+            ensure!(
+                files.len() <= MAX_FILES,
+                "SIMATIC SD workspace exceeds the 8192 file limit."
+            );
+        }
+        let mut ws = Self::default();
+        ws.index(files, |path, _| read(path))?;
+        Ok(ws.inventory())
+    }
+
+    fn index(
+        &mut self,
+        files: Vec<String>,
+        read: impl Fn(&str, usize) -> Result<Vec<u8>>,
+    ) -> Result<()> {
         let mut remaining = 64 * MIB;
         let mut events = 2_000_000;
         for path in files {
             let key = path.to_lowercase();
-            if ws.paths.contains_key(&key) {
-                ws.diagnostics.push(Diagnostic::new(
+            if self.paths.contains_key(&key) {
+                self.diagnostics.push(Diagnostic::new(
                     "duplicate-path",
                     &path,
                     "A SIMATIC SD path differs from another path only by case.",
                 ));
                 continue;
             }
-            let bytes = read_file(&ws.root.join(&path), &mut remaining)
-                .with_context(|| format!("Cannot read '{path}'."))?;
+            let bytes = read(&path, remaining).with_context(|| format!("Cannot read '{path}'."))?;
+            ensure!(
+                bytes.len() <= (32 * MIB).min(remaining),
+                "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
+            );
+            remaining -= bytes.len();
             if key == LANGUAGE {
-                ws.language = workspace_language(&bytes);
-                if ws.language.is_none() {
-                    ws.diagnostics.push(Diagnostic::new(
+                self.language = workspace_language(&bytes);
+                if self.language.is_none() {
+                    self.diagnostics.push(Diagnostic::new(
                         "invalid-workspace-config",
                         &path,
                         "Expected a WorkspaceLanguage value.",
                     ));
                 }
             }
-            let document = parse_source(&path, &key, &bytes, &mut events, &mut ws.diagnostics)?;
-            ws.paths.insert(key, path.clone());
-            ws.sources.insert(path, Source { bytes, document });
+            let document = parse_source(&path, &key, &bytes, &mut events, &mut self.diagnostics)?;
+            self.paths.insert(key, path.clone());
+            self.sources.insert(path, Source { bytes, document });
         }
-        ws.index_packages();
-        ws.screens = catalog::resolve(&ws);
-        Ok(ws)
+        self.index_packages();
+        self.screens = catalog::resolve(self);
+        Ok(())
     }
 
     pub fn inventory(&self) -> Value {
@@ -262,6 +297,14 @@ fn simatic_sd(key: &str) -> bool {
     key.ends_with(".hmi.yml") || key.ends_with(".hmi.js")
 }
 
+fn is_source(key: &str) -> bool {
+    simatic_sd(key)
+        || key.ends_with(".libinfo")
+        || key.ends_with(".libint")
+        || key == LANGUAGE
+        || key == ".vci/workspace.vci.exportformats.config"
+}
+
 fn source_paths(root: &Path) -> Result<Vec<String>> {
     let mut files = vec![];
     let mut folders = vec![root.to_owned()];
@@ -286,12 +329,7 @@ fn source_paths(root: &Path) -> Result<Vec<String>> {
                     .context("Expected UTF-8 filenames.")?
                     .replace(std::path::MAIN_SEPARATOR, "/");
                 let key = path.to_lowercase();
-                if simatic_sd(&key)
-                    || key.ends_with(".libinfo")
-                    || key.ends_with(".libint")
-                    || key == LANGUAGE
-                    || key == ".vci/workspace.vci.exportformats.config"
-                {
+                if is_source(&key) {
                     validate_path(&path)?;
                     files.push(path);
                     ensure!(
@@ -306,7 +344,7 @@ fn source_paths(root: &Path) -> Result<Vec<String>> {
     Ok(files)
 }
 
-fn read_file(path: &Path, remaining: &mut usize) -> Result<Vec<u8>> {
+fn read_file(path: &Path, remaining: usize) -> Result<Vec<u8>> {
     let mut options = fs::File::options();
     options.read(true);
     #[cfg(unix)]
@@ -317,7 +355,7 @@ fn read_file(path: &Path, remaining: &mut usize) -> Result<Vec<u8>> {
     let mut file = options.open(path)?;
     let len = file.metadata()?.len();
     ensure!(
-        len <= (32 * MIB).min(*remaining) as u64,
+        len <= (32 * MIB).min(remaining) as u64,
         "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
     );
     let mut data = vec![0; len as usize];
@@ -326,7 +364,6 @@ fn read_file(path: &Path, remaining: &mut usize) -> Result<Vec<u8>> {
         file.read(&mut [0])? == 0,
         "A SIMATIC SD source grew during ingestion."
     );
-    *remaining -= data.len();
     Ok(data)
 }
 

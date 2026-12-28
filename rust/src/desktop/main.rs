@@ -1,10 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
+mod arrange;
 mod form;
 mod gestures;
 mod inspector;
+mod properties;
 mod script_edit;
 mod scripts;
+mod toolbox;
+mod workspace;
 
 use anyhow::{Context, Result};
 use deifinu::{
@@ -96,6 +100,9 @@ fn primary(ui: &mut egui::Ui, label: &str) -> bool {
 struct Desk {
     doc: Document,
     project: Option<Project>,
+    draft: workspace::Draft,
+    arrange: arrange::Arrange,
+    toolbox: toolbox::Toolbox,
     bundle_root: Option<PathBuf>,
     screen: usize,
     selected: Option<usize>,
@@ -150,23 +157,30 @@ impl Desk {
         }
         let mut files = Files::new();
         load(source, &mut files);
+        self.ensure_can_replace()?;
         self.install(Document::from_files(files)?, None);
         self.status = "Built-in example".into();
         Ok(())
     }
 
     fn open(&mut self, path: &Path) -> Result<()> {
+        self.ensure_can_replace()?;
         let (doc, project) = Document::open_with_project(path)?;
         let bundle_root = (project.is_none() && path.is_dir())
             .then(|| path.canonicalize())
             .transpose()?;
         self.install(doc, project);
         self.bundle_root = bundle_root;
+        self.check_recovery();
         Ok(())
     }
 
     fn install(&mut self, doc: Document, project: Option<Project>) {
         self.bundle_root = None;
+        self.draft = workspace::Draft::default();
+        self.arrange = arrange::Arrange::default();
+        self.toolbox = toolbox::Toolbox::default();
+        self.workspace = None;
         self.path = None;
         self.scenario = (!doc.scenarios.is_empty()).then_some(0);
         self.language = doc.manifest["languages"][0]
@@ -252,6 +266,8 @@ impl Desk {
     }
 
     fn switch_screen(&mut self, index: usize) {
+        self.arrange.clear_selection();
+        self.toolbox.cancel();
         self.screen = index;
         self.mount_scripts(1);
         self.query.clear();
@@ -284,6 +300,7 @@ impl Desk {
     }
 
     fn select_address(&mut self, address: Address) {
+        self.arrange.clear_selection();
         let root = &self.doc.screens[self.screen];
         let host = address.route.first().map_or(&address.id, |s| &s.item_id);
         self.selected = nodes(root).iter().position(|node| node["id"] == *host);
@@ -452,7 +469,7 @@ impl Desk {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.32);
                 ui.heading("No screens in this project");
-                if self.project.is_some() && primary(ui, "Create screen") {
+                if self.editing() && primary(ui, "Create screen") {
                     self.new_screen();
                 } else if self.project.is_none() {
                     ui.label("Choose a scenario to inspect the available tags.");
@@ -552,7 +569,9 @@ impl Desk {
                             id: text(&item["id"]).to_owned(),
                         })
                     });
-                if let Some(hit) = selected {
+                if let Some(hit) = selected
+                    && (!self.editing() || self.inspected.is_some())
+                {
                     ui.painter().rect_stroke(
                         bounds(hit.bounds).expand(2.),
                         1.,
@@ -563,15 +582,23 @@ impl Desk {
                 interaction = Some((response, frame, hovered.map(|hit| hit.address.clone())));
             });
         if let Some((response, frame, target)) = interaction {
+            if self.editing() {
+                self.paint_grid(ui, frame, scale);
+            }
+            if self.editing() && self.place_on_canvas(ui, &response, frame, scale) {
+                return Ok(());
+            }
             if response.clicked() {
-                if let Some(a) = &target {
+                if self.editing() {
+                    self.arrange_click(target.clone(), ui.input(|i| i.modifiers.shift));
+                } else if let Some(a) = &target {
                     self.select_address(a.clone());
                 } else {
                     self.selected = None;
                     self.inspected = None;
                 }
             }
-            if self.inspected.is_none() {
+            if self.editing() && self.inspected.is_none() {
                 self.canvas_gestures(ui, &response, frame, scale);
             }
             self.canvas_events(&response, frame, scale, target);
@@ -589,10 +616,7 @@ impl eframe::App for Desk {
 impl Desk {
     fn draw(&mut self, ctx: &egui::Context) {
         self.run_scripts(ctx);
-        if self.edit.is_some() && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.error = Some("Save or cancel the open edit before closing Deifinu.".into());
-        }
+        self.workspace_input(ctx);
         if let Some(timer) = self.flash {
             let phase = (timer.elapsed().as_millis() / 500) % 2 == 1;
             if phase != self.alternate {
@@ -602,6 +626,7 @@ impl Desk {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         if self.edit.is_none()
+            && !self.workspace_modal()
             && let Some(path) =
                 ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
         {
@@ -655,7 +680,9 @@ impl Desk {
                         ));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.small(if self.scripts.running() {
+                        ui.small(if self.editing() {
+                            "Edit"
+                        } else if self.scripts.running() {
                             "Run"
                         } else {
                             "Inspect"
@@ -663,10 +690,21 @@ impl Desk {
                     });
                 });
             });
+        if self.project.is_some() {
+            egui::TopBottomPanel::top("project toolbar")
+                .frame(bar(PALE))
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| self.project_toolbar(ui))
+                });
+        }
         egui::TopBottomPanel::top("script toolbar")
             .frame(bar(Color::WHITE))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
+                    if self.editing() {
+                        self.arrange_toolbar(ui);
+                        return;
+                    }
                     self.script_controls(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Script example").clicked() {

@@ -39,7 +39,12 @@ pub(super) struct Bundle {
     pub references: BTreeSet<String>,
 }
 
-fn read_json(root: &Path, path: &str, pending: &Changes) -> Result<Value> {
+fn read_json(
+    root: &Path,
+    path: &str,
+    pending: &Changes,
+    saved: Option<&Snapshot>,
+) -> Result<Value> {
     let source = resolve(root, path)?;
     let original;
     let bytes = match pending.get(path) {
@@ -48,6 +53,14 @@ fn read_json(root: &Path, path: &str, pending: &Changes) -> Result<Value> {
         None => {
             original =
                 binary(&source, MAX_JSON).with_context(|| format!("Cannot read '{path}'."))?;
+            if let Some(base) = saved {
+                ensure!(
+                    base.files
+                        .get(path)
+                        .is_some_and(|v| v.version == hash(&original)),
+                    changed(path)
+                );
+            }
             &original
         }
     };
@@ -97,7 +110,7 @@ pub(super) fn list<'a>(node: &'a Value, key: &str) -> Result<Vec<&'a str>> {
 
 impl Bundle {
     fn load(root: &Path, pending: &Changes) -> Result<Self> {
-        Self::load_with(|path| read_json(root, path, pending))
+        Self::load_with(|path| read_json(root, path, pending, None))
     }
 
     fn load_with(read: impl Fn(&str) -> Result<Value>) -> Result<Self> {
@@ -229,8 +242,14 @@ impl Bundle {
     }
 }
 
-pub(super) fn read(root: &Path, pending: &Changes) -> Result<(Bundle, State)> {
-    let state: State = serde_json::from_value(read_json(root, METADATA, pending)?)?;
+pub(super) fn read(
+    root: &Path,
+    pending: &Changes,
+    saved: Option<&Snapshot>,
+) -> Result<(Bundle, State)> {
+    // A draft must not silently adopt new manifest or view bytes from another editor.
+    let read = |path: &str| read_json(root, path, pending, saved);
+    let state: State = serde_json::from_value(read(METADATA)?)?;
     ensure!(
         match state.version {
             1 => state.drafts.as_ref().is_none_or(Vec::is_empty),
@@ -249,7 +268,7 @@ pub(super) fn read(root: &Path, pending: &Changes) -> Result<(Bundle, State)> {
             "Invalid baseline metadata."
         );
     }
-    let mut bundle = Bundle::load(root, pending)?;
+    let mut bundle = Bundle::load_with(read)?;
     for draft in state.drafts.iter().flatten() {
         let screen = bundle
             .screens

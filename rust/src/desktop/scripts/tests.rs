@@ -629,3 +629,48 @@ export function Main_OnUnloaded(item) {
     drain(&mut desk);
     assert_eq!(desk.scripts.trace.len(), 2);
 }
+
+#[test]
+fn unsaved_project_events_require_explicit_review_of_the_draft() -> Result<()> {
+    use deifinu::{batch, editor};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?.join("Switch.deifinu");
+    editor::create(&root, None)?;
+    let mut desk = Desk::default();
+    desk.open(&root)?;
+    for request in [
+        json!({"operations":[{"op":"createScreen","name":"Panel","width":640,"height":360}]}),
+        json!({"screen":"Panel","operations":[
+            {"op":"addItem","type":"HmiButton","name":"Push"},
+            {"op":"setEvent","item":"Push","event":"Tapped","action":{"kind":"script","script":"HMIRuntime.Trace('draft');"}}
+        ]}),
+    ] {
+        let plan = batch::apply(desk.project.as_ref().unwrap(), &request)?;
+        ensure!(plan.success(), "{:?}", plan.diagnostics);
+        desk.apply_checked(request, plan)?;
+    }
+    let id = text(&nodes(&desk.doc.screens[0])[0]["id"]).to_owned();
+    desk.scripts.review = true;
+    assert!(desk.allow_scripts().is_err());
+    desk.set_simulation(true);
+    assert!(desk.allow_scripts().is_err());
+    desk.fire(&id, "Tapped", vec![]);
+    assert!(desk.scripts.trace.is_empty());
+    run(&mut desk);
+    desk.fire(&id, "Tapped", vec![]);
+    drain(&mut desk);
+    assert!(
+        desk.scripts
+            .trace
+            .back()
+            .is_some_and(|s| s.ends_with("draft")),
+        "{:?}",
+        desk.scripts.problems
+    );
+    desk.set_simulation(false);
+    assert!(!desk.scripts.running());
+    desk.set_simulation(true);
+    assert!(desk.allow_scripts().is_err());
+    assert!(editor::Project::open(&root)?.screens().is_empty());
+    Ok(())
+}

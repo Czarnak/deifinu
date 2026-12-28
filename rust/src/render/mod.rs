@@ -18,7 +18,7 @@ pub use scene::{
 use serde_json::Value;
 use std::fmt::Write;
 use std::sync::{Arc, LazyLock};
-pub(crate) use style::argb;
+pub use style::argb;
 use style::paint;
 
 pub fn nodes(screen: &Value) -> Vec<&Value> {

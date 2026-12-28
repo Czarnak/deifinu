@@ -1,97 +1,219 @@
-//! Canvas interaction only drafts an operation. Checking and saving are the
-//! same explicit steps as for the inspector's Move and Resize commands.
+//! Canvas changes always go through the checked project draft. A pointer
+//! gesture accumulates one change in engineering pixels until release.
+use super::arrange::{Item, selected};
 use super::*;
-use egui::{Key, PointerButton, Pos2, Rect, Response, Sense, Ui, Vec2};
+use egui::{Key, PointerButton, Pos2, Rect, Response, Sense, Ui, Vec2, emath::Rot2};
 use serde_json::json;
+
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Drag {
+    #[default]
+    Move,
+    Resize,
+    Point(usize),
+}
 
 #[derive(Clone, Copy, Default)]
 struct Gesture {
     index: usize,
     origin: Option<Pos2>,
     delta: Vec2,
-    resize: bool,
+    drag: Drag,
 }
 
-fn bounds(item: &Value, frame: Rect, scale: f32) -> Rect {
-    let [x, y, w, h] = ["x", "y", "width", "height"]
-        .map(|k| number(&item["geometry"][k]).unwrap_or_default() as f32);
-    Rect::from_min_size(frame.min + vec2(x, y) * scale, vec2(w, h) * scale)
+#[derive(Clone, Copy)]
+struct Outline {
+    origin: Vec2,
+    rotation: Rot2,
+    size: Vec2,
 }
 
-// Screen deltas need converting to a group's coordinate system. A shape
-// rotating about a fixed container pivot also rotates its own translation.
-fn parent_angle(parent: &Value, target: &Value) -> Option<f32> {
-    for item in array(&parent["children"]) {
-        let p = &item["properties"];
-        let angle = number(&p["RotationAngle"]).unwrap_or_default() as f32;
-        if std::ptr::eq(item, target) {
-            let fixed = matches!(
-                text(&p["RotationCenterPlacement"]),
-                "AbsoluteToContainer" | "2"
-            ) || p["RotationCenterPlacement"] == 2;
-            return Some(if fixed { angle } else { 0. });
-        }
-        if let Some(degrees) = parent_angle(item, target) {
-            return Some(angle + degrees);
-        }
-    }
-    None
-}
-
-fn resize(item: &Value, delta: Vec2) -> Option<(i64, i64)> {
-    let p = &item["properties"];
-    let mut size = ["Width", "Height"].map(|key| number(&p[key]).map(|v| v.round() as i64));
-    let mut d = [delta.x as i64, delta.y as i64];
-    if let Some(r) = number(&p["Radius"]) {
-        size = [Some((r * 2.) as i64); 2];
-        d = [if d[0].abs() >= d[1].abs() { d[0] } else { d[1] }; 2];
-    } else if let (Some(x), Some(y)) = (number(&p["RadiusX"]), number(&p["RadiusY"])) {
-        size = [Some((x * 2.) as i64), Some((y * 2.) as i64)];
-    } else if item["objectType"] == "HmiLine" {
-        let xy = |k: &str| number(&p[k]).unwrap_or_default();
-        size = [
-            Some((xy("X2") - xy("X1")).abs() as i64),
-            Some((xy("Y2") - xy("Y1")).abs() as i64),
-        ];
-    }
-    let [Some(w), Some(h)] = size else {
-        return None;
-    };
-    let radius = p.get("Radius").is_some() || p.get("RadiusX").is_some();
-    let side = |start: i64, inc: i64| {
-        let change = if radius { inc + inc % 2 } else { inc };
-        let min = if radius {
-            2
-        } else if start == 0 {
-            0
+impl Outline {
+    fn new(item: Item<'_>, scene: &Scene) -> Self {
+        if let Some(corners) = scene.find(&item.address()).and_then(|hit| hit.corners()) {
+            let [origin, right, _, bottom] = corners.map(|(x, y)| vec2(x as f32, y as f32));
+            let x = right - origin;
+            let y = bottom - origin;
+            let angle = if x.length_sq() > 0. {
+                x.angle()
+            } else {
+                y.angle() - std::f32::consts::FRAC_PI_2
+            };
+            Self {
+                origin,
+                rotation: Rot2::from_angle(angle),
+                size: vec2(x.length(), y.length()),
+            }
         } else {
-            1
-        };
-        start.saturating_add(change).max(min)
-    };
-    Some((side(w, d[0]), side(h, d[1])))
+            let [x, y, w, h] = item.bounds(scene);
+            Self {
+                origin: vec2(x, y),
+                size: vec2(w, h),
+                rotation: Rot2::IDENTITY,
+            }
+        }
+    }
+
+    fn corner(&self) -> Vec2 {
+        self.origin + self.rotation * self.size
+    }
+
+    fn paint(&self, painter: &egui::Painter, frame: Rect, scale: f32, color: Color) {
+        let s = self.size;
+        let points = [Vec2::ZERO, vec2(s.x, 0.), s, vec2(0., s.y)]
+            .map(|p| frame.min + (self.origin + self.rotation * p) * scale);
+        painter.add(egui::Shape::closed_line(points.to_vec(), (2., color)));
+    }
 }
 
-fn operation(screen: &Value, item: &Value, g: Gesture) -> Option<Value> {
-    if g.delta == Vec2::ZERO {
+fn points(node: &Value) -> Option<Vec<Vec2>> {
+    let p = &node["properties"];
+    match text(&node["objectType"]) {
+        "HmiLine" => Some(vec![
+            vec2(number(&p["X1"])? as f32, number(&p["Y1"])? as f32),
+            vec2(number(&p["X2"])? as f32, number(&p["Y2"])? as f32),
+        ]),
+        "HmiPolygon" | "HmiPolyline" => p["Points"]
+            .as_array()?
+            .iter()
+            .map(|value| {
+                let (x, y) = value.as_str()?.split_once(',')?;
+                let v = vec2(x.trim().parse().ok()?, y.trim().parse().ok()?);
+                (v.is_finite() && v.round() == v).then_some(v)
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+fn extent(list: &[Vec2]) -> (Vec2, Vec2) {
+    let min = list.iter().fold(Vec2::INFINITY, |lo, &p| lo.min(p));
+    let max = list.iter().fold(-Vec2::INFINITY, |hi, &p| hi.max(p));
+    (min, max - min)
+}
+
+fn read_size(item: &Value) -> Option<Vec2> {
+    let p = &item["properties"];
+    if let Some(list) = points(item).filter(|points| !points.is_empty()) {
+        return Some(extent(&list).1);
+    }
+    if let Some(radius) = number(&p["Radius"]) {
+        return Some(Vec2::splat(2. * radius as f32));
+    }
+    let size = |axis: &str, key: &str| number(&p[axis]).map(|r| 2. * r).or_else(|| number(&p[key]));
+    Some(vec2(
+        size("RadiusX", "Width")? as f32,
+        size("RadiusY", "Height")? as f32,
+    ))
+}
+
+fn resize(item: &Value, delta: Vec2) -> Option<Vec2> {
+    let mut d = delta.round();
+    let size = read_size(item)?;
+    let props = &item["properties"];
+    let radial = props.get("Radius").is_some() || props.get("RadiusX").is_some();
+    if props.get("Radius").is_some() {
+        d = Vec2::splat(if d.x.abs() >= d.y.abs() { d.x } else { d.y });
+    }
+    let edges = matches!(
+        text(&item["objectType"]),
+        "HmiLine" | "HmiPolyline" | "HmiPolygon"
+    );
+    let side = |start: f32, inc: f32| {
+        if radial {
+            return (start + inc + inc % 2.).max(2.);
+        }
+        if edges && item["objectType"] != "HmiLine" && start == 0. {
+            return 0.;
+        }
+        (start + inc).max(if edges { 0. } else { 1. })
+    };
+    let next = vec2(side(size.x, d.x), side(size.y, d.y));
+    (next != Vec2::ZERO).then_some(next)
+}
+
+// A relative pivot changes when the bounds change. Cancel its translation in
+// parent coordinates so the opposite corner (or unedited vertices) stays put.
+fn correction(item: Item<'_>, origin_delta: Vec2, size_delta: Vec2) -> Vec2 {
+    if item.fixed() || item.rotation() == 0. {
+        return Vec2::ZERO;
+    }
+    let p = &item.node["properties"];
+    let mut factor = Vec2::splat(1.);
+    let mode = &p["RotationCenterPlacement"];
+    if mode == 1 || matches!(text(mode), "NormedFromCenter" | "1") {
+        factor += vec2(
+            number(&p["RotationCenterX"]).unwrap_or_default() as f32,
+            number(&p["RotationCenterY"]).unwrap_or_default() as f32,
+        );
+    }
+    let pivot = origin_delta + size_delta * factor * 0.5;
+    (Rot2::from_angle(item.rotation().to_radians()) * pivot - pivot).round()
+}
+
+fn offset(op: &mut Value, delta: Vec2) {
+    if delta.x != 0. {
+        op["dx"] = json!(delta.x as i32);
+    }
+    if delta.y != 0. {
+        op["dy"] = json!(delta.y as i32);
+    }
+}
+
+fn resize_operation(item: Item<'_>, size: Vec2) -> Option<Value> {
+    let old = read_size(item.node)?;
+    if old == size {
         return None;
     }
-    let (layer, angle) = array(&screen["root"]["children"])
-        .iter()
-        .find_map(|layer| parent_angle(layer, item).map(|degrees| (&layer["name"], degrees)))?;
-    let name = &item["name"];
-    if g.resize {
-        let (width, height) = resize(item, g.delta)?;
-        if Some((width, height)) == resize(item, Vec2::ZERO) {
-            return None;
-        }
-        Some(json!({"op":"resizeItem","item":name,"layer":layer,"width":width,"height":height}))
-    } else {
-        let local = egui::emath::Rot2::from_angle(-angle.to_radians()) * g.delta;
-        Some(
-            json!({"op":"moveItemBy","item":name,"layer":layer,"dx":local.x.round() as i32,"dy":local.y.round() as i32}),
-        )
+    let mut op = item.operation("resizeItem");
+    op["width"] = json!(size.x as i32);
+    op["height"] = json!(size.y as i32);
+    offset(&mut op, correction(item, Vec2::ZERO, size - old));
+    Some(op)
+}
+
+fn change_point(item: Item<'_>, list: &mut [Vec2], index: usize, delta: Vec2) -> Vec<Value> {
+    if delta.round() == Vec2::ZERO || index >= list.len() {
+        return vec![];
     }
+    let (old, size) = extent(list);
+    list[index] += delta.round();
+    let (next, new_size) = extent(list);
+    let mut op = item.operation("setItemPoints");
+    op["points"] = Value::Array(
+        list.iter()
+            .map(|p| json!({"x":p.x as i32,"y":p.y as i32}))
+            .collect(),
+    );
+    let mut ops = vec![op];
+    let shift = correction(item, next - old, new_size - size);
+    if shift != Vec2::ZERO {
+        let mut op = item.operation("moveItemBy");
+        op["dx"] = json!(shift.x as i32);
+        op["dy"] = json!(shift.y as i32);
+        ops.push(op);
+    }
+    ops
+}
+
+fn handles(item: Item<'_>, outline: Outline, point_mode: bool) -> Vec<(Vec2, Drag)> {
+    if point_mode && let Some(points) = points(item.node) {
+        let min = extent(&points).0;
+        return points
+            .into_iter()
+            .enumerate()
+            .map(|(index, p)| {
+                (
+                    outline.origin + outline.rotation * (p - min),
+                    Drag::Point(index),
+                )
+            })
+            .collect();
+    }
+    if item.node["objectType"] != "HmiGroup" && read_size(item.node).is_some() {
+        return vec![(outline.corner(), Drag::Resize)];
+    }
+    vec![]
 }
 
 fn arrows(key: Key) -> Option<Vec2> {
@@ -104,13 +226,231 @@ fn arrows(key: Key) -> Option<Vec2> {
     })
 }
 
+fn keys(ui: &Ui, pending: &mut Option<Gesture>, index: usize, step: i32) -> bool {
+    ui.input(|input| {
+        for event in &input.events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+                && !modifiers.alt
+                && let Some(direction) = arrows(*key)
+            {
+                let g = pending.get_or_insert(Gesture {
+                    index,
+                    drag: if modifiers.shift {
+                        Drag::Resize
+                    } else {
+                        Drag::Move
+                    },
+                    ..Default::default()
+                });
+                g.delta += direction
+                    * if modifiers.command || modifiers.ctrl {
+                        step as f32
+                    } else {
+                        1.
+                    };
+            }
+        }
+        ![
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+        ]
+        .iter()
+        .any(|k| input.key_down(*k))
+    })
+}
+
+struct Canvas<'a> {
+    scene: &'a Scene,
+    arrange: &'a arrange::Arrange,
+    painter: egui::Painter,
+    frame: Rect,
+    scale: f32,
+}
+
+impl Canvas<'_> {
+    fn display_handles(&self, items: &[Item<'_>], pointer: Option<Pos2>) -> Option<Drag> {
+        let mut hovered = None;
+        for (index, &item) in items.iter().enumerate() {
+            let outline = Outline::new(item, self.scene);
+            let color = if index == 0 {
+                Color::from_rgb(0, 132, 221)
+            } else {
+                ACCENT
+            };
+            outline.paint(&self.painter, self.frame, self.scale, color);
+            if items.len() != 1 {
+                continue;
+            }
+            for (p, role) in handles(item, outline, self.arrange.points) {
+                let pos = self.frame.min + p * self.scale;
+                let near = pointer.is_some_and(|point| pos.distance(point) <= 7.);
+                if near {
+                    hovered = Some(role);
+                }
+                let rect = Rect::from_center_size(pos, Vec2::splat(if near { 11. } else { 8. }));
+                self.painter
+                    .rect_filled(rect, 1., if near { color } else { Color::WHITE });
+                self.painter
+                    .rect_stroke(rect, 1., (1.5, color), egui::StrokeKind::Inside);
+            }
+        }
+        hovered
+    }
+
+    fn preview(&self, items: &[Item<'_>], g: Gesture, alt: bool, done: bool) -> Vec<Value> {
+        let Some(&first) = items.first() else {
+            return vec![];
+        };
+        let outline = Outline::new(first, self.scene);
+        let snapped = |start: Vec2| {
+            if g.origin.is_some() && self.arrange.snapping && !alt {
+                self.arrange.snap(start + g.delta, false) - start
+            } else {
+                g.delta
+            }
+        };
+        let mut anchor = outline.origin;
+        let label = match g.drag {
+            Drag::Move => {
+                let delta = snapped(outline.origin);
+                if done {
+                    return items
+                        .iter()
+                        .filter(|item| !item.covered)
+                        .filter_map(|item| item.movement(delta))
+                        .collect();
+                }
+                for &item in items {
+                    let mut ghost = Outline::new(item, self.scene);
+                    ghost.origin += delta;
+                    ghost.paint(&self.painter, self.frame, self.scale, ACCENT);
+                }
+                anchor += delta;
+                format!("{:+.0}, {:+.0} px", delta.x, delta.y)
+            }
+            Drag::Resize => {
+                if items.len() != 1 || first.node["objectType"] == "HmiGroup" {
+                    return vec![];
+                }
+                let delta = if g.origin.is_some() {
+                    outline.rotation.inverse() * snapped(outline.corner())
+                } else {
+                    g.delta
+                };
+                let Some(size) = resize(first.node, delta) else {
+                    return vec![];
+                };
+                if done {
+                    return resize_operation(first, size).into_iter().collect();
+                }
+                let ghost = Outline { size, ..outline };
+                ghost.paint(&self.painter, self.frame, self.scale, ACCENT);
+                format!("{:.0} × {:.0} px", size.x, size.y)
+            }
+            Drag::Point(index) => {
+                let Some(mut list) = points(first.node) else {
+                    return vec![];
+                };
+                let Some(&old) = list.get(index) else {
+                    return vec![];
+                };
+                let min = extent(&list).0;
+                let pos = |v: Vec2| outline.origin + outline.rotation * (v - min);
+                let delta = outline.rotation.inverse() * snapped(pos(old));
+                if done {
+                    return change_point(first, &mut list, index, delta);
+                }
+                list[index] += delta.round();
+                let mut ghost = list
+                    .iter()
+                    .map(|&v| self.frame.min + pos(v) * self.scale)
+                    .collect::<Vec<_>>();
+                if first.node["objectType"] == "HmiPolygon" {
+                    ghost.push(ghost[0]);
+                }
+                self.painter.add(egui::Shape::line(ghost, (2., ACCENT)));
+                let p = list[index];
+                anchor = pos(p);
+                format!("{:.0}, {:.0} px", p.x, p.y)
+            }
+        };
+        let pos = self.frame.min + anchor * self.scale;
+        let pos = Pos2::new(pos.x, (pos.y - 23.).max(self.frame.top()));
+        self.painter
+            .rect_filled(Rect::from_min_size(pos, vec2(134., 22.)), 3., NAVY);
+        self.painter.text(
+            pos + vec2(6., 4.),
+            egui::Align2::LEFT_TOP,
+            label,
+            egui::FontId::monospace(13.),
+            Color::WHITE,
+        );
+        vec![]
+    }
+}
+
 impl Desk {
     pub(super) fn canvas_sense(&self) -> Sense {
-        if self.project.is_some() && !self.scripts.running() && self.edit.is_none() {
+        if self.editing() && self.edit.is_none() {
             Sense::click_and_drag()
         } else {
             Sense::click()
         }
+    }
+
+    pub(super) fn paint_grid(&self, ui: &Ui, frame: Rect, scale: f32) {
+        if !self.arrange.grid || !scale.is_finite() || scale <= 0. {
+            return;
+        }
+        let painter = ui.painter_at(frame);
+        let clip = painter.clip_rect();
+        let spacing = self.arrange.step.max(1) as f32 * scale;
+        // Decimate at low zoom. Never draw thousands of coincident lines.
+        let step = spacing * (6. / spacing).ceil().max(1.);
+        let stroke = (1., NAVY.gamma_multiply(0.18));
+        for axis in 0..2 {
+            let first = ((clip.min[axis] - frame.min[axis]) / step).ceil() as i32;
+            let last = ((clip.max[axis] - frame.min[axis]) / step).floor() as i32;
+            for i in first..=last {
+                let p = frame.min[axis] + i as f32 * step;
+                if axis == 0 {
+                    painter.vline(p, clip.y_range(), stroke);
+                } else {
+                    painter.hline(clip.x_range(), p, stroke);
+                }
+            }
+        }
+    }
+
+    fn selection_shortcut(&mut self, ui: &Ui) -> bool {
+        if ui.input(|i| i.modifiers.command && i.key_pressed(Key::A)) {
+            self.arrange_all();
+        } else if ui.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Copy))
+                || i.modifiers.command && i.key_pressed(Key::C)
+        }) {
+            if self.selected.is_some() {
+                let result = self.arrange_copy();
+                self.report(result);
+            }
+        } else if ui.input(|i| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))
+                || i.modifiers.command && i.key_pressed(Key::V)
+        }) {
+            self.arrange_paste(None);
+        } else if ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
+            self.arrange_delete();
+        } else {
+            return false;
+        }
+        true
     }
 
     pub(super) fn canvas_gestures(
@@ -120,43 +460,93 @@ impl Desk {
         frame: Rect,
         scale: f32,
     ) {
-        let id = response.id.with("pending movement");
+        let id = response.id.with(("pending movement", self.screen));
         let mut pending = ui
-            .data_mut(|data| data.remove_temp::<Gesture>(id))
+            .data_mut(|d| d.remove_temp::<Gesture>(id))
             .filter(|g| self.selected == Some(g.index));
         if !self.canvas_sense().senses_drag()
+            || self.inspected.is_some()
             || self.error.is_some()
             || self.path.is_some()
             || self.workspace.is_some()
+            || self.workspace_modal()
             || ui.memory(|m| m.top_modal_layer().is_some())
             || egui::Popup::is_any_open(ui.ctx())
-            || ui.input(|i| !i.focused || i.key_pressed(Key::Escape))
+            || ui.input(|i| !i.focused)
             || !scale.is_finite()
             || scale <= 0.
         {
             return;
         }
-        let Some(screen) = self.doc.screens.get(self.screen) else {
-            return;
-        };
         if response.clicked() {
             response.request_focus();
         }
-        if response.drag_started_by(PointerButton::Primary)
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-        {
-            self.selected = nodes(screen).iter().rposition(|item| {
-                (self.wireframe || item["visible"] == true)
-                    && bounds(item, frame, scale).contains(origin)
-            });
+        if response.has_focus() {
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                if pending.is_none() {
+                    self.arrange_click(None, false);
+                }
+                return;
+            }
+            if self.selection_shortcut(ui) {
+                return;
+            }
+        }
+        let Some(screen) = self.doc.screens.get(self.screen) else {
+            return;
+        };
+        let canvas = Canvas {
+            scene: &self.scene,
+            arrange: &self.arrange,
+            painter: ui.painter_at(frame),
+            frame,
+            scale,
+        };
+        let items = selected(screen, &self.arranged_indices());
+        let starting = response.drag_started_by(PointerButton::Primary);
+        let pointer = if starting {
+            ui.input(|i| i.pointer.press_origin())
+        } else {
+            response.hover_pos()
+        };
+        let handle = canvas.display_handles(&items, pointer);
+        if handle.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        if starting && let Some(origin) = pointer {
+            if ui.input(|i| i.modifiers.shift) {
+                return;
+            }
+            if handle.is_none() {
+                let p = (origin - frame.min) / scale;
+                let Some(hit) = self.scene.hit(p.x as f64, p.y as f64) else {
+                    return;
+                };
+                if !hit.address.route.is_empty() || self.scene.find(&hit.address).is_none() {
+                    return;
+                }
+                let Some(index) = nodes(screen)
+                    .iter()
+                    .position(|node| node["id"] == hit.address.id)
+                else {
+                    return;
+                };
+                if self.selected != Some(index) && !self.arrange.contains(index) {
+                    self.arrange.clear_selection();
+                    self.selected = Some(index);
+                }
+            }
             pending = self.selected.map(|index| Gesture {
                 index,
+                drag: handle.unwrap_or_default(),
                 origin: Some(origin),
                 ..Default::default()
             });
             response.request_focus();
         }
-        let Some(index) = self.selected else { return };
+        let Some(index) = self.selected else {
+            return;
+        };
         if !response.has_focus() {
             return;
         }
@@ -176,7 +566,7 @@ impl Desk {
             let Some(pos) = ui.input(|i| i.pointer.interact_pos()) else {
                 return;
             };
-            g.delta = ((pos - origin) / scale).round();
+            g.delta = (pos - origin) / scale;
             if response.drag_stopped_by(PointerButton::Primary) {
                 true
             } else if response.dragged_by(PointerButton::Primary) {
@@ -185,82 +575,34 @@ impl Desk {
                 return;
             }
         } else {
-            ui.input(|input| {
-                for e in &input.events {
-                    if let egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } = e
-                        && !modifiers.alt
-                        && let Some(direction) = arrows(*key)
-                    {
-                        let g = pending.get_or_insert(Gesture {
-                            index,
-                            resize: modifiers.shift,
-                            ..Default::default()
-                        });
-                        g.delta += direction
-                            * if modifiers.command || modifiers.ctrl {
-                                10.
-                            } else {
-                                1.
-                            };
-                    }
-                }
-                ![
-                    Key::ArrowUp,
-                    Key::ArrowDown,
-                    Key::ArrowLeft,
-                    Key::ArrowRight,
-                ]
-                .iter()
-                .any(|k| input.key_down(*k))
-            })
+            keys(ui, &mut pending, index, self.arrange.step)
         };
         let Some(g) = pending else {
             if response.hovered() {
-                response.clone().on_hover_text("Drag or use arrows to move. Shift + arrows resizes. Hold Ctrl or Cmd for 10 px steps.");
+                response.clone().on_hover_text("Drag to move. Arrows nudge. Shift + arrows resize. Ctrl or Cmd uses grid steps.");
             }
             return;
         };
-        let Some(item) = nodes(screen).get(index).copied() else {
-            return;
-        };
-        if done {
-            if let Some(op) = operation(screen, item, g) {
-                self.edit_screen(op);
-            }
-            return;
-        }
-        ui.data_mut(|data| data.insert_temp(id, g));
-        let mut rect = bounds(item, frame, scale);
-        let label = if g.resize {
-            let Some((w, h)) = resize(item, g.delta) else {
-                return;
-            };
-            rect.max = rect.min + vec2(w as f32, h as f32) * scale;
-            format!("{w} × {h} px")
+        let items = if starting {
+            selected(screen, &self.arranged_indices())
         } else {
-            rect = rect.translate(g.delta * scale);
-            format!("{:+}, {:+} px", g.delta.x, g.delta.y)
+            items
         };
-        let painter = ui.painter_at(frame);
-        painter.rect_filled(rect, 1., ACCENT.gamma_multiply(0.16));
-        painter.rect_stroke(rect, 1., (2., ACCENT), egui::StrokeKind::Outside);
-        let pos = rect.left_top() + vec2(0., -23.);
-        painter.rect_filled(Rect::from_min_size(pos, vec2(130., 22.)), 3., NAVY);
-        painter.text(
-            pos + vec2(6., 4.),
-            egui::Align2::LEFT_TOP,
-            label,
-            egui::FontId::monospace(13.),
-            Color::WHITE,
-        );
+        let canvas = Canvas {
+            scene: &self.scene,
+            arrange: &self.arrange,
+            painter: ui.painter_at(frame),
+            frame,
+            scale,
+        };
+        let ops = canvas.preview(&items, g, ui.input(|i| i.modifiers.alt), done);
+        if !done {
+            ui.data_mut(|d| d.insert_temp(id, g));
+        } else if !ops.is_empty() {
+            self.edit_operations(ops);
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,29 +610,83 @@ mod tests {
     use egui::{Event, Modifiers};
 
     #[test]
+    fn snapped_multi_drag_keeps_offsets_and_alt_bypasses_the_grid() {
+        let screen = json!({"root":{"children":[{"name":"Layer_0","children":[
+            {"id":"a","name":"First","geometry":{"x":12,"y":44,"width":60,"height":30}},
+            {"id":"b","name":"Second","geometry":{"x":150,"y":71,"width":80,"height":30}}
+        ]}]}});
+        let scene = Scene::default();
+        let arrange = arrange::Arrange::default();
+        let ctx = egui::Context::default();
+        let canvas = Canvas {
+            scene: &scene,
+            arrange: &arrange,
+            painter: ctx.debug_painter(),
+            frame: Rect::EVERYTHING,
+            scale: 1.,
+        };
+        let items = selected(&screen, &[0, 1]);
+        let drag = Gesture {
+            origin: Some(Pos2::ZERO),
+            delta: vec2(6., 4.),
+            ..Default::default()
+        };
+        for (alt, dx, dy) in [(false, 8, 6), (true, 6, 4)] {
+            let ops = canvas.preview(&items, drag, alt, true);
+            assert_eq!(ops.len(), 2);
+            for op in ops {
+                assert_eq!(op["dx"], dx);
+                assert_eq!(op["dy"], dy);
+            }
+        }
+    }
+
+    #[test]
+    fn relative_rotation_compensates_a_changed_pivot_for_points_and_size() {
+        let mut screen = json!({"root":{"children":[{"name":"Layer_0","children":[
+            {"id":"1","name":"Triangle","objectType":"HmiPolygon","geometry":{"width":20,"height":20},
+             "properties":{"RotationAngle":90,"Points":["0,0","20,0","10,20"]}}
+        ]}]}});
+        let node = selected(&screen, &[0])[0];
+        let mut list = points(node.node).unwrap();
+        let ops = change_point(node, &mut list, 1, vec2(10., 0.));
+        assert_eq!(ops[0]["op"], "setItemPoints");
+        assert_eq!(ops[0]["points"][1], json!({"x":30,"y":0}));
+        assert_eq!(
+            ops[1],
+            json!({"op":"moveItemBy","item":"Triangle","layer":"Layer_0","dx":-5,"dy":5})
+        );
+        let resize = resize_operation(node, vec2(30., 20.)).unwrap();
+        assert_eq!(resize["dx"], -5);
+        assert_eq!(resize["dy"], 5);
+        screen["root"]["children"][0]["children"][0]["properties"]["RotationCenterPlacement"] =
+            json!("AbsoluteToContainer");
+        let fixed = selected(&screen, &[0])[0];
+        let mut list = points(fixed.node).unwrap();
+        assert_eq!(change_point(fixed, &mut list, 1, vec2(10., 0.)).len(), 1);
+        assert_eq!(fixed.movement(vec2(0., 3.)).unwrap()["dx"], 3);
+    }
+
+    #[test]
     fn operation_uses_parent_coordinates_and_local_dimensions() {
         let screen = json!({"root":{"children":[{"name":"Layer_0","children":[{"name":"Group","properties":{"RotationAngle":90},"children":[
             {"name":"Child","properties":{"Width":35,"Height":12},"geometry":{"width":12,"height":35}}
         ]}]}]}});
-        let item = nodes(&screen)[0];
-        let mut g = Gesture {
-            delta: vec2(0., 8.),
-            ..Default::default()
-        };
+        let child = selected(&screen, &[0])[0];
         assert_eq!(
-            operation(&screen, item, g).unwrap(),
+            child.movement(vec2(0., 8.)).unwrap(),
             json!({"op":"moveItemBy","item":"Child","layer":"Layer_0","dx":8,"dy":0})
         );
-        g.resize = true;
+        let size = resize(child.node, vec2(0., 8.)).unwrap();
         assert_eq!(
-            operation(&screen, item, g).unwrap(),
+            resize_operation(child, size).unwrap(),
             json!({"op":"resizeItem","item":"Child","layer":"Layer_0","width":35,"height":20})
         );
         assert_eq!(
             resize(&json!({"properties":{"Radius":10}}), vec2(1., 0.)),
-            Some((22, 22))
+            Some(vec2(22., 22.))
         );
-        assert!(operation(&screen, item, Gesture::default()).is_none());
+        assert!(child.movement(Vec2::ZERO).is_none());
     }
 
     fn project(path: &Path) -> Result<Project> {
@@ -336,8 +732,10 @@ mod tests {
         assert!(!desk.canvas_sense().senses_drag());
         desk.open(&root)?;
         let ctx = egui::Context::default();
+        desk.refresh_scene()?;
         let frame = draw(&ctx, &mut desk, vec![]);
-        let start = bounds(nodes(&desk.doc.screens[0])[0], frame, 2.).center();
+        let outline = Outline::new(selected(&desk.doc.screens[0], &[0])[0], &desk.scene);
+        let start = frame.min + outline.origin + outline.corner();
         let end = start + vec2(28., 16.);
         let pointer = |pos, pressed| Event::PointerButton {
             pos,

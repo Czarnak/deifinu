@@ -32,13 +32,17 @@ fn part(root: &Path, name: &str) -> Result<PathBuf> {
     resolve(root, &format!("{DIR}/{name}"))
 }
 
-pub(super) fn lock(root: &Path) -> Result<File> {
+fn acquire(root: &Path, create: bool) -> Result<File> {
     ensure!(
         resolve(root, METADATA)?.is_file() || part(root, "pending.json")?.is_file(),
         "This folder is not an editable project."
     );
     let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(false);
+    options
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
@@ -47,7 +51,22 @@ pub(super) fn lock(root: &Path) -> Result<File> {
     let file = options.open(resolve(root, LOCK)?)?;
     file.try_lock()
         .context("Another Deifinu operation is using this project.")?;
+    Ok(file)
+}
+
+pub(super) fn lock(root: &Path) -> Result<File> {
+    let file = acquire(root, true)?;
     recover(root)?;
+    Ok(file)
+}
+
+// A close-time check must never finish or roll back an interrupted save.
+pub(super) fn review_lock(root: &Path) -> Result<File> {
+    let file = acquire(root, false)?;
+    ensure!(
+        !resolve(root, DIR)?.try_exists()?,
+        "Reopen the project to resolve its interrupted transaction."
+    );
     Ok(file)
 }
 
@@ -148,7 +167,7 @@ pub(super) fn commit(
             history::verify(root, &guard.path, guard.expected.as_ref())?;
         }
         ensure!(
-            Project::capture(root)?.files == *expected,
+            Project::capture(root)?.files() == expected,
             changed("The project")
         );
         move_new(&part(root, "pending.json")?, &part(root, "committed.json")?)?;
