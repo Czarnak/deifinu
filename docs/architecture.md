@@ -7,6 +7,27 @@ See the [known limitations](known-limitations.md) for the scope of simulation an
 
 All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
+## Native Rust migration
+
+The [Rust workspace](../rust/README.md) adds two entry points to the same library.
+`rust/src/desktop` owns the native egui interface and `rust/src/cli` owns command parsing
+and automation output. Both use the following modules.
+
+- `vci`, `projection` and `registry` turn retained SIMATIC SD sources and selected
+  faceplate definitions into portable bundles. `rdf` handles compiled graphics probes.
+- `bundle` validates the portable files against the repository schemas. `render` evaluates
+  supported bindings and draws both the desktop preview and CLI PNGs.
+- `editor` and `batch` manage source versions, diagnostics, baseline comparisons, recoverable
+  saves and undo. `build.rs` bundles the existing TypeScript editor bridge. `edits` invokes
+  that code with data arguments in a resource-limited QuickJS context. Project scripts
+  are source data only.
+- `worker` verifies the original worker file set against the embedded lock and communicates
+  over its existing NDJSON protocol. Native live operations are limited to read-only queries
+  on Windows x64. Import approval remains in the Windows desktop.
+
+The following sections describe the existing Windows and browser architecture, including
+workflows that still need to migrate.
+
 ## Goals and audience
 
 - **PLC programmers** can inspect, simulate and edit projects in the desktop app. The CLI supports automation and diagnostics.

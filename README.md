@@ -4,6 +4,21 @@ _Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 
 **Inspect, simulate and edit WinCC Unified screens offline.** Open a portable bundle on the Windows desktop or in Deifinu Web. Try tag changes, inspect bindings and test supported scripts without installing Siemens software.
 
+## Native Rust preview
+
+This branch includes a native Rust desktop UI and CLI for offline viewing, tag simulation,
+VCI export and project editing. With stable Rust, a C compiler and Node.js 24 installed,
+run these commands from the repository root to open the built-in example.
+
+```sh
+npm --prefix web ci
+cargo run --locked --release --bin deifinu
+```
+
+See the [Rust build and workflow guide](rust/README.md) for CLI examples and migration
+limits. The preview keeps project scripts disabled and cannot import into TIA Portal.
+The rest of this page describes the existing Windows release and Deifinu Web.
+
 ## Try the example
 
 1. On Windows 10 or 11 x64, use the per-user Setup or extract the entire portable ZIP to a writable folder and run `Deifinu.exe`. The desktop viewer needs Microsoft Edge WebView2 Evergreen. [Installation and offline prerequisites](docs/guide/installation.md)

@@ -1,0 +1,337 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+pub(super) struct Baseline {
+    pub path: String,
+    pub hash: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Draft {
+    source_path: String,
+    view_path: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct State {
+    version: u8,
+    pub baseline: Vec<Baseline>,
+    drafts: Option<Vec<Draft>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Screen {
+    pub name: String,
+    pub source_path: String,
+    pub view_path: String,
+    pub draft: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct Bundle {
+    pub manifest: Value,
+    pub screens: Vec<Screen>,
+    pub sources: BTreeSet<String>,
+    pub references: BTreeSet<String>,
+}
+
+fn read_json(root: &Path, path: &str, pending: &Changes) -> Result<Value> {
+    let source = resolve(root, path)?;
+    let original;
+    let bytes = match pending.get(path) {
+        Some(Some(data)) => data,
+        Some(None) => bail!("The edited project still refers to '{path}'."),
+        None => {
+            original =
+                binary(&source, MAX_JSON).with_context(|| format!("Cannot read '{path}'."))?;
+            &original
+        }
+    };
+    ensure!(
+        bytes.len() <= MAX_JSON,
+        "Project JSON exceeds the 16 MiB limit."
+    );
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+        .with_context(|| format!("Invalid JSON in '{path}'."))
+}
+
+fn reference(node: &Value) -> Result<&str> {
+    let path = node.as_str().context("Expected a bundle file path.")?;
+    paths::validate(path)?;
+    ensure!(
+        !path
+            .split('/')
+            .next()
+            .unwrap()
+            .eq_ignore_ascii_case(".editor"),
+        "Bundle files cannot refer to editor metadata."
+    );
+    Ok(path)
+}
+
+pub(super) fn list<'a>(node: &'a Value, key: &str) -> Result<Vec<&'a str>> {
+    let values = node[key]
+        .as_array()
+        .with_context(|| format!("Expected a list in '{key}'."))?;
+    let mut keys = BTreeSet::new();
+    values
+        .iter()
+        .map(|value| {
+            let path = reference(value)?;
+            ensure!(
+                keys.insert(path.to_lowercase()),
+                "Duplicate path in '{key}'."
+            );
+            Ok(path)
+        })
+        .collect()
+}
+
+impl Bundle {
+    fn load(root: &Path, pending: &Changes) -> Result<Self> {
+        let manifest = read_json(root, MANIFEST, pending)?;
+        let contents = &manifest["contents"];
+        ensure!(
+            matches!(
+                manifest["schemaVersion"].as_str(),
+                Some("0.2" | "0.3" | "0.4" | "0.5" | "0.6")
+            ) && manifest["source"]["tiaVersion"] == "V21.1"
+                && manifest["name"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            "The editor requires a V21.1 bundle with retained source files."
+        );
+        let mut sources = BTreeSet::new();
+        let mut references = BTreeSet::from([MANIFEST.to_owned()]);
+        for path in list(contents, "sources")? {
+            ensure!(path.starts_with("source/"), "Invalid source path '{path}'.");
+            sources.insert(path.to_owned());
+        }
+        let mut screens = Vec::new();
+        let mut seen = BTreeSet::new();
+        for path in list(contents, "screens")? {
+            let view = read_json(root, path, pending)?;
+            let source = view["sourcePath"]
+                .as_str()
+                .context("Missing screen source path.")?;
+            let name = view["name"].as_str().context("Missing screen name.")?;
+            ensure!(
+                !name.is_empty()
+                    && view["root"].is_object()
+                    && view["diagnostics"].is_array()
+                    && source.to_ascii_lowercase().ends_with(SCREEN_SUFFIX)
+                    && sources.contains(&format!("source/{source}"))
+                    && seen.insert(source.to_lowercase()),
+                "A screen must identify a distinct retained source."
+            );
+            screens.push(Screen {
+                name: name.to_owned(),
+                source_path: source.into(),
+                view_path: path.into(),
+                draft: false,
+            });
+            references.insert(path.to_owned());
+        }
+        if contents.get("resources").is_some() {
+            for path in list(contents, "resources")? {
+                if path.starts_with("source/") {
+                    sources.insert(path.to_owned());
+                }
+                references.insert(path.to_owned());
+            }
+        }
+        references.extend(sources.iter().cloned());
+        references.extend(list(contents, "scenarios")?.into_iter().map(str::to_owned));
+        let faceplates = contents["faceplates"]
+            .as_array()
+            .context("Invalid faceplate list.")?;
+        for entry in faceplates {
+            references.insert(reference(&entry["path"])?.to_owned());
+            if entry.get("files").is_some() {
+                references.extend(list(entry, "files")?.into_iter().map(str::to_owned));
+            }
+        }
+        if manifest["schemaVersion"] == "0.6" {
+            validate_links(faceplates, |path| read_json(root, path, pending))?;
+        }
+        for key in ["inventory", "graphics", "lists"] {
+            if let Some(value) = contents.get(key) {
+                let path = reference(value)?;
+                references.insert(path.to_owned());
+                if key == "graphics" {
+                    let index = read_json(root, path, pending)?;
+                    for graphic in index["graphics"]
+                        .as_array()
+                        .context("Invalid graphics index.")?
+                    {
+                        references.insert(reference(&graphic["file"])?.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            manifest,
+            screens,
+            sources,
+            references,
+        })
+    }
+
+    pub fn entries(&self, root: &Path) -> Result<BTreeSet<String>> {
+        let mut files = self.references.clone();
+        let mut dirs = Vec::new();
+        for top in [
+            "source",
+            "screens",
+            "reports",
+            "scenarios",
+            "faceplates",
+            "graphics",
+            "lists",
+        ] {
+            if resolve(root, top)?.is_dir() {
+                dirs.push(top.to_owned());
+            }
+        }
+        while let Some(dir) = dirs.pop() {
+            for item in fs::read_dir(resolve(root, &dir)?)? {
+                let item = item?;
+                let name = item
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("Non-Unicode file name."))?;
+                let path = format!("{dir}/{name}");
+                if resolve(root, &path)?.is_dir() {
+                    dirs.push(path);
+                } else {
+                    files.insert(path);
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        ensure!(
+            files.iter().all(|p| seen.insert(p.to_lowercase())),
+            "Project file paths differ only in case."
+        );
+        Ok(files)
+    }
+}
+
+pub(super) fn read(root: &Path, pending: &Changes) -> Result<(Bundle, State)> {
+    let state: State = serde_json::from_value(read_json(root, METADATA, pending)?)?;
+    ensure!(
+        match state.version {
+            1 => state.drafts.as_ref().is_none_or(Vec::is_empty),
+            2 => state.drafts.is_some(),
+            _ => false,
+        },
+        "Unsupported editable project metadata."
+    );
+    let mut originals = BTreeSet::new();
+    for original in &state.baseline {
+        paths::validate(&original.path)?;
+        ensure!(
+            original.path.starts_with("source/")
+                && paths::is_hash(&original.hash)
+                && originals.insert(original.path.to_lowercase()),
+            "Invalid baseline metadata."
+        );
+    }
+    let mut bundle = Bundle::load(root, pending)?;
+    for draft in state.drafts.iter().flatten() {
+        let screen = bundle
+            .screens
+            .iter_mut()
+            .find(|s| s.source_path == draft.source_path && s.view_path == draft.view_path)
+            .context("Draft metadata does not match the retained screens.")?;
+        ensure!(
+            !screen.draft
+                && !originals.contains(&format!("source/{}", draft.source_path.to_lowercase())),
+            "Invalid or duplicate draft screen."
+        );
+        screen.draft = true;
+    }
+    Ok((bundle, state))
+}
+
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to.parent().context("Missing parent folder.")?)?;
+    ensure!(!to.try_exists()?, "Duplicate file in project.");
+    fs::copy(from, to)?;
+    Ok(())
+}
+
+/// Publish only after every reference, baseline and source can be read.
+pub fn create(path: &Path, from: Option<&Path>) -> Result<()> {
+    let destination = absolute(path)?;
+    let name = destination
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .context("Choose a project name.")?;
+    ensure!(
+        destination
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("deifinu"))
+            && !destination.try_exists()?,
+        "Choose a new project directory ending in .deifinu."
+    );
+    let input = from.map(absolute).transpose()?;
+    if let Some(source) = &input {
+        ensure!(
+            source.is_dir() && !destination.starts_with(source),
+            "Choose a folder outside the input directory."
+        );
+        ensure!(
+            !resolve(source, ".editor")?.try_exists()?,
+            "Open the existing editable project directly."
+        );
+    }
+    let parent = destination
+        .parent()
+        .context("Choose a project below the drive root.")?;
+    fs::create_dir_all(parent)?;
+    let workspace = tempfile::Builder::new()
+        .prefix(".deifinu-project-")
+        .tempdir_in(parent)?;
+    let stage = workspace.path().join("project.deifinu");
+    let empty = Changes::new();
+    match input {
+        None => {
+            let manifest = json!({"schemaVersion":"0.2","name":name,"createdAt":chrono::Utc::now().to_rfc3339(),
+                "source":{"tiaVersion":"V21.1","project":null,"hmiDevice":null,"deviceType":null},
+                "languages":[],"registry":null,"contents":{"screens":[],"sources":[],"faceplates":[],"scenarios":[]}});
+            fs::create_dir(&stage)?;
+            fs::write(stage.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+        }
+        Some(source) if resolve(&source, MANIFEST)?.is_file() => {
+            for entry in Bundle::load(&source, &empty)?.entries(&source)? {
+                copy(&resolve(&source, &entry)?, &resolve(&stage, &entry)?)?;
+            }
+        }
+        Some(source) => {
+            crate::vci::Workspace::read(&source)?
+                .build(&[], &[])?
+                .publish(&stage, false)?;
+        }
+    }
+    let mut baseline = Vec::new();
+    for path in Bundle::load(&stage, &empty)?.sources {
+        let target = resolve(&stage, &format!("{BASELINE}{path}"))?;
+        copy(&resolve(&stage, &path)?, &target)?;
+        let hash = paths::version(&target)?
+            .context("Missing baseline file.")?
+            .version
+            .to_lowercase();
+        baseline.push(Baseline { path, hash });
+    }
+    fs::create_dir_all(stage.join(".editor"))?;
+    fs::write(
+        stage.join(METADATA),
+        serde_json::to_vec(&json!({"version":1,"baseline":baseline}))?,
+    )?;
+    Project::capture(&stage)?;
+    crate::vci::move_directory(&stage, &destination)
+}
