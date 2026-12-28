@@ -331,7 +331,7 @@ impl Desk {
             .project
             .as_ref()
             .is_some_and(|p| !p.pending().is_empty());
-        let response = egui::Modal::new(egui::Id::new("project references")).show(ctx, |ui| {
+        let response = egui::Modal::new(egui::Id::unique("project references")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.).clamp(320., 850.));
             ui.horizontal(|ui| {
                 ui.heading("Project references");

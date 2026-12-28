@@ -136,7 +136,7 @@ pub(super) fn show(
     } else {
         Default::default()
     };
-    let id = ui.id().with((
+    let id = ui.scope_id().with((
         "objects",
         text(&desk.doc.manifest["name"]),
         text(&screen["sourcePath"]),

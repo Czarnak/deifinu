@@ -21,7 +21,7 @@ fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String {
         sha.update(name.as_bytes());
         sha.update(Sha256::digest(data));
     }
-    format!("{:x}", sha.finalize())
+    crate::hash::hex_lower(&sha.finalize())
 }
 
 impl Stamp {
@@ -153,7 +153,7 @@ impl Saved {
             entries.push(
                 json!({"name":image.name,"id":id,"file":file,"format":format,
                 "width":image.dimensions.map(|d|d.0),"height":image.dimensions.map(|d|d.1),
-                "bytes":image.bytes.len(),"sha256":format!("{:x}",Sha256::digest(&image.bytes))}),
+                "bytes":image.bytes.len(),"sha256":crate::hash::sha256_hex(&image.bytes)}),
             );
             ensure!(
                 bundle.files.insert(file, image.bytes.clone()).is_none(),

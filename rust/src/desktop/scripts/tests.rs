@@ -492,7 +492,8 @@ fn picking_keep_inspect_or_resetting_the_example_cannot_grant_run() {
                 )),
                 ..Default::default()
             };
-            let output = ctx.run(input, |ctx| desk.draw(ctx));
+            let mut output = ctx.run_ui(input, |ui| desk.draw(ui));
+            output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
             assert!(!desk.scripts.running());
         }
@@ -550,7 +551,9 @@ fn approval_and_canvas_input_through_the_native_ui() {
             events,
             ..Default::default()
         };
-        ctx.run(input, |ctx| desk.draw(ctx))
+        let mut output = ctx.run_ui(input, |ui| desk.draw(ui));
+        output.textures_delta.clear();
+        output
     };
     let pointer = |desk: &mut Desk, pos, pressed| {
         frame(
@@ -595,7 +598,7 @@ fn approval_and_canvas_input_through_the_native_ui() {
     let output = frame(&mut desk, vec![]);
     let texture = desk.texture.as_ref().unwrap();
     let id = texture.id();
-    let size = texture.size_vec2();
+    let size = texture.resolution_vec2();
     let canvas = ctx
         .tessellate(output.shapes, output.pixels_per_point)
         .into_iter()

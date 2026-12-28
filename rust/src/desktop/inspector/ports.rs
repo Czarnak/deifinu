@@ -221,7 +221,7 @@ impl Port<'_> {
         node: &Value,
         structures: Option<&[String]>,
     ) -> Option<Value> {
-        let id = ui.id().with((
+        let id = ui.scope_id().with((
             "port",
             self.name,
             text(&screen["sourcePath"]),

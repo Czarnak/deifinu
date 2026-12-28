@@ -64,7 +64,7 @@ pub(super) fn resolve(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 pub(super) fn hash(bytes: &[u8]) -> String {
-    format!("{:X}", Sha256::digest(bytes))
+    crate::hash::sha256_hex_upper(bytes)
 }
 pub(super) fn is_hash(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -76,10 +76,9 @@ pub(super) fn version(path: &Path) -> Result<Option<Version>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let mut digest = Sha256::new();
-    let size = io::copy(&mut source, &mut digest)?;
+    let (size, digest) = crate::hash::sha256_reader(&mut source)?;
     Ok(Some(Version {
-        version: format!("{:X}", digest.finalize()),
+        version: crate::hash::hex_upper(&digest),
         size,
     }))
 }

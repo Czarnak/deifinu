@@ -461,7 +461,7 @@ impl Desk {
         self.edit = Some(Edit {
             // TextEdit remembers undo history by widget ID. Keep each draft
             // separate, even when two projects have identical object names.
-            id: egui::Id::new(uuid::Uuid::new_v4()),
+            id: egui::Id::unique(uuid::Uuid::new_v4()),
             input,
             script,
             preview: None,
@@ -852,7 +852,7 @@ impl Desk {
         }
         if let Some(message) = &self.error {
             let mut open = true;
-            egui::Modal::new(egui::Id::new("error")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("error")).show(ctx, |ui| {
                 ui.set_width(440.);
                 ui.heading("Could not complete the operation");
                 ui.label(message);

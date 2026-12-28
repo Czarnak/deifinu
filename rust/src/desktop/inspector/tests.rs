@@ -2,7 +2,7 @@ use super::*;
 
 fn frame(desk: &mut Desk) {
     let ctx = egui::Context::default();
-    let _ = ctx.run(
+    ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -10,11 +10,12 @@ fn frame(desk: &mut Desk) {
             )),
             ..Default::default()
         },
-        |ctx| {
-            egui::SidePanel::left("navigator").show(ctx, |ui| desk.navigator(ui));
-            egui::CentralPanel::default().show(ctx, |ui| desk.inspector(ui));
+        |ui| {
+            egui::Panel::left("navigator").show(ui, |ui| desk.navigator(ui));
+            egui::CentralPanel::default().show(ui, |ui| desk.inspector(ui));
         },
-    );
+    )
+    .drop_without_applying_deltas();
 }
 
 #[test]

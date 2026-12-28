@@ -196,7 +196,7 @@ impl Scripts {
                 let Some(texture) = &parent.texture else {
                     continue;
                 };
-                let extent = texture.size_vec2() * scale;
+                let extent = texture.resolution_vec2() * scale;
                 let (frame, header) = if let Some((_, p)) = &mut parent.popup {
                     (
                         shell(ui, p, area, origin, extent, scale, false).0,
@@ -216,7 +216,7 @@ impl Scripts {
                 if self.nonmodal {
                     let rect = egui::Rect::from_min_max(frame.min - vec2(0., header), frame.max);
                     let path = parent.path();
-                    let id = ui.id().with((
+                    let id = ui.scope_id().with((
                         "inactive surface",
                         self.popup_sequence,
                         &path,

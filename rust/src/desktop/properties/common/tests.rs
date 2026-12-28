@@ -97,7 +97,7 @@ fn shared_edits_are_one_checked_batch_and_selection_changes_drop_unsubmitted_fie
     desk.install(Document::from_project(&project)?, Some(project));
     desk.arrange_all();
     let ctx = egui::Context::default();
-    let frame = ctx.run(
+    let mut frame = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -105,10 +105,11 @@ fn shared_edits_are_one_checked_batch_and_selection_changes_drop_unsubmitted_fie
             )),
             ..Default::default()
         },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| desk.inspector(ui));
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| desk.inspector(ui));
         },
     );
+    frame.textures_delta.clear();
     let text = frame
         .shapes
         .iter()

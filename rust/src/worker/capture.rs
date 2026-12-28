@@ -3,7 +3,6 @@
 use super::*;
 use crate::vci::{Workspace, validate_path};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -414,7 +413,7 @@ fn verify_files(
                 data.len() as u64 == expected.bytes
                     && expected
                         .sha256
-                        .eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(&data))),
+                        .eq_ignore_ascii_case(&crate::hash::sha256_hex(&data)),
                 "Worker output does not match the manifest."
             );
             verified.insert(name, data);

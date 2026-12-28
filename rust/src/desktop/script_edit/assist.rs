@@ -245,7 +245,7 @@ pub(super) fn code(
         .char_range()
         .map(|r| r.as_sorted_char_range());
     let selection = cursor.map_or(source.len()..source.len(), |r| {
-        byte_at(source, r.start)..byte_at(source, r.end)
+        byte_at(source, r.start.0)..byte_at(source, r.end.0)
     });
     let ctx = Context {
         facts: &state.facts,
@@ -352,7 +352,7 @@ pub(super) fn code(
     if let Some(select) = select {
         let index = |i| CCursor::new(source[..i].chars().count());
         let positions = CCursorRange::two(index(select.start), index(select.end));
-        state.jump = Some(positions.primary.index);
+        state.jump = Some(positions.primary.index.0);
         state.open = false;
         out.state.cursor.set_char_range(Some(positions));
         out.state.store(ui.ctx(), id);

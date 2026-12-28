@@ -62,6 +62,8 @@ static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     db.load_system_fonts();
     Arc::new(db)
 });
+static FONT_RESOLVER: LazyLock<usvg::FontdbResolver> =
+    LazyLock::new(|| usvg::FontdbResolver::new(|| FONTS.clone()));
 
 // resvg allocates pattern pixmaps in transformed coordinates before clipping.
 fn pattern_fits(scale: f64, w: f64, h: f64) -> bool {
@@ -72,8 +74,9 @@ fn pattern_fits(scale: f64, w: f64, h: f64) -> bool {
 // Siblings share the budget, but a parent buffer lives until all its
 // descendants have been composited. Check in transformed pixels.
 fn check_layers(group: &usvg::Group, mut pixels: f64) -> Result<()> {
-    if group.should_isolate() {
-        let bounds = group.abs_layer_bounding_box();
+    if group.should_isolate()
+        && let Some(bounds) = group.abs_layer_bounding_box()
+    {
         pixels -=
             (f64::from(bounds.width()).ceil() + 4.) * (f64::from(bounds.height()).ceil() + 4.);
         ensure!(pixels >= 0., "Nested graphics exceed the compositing limit");
@@ -127,16 +130,19 @@ impl Simulation<'_> {
         canvas.svg.push_str(controls::PAINTS);
         scene.draw(self, &mut canvas)?;
         canvas.svg.push_str("</svg>");
-        let mut options = usvg::Options {
-            fontdb: FONTS.clone(),
-            ..Default::default()
-        };
+        let options = usvg::Options::default();
         // Only resolve bundle keys. An imported SVG cannot load local files,
         // external images or nested data resources.
-        options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
-        options.image_href_resolver.resolve_string =
-            Box::new(|href, _| scene.graphics.resolve(href.strip_prefix("bundle:")?));
-        let tree = usvg::Tree::from_str(&canvas.svg, &options)?;
+        let resolvers = usvg::Resolvers {
+            image_href: usvg::ImageHrefResolver {
+                resolve_data: Box::new(|_, _, _, _| None),
+                resolve_string: Box::new(|href, _, _| {
+                    scene.graphics.resolve(href.strip_prefix("bundle:")?)
+                }),
+            },
+            font: &*FONT_RESOLVER,
+        };
+        let tree = usvg::Tree::from_str(&canvas.svg, &options, &resolvers)?;
         check_layers(tree.root(), 67_108_864.)?;
         let mut pixels = Pixmap::new(w, h).context("Cannot allocate the screen preview")?;
         resvg::render(&tree, Default::default(), &mut pixels.as_mut());

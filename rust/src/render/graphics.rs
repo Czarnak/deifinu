@@ -1,6 +1,6 @@
 //! Images are resolved only against bundle entries. Intrinsic-size and tiled
 //! previews use the very same format and resource limits as stretched images.
-use super::{FONTS, escaped, style};
+use super::{FONT_RESOLVER, escaped, style};
 use anyhow::{Result, ensure};
 use resvg::usvg;
 use serde_json::Value;
@@ -138,15 +138,15 @@ fn decode(bytes: &[u8], png: bool) -> Option<Image> {
     }
     // usvg disables nested references in sub-SVGs. Restrict inputs to plain
     // SVG so compressed data cannot exceed the source-size bound on expansion.
-    let opts = usvg::Options {
-        fontdb: FONTS.clone(),
-        ..Default::default()
+    let opts = usvg::Options::default();
+    let resolvers = usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: &*FONT_RESOLVER,
     };
-    let resolver = usvg::ImageHrefResolver::default_data_resolver();
-    let kind = resolver("image/svg+xml", Arc::new(bytes.to_vec()), &opts)?;
-    let usvg::ImageKind::SVG(tree) = &kind else {
-        return None;
-    };
+    let tree = usvg::Tree::from_data_nested(bytes, &opts, &resolvers).ok()?;
     let size = (
         f64::from(tree.size().width()),
         f64::from(tree.size().height()),
@@ -166,7 +166,7 @@ fn decode(bytes: &[u8], png: bool) -> Option<Image> {
     }
     let svg_nodes = count(tree.root());
     Some(Image {
-        kind,
+        kind: usvg::ImageKind::SVG(tree),
         size,
         svg_nodes,
     })

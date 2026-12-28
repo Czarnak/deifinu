@@ -705,20 +705,21 @@ mod tests {
 
     fn draw(ctx: &egui::Context, desk: &mut Desk, events: Vec<Event>) -> Rect {
         let mut frame = Rect::NOTHING;
-        let _ = ctx.run(
+        ctx.run_ui(
             egui::RawInput {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     let (area, response) =
                         ui.allocate_exact_size(vec2(640., 400.), desk.canvas_sense());
                     frame = area;
                     desk.canvas_gestures(ui, &response, frame, 2.);
                 });
             },
-        );
+        )
+        .drop_without_applying_deltas();
         frame
     }
 

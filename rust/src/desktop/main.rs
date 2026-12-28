@@ -111,7 +111,7 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
         visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1_f32, LINE);
         ctx.set_visuals(visuals);
     }
-    ctx.style_mut(|s| {
+    ctx.global_style_mut(|s| {
         s.spacing.item_spacing = vec2(8., 7.);
         s.spacing.button_padding = vec2(10., 6.);
         s.spacing.interact_size.y = 26.;
@@ -587,7 +587,7 @@ impl Desk {
             .as_ref()
             .context("Screen preview unavailable")?;
         let viewport = ui.available_size();
-        let extent = self.scripts.stack_size(texture.size_vec2());
+        let extent = self.scripts.stack_size(texture.resolution_vec2());
         let header = self.scripts.popup_header();
         let mut close = false;
         let mut activate = None;
@@ -607,7 +607,7 @@ impl Desk {
             self.view
                 .navigation
                 .prepare(ui, &salt, navigate, &mut scale, &mut self.zoom, extent);
-        let size = texture.size_vec2() * scale;
+        let size = texture.resolution_vec2() * scale;
         let mut interaction = None;
         let selected = self
             .inspected
@@ -730,18 +730,19 @@ impl Desk {
 }
 
 impl eframe::App for Desk {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.draw(ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.draw(ui);
     }
 }
 
 impl Desk {
-    fn draw(&mut self, ctx: &egui::Context) {
-        self.follow_system_theme(ctx);
-        self.run_scripts(ctx);
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.follow_system_theme(&ctx);
+        self.run_scripts(&ctx);
         self.sync_identity();
-        self.workspace_input(ctx);
-        self.poll_link(ctx);
+        self.workspace_input(&ctx);
+        self.poll_link(&ctx);
         if let Some(timer) = self.flash
             && !(self.inspection_mode() && self.view.paused)
         {
@@ -754,30 +755,30 @@ impl Desk {
         if self.edit.is_none()
             && !self.workspace_modal()
             && let Some(path) =
-                ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+                ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
         {
             let result = self.open(&path);
             self.report(result);
         }
-        let panel = ctx.style().visuals.panel_fill;
+        let panel = ctx.global_style().visuals.panel_fill;
         let dark = self.view.dark;
         let bar = |color| {
             egui::Frame::new()
                 .fill(color)
                 .inner_margin(egui::Margin::symmetric(16, 0))
         };
-        egui::TopBottomPanel::top("title")
-            .exact_height(54.)
+        egui::Panel::top("title")
+            .exact_size(54.)
             .frame(bar(NAVY))
-            .show(ctx, |ui| self.header(ui));
-        egui::TopBottomPanel::top("toolbar")
-            .exact_height(48.)
+            .show(ui, |ui| self.header(ui));
+        egui::Panel::top("toolbar")
+            .exact_size(48.)
             .frame(bar(panel))
-            .show(ctx, |ui| self.toolbar(ui));
-        egui::TopBottomPanel::bottom("status")
-            .exact_height(32.)
+            .show(ui, |ui| self.toolbar(ui));
+        egui::Panel::bottom("status")
+            .exact_size(32.)
             .frame(bar(if dark { NAVY } else { PAPER }))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.colored_label(accent(ui), &self.status);
                     ui.separator();
@@ -817,19 +818,19 @@ impl Desk {
                 });
             });
         if self.project.is_some() {
-            egui::TopBottomPanel::top("project toolbar")
+            egui::Panel::top("project toolbar")
                 .frame(bar(if dark {
                     Color::from_rgb(20, 65, 68)
                 } else {
                     PALE
                 }))
-                .show(ctx, |ui| {
+                .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| self.project_toolbar(ui))
                 });
         }
-        egui::TopBottomPanel::top("script toolbar")
+        egui::Panel::top("script toolbar")
             .frame(bar(panel))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if self.editing() {
                         self.arrange_toolbar(ui);
@@ -844,24 +845,24 @@ impl Desk {
                     });
                 });
             });
-        self.script_panel(ctx);
+        self.script_panel(ui);
         if let Err(e) = self.refresh_scene() {
             self.report(Err(e));
         }
         let side = egui::Frame::new().fill(panel).inner_margin(12);
         if !self.view.compact && !self.view.hide_navigator {
-            egui::SidePanel::left("navigator")
-                .default_width(223.)
-                .width_range(175.0..=350.)
+            egui::Panel::left("navigator")
+                .default_size(223.)
+                .size_range(175.0..=350.)
                 .frame(side)
-                .show(ctx, |ui| self.navigator(ui));
+                .show(ui, |ui| self.navigator(ui));
         }
         if !self.view.compact && !self.view.hide_inspector {
-            egui::SidePanel::right("details")
-                .default_width(268.)
-                .width_range(215.0..=470.)
+            egui::Panel::right("details")
+                .default_size(268.)
+                .size_range(215.0..=470.)
                 .frame(side)
-                .show(ctx, |ui| self.inspector(ui));
+                .show(ui, |ui| self.inspector(ui));
         }
         egui::CentralPanel::default()
             .frame(
@@ -873,17 +874,17 @@ impl Desk {
                     })
                     .inner_margin(18),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let result = self.canvas(ui);
                 self.report(result);
             });
-        self.view_info(ctx);
-        self.write_log(ctx);
-        self.script_dialogs(ctx);
-        self.dialogs(ctx);
-        self.registry_dialog(ctx);
-        self.usage_dialog(ctx);
-        self.live_dialog(ctx);
+        self.view_info(&ctx);
+        self.write_log(&ctx);
+        self.script_dialogs(&ctx);
+        self.dialogs(&ctx);
+        self.registry_dialog(&ctx);
+        self.usage_dialog(&ctx);
+        self.live_dialog(&ctx);
         if let Some(timer) = self.flash
             && !(self.inspection_mode() && self.view.paused)
             && let Some(delay) = self.scene.next_flash(timer.elapsed())
@@ -969,7 +970,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let output = ctx.run(input, |ctx| desk.draw(ctx));
+            let mut output = ctx.run_ui(input, |ui| desk.draw(ui));
+            output.textures_delta.clear();
             assert!(desk.texture.is_some(), "{:?}", desk.error);
             assert!(!output.shapes.is_empty());
         }

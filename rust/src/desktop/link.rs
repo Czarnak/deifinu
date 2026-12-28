@@ -97,8 +97,8 @@ impl Desk {
 
     fn live_batch(&mut self, ctx: &egui::Context, request: &Request, deadline: Instant) -> Reply {
         if !self.link_available()
-            || ctx.wants_keyboard_input()
-            || ctx.is_using_pointer()
+            || ctx.egui_wants_keyboard_input()
+            || ctx.egui_is_using_pointer()
             || ctx.dragged_id().is_some()
             || egui::Popup::is_any_open(ctx)
             || ctx.memory(|m| m.top_modal_layer().is_some())
@@ -205,7 +205,7 @@ mod tests {
             &Request { batch, dry_run },
             Instant::now() + Duration::from_secs(8),
         );
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
         reply
     }
 
@@ -257,7 +257,7 @@ mod tests {
             ..Default::default()
         });
         desk.workspace_input(&ctx);
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
         assert_eq!(desk.project.as_ref().unwrap().revision(), before);
         assert!(desk.draft.link.0.is_some());
         // Only a manual save may publish the draft, and it drops the link.
@@ -292,7 +292,7 @@ mod tests {
             },
             Instant::now(),
         );
-        let _ = ctx.end_pass();
+        ctx.end_pass().drop_without_applying_deltas();
         assert_eq!(reply.diagnostics[0]["code"], "live_request_expired");
         let project = Project::open(&root)?;
         project.update_recovery(None, Some(b"other window"))?;

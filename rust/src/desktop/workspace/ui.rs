@@ -245,7 +245,7 @@ impl Desk {
         let Some(dialog) = self.draft.dialog.take() else {
             return;
         };
-        let response = egui::Modal::new("project workspace".into()).show(ctx, |ui| {
+        let response = egui::Modal::new(egui::Id::unique("project workspace")).show(ctx, |ui| {
             ui.set_width(540.);
             self.show_dialog(ui, &dialog)
         });

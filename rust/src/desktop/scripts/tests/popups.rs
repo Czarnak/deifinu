@@ -14,9 +14,10 @@ fn closing_restores_the_original_controls_and_module_without_another_load() {
     assert_eq!(popup.title, "Details panel");
     assert!(!popup.hide_close);
     let ctx = egui::Context::default();
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| desk.canvas(ui).unwrap());
-    });
+    ctx.run_ui(Default::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| desk.canvas(ui).unwrap());
+    })
+    .drop_without_applying_deltas();
     assert!(desk.scripts.stack_size(egui::Vec2::ZERO).x > 0.);
     click(&mut desk, "close-details");
     assert_eq!(desk.tags["PopupWrites"], 1);

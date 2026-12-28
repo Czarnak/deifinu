@@ -484,10 +484,11 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let output = ctx.run(input, |ctx| desk.draw(ctx));
+            let mut output = ctx.run_ui(input, |ui| desk.draw(ui));
+            output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
             assert!(desk.texture.is_some() && desk.error.is_none());
-            assert!(ctx.style().visuals.dark_mode);
+            assert!(ctx.global_style().visuals.dark_mode);
         }
         desk.script_demo()?;
         assert!(desk.view.info.is_none());

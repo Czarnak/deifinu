@@ -38,7 +38,7 @@ pub(super) fn menu(
     no_drafts: bool,
 ) -> Option<Value> {
     let mut op = None;
-    let id = ui.id().with("module filter");
+    let id = ui.scope_id().with("module filter");
     let mut filter = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
     if ui
         .add(egui::TextEdit::singleline(&mut filter).hint_text("Filter modules"))

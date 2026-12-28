@@ -117,7 +117,7 @@ impl Desk {
             &source.target.kind,
         );
         self.scripts.operator.field = Some(Input {
-            id: egui::Id::new(uuid::Uuid::new_v4()),
+            id: egui::Id::unique(uuid::Uuid::new_v4()),
             address: address.clone(),
             source,
             buffer: initial.clone(),

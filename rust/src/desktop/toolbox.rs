@@ -348,7 +348,7 @@ impl Desk {
                 ACCENT,
             );
         }
-        let place = if enter && (!ui.ctx().wants_keyboard_input() || response.has_focus()) {
+        let place = if enter && (!ui.ctx().egui_wants_keyboard_input() || response.has_focus()) {
             Some(center(screen))
         } else if response.clicked() || self.toolbox.dragging && up {
             pointer.map(|p| [p.x.round() as i32, p.y.round() as i32])

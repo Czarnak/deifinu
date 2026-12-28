@@ -183,7 +183,7 @@ fn keyboard_completion_preserves_non_ascii_and_does_not_insert_control_keys() {
     let mut frame = |key: Option<(Modifiers, Key)>| {
         let mut input = egui::RawInput::default();
         if let Some((modifiers, key)) = key {
-            input.modifiers = modifiers;
+            input.events.push(egui::Event::ModifiersChanged(modifiers));
             for pressed in [true, false] {
                 input.events.push(egui::Event::Key {
                     key,
@@ -193,9 +193,16 @@ fn keyboard_completion_preserves_non_ascii_and_does_not_insert_control_keys() {
                     repeat: false,
                 });
             }
+            input
+                .events
+                .push(egui::Event::ModifiersChanged(Modifiers::NONE));
+        } else {
+            input
+                .events
+                .push(egui::Event::ModifiersChanged(Modifiers::NONE));
         }
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let id = ui.make_persistent_id("javascript editor");
                 ui.memory_mut(|m| m.request_focus(id));
                 code(
@@ -206,7 +213,8 @@ fn keyboard_completion_preserves_non_ascii_and_does_not_insert_control_keys() {
                     Scope::module("source/Line/Scripts/Demo.hmi.yml"),
                 );
             });
-        });
+        })
+        .drop_without_applying_deltas();
     };
     frame(None);
     frame(Some((Modifiers::CTRL, Key::Space)));
@@ -390,8 +398,8 @@ fn action_switch_retains_only_draft_state_and_exports_require_matching_parameter
     assert_eq!(event_exports(&doc, &doc.screens[0], &params), ["Tap"]);
     let script = json!({"kind":"script","script":"helpers.calc();","imports":[{"module":"Shared","alias":"helpers"}]});
     let ctx = egui::Context::default();
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    ctx.run_ui(Default::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             let id = ui.make_persistent_id("test");
             let tag = switch_action(ui, id, &script, "setTag");
             assert!(tag.get("script").is_none());
@@ -401,7 +409,8 @@ fn action_switch_retains_only_draft_state_and_exports_require_matching_parameter
                 ""
             );
         });
-    });
+    })
+    .drop_without_applying_deltas();
 }
 
 #[test]
@@ -414,7 +423,7 @@ fn keyboard_definition_back_and_comment_work_with_a_multibyte_prefix() {
     let mut frame = |key: Option<(Modifiers, Key)>| {
         let mut input = egui::RawInput::default();
         if let Some((modifiers, key)) = key {
-            input.modifiers = modifiers;
+            input.events.push(egui::Event::ModifiersChanged(modifiers));
             for pressed in [true, false] {
                 input.events.push(egui::Event::Key {
                     key,
@@ -424,10 +433,17 @@ fn keyboard_definition_back_and_comment_work_with_a_multibyte_prefix() {
                     repeat: false,
                 });
             }
+            input
+                .events
+                .push(egui::Event::ModifiersChanged(Modifiers::NONE));
+        } else {
+            input
+                .events
+                .push(egui::Event::ModifiersChanged(Modifiers::NONE));
         }
         let mut result = None;
-        let _ = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let id = ui.make_persistent_id("javascript editor");
                 ui.memory_mut(|m| m.request_focus(id));
                 code(
@@ -437,13 +453,15 @@ fn keyboard_definition_back_and_comment_work_with_a_multibyte_prefix() {
                     "Demo",
                     Scope::module("source/Line/Scripts/Demo.hmi.yml"),
                 );
-                result = egui::TextEdit::load_state(ctx, id)
+                result = egui::TextEdit::load_state(ui.ctx(), id)
                     .unwrap()
                     .cursor
                     .char_range()
-                    .map(|r| r.as_sorted_char_range());
+                    .map(|r| r.as_sorted_char_range())
+                    .map(|r| r.start.0..r.end.0);
             });
-        });
+        })
+        .drop_without_applying_deltas();
         result.unwrap()
     };
     let start = frame(None);

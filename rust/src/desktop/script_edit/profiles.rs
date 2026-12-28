@@ -89,7 +89,7 @@ impl Settings {
 
     pub fn session(ui: &egui::Ui) -> Self {
         ui.data_mut(|d| {
-            d.get_temp_mut_or_insert_with(egui::Id::new("native checks"), || {
+            d.get_temp_mut_or_insert_with(egui::Id::unique("native checks"), || {
                 Self::path()
                     .ok()
                     .and_then(|path| Self::load(&path))
@@ -189,7 +189,7 @@ impl Settings {
             });
         });
         if old != *self {
-            ui.data_mut(|d| d.insert_temp(egui::Id::new("native checks"), self.clone()));
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("native checks"), self.clone()));
         }
     }
 }

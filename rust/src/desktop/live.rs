@@ -429,7 +429,7 @@ impl Desk {
         if self.live.pending.is_some() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        let modal = egui::Modal::new("TIA read".into()).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("TIA read")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.).clamp(340., 635.));
             self.live.view(ui)
         });
@@ -507,12 +507,13 @@ mod tests {
 
     fn draw(panel: &mut Panel) -> Vec<String> {
         let ctx = egui::Context::default();
-        let output = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 // Inspect the form only. Never dispatch a request from a test.
                 assert!(panel.view(ui).is_none());
             });
         });
+        output.textures_delta.clear();
         output
             .shapes
             .iter()

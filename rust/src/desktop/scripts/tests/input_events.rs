@@ -68,14 +68,14 @@ fn scripted_focus_dispatches_once_on_change_and_preserves_input_order() {
 }
 
 fn draw(ctx: &egui::Context, desk: &mut Desk, events: Vec<Event>, focused: bool) {
-    let _ = ctx.run(
+    ctx.run_ui(
         egui::RawInput {
             events,
             focused,
             ..Default::default()
         },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let (frame, response) =
                     ui.allocate_exact_size(vec2(800., 480.), desk.canvas_sense());
                 let hovered = response.hover_pos().and_then(|pos| {
@@ -87,7 +87,8 @@ fn draw(ctx: &egui::Context, desk: &mut Desk, events: Vec<Event>, focused: bool)
                 desk.canvas_events(&response, frame, 1., hovered);
             });
         },
-    );
+    )
+    .drop_without_applying_deltas();
     drain(desk);
 }
 

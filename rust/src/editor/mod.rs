@@ -98,7 +98,7 @@ impl Snapshot {
             digest.update(file.version.as_bytes());
             digest.update(file.size.to_le_bytes());
         }
-        format!("{:X}", digest.finalize())
+        crate::hash::hex_upper(&digest.finalize())
     }
 }
 

@@ -28,6 +28,9 @@ COPYRIGHTS = {
     "rquickjs-core": "2020 Mees Delzenne",
     "rquickjs-sys": "2020 Mees Delzenne",
     "dispatch": "Steven Sheldon",
+    "jsonschema-graph": "2020-2026 Dmitry Dygalo",
+    "jsonschema-regex": "2020-2026 Dmitry Dygalo",
+    "jsonschema-value": "2020-2026 Dmitry Dygalo",
 }
 # DoumanAsh/clipboard-win at f5c82a79 omits the repository's LICENSE in
 # the published crate. Keep the upstream license available offline.

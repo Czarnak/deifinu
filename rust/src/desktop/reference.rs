@@ -60,7 +60,7 @@ impl Reference {
 
     pub fn controls(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
-            let [w, h] = self.texture.size();
+            let [w, h] = self.texture.resolution();
             ui.label(format!("Screenshot · {w} × {h}"));
             ui.add(egui::Slider::new(&mut self.blend, 0..=100).suffix("%"));
             for (axis, value) in ["X", "Y"].into_iter().zip(&mut self.offset) {
@@ -78,7 +78,7 @@ impl Reference {
     fn rect(&self, frame: egui::Rect, scale: f32) -> egui::Rect {
         egui::Rect::from_min_size(
             frame.min + vec2(self.offset[0] as f32, self.offset[1] as f32) * scale,
-            self.texture.size_vec2() * scale,
+            self.texture.resolution_vec2() * scale,
         )
     }
 
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn raster_only_and_bounded_by_display() -> Result<()> {
-        assert_eq!(decode(MIXER, 1024)?.size[0], 96);
+        assert_eq!(decode(MIXER, 1024)?.resolution()[0], 96);
         assert!(decode(MIXER, 95).is_err());
         assert!(decode(&MIXER[..30], 1024).is_err());
         assert!(decode(b"<svg></svg>", 1024).is_err());
@@ -115,8 +115,8 @@ mod tests {
     fn offsets_stay_in_screen_pixels_and_never_follow_a_new_screen() {
         let ctx = egui::Context::default();
         let mut desk = Desk::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        ctx.run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let mut reference = Reference {
                     texture: ctx.load_texture(
                         "test",
@@ -135,7 +135,8 @@ mod tests {
                 assert_eq!(reference.backdrop(ui, frame, 2.), Color::WHITE);
                 desk.view.reference = Some(reference);
             });
-        });
+        })
+        .drop_without_applying_deltas();
         desk.example().unwrap();
         assert!(desk.view.reference.is_none());
     }

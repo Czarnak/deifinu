@@ -173,13 +173,13 @@ fn canvas_pointer_and_space_work_without_an_approved_script_session() {
     let ctx = egui::Context::default();
     let draw = |desk: &mut Desk, events| {
         desk.refresh_scene().unwrap();
-        let _ = ctx.run(
+        ctx.run_ui(
             egui::RawInput {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     let (frame, response) =
                         ui.allocate_exact_size(vec2(800., 480.), desk.canvas_sense());
                     let target = response.hover_pos().and_then(|pos| {
@@ -191,7 +191,8 @@ fn canvas_pointer_and_space_work_without_an_approved_script_session() {
                     desk.canvas_events(&response, frame, 1., target);
                 });
             },
-        );
+        )
+        .drop_without_applying_deltas();
         desk.refresh_scene().unwrap();
     };
     let pos = egui::pos2(92., 65.);

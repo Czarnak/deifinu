@@ -83,7 +83,7 @@ pub(crate) fn content_hash(
         canonical::block(&mut digest, path.as_bytes());
         canonical::block(&mut digest, bytes);
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(crate::hash::hex_lower(&digest.finalize()))
 }
 
 /// Verify an embedded definition and its referenced graphics before editing a binding.

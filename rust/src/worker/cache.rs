@@ -82,11 +82,9 @@ impl Expected {
         let mut identity = Sha256::new();
         identity.update((files.len() as u32).to_le_bytes());
         for (name, file) in &mut files {
-            let mut hash = Sha256::new();
-            io::copy(file, &mut hash)?;
-            let digest = hash.finalize();
+            let (_, digest) = crate::hash::sha256_reader(file)?;
             ensure!(
-                format!("{digest:x}") == self.hashes[name],
+                crate::hash::hex_lower(&digest) == self.hashes[name],
                 "Worker file {name} does not match worker.lock."
             );
             // BinaryWriter writes a 7-bit encoded byte count before the UTF-8 bytes.
@@ -100,7 +98,7 @@ impl Expected {
             identity.update(digest);
         }
         Ok((
-            format!("{:x}", identity.finalize()),
+            crate::hash::hex_lower(&identity.finalize()),
             files.into_iter().collect(),
         ))
     }
@@ -251,7 +249,7 @@ mod tests {
     fn expected() -> Expected {
         Expected {
             version: "test".into(),
-            hashes: BTreeMap::from([(EXE.to_owned(), format!("{:x}", Sha256::digest(b"example")))]),
+            hashes: BTreeMap::from([(EXE.to_owned(), crate::hash::sha256_hex(b"example"))]),
         }
     }
 
