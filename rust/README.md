@@ -26,10 +26,10 @@ desktop's first argument to open it at startup. For a CLI-only build use
 
 The [native editor](src/edits.rs) handles screen operations, localized text and
 fonts, internal tags, global scripts and import checks. It patches retained YAML
-and reads JavaScript syntax trees for script edits and reference checks. Project
-scripts remain disabled in the preview. The native build and offline executables
-work without Node.js, npm, WebView2 or .NET. The C toolchain builds the Tree-sitter
-grammars.
+and reads JavaScript syntax trees for script edits and reference checks. The native
+build and offline executables work without Node.js, npm, WebView2 or .NET. The C
+toolchain builds the Tree-sitter grammars and, for the desktop, QuickJS. The CLI
+never runs project scripts.
 
 ## Try it offline
 
@@ -37,19 +37,52 @@ grammars.
    Select an object to inspect resolved properties and bindings. Change a simulated
    value under **Tags** and inspect **Write log**. **Reset** restores start values.
 2. Use **Open folder** or **Open ZIP** to inspect another bundle. **Save scenario**
-   writes explicitly supplied tag values as JSON. **Export PNG** writes the displayed screen
+   writes your tag inputs, explicit simulated login and any existing instance inputs
+   as JSON. Script tag writes stay out of that file. **Export PNG** writes the displayed screen
    at its engineering resolution. Choose a new file for each export.
 3. For an existing SIMATIC SD export, choose **VCI workspace**, select screens,
    review dependencies and optionally choose a faceplate registry. Use **Preview**
    or **Export ZIP bundle**. The original workspace stays unchanged.
-4. To edit, use **Project → Create empty project** or **Create from VCI or bundle**.
-   Select a new folder name ending in `.deifinu`. Work on a copy while evaluating
-   the preview. Opening a bundle for inspection keeps the editing controls disabled.
+4. To edit an open V21.1 bundle with retained sources, use **Project → Create
+   editable copy…**. Choose a new folder name ending in `.deifinu`. The copy
+   includes files referenced by the bundle and has its own baseline. You can also
+   create an empty project or start from a VCI export. **Open folder** reopens
+   an existing editable project.
 5. Choose **Project → New screen**, **Check changes**, then **Save changes**.
-   Add an object and select it to change its position or size. Use **Advanced batch
-   (JSON)** for other [edit operations](../docs/guide/screen-editor-cli.md).
-   **View changes**, **Check project** and **Undo last save** are in **Project**.
-   Saving reloads the project and resets simulated values.
+   Add an object and drag it to move it. With the canvas focused, use the arrow
+   keys to move or Shift + arrows to resize. Hold Ctrl or Command for ten-pixel
+   steps. Review the draft before saving. Use **Advanced batch (JSON)** for other
+   [edit operations](../docs/guide/screen-editor-cli.md).
+6. Select an object to use **Events**, **Property script** or **Bind tag** where
+   available. Use **Project → Global scripts** for shared modules and **Project →
+   Internal tags** for tag tables. Update affected references separately when
+   renaming or deleting a tag. **View changes**, **Check project** and **Undo last
+   save** are in **Project**. Saving reloads the project and resets the simulation.
+
+## Run project scripts offline
+
+1. Choose **Script example**. Opening a document starts in **Inspect**. Use
+   **Scripts** to review bindings, follow a function link or select a module to
+   read its source. Use **Keep Inspect** to leave scripts off.
+2. Choose **Run…** and review the code, including imports. Only choose **Allow
+   scripts** for a project you trust. Approval covers this run of the displayed
+   project's scripts across screens. Opening another document, editing or
+   choosing **Inspect** ends the run. There is no saved permission.
+3. Try **Press and hold** and watch `Pressed` in **Tags**. **Write trace message**
+   adds a line to **Trace**. Choose **Simulated user** to supply a fictional name
+   and the role `Can operate`, then try **Guarded action**. These roles have no
+   effect on real permissions.
+4. **Problems** lists unsupported bindings and failures. Try **Endless loop** in
+   the example to see a timeout disable the handler for the rest of the run.
+   **Inspect** stops pending work and clears temporary item changes. **Reset**
+   restores simulated tag inputs to their starting state.
+
+Supported scripts can read and write simulated tags, update selected item
+properties, raise declared faceplate events, navigate and schedule callbacks.
+Handlers run in a separate process with a two-second watchdog and a restricted
+in-memory module loader. The project API has no access to the filesystem,
+network, PLC or TIA. These limits reduce risk but do not make unknown code safe.
+See the [isolation details](../docs/architecture.md#native-rust-migration).
 
 ## CLI examples
 
@@ -87,12 +120,15 @@ registries, compiled graphics inspection and offline screen comparisons.
 ## Migration boundaries
 
 - The native renderer supports a subset of controls, faceplates, tag bindings,
-  converters and expressions. Scenario export covers scalar tag inputs only. Simulated
-  users and faceplate-local scenario inputs still need the existing viewer. Fonts depend on the machine. Check results in the
-  target Runtime before deployment. Structured faceplate tag assignments requiring
-  additional type checks are blocked.
-- Project scripts may be edited as source. The native app does not execute them.
-  Use the existing viewer for script simulation with the separate script approval.
+  converters and expressions. Use the existing viewer to edit faceplate-local
+  scenario inputs. Fonts depend on the machine. Check results in the target Runtime
+  before deployment. Structured faceplate tag assignments requiring additional
+  type checks are blocked.
+- Script simulation supports a subset of Unified. Popups temporarily replace the
+  active screen. Nested window events, full faceplate hit testing, faceplate
+  item writes and promises that settle after the current turn are unsupported.
+  Use the web editor for its JavaScript language service. Server operations
+  cannot run in the simulator.
 - The Rust CLI can query the pinned Windows x64 .NET Framework 4.8 worker with
   `worker ping`, `worker list-portals` and `live devices`. The original verified
   `worker/` directory must be beside the executable and match [worker.lock](../worker.lock).

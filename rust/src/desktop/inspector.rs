@@ -108,7 +108,7 @@ impl Desk {
                 }
             });
         if let Some(index) = next {
-            self.switch_screen(index);
+            self.choose_screen(index);
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -158,7 +158,12 @@ impl Desk {
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
         section(ui, "Inspector");
-        let Some(screen) = self.doc.screens.get(self.screen) else {
+        let Some(screen) = self
+            .scripts
+            .preview
+            .as_ref()
+            .or_else(|| self.doc.screens.get(self.screen))
+        else {
             ui.label("Select a screen to inspect it.");
             return;
         };
@@ -168,6 +173,8 @@ impl Desk {
         let props = self.simulation().properties(screen, node);
         let mut edit = None;
         let mut write = None;
+        let mut event = None;
+        let id = text(&node["id"]).to_owned();
         egui::ScrollArea::vertical()
             .id_salt(("props", self.selected, self.screen))
             .show(ui, |ui| {
@@ -175,10 +182,25 @@ impl Desk {
                 ui.colored_label(MUTED, text(&node["objectType"]));
                 if let Some(item) = selected
                     && self.project.is_some()
+                    && !self.scripts.running()
                 {
                     edit = object_actions(ui, item, &props, &self.language);
+                    if let Some(action) = script_edit::object_actions(ui, &self.doc, screen, item) {
+                        edit = Some(action);
+                    }
+                    if let Some(op) = &mut edit
+                        && let Some(layer) =
+                            array(&screen["root"]["children"]).iter().find(|layer| {
+                                array(&layer["children"])
+                                    .iter()
+                                    .any(|child| std::ptr::eq(child, item))
+                            })
+                    {
+                        op["layer"] = layer["name"].clone();
+                    }
                 }
                 ui.separator();
+                event = self.scripts.control_events(ui, self.screen, &id);
                 if let Some(bindings) = node["properties"]["Dynamics"].as_object() {
                     section(ui, "Bindings");
                     for (key, binding) in bindings {
@@ -189,11 +211,19 @@ impl Desk {
                             ui.label(format!("{tag}  =  {}", display(value)));
                         }
                         ui.colored_label(ACCENT, format!("Value   {}", display(&props[key])));
+                        // Inspect can still edit the raw simulated tag. In Run
+                        // only direct bindings can deliver InputFinished safely.
+                        let direct = binding["ObjectType"] == "HmiTagDynamic"
+                            && binding["ValueConverter"].is_null()
+                            && (binding["Indirect"].is_null()
+                                || binding["Indirect"] == false
+                                || text(&binding["Indirect"]).eq_ignore_ascii_case("false"));
                         if binding["Direction"] == "biDirectional"
                             && key == "ProcessValue"
                             && node["objectType"] == "HmiIOField"
                             && props["IOFieldType"] == "InputOutput"
                             && props["Authorization"].is_null()
+                            && (!self.scripts.running() || direct)
                             && let Some(mut value) = input.cloned()
                             && tag_input(ui, &mut value)
                         {
@@ -222,7 +252,10 @@ impl Desk {
                 }
             });
         if let Some((tag, value)) = write {
-            self.set_tag(tag, value);
+            self.input_finished(id.clone(), tag, value);
+        }
+        if let Some((event, args)) = event {
+            self.fire(&id, &event, args);
         }
         if let Some(op) = edit {
             self.edit_screen(op);

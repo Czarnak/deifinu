@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use bundle::{Bundle, State};
-pub use bundle::{Screen, create};
+pub use bundle::{Screen, create, create_from_document};
 pub use history::undo;
 pub use links::validate_links;
 pub use paths::move_new;

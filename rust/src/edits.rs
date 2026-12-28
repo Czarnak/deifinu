@@ -8,6 +8,7 @@ mod lifecycle;
 mod screen;
 mod verify;
 mod yaml;
+pub use screen::scripts::interface_parameters;
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -119,4 +120,14 @@ fn shared_catalogue() {
         invoke("describeItemTypeJson", "Unknown").unwrap(),
         Value::Null
     );
+}
+
+/// Parse retained JavaScript as an ES module without evaluating it.
+pub fn parse_module(source: &str) -> Result<tree_sitter::Tree> {
+    js::parse(source)
+}
+
+/// Decode a JavaScript identifier or string in a parsed module.
+pub fn module_name(node: tree_sitter::Node<'_>, source: &str) -> String {
+    js::name(node, source)
 }

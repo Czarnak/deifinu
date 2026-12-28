@@ -358,3 +358,67 @@ fn retrying_a_partial_rollback_keeps_later_writes_identical_to_the_failed_save()
         assert!(!journal.exists());
     }
 }
+
+#[test]
+fn an_orphan_journal_cannot_modify_a_bundle_without_editor_metadata() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let tx = root.join(".editor/transaction");
+    fs::create_dir_all(&tx)?;
+    let pending = json!([{"Path":MANIFEST,"BeforeHash":null,"AfterHash":hash(b"current")}]);
+    fs::write(root.join(MANIFEST), b"current")?;
+    fs::write(tx.join("pending.json"), pending.to_string())?;
+    assert!(crate::bundle::Document::open(&root).is_err());
+    assert_eq!(fs::read(root.join(MANIFEST))?, b"current");
+    assert!(tx.join("pending.json").is_file());
+    Ok(())
+}
+
+#[test]
+fn opening_a_document_recovers_an_interrupted_metadata_publish() {
+    let (_dir, path) = new_project();
+    let tx = path.join(".editor/transaction");
+    fs::create_dir(&tx).unwrap();
+    let before = fs::read(path.join(METADATA)).unwrap();
+    fs::rename(path.join(METADATA), tx.join("0.before")).unwrap();
+    fs::write(tx.join("0.stage"), b"new").unwrap();
+    let pending = json!([{"Path":METADATA,"BeforeHash":hash(&before),"AfterHash":hash(b"new")}]);
+    fs::write(tx.join("pending.json"), pending.to_string()).unwrap();
+    crate::bundle::Document::open(&path).unwrap();
+    assert_eq!(fs::read(path.join(METADATA)).unwrap(), before);
+    assert!(!tx.exists());
+}
+
+#[test]
+fn editable_snapshot_uses_only_validated_references_and_never_replaces_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-demo.deifinu");
+    let mut doc = crate::bundle::Document::open(&source)?;
+    let path = root.join("Copy.deifinu");
+    for invalid in [
+        "../escape",
+        "/absolute",
+        ".editor/project.json",
+        "BUNDLE.JSON",
+    ] {
+        doc.files.insert(invalid.to_owned(), b"extra".to_vec());
+        assert!(create_from_document(&path, &doc, None).is_err());
+        assert!(!path.exists());
+        doc.files.remove(invalid);
+    }
+    let file = "source/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml";
+    let bytes = doc.files.remove(file).unwrap();
+    assert!(create_from_document(&path, &doc, None).is_err());
+    assert!(!path.exists());
+    doc.files.insert(file.into(), bytes.clone());
+    let opened = root.join("Original");
+    fs::create_dir(&opened)?;
+    assert!(create_from_document(&opened.join("Inside.deifinu"), &doc, Some(&opened)).is_err());
+    assert_eq!(fs::read_dir(&opened)?.count(), 0);
+    create_from_document(&path, &doc, Some(&source))?;
+    assert!(create_from_document(&path, &doc, Some(&source)).is_err());
+    assert_eq!(fs::read(path.join(file))?, bytes);
+    assert_eq!(fs::read(path.join(BASELINE).join(file))?, bytes);
+    Ok(())
+}

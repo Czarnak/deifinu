@@ -1,7 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
 mod form;
+mod gestures;
 mod inspector;
+mod script_edit;
+mod scripts;
 
 use anyhow::{Context, Result};
 use deifinu::{
@@ -24,6 +27,12 @@ const LINE: Color = Color::from_rgb(214, 224, 231);
 const PAPER: Color = Color::from_rgb(249, 251, 253);
 
 fn main() -> eframe::Result {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == scripts::WORKER_ARG)
+    {
+        std::process::exit(i32::from(scripts::serve().is_err()));
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280., 810.])
@@ -87,6 +96,7 @@ fn primary(ui: &mut egui::Ui, label: &str) -> bool {
 struct Desk {
     doc: Document,
     project: Option<Project>,
+    bundle_root: Option<PathBuf>,
     screen: usize,
     selected: Option<usize>,
     query: String,
@@ -108,11 +118,21 @@ struct Desk {
     failed_frame: bool,
     inputs: BTreeMap<String, Value>,
     writes: VecDeque<String>,
+    scripts: scripts::Scripts,
 }
 
 impl Desk {
     fn example(&mut self) -> Result<()> {
         static DEMO: Dir = include_dir!("$CARGO_MANIFEST_DIR/../examples/render-demo.deifinu");
+        self.open_example(&DEMO)
+    }
+
+    fn script_demo(&mut self) -> Result<()> {
+        static DEMO: Dir = include_dir!("$CARGO_MANIFEST_DIR/../examples/script-demo.deifinu");
+        self.open_example(&DEMO)
+    }
+
+    fn open_example(&mut self, source: &Dir) -> Result<()> {
         fn load(dir: &Dir, files: &mut Files) {
             for file in dir.files() {
                 files.insert(
@@ -125,27 +145,25 @@ impl Desk {
             }
         }
         let mut files = Files::new();
-        load(&DEMO, &mut files);
+        load(source, &mut files);
         self.install(Document::from_files(files)?, None);
         self.status = "Built-in example".into();
         Ok(())
     }
 
     fn open(&mut self, path: &Path) -> Result<()> {
-        let project = if path.join(".editor/project.json").is_file() {
-            Some(Project::open(path)?)
-        } else {
-            None
-        };
-        let doc = match &project {
-            Some(p) => Document::from_project(p)?,
-            None => Document::open(path)?,
-        };
+        let (doc, project) = Document::open_with_project(path)?;
+        let bundle_root = (project.is_none() && path.is_dir())
+            .then(|| path.canonicalize())
+            .transpose()?;
         self.install(doc, project);
+        self.bundle_root = bundle_root;
         Ok(())
     }
 
     fn install(&mut self, doc: Document, project: Option<Project>) {
+        self.bundle_root = None;
+        self.path = None;
         self.scenario = (!doc.scenarios.is_empty()).then_some(0);
         self.language = doc.manifest["languages"][0]
             .as_str()
@@ -157,6 +175,7 @@ impl Desk {
             "Bundle opened"
         }
         .into();
+        self.scripts = scripts::Scripts::install(&doc);
         self.project = project;
         self.doc = doc;
         self.error = None;
@@ -169,30 +188,48 @@ impl Desk {
 
     fn apply_scenario(&mut self) {
         self.inputs.clear();
+        self.scripts
+            .scenario(self.scenario.and_then(|i| self.doc.scenarios.get(i)));
         if let Some(index) = self.scenario
             && let Some(values) = self.doc.scenarios[index]["values"].as_object()
         {
             self.inputs.extend(values.clone());
         }
         self.tags = self.doc.scenario(self.scenario);
+        self.mount_scripts(1);
         self.invalidate();
     }
 
     fn set_tag(&mut self, name: String, value: Value) {
-        let Some(old) = self.tags.get(&name) else {
+        if !self.tags.contains_key(&name) {
             return;
-        };
+        }
         // An explicitly supplied zero or false must survive saving even if
         // it matches the configured start value.
         self.inputs.insert(name.clone(), value.clone());
-        if old != &value {
+        if self.tags.get(&name) != Some(&value) {
+            self.tag_changed(&name);
+            self.record_tag(name, value);
+        }
+    }
+
+    fn record_tag(&mut self, name: String, value: Value) {
+        if let Some(old) = self.tags.get(&name)
+            && old != &value
+        {
             if self.writes.len() == 2_000 {
                 self.writes.pop_back();
             }
+            let short = |v: &Value| match v.as_str() {
+                Some(s) if s.len() > 1024 => {
+                    format!("{}…", s.chars().take(1024).collect::<String>())
+                }
+                _ => deifinu::render::display(v),
+            };
             self.writes.push_front(format!(
-                "{name}    {} -> {}",
-                deifinu::render::display(old),
-                deifinu::render::display(&value)
+                "{name:.256}    {} -> {}",
+                short(old),
+                short(&value)
             ));
             self.tags.insert(name, value);
             self.invalidate();
@@ -201,6 +238,7 @@ impl Desk {
 
     fn switch_screen(&mut self, index: usize) {
         self.screen = index;
+        self.mount_scripts(1);
         self.query.clear();
         self.selected = None;
         self.show_tags = self.doc.screens.is_empty();
@@ -329,6 +367,7 @@ impl Desk {
                     }
                 });
             if language != self.language {
+                self.tag_changed("@CurrentLanguage");
                 self.invalidate();
             }
             if ui.checkbox(&mut self.wireframe, "Wireframe").changed() {
@@ -351,7 +390,12 @@ impl Desk {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) -> Result<()> {
-        let Some(screen) = self.doc.screens.get(self.screen) else {
+        let Some(screen) = self
+            .scripts
+            .preview
+            .as_ref()
+            .or_else(|| self.doc.screens.get(self.screen))
+        else {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.32);
                 ui.heading("No screens in this project");
@@ -405,6 +449,8 @@ impl Desk {
             ratio.x.min(ratio.y).clamp(0.01, 2.)
         });
         let size = texture.size_vec2() * scale;
+        let mut interaction = None;
+        let sense = self.canvas_sense();
         egui::ScrollArea::both()
             .auto_shrink(false)
             .id_salt(("canvas", self.screen))
@@ -421,7 +467,7 @@ impl Desk {
                     frame,
                     egui::Image::new(texture)
                         .fit_to_exact_size(size)
-                        .sense(egui::Sense::click()),
+                        .sense(sense),
                 );
                 let items = nodes(screen);
                 let bounds = |item: &Value| {
@@ -429,6 +475,7 @@ impl Desk {
                         .map(|k| number(&item["geometry"][k]).unwrap_or_default() as f32);
                     egui::Rect::from_min_size(frame.min + vec2(x, y) * scale, vec2(w, h) * scale)
                 };
+                let mut target = None;
                 if let Some(pos) = response.hover_pos() {
                     let hovered = items.iter().rposition(|node| {
                         bounds(node).contains(pos) && (self.wireframe || node["visible"] == true)
@@ -443,9 +490,11 @@ impl Desk {
                             (1., ACCENT),
                             egui::StrokeKind::Outside,
                         );
-                        response.on_hover_text(text(&items[i]["name"]));
+                        target = Some(text(&items[i]["id"]).to_owned());
+                        response.clone().on_hover_text(text(&items[i]["name"]));
                     }
                 }
+                interaction = Some((response, frame, target));
                 if let Some(item) = self.selected.and_then(|i| items.get(i)) {
                     ui.painter().rect_stroke(
                         bounds(item).expand(2.),
@@ -455,6 +504,10 @@ impl Desk {
                     );
                 }
             });
+        if let Some((response, frame, target)) = interaction {
+            self.canvas_gestures(ui, &response, frame, scale);
+            self.canvas_events(&response, frame, scale, target);
+        }
         Ok(())
     }
 }
@@ -467,6 +520,7 @@ impl eframe::App for Desk {
 
 impl Desk {
     fn draw(&mut self, ctx: &egui::Context) {
+        self.run_scripts(ctx);
         if self.edit.is_some() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.error = Some("Save or cancel the open edit before closing Deifinu.".into());
@@ -533,10 +587,28 @@ impl Desk {
                         ));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.small("Project scripts disabled");
+                        ui.small(if self.scripts.running() {
+                            "Run"
+                        } else {
+                            "Inspect"
+                        });
                     });
                 });
             });
+        egui::TopBottomPanel::top("script toolbar")
+            .frame(bar(Color::WHITE))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    self.script_controls(ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Script example").clicked() {
+                            let result = self.script_demo();
+                            self.report(result);
+                        }
+                    });
+                });
+            });
+        self.script_panel(ctx);
         let side = egui::Frame::new().fill(Color::WHITE).inner_margin(12);
         egui::SidePanel::left("navigator")
             .default_width(223.)
@@ -558,6 +630,7 @@ impl Desk {
                 let result = self.canvas(ui);
                 self.report(result);
             });
+        self.script_dialogs(ctx);
         self.dialogs(ctx);
     }
 }

@@ -172,6 +172,24 @@ fn usual_path(path: &str) -> bool {
 
 fn authorize(root: &Path, items: &[Item]) -> Result<()> {
     ensure!(!items.is_empty(), "Empty project save journal.");
+    // A folder without project metadata may be an interrupted save or an
+    // ordinary bundle with unrelated files. Require a verified rollback copy
+    // of project.json before recovering any other entry in that situation.
+    if !resolve(root, METADATA)?.try_exists()? {
+        let (index, metadata) = items
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.path == METADATA)
+            .context("The pending save does not restore missing project metadata.")?;
+        let previous = binary(&part(root, &format!("{index}.before"))?, MAX_JSON)?;
+        ensure!(
+            metadata.before_hash.as_deref() == Some(hash(&previous).as_str()),
+            "Unverified project metadata backup."
+        );
+        let _: State =
+            serde_json::from_slice(previous.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&previous))
+                .context("Invalid project metadata backup.")?;
+    }
     let mut allowed = BTreeSet::new();
     if items.iter().any(|i| !usual_path(&i.path)) {
         let add =

@@ -191,12 +191,102 @@ pub fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
+// A WebView or QuickJS Number cannot represent every 64-bit HMI integer.
+// Keep those values as decimal strings across initialization and snapshots.
+fn portable_integer(n: i128) -> Value {
+    if (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&n) {
+        Value::from(n as i64)
+    } else {
+        Value::String(n.to_string())
+    }
+}
+
+fn scenario_value(value: &Value) -> Value {
+    if let Some(number) = value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+    {
+        portable_integer(number)
+    } else {
+        value.clone()
+    }
+}
+
+fn starting_value(tag: &Value) -> Value {
+    let data_type = tag["DataType"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let kind = data_type
+        .strip_prefix("chromdatatype_")
+        .unwrap_or(&data_type);
+    let initial = tag
+        .get("InitialValue")
+        .filter(|v| !v.is_null())
+        .unwrap_or(&tag["StartValue"]);
+    let text = initial.as_str().unwrap_or("");
+    if matches!(
+        kind.split('[').next(),
+        Some("string" | "wstring" | "char" | "wchar")
+    ) {
+        return if initial.is_boolean() || initial.is_number() {
+            Value::String(initial.to_string())
+        } else {
+            Value::String(text.to_owned())
+        };
+    }
+    if initial.is_null() {
+        return if kind == "bool" {
+            json!(false)
+        } else {
+            json!(0)
+        };
+    }
+    if kind == "bool" {
+        return match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => json!(true),
+            "false" | "0" => json!(false),
+            _ if initial == 1 || initial == true => json!(true),
+            _ if initial == 0 || initial == false => json!(false),
+            _ => initial.clone(),
+        };
+    }
+    if !matches!(kind, "real" | "lreal")
+        && let Some(n) = integer_value(initial)
+    {
+        return portable_integer(n);
+    }
+    if initial.is_number() {
+        return initial.clone();
+    }
+    if let Ok(n) = text.trim().parse::<f64>()
+        && n.is_finite()
+    {
+        return json!(n);
+    }
+    // A malformed captured value remains visible for diagnostics. Replacing
+    // it with a plausible zero would silently change subsequent simulation.
+    initial.clone()
+}
+
 impl Document {
     pub fn open(path: &Path) -> Result<Self> {
-        if path.join(".editor/project.json").is_file() {
-            return Self::from_project(&crate::editor::Project::open(path)?);
+        Ok(Self::open_with_project(path)?.0)
+    }
+
+    pub fn open_with_project(path: &Path) -> Result<(Self, Option<crate::editor::Project>)> {
+        // A save can be interrupted between backing up project.json and
+        // publishing its replacement. Let the locked editor recover first.
+        if path.is_dir()
+            && (path.join(".editor/project.json").try_exists()?
+                || path.join(".editor/transaction/pending.json").try_exists()?)
+        {
+            let project = crate::editor::Project::open(path)?;
+            return Ok((Self::from_project(&project)?, Some(project)));
         }
-        Self::from_files(read_files(path)?)
+        Ok((Self::from_files(read_files(path)?)?, None))
     }
 
     /// Use exactly the file versions on which a subsequent save will be based.
@@ -379,7 +469,17 @@ impl Document {
             }
             let Ok(yaml) = std::str::from_utf8(bytes)
                 .map_err(anyhow::Error::from)
-                .and_then(|source| crate::projection::parse(source, &mut events))
+                .and_then(|source| {
+                    if lower.split('/').any(|part| part == "hmi tags") {
+                        // An unquoted True or null is still text when the row
+                        // declares WString. Interpret it only once DataType is known.
+                        crate::projection::parse_with(source, &mut events, |_, text, _| {
+                            Value::String(text)
+                        })
+                    } else {
+                        crate::projection::parse(source, &mut events)
+                    }
+                })
             else {
                 doc.warnings.push(format!("Cannot read {path}"));
                 continue;
@@ -390,19 +490,7 @@ impl Document {
                 .flat_map(|m| m.values())
             {
                 for (name, tag) in table["SimpleTags"].as_object().into_iter().flatten() {
-                    let raw = tag["StartValue"].as_str().unwrap_or("");
-                    let value = if tag["StartValue"].is_number() || tag["StartValue"].is_boolean() {
-                        tag["StartValue"].clone()
-                    } else {
-                        match tag["DataType"].as_str().unwrap_or("") {
-                            "Bool" => json!(raw.eq_ignore_ascii_case("true") || raw == "1"),
-                            "String" | "WString" => json!(raw),
-                            _ => serde_json::from_str::<serde_json::Number>(raw)
-                                .map(Value::Number)
-                                .unwrap_or(json!(0)),
-                        }
-                    };
-                    doc.start.insert(name.to_owned(), value);
+                    doc.start.insert(name.to_owned(), starting_value(tag));
                 }
             }
             doc.libraries.insert(path.into(), yaml);
@@ -430,7 +518,11 @@ impl Document {
             .and_then(|i| self.scenarios.get(i))
             .and_then(|s| s["values"].as_object())
         {
-            tags.extend(values.clone());
+            tags.extend(
+                values
+                    .iter()
+                    .map(|(name, value)| (name.clone(), scenario_value(value))),
+            );
         }
         tags
     }
@@ -441,11 +533,42 @@ impl Document {
         name: &str,
         tags: &BTreeMap<String, Value>,
     ) -> Result<()> {
-        let version = self.manifest["schemaVersion"]
-            .as_str()
-            .unwrap_or("0.4")
-            .min("0.4");
-        let value = json!({"schemaVersion":version,"name":name,"values":tags});
+        self.save_simulation(path, name, tags, None, &[])
+    }
+
+    /// Save a standalone snapshot with the oldest compatible schema. An
+    /// absent user leaves login unchanged. An explicit empty user logs out.
+    pub fn save_simulation(
+        &self,
+        path: &Path,
+        name: &str,
+        tags: &BTreeMap<String, Value>,
+        user: Option<&Value>,
+        instances: &[Value],
+    ) -> Result<()> {
+        let version = if user.is_some() {
+            "0.6"
+        } else if !instances.is_empty() {
+            "0.5"
+        } else {
+            self.manifest["schemaVersion"]
+                .as_str()
+                .unwrap_or("0.4")
+                .min("0.4")
+        };
+        let values = tags
+            .iter()
+            .filter(|(key, _)| user.is_none() || !key.eq_ignore_ascii_case("@UserName"))
+            .map(|(key, value)| (key.clone(), scenario_value(value)))
+            .collect();
+        let mut value = json!({"schemaVersion":version,"name":name});
+        value["values"] = Value::Object(values);
+        if let Some(user) = user {
+            value["user"] = user.clone();
+        }
+        if !instances.is_empty() {
+            value["instances"] = Value::Array(instances.to_vec());
+        }
         schema!("scenario")
             .validate(&value)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -478,6 +601,152 @@ mod tests {
                 assert_eq!(model.start["DemoSpeed"], 36.5);
             }
         }
+    }
+
+    #[test]
+    fn tag_tables_prefer_initial_value_and_accept_legacy_start_value() {
+        let mut files = read_files(Path::new("../examples/script-demo.deifinu")).unwrap();
+        files.insert("source/Simulator/HMI tags/Demo.hmi.yml".into(),b"#Version: 2.0\nTagTables:\n  Demo:\n    SimpleTags:\n      Count: {DataType: Int, InitialValue: 7, StartValue: 3}\n      Active: {DataType: Bool, InitialValue: True}\n      Legacy: {DataType: String, StartValue: ready}\n".to_vec());
+        let doc = Document::from_files(files).unwrap();
+        assert_eq!(doc.start["Count"], 7);
+        assert_eq!(doc.start["Active"], true);
+        assert_eq!(doc.start["Legacy"], "ready");
+    }
+
+    #[test]
+    fn newly_authored_tag_values_keep_their_declared_types_and_exact_width() {
+        let path = "source/Simulator/HMI tags/Demo.hmi.yml";
+        let result=crate::edits::edit_content(&json!({
+            "files":{},"baseline":[],"tagBaseline":{},
+            "operations":[
+                {"op":"createTagTable","path":path},
+                {"op":"upsertInternalTags","path":path,"rows":[
+                    {"name":"Positive","dataType":"ULInt","initialValue":"18446744073709551615"},
+                    {"name":"Negative","dataType":"LInt","initialValue":"-9223372036854775808"},
+                    {"name":"Mask","dataType":"LWord","initialValue":"LWORD#16#FFFF_FFFF_FFFF_FFFF"},
+                    {"name":"Count","dataType":"LInt","initialValue":"9007199254740991"},
+                    {"name":"Enabled","dataType":"Bool","initialValue":"1"},
+                    {"name":"Truth","dataType":"WString","initialValue":"True"},
+                    {"name":"Blank","dataType":"String","initialValue":"null"},
+                    {"name":"Code","dataType":"String","initialValue":"007"}
+                ]}
+            ]
+        })).unwrap();
+        assert_eq!(result["diagnostics"], json!([]));
+        let mut files = read_files(Path::new("../examples/script-demo.deifinu")).unwrap();
+        files.insert(
+            path.into(),
+            result["changes"][path]
+                .as_str()
+                .unwrap()
+                .as_bytes()
+                .to_vec(),
+        );
+        let doc = Document::from_files(files).unwrap();
+        let tags = doc.scenario(None);
+        assert_eq!(tags["Positive"], "18446744073709551615");
+        assert_eq!(tags["Negative"], "-9223372036854775808");
+        assert_eq!(tags["Mask"], "18446744073709551615");
+        assert_eq!(tags["Count"], 9_007_199_254_740_991i64);
+        assert_eq!(tags["Enabled"], true);
+        assert_eq!(tags["Truth"], "True");
+        assert_eq!(tags["Blank"], "null");
+        assert_eq!(tags["Code"], "007");
+    }
+
+    fn snapshot(path: &Path) -> Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn tag_only_saves_keep_the_compatible_schema_and_legacy_user_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = Document::default();
+        let tags = BTreeMap::from([
+            ("@UserName".to_owned(), json!("Operator")),
+            ("Bit".to_owned(), json!(false)),
+        ]);
+        for version in ["0.1", "0.2", "0.3", "0.4", "0.5", "0.6"] {
+            let path = dir.path().join(format!("{version}.json"));
+            doc.manifest = json!({"schemaVersion":version});
+            doc.save_scenario(&path, "Panel", &tags).unwrap();
+            assert_eq!(
+                snapshot(&path),
+                json!({"schemaVersion":version.min("0.4"),"name":"Panel","values":tags})
+            );
+        }
+    }
+
+    #[test]
+    fn snapshots_preserve_instance_routes_and_explicit_login_or_logout() {
+        let root = "DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml";
+        let target = "faceplates/MixerStatus/1.0/definition.json";
+        let instances = [
+            json!({"rootScreen":root,"route":[{"itemId":"box","targetPath":target}],
+            "contentHashes":{(root):"a".repeat(64),(target):"b".repeat(64)},"values":{"Counter":0,"Enabled":true}}),
+        ];
+        let tags = BTreeMap::from([
+            ("@USERNAME".into(), json!("Legacy")),
+            ("Count".into(), json!(u64::MAX)),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let doc = Document::open(Path::new("../examples/render-demo.deifinu")).unwrap();
+        let instance_only = dir.path().join("instances.json");
+        doc.save_simulation(&instance_only, "Instances", &tags, None, &instances)
+            .unwrap();
+        let saved = snapshot(&instance_only);
+        assert_eq!(saved["schemaVersion"], "0.5");
+        assert_eq!(saved["values"]["@USERNAME"], "Legacy");
+        assert_eq!(saved["instances"], json!(instances));
+        assert!(saved.get("user").is_none());
+        for (index, user) in [
+            json!({"name":"Operator","roles":["Can operate"]}),
+            json!({"name":"","roles":[]}),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("user-{index}.json"));
+            doc.save_simulation(&path, "Snapshot", &tags, Some(user), &instances)
+                .unwrap();
+            let saved = snapshot(&path);
+            assert_eq!(saved["schemaVersion"], "0.6");
+            assert_eq!(saved["user"], *user);
+            assert_eq!(saved["instances"], json!(instances));
+            assert_eq!(saved["values"], json!({"Count":"18446744073709551615"}));
+            let mut files = doc.files.clone();
+            let scenario = doc.manifest["contents"]["scenarios"][0].as_str().unwrap();
+            files.insert(scenario.into(), fs::read(&path).unwrap());
+            let reopened = Document::from_files(files).unwrap();
+            assert_eq!(reopened.scenarios[0], saved);
+            assert_eq!(reopened.scenario(Some(0))["Count"], "18446744073709551615");
+        }
+    }
+
+    #[test]
+    fn scenario_validation_and_no_overwrite_precede_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = Document::default();
+        let path = dir.path().join("snapshot.json");
+        let tags = BTreeMap::new();
+        let bad_user = json!({"name":"","roles":["Operator"]});
+        assert!(
+            doc.save_simulation(&path, "Snapshot", &tags, Some(&bad_user), &[])
+                .is_err()
+        );
+        assert!(
+            doc.save_simulation(&path, "Snapshot", &tags, None, &[json!({"values":{}})])
+                .is_err()
+        );
+        assert!(!path.exists());
+        let user = json!({"name":"Operator","roles":[]});
+        doc.save_simulation(&path, "Snapshot", &tags, Some(&user), &[])
+            .unwrap();
+        assert!(doc.save_scenario(&path, "Replacement", &tags).is_err());
+        assert_eq!(
+            snapshot(&path),
+            json!({"schemaVersion":"0.6","name":"Snapshot","values":{},"user":user})
+        );
     }
 
     #[test]

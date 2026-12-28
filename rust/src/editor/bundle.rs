@@ -1,6 +1,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
 pub(super) struct Baseline {
@@ -50,6 +51,10 @@ fn read_json(root: &Path, path: &str, pending: &Changes) -> Result<Value> {
             &original
         }
     };
+    decode_json(bytes, path)
+}
+
+fn decode_json(bytes: &[u8], path: &str) -> Result<Value> {
     ensure!(
         bytes.len() <= MAX_JSON,
         "Project JSON exceeds the 16 MiB limit."
@@ -92,7 +97,11 @@ pub(super) fn list<'a>(node: &'a Value, key: &str) -> Result<Vec<&'a str>> {
 
 impl Bundle {
     fn load(root: &Path, pending: &Changes) -> Result<Self> {
-        let manifest = read_json(root, MANIFEST, pending)?;
+        Self::load_with(|path| read_json(root, path, pending))
+    }
+
+    fn load_with(read: impl Fn(&str) -> Result<Value>) -> Result<Self> {
+        let manifest = read(MANIFEST)?;
         let contents = &manifest["contents"];
         ensure!(
             matches!(
@@ -113,7 +122,7 @@ impl Bundle {
         let mut screens = Vec::new();
         let mut seen = BTreeSet::new();
         for path in list(contents, "screens")? {
-            let view = read_json(root, path, pending)?;
+            let view = read(path)?;
             let source = view["sourcePath"]
                 .as_str()
                 .context("Missing screen source path.")?;
@@ -155,14 +164,14 @@ impl Bundle {
             }
         }
         if manifest["schemaVersion"] == "0.6" {
-            validate_links(faceplates, |path| read_json(root, path, pending))?;
+            validate_links(faceplates, &read)?;
         }
         for key in ["inventory", "graphics", "lists"] {
             if let Some(value) = contents.get(key) {
                 let path = reference(value)?;
                 references.insert(path.to_owned());
                 if key == "graphics" {
-                    let index = read_json(root, path, pending)?;
+                    let index = read(path)?;
                     for graphic in index["graphics"]
                         .as_array()
                         .context("Invalid graphics index.")?
@@ -266,6 +275,63 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
 
 /// Publish only after every reference, baseline and source can be read.
 pub fn create(path: &Path, from: Option<&Path>) -> Result<()> {
+    create_project(path, from, None)
+}
+
+/// Copy the bytes the user inspected. Do not reopen an archive or enumerate
+/// the original directory, which may have changed since the viewer opened it.
+pub fn create_from_document(
+    path: &Path,
+    doc: &crate::bundle::Document,
+    source_root: Option<&Path>,
+) -> Result<()> {
+    create_project(path, source_root, Some(doc))
+}
+
+fn stage_snapshot(stage: &Path, doc: &crate::bundle::Document) -> Result<()> {
+    let mut names = BTreeSet::new();
+    for name in doc.files.keys() {
+        paths::validate(name)?;
+        ensure!(
+            names.insert(name.to_lowercase()),
+            "Duplicate bundle entry '{name}'."
+        );
+        ensure!(
+            !name
+                .split('/')
+                .next()
+                .unwrap()
+                .eq_ignore_ascii_case(".editor"),
+            "Open an existing editable project directly."
+        );
+    }
+    let bytes = |path: &str| {
+        doc.files
+            .get(path)
+            .with_context(|| format!("Missing bundle file '{path}'."))
+    };
+    let bundle = Bundle::load_with(|path| decode_json(bytes(path)?, path))?;
+    // Only the validated manifest and transitive references become files.
+    // Unlisted archive entries and unrelated folder contents stay out.
+    fs::create_dir(stage)?;
+    for path in bundle.references {
+        let data = bytes(&path)?;
+        ensure!(
+            data.len() <= MAX_FILE,
+            "Bundle file '{path}' exceeds 32 MiB."
+        );
+        let target = resolve(stage, &path)?;
+        fs::create_dir_all(target.parent().context("Missing parent folder.")?)?;
+        fs::File::create_new(target)?.write_all(data)?;
+    }
+    Ok(())
+}
+
+fn create_project(
+    path: &Path,
+    from: Option<&Path>,
+    snapshot: Option<&crate::bundle::Document>,
+) -> Result<()> {
     let destination = absolute(path)?;
     let name = destination
         .file_stem()
@@ -280,8 +346,17 @@ pub fn create(path: &Path, from: Option<&Path>) -> Result<()> {
     );
     let input = from.map(absolute).transpose()?;
     if let Some(source) = &input {
+        // A Windows picker may use a drive path while the original is a
+        // canonical verbatim path. Compare resolved ancestors before creating
+        // even missing parents of the destination.
+        let ancestor = destination
+            .ancestors()
+            .skip(1)
+            .find(|p| p.exists())
+            .context("Choose an existing parent directory.")?
+            .canonicalize()?;
         ensure!(
-            source.is_dir() && !destination.starts_with(source),
+            source.is_dir() && !ancestor.starts_with(source.canonicalize()?),
             "Choose a folder outside the input directory."
         );
         ensure!(
@@ -298,23 +373,27 @@ pub fn create(path: &Path, from: Option<&Path>) -> Result<()> {
         .tempdir_in(parent)?;
     let stage = workspace.path().join("project.deifinu");
     let empty = Changes::new();
-    match input {
-        None => {
-            let manifest = json!({"schemaVersion":"0.2","name":name,"createdAt":chrono::Utc::now().to_rfc3339(),
+    if let Some(doc) = snapshot {
+        stage_snapshot(&stage, doc)?;
+    } else {
+        match input {
+            None => {
+                let manifest = json!({"schemaVersion":"0.2","name":name,"createdAt":chrono::Utc::now().to_rfc3339(),
                 "source":{"tiaVersion":"V21.1","project":null,"hmiDevice":null,"deviceType":null},
                 "languages":[],"registry":null,"contents":{"screens":[],"sources":[],"faceplates":[],"scenarios":[]}});
-            fs::create_dir(&stage)?;
-            fs::write(stage.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
-        }
-        Some(source) if resolve(&source, MANIFEST)?.is_file() => {
-            for entry in Bundle::load(&source, &empty)?.entries(&source)? {
-                copy(&resolve(&source, &entry)?, &resolve(&stage, &entry)?)?;
+                fs::create_dir(&stage)?;
+                fs::write(stage.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
             }
-        }
-        Some(source) => {
-            crate::vci::Workspace::read(&source)?
-                .build(&[], &[])?
-                .publish(&stage, false)?;
+            Some(source) if resolve(&source, MANIFEST)?.is_file() => {
+                for entry in Bundle::load(&source, &empty)?.entries(&source)? {
+                    copy(&resolve(&source, &entry)?, &resolve(&stage, &entry)?)?;
+                }
+            }
+            Some(source) => {
+                crate::vci::Workspace::read(&source)?
+                    .build(&[], &[])?
+                    .publish(&stage, false)?;
+            }
         }
     }
     let mut baseline = Vec::new();
@@ -332,6 +411,9 @@ pub fn create(path: &Path, from: Option<&Path>) -> Result<()> {
         stage.join(METADATA),
         serde_json::to_vec(&json!({"version":1,"baseline":baseline}))?,
     )?;
-    Project::capture(&stage)?;
+    let project = Project::capture(&stage)?;
+    if snapshot.is_some() {
+        crate::bundle::Document::from_project(&project)?;
+    }
     crate::vci::move_directory(&stage, &destination)
 }
