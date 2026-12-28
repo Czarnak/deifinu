@@ -29,6 +29,29 @@ and automation output. Both use the following modules.
   over its existing NDJSON protocol. Native live operations are limited to read-only queries
   on Windows x64. Import approval remains in the Windows desktop.
 
+Script execution lives only in [desktop/scripts](../rust/src/desktop/scripts/mod.rs).
+The desktop starts in Inspect. It catalogs declared modules and bindings, rejects
+ambiguous owners and limits imports to in-memory modules from the same device.
+The review dialog shows the source and a SHA-256 fingerprint. The desktop recomputes
+the fingerprint before starting a run. It stores no standing permission. The digest
+detects changes to the reviewed catalog and provides no evidence of authorship.
+
+Each screen runs in a disposable child of the desktop executable. The child receives
+bounded frames over anonymous pipes. It has a cleared environment, no project handle
+and no Siemens transport. QuickJS exposes a small simulated Unified API without
+host file, network, process or native module callbacks. Each entry module and
+faceplate placement has its own runtime. The desktop checks replies against
+the invocation's item and tag snapshot, the current device and declared types.
+It drops stale writes, keeps scenario inputs separate and applies item changes
+to a temporary projection. A rejected reply discards the worker and its timers.
+
+Each call has a two-second parent watchdog in addition to the interpreter interrupt.
+Each runtime has a 32 MiB heap limit and a 256 KiB stack limit. The worker budgets
+128 MiB across retained module sources and QuickJS allocations. This budget excludes
+other process memory. On Linux x86-64, AArch64 and RISC-V 64 the worker requires a
+seccomp allowlist before loading scripts. Other platforms rely on process separation
+and the JS capability limits without that OS filter. Only run reviewed, trusted code.
+
 The following sections describe the existing Windows and browser architecture, including
 workflows that still need to migrate.
 

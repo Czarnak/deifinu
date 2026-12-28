@@ -4,7 +4,7 @@ mod bindings;
 mod clipboard;
 mod localized;
 mod objects;
-mod scripts;
+pub(super) mod scripts;
 #[cfg(test)]
 mod tests;
 mod validate;

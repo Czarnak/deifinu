@@ -16,6 +16,25 @@ pub(crate) use yaml::parse_with;
 #[cfg(test)]
 mod tests;
 
+/// Refresh hit-test bounds for an in-memory simulation after a script
+/// changes local dimensions or transforms. Preserve legacy projected-only nodes.
+pub fn refresh_bounds(screen: &mut Value) {
+    fn walk(node: &mut Value, origin: Transform) {
+        let p = &node["properties"];
+        let (placed, shape) = origin.place(p, node["objectType"].as_str().unwrap_or_default());
+        let next = placed.child_origin(p);
+        if node["geometry"].is_object()
+            && let Some(g) = shape.and_then(|s| s.on_screen(placed))
+        {
+            node["geometry"] = json!(g);
+        }
+        for child in node["children"].as_array_mut().into_iter().flatten() {
+            walk(child, next);
+        }
+    }
+    walk(&mut screen["root"], Transform::IDENTITY);
+}
+
 /// Project an already parsed document into a ScreenView. The caller resolves
 /// faceplate containers against the registry selected for the session.
 pub fn project(path: &str, document: &Value) -> Result<Value> {

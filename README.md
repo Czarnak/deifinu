@@ -14,8 +14,10 @@ a C toolchain installed, run this command from the repository root to open the b
 cargo run --locked --release --bin deifinu
 ```
 
-See the [Rust build and workflow guide](rust/README.md) for CLI examples and migration
-limits. The preview keeps project scripts disabled and cannot import into TIA Portal.
+Choose **Script example → Run…** to review the code. **Allow scripts** starts an
+offline simulation for this run. **Inspect** stops it. Only run code you trust.
+The [Rust guide](rust/README.md) covers editing, CLI commands and simulation limits.
+The preview cannot import into TIA Portal.
 The rest of this page describes the existing Windows release and Deifinu Web.
 
 ## Try the example

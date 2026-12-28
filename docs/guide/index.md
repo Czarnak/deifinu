@@ -43,9 +43,16 @@ and CLI use the Rust editor. The desktop starts with the example already open. C
 the scenario to **Faulted**. Select an object to inspect its bindings or use **Tags**
 to change a simulated value. **Open folder** and **Open ZIP** load your own bundles.
 
-For editing, choose **Project → Create empty project** or **Create from VCI or bundle**
-and give the copy a new folder name ending in `.deifinu`. Choose **New screen** or
-**Add object**, review **Check changes**, then select **Save changes**. When **Move** shows
-offsets, enter the horizontal and vertical displacement in pixels. Use **Project →
-Undo last save** to restore the previous version. The native preview keeps project scripts
-disabled and cannot import changes into TIA Portal.
+Choose **Script example → Run…** to see which handlers are bound. Follow a function
+link to review its code or select a module to read it. Choose **Keep Inspect** to leave
+scripts off. Only choose **Allow scripts** for code you trust. Try **Press and hold**
+and watch `Pressed` in **Tags**. Open **Trace** for messages or **Problems** for
+unsupported features and timeouts. **Inspect** stops the simulation and clears
+temporary item changes. Approval expires when you stop or open another document.
+
+To edit a V21.1 bundle with retained sources, choose **Project → Create editable copy…**
+and give it a new folder name ending in `.deifinu`. You can also create an empty project
+or start from VCI. Select an object to drag it, set up **Events** or **Bind tag**.
+Use **Project → Global scripts** to edit shared modules. Select **Check changes**,
+review the draft, then select **Save changes**. **Project → Undo last save** restores
+the previous version. The native preview cannot import changes into TIA Portal.

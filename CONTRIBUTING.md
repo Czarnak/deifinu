@@ -48,6 +48,11 @@ cargo test --locked --workspace
 cargo test --locked --no-default-features
 ```
 
+The desktop builds QuickJS for approved project scripts. Keep the editor, CLI
+and bundle readers independent of execution. Exercise the real child process with
+`cargo test --locked --release --test scripts` when changing the simulator.
+On Windows this checks redirected pipes with the GUI subsystem.
+
 To compare the native and web editors and check bundle interoperability, install the web
 dependencies with `npm --prefix web ci`. Set `DEIFINU_RUST_CLI` to the absolute path of the built
 `target/debug/deifinu-cli` executable (with `.exe` on Windows), then run

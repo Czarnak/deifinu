@@ -32,7 +32,7 @@ fn parameters(event: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn interface_parameters(events: &Value, event: &str) -> Option<String> {
+pub fn interface_parameters(events: &Value, event: &str) -> Option<String> {
     if !identifier(event)
         || matches!(
             event.to_ascii_lowercase().as_str(),
@@ -95,7 +95,10 @@ fn interface_parameters(events: &Value, event: &str) -> Option<String> {
         };
         if let Some(raw) = parts.next() {
             let code = raw.trim_start().to_ascii_lowercase();
-            if u32::from_str_radix(code.strip_prefix("0x")?, 16).ok()? != id {
+            let digits = code.strip_prefix("0x")?;
+            if !digits.bytes().all(|c| c.is_ascii_hexdigit())
+                || u32::from_str_radix(digits, 16).ok()? != id
+            {
                 return None;
             }
         }

@@ -35,6 +35,9 @@ jobs:
       - run: cargo +stable build --locked --workspace
       - run: cargo +stable test --locked --workspace
       - run: cargo +stable test --locked --no-default-features
+      - name: Check redirected script pipes with the Windows GUI subsystem
+        if: runner.os == 'Windows'
+        run: cargo +stable test --locked --test scripts --config profile.test.package.deifinu.debug-assertions=false
 
       - name: Setup Node 24 for compatibility tests
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

@@ -9,7 +9,7 @@ default-run = "deifinu"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:include_dir"]
+desktop = ["dep:eframe", "dep:rfd", "dep:include_dir", "dep:rquickjs", "dep:seccompiler", "dep:libc"]
 
 [[bin]]
 name = "deifinu"
@@ -31,6 +31,7 @@ eframe = { version = "0.33", default-features = false, features = ["default_font
 jsonschema = { version = "0.37", default-features = false }
 include_dir = { version = "0.7", optional = true }
 regex = "1"
+rquickjs = { version = "0.15", features = ["loader"], optional = true }
 resvg = "0.45"
 rfd = { version = "0.16", optional = true }
 roxmltree = "0.21"
@@ -48,3 +49,7 @@ zip = { version = "4.6", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))'.dependencies]
+libc = { version = "0.2", optional = true }
+seccompiler = { version = "0.5", optional = true }
