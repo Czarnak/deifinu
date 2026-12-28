@@ -48,6 +48,11 @@ caption or graphic. A temporary script override ends when the underlying
 binding produces a different value. In **Inspect** use **View → Pause flashing**
 to freeze the active flash rates.
 
+Choose **View → Theme** to follow the system or remember Light or Dark.
+**View → Offline help…** searches the native guide. **System check** shows
+local prerequisites. **Copy diagnostics** copies the version and those checks
+as JSON. Find packaged dependency notices in **View → About & licenses…**.
+
 Use **View → Outline hidden objects** in **Inspect** to reveal hidden items.
 The checkboxes in **Objects** affect the current preview only. Open **View →
 Problems & info** to review project checks, browse retained files, or read the

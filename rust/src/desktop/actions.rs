@@ -123,7 +123,7 @@ impl Desk {
             self.report(result);
         }
         if ui.button("System check").clicked() {
-            self.report_details("System check", Ok(deifinu::doctor::doctor()));
+            self.open_system_check();
         }
     }
 

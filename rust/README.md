@@ -291,13 +291,23 @@ Use **Pause flashing** to hold the current phase. Custom rendering disables
 direct field writes in Inspect. Operate, Edit and approved scripts always use
 their ordinary layout and permissions.
 
-The View menu also has a dark theme, panel toggles, screen update time,
+**View → Theme** follows the system unless you choose Light or Dark.
+The native preview remembers just that preference in `Deifinu/native-theme`
+in your user settings folder. **View → Offline help…** searches this guide.
+**System check** shows the local platform, editor and optional worker checks.
+Choose **Copy diagnostics** to copy those checks and the version as JSON.
+**View → About & licenses…** displays the app license. Choose **Dependency
+notices** to search the packaged notices beside the executable.
+
+The View menu also has panel toggles, screen update time,
 bundle details, scenario descriptions, project checks, messages from the
 current layout and a searchable file list. Text previews stop at 1 MiB.
 **Export render model** writes a new JSON file up to 32 MiB with the active
 scene's instance paths, bounds and evaluated properties. The native diagnostic
 format is `deifinu.native-scene.1`. Treat it as private project data.
-**Export PNG** uses the current display settings.
+**Export PNG** uses the current display settings. Add `--model` to a CLI
+`render` command to include the evaluated scene in the companion layout
+report. The CLI evaluates the selected scenario without running scripts.
 
 Unsupported objects, unresolved graphics and missing embedded targets get a
 warning in the current layout. A missing optional image leaves the button

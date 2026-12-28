@@ -7,12 +7,14 @@ mod gestures;
 mod inspector;
 mod link;
 mod live;
+mod preferences;
 mod properties;
 mod readiness;
 mod registry_ui;
 mod script_drafts;
 mod script_edit;
 mod scripts;
+mod support;
 mod tag_panel;
 mod toolbox;
 mod usages;
@@ -56,8 +58,8 @@ fn main() -> eframe::Result {
         "Deifinu",
         options,
         Box::new(move |cc| {
-            theme(&cc.egui_ctx);
             let mut app = Desk::default();
+            app.restore_theme(&cc.egui_ctx);
             let startup = match path {
                 Some(p) => app.open(&p),
                 None => app.example(),
@@ -68,6 +70,7 @@ fn main() -> eframe::Result {
     )
 }
 
+#[cfg(test)]
 fn theme(ctx: &egui::Context) {
     apply_theme(ctx, false);
 }
@@ -674,6 +677,7 @@ impl eframe::App for Desk {
 
 impl Desk {
     fn draw(&mut self, ctx: &egui::Context) {
+        self.follow_system_theme(ctx);
         self.run_scripts(ctx);
         self.sync_identity();
         self.workspace_input(ctx);

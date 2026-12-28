@@ -8,6 +8,7 @@ mod graphics;
 pub mod io;
 mod labels;
 mod language;
+mod model;
 pub use language::language_id;
 mod plate;
 mod scene;

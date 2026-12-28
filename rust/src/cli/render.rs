@@ -19,6 +19,9 @@ pub enum RenderCommand {
         scenario: Option<String>,
         #[arg(long)]
         language: Option<String>,
+        /// Include the evaluated scene in the private layout report.
+        #[arg(long)]
+        model: bool,
     },
 }
 
@@ -44,6 +47,7 @@ impl RenderCommand {
             out,
             scenario,
             language,
+            model,
         } = self;
         let image = std::path::absolute(out)?;
         let layout = image.with_extension("layout.json");
@@ -77,12 +81,16 @@ impl RenderCommand {
             wireframe: false,
             alternate: false,
         };
-        let pixels = sim.render(screen)?;
+        let scene = sim.scene(screen, &Default::default())?;
+        let pixels = sim.render_scene(&scene)?;
         let mut report = Report::default();
         let viewport = [0., 0., pixels.width() as f64, pixels.height() as f64];
         report.measure(&sim, screen, &screen["root"], viewport, None);
-        let data = json!({"version":1,"screen":{"name":screen["name"],"sourcePath":screen["sourcePath"],"width":pixels.width(),"height":pixels.height()},
+        let mut data = json!({"version":1,"screen":{"name":screen["name"],"sourcePath":screen["sourcePath"],"width":pixels.width(),"height":pixels.height()},
             "language":language,"issues":report.issues,"overlapsTruncated":report.truncated,"renderIssues":doc.warnings});
+        if model {
+            data["model"] = serde_json::from_slice(&scene.model(screen, language)?)?;
+        }
         let png = pixels.encode_png()?;
         write_new(&layout, &serde_json::to_vec_pretty(&data)?)?;
         if let Err(error) = write_new(&image, &png) {
