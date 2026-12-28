@@ -71,7 +71,10 @@ fn requests<'a>(ui: &mut egui::Ui, batches: impl Iterator<Item = &'a Value>) {
 
 impl Desk {
     pub(crate) fn workspace_modal(&self) -> bool {
-        self.draft.dialog.is_some() || self.registry_ui.open() || self.usages.open()
+        self.draft.dialog.is_some()
+            || self.registry_ui.open()
+            || self.usages.open()
+            || self.live.open()
     }
 
     pub(crate) fn set_simulation(&mut self, simulate: bool) {

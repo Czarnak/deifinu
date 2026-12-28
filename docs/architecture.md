@@ -26,8 +26,22 @@ and automation output. Both use the following modules.
   code. The [editor contract tests](../web/test/nativeEditor.contract.test.ts) compare
   the item catalogue and representative edit results with the browser editor.
 - `worker` verifies the original worker file set against the embedded lock and communicates
-  over its existing NDJSON protocol. Native live operations are limited to read-only queries
-  on Windows x64. Import approval remains in the Windows desktop.
+  over its existing NDJSON protocol. Native live operations on Windows x64 are
+  read-only. Import approval remains in the existing Windows desktop.
+
+A native [capture](../rust/src/worker/capture.rs) checks the selected process,
+project, device and software on a fresh attachment. It uses one worker for
+attach, whole-device export and confirmed detach. A cancelled request sends
+the protocol cancellation message and cannot install a late capture. The
+desktop checks every temporary file against the worker manifest and builds
+the VCI snapshot from those same bytes. It checks screen names, groups and
+source paths against the inventory and drops the worker before cleanup.
+
+An [offline comparison](../rust/src/editor/readiness.rs) checks the saved
+project under its review lock, then compares each screen and four companions
+with the recorded baseline and the chosen VCI snapshot. It preserves absent
+files as a distinct state. This advisory report has no approval token, import
+payload or write path. Both workflows still need live TIA Portal validation.
 
 The native [project workspace](../rust/src/desktop/workspace.rs) stages checked
 batches against a versioned snapshot. The editor combines changes by path and

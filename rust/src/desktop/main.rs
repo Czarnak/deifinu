@@ -1,10 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
 mod arrange;
+mod examples;
 mod form;
 mod gestures;
 mod inspector;
+mod live;
 mod properties;
+mod readiness;
 mod registry_ui;
 mod script_edit;
 mod scripts;
@@ -19,7 +22,6 @@ use deifinu::{
     render::{Address, Route, Scene, Simulation, nodes, number, text},
 };
 use eframe::egui::{self, Color32 as Color, RichText as Text, vec2};
-use include_dir::{Dir, include_dir};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -104,6 +106,7 @@ struct Desk {
     project: Option<Project>,
     draft: workspace::Draft,
     registry_ui: registry_ui::Manager,
+    live: live::Panel,
     usages: usages::Browser,
     arrange: arrange::Arrange,
     toolbox: toolbox::Toolbox,
@@ -138,29 +141,14 @@ struct Desk {
 
 impl Desk {
     fn example(&mut self) -> Result<()> {
-        static DEMO: Dir = include_dir!("$CARGO_MANIFEST_DIR/../examples/render-demo.deifinu");
-        self.open_example(&DEMO)
+        self.open_example(examples::render())
     }
 
     fn script_demo(&mut self) -> Result<()> {
-        static DEMO: Dir = include_dir!("$CARGO_MANIFEST_DIR/../examples/script-demo.deifinu");
-        self.open_example(&DEMO)
+        self.open_example(examples::scripts())
     }
 
-    fn open_example(&mut self, source: &Dir) -> Result<()> {
-        fn load(dir: &Dir, files: &mut Files) {
-            for file in dir.files() {
-                files.insert(
-                    file.path().to_string_lossy().replace('\\', "/"),
-                    file.contents().to_vec(),
-                );
-            }
-            for child in dir.dirs() {
-                load(child, files);
-            }
-        }
-        let mut files = Files::new();
-        load(source, &mut files);
+    fn open_example(&mut self, files: Files) -> Result<()> {
         self.ensure_can_replace()?;
         self.install(Document::from_files(files)?, None);
         self.status = "Built-in example".into();
@@ -183,6 +171,7 @@ impl Desk {
         self.bundle_root = None;
         self.draft = workspace::Draft::default();
         self.usages = usages::Browser::default();
+        self.live = live::Panel::default();
         self.arrange = arrange::Arrange::default();
         self.toolbox = toolbox::Toolbox::default();
         self.workspace = None;
@@ -777,6 +766,7 @@ impl Desk {
         self.dialogs(ctx);
         self.registry_dialog(ctx);
         self.usage_dialog(ctx);
+        self.live_dialog(ctx);
     }
 }
 

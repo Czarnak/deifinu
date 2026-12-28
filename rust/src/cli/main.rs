@@ -37,7 +37,7 @@ enum Command {
     /// Query the isolated Windows Openness worker.
     #[command(subcommand)]
     Worker(Worker),
-    /// List devices in a running TIA Portal project on Windows.
+    /// Read devices or capture a bundle from an open TIA Portal project on Windows.
     #[command(subcommand)]
     Live(Live),
     /// Inspect an exported SIMATIC SD workspace or create a portable bundle.
@@ -126,6 +126,28 @@ enum Worker {
 
 #[derive(Subcommand)]
 enum Live {
+    /// Read all screens, tags and scripts, then publish selected screens and their dependencies.
+    Capture {
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=2147483647))]
+        pid: u32,
+        /// Absolute path of the project already open in this process.
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        device: String,
+        #[arg(long)]
+        software: String,
+        /// Optional screen name or path to include. Repeat for multiple roots.
+        #[arg(long = "screen")]
+        screens: Vec<String>,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+        /// New .deifinu ZIP file outside the TIA project.
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Attach read-only and list WinCC Unified devices.
     Devices {
         #[arg(long,value_parser=clap::value_parser!(u32).range(1..=2147483647))]
@@ -363,6 +385,51 @@ impl Command {
                         portal["projectPath"]
                             .as_str()
                             .unwrap_or("(no project open)")
+                    );
+                }
+                Ok(true)
+            }
+            Self::Live(Live::Capture {
+                pid,
+                project,
+                device,
+                software,
+                screens,
+                registry,
+                output,
+                json,
+            }) => {
+                ensure!(
+                    output
+                        .extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("deifinu"))
+                        && !output.try_exists()?,
+                    "Choose a new .deifinu ZIP destination."
+                );
+                let registry = registry.as_deref().map(Registry::open).transpose()?;
+                if !json {
+                    eprintln!(
+                        "Reading {device} from TIA Portal {pid}. Respond to any Openness prompt in Portal."
+                    );
+                }
+                let capture = worker::capture(pid, &project, &device, &software)?;
+                let bundle = capture.workspace.build_with_registry(
+                    &screens,
+                    &[],
+                    registry.as_ref().map(|r| r as &dyn vci::Registry),
+                )?;
+                let report = capture.report;
+                let path = bundle.publish(&output, true)?;
+                if json {
+                    println!("{report}");
+                } else {
+                    for warning in array(&report["warnings"]) {
+                        eprintln!("Warning: {}", text(warning));
+                    }
+                    println!(
+                        "Read {} screens. Bundle written to {}",
+                        report["screens"],
+                        path.display()
                     );
                 }
                 Ok(true)

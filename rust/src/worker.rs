@@ -1,5 +1,7 @@
 //! Read-only Openness queries. Only the existing net48 worker loads the Siemens API.
 mod cache;
+mod capture;
+pub use capture::{Capture, capture};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -7,6 +9,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,62 +21,106 @@ const ATTACH: Duration = Duration::from_secs(300);
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
 const LINE_LIMIT: u64 = 4 * 1024 * 1024;
 
+/// One control per user-initiated read. Sharing the handle does not share a
+/// worker, attachment or standing permission.
+#[derive(Clone, Default)]
+pub struct ReadControl(Arc<ReadState>);
+#[derive(Default)]
+struct ReadState {
+    cancelled: AtomicBool,
+    progress: AtomicU64,
+}
+
+impl ReadControl {
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::Relaxed);
+    }
+    pub fn cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Relaxed)
+    }
+    pub fn progress(&self) -> (u32, u32) {
+        let value = self.0.progress.load(Ordering::Relaxed);
+        ((value >> 32) as u32, value as u32)
+    }
+    fn report(&self, progress: &Value) {
+        let get = |key: &str| {
+            progress[key]
+                .as_u64()
+                .filter(|n| *n <= i32::MAX as u64)
+                .unwrap_or_default()
+        };
+        self.0
+            .progress
+            .store((get("done") << 32) | get("total"), Ordering::Relaxed);
+    }
+}
+
 pub fn available() -> bool {
     cache::available().is_ok()
 }
 
 pub fn ping() -> Result<Value> {
-    let (_, info) = Client::start()?;
+    let (_, info) = Client::start(&ReadControl::default())?;
     Ok(info)
 }
 
 pub fn list_portals() -> Result<Value> {
-    Client::start()?.0.portals()
+    ReadControl::default().list_portals()
 }
 
 pub fn devices(pid: u32, project: Option<&Path>) -> Result<Value> {
-    ensure!(
-        pid > 0 && pid <= i32::MAX as u32,
-        "Expected a running TIA Portal process ID."
-    );
-    let (mut client, _) = Client::start()?;
-    let path = match project {
-        Some(path) => path
-            .to_str()
-            .context("Expected a Unicode project path.")?
-            .to_owned(),
-        None => project_for(&client.portals()?, pid)?.to_owned(),
-    };
-    ensure!(
-        Path::new(&path).is_absolute(),
-        "Specify the absolute path of the project open in TIA Portal."
-    );
-    let result = client.request(
-        "session.attach",
-        json!({"processId":pid,"projectPath":path}),
-        ATTACH,
-    )?;
-    let id = result["workerAttachmentId"]
-        .as_str()
-        .context("Missing worker attachment ID.")?;
-    let detached = client.request("session.detach", json!({"workerAttachmentId":id}), REQUEST)?;
-    ensure!(
-        detached["confirmed"] == true && detached["workerAttachmentId"] == id,
-        "Worker could not confirm detachment."
-    );
-    ensure!(
-        result["processId"] == pid
-            && result["projectPath"].is_string()
-            && result["isModified"].is_boolean()
-            && result["devices"].is_array()
-            && result["warnings"].is_array(),
-        "Invalid worker attachment response."
-    );
-    // The attachment ID is internal to this worker session.
-    Ok(json!({
-        "processId": pid, "projectPath":result["projectPath"], "isModified":result["isModified"],
-        "devices": result["devices"], "warnings":result["warnings"]
-    }))
+    ReadControl::default().devices(pid, project)
+}
+
+impl ReadControl {
+    pub fn list_portals(&self) -> Result<Value> {
+        Client::start(self)?.0.portals()
+    }
+    pub fn devices(&self, pid: u32, project: Option<&Path>) -> Result<Value> {
+        ensure!(
+            pid > 0 && pid <= i32::MAX as u32,
+            "Expected a running TIA Portal process ID."
+        );
+        let (mut client, _) = Client::start(self)?;
+        let path = match project {
+            Some(path) => path
+                .to_str()
+                .context("Expected a Unicode project path.")?
+                .to_owned(),
+            None => project_for(&client.portals()?, pid)?.to_owned(),
+        };
+        ensure!(
+            Path::new(&path).is_absolute(),
+            "Specify the absolute path of the project open in TIA Portal."
+        );
+        let result = client.request(
+            "session.attach",
+            json!({"processId":pid,"projectPath":path}),
+            ATTACH,
+        )?;
+        let id = result["workerAttachmentId"]
+            .as_str()
+            .context("Missing worker attachment ID.")?;
+        let detached =
+            client.request("session.detach", json!({"workerAttachmentId":id}), REQUEST)?;
+        ensure!(
+            detached["confirmed"] == true && detached["workerAttachmentId"] == id,
+            "Worker could not confirm detachment."
+        );
+        ensure!(
+            result["processId"] == pid
+                && result["projectPath"].is_string()
+                && result["isModified"].is_boolean()
+                && result["devices"].is_array()
+                && result["warnings"].is_array(),
+            "Invalid worker attachment response."
+        );
+        // The attachment ID is internal to this worker session.
+        Ok(json!({
+            "processId": pid, "projectPath":result["projectPath"], "isModified":result["isModified"],
+            "devices": result["devices"], "warnings":result["warnings"]
+        }))
+    }
 }
 
 fn project_for(portals: &Value, pid: u32) -> Result<&str> {
@@ -92,6 +142,7 @@ fn project_for(portals: &Value, pid: u32) -> Result<&str> {
 }
 
 struct Client {
+    control: ReadControl,
     child: Child,
     input: Option<SyncSender<Value>>,
     output: Receiver<Result<Value>>,
@@ -100,7 +151,8 @@ struct Client {
 }
 
 impl Client {
-    fn start() -> Result<(Self, Value)> {
+    fn start(control: &ReadControl) -> Result<(Self, Value)> {
+        ensure!(!control.cancelled(), "Read cancelled.");
         let verified = cache::prepare().context("Could not verify the Windows worker.")?;
         let mut command = Command::new(verified.directory.join(cache::EXE));
         command
@@ -123,6 +175,7 @@ impl Client {
         let (writer, requests) = mpsc::sync_channel(2);
         let (responses, reader) = mpsc::sync_channel(2);
         let mut client = Self {
+            control: control.clone(),
             child,
             input: Some(writer),
             output: reader,
@@ -153,17 +206,28 @@ impl Client {
     }
 
     fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
+        let control = (method != "session.detach").then_some(&self.control);
+        ensure!(
+            !control.is_some_and(ReadControl::cancelled),
+            "Read cancelled."
+        );
         self.sequence += 1;
         let id = self.sequence.to_string();
         let input = self.input.as_ref().context("Worker stopped.")?;
         input
             .try_send(json!({"id":id,"method":method,"params":params}))
             .map_err(|_| anyhow::anyhow!("Cannot write a request to the worker."))?;
-        if let Some(result) = receive(&self.output, &id, timeout)? {
+        let timeout = if self.control.cancelled() {
+            CANCEL_GRACE
+        } else {
+            timeout
+        };
+        if let Some(result) = wait_response(&self.output, &id, timeout, control)? {
             return Ok(result);
         }
         let _ = input.try_send(json!({"method":"cancel","params":{"id":id}}));
         let _ = receive(&self.output, &id, CANCEL_GRACE);
+        ensure!(!self.control.cancelled(), "Read cancelled.");
         bail!("The worker did not answer {method} in time.");
     }
 }
@@ -218,14 +282,31 @@ fn read_responses(mut reader: impl BufRead, output: SyncSender<Result<Value>>) {
 }
 
 fn receive(output: &Receiver<Result<Value>>, id: &str, timeout: Duration) -> Result<Option<Value>> {
+    wait_response(output, id, timeout, None)
+}
+
+fn wait_response(
+    output: &Receiver<Result<Value>>,
+    id: &str,
+    timeout: Duration,
+    control: Option<&ReadControl>,
+) -> Result<Option<Value>> {
     let start = Instant::now();
     loop {
+        if control.is_some_and(ReadControl::cancelled) {
+            return Ok(None);
+        }
         let Some(remaining) = timeout.checked_sub(start.elapsed()) else {
             return Ok(None);
         };
-        let mut response = match output.recv_timeout(remaining) {
+        let interval = if control.is_some() {
+            remaining.min(Duration::from_millis(100))
+        } else {
+            remaining
+        };
+        let mut response = match output.recv_timeout(interval) {
             Ok(line) => line?,
-            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => bail!("Worker exited without a response."),
         };
         ensure!(response["id"] == id, "Unexpected worker response ID.");
@@ -234,6 +315,9 @@ fn receive(output: &Receiver<Result<Value>>, id: &str, timeout: Duration) -> Res
                 progress.is_object() && progress["done"].is_i64() && response.get("ok").is_none(),
                 "Malformed worker progress."
             );
+            if let Some(control) = control {
+                control.report(progress);
+            }
             continue;
         }
         match response["ok"].as_bool() {
@@ -262,6 +346,34 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(8);
         read_responses(input.as_bytes(), tx);
         receive(&rx, "1", REQUEST)
+    }
+
+    #[test]
+    fn cancellation_and_progress_are_scoped_to_the_current_read() {
+        let (sender, output) = mpsc::sync_channel(2);
+        let control = ReadControl::default();
+        sender
+            .send(Ok(json!({"id":"1","progress":{"done":3,"total":10}})))
+            .unwrap();
+        sender
+            .send(Ok(json!({"id":"1","ok":true,"result":{}})))
+            .unwrap();
+        assert!(
+            wait_response(&output, "1", REQUEST, Some(&control))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(control.progress(), (3, 10));
+        let other = ReadControl::default();
+        control.clone().cancel();
+        assert!(
+            wait_response(&output, "2", REQUEST, Some(&control))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!other.cancelled());
+        assert_eq!(other.progress(), (0, 0));
+        assert!(control.list_portals().is_err());
     }
 
     #[test]
