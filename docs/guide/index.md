@@ -38,7 +38,7 @@ repeat, correct the scripts before running them again.
 
 ## Native Rust preview
 
-The [native preview](../../rust/README.md) builds with Rust and a C toolchain. Both the desktop
+The [native preview](https://github.com/Czarnak/deifinu/blob/main/rust/README.md) builds with Rust and a C toolchain. Both the desktop
 and CLI use the Rust editor. The desktop starts with the example already open. Choose **Dynamics** and switch
 the scenario to **Faulted**. Select an object to inspect its bindings or use **Tags**
 to change a simulated value. **Open folder** and **Open ZIP** load your own bundles.
