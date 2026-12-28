@@ -31,7 +31,7 @@ fn setup() -> Result<(tempfile::TempDir, Project, Workspace)> {
 #[test]
 fn export_requires_target_confirmation_and_keeps_both_inputs_untouched() -> Result<()> {
     let (dir, project, ws) = setup()?;
-    let output = dir.path().join("manual");
+    let output = dir.path().canonicalize()?.join("manual");
     let mut review = Handoff::review(&project, &ws, DEVICE)?;
     let yes = BTreeSet::from([0]);
     assert_eq!(review.plan()["items"][0]["action"], "replace");
@@ -73,7 +73,12 @@ fn export_requires_target_confirmation_and_keeps_both_inputs_untouched() -> Resu
     assert!(fs::read_dir(output.join("workspace"))?.next().is_none());
     assert!(
         review
-            .publish(&project, &dir.path().join("again"), true, &yes)
+            .publish(
+                &project,
+                &dir.path().canonicalize()?.join("again"),
+                true,
+                &yes
+            )
             .is_err()
     );
     assert_eq!(
@@ -82,7 +87,7 @@ fn export_requires_target_confirmation_and_keeps_both_inputs_untouched() -> Resu
     );
     assert_eq!(fs::read_to_string(ws.readiness_root().join(FILE))?, SCREEN);
     assert!(review.compare_export(ws.readiness_root()).is_err());
-    let fresh = dir.path().join("readback");
+    let fresh = dir.path().canonicalize()?.join("readback");
     put(&fresh, FILE, SCREEN)?;
     assert!(!review.compare_export(&fresh)?.is_empty());
     put(&fresh, FILE, &edited)?;
@@ -95,13 +100,13 @@ fn export_requires_target_confirmation_and_keeps_both_inputs_untouched() -> Resu
 #[test]
 fn stale_and_ambiguous_decisions_never_publish() -> Result<()> {
     let (dir, project, ws) = setup()?;
-    let output = dir.path().join("manual");
+    let output = dir.path().canonicalize()?.join("manual");
     let mut review = Handoff::review(&project, &ws, DEVICE)?;
     let yes = BTreeSet::from([0]);
     fs::create_dir(&output)?;
     assert!(review.publish(&project, &output, true, &yes).is_err());
     assert!(fs::read_dir(&output)?.next().is_none());
-    let new = dir.path().join("new");
+    let new = dir.path().canonicalize()?.join("new");
     put(ws.readiness_root(), FILE, &SCREEN.replace("640", "900"))?;
     assert!(review.publish(&project, &new, true, &yes).is_err());
     assert!(Handoff::review(&project, &Workspace::read(ws.readiness_root())?, DEVICE).is_err());
@@ -136,7 +141,7 @@ fn a_new_screen_is_scoped_to_the_chosen_device() -> Result<()> {
     )?;
     let project = empty.save(plan.changes)?;
     let mut review = Handoff::review(&project, &ws, DEVICE)?;
-    let output = dir.path().join("new");
+    let output = dir.path().canonicalize()?.join("new");
     review.publish(&project, &output, true, &BTreeSet::new())?;
     assert!(
         output
@@ -150,10 +155,10 @@ fn a_new_screen_is_scoped_to_the_chosen_device() -> Result<()> {
 #[test]
 fn readback_rejects_an_extra_companion_and_a_changed_backup() -> Result<()> {
     let (dir, project, ws) = setup()?;
-    let out = dir.path().join("approved-export");
+    let out = dir.path().canonicalize()?.join("approved-export");
     let mut review = Handoff::review(&project, &ws, DEVICE)?;
     review.publish(&project, &out, true, &BTreeSet::from([0]))?;
-    let fresh = dir.path().join("readback");
+    let fresh = dir.path().canonicalize()?.join("readback");
     put(&fresh, FILE, &SCREEN.replace("640", "800"))?;
     put(&out.join("backup"), FILE, "changed")?;
     assert!(review.compare_export(&fresh).is_err());
