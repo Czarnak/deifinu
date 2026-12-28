@@ -1,13 +1,13 @@
 use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Point {
     pub x: f64,
     pub y: f64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct Geometry {
     kind: &'static str,
     pub x: f64,
@@ -22,7 +22,10 @@ fn decimal(text: &str) -> Option<f64> {
 }
 
 pub(super) fn number(data: &Value, key: &str) -> Option<f64> {
-    let value = data.get(key)?;
+    numeric(data.get(key)?)
+}
+
+fn numeric(value: &Value) -> Option<f64> {
     value.as_f64().or_else(|| decimal(value.as_str()?))
 }
 
@@ -99,16 +102,39 @@ pub(super) fn local(data: &Value, object_type: &str) -> Option<Geometry> {
             } else {
                 ("polygon", 3)
             };
-            let points = data["Points"]
-                .as_array()
-                .filter(|points| points.len() >= min)?;
-            let mut shape = Vec::with_capacity(points.len());
-            for point in points {
-                let (x, y) = point.as_str()?.split_once(',')?;
-                shape.push(Point {
-                    x: left + decimal(x)?,
-                    y: top + decimal(y)?,
-                });
+            // Compiled points arrive as a flat sequence, exported screen
+            // points as string or array pairs. Both are local to the shape.
+            let points = &data["Points"];
+            let mut shape = Vec::new();
+            if let Some(flat) = points["item"].as_array() {
+                let (pairs, []) = flat.as_chunks::<2>() else {
+                    return None;
+                };
+                for [x, y] in pairs {
+                    shape.push(Point {
+                        x: left + numeric(x)?,
+                        y: top + numeric(y)?,
+                    });
+                }
+            } else {
+                for point in points.as_array()? {
+                    let (x, y) = if let Some(value) = point.as_str() {
+                        let (x, y) = value.split_once(',')?;
+                        (decimal(x)?, decimal(y)?)
+                    } else {
+                        let [x, y] = point.as_array()?.as_slice() else {
+                            return None;
+                        };
+                        (numeric(x)?, numeric(y)?)
+                    };
+                    shape.push(Point {
+                        x: left + x,
+                        y: top + y,
+                    });
+                }
+            }
+            if shape.len() < min {
+                return None;
             }
             Geometry::from_points(kind, shape)
         }
@@ -276,7 +302,7 @@ impl Geometry {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Transform {
     cos: f64,
     sin: f64,
@@ -324,6 +350,37 @@ impl Transform {
         Point {
             x: self.cos * p.x - self.sin * p.y + self.offset.x,
             y: self.sin * p.x + self.cos * p.y + self.offset.y,
+        }
+    }
+
+    pub fn map(self, x: f64, y: f64) -> (f64, f64) {
+        let p = self.apply(Point { x, y });
+        (p.x, p.y)
+    }
+
+    /// The same uniform fit and rotation used for a nested viewport, in reverse.
+    pub fn inverse(self, x: f64, y: f64) -> (f64, f64) {
+        let det = self.cos * self.cos + self.sin * self.sin;
+        let (x, y) = (x - self.offset.x, y - self.offset.y);
+        (
+            (self.cos * x + self.sin * y) / det,
+            (self.cos * y - self.sin * x) / det,
+        )
+    }
+
+    pub fn scale(self, factor: f64) -> Self {
+        Self {
+            cos: self.cos * factor,
+            sin: self.sin * factor,
+            ..self
+        }
+    }
+
+    pub fn compose(self, local: Self) -> Self {
+        Self {
+            cos: self.cos * local.cos - self.sin * local.sin,
+            sin: self.sin * local.cos + self.cos * local.sin,
+            offset: self.apply(local.offset),
         }
     }
 

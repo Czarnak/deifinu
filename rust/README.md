@@ -37,8 +37,8 @@ never runs project scripts.
    Select an object to inspect resolved properties and bindings. Change a simulated
    value under **Tags** and inspect **Write log**. **Reset** restores start values.
 2. Use **Open folder** or **Open ZIP** to inspect another bundle. **Save scenario**
-   writes your tag inputs, explicit simulated login and any existing instance inputs
-   as JSON. Script tag writes stay out of that file. **Export PNG** writes the displayed screen
+   writes your device and faceplate tag inputs and explicit simulated login as
+   JSON. Script tag writes stay out of that file. **Export PNG** writes the displayed screen
    at its engineering resolution. Choose a new file for each export.
 3. For an existing SIMATIC SD export, choose **VCI workspace**, select screens,
    review dependencies and optionally choose a faceplate registry. Use **Preview**
@@ -59,6 +59,29 @@ never runs project scripts.
    renaming or deleting a tag. **View changes**, **Check project** and **Undo last
    save** are in **Project**. Saving reloads the project and resets the simulation.
 
+## Inspect nested screens and faceplates
+
+1. In **Inspect**, click a control inside a window or expand its branch in
+   **Objects**. Search keeps the matching control's ancestors visible. Use the
+   links above the inspector heading to select a containing window or faceplate.
+   Choose **Open owning screen** to work on a nested screen as the main screen.
+2. Compare live values with **Exported properties** when they differ. For a
+   compiled faceplate, expand **Interface values** or **Local tags** to see
+   values for that placement. **Layout issues** lists unresolved targets.
+3. Choose **Edit local inputs…** on a resolved faceplate with local tags.
+   Check the private tags to set for this placement, enter values and choose
+   **Apply inputs**. Uncheck a tag to restore its start value. Linked tags
+   take their values from the parent or device. **Save scenario** preserves
+   explicit inputs, including zero and false. If a referenced screen or
+   definition changes, the desktop skips the stale scenario and lists the
+   reason under **Problems**.
+4. To change an engineering assignment, select the faceplate container on its
+   owning screen in an editable project. Expand **Edit interface** and choose
+   a member. Enter a supported Bool, Int or Color value or choose a compatible
+   scalar tag from the same device where offered. Choose **Review assignment…**,
+   **Check changes** and **Save changes**. The editor checks the captured
+   definition before saving. Compiled members stay read-only.
+
 ## Run project scripts offline
 
 1. Choose **Script example**. Opening a document starts in **Inspect**. Use
@@ -72,7 +95,11 @@ never runs project scripts.
    adds a line to **Trace**. Choose **Simulated user** to supply a fictional name
    and the role `Can operate`, then try **Guarded action**. These roles have no
    effect on real permissions.
-4. **Problems** lists unsupported bindings and failures. Try **Endless loop** in
+4. Choose **Switch display** in the lower left window. The adjacent window
+   changes to **Details ready** while the main screen stays open. Click **Toggle
+   bit** twice on the left and once on the right. **Trace** shows independent
+   counts of 1, 2 and 1. **Tags** shows the two separate device tag values.
+5. **Problems** lists unsupported bindings and failures. Try **Endless loop** in
    the example to see a timeout disable the handler for the rest of the run.
    **Inspect** stops pending work and clears temporary item changes. **Reset**
    restores simulated tag inputs to their starting state.
@@ -120,13 +147,15 @@ registries, compiled graphics inspection and offline screen comparisons.
 ## Migration boundaries
 
 - The native renderer supports a subset of controls, faceplates, tag bindings,
-  converters and expressions. Use the existing viewer to edit faceplate-local
-  scenario inputs. Fonts depend on the machine. Check results in the target Runtime
-  before deployment. Structured faceplate tag assignments requiring additional
-  type checks are blocked.
+  converters and expressions. The viewer follows up to eight levels of nested
+  windows and faceplates. Direct bidirectional IO is limited to supported screen
+  fields. Structured faceplate tag assignments requiring additional type checks
+  are blocked. Fonts depend on the machine. Check results in the target Runtime
+  before deployment.
 - Script simulation supports a subset of Unified. Popups temporarily replace the
-  active screen. Nested window events, full faceplate hit testing, faceplate
-  item writes and promises that settle after the current turn are unsupported.
+  active screen. Only verified same-device window targets, declared faceplate
+  events and supported property writes are available. Promises must settle
+  during the current turn.
   Use the web editor for its JavaScript language service. Server operations
   cannot run in the simulator.
 - The Rust CLI can query the pinned Windows x64 .NET Framework 4.8 worker with

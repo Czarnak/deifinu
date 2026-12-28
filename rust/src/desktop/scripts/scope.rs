@@ -31,70 +31,9 @@ const FIELDS: &[&str] = &[
     "FillDirection",
 ];
 
-fn restricted(node: &Value, depth: usize) -> bool {
-    let auth = &node["properties"]["Authorization"];
-    if !auth.is_null() && auth != "None" {
-        return true;
-    }
-    match &node["parts"] {
-        Value::Null => false,
-        Value::Array(parts) => {
-            !parts.is_empty()
-                && (depth >= 8
-                    || parts
-                        .iter()
-                        .any(|child| !child.is_object() || restricted(child, depth + 1)))
-        }
-        _ => true,
-    }
-}
+pub(super) use deifinu::render::restricted;
 
-fn disabled(p: &Value) -> bool {
-    ["Enabled", "Visible"].iter().any(|key| {
-        let v = &p[*key];
-        v == false || v == 0 || text(v).eq_ignore_ascii_case("false") || v == "0"
-    })
-}
-
-pub(super) fn allowed(sim: &Simulation<'_>, screen: &Value, id: &str) -> bool {
-    fn visit(sim: &Simulation<'_>, screen: &Value, node: &Value, id: &str) -> bool {
-        let p = sim.properties(screen, node);
-        if restricted(node, 0)
-            || disabled(&p)
-            || node["visible"] == false && p["Dynamics"]["Visible"].is_null()
-        {
-            return false;
-        }
-        if node["id"] == id {
-            if node["objectType"] == "HmiFaceplateContainer" {
-                let Some(def) = sim
-                    .document
-                    .definitions
-                    .get(text(&node["faceplate"]["path"]))
-                else {
-                    return false;
-                };
-                if restricted(&def["faceplate"], 0) || disabled(&def["faceplate"]["properties"]) {
-                    return false;
-                }
-                // We can only route a pointer to a unique, unrestricted child
-                // until full inner hit testing is available.
-                if array(&def["screenItems"]).iter().any(|item| {
-                    restricted(item, 0) || disabled(&sim.faceplate_properties(&p, item))
-                }) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        array(&node["children"])
-            .iter()
-            .any(|child| visit(sim, screen, child, id))
-    }
-    visit(sim, screen, &screen["root"], id)
-}
-
-fn fields(p: &Value) -> Value {
+pub(super) fn fields(p: &Value) -> Value {
     let mut result = json!({});
     for &key in FIELDS {
         if let Some(v) = p
@@ -247,16 +186,22 @@ pub(super) fn tag_name<'a>(binding: &'a Binding, local: &'a str) -> Option<&'a s
     }
 }
 
-pub(super) fn snapshot(
+pub(super) fn screen<'a>(desk: &'a Desk, window: &Route, screen: usize) -> &'a Value {
+    let preview = if window.is_empty() {
+        desk.scripts.preview.as_ref()
+    } else {
+        desk.scripts.overlays.screens.get(window)
+    };
+    preview.unwrap_or(&desk.doc.screens[screen])
+}
+
+pub(super) fn snapshot_at(
     desk: &Desk,
     binding: &Binding,
     types: &BTreeMap<String, String>,
+    window: &Route,
 ) -> Result<Call> {
-    let screen = desk
-        .scripts
-        .preview
-        .as_ref()
-        .unwrap_or(&desk.doc.screens[desk.screen]);
+    let screen = screen(desk, window, binding.screen);
     // Resolve item properties from exactly the same device-scoped values
     // exposed to Tags(). Never let a binding indirectly read another device.
     let mut budget = 8 * 1024 * 1024usize;
@@ -297,6 +242,15 @@ pub(super) fn snapshot(
         roles: desk.scripts.roles.clone(),
         ..Call::default()
     };
+    if let Some(fp) = &binding.faceplate {
+        for (alias, target) in &fp.aliases {
+            if let Some(kind) = types.get(target) {
+                call.types.insert(alias.clone(), kind.clone());
+            }
+        }
+        plate::snapshot(desk, binding, window, &local, &mut call)?;
+        return Ok(call);
+    }
     let mut duplicate = BTreeSet::new();
     let mut add = |name: String, props: &Value| -> Result<()> {
         charge(&mut budget, &name, &Value::Null)?;
@@ -311,65 +265,32 @@ pub(super) fn snapshot(
         }
         Ok(())
     };
-    if let Some(fp) = &binding.faceplate {
-        call.item = fp.name.clone();
-        let container = nodes(screen)
-            .into_iter()
-            .find(|node| node["id"] == binding.item)
-            .context("Faceplate is missing")?;
-        let def = desk
-            .doc
-            .definitions
-            .get(text(&container["faceplate"]["path"]))
-            .context("Unresolved faceplate")?;
-        for item in array(&def["screenItems"]) {
-            let p = sim.faceplate_properties(&container["properties"], item);
-            add(text(&p["Name"]).to_owned(), &p)?;
-        }
-        for (property, input) in container["properties"][".CustomProperties"]
-            .as_object()
-            .into_iter()
-            .flatten()
-        {
-            let name = property.trim_start_matches('.');
-            let tag = input["Tag"]
-                .as_str()
-                .or_else(|| input["Dynamics"][name]["Tag"].as_str());
-            let value = if let Some(tag) = tag {
-                local.get(tag)
-            } else {
-                input.as_object().and_then(|props| {
-                    props
-                        .iter()
-                        .find(|(k, _)| k.split(" AS ").next() == Some("Value"))
-                        .map(|(_, v)| v)
-                })
-            };
-            if let Some(value) = value.filter(|v| v.is_string() || v.is_number() || v.is_boolean())
-            {
-                charge(&mut budget, name, value)?;
-                call.faceplate_properties.insert(name.into(), value.clone());
-            }
-        }
-        for (alias, name) in &fp.aliases {
-            if let Some(value) = local.get(name) {
-                charge(&mut budget, alias, value)?;
-                call.tags.insert(alias.clone(), value.clone());
-            }
-        }
-    } else {
+    {
         let mut stack = vec![&screen["root"]];
         let mut owner_in_scope = false;
         while let Some(node) = stack.pop() {
-            if restricted(node, 0) {
+            if restricted(node) {
                 continue;
             }
             if node["geometry"].is_object() || node["kind"] == "screen" {
                 owner_in_scope |= node["id"] == binding.item;
-                add(
-                    text(&node["name"]).to_owned(),
-                    &sim.properties(screen, node),
-                )?;
+                let mut properties = sim.properties(screen, node);
+                if node["objectType"] == "HmiScreenWindow" {
+                    let host = Address {
+                        route: window.clone(),
+                        id: text(&node["id"]).to_owned(),
+                    };
+                    if let Some(reference) = desk
+                        .scripts
+                        .overlays
+                        .properties
+                        .get(&host)
+                        .and_then(|v| v.get("Screen"))
+                    {
+                        properties["Screen"] = reference.clone();
+                    }
+                }
+                add(text(&node["name"]).to_owned(), &properties)?;
             }
             stack.extend(array(&node["children"]));
         }
@@ -402,24 +323,17 @@ const LANGUAGES: &[(i32, &str)] = &[
 ];
 
 fn target(doc: &Document, current: usize, name: &str) -> Result<usize> {
-    let owner = |s: &Value| device(text(&s["sourcePath"]), "screens");
-    let scope = owner(&doc.screens[current]).context("Unknown device")?;
-    let mut matches = doc
-        .screens
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s["name"] == name && owner(s).as_ref() == Some(&scope));
-    let (index, _) = matches
-        .next()
-        .context("Screen not available on this device")?;
-    ensure!(matches.next().is_none(), "Ambiguous screen name");
-    Ok(index)
+    deifinu::render::resolve_screen(doc, current, name)
+        .context("Unknown or ambiguous screen on this device")
 }
 
 pub(super) struct Effects {
     pub writes: Vec<(String, Value)>,
     pub destination: Option<usize>,
-    pub focus: Option<usize>,
+    pub window: Option<WindowChange>,
+    pub focus: Option<Address>,
+    pub compiled: Vec<(Address, String, Value)>,
+    pub locals: Vec<(Address, Value)>,
     pub language: Option<String>,
 }
 
@@ -427,12 +341,13 @@ fn equivalent(a: &Value, b: &Value) -> bool {
     a == b || (a.is_number() && b.is_number() && a.as_f64() == b.as_f64())
 }
 
-pub(super) fn validate(
+pub(super) fn validate_at(
     desk: &Desk,
     pending: &Pending,
     binding: &Binding,
     types: &BTreeMap<String, String>,
     report: &mut Report,
+    window: &Route,
 ) -> Result<Effects> {
     ensure!(
         report.writes.len() <= 1024
@@ -450,15 +365,36 @@ pub(super) fn validate(
     let mut staged = Values::new();
     let mut stale = BTreeSet::new();
     let mut writes = Vec::new();
+    let mut local_writes = BTreeMap::<Address, Value>::new();
     for w in &report.writes {
-        let name = tag_name(binding, &w.name).context("Unknown tag alias")?;
-        let kind = types
-            .get(name)
-            .context("Tag cannot be written in this context")?;
         let original = pending
             .tags
             .get(&w.name)
             .context("Tag outside the simulator snapshot")?;
+        if let Some((relative, key, kind, initial)) = plate::local(&desk.doc, binding, &w.name) {
+            let mut route = window.clone();
+            route.extend(relative);
+            let current = desk
+                .scripts
+                .overlays
+                .locals
+                .get(&route)
+                .and_then(|values| values.get(&key))
+                .unwrap_or(&initial);
+            let address = Address { route, id: key };
+            let previous = local_writes.get(&address).unwrap_or(original);
+            ensure!(
+                equivalent(&w.previous, previous) && equivalent(current, original),
+                "Stale faceplate tag write"
+            );
+            let value = coerce(&kind, &w.value).context("Invalid local tag value")?;
+            local_writes.insert(address, value);
+            continue;
+        }
+        let name = tag_name(binding, &w.name).context("Unknown tag alias")?;
+        let kind = types
+            .get(name)
+            .context("Tag cannot be written in this context")?;
         let old = staged.get(name).unwrap_or(original);
         ensure!(
             equivalent(&w.previous, old),
@@ -493,7 +429,10 @@ pub(super) fn validate(
         };
         if let Some(key) = key {
             report.properties.push(Property {
-                item: binding.name.clone(),
+                item: binding
+                    .faceplate
+                    .as_ref()
+                    .map_or_else(|| binding.name.clone(), |fp| fp.name.clone()),
                 property: key.clone(),
                 value: v,
             });
@@ -501,52 +440,64 @@ pub(super) fn validate(
     }
     if binding.faceplate.is_some() {
         ensure!(
-            report.properties.is_empty()
-                && report.navigation.is_none()
+            report.navigation.is_none()
                 && report.popup.is_none()
                 && report.close.is_none()
                 && report.language.is_none()
                 && !report.login
                 && !report.logoff,
-            "Faceplate scripts cannot change screen items, navigation, language or login"
+            "Faceplate scripts cannot change navigation, language or login"
         );
     }
-    for w in &report.properties {
+    let mut compiled = Vec::new();
+    let mut change = None;
+    let mut updates = vec![];
+    for w in std::mem::take(&mut report.properties) {
         ensure!(
             pending.items.contains(&w.item) && valid_property(&w.property, &w.value),
             "Invalid item write to {}.{}",
             w.item,
             w.property
         );
-        if w.property == "Screen" {
-            let name = text(&w.value);
-            target(&desk.doc, desk.screen, name)?;
-            // The renderer still resolves nested windows by unqualified name.
-            // Avoid displaying a different device with a matching screen.
+        if binding.faceplate.is_some() {
             ensure!(
-                desk.doc
-                    .screens
-                    .iter()
-                    .filter(|s| s["name"] == name)
-                    .count()
-                    == 1
-                    && nodes(&desk.doc.screens[desk.screen])
-                        .into_iter()
-                        .any(|n| n["name"] == w.item && n["objectType"] == "HmiScreenWindow"),
-                "Expected a screen window and a unique target"
+                w.property != "Screen",
+                "A faceplate cannot navigate a window"
             );
+            let address = plate::property(&desk.doc, binding, window, &w.item)
+                .context("Unavailable faceplate item")?;
+            compiled.push((address, w.property, w.value));
+        } else if w.property == "Screen" {
+            ensure!(change.is_none(), "Conflicting window assignments");
+            let target = target(&desk.doc, binding.screen, text(&w.value))?;
+            ensure!(
+                !w.item.contains(['/', '\\']) && !matches!(w.item.as_str(), "." | ".." | "~"),
+                "Invalid window name"
+            );
+            change = Some(placements::window_change(desk, window, &w.item, target)?);
+        } else {
+            updates.push(w);
         }
     }
+    report.properties = updates;
     let mut destination = None;
     ensure!(
         usize::from(report.popup.is_some())
             + usize::from(report.navigation.is_some())
             + usize::from(report.close.is_some())
-            <= 1,
+            + usize::from(change.is_some())
+            <= 1
+            && (report.window.is_none() || report.navigation.is_some()),
         "Conflicting navigation requests"
     );
     if let Some(name) = &report.navigation {
-        destination = Some(target(&desk.doc, desk.screen, name)?);
+        let index = target(&desk.doc, binding.screen, name)?;
+        let path = report.window.as_deref().unwrap_or("").replace('\\', "/");
+        if matches!(path.as_str(), "" | "//" | "~" | "~/") || (path == "." && window.is_empty()) {
+            destination = Some(index);
+        } else {
+            change = Some(placements::window_change(desk, window, &path, index)?);
+        }
     } else if let Some(popup) = &report.popup {
         ensure!(
             desk.scripts.popup.is_none()
@@ -555,7 +506,7 @@ pub(super) fn validate(
                 && popup.title.len() <= 1024,
             "Invalid or nested popup"
         );
-        destination = Some(target(&desk.doc, desk.screen, &popup.screen)?);
+        destination = Some(target(&desk.doc, binding.screen, &popup.screen)?);
     } else if let Some(name) = &report.close {
         let (from, popup) = desk.scripts.popup.as_ref().context("No active popup")?;
         ensure!(
@@ -565,15 +516,20 @@ pub(super) fn validate(
         destination = Some(*from);
     }
     let focus = if let Some(name) = &report.focus {
-        let name = name.strip_prefix("./").unwrap_or(name);
-        let s = &desk.doc.screens[destination.unwrap_or(desk.screen)];
-        let mut matches = nodes(s)
-            .into_iter()
-            .enumerate()
-            .filter(|(_, n)| n["name"] == name);
-        let (index, _) = matches.next().context("Unknown focus target")?;
-        ensure!(matches.next().is_none(), "Ambiguous focus target");
-        Some(index)
+        if let Some(next) = destination {
+            let scene = desk
+                .simulation()
+                .scene(&desk.doc.screens[next], &Overlays::default())?;
+            Some(placements::object_path(&scene, &vec![], name)?)
+        } else if let Some(change) = &change {
+            Some(change.focus(desk, window, name)?)
+        } else {
+            Some(placements::object_path(
+                &desk.scene,
+                &binding.address(window).route,
+                name,
+            )?)
+        }
     } else {
         None
     };
@@ -593,6 +549,9 @@ pub(super) fn validate(
     };
     Ok(Effects {
         writes,
+        locals: local_writes.into_iter().collect(),
+        compiled,
+        window: change,
         destination,
         focus,
         language,
@@ -610,7 +569,7 @@ pub(super) fn apply_properties(screen: &mut Value, writes: Vec<Property>) {
     fn walk(node: &mut Value, writes: &BTreeMap<String, Values>) {
         // Match the exact traversal used for the snapshot. A protected
         // subtree or layer may contain the same name as an admitted item.
-        if restricted(node, 0) {
+        if restricted(node) {
             return;
         }
         if (node["geometry"].is_object() || node["kind"] == "screen")

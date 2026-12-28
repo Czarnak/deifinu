@@ -371,7 +371,7 @@
     UserManagement: freeze({ SysFct: freeze({ ShowLoginDialog: () => action("login", true) }) }),
     SysFct: freeze({
       ChangeScreen(screen, window = "") {
-        if (window !== "" && window !== "~") fail("ChangeScreen targeting a screen window");
+        action("window", bounded(window, 1024));
         return action("navigation", bounded(screen, 1024));
       },
       ChangeScreenNext: gap("ChangeScreenNext"),

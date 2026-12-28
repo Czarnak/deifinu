@@ -207,6 +207,9 @@ impl Engine {
 
     pub(super) fn invoke(&mut self, mut call: Call) -> Result<Report> {
         let deadline = Instant::now() + TIME_LIMIT;
+        for retired in call.retired.drain(..) {
+            self.instances.remove(&retired);
+        }
         let key = call.context;
         // Never reuse a partially initialized or interrupted context.
         let mut instance = match self.instances.remove(&key) {

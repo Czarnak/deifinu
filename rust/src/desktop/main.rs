@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use deifinu::{
     bundle::{Document, Files, array},
     editor::Project,
-    render::{Simulation, nodes, number, text},
+    render::{Address, Route, Scene, Simulation, nodes, number, text},
 };
 use eframe::egui::{self, Color32 as Color, RichText as Text, vec2};
 use include_dir::{Dir, include_dir};
@@ -99,6 +99,10 @@ struct Desk {
     bundle_root: Option<PathBuf>,
     screen: usize,
     selected: Option<usize>,
+    inspected: Option<Address>,
+    scene: Scene,
+    scene_dirty: bool,
+    scene_revision: u64,
     query: String,
     show_tags: bool,
     scenario: Option<usize>,
@@ -178,6 +182,7 @@ impl Desk {
         self.scripts = scripts::Scripts::install(&doc);
         self.project = project;
         self.doc = doc;
+        self.screen = 0;
         self.error = None;
         self.edit = None;
         self.details = None;
@@ -187,6 +192,16 @@ impl Desk {
     }
 
     fn apply_scenario(&mut self) {
+        // Validate every placement before applying any device values or
+        // roles. A stale input must not produce a partly applied scenario.
+        if !self
+            .scripts
+            .set_instances(&self.doc, self.screen, self.scenario)
+        {
+            self.stop_scripts();
+            self.scenario = None;
+            self.status = "Scenario skipped · See Problems".into();
+        }
         self.inputs.clear();
         self.scripts
             .scenario(self.scenario.and_then(|i| self.doc.scenarios.get(i)));
@@ -241,6 +256,7 @@ impl Desk {
         self.mount_scripts(1);
         self.query.clear();
         self.selected = None;
+        self.inspected = None;
         self.show_tags = self.doc.screens.is_empty();
         self.zoom = None;
         self.alternate = false;
@@ -267,7 +283,43 @@ impl Desk {
         self.invalidate();
     }
 
+    fn select_address(&mut self, address: Address) {
+        let root = &self.doc.screens[self.screen];
+        let host = address.route.first().map_or(&address.id, |s| &s.item_id);
+        self.selected = nodes(root).iter().position(|node| node["id"] == *host);
+        self.inspected = (!address.route.is_empty()
+            || self.selected.is_none() && root["root"]["id"] != address.id)
+            .then_some(address);
+    }
+
+    fn refresh_scene(&mut self) -> Result<()> {
+        if !self.scene_dirty {
+            return Ok(());
+        }
+        self.scene_dirty = false;
+        self.scene_revision += 1;
+        self.scene = Scene::default();
+        if let Some(screen) = self
+            .scripts
+            .preview
+            .as_ref()
+            .or_else(|| self.doc.screens.get(self.screen))
+        {
+            self.scene = self.simulation().scene(screen, &self.scripts.overlays)?;
+        }
+        if self
+            .inspected
+            .as_ref()
+            .is_some_and(|a| self.scene.find(a).is_none())
+        {
+            self.inspected = None;
+            self.selected = None;
+        }
+        Ok(())
+    }
+
     fn invalidate(&mut self) {
+        self.scene_dirty = true;
         self.texture = None;
         self.failed_frame = false;
     }
@@ -390,6 +442,7 @@ impl Desk {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) -> Result<()> {
+        self.refresh_scene()?;
         let Some(screen) = self
             .scripts
             .preview
@@ -426,7 +479,7 @@ impl Desk {
         }
         if self.texture.is_none() {
             self.failed_frame = true;
-            let frame = self.simulation().render(screen)?;
+            let frame = self.simulation().render_scene(&self.scene)?;
             let limit = ui.ctx().input(|i| i.max_texture_side);
             anyhow::ensure!(
                 frame.width() as usize <= limit && frame.height() as usize <= limit,
@@ -469,43 +522,58 @@ impl Desk {
                         .fit_to_exact_size(size)
                         .sense(sense),
                 );
-                let items = nodes(screen);
-                let bounds = |item: &Value| {
-                    let [x, y, w, h] = ["x", "y", "width", "height"]
-                        .map(|k| number(&item["geometry"][k]).unwrap_or_default() as f32);
-                    egui::Rect::from_min_size(frame.min + vec2(x, y) * scale, vec2(w, h) * scale)
+                let bounds = |[x, y, w, h]: [f64; 4]| {
+                    egui::Rect::from_min_size(
+                        frame.min + vec2(x as f32, y as f32) * scale,
+                        vec2(w as f32, h as f32) * scale,
+                    )
                 };
-                let mut target = None;
-                if let Some(pos) = response.hover_pos() {
-                    let hovered = items.iter().rposition(|node| {
-                        bounds(node).contains(pos) && (self.wireframe || node["visible"] == true)
-                    });
-                    if response.clicked() {
-                        self.selected = hovered;
-                    }
-                    if let Some(i) = hovered {
-                        ui.painter().rect_stroke(
-                            bounds(items[i]),
-                            0.,
-                            (1., ACCENT),
-                            egui::StrokeKind::Outside,
-                        );
-                        target = Some(text(&items[i]["id"]).to_owned());
-                        response.clone().on_hover_text(text(&items[i]["name"]));
-                    }
-                }
-                interaction = Some((response, frame, target));
-                if let Some(item) = self.selected.and_then(|i| items.get(i)) {
+                let hovered = response.hover_pos().and_then(|pos| {
+                    let p = (pos - frame.min) / scale;
+                    self.scene.hit(p.x as f64, p.y as f64)
+                });
+                if let Some(hit) = hovered {
                     ui.painter().rect_stroke(
-                        bounds(item).expand(2.),
+                        bounds(hit.bounds),
+                        0.,
+                        (1., ACCENT),
+                        egui::StrokeKind::Outside,
+                    );
+                    response.clone().on_hover_text(&hit.name);
+                }
+                let selected = self
+                    .inspected
+                    .as_ref()
+                    .and_then(|a| self.scene.find(a))
+                    .or_else(|| {
+                        let item = self.selected.and_then(|i| nodes(screen).get(i).copied())?;
+                        self.scene.find(&Address {
+                            route: vec![],
+                            id: text(&item["id"]).to_owned(),
+                        })
+                    });
+                if let Some(hit) = selected {
+                    ui.painter().rect_stroke(
+                        bounds(hit.bounds).expand(2.),
                         1.,
                         (2., Color::from_rgb(0, 132, 221)),
                         egui::StrokeKind::Outside,
                     );
                 }
+                interaction = Some((response, frame, hovered.map(|hit| hit.address.clone())));
             });
         if let Some((response, frame, target)) = interaction {
-            self.canvas_gestures(ui, &response, frame, scale);
+            if response.clicked() {
+                if let Some(a) = &target {
+                    self.select_address(a.clone());
+                } else {
+                    self.selected = None;
+                    self.inspected = None;
+                }
+            }
+            if self.inspected.is_none() {
+                self.canvas_gestures(ui, &response, frame, scale);
+            }
             self.canvas_events(&response, frame, scale, target);
         }
         Ok(())
@@ -609,6 +677,9 @@ impl Desk {
                 });
             });
         self.script_panel(ctx);
+        if let Err(e) = self.refresh_scene() {
+            self.report(Err(e));
+        }
         let side = egui::Frame::new().fill(Color::WHITE).inner_margin(12);
         egui::SidePanel::left("navigator")
             .default_width(223.)

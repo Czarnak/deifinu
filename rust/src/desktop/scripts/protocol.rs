@@ -10,6 +10,9 @@ pub type Values = BTreeMap<String, Value>;
 #[serde(deny_unknown_fields)]
 pub struct Call {
     pub context: usize,
+    /// Dispose runtimes of placements that disappeared since the last call.
+    #[serde(default)]
+    pub retired: Vec<usize>,
     /// Only sent on the first invocation of this module instance.
     pub source: Option<String>,
     pub globals: BTreeMap<String, String>,
@@ -40,6 +43,7 @@ pub struct Report {
     pub trace: Vec<String>,
     pub issues: Vec<String>,
     pub navigation: Option<String>,
+    pub window: Option<String>,
     pub focus: Option<String>,
     pub language: Option<i32>,
     pub login: bool,

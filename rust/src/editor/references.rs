@@ -41,6 +41,21 @@ fn one<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
     values.next().is_none().then_some(value)
 }
 
+// Use the same content check for interface assignments and event
+// signatures. Either operation relies on the captured type declarations.
+fn verify_capture(root: &Path, path: &str, entry: &Value) -> Result<()> {
+    let file = resolve(root, path)?;
+    let dir = file.parent().context("Missing faceplate directory.")?;
+    ensure!(
+        crate::registry::definition_matches(dir, entry)?,
+        Problem(
+            "stale_faceplate",
+            "The captured faceplate changed. Reopen the project.".into()
+        )
+    );
+    Ok(())
+}
+
 struct Catalog<'a> {
     project: &'a Project,
     screen: &'a Screen,
@@ -338,7 +353,9 @@ impl Catalog<'_> {
         if !paths::is_hash(field(entry, "contentHash")) {
             return Ok(None);
         }
-        let doc = self.project.json(field(entry, "path"))?;
+        let path = field(entry, "path");
+        let doc = self.project.json(path)?;
+        verify_capture(self.project.root(), path, entry)?;
         Ok((doc["compiledName"] == token).then_some(doc))
     }
 
@@ -490,15 +507,7 @@ impl Project {
                 .context("Faceplate declarations exceed the capture budget.")?;
             let definition = self.json(path)?;
             if definition["interfaceEvents"].is_array() {
-                let file = resolve(self.root(), path)?;
-                let dir = file.parent().context("Missing faceplate directory.")?;
-                ensure!(
-                    crate::registry::definition_matches(dir, entry)?,
-                    Problem(
-                        "stale_faceplate",
-                        "The captured faceplate changed. Reopen the project.".into()
-                    )
-                );
+                verify_capture(self.root(), path, entry)?;
                 events[token] = definition["interfaceEvents"].clone();
             }
         }

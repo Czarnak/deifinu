@@ -1,33 +1,49 @@
 //! Faceplate interface calls have no script-selected destination. Match the
 //! owning container's exact captured declaration and preserve parameter order.
-use super::{catalog::Binding, protocol::Raised, scope};
+use super::{catalog::Binding, plate, protocol::Raised, scope};
 use anyhow::{Context, Result, ensure};
 use deifinu::bundle::{Document, array};
 use deifinu::edits::interface_parameters;
-use deifinu::render::nodes;
 use serde_json::Value;
 
-fn declarations<'a>(doc: &'a Document, node: &Value) -> Option<&'a Value> {
+pub(super) fn capture<'a>(doc: &'a Document, node: &Value) -> Option<&'a Value> {
+    resolved(doc, node, false)
+}
+
+/// A saved scenario verifies the exact projection and definition bytes in
+/// addition to these placement checks. Legacy projections can lack a pin.
+pub(super) fn scenario_capture<'a>(doc: &'a Document, node: &Value) -> Option<&'a Value> {
+    resolved(doc, node, true)
+}
+
+fn resolved<'a>(doc: &'a Document, node: &Value, replay: bool) -> Option<&'a Value> {
     let pin = &node["faceplate"];
     if node["objectType"] != "HmiFaceplateContainer" || pin["status"] != "resolved" {
         return None;
     }
     let path = pin["path"].as_str()?;
-    let token = node["faceplateType"]
+    let advertised = node["faceplateType"]
         .as_str()
         .or_else(|| node["properties"]["ContainedType"].as_str())?;
+    let definition = doc.definitions.get(path)?;
+    let token = definition["compiledName"].as_str()?;
+    // Older unpinned projections can carry the short type here. The exact
+    // definition path and the manifest's compiled token must still agree.
+    if advertised != token
+        && !(replay && pin["contentHash"].is_null() && definition["type"] == advertised)
+    {
+        return None;
+    }
     let mut entries = array(&doc.manifest["contents"]["faceplates"])
         .iter()
         .filter(|fp| fp["containedType"] == token || fp["path"] == path);
     let entry = entries.next()?;
-    let definition = doc.definitions.get(path)?;
     if entries.next().is_some()
         || entry["path"] != path
         || entry["containedType"] != token
         || node["properties"]
             .get("ContainedType")
             .is_some_and(|t| t != token)
-        || definition["compiledName"] != token
         || definition["version"] != entry["version"]
         || definition["type"] != entry["type"]
     {
@@ -37,20 +53,22 @@ fn declarations<'a>(doc: &'a Document, node: &Value) -> Option<&'a Value> {
     // still identify exactly one embedded definition through the path.
     match (&pin["contentHash"], &entry["contentHash"]) {
         (Value::Null, Value::Null) => {}
+        (Value::Null, Value::String(b))
+            if replay && b.len() == 64 && b.bytes().all(|c| c.is_ascii_hexdigit()) => {}
         (Value::String(a), Value::String(b))
             if a.len() == 64
                 && a.bytes().all(|c| c.is_ascii_hexdigit())
                 && a.eq_ignore_ascii_case(b) => {}
         _ => return None,
     }
-    definition.get("interfaceEvents")
+    Some(definition)
 }
 
 pub(super) fn signature(doc: &Document, node: &Value, event: &str) -> Option<String> {
     if event.len() > 1024 {
         return None;
     }
-    interface_parameters(declarations(doc, node)?, event)
+    interface_parameters(&capture(doc, node)?["interfaceEvents"], event)
 }
 
 pub(super) fn resolve(doc: &Document, b: &Binding, event: &Raised) -> Result<Vec<Value>> {
@@ -58,19 +76,8 @@ pub(super) fn resolve(doc: &Document, b: &Binding, event: &Raised) -> Result<Vec
         b.faceplate.is_some() && event.name.len() <= 1024,
         "Invalid faceplate event source"
     );
-    let screen = doc
-        .screens
-        .get(b.screen)
-        .context("Unknown faceplate screen")?;
-    let mut matches = nodes(screen)
-        .into_iter()
-        .filter(|node| node["id"] == b.item);
-    let node = matches.next().context("Missing faceplate container")?;
-    ensure!(
-        matches.next().is_none() && node["faceplate"]["path"] == b.module,
-        "Ambiguous faceplate owner"
-    );
-    let events = declarations(doc, node).context("Unresolved faceplate interface")?;
+    let def = plate::definition(doc, b).context("Unresolved faceplate interface")?;
+    let events = &def["interfaceEvents"];
     interface_parameters(events, &event.name).context("Unknown or ambiguous faceplate event")?;
     let params = array(events)
         .iter()

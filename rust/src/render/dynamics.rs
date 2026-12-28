@@ -33,7 +33,7 @@ pub fn number(value: &Value) -> Option<f64> {
     .filter(|n| n.is_finite())
 }
 
-fn typed<'a>(object: &'a Value, key: &str) -> &'a Value {
+pub(super) fn typed<'a>(object: &'a Value, key: &str) -> &'a Value {
     if let Some(value) = object.get(key) {
         return value;
     }
@@ -48,11 +48,11 @@ fn typed<'a>(object: &'a Value, key: &str) -> &'a Value {
 
 // Converter ranges compare floored numeric values. Keep whole-number
 // bounds exact even for a 64-bit tag stored as a decimal string.
-fn range_value(value: &Value) -> Option<i128> {
+pub(super) fn range_value(value: &Value) -> Option<i128> {
     integer_value(value).or_else(|| number(value).map(|n| n.floor() as i128))
 }
 
-fn range(n: i128, kind: &Value, from: &Value, to: &Value) -> Option<bool> {
+pub(super) fn range(n: i128, kind: &Value, from: &Value, to: &Value) -> Option<bool> {
     let kind = kind.as_str().unwrap_or("range");
     if kind.eq_ignore_ascii_case("from") {
         return Some(n >= range_value(from)?);
@@ -282,7 +282,7 @@ impl Simulation<'_> {
         result
     }
 
-    fn symbolic_text(&self, props: &mut Value) {
+    pub(super) fn symbolic_text(&self, props: &mut Value) {
         let input = typed(props, "ProcessValue");
         let zero = json!(0);
         let input = if input.is_null() { &zero } else { input };
@@ -306,25 +306,11 @@ impl Simulation<'_> {
             } else {
                 &value
             };
-            let table = &dynamic["valueConverter"]["mappingTable"];
-            if !name.is_empty() && table.is_null() && !value.is_null() {
-                result[key] = value.clone();
-            } else if table["conditionType"] == "Range"
-                && let Some(n) = range_value(value)
+            if !name.is_empty()
+                && let Some(v) =
+                    super::plate::convert(value, &dynamic["valueConverter"]["mappingTable"])
             {
-                let entries = &table["mappingEntry"];
-                let rows = if entries.is_object() {
-                    std::slice::from_ref(entries)
-                } else {
-                    array(entries)
-                };
-                let entry = rows.iter().find(|row| {
-                    range(n, &row["rangeType"], &row["from"], &row["to"]) == Some(true)
-                });
-                result[key] = entry
-                    .map(|r| &r["value"])
-                    .unwrap_or(&table["defaultValue"])
-                    .clone();
+                result[key] = v.clone();
             }
         }
         if item["type"] == "HmiSymbolicIOField" {

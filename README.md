@@ -15,7 +15,9 @@ cargo run --locked --release --bin deifinu
 ```
 
 Choose **Script example → Run…** to review the code. **Allow scripts** starts an
-offline simulation for this run. **Inspect** stops it. Only run code you trust.
+offline simulation for this run. Only run code you trust. Try **Switch display**
+to change the adjacent screen window or the two **Toggle bit** buttons to
+compare faceplate instances in **Trace**. **Inspect** stops the simulation.
 The [Rust guide](rust/README.md) covers editing, CLI commands and simulation limits.
 The preview cannot import into TIA Portal.
 The rest of this page describes the existing Windows release and Deifinu Web.

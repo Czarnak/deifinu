@@ -210,7 +210,13 @@ impl Desk {
                     .as_ref()
                     .or_else(|| self.doc.screens.get(self.screen))
                     .context("Choose a screen first")?;
-                write_new(path, &self.simulation().render(screen)?.encode_png()?)?;
+                write_new(
+                    path,
+                    &self
+                        .simulation()
+                        .render_with(screen, &self.scripts.overlays)?
+                        .encode_png()?,
+                )?;
                 self.status = "PNG exported".into();
             }
             Purpose::Scenario => {
@@ -218,16 +224,12 @@ impl Desk {
                     .file_stem()
                     .and_then(|v| v.to_str())
                     .context("Choose a scenario name")?;
-                let instances = self
-                    .scenario
-                    .map(|i| array(&self.doc.scenarios[i]["instances"]))
-                    .unwrap_or_default();
                 self.doc.save_simulation(
                     path,
                     name,
                     &self.inputs,
                     self.scripts.scenario_user().as_ref(),
-                    instances,
+                    self.scripts.scenario_instances(),
                 )?;
                 self.status = "Scenario saved".into();
             }
@@ -270,10 +272,14 @@ impl Desk {
         let (screen, scenario, language) = (self.screen, self.scenario, self.language.clone());
         let inputs = self.inputs.clone();
         let user = self.scripts.scenario_user();
+        let placements = self.scripts.scenario_instances().to_vec();
         self.open(path)?;
         self.language = language;
         self.scenario = scenario.filter(|i| *i < self.doc.scenarios.len());
+        self.screen = screen.min(self.doc.screens.len().saturating_sub(1));
         self.apply_scenario();
+        self.scripts
+            .restore_instances(&self.doc, self.screen, placements)?;
         self.scripts.scenario(Some(&json!({"user":user})));
         for (name, value) in &inputs {
             if self.inputs.get(name) != Some(value) {
@@ -281,7 +287,7 @@ impl Desk {
             }
         }
         self.inputs = inputs;
-        self.switch_screen(screen.min(self.doc.screens.len().saturating_sub(1)));
+        self.switch_screen(self.screen);
         self.status = "Editable copy created".into();
         Ok(())
     }
