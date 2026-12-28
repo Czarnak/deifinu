@@ -90,6 +90,7 @@ fn fields(ui: &mut egui::Ui, op: &mut Value, language: &str) {
             "setText" => "Edit text",
             "copyScreen" => "Copy screen",
             "renameScreen" => "Rename screen",
+            "setFaceplateInterface" => "Review faceplate assignment",
             _ => return,
         },
     );
@@ -100,6 +101,28 @@ fn fields(ui: &mut egui::Ui, op: &mut Value, language: &str) {
                 ui.label("Object");
                 ui.strong(name);
                 ui.end_row();
+            }
+            if operation == "setFaceplateInterface" {
+                let assignment = &op["assignment"];
+                for (label, value) in [
+                    ("Layer", &op["layer"]),
+                    ("Interface", &op["interfaceName"]),
+                    ("Type", &assignment["dataType"]),
+                    ("Value", &assignment["value"]),
+                    ("Tag", &assignment["tag"]),
+                ] {
+                    if !value.is_null() {
+                        ui.label(label);
+                        ui.monospace(deifinu::render::display(value));
+                        ui.end_row();
+                    }
+                }
+                if assignment["kind"] == "simple" && assignment["tag"].is_null() {
+                    ui.label("Binding");
+                    ui.label("Keep current binding");
+                    ui.end_row();
+                }
+                return;
             }
             if operation == "addItem" {
                 ui.label("Type");

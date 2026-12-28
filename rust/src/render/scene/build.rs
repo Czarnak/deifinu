@@ -1,0 +1,645 @@
+use super::*;
+use plate::PlateValues;
+
+const MAX_NODES: usize = 50_000;
+const MAX_EMBEDDED: usize = 12_000;
+const MAX_DEPTH: usize = 8;
+
+fn off(value: &Value) -> bool {
+    value == false || value == 0 || value == "0" || text(value).eq_ignore_ascii_case("false")
+}
+
+/// Treat unsupported authorization on an item or any part as a restriction.
+pub fn restricted(node: &Value) -> bool {
+    restricted_at(node, 0)
+}
+
+fn restricted_at(node: &Value, depth: usize) -> bool {
+    let auth = &node["properties"]["Authorization"];
+    if !auth.is_null() && auth != "None" {
+        return true;
+    }
+    match &node["parts"] {
+        Value::Null => false,
+        Value::Array(children) => {
+            !children.is_empty()
+                && (depth >= 8
+                    || children
+                        .iter()
+                        .any(|child| !child.is_object() || restricted_at(child, depth + 1)))
+        }
+        _ => true,
+    }
+}
+
+fn size_of(v: &Value) -> usize {
+    64 + match v {
+        Value::Object(map) => map.iter().map(|(k, v)| k.len() + size_of(v)).sum(),
+        Value::Array(list) => list.iter().map(size_of).sum(),
+        Value::String(s) => s.len(),
+        _ => 0,
+    }
+}
+
+fn bounds(map: Transform, x: f64, y: f64, w: f64, h: f64) -> [f64; 4] {
+    let (a, b) = map.map(x + w / 2., y + h / 2.);
+    let [cos, sin, ..] = map.matrix();
+    let width = w * cos.abs() + h * sin.abs();
+    let height = h * cos.abs() + w * sin.abs();
+    [a - width / 2., b - height / 2., width, height]
+}
+
+impl Viewport {
+    fn fit(parent: &Hit, width: f64, height: f64, vertical: f64) -> Option<Self> {
+        let shape = parent.shape.as_ref()?;
+        let scale = (shape.width / width).min(shape.height / height);
+        if !(scale > 0. && scale.is_finite() && width > 0. && height > 0.) {
+            return None;
+        }
+        let x = shape.x + (shape.width - width * scale) / 2.;
+        let y = shape.y + (shape.height - height * scale) * vertical;
+        let local = parent.placement.translate(x, y).scale(scale);
+        let world = parent.viewport.world.compose(local);
+        world.matrix().iter().all(|n| n.abs() <= 1e6).then(|| Self {
+            local,
+            world,
+            width,
+            height,
+            parent: Some(parent.viewport.clone()),
+        })
+    }
+}
+
+/// A compiled group references flat records by elementId. Build a forest once
+/// per placement. Missing or multiply owned entries cannot be interaction targets.
+#[derive(Default)]
+struct Layout {
+    roots: Vec<usize>,
+    children: BTreeMap<usize, Vec<usize>>,
+    ids: Vec<String>,
+    duplicates: BTreeSet<String>,
+}
+
+impl Layout {
+    fn screen(root: &Value) -> Self {
+        let mut layout = Self::default();
+        let mut seen = BTreeSet::new();
+        let mut items = vec![root];
+        while let Some(n) = items.pop() {
+            let id = text(&n["id"]);
+            if !seen.insert(id) {
+                layout.duplicates.insert(id.into());
+            }
+            items.extend(array(&n["children"]));
+        }
+        layout
+    }
+
+    fn compiled(def: &Value) -> Self {
+        let mut layout = Self::default();
+        let items = array(&def["screenItems"]);
+        let root = &def["faceplate"];
+        let root_id = element_id(&root["elementId"]).unwrap_or_else(|| "0".into());
+        let mut indices = BTreeMap::new();
+        let layers = array(&root["parts"])
+            .iter()
+            .filter(|p| p["type"] == "HmiLayerPart")
+            .enumerate()
+            .filter_map(|(i, l)| Some((element_id(&l["elementId"])?, i as i64)))
+            .collect::<BTreeMap<_, _>>();
+        for (i, item) in items.iter().enumerate() {
+            let id = element_id(&item["elementId"]).unwrap_or_else(|| format!("item-{i}"));
+            if indices.insert(id.clone(), i).is_some() || id == root_id {
+                layout.duplicates.insert(id.clone());
+            }
+            layout.ids.push(id);
+        }
+        let mut owned = BTreeSet::new();
+        for (i, group) in items
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n["type"] == "HmiGroup")
+        {
+            for member in array(&group["properties"]["ContainedItems"]["item"]) {
+                let Some(child) = element_id(member).and_then(|id| indices.get(&id).copied())
+                else {
+                    continue;
+                };
+                if !owned.insert(child) {
+                    layout.duplicates.insert(layout.ids[child].clone());
+                    continue;
+                }
+                layout.children.entry(i).or_default().push(child);
+            }
+        }
+        // Cyclic components have no roots and are never traversed.
+        layout.roots = (0..items.len()).filter(|i| !owned.contains(i)).collect();
+        for list in std::iter::once(&mut layout.roots).chain(layout.children.values_mut()) {
+            list.sort_by_key(|i| {
+                let layer = &items[*i]["properties"]["Layer"];
+                layers
+                    .get(&display(layer))
+                    .copied()
+                    .unwrap_or_else(|| number(layer).unwrap_or_default() as i64)
+            });
+        }
+        layout
+    }
+}
+
+/// Collect compiled records denied by their own parts or any ancestor.
+/// Entries disconnected from the roots by a malformed group cycle stay blocked.
+pub fn blocked_plate_items(def: &Value) -> BTreeSet<String> {
+    let layout = Layout::compiled(def);
+    let mut blocked = layout.ids.iter().cloned().collect::<BTreeSet<_>>();
+    let root = &def["faceplate"];
+    let root_id = element_id(&root["elementId"]).unwrap_or_else(|| "0".into());
+    if restricted(root) || layout.duplicates.contains(&root_id) {
+        blocked.insert(root_id);
+        return blocked;
+    }
+    let mut pending = layout.roots;
+    while let Some(i) = pending.pop() {
+        let id = &layout.ids[i];
+        let item = &def["screenItems"][i];
+        if layout.duplicates.contains(id)
+            || restricted(item)
+            || element_id(&item["elementId"]).is_none()
+        {
+            continue;
+        }
+        blocked.remove(id);
+        if let Some(children) = layout.children.get(&i) {
+            pending.extend(children);
+        }
+    }
+    blocked
+}
+
+/// Check a single compiled item. Use blocked_plate_items when snapshotting
+/// several records to avoid rebuilding the hierarchy for every sibling.
+pub fn plate_restricted(def: &Value, item: &Value) -> bool {
+    restricted(item)
+        || element_id(&item["elementId"]).is_none_or(|id| blocked_plate_items(def).contains(&id))
+}
+
+struct Surface<'a> {
+    source: &'a Value,
+    index: Option<usize>,
+    route: Route,
+    viewport: Arc<Viewport>,
+    layout: Layout,
+    plate: Option<PlateValues>,
+}
+
+impl Surface<'_> {
+    fn root(&self) -> &Value {
+        &self.source[if self.plate.is_some() {
+            "faceplate"
+        } else {
+            "root"
+        }]
+    }
+    fn path(&self) -> &str {
+        self.route.last().map_or_else(
+            || text(&self.source["sourcePath"]),
+            |step| &step.target_path,
+        )
+    }
+}
+
+pub(super) fn build(sim: &Simulation<'_>, root: &Value, overlays: &Overlays) -> Result<Scene> {
+    let mut builder = Builder {
+        sim,
+        overlays,
+        scene: Scene::default(),
+        embedded: 0,
+        budget: 128 * 1024 * 1024,
+        root_path: text(&root["sourcePath"]),
+    };
+    let index = unique(
+        sim.document
+            .screens
+            .iter()
+            .enumerate()
+            .filter(|(_, screen)| screen["sourcePath"] == root["sourcePath"]),
+    )
+    .map(|(i, _)| i);
+    let viewport = Viewport {
+        width: size(root, "width"),
+        height: size(root, "height"),
+        local: Transform::IDENTITY,
+        world: Transform::IDENTITY,
+        parent: None,
+    };
+    let surface = Surface {
+        source: root,
+        index,
+        route: vec![],
+        viewport: Arc::new(viewport),
+        layout: Layout::screen(&root["root"]),
+        plate: None,
+    };
+    builder.enter(&surface, None, 0)?;
+    let mut scene = builder.scene;
+    scene.by_address = (0..scene.items.len()).collect();
+    scene
+        .by_address
+        .sort_unstable_by_key(|&i| &scene.items[i].address);
+    Ok(scene)
+}
+
+struct Builder<'a> {
+    sim: &'a Simulation<'a>,
+    overlays: &'a Overlays,
+    scene: Scene,
+    root_path: &'a str,
+    embedded: usize,
+    budget: usize,
+}
+
+impl<'a> Builder<'a> {
+    fn problem(&mut self, issue: &str, name: &str) {
+        if self.scene.problems.len() < 256 {
+            self.scene.problems.push(format!(
+                "{issue} · {}",
+                name.chars().take(256).collect::<String>()
+            ));
+        }
+    }
+
+    fn push(&mut self, item: Hit) -> Result<usize> {
+        let index = self.scene.items.len();
+        ensure!(index < MAX_NODES, "Too many objects to render");
+        let strings = item.address.id.len()
+            + item.parent.as_ref().map_or(0, |p| p.id.len())
+            + item.name.len()
+            + item.kind.len()
+            + item
+                .address
+                .route
+                .iter()
+                .map(|s| s.item_id.len() + s.target_path.len())
+                .sum::<usize>();
+        self.budget = self
+            .budget
+            .checked_sub(size_of(&item.properties) + 2 * strings + 256)
+            .context("Scene exceeds the memory limit")?;
+        self.scene.items.push(item);
+        Ok(index)
+    }
+
+    fn enter(&mut self, surface: &Surface<'_>, parent: Option<usize>, depth: usize) -> Result<()> {
+        let root = surface.root();
+        let plate = surface.plate.is_some();
+        let id = if plate {
+            element_id(&root["elementId"]).unwrap_or_else(|| "0".into())
+        } else {
+            text(&root["id"]).to_owned()
+        };
+        let name = if plate {
+            root["properties"]["Name"]
+                .as_str()
+                .unwrap_or_else(|| text(&surface.source["type"]))
+        } else {
+            text(&surface.source["name"])
+        };
+        let props = &root["properties"];
+        let visible = !off(&props["Visible"]) && root["visible"] != false;
+        let operable = parent.is_none_or(|i| self.scene.items[i].operable)
+            && visible
+            && !off(&props["Enabled"])
+            && !restricted(root)
+            && !surface.layout.duplicates.contains(&id);
+        if let Some(i) = parent
+            && !operable
+        {
+            self.scene.items[i].operable = false;
+        }
+        if !surface.layout.duplicates.is_empty() {
+            self.problem("Ambiguous item IDs", name);
+        }
+        if let Some(index) = surface.index
+            && operable
+        {
+            self.scene.screens.insert(surface.route.clone(), index);
+        }
+        let viewport = &surface.viewport;
+        let i = self.push(Hit {
+            parent: parent.map(|i| self.scene.items[i].address.clone()),
+            address: Address {
+                route: surface.route.clone(),
+                id,
+            },
+            name: name.into(),
+            kind: "HmiScreen".into(),
+            properties: props.clone(),
+            bounds: bounds(viewport.world, 0., 0., viewport.width, viewport.height),
+            viewport: viewport.clone(),
+            placement: Transform::IDENTITY,
+            shape: None,
+            role: if plate { Role::Plate } else { Role::Screen },
+            operable,
+        })?;
+        if visible || self.sim.wireframe {
+            self.children(surface, i, None, Transform::IDENTITY, depth)?;
+        }
+        Ok(())
+    }
+
+    fn children(
+        &mut self,
+        surface: &Surface<'_>,
+        parent: usize,
+        current: Option<(&Value, usize)>,
+        origin: Transform,
+        depth: usize,
+    ) -> Result<()> {
+        ensure!(depth < 64, "Excessive group nesting");
+        if surface.plate.is_some() {
+            let layout = &surface.layout;
+            let ids = match current {
+                None => &layout.roots,
+                Some((_, i)) => match layout.children.get(&i) {
+                    Some(list) => list,
+                    None => return Ok(()),
+                },
+            };
+            for &i in ids {
+                self.node(
+                    surface,
+                    parent,
+                    (&surface.source["screenItems"][i], i),
+                    origin,
+                    depth,
+                )?;
+            }
+        } else {
+            let container = current.map_or_else(|| surface.root(), |(n, _)| n);
+            let children = array(&container["children"]);
+            if children.iter().any(|v| v["kind"] == "layer") {
+                let mut ordered = children.iter().enumerate().collect::<Vec<_>>();
+                ordered.sort_by_key(|(i, v)| {
+                    let name = text(&v["name"]);
+                    name[name.trim_end_matches(|c: char| c.is_ascii_digit()).len()..]
+                        .parse::<usize>()
+                        .unwrap_or(*i)
+                });
+                for (i, n) in ordered {
+                    self.node(surface, parent, (n, i), origin, depth)?;
+                }
+            } else {
+                for (i, n) in children.iter().enumerate() {
+                    self.node(surface, parent, (n, i), origin, depth)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn node(
+        &mut self,
+        surface: &Surface<'_>,
+        parent: usize,
+        (node, i): (&Value, usize),
+        origin: Transform,
+        depth: usize,
+    ) -> Result<()> {
+        if !surface.route.is_empty() {
+            self.embedded += 1;
+            if self.embedded > MAX_EMBEDDED {
+                if self.embedded == MAX_EMBEDDED + 1 {
+                    self.problem("Embedded item limit exceeded", surface.path());
+                }
+                return Ok(());
+            }
+        }
+        let (id, kind, mut props) = if let Some(values) = &surface.plate {
+            (
+                surface.layout.ids[i].as_str(),
+                node["type"]
+                    .as_str()
+                    .unwrap_or_else(|| text(&node["$type"])),
+                self.sim.plate_properties(surface.source, node, values),
+            )
+        } else {
+            (
+                text(&node["id"]),
+                text(&node["objectType"]),
+                self.sim.properties(surface.source, node),
+            )
+        };
+        let address = Address {
+            route: surface.route.clone(),
+            id: id.into(),
+        };
+        if let Some(updates) = self
+            .overlays
+            .properties
+            .get(&address)
+            .and_then(Value::as_object)
+            && let Some(map) = props.as_object_mut()
+        {
+            map.extend(updates.clone());
+        }
+        let visible = !off(&props["Visible"])
+            && (node["visible"] != false
+                || !props["Dynamics"]["Visible"].is_null()
+                || props["Visible"] == true);
+        if !visible && !self.sim.wireframe {
+            return Ok(());
+        }
+        let layer = node["kind"] == "layer";
+        let group = node["kind"] == "group" || kind == "HmiGroup";
+        let operable = self.scene.items[parent].operable
+            && visible
+            && !off(&props["Enabled"])
+            && !restricted(node)
+            && (surface.plate.is_none() || element_id(&node["elementId"]).is_some())
+            && !id.is_empty()
+            && !surface.layout.duplicates.contains(id);
+        let name = node["name"]
+            .as_str()
+            .or_else(|| props["Name"].as_str())
+            .unwrap_or(id)
+            .to_owned();
+        let (placed, local) = if layer {
+            (origin, None)
+        } else {
+            origin.place(&props, kind)
+        };
+        let next = if layer {
+            origin
+        } else {
+            placed.child_origin(&props)
+        };
+        let (placement, shape) = if local.is_some() {
+            (placed, local)
+        } else {
+            (Transform::IDENTITY, Geometry::projected(&node["geometry"]))
+        };
+        let world = surface.viewport.world.compose(placement);
+        let rect = shape
+            .as_ref()
+            .map(|g| bounds(world, g.x, g.y, g.width, g.height))
+            .unwrap_or_default();
+        ensure!(
+            rect.iter().all(|n| n.is_finite()),
+            "Unsupported object bounds"
+        );
+        let index = self.push(Hit {
+            address,
+            parent: Some(self.scene.items[parent].address.clone()),
+            name,
+            kind: kind.into(),
+            properties: props,
+            bounds: rect,
+            operable,
+            viewport: surface.viewport.clone(),
+            placement,
+            shape,
+            role: if layer || group {
+                Role::Structural
+            } else {
+                Role::Paint
+            },
+        })?;
+        if matches!(kind, "HmiScreenWindow" | "HmiFaceplateContainer") && !self.sim.wireframe {
+            self.embed(surface, node, index, depth + 1)?;
+        }
+        self.children(surface, index, Some((node, i)), next, depth + 1)
+    }
+
+    fn embed(
+        &mut self,
+        surface: &Surface<'_>,
+        node: &Value,
+        index: usize,
+        depth: usize,
+    ) -> Result<()> {
+        let parent = &self.scene.items[index];
+        // An empty window is a valid target for a later ChangeScreen.
+        let reference = &parent.properties["Screen"];
+        if parent.kind == "HmiScreenWindow"
+            && (reference.is_null() || reference == "")
+            && parent
+                .shape
+                .as_ref()
+                .is_some_and(|g| g.width > 0. && g.height > 0.)
+        {
+            return Ok(());
+        }
+        let resolved = self.embedded_surface(surface, node, parent);
+        let Some(child) = resolved else {
+            let name = parent.name.clone();
+            self.problem("Unavailable, ambiguous or recursive embedded target", &name);
+            self.scene.items[index].operable = false;
+            return Ok(());
+        };
+        self.scene.items[index].role = Role::Embed;
+        self.enter(&child, Some(index), depth)
+    }
+
+    fn embedded_surface(
+        &self,
+        surface: &Surface<'_>,
+        node: &Value,
+        parent: &Hit,
+    ) -> Option<Surface<'a>> {
+        let doc = self.sim.document;
+        if surface.route.len() >= MAX_DEPTH
+            || self.embedded >= MAX_EMBEDDED
+            || surface.layout.duplicates.contains(&parent.address.id)
+        {
+            return None;
+        }
+        let mut route = surface.route.clone();
+        let mut descend = |path: &str| {
+            if path == self.root_path || route.iter().any(|s| s.target_path == path) {
+                return None;
+            }
+            route.push(Step {
+                item_id: parent.address.id.clone(),
+                target_path: path.into(),
+            });
+            Some(())
+        };
+        let props = &parent.properties;
+        let (source, index, width, height, vertical, plate, layout) = if parent.kind
+            == "HmiScreenWindow"
+        {
+            let index = resolve_screen(doc, surface.index?, text(&props["Screen"]))?;
+            let base = &doc.screens[index];
+            descend(base["sourcePath"].as_str()?)?;
+            let screen = self.overlays.screens.get(&route).unwrap_or(base);
+            if screen["sourcePath"] != base["sourcePath"] {
+                return None;
+            }
+            let alignment = &screen["root"]["properties"]["VerticalAlignment"];
+            let vertical = if matches!(
+                display(&props["Adaption"]).as_str(),
+                "0" | "1" | "None" | "WindowToScreen"
+            ) {
+                0.5
+            } else {
+                match display(alignment).as_str() {
+                    "1" | "3" | "Center" | "Stretch" => 0.5,
+                    "2" | "Bottom" => 1.,
+                    _ => 0.,
+                }
+            };
+            (
+                screen,
+                Some(index),
+                size(screen, "width"),
+                size(screen, "height"),
+                vertical,
+                None,
+                Layout::screen(&screen["root"]),
+            )
+        } else {
+            let path = if surface.plate.is_some() {
+                child_definition(doc, surface.path(), node)?
+            } else {
+                let link = &node["faceplate"];
+                if link["status"] != "resolved" {
+                    return None;
+                }
+                link["path"].as_str()?
+            };
+            let def = doc.definitions.get(path)?;
+            if props["ContainedType"].is_string() && props["ContainedType"] != def["compiledName"] {
+                return None;
+            }
+            descend(path)?;
+            let previous = surface.plate.as_ref().map(|p| (surface.source, p));
+            let values = plate::scope(
+                def,
+                node,
+                self.sim.tags,
+                self.overlays.locals.get(&route),
+                previous,
+                false,
+            )?;
+            let p = &def["faceplate"]["properties"];
+            (
+                def,
+                None,
+                size(p, "Width").max(1.),
+                size(p, "Height").max(1.),
+                0.,
+                Some(values),
+                Layout::compiled(def),
+            )
+        };
+        let viewport = Arc::new(Viewport::fit(parent, width, height, vertical)?);
+        Some(Surface {
+            source,
+            index,
+            route,
+            viewport,
+            layout,
+            plate,
+        })
+    }
+}

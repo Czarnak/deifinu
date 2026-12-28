@@ -112,6 +112,7 @@ impl Desk {
     }
 
     pub(crate) fn script_dialogs(&mut self, ctx: &egui::Context) {
+        self.local_input_dialog(ctx);
         if self.scripts.review {
             self.review_scripts(ctx);
         }
@@ -248,13 +249,37 @@ impl Desk {
         }
     }
 
-    pub(crate) fn input_finished(&mut self, id: String, name: String, value: Value) {
+    #[cfg(test)]
+    pub(super) fn input_finished(&mut self, id: String, name: String, value: Value) {
+        self.input_at(&Address { route: vec![], id }, name, value);
+    }
+
+    pub(crate) fn input_at(&mut self, address: &Address, name: String, value: Value) {
         if self.tags.get(&name) == Some(&value) {
             return;
         }
-        if let Some(s) = &self.scripts.active {
-            let Some(v) = s
-                .types
+        if self.scripts.running() || !address.route.is_empty() {
+            if !self
+                .scene
+                .find(address)
+                .is_some_and(|h| h.operable && h.kind == "HmiIOField")
+            {
+                return;
+            }
+            let Some(&screen) = self.scene.screens.get(&address.route) else {
+                return;
+            };
+            let local;
+            let types = if let Some(session) = &self.scripts.active {
+                if session.windows.get(&address.route) != Some(&screen) {
+                    return;
+                }
+                &session.types
+            } else {
+                local = scope::tag_types(&self.doc, &self.doc.screens[screen]).0;
+                &local
+            };
+            let Some(v) = types
                 .get(&name)
                 .and_then(|kind| scope::coerce(kind, &value))
             else {
@@ -262,34 +287,27 @@ impl Desk {
                     .problem(format!("Invalid or unavailable input for {name}"));
                 return;
             };
-            let screen = self
-                .scripts
-                .preview
-                .as_ref()
-                .unwrap_or(&self.doc.screens[self.screen]);
-            if !scope::allowed(&self.simulation(), screen, &id) || self.tags.get(&name) == Some(&v)
-            {
-                return;
+            if self.tags.get(&name) != Some(&v) {
+                self.set_tag(name, v.clone());
+                self.fire_at(address, "InputFinished", vec![v]);
             }
-            self.set_tag(name, v.clone());
-            self.fire(&id, "InputFinished", vec![v]);
         } else {
             self.set_tag(name, value);
         }
     }
 
-    fn change_focus(&mut self, next: Option<String>) {
+    fn change_focus(&mut self, next: Option<Address>) {
         if self.scripts.focused == next {
             return;
         }
         if let Some((id, _, args)) = self.scripts.key_press.take() {
-            self.fire(&id, "Up", args);
+            self.fire_at(&id, "Up", args);
         }
         if let Some(id) = self.scripts.focused.take() {
-            self.fire(&id, "Deactivated", vec![]);
+            self.fire_at(&id, "Deactivated", vec![]);
         }
         if let Some(id) = &next {
-            self.fire(id, "Activated", vec![]);
+            self.fire_at(id, "Activated", vec![]);
         }
         self.scripts.focused = next;
     }
@@ -299,10 +317,13 @@ impl Desk {
         response: &egui::Response,
         frame: egui::Rect,
         scale: f32,
-        hovered: Option<String>,
+        hovered: Option<Address>,
     ) {
         if !self.scripts.running() || self.scripts.review || self.scripts.login.is_some() {
             return;
+        }
+        if std::mem::take(&mut self.scripts.request_focus) {
+            response.request_focus();
         }
         let (down, up, pos, modified, touch) = response.ctx.input(|i| {
             (
@@ -313,11 +334,18 @@ impl Desk {
                 i.any_touches(),
             )
         });
-        let coords = |pos: egui::Pos2, trigger: i32| {
+        let local = |desk: &Desk, id: &Address, pos: egui::Pos2| {
             let p = (pos - frame.min) / scale;
+            desk.scene
+                .find(id)
+                .map(|h| h.local(p.x as f64, p.y as f64))
+                .unwrap_or_default()
+        };
+        let coords = |desk: &Desk, id: &Address, pos: egui::Pos2, trigger: i32| {
+            let (x, y) = local(desk, id, pos);
             vec![
-                json!(p.x.round()),
-                json!(p.y.round()),
+                json!(x.round()),
+                json!(y.round()),
                 json!(modified),
                 json!(trigger),
             ]
@@ -325,26 +353,25 @@ impl Desk {
         if response.secondary_clicked()
             && let (Some(id), Some(pos)) = (hovered.as_ref(), pos)
         {
-            self.fire(id, "ContextTapped", coords(pos, 18));
+            self.fire_at(id, "ContextTapped", coords(self, id, pos, 18));
         }
         let trigger = if touch { 1 } else { 16 };
         if down && let (Some(id), Some(pos)) = (hovered.as_ref(), pos) {
             response.request_focus();
             self.change_focus(Some(id.clone()));
             self.scripts.pressed = Some((id.clone(), pos));
-            self.fire(id, "Down", coords(pos, trigger));
+            self.fire_at(id, "Down", coords(self, id, pos, trigger));
         }
         if up && let Some((id, start)) = self.scripts.pressed.take() {
             let end = pos.unwrap_or(start);
-            self.fire(&id, "Up", coords(end, trigger));
+            self.fire_at(&id, "Up", coords(self, &id, end, trigger));
             if hovered.as_ref() == Some(&id) && response.ctx.input(|i| i.focused) {
-                let kind = nodes(&self.doc.screens[self.screen])
-                    .into_iter()
-                    .find(|node| node["id"] == id)
-                    .map(|node| text(&node["objectType"]));
+                let kind = self.scene.find(&id).map(|h| h.kind.as_str());
                 match kind {
                     Some("HmiTouchArea") => {
-                        let d = (end - start) / scale;
+                        let (x0, y0) = local(self, &id, start);
+                        let (x1, y1) = local(self, &id, end);
+                        let d = vec2((x1 - x0) as f32, (y1 - y0) as f32);
                         if d.x.abs().max(d.y.abs()) >= 8. {
                             let direction = if d.x.abs() >= d.y.abs() {
                                 if d.x < 0. { 1 } else { 2 }
@@ -353,11 +380,11 @@ impl Desk {
                             } else {
                                 4
                             };
-                            self.fire(&id, "GestureDetected", vec![json!(direction)]);
+                            self.fire_at(&id, "GestureDetected", vec![json!(direction)]);
                         }
                     }
-                    Some("HmiAlarmIndicator") => self.fire(&id, "AlarmStateTapped", vec![]),
-                    _ => self.fire(&id, "Tapped", coords(end, trigger)),
+                    Some("HmiAlarmIndicator") => self.fire_at(&id, "AlarmStateTapped", vec![]),
+                    _ => self.fire_at(&id, "Tapped", coords(self, &id, end, trigger)),
                 }
             }
         }
@@ -390,32 +417,21 @@ impl Desk {
             if pressed
                 && matches!(key, egui::Key::Space | egui::Key::Enter)
                 && self.scripts.key_press.is_none()
-                && let Some(item) = nodes(
-                    self.scripts
-                        .preview
-                        .as_ref()
-                        .unwrap_or(&self.doc.screens[self.screen]),
-                )
-                .into_iter()
-                .find(|n| n["id"] == id)
+                && let Some(hit) = self.scene.find(&id)
             {
-                let g = &item["geometry"];
-                let center = |origin: &str, len: &str| {
-                    (number(&g[origin]).unwrap_or_default()
-                        + number(&g[len]).unwrap_or_default() * 0.5)
-                        .round()
-                };
+                let [x, y, w, h] = hit.bounds;
+                let (cx, cy) = hit.local(x + w * 0.5, y + h * 0.5);
                 let args = vec![
-                    json!(center("x", "width")),
-                    json!(center("y", "height")),
+                    json!(cx.round()),
+                    json!(cy.round()),
                     json!(mods),
                     json!(if key == egui::Key::Enter { 256 } else { 257 }),
                 ];
                 self.scripts.key_press = Some((id.clone(), key, args.clone()));
-                self.fire(&id, "Down", args);
+                self.fire_at(&id, "Down", args);
             }
             if let Some(code) = key_code(key) {
-                self.fire(
+                self.fire_at(
                     &id,
                     if pressed { "KeyDown" } else { "KeyUp" },
                     vec![json!(code), json!(mods)],
@@ -429,9 +445,9 @@ impl Desk {
                     .is_some_and(|(_, k, _)| *k == key)
                 && let Some((original, _, args)) = self.scripts.key_press.take()
             {
-                self.fire(&original, "Up", args.clone());
+                self.fire_at(&original, "Up", args.clone());
                 if original == id {
-                    self.fire(&id, "Tapped", args);
+                    self.fire_at(&id, "Tapped", args);
                 }
             }
         }
@@ -478,23 +494,22 @@ impl Scripts {
     pub(crate) fn control_events(
         &self,
         ui: &mut egui::Ui,
-        screen: usize,
-        id: &str,
+        address: &Address,
     ) -> Option<(String, Vec<Value>)> {
         let session = self.active.as_ref()?;
         let mut selected = None;
-        for (i, b) in self.catalog.bindings.iter().enumerate() {
+        for (&i, slot) in &session.instances {
+            let b = &self.catalog.bindings[slot.index];
             let Trigger::Event(e) = &b.trigger else {
                 continue;
             };
-            if b.screen != screen
+            if slot.address != *address
                 || b.interface_event()
-                || b.item != id
                 || matches!(e.as_str(), "Loaded" | "Unloaded" | "InputFinished")
             {
                 continue;
             }
-            let key = ui.id().with(("command", screen, id));
+            let key = ui.id().with(("command", address));
             let (mut command, mut custom) =
                 ui.data(|d| d.get_temp::<(i32, bool)>(key).unwrap_or_default());
             let args = match e.as_str() {

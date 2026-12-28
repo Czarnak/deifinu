@@ -1,13 +1,14 @@
+mod windows;
 use super::*;
 use protocol::{Property, Write};
 
-fn demo() -> Desk {
+pub(super) fn demo() -> Desk {
     let mut desk = Desk::default();
     desk.script_demo().unwrap();
     desk
 }
 
-fn drain(desk: &mut Desk) {
+pub(super) fn drain(desk: &mut Desk) {
     let ctx = egui::Context::default();
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
@@ -25,7 +26,7 @@ fn drain(desk: &mut Desk) {
     }
 }
 
-fn run(desk: &mut Desk) {
+pub(super) fn run(desk: &mut Desk) {
     desk.scripts.review = true;
     desk.allow_scripts().unwrap();
     drain(desk);
@@ -188,7 +189,14 @@ fn validate_the_whole_report_before_replay_and_drop_only_stale_tags() {
     let mut desk = demo();
     let mut session = Session::default();
     session
-        .mount(&desk.doc, 0, &desk.scripts.catalog, &desk.inputs, 1)
+        .mount(
+            &desk.doc,
+            0,
+            &desk.scripts.catalog,
+            &desk.inputs,
+            &desk.scripts.overlays.locals,
+            1,
+        )
         .unwrap();
     let index = desk
         .scripts
@@ -257,7 +265,17 @@ fn validate_the_whole_report_before_replay_and_drop_only_stale_tags() {
         logoff: true,
         ..Report::default()
     };
-    assert!(scope::validate(&desk, &pending(), faceplate, &session.types, &mut spoof).is_err());
+    assert!(
+        scope::validate_at(
+            &desk,
+            &pending(),
+            faceplate,
+            &session.types,
+            &mut spoof,
+            &vec![]
+        )
+        .is_err()
+    );
     assert!(desk.writes.is_empty());
     desk.set_tag("Setpoint".into(), json!(22));
     desk.replay(&mut session, pending(), report).unwrap();
@@ -407,7 +425,7 @@ fn out_of_scope_tags_are_unavailable_even_through_items() {
         .iter()
         .find(|b| b.item == "hold")
         .unwrap();
-    let snapshot = scope::snapshot(&desk, binding, &types).unwrap();
+    let snapshot = scope::snapshot_at(&desk, binding, &types, &vec![]).unwrap();
     assert!(!snapshot.tags.contains_key("External"));
     assert_eq!(snapshot.items["Hold"]["Left"], 24);
 }

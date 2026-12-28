@@ -50,9 +50,24 @@ and watch `Pressed` in **Tags**. Open **Trace** for messages or **Problems** for
 unsupported features and timeouts. **Inspect** stops the simulation and clears
 temporary item changes. Approval expires when you stop or open another document.
 
+In the script example, choose **Switch display** in the lower left window. The
+window to its right should show **Details ready**. Try the two **Toggle bit**
+buttons and compare their independent counts in **Trace**.
+
+In **Inspect**, click a nested control or expand its window in **Objects**.
+Follow the links in the inspector to select a parent. **Open owning screen**
+opens a nested screen directly. For a faceplate, expand **Local tags** to see
+the values for that placement. Choose **Edit local inputs…**, check a private
+tag, enter its value and choose **Apply inputs**. **Save scenario** includes
+these inputs. Uncheck a tag to restore its start value. A changed screen or
+faceplate can invalidate a scenario. Check **Problems** if it was skipped.
+
 To edit a V21.1 bundle with retained sources, choose **Project → Create editable copy…**
 and give it a new folder name ending in `.deifinu`. You can also create an empty project
 or start from VCI. Select an object to drag it, set up **Events** or **Bind tag**.
-Use **Project → Global scripts** to edit shared modules. Select **Check changes**,
+To assign a faceplate input, select its container on the owning screen, expand
+**Edit interface**, choose a supported member and select **Review assignment…**.
+The compiled definition stays read-only. Use **Project → Global scripts** for
+shared modules. Select **Check changes**,
 review the draft, then select **Save changes**. **Project → Undo last save** restores
 the previous version. The native preview cannot import changes into TIA Portal.

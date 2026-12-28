@@ -36,14 +36,30 @@ The review dialog shows the source and a SHA-256 fingerprint. The desktop recomp
 the fingerprint before starting a run. It stores no standing permission. The digest
 detects changes to the reviewed catalog and provides no evidence of authorship.
 
-Each screen runs in a disposable child of the desktop executable. The child receives
+Each top-level screen runs in a disposable desktop child process. The child receives
 bounded frames over anonymous pipes. It has a cleared environment, no project handle
 and no Siemens transport. QuickJS exposes a small simulated Unified API without
-host file, network, process or native module callbacks. Each entry module and
-faceplate placement has its own runtime. The desktop checks replies against
+host file, network, process or native module callbacks. Each entry module runs
+in a separate runtime per screen or faceplate placement. The desktop checks replies against
 the invocation's item and tag snapshot, the current device and declared types.
 It drops stale writes, keeps scenario inputs separate and applies item changes
 to a temporary projection. A rejected reply discards the worker and its timers.
+
+The [scene](../rust/src/render/scene.rs) supplies paint order, clip boundaries
+and transforms to the rasterizer, inspector and pointer handler. An address
+combines an item ID with the ordered container IDs and target paths from the
+root. Repeated windows can share a source and device tags while retaining their
+own properties, focus targets, timers and script state. Window navigation checks
+the owning device, refuses ambiguous or recursive targets and unloads descendants
+before their parent. Retiring a window discards pending effects for its old
+placement. A route can contain up to eight windows and faceplates in total.
+
+Compiled items use element IDs and verified child references. A declared
+interface can link a local tag to a parent input or device tag. Events cross
+one placement boundary per validated handler. Private tag inputs in scenarios
+include SHA-256 hashes of the original screen projections and definitions.
+The desktop validates all placements before applying any login or tag inputs.
+It saves the explicit inputs separately from temporary script changes.
 
 Each call has a two-second parent watchdog in addition to the interpreter interrupt.
 Each runtime has a 32 MiB heap limit and a 256 KiB stack limit. The worker budgets

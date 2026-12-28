@@ -2,12 +2,19 @@
 //! engineering pixels. The desktop scales only the finished frame.
 mod controls;
 mod dynamics;
+mod plate;
+mod scene;
 mod style;
 use crate::bundle::array;
 use crate::projection::{Geometry, Transform};
 use anyhow::{Context, Result, ensure};
 pub use dynamics::{Simulation, display, number, text};
+pub use plate::{PlateValues, plate_alias, plate_scalar_type, plate_start, plate_values};
 use resvg::{tiny_skia::Pixmap, usvg};
+pub use scene::{
+    Address, Hit, Overlays, Route, Scene, Step, blocked_plate_items, child_definition,
+    plate_restricted, resolve_screen, restricted,
+};
 use serde_json::Value;
 use std::fmt::Write;
 use std::sync::{Arc, LazyLock};
@@ -39,10 +46,6 @@ fn escaped(s: &str) -> String {
 fn size(v: &Value, key: &str) -> f64 {
     number(&v[key]).unwrap_or_default().clamp(-1e6, 1e6)
 }
-fn hidden(properties: &Value) -> bool {
-    properties["Visible"] == false || text(&properties["Visible"]).eq_ignore_ascii_case("false")
-}
-
 static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     let mut db = usvg::fontdb::Database::new();
     db.load_system_fonts();
@@ -56,10 +59,12 @@ struct Canvas {
 
 impl Simulation<'_> {
     pub fn render(&self, screen: &Value) -> Result<Pixmap> {
-        let (w, h) = (
-            size(screen, "width").ceil() as u32,
-            size(screen, "height").ceil() as u32,
-        );
+        self.render_with(screen, &Overlays::default())
+    }
+
+    pub fn render_scene(&self, scene: &Scene) -> Result<Pixmap> {
+        let root = scene.items.first().context("Missing screen root")?;
+        let (w, h) = (root.bounds[2].ceil() as u32, root.bounds[3].ceil() as u32);
         ensure!(
             w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * h <= 16_777_216,
             "Unsupported screen dimensions {w} × {h}"
@@ -70,7 +75,7 @@ impl Simulation<'_> {
             ),
             remaining: 50_000,
         };
-        self.screen(&mut canvas, screen, 0)?;
+        scene.draw(self, &mut canvas)?;
         canvas.svg.push_str("</svg>");
         let mut options = usvg::Options {
             fontdb: FONTS.clone(),
@@ -100,98 +105,6 @@ impl Simulation<'_> {
         let mut pixels = Pixmap::new(w, h).context("Cannot allocate the screen preview")?;
         resvg::render(&tree, Default::default(), &mut pixels.as_mut());
         Ok(pixels)
-    }
-
-    fn screen(&self, canvas: &mut Canvas, screen: &Value, depth: usize) -> Result<()> {
-        let fill = paint(
-            "fill",
-            &screen["root"]["properties"]["BackColor"],
-            0xffc0c0c0,
-        );
-        write!(
-            canvas.svg,
-            "<rect width='{}' height='{}' {fill}/>",
-            size(screen, "width"),
-            size(screen, "height")
-        )?;
-        self.children(canvas, screen, &screen["root"], depth, Transform::IDENTITY)
-    }
-
-    fn children(
-        &self,
-        canvas: &mut Canvas,
-        screen: &Value,
-        parent: &Value,
-        depth: usize,
-        origin: Transform,
-    ) -> Result<()> {
-        for node in array(&parent["children"]) {
-            canvas.consume()?;
-            let p = self.properties(screen, node);
-            if !self.wireframe
-                && (hidden(&p) || node["visible"] == false && p["Dynamics"]["Visible"].is_null())
-            {
-                continue;
-            }
-            if node["kind"] == "layer" {
-                self.children(canvas, screen, node, depth, origin)?;
-                continue;
-            }
-            // Use the effective local properties, including simulated bindings.
-            // Applying them to the projected bounding box would rotate it twice.
-            let kind = text(&node["objectType"]);
-            let (placed, local) = origin.place(&p, kind);
-            let shape = local.map(|shape| (placed, shape)).or_else(|| {
-                Geometry::projected(&node["geometry"]).map(|shape| (Transform::IDENTITY, shape))
-            });
-            if node["kind"] != "group"
-                && let Some((transform, geom)) = shape
-            {
-                canvas.begin_shape(transform, &geom)?;
-                let (w, h) = (geom.width, geom.height);
-                let path = text(&node["faceplate"]["path"]);
-                if !self.wireframe
-                    && kind == "HmiScreenWindow"
-                    && depth < 6
-                    && let Some(nested) = self
-                        .document
-                        .screens
-                        .iter()
-                        .find(|s| s["name"] == p["Screen"])
-                {
-                    canvas.viewport(w, h, size(nested, "width"), size(nested, "height"))?;
-                    self.screen(canvas, nested, depth + 1)?;
-                    canvas.svg.push_str("</svg>");
-                } else if !self.wireframe
-                    && kind == "HmiFaceplateContainer"
-                    && let Some(fp) = self.document.definitions.get(path)
-                {
-                    let root = &fp["faceplate"]["properties"];
-                    canvas.viewport(w, h, size(root, "Width"), size(root, "Height"))?;
-                    for item in array(&fp["screenItems"]) {
-                        canvas.consume()?;
-                        let props = self.faceplate_properties(&p, item);
-                        if hidden(&props) {
-                            continue;
-                        }
-                        let item_kind = text(&item["type"]);
-                        let (placement, Some(shape)) = Transform::IDENTITY.place(&props, item_kind)
-                        else {
-                            continue;
-                        };
-                        canvas.begin_shape(placement, &shape)?;
-                        self.shape(&mut canvas.svg, item_kind, &props, &shape, path)?;
-                        canvas.svg.push_str("</g>");
-                    }
-                    canvas.svg.push_str("</svg>");
-                } else {
-                    self.shape(&mut canvas.svg, kind, &p, &geom, "")?;
-                }
-                canvas.svg.push_str("</g>");
-            }
-            self.children(canvas, screen, node, depth, placed.child_origin(&p))?;
-        }
-        Ok(())
     }
 
     fn shape(
@@ -347,15 +260,6 @@ impl Canvas {
             "Too many objects to render"
         );
         self.remaining -= 1;
-        Ok(())
-    }
-    fn viewport(&mut self, w: f64, h: f64, inner_w: f64, inner_h: f64) -> Result<()> {
-        write!(
-            self.svg,
-            "<svg width='{w}' height='{h}' viewBox='0 0 {} {}'>",
-            inner_w.max(1.),
-            inner_h.max(1.)
-        )?;
         Ok(())
     }
 }

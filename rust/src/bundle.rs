@@ -213,7 +213,7 @@ fn scenario_value(value: &Value) -> Value {
     }
 }
 
-fn starting_value(tag: &Value) -> Value {
+pub(crate) fn starting_value(tag: &Value) -> Value {
     let data_type = tag["DataType"]
         .as_str()
         .unwrap_or_default()

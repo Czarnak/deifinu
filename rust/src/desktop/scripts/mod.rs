@@ -3,8 +3,12 @@
 mod catalog;
 mod engine;
 mod interface;
+mod local_inputs;
+mod placements;
+mod plate;
 mod process;
 mod protocol;
+mod scenario;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -13,6 +17,8 @@ mod ui;
 use super::*;
 use anyhow::ensure;
 use catalog::{Binding, Catalog, Trigger};
+use deifinu::render::Overlays;
+use placements::{Mounted, WindowChange};
 use protocol::{Popup, Report, Values};
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -29,12 +35,17 @@ pub(super) struct Scripts {
     review_source: Option<String>,
     active: Option<Session>,
     pub(super) preview: Option<Value>,
+    pub(super) overlays: Overlays,
+    instance_inputs: BTreeMap<usize, BTreeMap<Route, Values>>,
+    instance_records: Vec<Value>,
+    local_draft: Option<local_inputs::Draft>,
     trace: VecDeque<String>,
     problems: VecDeque<String>,
     popup: Option<(usize, Popup)>,
-    pressed: Option<(String, egui::Pos2)>,
-    focused: Option<String>,
-    key_press: Option<(String, egui::Key, Vec<Value>)>,
+    pressed: Option<(Address, egui::Pos2)>,
+    focused: Option<Address>,
+    request_focus: bool,
+    key_press: Option<(Address, egui::Key, Vec<Value>)>,
     user: String,
     roles: Vec<String>,
     explicit_user: bool,
@@ -47,9 +58,23 @@ struct Session {
     queue: VecDeque<Request>,
     pending: Option<Pending>,
     leaving: Option<Transition>,
+    unloading: VecDeque<usize>,
+    local_inputs: BTreeMap<Route, BTreeSet<String>>,
+    local_reads: BTreeMap<usize, BTreeMap<Address, String>>,
     worker: Option<process::Worker>,
-    contexts: HashMap<(String, Option<String>), usize>,
+    contexts: HashMap<(String, Route), usize>,
+    retired: Vec<usize>,
+    next_context: usize,
+    instances: BTreeMap<usize, Mounted>,
+    windows: BTreeMap<Route, usize>,
+    next_instance: usize,
+    scene_revision: Option<u64>,
+    next_depth: u16,
+    ready: BTreeSet<String>,
     disabled: HashSet<usize>,
+    // A runtime slot can be reused after root navigation. Remember failures
+    // by their original root, catalog binding and window for this Run.
+    failures: BTreeMap<(usize, usize), BTreeSet<Route>>,
     interruptions: VecDeque<Instant>,
     watched: BTreeMap<usize, BTreeSet<String>>,
     deadlines: BTreeMap<usize, Instant>,
@@ -67,7 +92,8 @@ struct Scheduled {
 
 struct Transition {
     target: usize,
-    focus: Option<usize>,
+    focus: Option<Address>,
+    window: Option<WindowChange>,
     depth: u16,
 }
 
@@ -211,55 +237,57 @@ impl Session {
         screen: usize,
         catalog: &Catalog,
         inputs: &Values,
+        locals: &BTreeMap<Route, Values>,
         depth: u16,
     ) -> Result<()> {
         *self = Self {
-            disabled: std::mem::take(&mut self.disabled),
+            failures: std::mem::take(&mut self.failures),
             interruptions: std::mem::take(&mut self.interruptions),
             ..Default::default()
         };
         let Some(s) = doc.screens.get(screen) else {
             return Ok(());
         };
-        let (types, ready) = scope::tag_types(doc, s);
-        self.types = types;
-        for (i, b) in catalog
-            .bindings
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.screen == screen)
-        {
-            match &b.trigger {
-                Trigger::Event(e) if e != "Loaded" => continue,
-                Trigger::Cyclic(_, ms) => {
-                    self.deadlines
-                        .insert(i, Instant::now() + Duration::from_millis(*ms));
-                    continue;
-                }
-                Trigger::Tags(_, tags) => {
-                    self.watched.insert(i, tags.iter().cloned().collect());
-                    if !tags.iter().any(|tag| {
-                        self.types.contains_key(tag)
-                            && (inputs.contains_key(tag) || ready.contains(tag))
-                            || matches!(tag.as_str(), "@UserName" | "@CurrentLanguage")
-                    }) {
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-            self.enqueue(i, depth, vec![], None)?;
+        (self.types, self.ready) = scope::tag_types(doc, s);
+        for (route, values) in locals {
+            self.local_inputs
+                .insert(route.clone(), values.keys().cloned().collect());
         }
-        Ok(())
+        self.next_instance = catalog.bindings.len();
+        self.next_depth = depth;
+        self.attach(doc, catalog, inputs, screen, &vec![], depth)
     }
 
-    fn start(&mut self, desk: &Desk, b: &Binding, r: Request) -> Result<()> {
-        let mut call = scope::snapshot(desk, b, &self.types)?;
-        let key = (
-            b.module.clone(),
-            b.faceplate.as_ref().map(|_| b.item.clone()),
-        );
-        let context = self.contexts.len();
+    fn disable(&mut self, root: usize, index: usize) {
+        if let Some(slot) = self.instances.get(&index) {
+            self.disabled.insert(index);
+            self.failures
+                .entry((root, slot.index))
+                .or_default()
+                .insert(slot.window.clone());
+        }
+        self.queue.retain(|r| r.index != index);
+        self.timers.retain(|_, t| t.owner != index);
+    }
+
+    fn start(&mut self, desk: &mut Desk, r: Request) -> Result<()> {
+        let mounted = &self.instances[&r.index];
+        let b = &desk.scripts.catalog.bindings[mounted.index];
+        let mut call = match scope::snapshot_at(desk, b, &self.types, &mounted.window) {
+            Ok(call) => call,
+            Err(error) => {
+                // Ineligible properties can be queued before an embedded group
+                // is resolved. No worker call has started for this binding.
+                self.disable(desk.screen, r.index);
+                desk.scripts.problem(format!(
+                    "{} disabled until the next Run · {error:#}",
+                    b.function
+                ));
+                return Ok(());
+            }
+        };
+        let key = (b.module.clone(), mounted.address.route.clone());
+        call.retired = std::mem::take(&mut self.retired);
         if let std::collections::hash_map::Entry::Vacant(slot) = self.contexts.entry(key.clone()) {
             call.source = Some(
                 desk.scripts
@@ -272,7 +300,8 @@ impl Session {
             if b.faceplate.is_none() {
                 call.globals = desk.scripts.catalog.globals(b.screen);
             }
-            slot.insert(context);
+            slot.insert(self.next_context);
+            self.next_context += 1;
         }
         call.context = self.contexts[&key];
         call.timer = r.timer;
@@ -282,7 +311,7 @@ impl Session {
                 if let Some(value) = call.tags.get(name) {
                     call.samples.insert(
                         name.clone(),
-                        json!({"Value":value,"HasChanged":r.changes.contains(name)}),
+                        json!({"Value":value,"HasChanged":r.changes.contains(scope::tag_name(b,name).unwrap_or(name))}),
                     );
                 }
             }
@@ -336,12 +365,13 @@ impl Desk {
         self.scripts.review = false;
         self.scripts.pressed = None;
         self.scripts.focused = None;
+        self.scripts.request_focus = false;
         self.scripts.key_press = None;
         self.scripts.login = None;
         self.scripts.popup = None;
-        if self.scripts.preview.take().is_some() {
-            self.invalidate();
-        }
+        self.scripts.preview = None;
+        self.scripts.reset_overlays(self.screen);
+        self.invalidate();
     }
 
     fn script_failure(&mut self, e: anyhow::Error) {
@@ -373,8 +403,10 @@ impl Desk {
             self.screen,
             &self.scripts.catalog,
             &self.inputs,
+            &self.scripts.overlays.locals,
             1,
         )?;
+        self.sync_windows(&mut session)?;
         self.scripts.active = Some(session);
         self.status = "Run · Offline simulation".into();
         Ok(())
@@ -382,8 +414,10 @@ impl Desk {
 
     pub(super) fn mount_scripts(&mut self, depth: u16) {
         self.scripts.preview = None;
+        self.scripts.reset_overlays(self.screen);
         self.scripts.pressed = None;
         self.scripts.focused = None;
+        self.scripts.request_focus = false;
         self.scripts.key_press = None;
         if let Some(session) = &mut self.scripts.active
             && let Err(e) = session.mount(
@@ -391,6 +425,7 @@ impl Desk {
                 self.screen,
                 &self.scripts.catalog,
                 &self.inputs,
+                &self.scripts.overlays.locals,
                 depth,
             )
         {
@@ -406,45 +441,55 @@ impl Desk {
         }
     }
 
-    pub(super) fn fire(&mut self, id: &str, event: &str, args: Vec<Value>) {
-        if !self.scripts.running() {
-            return;
-        }
-        let Some(screen) = self
-            .scripts
-            .preview
-            .as_ref()
-            .or_else(|| self.doc.screens.get(self.screen))
-        else {
-            return;
-        };
-        if !scope::allowed(&self.simulation(), screen, id) {
+    pub(super) fn fire_at(&mut self, address: &Address, event: &str, args: Vec<Value>) {
+        if !self.scripts.running() || !self.scene.find(address).is_some_and(|hit| hit.operable) {
             return;
         }
         let Some(session) = &mut self.scripts.active else {
             return;
         };
-        for (i, b) in self.scripts.catalog.bindings.iter().enumerate() {
-            if b.screen == self.screen
-                && b.item == id
+        let mut matches = session.instances.iter().filter(|(_, slot)| {
+            let b = &self.scripts.catalog.bindings[slot.index];
+            slot.address == *address
                 && !b.interface_event()
                 && matches!(&b.trigger,Trigger::Event(name) if name==event)
-                && let Err(e) = session.enqueue(i, 1, args.clone(), None)
-            {
-                self.script_failure(e);
-                break;
-            }
+        });
+        if let Some((&index, _)) = matches.next()
+            && matches.next().is_none()
+            && let Err(e) = session.enqueue(index, 1, args, None)
+        {
+            self.script_failure(e);
+        }
+    }
+
+    /// The original synthetic demo tests name the outer container. Never
+    /// translate ambiguous owner IDs or use this shortcut for canvas input.
+    #[cfg(test)]
+    fn fire(&mut self, id: &str, event: &str, args: Vec<Value>) {
+        let mut targets = self.scripts.catalog.bindings.iter().filter(|b| {
+            b.screen == self.screen
+                && b.item == id
+                && !b.interface_event()
+                && matches!(&b.trigger,Trigger::Event(e) if e==event)
+        });
+        if let Some(b) = targets.next()
+            && targets.next().is_none()
+        {
+            self.fire_at(&b.address(&vec![]), event, args);
         }
     }
 
     fn replay(&mut self, session: &mut Session, p: Pending, mut report: Report) -> Result<()> {
         let index = p.request.index;
         let depth = p.request.depth;
-        let b = &self.scripts.catalog.bindings[index];
-        let effects = scope::validate(self, &p, b, &session.types, &mut report)?;
+        let slot = &session.instances[&index];
+        let b = &self.scripts.catalog.bindings[slot.index];
+        let window = slot.window.clone();
+        let effects = scope::validate_at(self, &p, b, &session.types, &mut report, &window)?;
         if session.leaving.is_some() {
             ensure!(
                 effects.destination.is_none()
+                    && effects.window.is_none()
                     && effects.focus.is_none()
                     && report.timers.is_empty()
                     && !report.login
@@ -458,24 +503,18 @@ impl Desk {
         let mut receivers = Vec::new();
         for event in &report.raised {
             let args = interface::resolve(&self.doc, b, event)?;
-            let mut candidates =
-                self.scripts
-                    .catalog
-                    .bindings
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, other)| {
-                        other.screen == b.screen
-                            && other.item == b.item
-                            && other.interface_event()
-                            && matches!(&other.trigger, Trigger::Event(name) if name==&event.name)
-                    });
+            let mut candidates = session.instances.iter().filter(|(_, slot)| {
+                let other = &self.scripts.catalog.bindings[slot.index];
+                slot.window == window
+                    && other.receiver_for(b)
+                    && matches!(&other.trigger, Trigger::Event(name) if name==&event.name)
+            });
             if let Some((receiver, _)) = candidates.next() {
                 ensure!(
                     candidates.next().is_none(),
                     "Ambiguous interface event receiver"
                 );
-                receivers.push((receiver, args));
+                receivers.push((*receiver, args));
             }
         }
         ensure!(
@@ -494,6 +533,15 @@ impl Desk {
                 .filter_map(|r| scope::tag_name(b, r).map(str::to_owned))
                 .collect::<BTreeSet<_>>();
             let changed = p.changed.intersection(&reads).cloned().collect::<Vec<_>>();
+            let locals = report
+                .reads
+                .iter()
+                .filter_map(|name| {
+                    placements::local_address(&self.doc, b, &window, name)
+                        .map(|address| (address, name.clone()))
+                })
+                .collect();
+            session.local_reads.insert(index, locals);
             session.watched.insert(index, reads);
             for name in changed {
                 session.enqueue(index, 1, vec![], Some(&name))?;
@@ -511,6 +559,7 @@ impl Desk {
                 format!("{}  ·  {issue}", b.function),
             );
         }
+        let owner_screen = b.screen;
         for (name, value) in effects.writes {
             if self.tags.get(&name) != Some(&value) {
                 // Script writes are transient and never become scenario inputs.
@@ -518,13 +567,33 @@ impl Desk {
                 session.changed(&name, depth, except)?;
             }
         }
-        if !report.properties.is_empty() {
-            let screen = self
+        for (address, value) in effects.locals {
+            let tags = self
                 .scripts
-                .preview
-                .get_or_insert_with(|| self.doc.screens[self.screen].clone());
-            scope::apply_properties(screen, report.properties);
+                .overlays
+                .locals
+                .entry(address.route.clone())
+                .or_default();
+            if tags.get(&address.id) != Some(&value) {
+                tags.insert(address.id.clone(), value);
+                session.changed_local(&address, depth, except)?;
+                self.invalidate();
+            }
+        }
+        if !effects.compiled.is_empty() {
+            for (address, key, value) in effects.compiled {
+                let props = self
+                    .scripts
+                    .overlays
+                    .properties
+                    .entry(address)
+                    .or_insert_with(|| json!({}));
+                props[key] = value;
+            }
             self.invalidate();
+        }
+        if !report.properties.is_empty() {
+            self.patch_screen(&window, owner_screen, report.properties);
         }
         if let Some(lang) = effects.language {
             self.language = lang;
@@ -540,82 +609,32 @@ impl Desk {
         if report.login {
             self.scripts.login = Some(Default::default());
         }
-        if let Some(target) = effects.destination {
-            self.scripts.popup = report.popup.map(|popup| (self.screen, popup));
+        if self.scene_dirty {
+            session.next_depth = depth + 1;
+        }
+        if effects.destination.is_some() || effects.window.is_some() {
+            if effects.window.is_none() {
+                self.scripts.popup = report.popup.map(|popup| (self.screen, popup));
+            }
             self.leave_screen(
                 session,
                 Transition {
-                    target,
+                    target: effects.destination.unwrap_or(self.screen),
+                    window: effects.window,
                     focus: effects.focus,
                     depth: depth + 1,
                 },
             )?;
-        } else if let Some(index) = effects.focus {
-            self.selected = Some(index);
-        }
-        Ok(())
-    }
-
-    fn enter_screen(&mut self, session: &mut Session, next: Transition) -> Result<()> {
-        self.switch_screen(next.target);
-        self.selected = next.focus;
-        session.mount(
-            &self.doc,
-            next.target,
-            &self.scripts.catalog,
-            &self.inputs,
-            next.depth,
-        )
-    }
-
-    fn leave_screen(&mut self, session: &mut Session, next: Transition) -> Result<()> {
-        // Keep the old snapshot and module alive for one final call. Inspect
-        // and document replacement instead cancel immediately, with no JS.
-        if session.leaving.is_some() {
-            session.leaving = Some(next);
-            return Ok(());
-        }
-        let root = &self.doc.screens[self.screen]["root"]["id"];
-        let handler = self
-            .scripts
-            .catalog
-            .bindings
-            .iter()
-            .enumerate()
-            .find(|(i, b)| {
-                b.screen == self.screen
-                    && text(root) == b.item
-                    && !session.disabled.contains(i)
-                    && matches!(&b.trigger, Trigger::Event(e) if e == "Unloaded")
-            });
-        let Some((index, b)) = handler else {
-            return self.enter_screen(session, next);
-        };
-        // A manual switch cancels any invocation still in flight. Its
-        // partial state and late effects must never reach the next screen.
-        if session.pending.take().is_some() {
-            session.worker = None;
-            session.contexts.clear();
-        }
-        let request = Request {
-            index,
-            depth: next.depth,
-            args: vec![],
-            timer: None,
-            changes: Default::default(),
-        };
-        session.queue.clear();
-        session.timers.clear();
-        session.deadlines.clear();
-        session.leaving = Some(next);
-        if let Err(e) = session.start(self, b, request) {
-            session.pending = None;
-            self.scripts.problem(format!("Cannot run Unloaded · {e:#}"));
+        } else if let Some(address) = effects.focus {
+            self.focus_script_item(address);
         }
         Ok(())
     }
 
     fn step(&mut self, s: &mut Session, ctx: &egui::Context) -> Result<()> {
+        if s.leaving.is_none() {
+            self.sync_windows(s)?;
+        }
         if let Some(pending) = s.pending.as_ref() {
             let index = pending.request.index;
             let response = s.worker.as_ref().context("Worker stopped")?.poll();
@@ -626,7 +645,12 @@ impl Desk {
                 }
                 Ok(Some(report)) => {
                     let pending = s.pending.take().unwrap();
-                    self.replay(s, pending, report)
+                    if s.instances.contains_key(&index) {
+                        self.replay(s, pending, report)
+                    } else {
+                        // A bound Screen changed while this call was running.
+                        Ok(())
+                    }
                 }
                 Err(e) => Err(e),
             };
@@ -635,9 +659,12 @@ impl Desk {
                 s.contexts.clear();
                 s.timers.clear();
                 s.pending = None;
-                s.disabled.insert(index);
-                s.queue.retain(|r| r.index != index);
-                let name = &self.scripts.catalog.bindings[index].function;
+                s.disable(self.screen, index);
+                let name = s
+                    .instances
+                    .get(&index)
+                    .map(|slot| self.scripts.catalog.bindings[slot.index].function.as_str())
+                    .unwrap_or("Retired handler");
                 self.scripts
                     .problem(format!("{name} disabled until the next Run · {e:#}"));
                 if e.to_string().contains("timed out") {
@@ -651,13 +678,14 @@ impl Desk {
                 }
             }
         }
+        if s.leaving.is_some() && s.pending.is_none() {
+            self.advance_transition(s)?;
+        }
         if s.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(10));
             return Ok(());
         }
-        if let Some(next) = s.leaving.take() {
-            self.enter_screen(s, next)?;
-        }
+        self.sync_windows(s)?;
         let now = Instant::now();
         let mut due = vec![];
         for (&index, deadline) in &mut s.deadlines {
@@ -665,7 +693,8 @@ impl Desk {
                 continue;
             }
             if *deadline <= now
-                && let Trigger::Cyclic(_, ms) = self.scripts.catalog.bindings[index].trigger
+                && let Trigger::Cyclic(_, ms) =
+                    self.scripts.catalog.bindings[s.instances[&index].index].trigger
             {
                 *deadline = now + Duration::from_millis(ms);
                 if !s
@@ -682,29 +711,25 @@ impl Desk {
             s.enqueue(i, 1, vec![], None)?;
         }
         while let Some(r) = s.next_request(now, ctx) {
-            let b = &self.scripts.catalog.bindings[r.index];
+            let slot = &s.instances[&r.index];
+            let b = &self.scripts.catalog.bindings[slot.index];
             ensure!(
                 r.depth <= MAX_DEPTH,
                 "{} exceeded the 256-call trigger limit",
                 b.function
             );
-            if b.screen != self.screen || s.disabled.contains(&r.index) {
+            if s.disabled.contains(&r.index) || !slot.live(&self.scene) {
                 continue;
             }
+            // Automatic properties such as Visible must still update while
+            // hidden. User events need a live, enabled path through every host.
             if r.timer.is_none()
-                && matches!(&b.trigger,Trigger::Event(e) if e!="Loaded")
-                && !scope::allowed(
-                    &self.simulation(),
-                    self.scripts
-                        .preview
-                        .as_ref()
-                        .unwrap_or(&self.doc.screens[self.screen]),
-                    &b.item,
-                )
+                && matches!(&b.trigger, Trigger::Event(_))
+                && !self.scene.find(&slot.address).is_some_and(|h| h.operable)
             {
                 continue;
             }
-            s.start(self, b, r)?;
+            s.start(self, r)?;
             ctx.request_repaint_after(Duration::from_millis(10));
             break;
         }
@@ -722,6 +747,36 @@ impl Desk {
 }
 
 impl Scripts {
+    fn reset_overlays(&mut self, screen: usize) {
+        self.overlays = Overlays::default();
+        if self.popup.is_none()
+            && let Some(values) = self.instance_inputs.get(&screen)
+        {
+            self.overlays.locals.clone_from(values);
+        }
+    }
+
+    pub(super) fn set_instances(
+        &mut self,
+        doc: &Document,
+        screen: usize,
+        scenario: Option<usize>,
+    ) -> bool {
+        self.local_draft = None;
+        self.instance_records.clear();
+        self.instance_inputs.clear();
+        let Some(scenario) = scenario.and_then(|i| doc.scenarios.get(i)) else {
+            return true;
+        };
+        match self.load_instances(doc, screen, scenario) {
+            Ok(()) => true,
+            Err(e) => {
+                self.problem(format!("Scenario skipped · {e:#}"));
+                false
+            }
+        }
+    }
+
     pub(super) fn scenario_user(&self) -> Option<Value> {
         self.explicit_user
             .then(|| json!({"name":self.user,"roles":self.roles}))
@@ -746,6 +801,7 @@ impl Desk {
         if let Some(mut session) = self.scripts.active.take() {
             let next = Transition {
                 target: index,
+                window: None,
                 depth: 1,
                 focus: None,
             };

@@ -1,8 +1,10 @@
 //! Read-only script discovery. Keep the approved source, module names and
 //! bindings in a single snapshot. Never infer a handler from its suffix, load
 //! undeclared archive entries or evaluate project code during discovery.
+use super::plate;
 use deifinu::bundle::{Document, array};
 use deifinu::edits::{module_name, parse_module};
+use deifinu::render::{Address, Route, Step, child_definition};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -25,6 +27,15 @@ pub(super) enum Trigger {
 pub(super) struct Faceplate {
     pub name: String,
     pub aliases: BTreeMap<String, String>,
+    pub route: Route,
+    pub element: String,
+    pub locals: BTreeMap<String, (usize, usize)>,
+    root: bool,
+}
+impl Faceplate {
+    pub(super) fn root(&self) -> bool {
+        self.root
+    }
 }
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Binding {
@@ -40,8 +51,38 @@ pub(super) struct Binding {
 impl Binding {
     /// Only a captured faceplate instance may raise a non-scene event.
     pub(super) fn interface_event(&self) -> bool {
-        self.faceplate.is_none()
-            && matches!(&self.trigger, Trigger::Event(name) if event_name(name).is_none())
+        matches!(&self.trigger, Trigger::Event(name) if event_name(name).is_none())
+    }
+
+    pub(super) fn address(&self, window: &Route) -> Address {
+        let mut route = window.clone();
+        let id = match &self.faceplate {
+            None => self.item.clone(),
+            Some(fp) => {
+                route.extend_from_slice(&fp.route);
+                fp.element.clone()
+            }
+        };
+        Address { route, id }
+    }
+
+    /// An emitted event crosses one container boundary per relay. Siblings
+    /// and other instances of the same captured definition cannot receive it.
+    pub(super) fn receiver_for(&self, source: &Binding) -> bool {
+        if self.screen != source.screen || self.item != source.item || !self.interface_event() {
+            return false;
+        }
+        let Some((container, parent)) = source
+            .faceplate
+            .as_ref()
+            .and_then(|fp| fp.route.split_last())
+        else {
+            return false;
+        };
+        match &self.faceplate {
+            None => parent.is_empty() && container.item_id == self.item,
+            Some(fp) => fp.route == parent && fp.element == container.item_id,
+        }
     }
 }
 
@@ -189,6 +230,7 @@ struct Read<'a> {
     resources: BTreeSet<&'a str>,
     remaining: usize,
     binding_bytes: usize,
+    remaining_items: usize,
 }
 
 impl Catalog {
@@ -201,6 +243,7 @@ impl Catalog {
             resources: BTreeSet::new(),
             remaining: SOURCE_LIMIT,
             binding_bytes: 0,
+            remaining_items: 262_144,
         };
         let contents = &doc.manifest["contents"];
         for path in array(&contents["sources"]).iter().filter_map(Value::as_str) {
@@ -270,8 +313,25 @@ impl Catalog {
         for (path, text) in &self.modules {
             frame(path.as_bytes());
             frame(text.as_bytes());
-            if let Some(definition) = doc.definitions.get(path) {
-                frame(&serde_json::to_vec(&definition["interfaceEvents"]).unwrap());
+        }
+        // A scriptless wrapper can still own the local tag addressed by
+        // a child. Pin these declarations as well as compiled handlers.
+        let definitions = self
+            .bindings
+            .iter()
+            .filter_map(|b| b.faceplate.as_ref())
+            .flat_map(|fp| fp.route.iter().map(|step| &step.target_path))
+            .chain(
+                self.modules
+                    .keys()
+                    .filter(|path| doc.definitions.contains_key(*path)),
+            )
+            .collect::<BTreeSet<_>>();
+        frame(&(definitions.len() as u64).to_be_bytes());
+        for path in definitions {
+            frame(path.as_bytes());
+            for key in ["interface", "interfaceEvents", "localTags"] {
+                frame(&serde_json::to_vec(&doc.definitions[path][key]).unwrap());
             }
         }
         frame(&serde_json::to_vec(&self.globals).unwrap());
@@ -523,7 +583,7 @@ impl<'a> Read<'a> {
                 Trigger::Event(s) => (true, s),
                 Trigger::Automatic(s) | Trigger::Tags(s, _) | Trigger::Cyclic(s, _) => (false, s),
             };
-            (b.screen, b.item.clone(), event, key.to_lowercase())
+            (b.screen, b.address(&vec![]), event, key.to_lowercase())
         };
         for b in &self.result.bindings {
             let key = slot(b);
@@ -674,30 +734,85 @@ impl<'a> Read<'a> {
                 continue;
             }
             let path = string(&node["faceplate"]["path"]);
-            let Some(template) = compiled_faceplate else {
-                continue;
-            };
-            let Some(aliases) = template.aliases(&node["properties"]) else {
-                self.warn(format!("Cannot resolve faceplate tag links for {name}."));
-                continue;
-            };
-            for (inner, trigger, function) in &template.handlers {
-                if self.binding_bytes > SOURCE_LIMIT {
-                    break;
-                }
-                self.bind(Binding {
-                    screen,
-                    item: item.into(),
-                    name: name.into(),
-                    module: path.into(),
-                    function: function.clone(),
-                    trigger: trigger.clone(),
-                    faceplate: Some(Faceplate {
-                        name: inner.clone(),
-                        aliases: aliases.clone(),
-                    }),
-                });
+            if compiled_faceplate.is_some() && super::interface::capture(self.doc, node).is_some() {
+                let mut route = vec![Step {
+                    item_id: item.to_owned(),
+                    target_path: path.to_owned(),
+                }];
+                self.place((screen, node), node, &mut route, compiled, None);
             }
+        }
+    }
+
+    /// The same definition can be reachable through many routes. Never
+    /// expand a cyclic or unbounded graph even for older imported packages.
+    fn place(
+        &mut self,
+        owner: (usize, &Value),
+        container: &Value,
+        route: &mut Route,
+        compiled: &BTreeMap<&str, Compiled>,
+        parent: Option<&plate::Links>,
+    ) {
+        let Some(step) = route.last() else { return };
+        let path = step.target_path.clone();
+        let Some(template) = compiled.get(path.as_str()) else {
+            return;
+        };
+        if self.binding_bytes > SOURCE_LIMIT {
+            return;
+        }
+        let def = &self.doc.definitions[&path];
+        let cost = 1
+            + array(&def["screenItems"]).len()
+            + array(&def["localTags"]).len()
+            + array(&def["interface"]).len();
+        let Some(left) = self.remaining_items.checked_sub(cost) else {
+            self.binding_bytes = SOURCE_LIMIT + 1;
+            return;
+        };
+        self.remaining_items = left;
+        let Some(links) = plate::Links::read(def, container, parent, route.len()) else {
+            self.warn(format!("Cannot resolve faceplate tag links at {path}."));
+            return;
+        };
+        for handler in &template.handlers {
+            if self.binding_bytes > SOURCE_LIMIT {
+                return;
+            }
+            self.bind(Binding {
+                screen: owner.0,
+                item: string(&owner.1["id"]).into(),
+                name: string(&owner.1["name"]).into(),
+                module: path.clone(),
+                function: handler.function.clone(),
+                trigger: handler.trigger.clone(),
+                faceplate: Some(Faceplate {
+                    name: handler.name.clone(),
+                    element: handler.element.clone(),
+                    root: handler.root,
+                    route: route.clone(),
+                    aliases: links.aliases.clone(),
+                    locals: links.locals.clone(),
+                }),
+            });
+        }
+        for (index, child) in &template.children {
+            if route.len() >= 8 || route.iter().any(|s| s.target_path == child.target_path) {
+                self.warn(format!(
+                    "Recursive or too deeply nested faceplate at {path}."
+                ));
+                continue;
+            }
+            route.push(child.clone());
+            self.place(
+                owner,
+                &def["screenItems"][*index],
+                route,
+                compiled,
+                Some(&links),
+            );
+            route.pop();
         }
     }
 
@@ -707,6 +822,35 @@ impl<'a> Read<'a> {
             || !path.ends_with(".json")
         {
             return None;
+        }
+        let mut template = Compiled::default();
+        let root_id = plate::element(&def["faceplate"]).unwrap_or_else(|| "0".into());
+        let mut ids = HashSet::from([root_id.clone()]);
+        let mut repeated = HashSet::new();
+        for (index, item) in array(&def["screenItems"]).iter().enumerate() {
+            let Some(id) = plate::element(item) else {
+                continue;
+            };
+            if !ids.insert(id.clone()) {
+                repeated.insert(id.clone());
+            }
+            if item["type"] == "HmiFaceplateContainer"
+                && let Some(target) = child_definition(self.doc, path, item)
+            {
+                template.children.push((
+                    index,
+                    Step {
+                        item_id: id,
+                        target_path: target.to_owned(),
+                    },
+                ));
+            }
+        }
+        if !repeated.is_empty() {
+            template
+                .children
+                .retain(|(_, child)| !repeated.contains(&child.item_id));
+            self.warn(format!("Ambiguous compiled item IDs at {path}."));
         }
         let mut sections = Vec::new();
         let mut declarations = Vec::new();
@@ -738,7 +882,7 @@ impl<'a> Read<'a> {
             }
         }
         if declarations.is_empty() {
-            return None;
+            return (!template.children.is_empty()).then_some(template);
         }
         let mut seen = BTreeSet::new();
         sections.extend(declarations);
@@ -756,73 +900,97 @@ impl<'a> Read<'a> {
             self.warn(format!("Unsupported embedded script at {path}."));
             return None;
         };
-        let mut template = Compiled::default();
-        for property in records(&def["interface"]) {
-            let Some(local) = property["localTagName"].as_str() else {
-                continue;
-            };
-            let interface = string(&property["name"]);
-            if !usable(local)
-                || !usable(interface)
-                || template
-                    .inputs
-                    .insert(local.into(), interface.into())
-                    .is_some()
+        let linked = |handler: &Value| -> Option<&str> {
+            if handler.get("flags").is_some_and(|v| v != 7)
+                || handler
+                    .get("systemId")
+                    .is_some_and(|v| v.as_u64() != Some(u32::MAX as u64))
             {
-                self.warn(format!("Ambiguous faceplate tag interface at {path}."));
                 return None;
             }
-        }
-        // Unmapped locals must never fall back to a same-named device tag.
-        if records(&def["localTags"])
-            .iter()
-            .any(|tag| !template.inputs.contains_key(string(&tag["name"])))
-        {
-            self.warn(format!("Unmapped local faceplate tags at {path}."));
-            return None;
-        }
-        for item in records(&def["faceplate"])
-            .iter()
-            .chain(records(&def["screenItems"]))
-        {
+            let key = (
+                handler["objectId"].as_u64()?,
+                handler["elementId"].as_u64()?,
+            );
+            identities
+                .get(&key)
+                .copied()
+                .flatten()
+                .filter(|f| parsed.functions.contains_key(*f))
+        };
+        let items = std::iter::once((&def["faceplate"], true))
+            .chain(array(&def["screenItems"]).iter().map(|item| (item, false)));
+        for (item, root) in items {
+            let Some(element) = plate::element(item).or_else(|| root.then(|| root_id.clone()))
+            else {
+                continue;
+            };
+            if repeated.contains(&element) {
+                continue;
+            }
             let name = item["properties"]["Name"]
                 .as_str()
-                .unwrap_or_else(|| string(&def["type"]));
+                .filter(|s| usable(s))
+                .unwrap_or_else(|| if root { string(&def["type"]) } else { &element });
+            let mut add = |trigger: Trigger, func: &str| {
+                template.handlers.push(CompiledHandler {
+                    name: name.into(),
+                    element: element.clone(),
+                    root,
+                    trigger,
+                    function: func.to_owned(),
+                });
+            };
             for event in records(&item["events"]) {
                 if event["eventType"] != "Script" {
                     continue;
                 }
-                let handler = &event["eventHandler"];
-                let identity = handler["objectId"]
-                    .as_u64()
-                    .zip(handler["elementId"].as_u64());
-                let function = identity.and_then(|id| identities.get(&id).copied().flatten());
-                let event_id = string(&event["eventId"]);
-                let key = if event_id.is_empty() {
-                    string(&event["eventName"])
-                } else {
-                    event_id
-                };
-                let kind = event_name(clean(key));
-                if !usable(name)
-                    || event.get("flags").is_some_and(|v| v != 0)
-                    || handler.get("flags").is_some_and(|v| v != 7)
-                    || handler
-                        .get("systemId")
-                        .is_some_and(|v| v.as_u64() != Some(u32::MAX as u64))
-                    || kind.is_none()
-                    || function.is_none_or(|f| !parsed.functions.contains_key(f))
-                {
+                let Some(function) = linked(&event["eventHandler"])
+                    .filter(|_| event.get("flags").is_none_or(|v| v == 0))
+                else {
                     self.warn(format!(
                         "Unsupported or ambiguous compiled event in {path}."
                     ));
                     continue;
+                };
+                let id = string(&event["eventId"]);
+                let declared = clean(string(&event["eventName"]));
+                let kind = if id.is_empty() { declared } else { clean(id) };
+                if let Some(scene) = event_name(kind) {
+                    add(Trigger::Event(scene.to_owned()), function);
+                } else if (id.is_empty() || id == "Unknown")
+                    && usable(declared)
+                    && item["type"] == "HmiFaceplateContainer"
+                    && let Some(child) = child_definition(self.doc, path, item)
+                        .and_then(|path| self.doc.definitions.get(path))
+                    && let Some(signature) =
+                        deifinu::edits::interface_parameters(&child["interfaceEvents"], declared)
+                    && parsed.functions[function].as_ref() == Some(&signature)
+                {
+                    add(Trigger::Event(declared.to_owned()), function);
+                } else {
+                    self.warn(format!("Unsupported compiled event in {path}."));
                 }
-                template.handlers.push((
-                    name.into(),
-                    Trigger::Event(kind.unwrap().into()),
-                    function.unwrap().into(),
-                ));
+            }
+            if root {
+                continue;
+            }
+            for (key, raw) in item["dynamics"].as_object().into_iter().flatten() {
+                if !matches!(
+                    raw["dynamicType"].as_str(),
+                    Some("ScriptDynamic" | "HmiScriptDynamic")
+                ) {
+                    continue;
+                }
+                let script = raw.get("scriptDynamic").unwrap_or(raw);
+                let handler = script.get("scriptHandler").unwrap_or(&script["script"]);
+                if let Some(function) = linked(handler)
+                    && let Some(trigger) = dynamic(clean(key).into(), script)
+                {
+                    add(trigger, function);
+                } else {
+                    self.warn(format!("Unsupported script dynamization in {path}."));
+                }
             }
         }
         self.parsed.insert(path.into(), parsed);
@@ -833,25 +1001,15 @@ impl<'a> Read<'a> {
 
 #[derive(Default)]
 struct Compiled {
-    inputs: BTreeMap<String, String>,
-    handlers: Vec<(String, Trigger, String)>,
+    handlers: Vec<CompiledHandler>,
+    children: Vec<(usize, Step)>,
 }
-impl Compiled {
-    fn aliases(&self, properties: &Value) -> Option<BTreeMap<String, String>> {
-        let custom = properties
-            .get(".CustomProperties")
-            .or_else(|| properties.get("CustomProperties"));
-        self.inputs
-            .iter()
-            .map(|(local, interface)| {
-                let field = custom?
-                    .get(format!(".{interface}"))
-                    .or_else(|| custom?.get(interface))?;
-                let tag = field["Tag"].as_str().filter(|s| usable(s))?;
-                Some((local.clone(), tag.to_owned()))
-            })
-            .collect()
-    }
+struct CompiledHandler {
+    name: String,
+    element: String,
+    root: bool,
+    trigger: Trigger,
+    function: String,
 }
 
 fn event_name(name: &str) -> Option<&'static str> {

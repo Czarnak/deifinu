@@ -1,0 +1,333 @@
+//! An evaluated scene is one immutable set of draw and interaction coordinates.
+//! Routes distinguish placements, including repeated uses of the same screen.
+mod build;
+pub use build::{blocked_plate_items, plate_restricted, restricted};
+#[cfg(test)]
+mod tests;
+use super::*;
+use crate::bundle::Document;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub item_id: String,
+    pub target_path: String,
+}
+
+pub type Route = Vec<Step>;
+
+#[derive(Default, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Address {
+    pub route: Route,
+    pub id: String,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct Overlays {
+    pub screens: BTreeMap<Route, Value>,
+    pub properties: BTreeMap<Address, Value>,
+    pub locals: BTreeMap<Route, BTreeMap<String, Value>>,
+}
+
+#[derive(Default, Debug)]
+pub struct Scene {
+    pub items: Vec<Hit>,
+    pub screens: BTreeMap<Route, usize>,
+    pub problems: Vec<String>,
+    // Sorted indexes avoid duplicating long routes and scanning an entire
+    // scene for every script handler. items remains in paint order.
+    by_address: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Hit {
+    pub address: Address,
+    pub parent: Option<Address>,
+    pub name: String,
+    pub kind: String,
+    pub properties: Value,
+    pub bounds: [f64; 4],
+    pub operable: bool,
+    viewport: Arc<Viewport>,
+    placement: Transform,
+    shape: Option<Geometry>,
+    role: Role,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Role {
+    Screen,
+    Plate,
+    Structural,
+    Embed,
+    Paint,
+}
+
+#[derive(Debug)]
+struct Viewport {
+    width: f64,
+    height: f64,
+    local: Transform,
+    world: Transform,
+    parent: Option<Arc<Viewport>>,
+}
+
+impl Viewport {
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let (u, v) = self.world.inverse(x, y);
+        (0.0..self.width).contains(&u)
+            && (0.0..self.height).contains(&v)
+            && self.parent.as_ref().is_none_or(|p| p.contains(x, y))
+    }
+}
+
+impl Hit {
+    /// Convert a point on the top-level canvas to the owning screen's engineering
+    /// pixels. Release events can be outside the original shape or viewport.
+    pub fn local(&self, x: f64, y: f64) -> (f64, f64) {
+        self.viewport.world.inverse(x, y)
+    }
+
+    fn contains(&self, x: f64, y: f64) -> bool {
+        let Some(g) = &self.shape else { return false };
+        if !matches!(self.role, Role::Paint | Role::Embed) || !self.viewport.contains(x, y) {
+            return false;
+        }
+        let (x, y) = self.local(x, y);
+        let (x, y) = self.placement.inverse(x, y);
+        let open = matches!(
+            self.kind.as_str(),
+            "HmiLine" | "HmiPolyline" | "HmiCircularArc" | "HmiEllipticalArc"
+        );
+        if let Some(points) = &g.points {
+            let pad = (size(&self.properties, "LineWidth") * 0.5).max(0.5);
+            if x < g.x - pad || y < g.y - pad || x > g.x + g.width + pad || y > g.y + g.height + pad
+            {
+                return false;
+            }
+            let mut inside = false;
+            for (p, q) in points
+                .iter()
+                .zip(points.iter().cycle().skip(1))
+                .take(points.len().saturating_sub(usize::from(open)))
+            {
+                let (dx, dy) = (q.x - p.x, q.y - p.y);
+                let length = dx * dx + dy * dy;
+                let t = if length == 0. {
+                    0.
+                } else {
+                    (((x - p.x) * dx + (y - p.y) * dy) / length).clamp(0., 1.)
+                };
+                if (x - p.x - t * dx).hypot(y - p.y - t * dy) <= pad {
+                    return true;
+                }
+                if (p.y > y) != (q.y > y) && x < (y - p.y) * dx / dy + p.x {
+                    inside = !inside;
+                }
+            }
+            return !open && inside;
+        }
+        let (u, v) = ((x - g.x) / g.width, (y - g.y) / g.height);
+        if matches!(self.kind.as_str(), "HmiCircle" | "HmiEllipse") {
+            (u - 0.5).hypot(v - 0.5) <= 0.5
+        } else {
+            (0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)
+        }
+    }
+}
+
+impl Scene {
+    /// Return the foremost item, including disabled items. Clicking a disabled
+    /// item must never trigger the unrelated control painted behind it.
+    pub fn hit(&self, x: f64, y: f64) -> Option<&Hit> {
+        self.items.iter().rev().find(|h| h.contains(x, y))
+    }
+
+    pub fn find(&self, address: &Address) -> Option<&Hit> {
+        let start = self
+            .by_address
+            .partition_point(|&i| &self.items[i].address < address);
+        unique(
+            self.by_address[start..]
+                .iter()
+                .map(|&i| &self.items[i])
+                .take_while(|hit| &hit.address == address),
+        )
+    }
+}
+
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let candidate = matches.next()?;
+    matches.next().is_none().then_some(candidate)
+}
+
+fn device(path: &str) -> Option<String> {
+    let path = path.replace('\\', "/").to_lowercase();
+    let mut prefix = vec![];
+    for segment in path
+        .strip_prefix("source/")
+        .unwrap_or(&path)
+        .rsplit_once('/')?
+        .0
+        .split('/')
+    {
+        match segment {
+            "screens" => return Some(prefix.join("/")),
+            "" | "." | ".." | "hmi tags" | "scripts" => return None,
+            _ => prefix.push(segment),
+        }
+    }
+    None
+}
+
+/// Permit exact VCI paths and unambiguous screen names, never a screen
+/// belonging to a different device. A sibling in the owner's folder wins.
+pub fn resolve_screen(doc: &Document, owner: usize, name: &str) -> Option<usize> {
+    let source = text(&doc.screens.get(owner)?["sourcePath"]).replace('\\', "/");
+    let scope = device(&source)?;
+    let reference = name.replace('\\', "/");
+    let path = reference.trim_start_matches('/');
+    if path.split('/').any(|s| matches!(s, "" | "." | "..")) || path.contains(':') {
+        return None;
+    }
+    let screens = doc.screens.iter().enumerate();
+    let local = |s: &Value| device(text(&s["sourcePath"])).as_ref() == Some(&scope);
+    if path.contains('/') {
+        return unique(screens.filter(|(_, s)| {
+            text(&s["sourcePath"])
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                == path
+                && local(s)
+        }))
+        .map(|(i, _)| i);
+    }
+    let leaf = path
+        .strip_suffix(".screen.hmi.yml")
+        .or_else(|| path.strip_suffix(".screen.hmi.yaml"))
+        .unwrap_or(path);
+    let matches = screens.filter(|(_, s)| s["name"] == leaf && local(s));
+    if let Some((i, _)) = unique(matches.clone()) {
+        return Some(i);
+    }
+    let folder = source.rsplit_once('/')?.0;
+    unique(matches.filter(|(_, s)| {
+        text(&s["sourcePath"])
+            .replace('\\', "/")
+            .rsplit_once('/')
+            .is_some_and(|(f, _)| f == folder)
+    }))
+    .map(|(i, _)| i)
+}
+
+pub(super) fn element_id(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) if n.is_i64() => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// A compiled child is linked by its parent's manifest record, never inferred
+/// from the type name. Validate the identity even for an in-memory document.
+pub fn child_definition<'a>(doc: &'a Document, parent_path: &str, item: &Value) -> Option<&'a str> {
+    if item["type"] != "HmiFaceplateContainer" {
+        return None;
+    }
+    let id = element_id(&item["elementId"])?;
+    let refs = array(&doc.manifest["contents"]["faceplates"]);
+    let parent = unique(refs.iter().filter(|entry| entry["path"] == parent_path))?;
+    let link = unique(
+        array(&parent["children"])
+            .iter()
+            .filter(|link| link["itemId"] == id),
+    )?;
+    let path = link["path"].as_str()?;
+    let entry = unique(refs.iter().filter(|e| e["path"] == path))?;
+    let definition = doc.definitions.get(path)?;
+    let token = item["properties"]["ContainedType"].as_str()?;
+    let hash = link["contentHash"].as_str()?;
+    (!token.is_empty()
+        && token == entry["containedType"]
+        && token == link["containedType"]
+        && token == definition["compiledName"]
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && hash.eq_ignore_ascii_case(entry["contentHash"].as_str()?)
+        && ["type", "version"]
+            .iter()
+            .all(|k| entry[*k].is_string() && entry[*k] == link[*k] && entry[*k] == definition[*k]))
+    .then_some(path)
+}
+
+impl Simulation<'_> {
+    pub fn scene(&self, root: &Value, overlays: &Overlays) -> Result<Scene> {
+        build::build(self, root, overlays)
+    }
+    pub fn render_with(&self, root: &Value, overlays: &Overlays) -> Result<Pixmap> {
+        self.render_scene(&self.scene(root, overlays)?)
+    }
+}
+
+impl Scene {
+    pub(super) fn draw(&self, sim: &Simulation<'_>, canvas: &mut Canvas) -> Result<()> {
+        let mut depth = 0;
+        for hit in &self.items {
+            canvas.consume()?;
+            let frame = &hit.viewport;
+            let root = matches!(hit.role, Role::Screen | Role::Plate);
+            let level = hit.address.route.len();
+            while depth > level || (root && depth == level && level > 0) {
+                canvas.svg.push_str("</svg></g>");
+                depth -= 1;
+            }
+            if root {
+                let (w, h) = (frame.width, frame.height);
+                if level > 0 {
+                    let [a, b, c, d, e, f] = frame.local.matrix();
+                    write!(
+                        canvas.svg,
+                        "<g transform='matrix({a} {b} {c} {d} {e} {f})'><svg width='{w}' height='{h}' overflow='hidden'>"
+                    )?;
+                    depth += 1;
+                }
+                let props = &hit.properties;
+                if !matches!(
+                    display(&props["BackFillPattern"]).as_str(),
+                    "65536" | "Transparent"
+                ) {
+                    let fill = paint(
+                        "fill",
+                        &props["BackColor"],
+                        if hit.role == Role::Screen {
+                            0xffc0c0c0
+                        } else {
+                            0
+                        },
+                    );
+                    write!(canvas.svg, "<rect width='{w}' height='{h}' {fill}/>")?;
+                }
+            } else if hit.role == Role::Paint
+                && let Some(shape) = &hit.shape
+            {
+                canvas.begin_shape(hit.placement, shape)?;
+                let path = hit
+                    .address
+                    .route
+                    .last()
+                    .map(|s| s.target_path.as_str())
+                    .filter(|p| sim.document.definitions.contains_key(*p))
+                    .unwrap_or_default();
+                sim.shape(&mut canvas.svg, &hit.kind, &hit.properties, shape, path)?;
+                canvas.svg.push_str("</g>");
+            }
+        }
+        for _ in 0..depth {
+            canvas.svg.push_str("</svg></g>");
+        }
+        Ok(())
+    }
+}
