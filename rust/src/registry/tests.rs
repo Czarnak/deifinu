@@ -286,7 +286,19 @@ fn desktop_uses_a_dedicated_folder_outside_projects_and_captures() -> Result<()>
     assert!(store.review_capture(&source).is_err());
     assert!(!nested.exists());
     assert!(Registry::open_external(&source).is_err());
-    assert!(Registry::open_external(&root.join("capture/../registry")).is_err());
+    // A canonical path on Windows has a verbatim prefix. PathBuf::join
+    // normalizes parent segments on that prefix before the API sees them.
+    let mut raw = source.clone().into_os_string();
+    raw.push(std::path::MAIN_SEPARATOR_STR);
+    raw.push("..");
+    raw.push(std::path::MAIN_SEPARATOR_STR);
+    raw.push("registry");
+    for path in [Path::new(&raw), Path::new("capture/../registry")] {
+        let error = Registry::open_external(path)
+            .err()
+            .context("Accepted parent traversal")?;
+        assert!(error.to_string().contains("parent traversal"), "{error:#}");
+    }
     let project = root.join("Panel.deifinu");
     fs::create_dir(&project)?;
     fs::write(project.join("bundle.json"), "{}")?;
