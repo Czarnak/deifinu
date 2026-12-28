@@ -26,7 +26,13 @@ The [Rust workspace](../rust/README.md) adds two entry points to the same librar
 and automation output. Both use the following modules.
 
 - `vci`, `projection` and `registry` turn retained SIMATIC SD sources and selected
-  faceplate definitions into portable bundles. `rdf` handles compiled graphics probes.
+  faceplate definitions into portable bundles. The native [RDF reader](../rust/src/rdf/compiled.rs)
+  pairs a single-device folder export with an explicitly confirmed compile.
+  It fingerprints the inputs and rechecks them before publication. List aliases
+  respect excluded graphics. Nested faceplates use exact versioned names and
+  registry pins. Decoded packages pass through the same review and registry
+  lock as directory captures. A review binds the inputs, selection, destination
+  and registry revision. Native live captures remain VCI-only.
 - `bundle` validates the portable files against the repository schemas. `render` evaluates
   supported bindings and draws both the desktop preview and CLI PNGs.
 - `editor` and `batch` manage source versions, diagnostics, baseline comparisons, recoverable

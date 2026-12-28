@@ -1,4 +1,4 @@
-//! Review decoded captures, choose a preferred variant, and copy a resolved
+//! Review faceplate captures, choose a preferred variant, and copy a resolved
 //! definition into an editable project. Each write has a separate review.
 use super::*;
 use anyhow::ensure;
@@ -177,9 +177,15 @@ impl Manager {
             Action::Change => self.clear(true),
             Action::Back => self.review = None,
             Action::Inspect => {
-                let review = self
-                    .registry()?
-                    .review_capture(Path::new(self.capture.trim()))?;
+                let folder = Path::new(self.capture.trim());
+                let review = if folder
+                    .file_name()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("Saved"))
+                {
+                    self.registry()?.review_saved(folder, &[])?
+                } else {
+                    self.registry()?.review_capture(folder)?
+                };
                 self.review = Some(Review::Capture(review));
             }
             Action::Prefer => {
@@ -422,9 +428,9 @@ impl Manager {
             });
         }
         ui.separator();
-        section(ui, "Decoded capture");
-        ui.small("Select the folder containing type folders with versioned JSON and graphics.");
-        choose_folder(ui, &mut self.capture, "Choose a decoded capture");
+        section(ui, "Faceplate capture");
+        ui.small("Choose a compiled I/<id>/Saved folder or a decoded capture with versioned JSON and graphics.");
+        choose_folder(ui, &mut self.capture, "Choose a capture or Saved folder");
         if primary(ui, "Review capture") {
             action = Some(Action::Inspect);
         }
@@ -458,7 +464,7 @@ impl Review {
         egui::ScrollArea::vertical().id_salt("review").max_height((ui.ctx().content_rect().height()-264.).max(120.)).show(ui,|ui|{
             match self {
                 Review::Capture(review)=>{
-                    section(ui,"Review decoded capture");
+                    section(ui,"Review faceplate capture");
                     ui.label(review.source().display().to_string());
                     let count=review.candidates().iter().filter(|e|e["existing"]==false).count();
                     ui.label(format!("{count} new definitions  ·  {} issues",review.diagnostics().len()));

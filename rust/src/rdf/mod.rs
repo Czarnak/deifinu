@@ -1,7 +1,14 @@
-//! Read-only inspection of a single Saved compile. No VCI pairing, list
-//! projection, script execution or faceplate registration takes place here.
+//! Bounded inspection of one Saved compile. The probe reads graphics only.
+//! Pairing reuses the same validation against a wider immutable snapshot.
 mod catalog;
+mod compiled;
+mod dependencies;
+pub use compiled::Saved;
+pub(crate) use compiled::Stamp;
+pub use dependencies::Incomplete;
 mod identity;
+mod lists;
+mod plates;
 #[cfg(test)]
 mod tests;
 
@@ -19,6 +26,34 @@ const IDENTIFICATION: &str = "general/ChromIdentification.rdf";
 const STAMP: &str = "config/CompileTimestamp.txt";
 const MAIN: &str = "general/main.rdf";
 const MANIFEST: &str = "DownloadTask.xml";
+const UNREADABLE_GRAPHICS: &str =
+    "A compiled image library could not be read. Project graphics are unavailable.";
+
+// The viewer limits each generated JSON file to 16 MiB. Count the escaped
+// representation while writing so a short RDF reference cannot cause a large
+// temporary allocation before the bundle validator runs.
+struct JsonLimit<W>(usize, W);
+
+impl<W: std::io::Write> std::io::Write for JsonLimit<W> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(data.len())
+            .ok_or_else(|| std::io::Error::other("JSON exceeds 16 MiB"))?;
+        self.1.write_all(data)?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.1.flush()
+    }
+}
+
+fn json_bytes(value: &serde_json::Value) -> Result<Vec<u8>> {
+    let mut bytes = vec![];
+    serde_json::to_writer(JsonLimit(16 * MIB, &mut bytes), value)?;
+    Ok(bytes)
+}
 
 #[derive(Debug)]
 pub struct Probe {
@@ -38,6 +73,10 @@ fn check(start: Instant) -> Result<()> {
 }
 
 pub fn probe(saved: &Path) -> Result<Probe> {
+    Ok(read(saved, false)?.report)
+}
+
+fn read(saved: &Path, full: bool) -> Result<Saved> {
     let start = Instant::now();
     let saved = std::path::absolute(saved)?;
     let parent = saved.parent().context("Expected I/<device>/Saved.")?;
@@ -58,15 +97,15 @@ pub fn probe(saved: &Path) -> Result<Probe> {
         "Choose a compiled HMI device's I/<device>/Saved folder."
     );
 
-    let files = snapshot(&saved, start)?;
-    let identity = identity::identify(&files[IDENTIFICATION], start)?;
+    let files = snapshot(&saved, start, full)?;
+    let mut identity = identity::identify(&files[IDENTIFICATION], start)?;
     let software = files
         .get(MANIFEST)
         .map(|data| identity::manifest(data))
         .transpose()?
         .flatten();
     if let Some(main) = files.get(MAIN) {
-        identity::verify_main(main, software.as_deref(), start)?;
+        identity.system = identity::verify_main(main, software.as_deref(), start)?;
     }
     let compiled_at = files.get(STAMP).and_then(|data| {
         let text = std::str::from_utf8(data)
@@ -89,22 +128,18 @@ pub fn probe(saved: &Path) -> Result<Probe> {
         skipped: 0,
         warnings: vec![],
     };
-    inspect_images(&files, &identity, start, &mut report)?;
-    // Re-enumerate the exact inputs used for this probe, including absent optional
-    // metadata. A changed input invalidates all counts.
-    let hashes = |files: BTreeMap<String, Vec<u8>>| {
-        files
-            .into_iter()
-            .map(|(name, data)| (name, Sha256::digest(data)))
-            .collect::<BTreeMap<_, _>>()
-    };
-    let before = hashes(files);
-    ensure!(
-        before == hashes(snapshot(&saved, start)?),
-        "The selected compile changed during inspection."
-    );
-    check(start)?;
-    Ok(report)
+    let mut images = BTreeMap::new();
+    inspect_images(&files, &identity, start, &mut report, &mut images, full)?;
+    let stamp = Stamp::new(saved.canonicalize()?, &files);
+    stamp.verify(start, full)?;
+    Ok(Saved {
+        stamp,
+        report,
+        identity,
+        software,
+        files,
+        images,
+    })
 }
 
 fn unlinked(path: &Path) -> Result<()> {
@@ -123,7 +158,7 @@ fn unlinked(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn snapshot(saved: &Path, start: Instant) -> Result<BTreeMap<String, Vec<u8>>> {
+fn snapshot(saved: &Path, start: Instant, full: bool) -> Result<BTreeMap<String, Vec<u8>>> {
     unlinked(saved)?;
     let mut paths = vec![PathBuf::from(IDENTIFICATION)];
     for optional in [MANIFEST, STAMP, MAIN] {
@@ -147,6 +182,32 @@ fn snapshot(saved: &Path, start: Instant) -> Result<BTreeMap<String, Vec<u8>>> {
             }
         }
     }
+    if full {
+        for folder in ["general", "graphics", "faceplates"] {
+            let root = saved.join(folder);
+            if !root.try_exists()? {
+                continue;
+            }
+            unlinked(&root)?;
+            for entry in fs::read_dir(root)? {
+                check(start)?;
+                let name = entry?.file_name();
+                let lower = name.to_string_lossy().to_ascii_lowercase();
+                let include = match folder {
+                    "general" => {
+                        lower == "textlistlibrary.rdf" || lower.starts_with("textlibrary_")
+                    }
+                    "graphics" => lower == "graphiclistlibrary.rdf",
+                    _ => lower.starts_with("faceplate_"),
+                };
+                if include && lower.ends_with(".rdf") {
+                    ensure!(paths.len() < 8192, "Too many compiled resource files.");
+                    paths.push(PathBuf::from(folder).join(name));
+                }
+            }
+        }
+    }
+    let mut names = HashSet::new();
     let mut files = BTreeMap::new();
     let mut remaining = 128 * MIB;
     for relative in paths {
@@ -156,6 +217,10 @@ fn snapshot(saved: &Path, start: Instant) -> Result<BTreeMap<String, Vec<u8>>> {
             .to_str()
             .context("Invalid RDF file name.")?
             .replace(std::path::MAIN_SEPARATOR, "/");
+        ensure!(
+            names.insert(key.to_ascii_lowercase()),
+            "Duplicate compiled resource path {key}"
+        );
         let limit = match key.as_str() {
             MANIFEST | MAIN => 2 * MIB,
             STAMP => 128,
@@ -192,17 +257,26 @@ fn snapshot(saved: &Path, start: Instant) -> Result<BTreeMap<String, Vec<u8>>> {
     Ok(files)
 }
 
+fn image_catalog(data: &[u8], start: Instant) -> Result<(u32, catalog::Record<'_>)> {
+    let roots = catalog::roots(data, false, start)?;
+    ensure!(roots.len() == 1, "Unexpected image library layout.");
+    Ok((roots[0].instance, roots[0].images()?))
+}
+
 fn inspect_images(
     files: &BTreeMap<String, Vec<u8>>,
     identity: &identity::Identity,
     start: Instant,
     report: &mut Probe,
+    collected: &mut BTreeMap<u32, compiled::Image>,
+    full: bool,
 ) -> Result<()> {
     let mut locales = HashSet::new();
     let mut neutral = HashSet::new();
     let mut localized = HashSet::new();
     let mut valid = HashSet::new();
     let mut expanded = 128 * MIB;
+    let mut unavailable = false;
     for (name, data) in files {
         let lower = name.to_ascii_lowercase();
         let Some(locale) = lower
@@ -222,12 +296,23 @@ fn inspect_images(
             locale > 0 && locale <= i32::MAX as u32 && locales.insert(locale),
             "Invalid or duplicate image library locale."
         );
-        let roots = catalog::roots(data, false, start)?;
+        // An unrelated unreadable library must not block a text-only export.
+        // Discard the whole image set, since a damaged locale may shadow any
+        // neutral entry. The graphics probe, identity and budget checks stay
+        // strict. Pairing separately checks the selection's dependencies.
+        let (collection, catalog) = match image_catalog(data, start) {
+            Ok(page) => page,
+            Err(_) if full => {
+                check(start)?;
+                unavailable = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         ensure!(
-            roots.len() == 1 && Some(roots[0].instance) == identity.collection,
+            Some(collection) == identity.collection,
             "Unexpected image library or graphic collection."
         );
-        let catalog = roots[0].images()?;
         ensure!(
             catalog.instance == locale,
             "The image library locale does not match the file name."
@@ -266,9 +351,20 @@ fn inspect_images(
                         "PNG data exceeds the cumulative limit."
                     );
                     expanded -= png.len();
-                    valid_png(png)
+                    let ok = valid_png(png);
+                    if ok && full {
+                        collected.insert(id, compiled::Image::png(png));
+                    }
+                    ok
                 }
-                (6, Some(svg)) => valid_svg(svg, &mut expanded)?,
+                (6, Some(svg)) => {
+                    let decoded = decoded_svg(svg, &mut expanded)?;
+                    let ok = decoded.is_some();
+                    if full && let Some(data) = decoded {
+                        collected.insert(id, compiled::Image::svg(data));
+                    }
+                    ok
+                }
                 _ => false,
             };
             if accepted {
@@ -280,6 +376,12 @@ fn inspect_images(
             }
         }
         images.end()?;
+    }
+    if unavailable {
+        collected.clear();
+        report.skipped = neutral.len();
+        report.warnings.push(UNREADABLE_GRAPHICS.into());
+        return Ok(());
     }
     if !localized.is_empty() {
         report.warnings.push(format!(
@@ -306,17 +408,19 @@ fn inspect_images(
     for name in identity.names.values() {
         *names.entry(name).or_insert(0) += 1;
     }
+    let unique_name = |id: &u32| {
+        identity
+            .names
+            .get(id)
+            .filter(|name| !name.trim().is_empty() && names[*name] == 1)
+            .cloned()
+    };
     let mut keys = HashMap::new();
     for id in valid {
         if localized.contains(&id) {
             continue;
         }
-        let key = identity
-            .names
-            .get(&id)
-            .filter(|name| names[name] == 1)
-            .cloned()
-            .unwrap_or_else(|| format!("graphic-{id}"));
+        let key = unique_name(&id).unwrap_or_else(|| format!("graphic-{id}"));
         *keys.entry(key).or_insert(0) += 1;
     }
     if names.values().any(|count| *count > 1) || keys.values().any(|count| *count > 1) {
@@ -324,6 +428,14 @@ fn inspect_images(
             .warnings
             .push("Conflicting compiled graphic names.".into());
     }
+    collected.retain(|id, image| {
+        if localized.contains(id) {
+            return false;
+        }
+        image.name = unique_name(id);
+        let fallback = format!("graphic-{id}");
+        keys.get(image.name.as_ref().unwrap_or(&fallback)) == Some(&1)
+    });
     report.images = keys.values().filter(|count| **count == 1).count();
     report.skipped = neutral.len() - report.images;
     report.warnings.sort();
@@ -336,8 +448,10 @@ fn valid_png(data: &[u8]) -> bool {
         return false;
     }
     let word = |offset| u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap());
-    matches!(word(16), 1..=0x7fff_ffff)
-        && matches!(word(20), 1..=0x7fff_ffff)
+    // Match the native renderer's decoded-pixel budget.
+    word(16)
+        .checked_mul(word(20))
+        .is_some_and(|pixels| (1..=16_777_216).contains(&pixels))
         && crc32fast::hash(&data[12..29]) == word(29)
         && data[26] == 0
         && data[27] == 0
@@ -348,7 +462,12 @@ fn valid_png(data: &[u8]) -> bool {
         )
 }
 
+#[cfg(test)]
 fn valid_svg(bytes: &[u8], remaining: &mut usize) -> Result<bool> {
+    Ok(decoded_svg(bytes, remaining)?.is_some())
+}
+
+fn decoded_svg(bytes: &[u8], remaining: &mut usize) -> Result<Option<Vec<u8>>> {
     let mut inflated = vec![];
     let data = if bytes.starts_with(&[0x1f, 0x8b]) {
         let max = (*remaining).min(32 * MIB);
@@ -363,7 +482,7 @@ fn valid_svg(bytes: &[u8], remaining: &mut usize) -> Result<bool> {
         );
         *remaining -= inflated.len();
         if result.is_err() || !gzip.into_inner().is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         &inflated[..]
     } else {
@@ -374,18 +493,23 @@ fn valid_svg(bytes: &[u8], remaining: &mut usize) -> Result<bool> {
         *remaining -= bytes.len();
         bytes
     };
+    // Check the renderer's plain SVG limit after decompression. Even a
+    // skipped asset must consume its expansion budget.
+    if data.len() > 4 * MIB {
+        return Ok(None);
+    }
     let Ok(text) = std::str::from_utf8(data) else {
-        return Ok(false);
+        return Ok(None);
     };
     let options = roxmltree::ParsingOptions {
         nodes_limit: 100_000,
         ..Default::default()
     };
-    Ok(
-        roxmltree::Document::parse_with_options(text, options).is_ok_and(|doc| {
+    Ok(roxmltree::Document::parse_with_options(text, options)
+        .is_ok_and(|doc| {
             let root = doc.root_element().tag_name();
             root.name() == "svg"
                 && matches!(root.namespace(), None | Some("http://www.w3.org/2000/svg"))
-        }),
-    )
+        })
+        .then(|| data.to_vec()))
 }

@@ -39,6 +39,9 @@ pub fn validate_path(path: &str) -> Result<()> {
 impl Bundle {
     /// Stage beside the destination, never replacing an existing file or folder.
     pub fn publish(&self, destination: &Path, zip: bool) -> Result<PathBuf> {
+        if let Some(stamp) = &self.compiled {
+            stamp.verify(std::time::Instant::now(), true)?;
+        }
         if zip {
             ensure!(
                 destination
@@ -82,6 +85,7 @@ impl Bundle {
                 writer.finish()?.metadata()?.len() <= (128 * MIB) as u64,
                 "The .deifinu archive file exceeds 128 MiB."
             );
+            self.recheck_pair()?;
             stage.persist_noclobber(&output)?;
         } else {
             let stage = Builder::new().prefix(".deifinu-").tempdir_in(parent)?;
@@ -90,14 +94,28 @@ impl Bundle {
                 fs::create_dir_all(path.parent().unwrap())?;
                 fs::File::create_new(path)?.write_all(data)?;
             }
+            self.recheck_pair()?;
             super::move_directory(stage.path(), &output)?;
             let _ = stage.keep();
         }
         Ok(output)
     }
 
+    fn recheck_pair(&self) -> Result<()> {
+        if let Some(stamp) = &self.compiled {
+            // Staging a large archive can take time. Recheck both inputs
+            // immediately before publication, while the result is private.
+            self.check_workspace(&super::Workspace::read(&self.workspace)?)?;
+            stamp.verify(std::time::Instant::now(), true)?;
+        }
+        Ok(())
+    }
+
     fn check_parent(&self, parent: &Path) -> Result<()> {
         let resolved = parent.canonicalize()?;
+        if let Some(stamp) = &self.compiled {
+            stamp.check_destination(&resolved)?;
+        }
         ensure!(
             !resolved.starts_with(&self.workspace),
             "Choose a bundle destination outside the VCI workspace."
@@ -105,7 +123,7 @@ impl Bundle {
         Ok(())
     }
 
-    pub(super) fn check_entries(&self) -> Result<()> {
+    pub(crate) fn check_entries(&self) -> Result<()> {
         ensure!(
             self.files.len() <= MAX_FILES,
             "The .deifinu archive cannot contain more than 8,192 entries."

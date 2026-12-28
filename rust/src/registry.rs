@@ -383,6 +383,20 @@ impl vci::Registry for Registry {
         })
     }
 
+    fn pins(&self) -> BTreeMap<String, Option<String>> {
+        let mut pins = BTreeMap::new();
+        for (hash, entry) in &self.entries {
+            let token = entry.metadata["containedType"].as_str().unwrap();
+            pins.entry(token.to_owned())
+                .and_modify(|slot| *slot = None)
+                .or_insert_with(|| Some(hash.clone()));
+        }
+        for (token, hash) in &self.index.choices {
+            pins.insert(token.clone(), Some(hash.clone()));
+        }
+        pins
+    }
+
     fn versions(&self, type_name: &str) -> Vec<String> {
         self.entries
             .values()

@@ -21,6 +21,15 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
+    pub fn remaining(&self) -> usize {
+        self.remaining.len()
+    }
+    pub fn slice(&mut self, n: usize) -> Result<Self> {
+        Ok(Self {
+            remaining: self.read(n)?,
+            start: self.start,
+        })
+    }
     pub fn byte(&mut self) -> Result<u8> {
         Ok(self.read(1)?[0])
     }
@@ -106,19 +115,26 @@ impl<'a> Record<'a> {
             start: self.start,
         }
     }
-    pub fn images(&self) -> Result<Record<'a>> {
+    pub fn children(&self) -> Result<Vec<Record<'a>>> {
         ensure!(
-            self.kind == 512 && self.layout >> 16 == 0x0101,
-            "Unsupported graphics library catalog."
+            self.layout >> 16 == 0x0101,
+            "Expected a catalog with children."
         );
-        let mut records = directory(
+        directory(
             self.file,
             self.offset + 16,
             self.end,
             self.offset + (self.layout & 0xffff) as usize,
             false,
             self.start,
-        )?;
+        )
+    }
+    pub fn images(&self) -> Result<Record<'a>> {
+        ensure!(
+            self.kind == 512 && self.layout >> 16 == 0x0101,
+            "Unsupported graphics library catalog."
+        );
+        let mut records = self.children()?;
         ensure!(
             records.len() == 1 && records[0].kind == 517 && records[0].layout == 0x03180014,
             "Unsupported image catalog."

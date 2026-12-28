@@ -12,11 +12,15 @@ pub struct CaptureReview {
     registry: PathBuf,
     source: PathBuf,
     digest: [u8; 32],
+    saved_types: Option<Vec<String>>,
     candidates: Vec<Value>,
     diagnostics: Vec<Value>,
 }
 
 impl CaptureReview {
+    pub fn token(&self) -> String {
+        self.digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
     pub fn source(&self) -> &Path {
         &self.source
     }
@@ -137,22 +141,47 @@ impl Registry {
     }
 
     pub fn review_capture(&self, source: &Path) -> Result<CaptureReview> {
-        self.inspect(source).map(|(review, _)| review)
+        self.inspect(source, None).map(|(review, _)| review)
     }
 
-    fn inspect(&self, source: &Path) -> Result<(CaptureReview, Vec<Entry>)> {
+    pub fn review_saved(&self, source: &Path, types: &[String]) -> Result<CaptureReview> {
+        self.inspect(source, Some(types)).map(|(review, _)| review)
+    }
+
+    fn inspect(
+        &self,
+        source: &Path,
+        types: Option<&[String]>,
+    ) -> Result<(CaptureReview, Vec<Entry>)> {
         let source = folder(source)?;
         ensure!(
             !overlaps(&self.root, &source),
             "The registry and capture must use separate folders."
         );
-        let (entries, diagnostics) = package::capture(&source)?;
+        let mut digest = Sha256::new();
+        let (entries, diagnostics) = if let Some(types) = types {
+            let saved = crate::rdf::Saved::open(&source)?;
+            let ancestor = self
+                .root
+                .ancestors()
+                .find(|p| p.is_dir())
+                .context("Missing registry parent")?;
+            saved
+                .snapshot()
+                .check_destination(&ancestor.canonicalize()?)?;
+            canonical::block(&mut digest, saved.snapshot().id.as_bytes());
+            canonical::block(&mut digest, &serde_json::to_vec(types)?);
+            canonical::block(&mut digest, source.as_os_str().as_encoded_bytes());
+            canonical::block(&mut digest, self.root.as_os_str().as_encoded_bytes());
+            package::from_saved(&saved, types)?
+        } else {
+            package::capture(&source)?
+        };
         let mut tokens: BTreeSet<_> = self
             .entries
             .values()
             .map(|e| e.metadata["containedType"].as_str().unwrap())
             .collect();
-        let mut digest = Sha256::new();
         canonical::block(&mut digest, &serde_json::to_vec(&self.index)?);
         canonical::block(&mut digest, &serde_json::to_vec(&diagnostics)?);
         let mut candidates = Vec::new();
@@ -191,6 +220,7 @@ impl Registry {
                 registry: self.root.clone(),
                 source,
                 digest: digest.finalize().into(),
+                saved_types: types.map(<[String]>::to_vec),
                 candidates,
                 diagnostics,
             },
@@ -208,7 +238,7 @@ impl Registry {
             "No new definitions to add."
         );
         let (_lock, mut current) = self.locked_snapshot()?;
-        let (fresh, entries) = current.inspect(&review.source)?;
+        let (fresh, entries) = current.inspect(&review.source, review.saved_types.as_deref())?;
         ensure!(
             review.digest == fresh.digest,
             "The capture or registry changed. Review the capture again."

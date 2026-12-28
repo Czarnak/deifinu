@@ -430,6 +430,38 @@ and 2 for invalid arguments. Run a subcommand with `--help` for the supported fl
 Additional commands cover standalone screen edits, item descriptions, faceplate
 registries, compiled graphics inspection and offline screen comparisons.
 
+## Include compiled resources from an offline export
+
+Select the screens for one device in a folder-backed **VCI workspace**.
+Expand **Include Saved resources** and choose the matching `I/<id>/Saved`
+folder. Check the path, device, compile time and warnings. Confirm the pair
+only if you know the sources belong together. Shared screen names do not
+establish freshness. Use **Clear** to build from VCI alone.
+
+```sh
+deifinu-cli vci bundle Export Example.deifinu --zip --compiled Project/IM/HMI/I/1/Saved --confirm-unverified-compiled
+```
+
+A successful export may include neutral PNG and SVG graphics, localized text
+and graphic lists, and decoded faceplates. Review warnings about unsupported
+definitions. Missing required graphic or list bindings block publication.
+Select a new destination outside both inputs. If the compile changes, inspect
+the folder again. This path is unavailable during a live memory capture.
+
+To retain definitions, open **Project → Faceplate registry…**. Choose a
+dedicated registry outside the compiled project, then review the Saved folder.
+Review dependencies, differences and any skipped definitions before adding
+entries. The CLI exposes the same separate review and registration steps.
+
+```sh
+deifinu-cli faceplates inspect Library Project/IM/HMI/I/1/Saved --type Outer_V_1_0
+deifinu-cli faceplates register Library Project/IM/HMI/I/1/Saved --type Outer_V_1_0 --review TOKEN
+```
+
+Replace `TOKEN` with the value from inspection. Omit `--type` on both commands
+to review all types. A new compile, type selection, destination or registry
+revision requires another review. The exported bundle remains self-contained.
+
 ## Compare a project with an exported device
 
 Open a saved editable project. Open **VCI workspace** and select a fresh export
@@ -524,7 +556,7 @@ with a disposable project.
   during the current turn.
   Use the web editor for full JavaScript language service features. Server operations
   cannot run in the simulator.
-- Use the existing Windows app for paired Saved resources and direct,
+- Use the existing Windows app for live Saved pairing and direct,
   human-approved TIA imports. The Rust preview is read-only toward Portal.
 - The standalone browser viewer still uses React. Automatic updates and
   signed Windows release packaging remain with the existing app.
