@@ -140,7 +140,13 @@ place an object. Apply each change to see the updated preview.
 Shift-click objects on the canvas or in **Objects** to select several. **Arrange**
 aligns them to the first object or groups adjacent objects. Use **Layers** to
 move them to a different layer. **Selection → Duplicate series…** previews
-numbered copies and tag changes. Select an object to use **Edit properties**,
+numbered copies and tag changes. **Shared properties** applies a common value
+to several selected objects. Edit coordinates in the point table for lines,
+polylines and polygons. Add or remove points on supported paths.
+**Tag and list bindings** offers supported bits, color ranges and resource lists.
+In **Global scripts**, review module and function renames or delete a local
+module after applying or discarding open script drafts.
+ Select an object to use **Edit properties**,
 **Text and fonts**, **Events** or **Bind tag** where supported.
 For a faceplate input, select its container on the owning screen, expand
 **Edit interface**, choose a supported member and select **Review assignment…**.
@@ -181,7 +187,10 @@ there is no pending draft. The native preview cannot import changes into TIA Por
 If another tool changed a different file while the draft is open, use
 **Save project… → Check external changes…**. Review the files and choose
 **Reapply draft** if available. Inspect the new preview before saving. Overlapping
-edits stay blocked. Reapplying clears redo history.
+edits can be reviewed using **Review overlaps…** or **Disk…**. Where individual
+objects can be identified, choose **Keep my edit** or **Keep disk version**,
+then **Apply choices**. Review the draft before saving. Unsupported conflicts
+stay blocked. Reapplying clears redo history.
 
 **Close and keep draft** stores applied edits for review when you next open the
 same folder. Keep `.editor/native-draft.json` private. If saved files changed,

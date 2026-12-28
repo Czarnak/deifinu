@@ -17,6 +17,7 @@ struct Actions {
     tag: Option<String>,
     details: Option<(String, String)>,
     edit: Option<Value>,
+    operations: Vec<Value>,
     write: Option<(String, Value)>,
     event: Option<(String, Vec<Value>)>,
 }
@@ -192,6 +193,9 @@ impl Desk {
 
     pub fn inspector(&mut self, ui: &mut egui::Ui) {
         section(ui, "Inspector");
+        // Panel inputs belong to the current source selection. A selection
+        // change, undo or newly projected project clears them in Arrange.
+        let mut panel = self.arrange.panel.take();
         let Some(s) = Inspection::from(self) else {
             ui.label("Select a screen or object to inspect it.");
             return;
@@ -225,6 +229,29 @@ impl Desk {
                 if s.editable(self)
                     && let Owner::Screen(_, screen) = s.owner
                 {
+                    let indices = self.arranged_indices();
+                    if (indices.len() > 1
+                        || matches!(
+                            text(&s.node["objectType"]),
+                            "HmiPolygon" | "HmiPolyline" | "HmiLine"
+                        ))
+                        && let items = arrange::selected(screen, &indices)
+                        && !items.is_empty()
+                    {
+                        let fields = panel.get_or_insert_with(|| {
+                            Box::new(properties::Panel::new(
+                                &self.doc,
+                                screen,
+                                &items,
+                                &self.language,
+                            ))
+                        });
+                        actions.operations = fields.show(ui, &self.doc, &items);
+                    }
+                    if indices.len() > 1 {
+                        ui.separator();
+                        section(ui, &format!("{} only", text(&s.node["name"])));
+                    }
                     actions.edit = object_actions(ui, s.node, &s.props, &self.language);
                     if let Some(op) =
                         properties::show(ui, &self.doc, screen, s.node, &self.language)
@@ -258,6 +285,7 @@ impl Desk {
                 details::source(ui, self, &s, &mut actions);
             });
         let address = s.address;
+        self.arrange.panel = panel;
         if let Some(select) = actions.select {
             self.select_address(select);
         }
@@ -281,7 +309,9 @@ impl Desk {
         if let Some((event, args)) = actions.event {
             self.fire_at(&address, &event, args);
         }
-        if let Some(op) = actions.edit {
+        if !actions.operations.is_empty() {
+            self.edit_operations(actions.operations);
+        } else if let Some(op) = actions.edit {
             self.edit_screen(op);
         }
     }

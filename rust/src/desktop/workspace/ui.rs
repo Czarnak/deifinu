@@ -252,6 +252,7 @@ impl Desk {
         let result = match response.inner {
             Some(Choice::Cancel) => return,
             Some(Choice::Save) => self.publish(Changes::new(), None),
+            Some(Choice::CompareObjects) => self.review_disk(),
             Some(Choice::CheckDisk) => self.review_external_edits(),
             Some(Choice::Refresh) => {
                 let Dialog::Refresh(review) = &dialog else {
@@ -368,6 +369,8 @@ impl Desk {
                 Dialog::Refresh(review) => {
                     if review.can_replay() {
                         select("Reapply draft", Choice::Refresh, true);
+                    } else if self.script_drafts.is_empty() {
+                        select("Review overlaps…", Choice::CompareObjects, true);
                     }
                     select("Back to review", Choice::Open(Dialog::Save), false);
                     select("Cancel", Choice::Cancel, false);
@@ -407,6 +410,7 @@ impl Desk {
 
 enum Choice {
     CheckDisk,
+    CompareObjects,
     Refresh,
     Save,
     Cancel,

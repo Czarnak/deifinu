@@ -67,6 +67,9 @@ pub fn form(
             | "bindTag"
             | "createGlobalScript"
             | "setGlobalScript"
+            | "renameGlobalFunction"
+            | "renameGlobalScript"
+            | "deleteGlobalScript"
     ) {
         let screen = doc
             .screens

@@ -121,6 +121,11 @@ impl Project {
         self.write_recovery(Some(expected), Some(replacement), true)
     }
 
+    /// Drop only the exact recovery record reviewed against this saved revision.
+    pub fn clear_reviewed_recovery(&self, expected: &[u8]) -> Result<()> {
+        self.write_recovery(Some(expected), None, true)
+    }
+
     fn write_recovery(
         &self,
         expected: Option<&[u8]>,

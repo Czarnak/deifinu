@@ -7,10 +7,12 @@ mod api;
 mod assist;
 #[cfg(test)]
 mod assist_tests;
+mod bindings;
 mod completion;
 mod diagnostics;
 mod facts;
 mod lexical;
+mod modules;
 mod navigation;
 mod syntax;
 
@@ -225,38 +227,8 @@ pub(super) fn object_actions(
             });
         }
 
-        let keys = array(&info["properties"])
-            .iter()
-            .filter_map(|p| {
-                let [Value::String(key)] = array(&p["vciPath"]) else {
-                    return None;
-                };
-                let key = key.as_str();
-                let permitted = matches!(
-                    (kind, key),
-                    ("HmiIOField" | "HmiSymbolicIOField", "ProcessValue")
-                        | ("HmiToggleSwitch", "IsAlternateState")
-                ) || matches!(key, "Visible" | "Enabled") && p["kind"] == "boolean";
-                let existing = dynamic(item, key);
-                let editable = existing.map_or(permitted, |d| {
-                    d["ObjectType"] == "HmiTagDynamic" && d["Tag"].is_string()
-                });
-                editable.then_some(key)
-            })
-            .collect::<Vec<_>>();
-        if !keys.is_empty() {
-            ui.menu_button("Bind tag", |ui| {
-                for key in keys {
-                    let label = dynamic(item, key).map_or_else(
-                        || format!("{key}…"),
-                        |d| format!("{key} · {}…", text(&d["Tag"])),
-                    );
-                    if ui.button(label).clicked() {
-                        op = Some(binding_op(item, key));
-                        ui.close();
-                    }
-                }
-            });
+        if let Some(binding) = bindings::menu(ui, item, info) {
+            op = Some(binding);
         }
     });
     op
@@ -304,6 +276,8 @@ pub(super) fn global_actions(
     ui: &mut egui::Ui,
     doc: &Document,
     screen: Option<&Value>,
+    project: &Project,
+    no_drafts: bool,
 ) -> Option<Value> {
     let mut op = None;
     ui.menu_button("Global scripts", |ui| {
@@ -311,19 +285,9 @@ pub(super) fn global_actions(
             op = Some(new_global(screen));
             ui.close();
         }
-        egui::ScrollArea::vertical()
-            .max_height(280.)
-            .show(ui, |ui| {
-                for (path, source) in globals(doc) {
-                    let name = path
-                        .trim_start_matches("source/")
-                        .trim_end_matches(".hmi.yml");
-                    if ui.button(name).clicked() {
-                        op = Some(json!({"op":"setGlobalScript","path":path,"source":source}));
-                        ui.close();
-                    }
-                }
-            });
+        if let Some(action) = modules::menu(ui, doc, project, no_drafts) {
+            op = Some(action);
+        }
     });
     op
 }
@@ -377,54 +341,6 @@ fn tag_value(ui: &mut egui::Ui, value: &mut Value) {
             }
         }
         _ => {}
-    }
-}
-
-fn binding_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document) {
-    section(ui, "Tag binding");
-    if op["op"] == "bindTag" {
-        ui.label("Keep the existing converter and direction.");
-        tag_input(ui, &mut op["tag"], doc);
-        return;
-    }
-    let boolean = matches!(text(&op["property"]), "Visible" | "Enabled");
-    let binding = &mut op["binding"];
-    if !matches!(text(&binding["kind"]), "tag" | "bit") {
-        ui.label("Edit this binding in the advanced batch.");
-        return;
-    }
-    tag_input(ui, &mut binding["tag"], doc);
-    if boolean {
-        ui.horizontal(|ui|{
-            let bit = binding["kind"]=="bit";
-            if ui.selectable_label(!bit,"Direct").clicked() && bit {
-                *binding = json!({"kind":"tag","tag":binding["tag"]});
-            }
-            if ui.selectable_label(bit,"Single bit").clicked() && !bit {
-                *binding = json!({"kind":"bit","tag":binding["tag"],"bit":0,"on":true,"off":false,"fallback":false});
-            }
-        });
-        if binding["kind"] == "bit" {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Bit");
-                let mut bit = binding["bit"].as_u64().unwrap_or_default();
-                if ui
-                    .add(egui::DragValue::new(&mut bit).range(0..=63))
-                    .changed()
-                {
-                    binding["bit"] = json!(bit);
-                }
-                for (field, label) in [
-                    ("off", "When clear"),
-                    ("on", "When set"),
-                    ("fallback", "Fallback"),
-                ] {
-                    if let Value::Bool(v) = &mut binding[field] {
-                        ui.checkbox(v, label);
-                    }
-                }
-            });
-        }
     }
 }
 
@@ -678,7 +594,10 @@ pub(super) fn fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: 
                 Scope::property_script(screen, &item, &property),
             );
         }
-        "bindTag" | "setItemBinding" => binding_fields(ui, op, doc),
+        "bindTag" | "setItemBinding" => bindings::fields(ui, op, doc, screen),
+        "renameGlobalFunction" | "renameGlobalScript" | "deleteGlobalScript" => {
+            modules::fields(ui, op, doc)
+        }
         "createGlobalScript" | "setGlobalScript" => {
             section(ui, "Global script");
             if op["op"] == "createGlobalScript" {

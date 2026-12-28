@@ -19,6 +19,7 @@ pub(super) struct Arrange {
     pub snapping: bool,
     pub step: i32,
     pub points: bool,
+    pub panel: Option<Box<properties::Panel>>,
 }
 
 impl Default for Arrange {
@@ -30,6 +31,7 @@ impl Default for Arrange {
             snapping: true,
             step: 10,
             points: false,
+            panel: None,
         }
     }
 }
@@ -38,6 +40,7 @@ impl Arrange {
     pub fn clear_selection(&mut self) {
         self.additional.clear();
         self.points = false;
+        self.panel = None;
     }
 
     pub fn additional(&self) -> &[usize] {
@@ -47,6 +50,7 @@ impl Arrange {
     pub fn set_additional(&mut self, indexes: Vec<usize>) {
         self.additional = indexes;
         self.points = false;
+        self.panel = None;
     }
 
     pub fn contains(&self, index: usize) -> bool {
@@ -99,6 +103,7 @@ impl Desk {
             return;
         };
         self.arrange.points = false;
+        self.arrange.panel = None;
         if self.selected == Some(i) {
             self.selected =
                 (!self.arrange.additional.is_empty()).then(|| self.arrange.additional.remove(0));

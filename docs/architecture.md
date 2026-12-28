@@ -105,7 +105,12 @@ document, including applied draft changes. The [external change review](../rust/
 compares the open draft's saved file versions with disk. It replays checked
 operations on the reviewed revision only. Every intermediate write must avoid
 external changes and final pending bytes must match the original draft exactly.
-The journal lock protects both the saved revision and recovery copy comparison.
+For supported overlapping screen edits, the [object comparison](../rust/src/desktop/disk/objects.rs)
+checks the saved hash against the earliest undo bytes and compares ordered
+layers, types, names and siblings. It replays checked batches and verifies
+the entire resulting document against the chosen object versions before
+updating recovery. The journal lock protects both the saved revision and
+recovery copy comparison.
 
 The [disk review](../rust/src/desktop/disk.rs) uses metadata hints to prompt
 for a version check. It requires a reviewed choice to drop conflicting batches.

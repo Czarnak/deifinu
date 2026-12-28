@@ -286,6 +286,18 @@ fn destination(request: &Value) -> String {
 }
 
 impl Drafts {
+    pub(super) fn guard_module_actions(&self, request: &Value) -> Result<()> {
+        ensure!(
+            self.is_empty()
+                || !array(&request["operations"]).iter().any(|op| matches!(
+                    text(&op["op"]),
+                    "renameGlobalFunction" | "renameGlobalScript" | "deleteGlobalScript"
+                )),
+            "Apply or discard script drafts before renaming or deleting scripts or functions."
+        );
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -625,6 +637,46 @@ mod tests {
     }
 
     #[test]
+    fn global_actions_open_a_review_without_writing_the_project() -> Result<()> {
+        let (_dir, root, mut desk) = setup()?;
+        let project = desk.project.as_ref().unwrap();
+        let create = json!({"op":"createGlobalScript","name":"Tools","directory":"source/Scripts","source":"export function f() {}"});
+        let plan = batch::apply(project, &json!({"operations":[create]}))?;
+        ensure!(plan.success(), "{:?}", plan.diagnostics);
+        project.save(plan.changes)?;
+        desk.open(&root)?;
+        let revision = desk.project.as_ref().unwrap().revision();
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        for step in [
+            "Project",
+            "Global scripts",
+            "Scripts/Tools",
+            "Rename function…",
+        ] {
+            button(&ctx, &mut desk, step);
+        }
+        let edit = desk.edit.as_mut().unwrap();
+        let mut input = serde_json::from_str::<Value>(&edit.input)?;
+        assert_eq!(input["operations"][0]["op"], "renameGlobalFunction");
+        assert_eq!(input["operations"][0]["from"], "f");
+        input["operations"][0]["to"] = json!("newName");
+        edit.input = serde_json::to_string_pretty(&input)?;
+        button(&ctx, &mut desk, "Check changes");
+        assert!(
+            desk.edit
+                .as_ref()
+                .unwrap()
+                .preview
+                .as_ref()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(Project::open(&root)?.revision(), revision);
+        Ok(())
+    }
+
+    #[test]
     fn invalid_property_and_duplicate_module_drafts_can_be_reviewed_and_discarded() -> Result<()> {
         let (_dir, root, mut desk) = setup()?;
         let module = json!({"op":"createGlobalScript","name":"Tools","directory":"source/Scripts","source":"export function f() {}"});
@@ -638,6 +690,18 @@ mod tests {
             assert_eq!(plan.success(), desk.script_drafts.count() == 1);
             desk.script_drafts.keep(edit);
         }
+        // A non-script form can also contain advanced batch JSON. A later
+        // operation must not invalidate even an unrelated pending script.
+        for change in [
+            "renameGlobalScript",
+            "renameGlobalFunction",
+            "deleteGlobalScript",
+        ] {
+            let request = json!({"operations":[{"op":"moveItem"},{"op":change}]});
+            assert!(desk.script_drafts.guard_module_actions(&request).is_err());
+        }
+        desk.script_drafts
+            .guard_module_actions(&json!({"operations":[{"op":"moveItem"}]}))?;
         desk.edit_screen(module);
         let edit = desk.edit.take().unwrap();
         assert!(

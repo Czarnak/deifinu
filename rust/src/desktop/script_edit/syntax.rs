@@ -65,17 +65,55 @@ pub(super) fn exports(source: &str) -> BTreeMap<String, String> {
     if root.has_error() {
         return out;
     }
+    // A module may export a locally declared function through an alias, even
+    // above its declaration. Do not follow re-exports into other modules.
+    let mut locals = BTreeMap::new();
+    let mut aliases = Vec::new();
     for node in root.named_children(&mut root.walk()) {
-        if node.kind() == "export_statement"
-            && let Some(decl) = node.child_by_field_name("declaration")
-            && decl.kind() == "function_declaration"
+        let export = node.kind() == "export_statement";
+        if export
+            && (node.child_by_field_name("source").is_some()
+                || node
+                    .children(&mut node.walk())
+                    .any(|n| n.kind() == "default"))
+        {
+            continue;
+        }
+        let decl = if export {
+            for clause in node
+                .named_children(&mut node.walk())
+                .filter(|n| n.kind() == "export_clause")
+            {
+                for specifier in clause.named_children(&mut clause.walk()) {
+                    if let Some(local) = specifier.child_by_field_name("name") {
+                        let alias = specifier.child_by_field_name("alias").unwrap_or(local);
+                        aliases.push((module_name(local, source), module_name(alias, source)));
+                    }
+                }
+            }
+            node.child_by_field_name("declaration")
+        } else {
+            Some(node)
+        };
+        if let Some(decl) = decl
+            && matches!(
+                decl.kind(),
+                "function_declaration" | "generator_function_declaration"
+            )
             && let Some(name) = decl.child_by_field_name("name")
             && let Some(params) = decl.child_by_field_name("parameters")
         {
-            out.insert(
-                module_name(name, source),
-                source[params.byte_range()].into(),
-            );
+            let name = module_name(name, source);
+            let signature = &source[params.byte_range()];
+            locals.insert(name.clone(), signature);
+            if export {
+                out.insert(name, signature.into());
+            }
+        }
+    }
+    for (name, alias) in aliases {
+        if let Some(params) = locals.get(&name) {
+            out.insert(alias, (*params).into());
         }
     }
     out
