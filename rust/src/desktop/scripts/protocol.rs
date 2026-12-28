@@ -60,6 +60,14 @@ pub struct Popup {
     pub name: String,
     pub screen: String,
     pub title: String,
+    #[serde(default)]
+    pub toggle: bool,
+    #[serde(default)]
+    pub left: f32,
+    #[serde(default)]
+    pub top: f32,
+    #[serde(default)]
+    pub hide_close: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

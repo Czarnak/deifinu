@@ -379,8 +379,14 @@
       SetFocusOnElement: path => action("focus", bounded(path, 1024)),
       SetLanguage: code => action("language", integer(code, 0x7fffffff)),
       OpenScreenInPopup(name, screen, toggle, title = "", left, top, hideClose, parent = "") {
-        if (parent !== "") fail("OpenScreenInPopup targeting a parent window");
-        return action("popup", { name: bounded(name, 256), screen: bounded(screen, 1024), title: bounded(title, 1024) });
+        if (parent !== "" && parent !== "/" && parent !== "/Screen") fail("OpenScreenInPopup targeting a parent window");
+        left = left ?? 0;
+        top = top ?? 0;
+        if (!Number.isFinite(left) || !Number.isFinite(top)) fail("invalid popup position");
+        return action("popup", {
+          name: bounded(name, 256), screen: bounded(screen, 1024), title: bounded(title, 1024),
+          toggle: !!toggle, left, top, hide_close: !!hideClose,
+        });
       },
       ClosePopup: path => action("close", bounded(path, 1024)),
       LogOff() {

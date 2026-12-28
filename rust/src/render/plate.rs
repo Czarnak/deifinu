@@ -3,8 +3,7 @@
 //! across a faceplate boundary.
 use super::*;
 use crate::bundle::Document;
-use crate::bundle::integer_value;
-use dynamics::{range, range_value, typed};
+use dynamics::{Kind, sample, typed};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -286,61 +285,182 @@ pub(super) fn scope(
     Some(values)
 }
 
+fn id(raw: &Value) -> Option<u64> {
+    raw.as_u64().or_else(|| {
+        let s = raw.as_str()?;
+        s.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| s.parse::<u64>().ok())?
+    })
+}
+
+// Compiled IDs are local to a definition. Never guess a member of a
+// structured tag or fall back to a device value on a missing local.
+fn local_name(definition: &Value, object: u64) -> Option<&str> {
+    let local = unique(
+        array(&definition["localTags"])
+            .iter()
+            .filter(|v| id(&v["objectId"]) == Some(object)),
+    )?;
+    if local["isArray"] == true
+        || ["member", "members"]
+            .iter()
+            .any(|k| local[*k].is_object() || !array(&local[*k]).is_empty())
+    {
+        return None;
+    }
+    local["name"].as_str()
+}
+
 fn tag_name<'a>(definition: &'a Value, tag: &'a Value) -> Option<&'a str> {
     if let Some(name) = tag["name"].as_str() {
         return Some(name);
     }
-    let id = &tag["idRef"];
-    if display(&id["systemId"]) != "4294967295" || display(&id["elementId"]) != "1" {
+    let reference = tag.get("idRef").unwrap_or(tag);
+    if id(&reference["systemId"])? != u64::from(u32::MAX) || id(&reference["elementId"])? != 1 {
         return None;
     }
-    let object = display(&id["objectId"]).parse::<u64>().ok()?;
-    unique(
-        array(&definition["localTags"])
-            .iter()
-            .filter(|v| v["objectId"] == object),
-    )?["name"]
-        .as_str()
+    local_name(definition, id(&reference["objectId"])?)
 }
 
-pub(super) fn convert<'a>(value: &'a Value, table: &'a Value) -> Option<&'a Value> {
-    if value.is_null() {
-        return None;
-    }
-    if table.is_null() || matches!(text(&table["conditionType"]), "" | "None" | "Undefined") {
-        return Some(value);
-    }
-    let entries = &table["mappingEntry"];
-    let rows = if entries.is_object() {
-        std::slice::from_ref(entries)
-    } else {
-        array(entries)
-    };
-    for row in rows {
-        if match text(&table["conditionType"]) {
-            "Range" => range(
-                range_value(value)?,
-                &row["rangeType"],
-                &row["from"],
-                &row["to"],
-            )?,
-            "SingleBit" => {
-                let bit = u64::try_from(integer_value(&row["relevant"])?).ok()?;
-                let expected = u64::try_from(integer_value(&row["condition"])?).ok()?;
-                if !bit.is_power_of_two() || (expected != 0 && expected != bit) {
-                    return None;
-                }
-                integer_value(value)? as u64 & bit == expected
+fn property_sample(definition: &Value, scope: &PlateValues, name: &str) -> Option<(Value, Kind)> {
+    let v = scope.properties.get(name)?;
+    let kind = unique(
+        array(&definition["interface"])
+            .iter()
+            .filter(|p| p["name"] == name),
+    )
+    .map_or(Kind::Other, |decl| {
+        Kind::of(
+            decl["dataType"]
+                .as_str()
+                .unwrap_or_else(|| text(&decl["typeSpecifier"])),
+        )
+    });
+    sample(v, kind)
+}
+
+fn local_sample(scope: &PlateValues, name: &str) -> Option<(Value, Kind)> {
+    let kind = scope.types.get(name).map_or(Kind::Other, |t| Kind::of(t));
+    sample(scope.tags.get(name)?, kind)
+}
+
+fn presentation_parts(item: &Value, props: &mut Value) {
+    for (kind, key) in [
+        ("HmiFontPart", "Font"),
+        ("HmiContentPart", "Content"),
+        ("HmiPaddingPart", "Padding"),
+    ] {
+        let part = unique(array(&item["parts"]).iter().filter(|p| p["type"] == kind));
+        if let Some(fields) = part.and_then(|p| p["properties"].as_object()) {
+            if props[key].is_null() {
+                props[key] = Value::Object(fields.clone());
+            } else if key == "Content"
+                && props[key].is_object()
+                && props[key]["HorizontalTextAlignment"].is_null()
+                && let Some(v) = fields.get("HorizontalTextAlignment")
+            {
+                props[key]["HorizontalTextAlignment"] = v.clone();
             }
-            _ => return None,
-        } {
-            return row.get("value");
         }
     }
-    table.get("defaultValue")
 }
 
 impl Simulation<'_> {
+    fn plate_sample(
+        &self,
+        definition: &Value,
+        scope: &PlateValues,
+        name: &str,
+    ) -> Option<(Value, Kind)> {
+        if name == "@CurrentLanguage" {
+            return self.language_sample();
+        }
+        let Some(token) = name.strip_prefix('@').and_then(|s| s.strip_suffix(">@")) else {
+            return local_sample(scope, name);
+        };
+        let (kind, address) = token.split_once('<')?;
+        match kind {
+            "p" | "P" => {
+                let (owner, key) = address.split_once('.')?;
+                if owner.is_empty()
+                    || !owner.bytes().all(|c| c.is_ascii_digit())
+                    || key.contains('@')
+                {
+                    return None;
+                }
+                property_sample(definition, scope, key)
+            }
+            "t" | "T" => {
+                let (system, object) = address.split_once("::")?;
+                if ![system, object]
+                    .iter()
+                    .all(|s| s.bytes().all(|c| c.is_ascii_digit()))
+                    || system.parse::<u32>().ok()? != u32::MAX
+                {
+                    return None;
+                }
+                local_sample(scope, local_name(definition, object.parse().ok()?)?)
+            }
+            _ => None,
+        }
+    }
+
+    fn plate_dynamic(
+        &self,
+        definition: &Value,
+        scope: &PlateValues,
+        key: &str,
+        dynamic: &Value,
+    ) -> Option<Value> {
+        let read = |name: &str| self.plate_sample(definition, scope, name);
+        let tag = &dynamic["tagDynamic"];
+        let converter = &dynamic["valueConverter"];
+        let input = match text(&dynamic["dynamicType"]) {
+            "PropertyLinkDynamic" => property_sample(
+                definition,
+                scope,
+                text(&dynamic["propertyLinkDynamic"]["optionalName"]["name"]),
+            ),
+            "TagDynamic" if tag["isDirect"] != false => {
+                tag_name(definition, &tag["tag"]).and_then(|name| local_sample(scope, name))
+            }
+            "ExpressionDynamic" => {
+                if !converter["mappingTable"].is_null() {
+                    return self.expression_table(&converter["mappingTable"], true, &read);
+                }
+                if converter["expression"].is_null() {
+                    return self.converted(&dynamic["expressionDynamic"], true, None, &read);
+                }
+                None
+            }
+            "ResourceListDynamic" => {
+                let data = &dynamic["resourceListDynamic"];
+                let name = tag_name(definition, &data["tag"])?;
+                let (v, _) = local_sample(scope, name)?;
+                return self.resource(key, &data["resourceList"], &v);
+            }
+            "FlashingDynamic" => {
+                let flashing = &dynamic["flashingDynamic"];
+                if !flashing["condition"].is_null()
+                    && !text(&flashing["condition"]).eq_ignore_ascii_case("always")
+                {
+                    return None;
+                }
+                return flashing
+                    .get(if self.alternate {
+                        "alternateValue"
+                    } else {
+                        "value"
+                    })
+                    .filter(|v| !v.is_null())
+                    .cloned();
+            }
+            _ => return None,
+        };
+        self.converted(converter, true, input, &read)
+    }
+
     pub fn plate_properties(
         &self,
         definition: &Value,
@@ -349,31 +469,18 @@ impl Simulation<'_> {
     ) -> Value {
         let mut result = item["properties"].clone();
         if !result.is_object() {
-            return json!({});
+            result = json!({});
         }
+        presentation_parts(item, &mut result);
+        let mut process_resolved = true;
         for (key, dynamic) in item["dynamics"].as_object().into_iter().flatten() {
-            let tag = &dynamic["tagDynamic"];
-            let v = match text(&dynamic["dynamicType"]) {
-                "PropertyLinkDynamic" => values.properties.get(text(
-                    &dynamic["propertyLinkDynamic"]["optionalName"]["name"],
-                )),
-                "TagDynamic" if tag["isDirect"] != false => {
-                    tag_name(definition, &tag["tag"]).and_then(|name| values.tags.get(name))
-                }
-                "FlashingDynamic" => dynamic["flashingDynamic"].get(if self.alternate {
-                    "alternateValue"
-                } else {
-                    "value"
-                }),
-                _ => None,
-            };
-            if let Some(value) =
-                v.and_then(|v| convert(v, &dynamic["valueConverter"]["mappingTable"]))
-            {
-                result[key] = value.clone();
+            if let Some(value) = self.plate_dynamic(definition, values, key, dynamic) {
+                result[key] = value;
+            } else if key == "ProcessValue" {
+                process_resolved = false;
             }
         }
-        if item["type"] == "HmiSymbolicIOField" {
+        if item["type"] == "HmiSymbolicIOField" && process_resolved {
             self.symbolic_text(&mut result);
         }
         result
@@ -415,5 +522,69 @@ mod tests {
         assert_eq!(plate_alias(&container, &binding), None);
         container["parts"][0]["dynamics"] = json!({"Other":{"dynamicType":"PropertyLinkDynamic"}});
         assert_eq!(plate_alias(&container, &binding), Some(Some("Local")));
+    }
+    #[test]
+    fn compiled_expression_ids_and_property_links_stay_in_their_own_instance() {
+        let doc = Document::default();
+        let tags = Values::from([
+            ("Count".to_owned(), json!(99)),
+            ("Device".to_owned(), json!(true)),
+        ]);
+        let sim = Simulation {
+            document: &doc,
+            tags: &tags,
+            language: "en-US",
+            alternate: false,
+            wireframe: false,
+        };
+        let def = json!({
+            "interface":[{"name":"Caption","dataType":"WString"}],
+            "localTags":[{"name":"Count","objectId":"12","dataType":"ChromDataType_LInt","startValue":"1"}]
+        });
+        let item = json!({"properties":{"Denied":"fallback","Wrong":"fallback","NoMember":"fallback"},
+            "parts":[{"type":"HmiPaddingPart","properties":{"Top":4}},
+                {"type":"HmiContentPart","properties":{"HorizontalTextAlignment":1}},
+                {"type":"HmiFontPart","properties":{"Description":{"en-US":"Arial;14;0;0;0;400"}}}],
+            "dynamics":{
+                "Text":{"dynamicType":"ExpressionDynamic","expressionDynamic":{"expression":"@p<42.Caption>@"}},
+                "Visible":{"dynamicType":"ExpressionDynamic","valueConverter":{"expression":"@t<4294967295::12>@ >= 2"}},
+                "Color":{"dynamicType":"ExpressionDynamic","valueConverter":{"mappingTable":{
+                    "defaultValue":"red","mappingEntry":[{"condition":"'Count' == 2","value":"blue"}]
+                }}},
+                "Enabled":{"dynamicType":"TagDynamic","tagDynamic":{"tag":{"name":"Count"}},"valueConverter":{"mappingTable":{
+                    "conditionType":"Expression","mappingEntry":{"condition":{"expression":"'Count' * 3 == 6"},"value":true},"defaultValue":false
+                }}},
+                "Value":{"dynamicType":"TagDynamic","tagDynamic":{"tag":{"idRef":{"objectId":12,"elementId":"1","systemId":4294967295u32}}}},
+                "Mask":{"dynamicType":"TagDynamic","tagDynamic":{"tag":{"name":"Count"}},"valueConverter":{"mappingTable":{
+                    "conditionType":"SingleBit","mappingEntry":{"condition":"2","relevant":"2","value":"set"},"defaultValue":"clear"
+                }}},
+                "Denied":{"dynamicType":"ExpressionDynamic","expressionDynamic":{"expression":"'Device'"}},
+                "Wrong":{"dynamicType":"ExpressionDynamic","valueConverter":{"expression":"@t<3::12>@"}},
+                "NoMember":{"dynamicType":"ExpressionDynamic","valueConverter":{"expression":"@t<4294967295::12.2>@"}}
+            }
+        });
+        let first = scope(&def, &Value::Null, &tags, None, None, false).unwrap();
+        let mut second = scope(&def, &Value::Null, &tags, None, None, false).unwrap();
+        second.properties.insert("Caption".into(), json!("Second"));
+        second.tags.insert("Count".into(), json!(2));
+        let p = sim.plate_properties(&def, &item, &first);
+        assert_eq!(p["Value"], 1);
+        assert_eq!(p["Visible"], false);
+        assert_eq!(p["Color"], "red");
+        assert_eq!(p["Enabled"], false);
+        assert_eq!(p["Mask"], "clear");
+        assert_eq!(p["Denied"], "fallback");
+        assert_eq!(p["Wrong"], "fallback");
+        assert_eq!(p["NoMember"], "fallback");
+        assert_eq!(p["Padding"]["Top"], 4);
+        assert_eq!(p["Content"]["HorizontalTextAlignment"], 1);
+        assert_eq!(p["Font"]["Description"]["en-US"], "Arial;14;0;0;0;400");
+        let p = sim.plate_properties(&def, &item, &second);
+        assert_eq!(p["Value"], 2);
+        assert_eq!(p["Visible"], true);
+        assert_eq!(p["Color"], "blue");
+        assert_eq!(p["Enabled"], true);
+        assert_eq!(p["Mask"], "set");
+        assert_eq!(p["Text"], "Second");
     }
 }

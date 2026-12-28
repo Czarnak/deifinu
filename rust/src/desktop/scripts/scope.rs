@@ -498,15 +498,19 @@ pub(super) fn validate_at(
         } else {
             change = Some(placements::window_change(desk, window, &path, index)?);
         }
-    } else if let Some(popup) = &report.popup {
-        ensure!(
-            desk.scripts.popup.is_none()
-                && !popup.name.is_empty()
-                && popup.name.len() <= 256
-                && popup.title.len() <= 1024,
-            "Invalid or nested popup"
-        );
-        destination = Some(target(&desk.doc, binding.screen, &popup.screen)?);
+    } else if let Some(popup) = report.popup.take() {
+        desk.scripts.validate_popup(&popup)?;
+        if let Some((from, current)) = &desk.scripts.popup
+            && current.name == popup.name
+        {
+            if popup.toggle {
+                destination = Some(*from);
+                report.close = Some(popup.name);
+            }
+        } else {
+            destination = Some(target(&desk.doc, binding.screen, &popup.screen)?);
+            report.popup = Some(popup);
+        }
     } else if let Some(name) = &report.close {
         let (from, popup) = desk.scripts.popup.as_ref().context("No active popup")?;
         ensure!(

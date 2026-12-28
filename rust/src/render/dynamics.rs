@@ -65,6 +65,48 @@ pub fn identity_converter(reference: &Value, definitions: &Value) -> bool {
         && entry.get("ConditionType").is_some_and(|t| t == "Undefined")
 }
 
+#[path = "expression.rs"]
+mod expression;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Text,
+    Integer,
+    Real,
+    Other,
+}
+
+impl Kind {
+    pub(super) fn of(data_type: &str) -> Self {
+        let lower = data_type.trim().to_ascii_lowercase();
+        let kind = lower.strip_prefix("chromdatatype_").unwrap_or(&lower);
+        match kind.split('[').next().unwrap_or_default() {
+            "string" | "wstring" | "char" | "wchar" => Self::Text,
+            "sint" | "usint" | "int" | "uint" | "dint" | "udint" | "lint" | "ulint" | "byte"
+            | "word" | "dword" | "lword" => Self::Integer,
+            "real" | "lreal" => Self::Real,
+            _ => Self::Other,
+        }
+    }
+}
+
+type Sample = (Value, Kind);
+type Read<'a> = dyn Fn(&str) -> Option<Sample> + 'a;
+
+pub(super) fn sample(value: &Value, kind: Kind) -> Option<Sample> {
+    if value.is_null()
+        || value.is_object()
+        || value.is_array()
+        || value.as_str().is_some_and(|s| s.len() > 1024 * 1024)
+        || (kind == Kind::Integer
+            && value.is_f64()
+            && number(value)?.abs() > 9_007_199_254_740_991.)
+    {
+        return None;
+    }
+    Some((value.clone(), kind))
+}
+
 // Converter ranges compare floored numeric values. Keep whole-number
 // bounds exact even for a 64-bit tag stored as a decimal string.
 pub(super) fn range_value(value: &Value) -> Option<i128> {
@@ -104,150 +146,290 @@ fn single_bit(input: &Value, pattern: &Value) -> Option<bool> {
     matched
 }
 
-impl Simulation<'_> {
-    fn tag(&self, name: &str) -> Value {
-        match name {
-            "@CurrentLanguage" => match self.language {
-                "en-US" => json!(1033),
-                "pl-PL" => json!(1045),
-                "de-DE" => json!(1031),
-                "fr-FR" => json!(1036),
-                "es-ES" => json!(3082),
-                "it-IT" => json!(1040),
-                _ => Value::Null,
-            },
-            _ => self.tags.get(name).cloned().unwrap_or_default(),
+fn source(value: &Value) -> Option<&str> {
+    value.as_str().or_else(|| value["expression"].as_str())
+}
+
+fn flag(value: &Value) -> bool {
+    value == true || value == 1 || text(value) == "1" || text(value).eq_ignore_ascii_case("true")
+}
+
+// VCI tables use typed, PascalCase fields and a named map of rows.
+// Compiled mappings use camelCase and either one row or an ordered array.
+struct Table<'a> {
+    raw: &'a Value,
+    compiled: bool,
+}
+
+impl Table<'_> {
+    fn field<'a>(&self, row: &'a Value, vci: &str, compiled: &str) -> &'a Value {
+        if self.compiled {
+            &row[compiled]
+        } else {
+            typed(row, vci)
         }
     }
 
+    fn rows(&self) -> Option<Vec<&Value>> {
+        let rows = if self.compiled {
+            &self.raw["mappingEntry"]
+        } else {
+            &self.raw["Entries"]
+        };
+        match rows {
+            Value::Array(a) if a.len() <= 4096 => Some(a.iter().collect()),
+            Value::Object(_) if self.compiled => Some(vec![rows]),
+            Value::Object(m) if m.len() <= 4096 => Some(m.values().collect()),
+            Value::Null => Some(vec![]),
+            _ => None,
+        }
+    }
+
+    fn matches_range(&self, row: &Value, input: &Sample) -> Option<bool> {
+        let (value, kind) = input;
+        let mode = self.field(row, "RangeType", "rangeType");
+        let from = self.field(row, "From", "from");
+        let to = self.field(row, "To", "to");
+        if *kind == Kind::Text && value.is_string() {
+            // Unified compares strings lexicographically by UTF-16 code units.
+            let cmp = |bound: &Value| {
+                (bound.is_string() || bound.is_number() || bound.is_boolean()).then(|| {
+                    text(value)
+                        .encode_utf16()
+                        .cmp(display(bound).encode_utf16())
+                })
+            };
+            return Some(
+                match mode
+                    .as_str()
+                    .unwrap_or("range")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "from" => cmp(from)?.is_ge(),
+                    "to" => cmp(to)?.is_le(),
+                    "range" => cmp(from)?.is_ge() & cmp(to)?.is_le(),
+                    _ => return None,
+                },
+            );
+        }
+        range(range_value(value)?, mode, from, to)
+    }
+
+    fn bit(&self, row: &Value, input: &Value) -> Option<bool> {
+        if !self.compiled {
+            return single_bit(input, &row["ConditionPattern"]);
+        }
+        let bit = u64::try_from(integer_value(&row["relevant"])?).ok()?;
+        let expected = u64::try_from(integer_value(&row["condition"])?).ok()?;
+        if !bit.is_power_of_two() || (expected != 0 && expected != bit) {
+            return None;
+        }
+        Some(integer_value(input)? as u64 & bit == expected)
+    }
+
+    fn resolve(
+        &self,
+        condition: &str,
+        input: Option<Sample>,
+        read: &Read<'_>,
+        alternate: bool,
+    ) -> Option<Value> {
+        let condition = condition.to_ascii_lowercase();
+        if matches!(condition.as_str(), "" | "none" | "undefined") {
+            return input.map(|v| v.0);
+        }
+        if !matches!(condition.as_str(), "range" | "singlebit" | "expression") {
+            return None;
+        }
+        let rows = self.rows()?;
+        if condition != "expression"
+            && (input.is_none() || (condition == "range" && rows.is_empty()))
+        {
+            return None;
+        }
+        let mut budget = 256 * 1024usize;
+        let mut samples = 1024 * 1024usize;
+        let mut winner = None;
+        for row in rows {
+            // Check every row before applying a result. Only evaluate the
+            // expressions up to the first match; later tags may be absent.
+            let matched = match condition.as_str() {
+                "singlebit" => self.bit(row, &input.as_ref()?.0)?,
+                "range" => self.matches_range(row, input.as_ref()?)?,
+                "expression" => {
+                    let s = source(self.field(row, "Condition", "condition"))?;
+                    budget = budget.checked_sub(s.len())?;
+                    let program = expression::compile(s)?;
+                    winner.is_none()
+                        && expression::truth(&program.evaluate_with_budget(read, &mut samples)?)
+                            .unwrap_or(false)
+                }
+                _ => return None,
+            };
+            if matched && winner.is_none() {
+                let value = self.field(row, "Value", "value");
+                let second = self.field(row, "AlternateValue", "alternateValue");
+                if !value.is_null() || condition != "expression" {
+                    winner = Some(
+                        if alternate
+                            && !second.is_null()
+                            && flag(self.field(row, "Flashing", "flashing"))
+                        {
+                            second
+                        } else {
+                            value
+                        },
+                    );
+                }
+            }
+        }
+        let result = winner.filter(|v| !v.is_null()).unwrap_or_else(|| {
+            if self.compiled {
+                &self.raw["defaultValue"]
+            } else {
+                typed(self.raw, "Default")
+            }
+        });
+        (!result.is_null()).then(|| result.clone())
+    }
+}
+
+impl Simulation<'_> {
+    pub(super) fn language_sample(&self) -> Option<Sample> {
+        let id = match self.language {
+            "en-US" => 1033,
+            "pl-PL" => 1045,
+            "de-DE" => 1031,
+            "fr-FR" => 1036,
+            "es-ES" => 3082,
+            "it-IT" => 1040,
+            _ => return None,
+        };
+        Some((json!(id), Kind::Integer))
+    }
+
+    fn tag(&self, name: &str) -> Option<Sample> {
+        if name == "@CurrentLanguage" {
+            return self.language_sample();
+        }
+        let value = self.tags.get(name)?;
+        // A decimal string can represent either an exact integer or a
+        // literal WString. Only trust an unambiguous declaration.
+        let kind = if value.is_string() || value.is_f64() {
+            let mut types = self
+                .document
+                .libraries
+                .values()
+                .flat_map(|doc| {
+                    doc["TagTables"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|m| m.values())
+                })
+                .filter_map(|table| table["SimpleTags"][name]["DataType"].as_str());
+            match (types.next(), types.next()) {
+                (Some(data_type), None) => Kind::of(data_type),
+                _ => Kind::Other,
+            }
+        } else {
+            Kind::Other
+        };
+        sample(value, kind)
+    }
+
+    pub(super) fn resource(&self, key: &str, list: &Value, input: &Value) -> Option<Value> {
+        let graphic = key.to_ascii_lowercase().ends_with("graphic");
+        let value = self
+            .document
+            .lists
+            .resolve(list, graphic, input, self.language)?;
+        Some(if graphic {
+            json!(format!("GraphicCollection.{}", text(&value)))
+        } else {
+            value
+        })
+    }
+
+    pub(super) fn converted(
+        &self,
+        converter: &Value,
+        compiled: bool,
+        input: Option<Sample>,
+        read: &Read<'_>,
+    ) -> Option<Value> {
+        if converter.is_null() {
+            return input.map(|v| v.0);
+        }
+        converter.as_object()?;
+        let expr = if compiled {
+            &converter["expression"]
+        } else {
+            typed(converter, "Expression")
+        };
+        if !expr.is_null() {
+            return expression::compile(source(expr)?)?.evaluate(read);
+        }
+        let raw = if compiled {
+            &converter["mappingTable"]
+        } else {
+            converter
+        };
+        let table = Table { raw, compiled };
+        let condition = table.field(raw, "ConditionType", "conditionType");
+        table.resolve(text(condition), input, read, self.alternate)
+    }
+
+    // ExpressionDynamic captures need not repeat ConditionType in their
+    // table. Tag and property-link converters, in contrast, must declare it.
+    pub(super) fn expression_table(
+        &self,
+        raw: &Value,
+        compiled: bool,
+        read: &Read<'_>,
+    ) -> Option<Value> {
+        raw.as_object()?;
+        Table { raw, compiled }.resolve("expression", None, read, self.alternate)
+    }
+
     fn dynamic(&self, key: &str, binding: &Value, converters: &Value) -> Option<Value> {
-        let input = self.tag(text(&binding["Tag"]));
+        let reference = typed(binding, "ValueConverter");
+        let read = |name: &str| self.tag(name);
+        let tag = || self.tag(text(&binding["Tag"]));
         match text(&binding["ObjectType"]) {
-            "HmiFlashingDynamic" if binding["FlashingCondition"] == "Always" => {
+            "HmiFlashingDynamic"
+                if binding["FlashingCondition"].is_null()
+                    || text(&binding["FlashingCondition"]).eq_ignore_ascii_case("always") =>
+            {
                 let key = if self.alternate {
                     "AlternateValue"
                 } else {
                     "Value"
                 };
-                return Some(typed(binding, key).clone());
+                let value = typed(binding, key);
+                return (!value.is_null()).then(|| value.clone());
             }
-            "HmiResourceListDynamic" if !input.is_null() => {
-                let graphic = key.to_ascii_lowercase().ends_with("graphic");
-                let value = self.document.lists.resolve(
-                    &binding["ResourceList"],
-                    graphic,
-                    &input,
-                    self.language,
-                )?;
-                return Some(if graphic {
-                    json!(format!("GraphicCollection.{}", text(&value)))
-                } else {
-                    value
-                });
+            "HmiResourceListDynamic" => {
+                return self.resource(key, &binding["ResourceList"], &tag()?.0);
             }
-            "HmiTagDynamic"
-                if binding["Indirect"] == true
-                    || binding["Indirect"] == 1
-                    || text(&binding["Indirect"]).eq_ignore_ascii_case("true")
-                    || binding["Indirect"] == "1" =>
-            {
-                return None;
-            }
-            "HmiTagDynamic" if identity_converter(typed(binding, "ValueConverter"), converters) => {
-                return (!input.is_null()).then_some(input);
+            "HmiTagDynamic" if flag(typed(binding, "Indirect")) => return None,
+            "HmiTagDynamic" if identity_converter(reference, converters) => return Some(tag()?.0),
+            "HmiExpressionDynamic" if reference.is_null() => {
+                return expression::compile(source(typed(binding, "Expression"))?)?.evaluate(&read);
             }
             "HmiExpressionDynamic" | "HmiTagDynamic" => {}
             _ => return None,
         }
-        let table = match &binding["ValueConverter"] {
-            Value::String(name) => converters.get(name)?,
+        let converter = match reference {
+            Value::String(name) => converters.get(name).filter(|v| v.is_object())?,
             value => value,
         };
-        let mut result = typed(table, "Default");
-        for row in table["Entries"].as_object()?.values() {
-            let matched = match text(&table["ConditionType"]) {
-                "SingleBit" => single_bit(&input, &row["ConditionPattern"])?,
-                "Range" => range(
-                    range_value(&input)?,
-                    &row["RangeType"],
-                    typed(row, "From"),
-                    typed(row, "To"),
-                )?,
-                "Expression" => self.expression(text(typed(row, "Condition")), 0)?,
-                _ => return None,
-            };
-            if matched {
-                let alt = self.alternate
-                    && (row["Flashing"] == true
-                        || text(&row["Flashing"]).eq_ignore_ascii_case("true"));
-                result = typed(row, if alt { "AlternateValue" } else { "Value" });
-                break;
-            }
+        if binding["ObjectType"] == "HmiExpressionDynamic"
+            && typed(converter, "Expression").is_null()
+        {
+            return self.expression_table(converter, false, &read);
         }
-        (!result.is_null()).then(|| result.clone())
-    }
-
-    // Only the supported Boolean and numeric grammar is evaluated. Never
-    // evaluate imported code, or substitute tag values into program text.
-    fn expression(&self, s: &str, depth: u8) -> Option<bool> {
-        if depth > 20 {
-            return None;
-        }
-        let s = s.trim();
-        let mut quoted = false;
-        let mut nesting = 0i32;
-        let mut and = None;
-        for (i, c) in s.char_indices() {
-            match c {
-                '\'' => quoted = !quoted,
-                '(' if !quoted => nesting += 1,
-                ')' if !quoted => nesting -= 1,
-                ' ' if !quoted && nesting == 0 => {
-                    if let Some(right) = s[i..].strip_prefix(" OR ") {
-                        return Some(
-                            self.expression(&s[..i], depth + 1)?
-                                || self.expression(right, depth + 1)?,
-                        );
-                    }
-                    if let Some(right) = s[i..].strip_prefix(" AND ") {
-                        and = Some((&s[..i], right))
-                    }
-                }
-                _ => {}
-            }
-        }
-        if nesting != 0 || quoted {
-            return None;
-        }
-        if let Some((l, r)) = and {
-            return Some(self.expression(l, depth + 1)? && self.expression(r, depth + 1)?);
-        }
-        if let Some(inner) = s.strip_prefix('(').and_then(|v| v.strip_suffix(')')) {
-            return self.expression(inner, depth + 1);
-        }
-        if let Some(inner) = s.strip_prefix("NOT ") {
-            return Some(!self.expression(inner, depth + 1)?);
-        }
-        let (name, rest) = s.strip_prefix('\'')?.split_once('\'')?;
-        let n = number(&self.tag(name))?;
-        let rest = rest.trim();
-        if rest.is_empty() {
-            return Some(n != 0.);
-        }
-        for op in ["<=", ">=", "<>", "=", "<", ">"] {
-            if let Some(rhs) = rest.strip_prefix(op) {
-                let rhs = rhs.trim().parse::<f64>().ok()?;
-                return Some(match op {
-                    "<=" => n <= rhs,
-                    ">=" => n >= rhs,
-                    "<>" => n != rhs,
-                    "=" => n == rhs,
-                    "<" => n < rhs,
-                    _ => n > rhs,
-                });
-            }
-        }
-        None
+        self.converted(converter, false, tag(), &read)
     }
 
     pub fn properties(&self, screen: &Value, node: &Value) -> Value {
@@ -379,27 +561,22 @@ impl Simulation<'_> {
     }
 
     pub fn faceplate_properties(&self, container: &Value, item: &Value) -> Value {
-        let mut result = item["properties"].clone();
-        for (key, dynamic) in item["dynamics"].as_object().into_iter().flatten() {
+        let mut scope = super::PlateValues::default();
+        for dynamic in item["dynamics"]
+            .as_object()
+            .into_iter()
+            .flat_map(|d| d.values())
+        {
             let name = text(&dynamic["propertyLinkDynamic"]["optionalName"]["name"]);
-            let input = &container[".CustomProperties"][format!(".{name}")];
-            let value = self.tag(text(&input["Dynamics"][name]["Tag"]));
-            let value = if value.is_null() {
-                typed(input, "Value")
-            } else {
-                &value
-            };
-            if !name.is_empty()
-                && let Some(v) =
-                    super::plate::convert(value, &dynamic["valueConverter"]["mappingTable"])
-            {
-                result[key] = v.clone();
+            if !name.is_empty() {
+                let input = &container[".CustomProperties"][format!(".{name}")];
+                let value = self
+                    .tag(text(&input["Dynamics"][name]["Tag"]))
+                    .map_or_else(|| typed(input, "Value").clone(), |sample| sample.0);
+                scope.properties.insert(name.to_owned(), value);
             }
         }
-        if item["type"] == "HmiSymbolicIOField" {
-            self.symbolic_text(&mut result);
-        }
-        result
+        self.plate_properties(&Value::Null, item, &scope)
     }
 }
 
@@ -454,5 +631,94 @@ mod tests {
             Some(false)
         );
         assert_eq!(range_value(&json!(-1.1)), Some(-2));
+    }
+    #[test]
+    fn vci_expressions_keep_wide_tag_values_and_text_spelling_distinct() {
+        let mut doc = Document::default();
+        doc.libraries.insert("source/Device/HMI tags/Test.hmi.yml".into(),
+            json!({"TagTables":{"Signals":{"SimpleTags":{"Flags":{"DataType":"LWord"},"Caption":{"DataType":"WString"}}}}}));
+        let tags = BTreeMap::from([
+            ("Flags".to_owned(), json!("9223372036854775808")),
+            ("Caption".to_owned(), json!("01")),
+        ]);
+        let sim = Simulation {
+            document: &doc,
+            tags: &tags,
+            language: "en-US",
+            alternate: false,
+            wireframe: false,
+        };
+        let screen = json!({"root":{"properties":{"ValueConverters":{
+            "Stub":{"ObjectType":"HmiValueConverter","ConditionType":"Undefined"},
+            "Calculated":{"Expression":"'Flags' == 2 ^ 63"},
+            "Convert":{"Entries":{
+                "First":{"Condition AS String":"'Caption' == 1","Value":"number"},
+                "Second":{"Condition AS String":"'Flags' != 9223372036854775809","Value":"exact"},
+                "Third":{"Condition":"TRUE","Value":"late"}
+            }},
+            "Broken":{"ConditionType":"Expression","Entries":[
+                {"Condition":"TRUE","Value":"mistake"},
+                {"Condition":"unknown('Flags')","Value":"never"}
+            ]}
+        }}}});
+        let node = json!({"properties":{"Invalid":"unchanged","Dynamics":{
+            "Value":{"ObjectType":"HmiTagDynamic","Tag":"Caption","ValueConverter":"Stub"},
+            "Scaled":{"ObjectType":"HmiTagDynamic","ValueConverter":"Calculated"},
+            "Text":{"ObjectType":"HmiExpressionDynamic","ValueConverter":"Convert"},
+            "Direct":{"ObjectType":"HmiExpressionDynamic","Expression AS String":"'Flags'"},
+            "Invalid":{"ObjectType":"HmiExpressionDynamic","ValueConverter":"Broken"},
+            "Language":{"ObjectType":"HmiExpressionDynamic","Expression":"'@CurrentLanguage' == 1033"},
+            "Missing":{"ObjectType":"HmiExpressionDynamic","Expression":"1 OR 'Missing'"},
+            "Unsafe":{"ObjectType":"HmiTagDynamic","Tag":"Flags","Indirect":true,"ValueConverter":"Stub"}
+        }}});
+        let p = sim.properties(&screen, &node);
+        assert_eq!(p["Value"], "01");
+        assert_eq!(p["Scaled"], true);
+        assert_eq!(p["Text"], "exact");
+        assert_eq!(p["Direct"], "9223372036854775808");
+        assert_eq!(p["Invalid"], "unchanged");
+        assert_eq!(p["Language"], true);
+        assert!(p.get("Missing").is_none());
+        assert!(p.get("Unsafe").is_none());
+    }
+
+    #[test]
+    fn typed_ranges_share_order_defaults_and_validation_across_dialects() {
+        let doc = Document::default();
+        let sim = Simulation {
+            document: &doc,
+            tags: &doc.start,
+            language: "en-US",
+            alternate: true,
+            wireframe: false,
+        };
+        let vci = json!({"ConditionType":"Range","Default":"default","Entries":[
+            {"RangeType":"To","To AS WString":"2","Value":"first"},
+            {"From":"4.9","To":"4.9","Value":"second","Flashing":"TRUE","Rate":"Fast","AlternateValue":"active"}
+        ]});
+        let compiled = json!({"mappingTable":{"conditionType":"Range","defaultValue":"default","mappingEntry":[
+            {"rangeType":"To","to":"2","value":"first"},
+            {"from":"4.9","to":"4.9","value":"second","flashing":true,"rate":"Fast","alternateValue":"active"}
+        ]}});
+        for (table, dialect) in [(&vci, false), (&compiled, true)] {
+            let resolve =
+                |value, kind| sim.converted(table, dialect, Some((value, kind)), &|_| None);
+            assert_eq!(resolve(json!("10"), Kind::Text), Some(json!("first")));
+            assert_eq!(resolve(json!("10"), Kind::Integer), Some(json!("default")));
+            assert_eq!(resolve(json!(4.1), Kind::Real), Some(json!("active")));
+        }
+        let one = Some((json!(1), Kind::Integer));
+        for malformed in [
+            json!({"Entries":[]}),
+            json!({"Entries":[{"From":0,"To":1,"Value":"match"},{"To":2}]}),
+        ] {
+            let mut table = malformed;
+            table["ConditionType"] = json!("Range");
+            table["Default"] = json!("ignore");
+            assert!(
+                sim.converted(&table, false, one.clone(), &|_| None)
+                    .is_none()
+            );
+        }
     }
 }

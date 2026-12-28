@@ -424,12 +424,14 @@ impl Desk {
         self.scripts.request_focus = true;
     }
 
-    fn enter_screen(&mut self, s: &mut Session, next: Transition) -> Result<()> {
+    pub(super) fn enter_screen(&mut self, s: &mut Session, next: Transition) -> Result<()> {
         ensure!(
             next.depth <= MAX_DEPTH,
             "Exceeded the 256-call trigger limit"
         );
-        if let Some(change) = next.window {
+        if next.resume {
+            self.resume_parent(s, next.depth)?;
+        } else if let Some(change) = next.window {
             let item = self
                 .scene
                 .find(&change.host)

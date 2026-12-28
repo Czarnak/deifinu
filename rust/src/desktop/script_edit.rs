@@ -3,6 +3,15 @@
 use super::*;
 use deifinu::edits::{catalogue, module_name, parse_module};
 use serde_json::json;
+mod assist;
+#[cfg(test)]
+mod assist_tests;
+mod completion;
+mod facts;
+mod syntax;
+
+use assist::code;
+use facts::Scope;
 
 fn source_text(bytes: &[u8]) -> Option<&str> {
     // The batch writer restores the original BOM when saving a retained file.
@@ -322,24 +331,6 @@ fn input(ui: &mut egui::Ui, value: &mut Value, label: &str) {
     }
 }
 
-fn code(ui: &mut egui::Ui, source: &mut Value, label: &str) {
-    ui.colored_label(MUTED, label);
-    if let Value::String(s) = source {
-        egui::ScrollArea::vertical()
-            .id_salt("javascript")
-            .max_height(240.)
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::multiline(s)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(9)
-                        .code_editor(),
-                );
-            });
-    }
-    ui.small("Checking validates the code without running it.");
-}
-
 fn tag_input(ui: &mut egui::Ui, tag: &mut Value, doc: &Document) {
     ui.horizontal_wrapped(|ui| {
         input(ui, tag, "Tag");
@@ -506,10 +497,13 @@ fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Optio
                     params.push_str(text(&param["name"]));
                 }
             }
+            let imports = action["imports"].clone();
             code(
                 ui,
+                doc,
                 &mut action["script"],
                 &format!("Handler body for {event}({params})"),
+                Scope::handler(screen, &item_name, &params, &imports),
             );
             ui.collapsing("Add module imports", |ui| {
                 ui.small(
@@ -593,10 +587,13 @@ pub(super) fn fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: 
         "setEvent" => event_fields(ui, op, doc, screen),
         "setPropertyScript" => {
             section(ui, "Property script");
+            let item = text(&op["item"]).to_owned();
             code(
                 ui,
+                doc,
                 &mut op["script"],
                 "Return a value from the function body using item and triggerDataSet.",
+                Scope::handler(screen, &item, "item, triggerDataSet", &Value::Null),
             );
         }
         "bindTag" | "setItemBinding" => binding_fields(ui, op, doc),
@@ -608,7 +605,16 @@ pub(super) fn fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: 
             } else {
                 ui.monospace(text(&op["path"]));
             }
-            code(ui, &mut op["source"], "JavaScript module source");
+            let path = op["path"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                format!("{}/{}.hmi.yml", text(&op["directory"]), text(&op["name"]))
+            });
+            code(
+                ui,
+                doc,
+                &mut op["source"],
+                "JavaScript module source",
+                Scope::module(&path),
+            );
         }
         _ => {}
     }

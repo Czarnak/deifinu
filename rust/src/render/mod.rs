@@ -2,9 +2,12 @@
 //! engineering pixels. The desktop scales only the finished frame.
 pub mod controls;
 mod dynamics;
+mod graphics;
 pub mod io;
+mod labels;
 mod plate;
 mod scene;
+mod shapes;
 mod style;
 use crate::bundle::array;
 use crate::projection::{Geometry, Transform};
@@ -53,9 +56,15 @@ static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     Arc::new(db)
 });
 
+// resvg allocates pattern pixmaps in transformed coordinates before clipping.
+fn pattern_fits(scale: f64, w: f64, h: f64) -> bool {
+    (w * scale).ceil().max(1.) * (h * scale).ceil().max(1.) <= 16_777_216.
+}
+
 struct Canvas {
     svg: String,
     remaining: usize,
+    scale: f64,
     now: chrono::NaiveDateTime,
 }
 
@@ -87,6 +96,7 @@ impl Simulation<'_> {
                 "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='{w}' height='{h}'>"
             ),
             remaining: 50_000,
+            scale: 1.,
             now,
         };
         canvas.svg.push_str(controls::PAINTS);
@@ -102,19 +112,7 @@ impl Simulation<'_> {
         options.image_href_resolver.resolve_string = Box::new(|href, opts| {
             let path = href.strip_prefix("bundle:")?;
             let bytes = self.document.files.get(path)?;
-            if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
-                let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
-                if width.checked_mul(height)? > 16_777_216 {
-                    return None;
-                }
-                return Some(usvg::ImageKind::PNG(Arc::new(bytes.clone())));
-            }
-            if path.to_lowercase().ends_with(".svg") && bytes.len() <= 4 * 1024 * 1024 {
-                let resolver = usvg::ImageHrefResolver::default_data_resolver();
-                return resolver("image/svg+xml", Arc::new(bytes.clone()), opts);
-            }
-            None
+            graphics::resolve(path, bytes, opts)
         });
         let tree = usvg::Tree::from_str(&canvas.svg, &options)?;
         let mut pixels = Pixmap::new(w, h).context("Cannot allocate the screen preview")?;
@@ -129,53 +127,15 @@ impl Simulation<'_> {
         geom: &Geometry,
         definition: &str,
     ) -> Result<()> {
-        let svg = &mut canvas.svg;
         let kind = hit.kind.as_str();
         let p = &hit.properties;
         let (w, h) = (geom.width, geom.height);
-        let open = matches!(
-            kind,
-            "HmiLine" | "HmiPolyline" | "HmiCircularArc" | "HmiEllipticalArc"
-        );
-        let (fill, stroke, width) = if self.wireframe {
-            ("fill='none'".into(), "stroke='#657d91'".into(), 1.)
-        } else if open {
-            (
-                "fill='none'".into(),
-                paint("stroke", &p["LineColor"], 0xff7d7d85),
-                size(p, "LineWidth").max(1.),
-            )
-        } else {
-            style::area(kind, p, definition.is_empty())
-        };
-        if let Some(points) = &geom.points {
-            let element = if open { "polyline" } else { "polygon" };
-            write!(
-                svg,
-                "<{element} {fill} {stroke} stroke-width='{width}' points='"
-            )?;
-            for pt in points {
-                write!(svg, "{},{} ", pt.x - geom.x, pt.y - geom.y)?;
-            }
-            svg.push_str("'/>");
-        } else if matches!(kind, "HmiEllipse" | "HmiCircle") {
-            write!(
-                svg,
-                "<ellipse cx='{0}' cy='{1}' rx='{0}' ry='{1}' {fill} {stroke} stroke-width='{width}'/>",
-                w / 2.,
-                h / 2.
-            )?;
-        } else {
-            let radius = match kind {
-                "HmiToggleSwitch" => 6,
-                "HmiCheckBoxGroup" => 4,
-                _ => 0,
-            };
-            write!(
-                svg,
-                "<rect width='{w}' height='{h}' rx='{radius}' {fill} {stroke} stroke-width='{width}'/>"
-            )?;
+        let opacity = number(&p["Opacity"]).filter(|n| (0.0..1.).contains(n) && !self.wireframe);
+        if let Some(opacity) = opacity {
+            write!(canvas.svg, "<g opacity='{opacity}'>")?;
         }
+        shapes::draw(canvas, kind, p, geom, definition.is_empty(), self.wireframe)?;
+        let svg = &mut canvas.svg;
         if self.wireframe {
             return Ok(());
         }
@@ -224,11 +184,18 @@ impl Simulation<'_> {
                     .get(text(graphic).trim_start_matches("GraphicCollection."))
                     .cloned()
             };
-            if let Some(key) = path.filter(|s| self.document.files.contains_key(s)) {
-                write!(
+            if let Some((path, bytes)) = path
+                .as_deref()
+                .and_then(|path| self.document.files.get(path).map(|bytes| (path, bytes)))
+            {
+                graphics::draw(
                     svg,
-                    "<image width='{width}' height='{h}' xlink:href='bundle:{}'/>",
-                    escaped(&key)
+                    canvas.remaining,
+                    canvas.scale,
+                    &p["GraphicStretchMode"],
+                    kind == "HmiGraphicView" && definition.is_empty(),
+                    (width, h),
+                    (path, bytes),
                 )?;
             } else {
                 label = "Missing graphic".into();
@@ -258,34 +225,14 @@ impl Simulation<'_> {
             }
         }
         if !label.is_empty() {
-            let color = paint("fill", &p["ForeColor"], 0xff000000);
-            let mut font = text(&p["Font"]).split(';');
-            let px = font
-                .nth(1)
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(14)
-                .clamp(4, 512);
-            let weight = if font.next_back() == Some("700") {
-                700
-            } else {
-                400
-            };
-            let (anchor, x) = match text(&p["HorizontalTextAlignment"]) {
-                _ if switch => ("middle", width / 2.),
-                "Left" => ("start", 3.),
-                "Right" => ("end", w - 3.),
-                _ => ("middle", w / 2.),
-            };
-            let y = h / 2. + f64::from(px) * 0.34;
-            write!(
-                svg,
-                "<text x='{x}' y='{y}' text-anchor='{anchor}' {color} font-size='{px}' font-weight='{weight}' font-family='Arial, Liberation Sans, DejaVu Sans, sans-serif'>{}</text>",
-                escaped(&label)
-            )?;
+            labels::draw(svg, &label, p, kind, (width, h), definition.is_empty())?;
         }
         if switch {
             svg.push_str("</svg>");
             controls::switch(svg, p, w, h)?;
+        }
+        if opacity.is_some() {
+            svg.push_str("</g>");
         }
         Ok(())
     }

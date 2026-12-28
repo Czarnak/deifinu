@@ -1,3 +1,4 @@
+mod popups;
 mod windows;
 use super::*;
 use protocol::{Property, Write};
