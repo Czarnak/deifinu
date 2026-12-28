@@ -104,7 +104,11 @@ pub(super) fn bindings(ui: &mut egui::Ui, desk: &Desk, s: &Inspection<'_>, actio
                     }
                     ui.monospace(display(value));
                 });
-                if s.can_write(key, binding) {
+                if s.can_write(key, binding)
+                    && desk
+                        .writable(&s.address)
+                        .is_some_and(|target| target.name == tag)
+                {
                     let mut value = value.clone();
                     if tag_input(ui, &mut value) {
                         actions.write = Some((tag.to_owned(), value));

@@ -360,3 +360,219 @@ fn empty_screen_windows_are_available_for_later_navigation() {
     assert!(scene.hit(10., 10.).unwrap().operable);
     assert!(!scene.hit(10., 60.).unwrap().operable);
 }
+
+#[test]
+fn slider_uses_native_thumb_coordinates_even_through_a_rotated_scaled_window() {
+    let host = screen(
+        "Host",
+        480,
+        480,
+        json!([
+            {"id":"child","objectType":"HmiScreenWindow","properties":{"Left":40,"Top":40,"Width":400,"Height":400,"Screen":"Child","RotationAngle":90}}
+        ]),
+    );
+    let panel = screen(
+        "Child",
+        200,
+        200,
+        json!([
+            {"id":"horizontal","objectType":"HmiSlider","properties":{"Width":200,"Height":80,"ProcessValue":5,"ValuePosition":"RightOrBottom",
+                "StraightScale":{"BeginValue":10,"EndValue":0,"Orientation":"Horizontal"}}},
+            {"id":"vertical","objectType":"HmiSlider","properties":{"Width":80,"Top":90,"Height":100,"ProcessValue":0.5,
+                "StraightScale":{"BeginValue":0.1,"EndValue":0.9,"DivisionCount":4}}},
+            {"id":"disabled","objectType":"HmiSlider","properties":{"Width":80,"Left":100,"Top":90,"Height":100,"Enabled":false}}
+        ]),
+    );
+    let doc = Document {
+        screens: vec![host, panel],
+        ..Default::default()
+    };
+    let scene = simulation(&doc, &doc.start)
+        .scene(&doc.screens[0], &Overlays::default())
+        .unwrap();
+    let slider = |id: &str| scene.items.iter().find(|h| h.address.id == id).unwrap();
+    let h = slider("horizontal");
+    assert_eq!(h.native_size(), Some((200., 80.)));
+    // The local horizontal center is 99. Grab four pixels to the right.
+    let [a, b, _, d] = h.corners().unwrap();
+    let root = |u: f64, v: f64| {
+        (
+            a.0 + (b.0 - a.0) * u / 200. + (d.0 - a.0) * v / 80.,
+            a.1 + (b.1 - a.1) * u / 200. + (d.1 - a.1) * v / 80.,
+        )
+    };
+    let (x, y) = root(103., 50.4);
+    let offset = controls::slider_grab(h, x, y).unwrap();
+    assert!((offset - 4.).abs() < 1e-8);
+    assert_eq!(controls::slider_drag(h, x, y, offset), Some(5.));
+    let (x, y) = root(-100., 50.4);
+    assert_eq!(controls::slider_grab(h, x, y), None);
+    assert_eq!(controls::slider_drag(h, x, y, offset), Some(10.));
+    let (x, y) = root(220., 50.4);
+    assert_eq!(controls::slider_drag(h, x, y, offset), Some(0.));
+    assert_eq!(controls::slider_key(h, "ArrowRight"), Some(6.));
+    assert_eq!(controls::slider_key(h, "Home"), Some(0.));
+    assert_eq!(controls::slider_key(h, "End"), Some(10.));
+    let v = slider("vertical");
+    assert_eq!(controls::slider_key(v, "Up"), Some(0.7));
+    assert_eq!(controls::slider_key(v, "Down"), Some(0.3));
+    let [a, _, _, d] = v.corners().unwrap();
+    let target = |ratio: f64| a.0 + (d.0 - a.0) * ratio;
+    assert_eq!(
+        controls::slider_drag(v, target(0.15), a.1 + 32., 0.),
+        Some(0.9)
+    );
+    assert_eq!(
+        controls::slider_drag(v, target(0.84), a.1 + 32., 0.),
+        Some(0.1)
+    );
+    assert_eq!(controls::slider_key(slider("disabled"), "End"), None);
+}
+
+#[test]
+fn checkboxes_share_render_order_with_hit_testing_and_keep_locale_after_overrides() {
+    let main = screen(
+        "Main",
+        200,
+        160,
+        json!([
+            {"id":"choices","objectType":"HmiCheckBoxGroup","properties":{"Left":10,"Top":5,"Width":160,"Height":90,
+                "SelectionItemHeight":30,"SelectionItems":{
+                    "b":{"ObjectType":"HmiSelectionItemPart","IsSelected":true,"Text":"TextLibrary.Label"},
+                    "ignored":{"ObjectType":"Invalid"},
+                    "a":{"ObjectType":"HmiSelectionItemPart","Text":{"en-US":"Second","pl-PL":"Drugi"}}
+                }}}
+        ]),
+    );
+    let mut doc = Document::default();
+    doc.libraries.insert("source/Device/Screens/Main.screen.TextLibrary.hmi.yml".into(),json!({
+        "TextLibraries":{"TextLibrary":{"Languages":["en-US","pl-PL"],"Entries":{"Label":{"Text":["First","Pierwszy"]}}}}
+    }));
+    let mut sim = simulation(&doc, &doc.start);
+    let mut overlays = Overlays::default();
+    let scene = sim.scene(&main, &overlays).unwrap();
+    let hit = scene.hit(35., 34.).unwrap();
+    assert_eq!(controls::checkbox_keys(hit), ["b", "a"]);
+    assert_eq!(controls::checkbox_at(hit, 35., 34.).as_deref(), Some("b"));
+    assert_eq!(controls::checkbox_at(hit, 35., 36.).as_deref(), Some("a"));
+    assert_eq!(controls::checkbox_at(hit, 35., 80.), None);
+    assert_eq!(controls::checkbox_on(hit, "b"), Some(true));
+    assert_eq!(controls::checkbox_on(hit, "a"), Some(false));
+    assert_eq!(hit.properties["SelectionItems"]["b"]["Text"], "First");
+    let before = sim.render_scene(&scene).unwrap();
+    overlays.properties.insert(
+        hit.address.clone(),
+        json!({"SelectionItems":{"a":{"IsSelected":true,"Text":"Stale"}}}),
+    );
+    sim.language = "pl";
+    let next = sim.scene(&main, &overlays).unwrap();
+    let changed = next.find(&hit.address).unwrap();
+    assert_eq!(controls::checkbox_on(changed, "a"), Some(true));
+    assert_eq!(controls::checkbox_on(changed, "b"), Some(true));
+    assert_eq!(
+        changed.properties["SelectionItems"]["b"]["Text"],
+        "Pierwszy"
+    );
+    assert_eq!(changed.properties["SelectionItems"]["a"]["Text"], "Drugi");
+    let after = sim.render_scene(&next).unwrap();
+    assert_ne!(pixel(&before, 24, 55), pixel(&after, 24, 55));
+}
+
+#[test]
+fn toggle_uses_bound_alternate_graphic_and_caption_without_covering_thumb() {
+    let main = screen(
+        "Main",
+        160,
+        40,
+        json!([
+            {"id":"toggle","objectType":"HmiToggleSwitch","properties":{"Width":160,"Height":40,
+                "Text":{"en-US":"Idle"},"AlternateText":{"en-US":"Running"},
+                "Graphic":"GraphicCollection.Idle","AlternateGraphic":"GraphicCollection.Running",
+                "Dynamics":{"IsAlternateState":{"ObjectType":"HmiTagDynamic","Tag":"Run"}}}}
+        ]),
+    );
+    let mut doc = Document::default();
+    for (name, color) in [("Idle", "red"), ("Running", "lime")] {
+        let path = format!("graphics/{name}.svg");
+        doc.graphics.insert(name.into(), path.clone());
+        doc.files.insert(path,format!("<svg xmlns='http://www.w3.org/2000/svg' width='120' height='40'><rect width='120' height='40' fill='{color}'/></svg>").into_bytes());
+    }
+    for (active, x, expected) in [(false, 5, [255, 0, 0]), (true, 150, [0, 255, 0])] {
+        let tags = BTreeMap::from([("Run".into(), json!(active))]);
+        let sim = simulation(&doc, &tags);
+        let scene = sim.scene(&main, &Overlays::default()).unwrap();
+        let p = &scene.hit(70., 22.).unwrap().properties;
+        assert_eq!(controls::toggle_on(p), active);
+        assert_eq!(p["AlternateText"], "Running");
+        assert_eq!(p["Dynamics"]["IsAlternateState"]["Tag"], "Run");
+        let image = sim.render_scene(&scene).unwrap();
+        assert_eq!(pixel(&image, x, 20), expected);
+        assert_eq!(
+            pixel(&image, if active { 10 } else { 130 }, 20),
+            [172, 173, 180]
+        );
+    }
+}
+
+#[test]
+fn static_clock_uses_capture_time_and_explicit_frames_advance_the_second_hand() {
+    let main = screen(
+        "Main",
+        320,
+        320,
+        json!([
+            {"id":"clock","objectType":"HmiClock","properties":{"Width":320,"Height":320,"ShowDate":true,"ShowSeconds":true}}
+        ]),
+    );
+    let doc = Document {
+        manifest: json!({"createdAt":"2026-03-04T10:28:00+02:00"}),
+        ..Default::default()
+    };
+    let sim = simulation(&doc, &doc.start);
+    let scene = sim.scene(&main, &Overlays::default()).unwrap();
+    let time = chrono::NaiveDate::from_ymd_opt(2026, 3, 4)
+        .unwrap()
+        .and_hms_opt(10, 28, 0)
+        .unwrap();
+    let start = sim.render_scene_at(&scene, time).unwrap();
+    assert!(sim.render_scene(&scene).unwrap().data() == start.data());
+    let after = sim
+        .render_scene_at(&scene, time + chrono::Duration::seconds(15))
+        .unwrap();
+    assert_ne!(pixel(&start, 159, 70), pixel(&after, 159, 70));
+    assert_ne!(pixel(&start, 250, 159), pixel(&after, 250, 159));
+}
+
+#[test]
+fn io_rendering_preserves_numeric_looking_text_and_localizes_units() {
+    let mut main = screen(
+        "Main",
+        200,
+        50,
+        json!([
+            {"id":"field","objectType":"HmiIOField","properties":{"Width":200,"Height":50,"OutputFormat":"{I}",
+                "Dynamics":{"Source":{"ObjectType":"HmiTagDynamic","Property":".ProcessValue","Tag":"Serial"}},
+                "Unit AS String":{"de-DE":"Stück","en-US":"pcs"}}}
+        ]),
+    );
+    let mut doc = Document::default();
+    doc.libraries.insert(
+        "source/Device/HMI tags/Test.hmi.yml".into(),
+        json!({"TagTables":{"Table":{"SimpleTags":{"Serial":{"DataType":"WString"}}}}}),
+    );
+    let tags = BTreeMap::from([("Serial".into(), json!("00042"))]);
+    let mut sim = simulation(&doc, &tags);
+    sim.language = "de-DE";
+    let scene = sim.scene(&main, &Overlays::default()).unwrap();
+    let field = scene.hit(4., 4.).unwrap();
+    assert_eq!(field.field_type.as_deref(), Some("WString"));
+    assert_eq!(field.properties["Unit AS String"], "Stück");
+    let formatted = sim.render_scene(&scene).unwrap();
+    let literal = &mut main["root"]["children"][0];
+    literal["objectType"] = json!("HmiTextItem");
+    literal["properties"]["Text"] = json!("00042 Stück");
+    literal["properties"]["BackColor"] = json!("White");
+    literal["properties"]["BorderColor"] = json!("0xFF64646A");
+    literal["properties"]["BorderWidth"] = json!(1);
+    assert!(formatted.data() == sim.render(&main).unwrap().data());
+}

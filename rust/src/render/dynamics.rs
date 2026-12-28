@@ -33,7 +33,7 @@ pub fn number(value: &Value) -> Option<f64> {
     .filter(|n| n.is_finite())
 }
 
-pub(super) fn typed<'a>(object: &'a Value, key: &str) -> &'a Value {
+pub fn typed<'a>(object: &'a Value, key: &str) -> &'a Value {
     if let Some(value) = object.get(key) {
         return value;
     }
@@ -44,6 +44,25 @@ pub(super) fn typed<'a>(object: &'a Value, key: &str) -> &'a Value {
         .find(|(k, _)| k.split(" AS ").next() == Some(key))
         .map(|(_, v)| v)
         .unwrap_or(&Value::Null)
+}
+
+/// A newly authored direct binding includes a reference to an otherwise
+/// empty converter. Do not treat unresolved names or real mappings as direct.
+pub fn identity_converter(reference: &Value, definitions: &Value) -> bool {
+    if reference.is_null() {
+        return true;
+    }
+    let Some(name) = reference.as_str().filter(|n| !n.is_empty()) else {
+        return false;
+    };
+    let Some(entry) = definitions.get(name).and_then(Value::as_object) else {
+        return false;
+    };
+    entry.len() == 2
+        && entry
+            .get("ObjectType")
+            .is_some_and(|t| t == "HmiValueConverter")
+        && entry.get("ConditionType").is_some_and(|t| t == "Undefined")
 }
 
 // Converter ranges compare floored numeric values. Keep whole-number
@@ -134,7 +153,7 @@ impl Simulation<'_> {
             {
                 return None;
             }
-            "HmiTagDynamic" if binding["ValueConverter"].is_null() => {
+            "HmiTagDynamic" if identity_converter(typed(binding, "ValueConverter"), converters) => {
                 return (!input.is_null()).then_some(input);
             }
             "HmiExpressionDynamic" | "HmiTagDynamic" => {}
@@ -251,35 +270,99 @@ impl Simulation<'_> {
                 process_resolved = false;
             }
         }
-        for (prop, kind, section, field) in [
-            ("Text", "TextLibrary", "TextLibraries", "Text"),
-            (
-                "Font",
-                "FontLibrary",
-                "FontDescLibraries",
-                "FontDescription",
-            ),
-        ] {
-            let Some((library, entry)) = text(&result[prop]).split_once('.') else {
-                continue;
-            };
-            let stem = text(&screen["sourcePath"]).trim_end_matches(".screen.hmi.yml");
-            let path = format!("source/{stem}.screen.{kind}.hmi.yml");
-            if let Some(doc) = self.document.libraries.get(&path) {
-                let lib = &doc[section][library];
-                let idx = array(&lib["Languages"])
-                    .iter()
-                    .position(|v| v == self.language)
-                    .unwrap_or(0);
-                if let Some(s) = lib["Entries"][entry][field].get(idx) {
-                    result[prop] = s.clone();
-                }
-            }
-        }
+        self.localize_labels(screen, &mut result);
         if node["objectType"] == "HmiSymbolicIOField" && process_resolved {
             self.symbolic_text(&mut result);
         }
         result
+    }
+
+    /// Text can come directly from a compiled localized map or through a
+    /// screen companion. Resolve only the display fields, keeping Dynamics
+    /// and selection item IDs intact for the interaction layer.
+    pub(super) fn localize_labels(&self, screen: &Value, result: &mut Value) {
+        let same_language = |locale: &str| {
+            locale
+                .split('-')
+                .next()
+                .unwrap_or("")
+                .eq_ignore_ascii_case(self.language.split('-').next().unwrap_or(""))
+        };
+        let resolve = |raw: &Value, font: bool| -> Option<Value> {
+            if let Some(locales) = raw.as_object() {
+                let value = locales
+                    .get(self.language)
+                    .or_else(|| {
+                        locales
+                            .iter()
+                            .find(|(k, _)| same_language(k))
+                            .map(|(_, v)| v)
+                    })
+                    .or_else(|| locales.values().next())?;
+                return value.is_string().then(|| value.clone());
+            }
+            let (kind, section, field) = if font {
+                ("FontLibrary", "FontDescLibraries", "FontDescription")
+            } else {
+                ("TextLibrary", "TextLibraries", "Text")
+            };
+            let (library, entry) = raw.as_str()?.split_once('.')?;
+            let source = text(&screen["sourcePath"]);
+            let stem = source
+                .strip_suffix(".screen.hmi.yml")
+                .or_else(|| source.strip_suffix(".screen.hmi.yaml"))?;
+            let path = format!("source/{stem}.screen.{kind}.hmi.yml");
+            let lib = &self.document.libraries.get(&path)?[section][library];
+            let lang = array(&lib["Languages"]);
+            let idx = lang
+                .iter()
+                .position(|v| v == self.language)
+                .or_else(|| lang.iter().position(|v| same_language(text(v))))
+                .or_else(|| lang.iter().position(|v| v == &lib["DefaultLanguage"]))
+                .unwrap_or(0);
+            let translated = &lib["Entries"][entry][field];
+            let value = if translated.is_string() {
+                translated
+            } else {
+                translated.get(idx)?
+            };
+            value.is_string().then(|| value.clone())
+        };
+        let Some(properties) = result.as_object_mut() else {
+            return;
+        };
+        for (key, v) in properties.iter_mut() {
+            let key = key
+                .split_once(" AS ")
+                .map_or(key.as_str(), |(name, _)| name);
+            if !matches!(key, "Text" | "AlternateText" | "Unit" | "Font") {
+                continue;
+            }
+            let raw = if key == "Font" {
+                v.get("Description").unwrap_or(v)
+            } else {
+                &*v
+            };
+            if let Some(localized) = resolve(raw, key == "Font") {
+                *v = localized;
+            } else if key == "Font" && raw.is_string() && raw != v {
+                *v = raw.clone();
+            }
+        }
+        if let Some(choices) = properties
+            .get_mut("SelectionItems")
+            .and_then(Value::as_object_mut)
+        {
+            for part in choices.values_mut() {
+                if part["ObjectType"] == "HmiSelectionItemPart" {
+                    if let Some(label) = resolve(&part["Text"], false) {
+                        part["Text"] = label;
+                    } else if text(&part["Text"]).starts_with("TextLibrary.") {
+                        part["Text"] = Value::Null;
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn symbolic_text(&self, props: &mut Value) {

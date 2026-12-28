@@ -109,6 +109,30 @@ the project. The ZIP excludes recovery data and undo history. Exporting leaves
 your draft open. To continue editing the snapshot, extract it to a new folder
 ending in `.deifinu` and choose **Open folder**.
 
+## Operate controls offline
+
+In a bundle or under **Simulate** in a project, choose **Operate** to use the
+controls without running project scripts. **Run…** adds script events after
+you review and approve the code. **Inspect** stops either mode and clears local
+control changes. Only the simulator receives input.
+
+- Click a switch or press Space when it has focus. A direct, writable Boolean
+  binding updates the simulated tag. An unbound switch keeps its own state.
+  In Run, a committed transition can fire `StateChanged` even when another
+  control or script changed the tag.
+- Drag an unbound slider by its thumb. Arrow keys step through values and
+  Home and End select the minimum and maximum. Click individual checkbox rows
+  or use arrows and Space. Bound sliders and checkbox groups are read-only.
+  Local control changes belong to that placement and reset on navigation.
+- Click a writable I/O field. Enter a value using the project's language and
+  format, then press Enter or **Apply input**. Escape cancels. Try **Script
+  example**, click the setpoint and enter `21`. In an approved run, the
+  `InputFinished` handler updates the readout. In Inspect you can change the
+  same input without running a handler. A stale input needs to be reopened.
+- **Write log** shows device tag changes. **Save scenario** retains explicit
+  device and supported private faceplate inputs. Clock hands advance in Operate
+  and Run. CLI images use the bundle capture time for repeatable output.
+
 ## Inspect nested screens and faceplates
 
 1. In **Inspect**, click a control inside a window or expand its branch in
@@ -198,8 +222,8 @@ registries, compiled graphics inspection and offline screen comparisons.
 
 - The native renderer supports a subset of controls, faceplates, tag bindings,
   converters and expressions. The viewer follows up to eight levels of nested
-  windows and faceplates. Direct bidirectional IO is limited to supported screen
-  fields. Structured faceplate tag assignments requiring additional type checks
+  windows and faceplates. Device input requires an unambiguous supported direct binding. Compiled
+  faceplate input is limited to supported direct private fields. Structured faceplate tag assignments requiring additional type checks
   are blocked. Fonts depend on the machine. Check results in the target Runtime
   before deployment.
 - Script simulation supports a subset of Unified. Popups temporarily replace the

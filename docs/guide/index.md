@@ -43,6 +43,12 @@ and CLI use the Rust editor. The desktop starts with the example already open. C
 the scenario to **Faulted**. Select an object to inspect its bindings or use **Tags**
 to change a simulated value. **Open folder** and **Open ZIP** load your own bundles.
 
+Choose **Operate** to use switches, unbound sliders and checkbox rows with
+scripts off. Drag a slider by its thumb or use the arrow keys. Click an editable
+I/O field, enter a value in the displayed format and press Enter. Escape cancels.
+**Inspect** clears local control state. **Reset** restores initial tag values.
+In a project, use **Simulate** first to see these controls.
+
 Choose **Script example → Run…** to see which handlers are bound. Follow a function
 link to review its code or select a module to read it. Choose **Keep Inspect** to leave
 scripts off. Only choose **Allow scripts** for code you trust. Try **Press and hold**

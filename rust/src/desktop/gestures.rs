@@ -398,7 +398,7 @@ impl Canvas<'_> {
 
 impl Desk {
     pub(super) fn canvas_sense(&self) -> Sense {
-        if self.editing() && self.edit.is_none() {
+        if (self.editing() || self.scripts.operating()) && self.edit.is_none() {
             Sense::click_and_drag()
         } else {
             Sense::click()
