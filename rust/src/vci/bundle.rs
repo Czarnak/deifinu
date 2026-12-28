@@ -1,0 +1,344 @@
+use super::{Diagnostic, MIB, Workspace, resources::Resources};
+use crate::projection;
+use anyhow::{Context, Result, ensure};
+use chrono::Utc;
+use regex::Regex;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+pub struct Bundle {
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub(super) workspace: PathBuf,
+}
+
+pub trait Registry {
+    fn name(&self) -> &str;
+    fn resolve(&self, token: &str) -> Result<Resolution>;
+    fn versions(&self, _type_name: &str) -> Vec<String> {
+        vec![]
+    }
+}
+
+pub enum Resolution {
+    Missing,
+    Conflict,
+    Resolved {
+        metadata: Value,
+        files: BTreeMap<String, Vec<u8>>,
+        missing_graphics: usize,
+    },
+}
+
+const INVENTORY: &str = "reports/inventory.json";
+static LANGUAGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$").unwrap());
+
+impl Workspace {
+    /// An empty CLI selection requests every valid screen.
+    pub fn build(&self, selected: &[String], excluded: &[String]) -> Result<Bundle> {
+        self.build_with_registry(selected, excluded, None)
+    }
+
+    pub fn build_with_registry(
+        &self,
+        selected: &[String],
+        excluded: &[String],
+        registry: Option<&dyn Registry>,
+    ) -> Result<Bundle> {
+        let all;
+        let selected = if selected.is_empty() {
+            all = self.screens.keys().cloned().collect::<Vec<_>>();
+            &all
+        } else {
+            selected
+        };
+        let selection = self.select(selected, excluded)?;
+        ensure!(
+            !selection.is_empty(),
+            "Select at least one screen for the bundle."
+        );
+
+        let mut bundle = Bundle {
+            files: BTreeMap::new(),
+            workspace: self.root.clone(),
+        };
+        let mut budget = Budget::default();
+        let mut devices = HashMap::new();
+        let mut views = vec![];
+        let mut sources = vec![];
+        let mut resource_paths = vec![];
+        let resources = Resources::collect(self, &selection);
+        for &path in &resources.paths {
+            let name = format!("source/{path}");
+            let bytes = &self.sources[path].bytes;
+            if name.to_lowercase().ends_with(".hmi.yml") {
+                budget.source(&name, bytes.len())?;
+            }
+            bundle.files.insert(name.clone(), bytes.clone());
+            resource_paths.push(name);
+        }
+        let scopes = selection
+            .iter()
+            .map(|s| &self.packages[s.path].scope)
+            .collect::<HashSet<_>>();
+        let mut diagnostics: Vec<_> = self
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                resources.paths.contains(d.path.as_str())
+                    || (!self.screens.contains_key(&d.path)
+                        && self
+                            .packages
+                            .get(&d.path)
+                            .is_some_and(|p| scopes.contains(&p.scope)))
+            })
+            .cloned()
+            .collect();
+        let mut faceplates = Faceplates {
+            registry,
+            ..Default::default()
+        };
+        for selected in &selection {
+            let path = selected.path;
+            let package = &self.packages[path];
+            if let Some(device) = &package.device {
+                devices.insert(device.to_lowercase(), device.as_str());
+            }
+            let paths = std::iter::once(path)
+                .chain(package.companions.iter().flatten().map(String::as_str));
+            for source in paths {
+                let name = format!("source/{source}");
+                let bytes = &self.sources[source].bytes;
+                if source != path && source.to_lowercase().ends_with(".hmi.yml") {
+                    budget.source(&name, bytes.len())?;
+                }
+                sources.push(name.clone());
+                bundle.files.insert(name, bytes.clone());
+            }
+            let mut view = projection::project(path, &self.sources[path].document)?;
+            let warnings = view["diagnostics"]
+                .as_array_mut()
+                .context("Expected screen diagnostics.")?;
+            warnings.extend(
+                self.screens[path]
+                    .diagnostics
+                    .iter()
+                    .cloned()
+                    .map(Value::String),
+            );
+            for d in &self.diagnostics {
+                if d.path == path
+                    || package
+                        .companions
+                        .iter()
+                        .flatten()
+                        .any(|source| source == &d.path)
+                {
+                    warnings.push(Value::String(d.message.clone()));
+                    diagnostics.push(d.clone());
+                }
+            }
+            faceplates.link(
+                &mut view["root"],
+                path,
+                &mut bundle,
+                &mut budget,
+                &mut diagnostics,
+            )?;
+            let name = format!("screens/{:04}.json", views.len() + 1);
+            let bytes = serde_json::to_vec(&view)?;
+            budget.projection(&name, bytes.len())?;
+            bundle.files.insert(name.clone(), bytes);
+            views.push(name);
+        }
+        let resource_report = resources.report(&mut diagnostics);
+        let report = json!({
+            "screens": selection,
+            "diagnostics": diagnostics,
+            "resources": resource_report,
+            "faceplates": {
+                "resolved": faceplates.resolved, "missing":faceplates.missing, "conflicts":faceplates.conflicts,
+                "types":faceplates.references.len(), "missingGraphics":faceplates.missing_graphics
+            }
+        });
+        let bytes = serde_json::to_vec(&report)?;
+        budget.projection(INVENTORY, bytes.len())?;
+        bundle.files.insert(INVENTORY.into(), bytes);
+
+        let languages: Vec<_> = resources
+            .languages
+            .iter()
+            .filter(|lang| LANGUAGE.is_match(lang))
+            .collect();
+        let hmi_device = devices
+            .values()
+            .next()
+            .filter(|device| devices.len() == 1 && **device != ".")
+            .and_then(|device| device.rsplit('/').next());
+        let manifest = json!({
+            "schemaVersion": "0.5",
+            "name": "Unified VCI session",
+            "createdAt": Utc::now().to_rfc3339(),
+            "producer": { "name": "Deifinu", "version": env!("CARGO_PKG_VERSION") },
+            "source": { "tiaVersion": "V21.1", "project":null, "hmiDevice":hmi_device, "deviceType":null },
+            "languages": languages, "registry":registry.map(Registry::name),
+            "contents": {
+                "screens":views, "sources":sources, "resources":resource_paths, "inventory":INVENTORY,
+                "faceplates":faceplates.references, "scenarios":[]
+            }
+        });
+        let bytes = serde_json::to_vec(&manifest)?;
+        ensure!(
+            bytes.len() <= 16 * MIB,
+            "Bundle manifest exceeds the 16 MiB file limit."
+        );
+        bundle.files.insert("bundle.json".into(), bytes);
+        bundle.check_entries()?;
+        Ok(bundle)
+    }
+}
+
+#[derive(Default)]
+struct Budget {
+    source: usize,
+    projection: usize,
+}
+
+impl Budget {
+    fn source(&mut self, path: &str, size: usize) -> Result<()> {
+        self.source += size;
+        ensure!(
+            size <= 16 * MIB && self.source <= 64 * MIB,
+            "Renderer source '{path}' exceeds the 16 MiB file or 64 MiB YAML limit."
+        );
+        Ok(())
+    }
+
+    fn projection(&mut self, path: &str, size: usize) -> Result<()> {
+        self.projection += size;
+        ensure!(
+            size <= 16 * MIB && self.projection <= 64 * MIB,
+            "Bundle JSON '{path}' exceeds the 16 MiB file or 64 MiB projection limit."
+        );
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Faceplates<'a> {
+    registry: Option<&'a dyn Registry>,
+    links: HashMap<String, Value>,
+    references: Vec<Value>,
+    resolved: usize,
+    missing: usize,
+    conflicts: usize,
+    missing_graphics: usize,
+}
+
+impl Faceplates<'_> {
+    fn link(
+        &mut self,
+        node: &mut Value,
+        path: &str,
+        bundle: &mut Bundle,
+        budget: &mut Budget,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<()> {
+        if let Some(token) = node["faceplateType"].as_str() {
+            if !self.links.contains_key(token) {
+                let link = self.resolve(token, path, bundle, budget, diagnostics)?;
+                self.links.insert(token.into(), link);
+            }
+            let link = &self.links[token];
+            match link["status"].as_str() {
+                Some("resolved") => self.resolved += 1,
+                Some("conflict") => self.conflicts += 1,
+                _ => self.missing += 1,
+            }
+            node["faceplate"] = link.clone();
+        }
+        if let Some(children) = node["children"].as_array_mut() {
+            for child in children {
+                self.link(child, path, bundle, budget, diagnostics)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve(
+        &mut self,
+        token: &str,
+        path: &str,
+        bundle: &mut Bundle,
+        budget: &mut Budget,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<Value> {
+        let resolution = self
+            .registry
+            .map(|r| r.resolve(token))
+            .transpose()?
+            .unwrap_or(Resolution::Missing);
+        match resolution {
+            Resolution::Conflict => Ok(json!({"status":"conflict","path":null,"contentHash":null})),
+            Resolution::Missing => {
+                let detail = match self.registry {
+                    None => "No faceplate registry is configured.".to_owned(),
+                    Some(registry) => {
+                        let name = token.rsplit_once("_V_").map_or(token, |(name, _)| name);
+                        let mut versions = registry.versions(name);
+                        versions.sort();
+                        versions.dedup();
+                        if versions.is_empty() {
+                            "The registry has no versions of this faceplate type.".to_owned()
+                        } else {
+                            format!("Available versions: {}.", versions.join(", "))
+                        }
+                    }
+                };
+                diagnostics.push(Diagnostic::new(
+                    "faceplate-missing",
+                    path,
+                    format!("Could not resolve faceplate '{token}'. {detail}"),
+                ));
+                Ok(json!({"status":"missing","path":null,"contentHash":null}))
+            }
+            Resolution::Resolved {
+                mut metadata,
+                files,
+                missing_graphics,
+            } => {
+                let hash = metadata["contentHash"]
+                    .as_str()
+                    .context("Missing faceplate content hash.")?
+                    .to_owned();
+                ensure!(
+                    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "Invalid faceplate content hash."
+                );
+                let folder = format!("faceplates/{:04}/{hash}", self.references.len() + 1);
+                let path = format!("{folder}/definition.json");
+                let definition = files
+                    .get("definition.json")
+                    .context("Missing faceplate definition.")?;
+                budget.projection(&path, definition.len())?;
+                let mut assets = vec![];
+                for (relative, bytes) in files {
+                    let name = format!("{folder}/{relative}");
+                    if relative.starts_with("graphics/") {
+                        assets.push(name.clone());
+                    } else if relative != "definition.json" {
+                        continue;
+                    }
+                    bundle.files.insert(name, bytes);
+                }
+                metadata["path"] = json!(path);
+                metadata["files"] = json!(assets);
+                self.references.push(metadata);
+                self.missing_graphics += missing_graphics;
+                Ok(json!({"status":"resolved","path":path,"contentHash":hash}))
+            }
+        }
+    }
+}

@@ -7,6 +7,31 @@ See the [known limitations](known-limitations.md) for the scope of simulation an
 
 All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
+## Native Rust migration
+
+The [Rust workspace](../rust/README.md) adds two entry points to the same library.
+`rust/src/desktop` owns the native egui interface and `rust/src/cli` owns command parsing
+and automation output. Both use the following modules.
+
+- `vci`, `projection` and `registry` turn retained SIMATIC SD sources and selected
+  faceplate definitions into portable bundles. `rdf` handles compiled graphics probes.
+- `bundle` validates the portable files against the repository schemas. `render` evaluates
+  supported bindings and draws both the desktop preview and CLI PNGs.
+- `editor` and `batch` manage source versions, diagnostics, baseline comparisons, recoverable
+  saves and undo. Both entry points call the same Rust `edits` module in memory.
+- `edits` validates operations before publishing a batch. It reads ordered mappings
+  with the bounded SIMATIC SD parser, patches source ranges from Tree-sitter and
+  reparses the result to check values and order. The JavaScript grammar supports
+  reference checks, script refactoring and import comparisons without running project
+  code. The [editor contract tests](../web/test/nativeEditor.contract.test.ts) compare
+  the item catalogue and representative edit results with the browser editor.
+- `worker` verifies the original worker file set against the embedded lock and communicates
+  over its existing NDJSON protocol. Native live operations are limited to read-only queries
+  on Windows x64. Import approval remains in the Windows desktop.
+
+The following sections describe the existing Windows and browser architecture, including
+workflows that still need to migrate.
+
 ## Goals and audience
 
 - **PLC programmers** can inspect, simulate and edit projects in the desktop app. The CLI supports automation and diagnostics.
@@ -661,8 +686,8 @@ The desktop editor watches the folder and compares the new disk snapshot, the la
 Independent object changes merge when their identities and affected files can be resolved safely. Overlapping
 object edits and ambiguous changes require the user to choose a version, with file-level resolution where needed.
 
-**One editing core.** Reading, changing, checking and writing these files is TypeScript code shared by the desktop app,
-Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and
+**Windows and web editing.** The WPF app, Deifinu Web and the .NET CLI share the TypeScript editor.
+The .NET CLI hosts it through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and
 agent edits are the same operations in one undo history.
 
 **Agents work on files first.** CLI commands take and return JSON. The Windows desktop live link uses a local named

@@ -27,3 +27,6 @@ web/dist/
 .vs/
 *.user
 .vscode/
+
+# Rust build output
+/target/

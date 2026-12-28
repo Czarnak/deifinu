@@ -1,0 +1,50 @@
+[package]
+name = "deifinu"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+default-run = "deifinu"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:rfd", "dep:include_dir"]
+
+[[bin]]
+name = "deifinu"
+path = "src/desktop/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "deifinu-cli"
+path = "src/cli/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = "0.4"
+crc32fast = "1"
+flate2 = "1"
+clap = { version = "4.5", features = ["derive"] }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
+jsonschema = { version = "0.37", default-features = false }
+include_dir = { version = "0.7", optional = true }
+regex = "1"
+resvg = "0.45"
+rfd = { version = "0.16", optional = true }
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+tree-sitter = "0.26"
+tree-sitter-javascript = "0.25"
+tree-sitter-yaml = "0.7"
+unicode-normalization = "0.1"
+uuid = { version = "1", features = ["v4"] }
+yaml-rust2 = { version = "0.10", default-features = false }
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }

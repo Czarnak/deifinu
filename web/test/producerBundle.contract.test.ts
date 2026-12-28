@@ -13,6 +13,7 @@ import type { HostTransport } from "../src/transport";
 import { buildVciSession } from "../src/transport/vciSession";
 
 const cli = process.env.DEIFINU_CONTRACT_CLI;
+const rustCli = process.env.DEIFINU_RUST_CLI;
 const skipProducer = !cli && process.env.DEIFINU_REQUIRE_PRODUCER_CONTRACT !== "1";
 const screenPath = "Demo/Panel/Screens/Overview.screen.hmi.yml";
 const tagPath = "Demo/Panel/HMI tags/Demo.hmi.yml";
@@ -67,8 +68,9 @@ function fileSelection(folder: string, files: ReadonlyMap<string, Uint8Array<Arr
   ));
 }
 
-it.skipIf(skipProducer)("opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts", async () => {
-  if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
+it.skipIf(skipProducer && !rustCli)("opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts", async () => {
+  const producer = rustCli || cli;
+  if (!producer) throw new Error("Set DEIFINU_CONTRACT_CLI to the CLI DLL or DEIFINU_RUST_CLI to the Rust executable.");
   const expectedVersion = await productVersion();
   const root = await mkdtemp(join(tmpdir(), "deifinu-producer-contract-"));
   const workspace = join(root, "workspace");
@@ -77,7 +79,9 @@ it.skipIf(skipProducer)("opens a synthetic CLI archive with the manifest, projec
   const archive = join(root, "render.deifinu");
   const folder = join(root, "render-folder");
   const version = join(capture, "ExampleValve", "v1.0");
-  const run = (...args: string[]) => execFileSync("dotnet", [resolve(cli), ...args], { timeout: 15_000 });
+  const run = (...args: string[]) => rustCli
+    ? execFileSync(resolve(producer), args, { timeout: 15_000 })
+    : execFileSync("dotnet", [resolve(producer), ...args], { timeout: 15_000 });
 
   try {
     await write(join(workspace, screenPath), `#Version: 2.0

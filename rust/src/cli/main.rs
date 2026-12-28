@@ -1,0 +1,444 @@
+mod editor;
+mod render;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use deifinu::{
+    bundle::array,
+    doctor::doctor,
+    registry::Registry,
+    vci::{self, Workspace},
+    worker,
+};
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(
+    name = "deifinu-cli",
+    version,
+    about = "Inspect, edit and render WinCC Unified screens offline.",
+    after_help = "Exit codes: 0 success, 1 operation failed, 2 invalid arguments."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check the local editor and optional Windows worker.
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query the isolated Windows Openness worker.
+    #[command(subcommand)]
+    Worker(Worker),
+    /// List devices in a running TIA Portal project on Windows.
+    #[command(subcommand)]
+    Live(Live),
+    /// Inspect an exported SIMATIC SD workspace or create a portable bundle.
+    #[command(subcommand)]
+    Vci(Vci),
+    /// Inspect graphics in a compiled WinCC Unified device.
+    #[command(subcommand)]
+    Graphics(Graphics),
+    /// Manage a local registry of decoded faceplates.
+    #[command(subcommand)]
+    Faceplates(Faceplates),
+    #[command(flatten)]
+    Editor(editor::EditorCommand),
+    #[command(flatten)]
+    Render(render::RenderCommand),
+}
+
+#[derive(Subcommand)]
+enum Vci {
+    /// Report counts and diagnostics without changing the workspace.
+    Inventory {
+        workspace: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write all screens or a selection and its dependencies to a new path.
+    Bundle {
+        workspace: PathBuf,
+        destination: PathBuf,
+        /// Screen name or relative path. Repeat to select multiple screens.
+        #[arg(long)]
+        screen: Vec<String>,
+        /// Omit an automatically selected screen.
+        #[arg(long, requires = "screen")]
+        exclude: Vec<String>,
+        #[arg(long)]
+        registry: Option<PathBuf>,
+        /// Write a ZIP archive to a new .deifinu file.
+        #[arg(long)]
+        zip: bool,
+        /// Use the VCI files alone, without a Saved compile.
+        #[arg(long, conflicts_with = "compiled")]
+        vci_only: bool,
+        // Never silently substitute a screen-only export for an explicit Saved selection.
+        #[arg(long, hide = true)]
+        compiled: Option<PathBuf>,
+        #[arg(long, hide = true, requires = "compiled")]
+        confirm_unverified_compiled: bool,
+        /// Write one JSON result to stdout. Human diagnostics go to stderr.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum Graphics {
+    /// Count images in an IM/HMI/<device>/<instance>/Saved folder.
+    Probe { saved: PathBuf },
+}
+
+#[derive(Subcommand)]
+enum Faceplates {
+    /// Import the definitions and referenced assets from a decoded capture.
+    Add { registry: PathBuf, capture: PathBuf },
+    /// Show entries, content hashes and warnings.
+    List {
+        registry: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Choose a definition for a conflicting contained type.
+    Select {
+        registry: PathBuf,
+        contained_type: String,
+        content_hash: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum Worker {
+    /// Ask the worker for its version.
+    Ping,
+    /// List running TIA Portal instances without attaching.
+    ListPortals,
+}
+
+#[derive(Subcommand)]
+enum Live {
+    /// Attach read-only and list WinCC Unified devices.
+    Devices {
+        #[arg(long,value_parser=clap::value_parser!(u32).range(1..=2147483647))]
+        pid: u32,
+        /// Check the project already open in this process.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_default()
+}
+
+fn run_doctor(json: bool) -> bool {
+    let report = doctor();
+    let checks = array(&report["checks"]);
+    if json {
+        println!("{report}");
+    } else {
+        for check in checks {
+            println!(
+                "[{}] {}: {}",
+                text(&check["status"]).to_ascii_uppercase(),
+                text(&check["title"]),
+                text(&check["detail"])
+            );
+            if let Some(fix) = check["fix"].as_str() {
+                println!("       Fix: {fix}");
+            }
+        }
+    }
+    checks.iter().all(|check| check["status"] != "fail")
+}
+
+fn inventory(workspace: &Path, json: bool) -> Result<bool> {
+    let report = Workspace::read(workspace)
+        .context("Error reading VCI workspace")?
+        .inventory();
+    let diagnostics = array(&report["diagnostics"]);
+    if json {
+        println!("{report}");
+    } else {
+        println!(
+            "Workspace language: {}",
+            report["language"].as_str().unwrap_or("(unspecified)")
+        );
+        for (label, key) in [
+            ("Devices", "devices"),
+            ("Screens", "screens"),
+            ("Screen text libraries", "textLibraries"),
+            ("Screen font libraries", "fontLibraries"),
+            ("Screen event modules", "eventModules"),
+            ("Screen trigger modules", "triggerModules"),
+            ("Tag tables", "tagTables"),
+            ("Global script packages", "globalScripts"),
+        ] {
+            println!("{label}: {}", report["inventory"][key]);
+        }
+        for issue in diagnostics {
+            eprintln!(
+                "Error ({}) in {}: {}",
+                text(&issue["code"]),
+                text(&issue["path"]),
+                text(&issue["message"])
+            );
+        }
+    }
+    Ok(diagnostics.is_empty())
+}
+
+impl Vci {
+    fn run(self) -> Result<bool> {
+        match self {
+            Self::Inventory { workspace, json } => inventory(&workspace, json),
+            Self::Bundle {
+                workspace,
+                destination,
+                screen,
+                exclude,
+                registry,
+                zip,
+                compiled,
+                json,
+                ..
+            } => {
+                let publish = || -> Result<PathBuf> {
+                    ensure!(
+                        compiled.is_none(),
+                        "Embedding compiled resources is unavailable in this Rust build. Use the Windows .NET CLI for compiled bundles."
+                    );
+                    let workspace = Workspace::read(&workspace)?;
+                    let registry = registry.as_deref().map(Registry::open).transpose()?;
+                    let registry = registry.as_ref().map(|r| r as &dyn vci::Registry);
+                    let bundle = workspace.build_with_registry(&screen, &exclude, registry)?;
+                    bundle.publish(&destination, zip)
+                };
+                match publish() {
+                    Ok(path) => {
+                        if json {
+                            println!(
+                                "{}",
+                                json!({"status":"success","destination":path,"graphics":null,"diagnostics":[]})
+                            );
+                        } else {
+                            println!("Bundle written to {}", path.display());
+                            println!("Screen-only bundle. No Saved compile was selected.");
+                        }
+                        Ok(true)
+                    }
+                    Err(error) => {
+                        if json {
+                            println!(
+                                "{}",
+                                json!({"status":"failure","code":"bundle-failed","diagnostics":[]})
+                            );
+                        }
+                        Err(error.context("Error creating VCI bundle"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Faceplates {
+    fn run(self) -> Result<bool> {
+        match self {
+            Self::Add { registry, capture } => {
+                let mut store = Registry::open(&registry)?;
+                let result = store.add(&capture)?;
+                println!(
+                    "Registry {}: {} added, {} already present, {} conflicts.",
+                    store.name(),
+                    result["added"],
+                    result["existing"],
+                    result["conflicts"]
+                );
+                let issues = array(&result["diagnostics"]);
+                for issue in issues {
+                    eprintln!(
+                        "Error in {}: {}",
+                        text(&issue["path"]),
+                        text(&issue["message"])
+                    );
+                }
+                return Ok(issues.is_empty());
+            }
+            Self::List { registry, json } => {
+                let store = Registry::open(&registry)?;
+                let report = store.list();
+                if json {
+                    println!("{report}");
+                } else {
+                    let entries = array(&report["entries"]);
+                    println!("Registry {}: {} entries.", store.name(), entries.len());
+                    for entry in entries {
+                        println!(
+                            "{}  {}",
+                            text(&entry["containedType"]),
+                            text(&entry["contentHash"])
+                        );
+                        for issue in array(&entry["warnings"]) {
+                            eprintln!(
+                                "Warning [{}] {}: {}",
+                                text(&issue["code"]),
+                                text(&issue["path"]),
+                                text(&issue["message"])
+                            );
+                        }
+                    }
+                }
+            }
+            Self::Select {
+                registry,
+                contained_type,
+                content_hash,
+            } => {
+                Registry::open(&registry)?.select(&contained_type, &content_hash)?;
+                println!("Selected {contained_type} at {content_hash}.");
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Command {
+    fn run(self) -> Result<bool> {
+        match self {
+            Self::Doctor { json } => Ok(run_doctor(json)),
+            Self::Vci(command) => command.run(),
+            Self::Graphics(Graphics::Probe { saved }) => {
+                let report =
+                    deifinu::rdf::probe(&saved).context("Error probing compiled graphics")?;
+                println!("Device: {}", report.device);
+                println!(
+                    "Compiled at: {}",
+                    report.compiled_at.as_deref().unwrap_or("(unknown)")
+                );
+                println!("Reader: Native RDF");
+                println!("Images: {}", report.images);
+                println!("Images skipped: {}", report.skipped);
+                for issue in report.warnings {
+                    eprintln!("Warning: {issue}");
+                }
+                Ok(true)
+            }
+            Self::Faceplates(command) => command.run().context("Error managing faceplate registry"),
+            Self::Editor(command) => command.run(),
+            Self::Render(command) => command.run(),
+            Self::Worker(Worker::Ping) => {
+                let ping = worker::ping()?;
+                let bits = if ping["is64Bit"] == true { 64 } else { 32 };
+                println!(
+                    "Worker {} (protocol {}), {}, {bits}-bit.",
+                    text(&ping["workerVersion"]),
+                    text(&ping["protocolVersion"]),
+                    text(&ping["framework"])
+                );
+                Ok(true)
+            }
+            Self::Worker(Worker::ListPortals) => {
+                let report = worker::list_portals()?;
+                let portals = array(&report["portals"]);
+                if portals.is_empty() {
+                    println!("No running TIA Portal was found.");
+                }
+                for portal in portals {
+                    println!(
+                        "{}  {}  {}",
+                        portal["processId"],
+                        text(&portal["mode"]),
+                        portal["projectPath"]
+                            .as_str()
+                            .unwrap_or("(no project open)")
+                    );
+                }
+                Ok(true)
+            }
+            Self::Live(Live::Devices { pid, project, json }) => {
+                if !json {
+                    println!(
+                        "Attaching to TIA Portal {pid}. If TIA Portal asks whether to allow access, answer there."
+                    );
+                }
+                let report = worker::devices(pid, project.as_deref())?;
+                if json {
+                    println!("{report}");
+                } else {
+                    println!("Project: {}", text(&report["projectPath"]));
+                    for issue in array(&report["warnings"]) {
+                        eprintln!("Warning: {}", text(issue));
+                    }
+                    let devices = array(&report["devices"]);
+                    println!("WinCC Unified devices: {}", devices.len());
+                    for item in devices {
+                        println!(
+                            "{}  {}  {}  {} screens",
+                            text(&item["deviceName"]),
+                            text(&item["softwareName"]),
+                            item["typeIdentifier"].as_str().unwrap_or("(type unknown)"),
+                            item["screenCount"]
+                        );
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+}
+
+// Preserve structured command contracts even when clap rejects the input
+// before dispatch. Human-readable usage stays on stderr.
+fn usage_result(args: &[OsString]) {
+    let first = args.first().and_then(|v| v.to_str()).unwrap_or_default();
+    let second = args.get(1).and_then(|v| v.to_str()).unwrap_or_default();
+    let command = match (first, second) {
+        ("vci", "bundle") if args.iter().any(|arg| arg == "--json") => {
+            println!(
+                "{}",
+                json!({"status":"usageError","code":"invalid-arguments","diagnostics":[]})
+            );
+            return;
+        }
+        ("render" | "check" | "diff", _) => first.to_owned(),
+        ("project", "create" | "inspect")
+        | ("edit", "apply" | "undo" | "screen-file")
+        | ("describe", "item-type")
+        | ("tia", "plan" | "verify") => format!("{first} {second}"),
+        _ => return,
+    };
+    println!(
+        "{}",
+        json!({"contract":"1.0","command":command,"ok":false,"changed":[],"hash":null,
+        "diagnostics":[{"severity":"error","code":"invalid_arguments","message":format!("Invalid arguments for {command}. See deifinu-cli --help.")}],"data":null})
+    );
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        if error.exit_code() == 2 {
+            usage_result(&std::env::args_os().skip(1).collect::<Vec<_>>());
+        }
+        error.exit()
+    });
+    match cli.command.run() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("Error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,614 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod actions;
+mod form;
+mod inspector;
+
+use anyhow::{Context, Result};
+use deifinu::{
+    bundle::{Document, Files, array},
+    editor::Project,
+    render::{Simulation, nodes, number, text},
+};
+use eframe::egui::{self, Color32 as Color, RichText as Text, vec2};
+use include_dir::{Dir, include_dir};
+use serde_json::Value;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const NAVY: Color = Color::from_rgb(19, 40, 59);
+const ACCENT: Color = Color::from_rgb(1, 111, 104);
+const MUTED: Color = Color::from_rgb(87, 111, 130);
+const PALE: Color = Color::from_rgb(222, 241, 239);
+const LINE: Color = Color::from_rgb(214, 224, 231);
+const PAPER: Color = Color::from_rgb(249, 251, 253);
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1280., 810.])
+            .with_min_inner_size([920., 590.]),
+        ..Default::default()
+    };
+    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    eframe::run_native(
+        "Deifinu",
+        options,
+        Box::new(move |cc| {
+            theme(&cc.egui_ctx);
+            let mut app = Desk::default();
+            let startup = match path {
+                Some(p) => app.open(&p),
+                None => app.example(),
+            };
+            app.report(startup);
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+fn theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::light();
+    visuals.panel_fill = Color::WHITE;
+    visuals.extreme_bg_color = Color::from_rgb(240, 245, 249);
+    visuals.override_text_color = Some(NAVY);
+    visuals.widgets.inactive.weak_bg_fill = Color::from_rgb(233, 240, 245);
+    visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(209, 227, 234);
+    visuals.selection.bg_fill = PALE;
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1_f32, LINE);
+    ctx.set_visuals(visuals);
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = vec2(8., 7.);
+        s.spacing.button_padding = vec2(10., 6.);
+        s.spacing.interact_size.y = 26.;
+        for style in [egui::TextStyle::Button, egui::TextStyle::Body] {
+            s.text_styles.insert(style, egui::FontId::proportional(14.));
+        }
+    });
+}
+
+fn section(ui: &mut egui::Ui, label: &str) {
+    ui.add_space(5.);
+    ui.label(
+        Text::new(label.to_uppercase())
+            .extra_letter_spacing(1.)
+            .color(MUTED)
+            .size(11.)
+            .strong(),
+    );
+}
+fn primary(ui: &mut egui::Ui, label: &str) -> bool {
+    ui.add(egui::Button::new(Text::new(label).color(Color::WHITE).strong()).fill(ACCENT))
+        .clicked()
+}
+
+#[derive(Default)]
+struct Desk {
+    doc: Document,
+    project: Option<Project>,
+    screen: usize,
+    selected: Option<usize>,
+    query: String,
+    show_tags: bool,
+    scenario: Option<usize>,
+    language: String,
+    tags: BTreeMap<String, Value>,
+    texture: Option<egui::TextureHandle>,
+    wireframe: bool,
+    zoom: Option<f32>,
+    status: String,
+    error: Option<String>,
+    details: Option<(String, String)>,
+    path: Option<actions::Picker>,
+    workspace: Option<actions::WorkspaceSelection>,
+    edit: Option<actions::Edit>,
+    alternate: bool,
+    flash: Option<Instant>,
+    failed_frame: bool,
+    inputs: BTreeMap<String, Value>,
+    writes: VecDeque<String>,
+}
+
+impl Desk {
+    fn example(&mut self) -> Result<()> {
+        static DEMO: Dir = include_dir!("$CARGO_MANIFEST_DIR/../examples/render-demo.deifinu");
+        fn load(dir: &Dir, files: &mut Files) {
+            for file in dir.files() {
+                files.insert(
+                    file.path().to_string_lossy().replace('\\', "/"),
+                    file.contents().to_vec(),
+                );
+            }
+            for child in dir.dirs() {
+                load(child, files);
+            }
+        }
+        let mut files = Files::new();
+        load(&DEMO, &mut files);
+        self.install(Document::from_files(files)?, None);
+        self.status = "Built-in example".into();
+        Ok(())
+    }
+
+    fn open(&mut self, path: &Path) -> Result<()> {
+        let project = if path.join(".editor/project.json").is_file() {
+            Some(Project::open(path)?)
+        } else {
+            None
+        };
+        let doc = match &project {
+            Some(p) => Document::from_project(p)?,
+            None => Document::open(path)?,
+        };
+        self.install(doc, project);
+        Ok(())
+    }
+
+    fn install(&mut self, doc: Document, project: Option<Project>) {
+        self.scenario = (!doc.scenarios.is_empty()).then_some(0);
+        self.language = doc.manifest["languages"][0]
+            .as_str()
+            .unwrap_or("en-US")
+            .to_owned();
+        self.status = if project.is_some() {
+            "Editable project"
+        } else {
+            "Bundle opened"
+        }
+        .into();
+        self.project = project;
+        self.doc = doc;
+        self.error = None;
+        self.edit = None;
+        self.details = None;
+        self.writes.clear();
+        self.apply_scenario();
+        self.switch_screen(0);
+    }
+
+    fn apply_scenario(&mut self) {
+        self.inputs.clear();
+        if let Some(index) = self.scenario
+            && let Some(values) = self.doc.scenarios[index]["values"].as_object()
+        {
+            self.inputs.extend(values.clone());
+        }
+        self.tags = self.doc.scenario(self.scenario);
+        self.invalidate();
+    }
+
+    fn set_tag(&mut self, name: String, value: Value) {
+        let Some(old) = self.tags.get(&name) else {
+            return;
+        };
+        // An explicitly supplied zero or false must survive saving even if
+        // it matches the configured start value.
+        self.inputs.insert(name.clone(), value.clone());
+        if old != &value {
+            if self.writes.len() == 2_000 {
+                self.writes.pop_back();
+            }
+            self.writes.push_front(format!(
+                "{name}    {} -> {}",
+                deifinu::render::display(old),
+                deifinu::render::display(&value)
+            ));
+            self.tags.insert(name, value);
+            self.invalidate();
+        }
+    }
+
+    fn switch_screen(&mut self, index: usize) {
+        self.screen = index;
+        self.query.clear();
+        self.selected = None;
+        self.show_tags = self.doc.screens.is_empty();
+        self.zoom = None;
+        self.alternate = false;
+        self.flash = self
+            .doc
+            .screens
+            .get(index)
+            .filter(|s| {
+                fn flashing(v: &Value) -> bool {
+                    match v {
+                        Value::Object(m) => {
+                            m.contains_key("Flashing")
+                                || m.get("ObjectType")
+                                    .is_some_and(|v| v == "HmiFlashingDynamic")
+                                || m.values().any(flashing)
+                        }
+                        Value::Array(a) => a.iter().any(flashing),
+                        _ => false,
+                    }
+                }
+                flashing(s)
+            })
+            .map(|_| Instant::now());
+        self.invalidate();
+    }
+
+    fn invalidate(&mut self) {
+        self.texture = None;
+        self.failed_frame = false;
+    }
+
+    fn report(&mut self, result: Result<()>) {
+        if let Err(e) = result {
+            self.error = Some(format!("{e:#}"));
+        }
+    }
+
+    fn simulation(&self) -> Simulation<'_> {
+        Simulation {
+            document: &self.doc,
+            tags: &self.tags,
+            language: &self.language,
+            alternate: self.alternate,
+            wireframe: self.wireframe,
+        }
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            let (icon, _) = ui.allocate_exact_size(vec2(29., 29.), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(icon, 6., Color::from_rgb(44, 191, 167));
+            for (i, h) in [9., 18., 13.].into_iter().enumerate() {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        icon.min + vec2(6. + i as f32 * 6., (29. - h) * 0.5),
+                        vec2(4., h),
+                    ),
+                    1.,
+                    Color::WHITE,
+                );
+            }
+            ui.label(Text::new("Deifinu").size(21.).strong().color(Color::WHITE));
+            ui.add_space(15.);
+            self.file_actions(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    Text::new("OFFLINE")
+                        .size(11.)
+                        .strong()
+                        .color(Color::from_rgb(109, 223, 201)),
+                );
+                ui.add_space(8.);
+                ui.add(
+                    egui::Label::new(
+                        Text::new(text(&self.doc.manifest["name"])).color(Color::WHITE),
+                    )
+                    .truncate(),
+                );
+            });
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.label("Scenario");
+            let previous = self.scenario;
+            let name = self
+                .scenario
+                .map(|i| text(&self.doc.scenarios[i]["name"]))
+                .unwrap_or("Start values");
+            egui::ComboBox::from_id_salt("scenario")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.scenario, None, "Start values");
+                    for (i, scenario) in self.doc.scenarios.iter().enumerate() {
+                        ui.selectable_value(&mut self.scenario, Some(i), text(&scenario["name"]));
+                    }
+                });
+            if ui
+                .button("Reset")
+                .on_hover_text("Restore start values")
+                .clicked()
+            {
+                self.scenario = None;
+                self.apply_scenario();
+            } else if self.scenario != previous {
+                self.apply_scenario();
+            }
+            if ui.button("Save scenario").clicked() {
+                self.choose(actions::Purpose::Scenario);
+            }
+            ui.separator();
+            let language = self.language.clone();
+            egui::ComboBox::from_id_salt("language")
+                .width(80.)
+                .selected_text(&self.language)
+                .show_ui(ui, |ui| {
+                    for lang in array(&self.doc.manifest["languages"])
+                        .iter()
+                        .filter_map(Value::as_str)
+                    {
+                        ui.selectable_value(&mut self.language, lang.to_owned(), lang);
+                    }
+                });
+            if language != self.language {
+                self.invalidate();
+            }
+            if ui.checkbox(&mut self.wireframe, "Wireframe").changed() {
+                self.invalidate();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Export PNG").clicked() {
+                    self.choose(actions::Purpose::Png);
+                }
+                if ui.button("+").clicked() {
+                    self.zoom = Some((self.zoom.unwrap_or(1.) * 1.25).min(4.));
+                }
+                if ui.button("−").clicked() {
+                    self.zoom = Some((self.zoom.unwrap_or(1.) / 1.25).max(0.1));
+                }
+                ui.selectable_value(&mut self.zoom, Some(1.), "100%");
+                ui.selectable_value(&mut self.zoom, None, "Fit");
+            });
+        });
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) -> Result<()> {
+        let Some(screen) = self.doc.screens.get(self.screen) else {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.32);
+                ui.heading("No screens in this project");
+                if self.project.is_some() && primary(ui, "Create screen") {
+                    self.new_screen();
+                } else if self.project.is_none() {
+                    ui.label("Choose a scenario to inspect the available tags.");
+                }
+            });
+            return Ok(());
+        };
+        ui.horizontal(|ui| {
+            ui.label(Text::new(text(&screen["name"])).size(18.).strong());
+            ui.label(
+                Text::new(format!(
+                    "{} × {} px",
+                    number(&screen["width"]).unwrap_or_default(),
+                    number(&screen["height"]).unwrap_or_default()
+                ))
+                .color(MUTED),
+            );
+            if let Some(zoom) = self.zoom {
+                ui.label(format!("{:.0}%", 100. * zoom));
+            }
+        });
+        if self.failed_frame {
+            return Ok(());
+        }
+        if self.texture.is_none() {
+            self.failed_frame = true;
+            let frame = self.simulation().render(screen)?;
+            let limit = ui.ctx().input(|i| i.max_texture_side);
+            anyhow::ensure!(
+                frame.width() as usize <= limit && frame.height() as usize <= limit,
+                "This screen exceeds the GPU texture limit of {limit} pixels. Use the CLI to render it to PNG."
+            );
+            let image = egui::ColorImage::from_rgba_premultiplied(
+                [frame.width() as usize, frame.height() as usize],
+                frame.data(),
+            );
+            self.texture = Some(ui.ctx().load_texture("preview", image, Default::default()));
+            self.failed_frame = false;
+        }
+        let texture = self
+            .texture
+            .as_ref()
+            .context("Screen preview unavailable")?;
+        let viewport = ui.available_size();
+        let scale = self.zoom.unwrap_or_else(|| {
+            let ratio = (viewport - vec2(26., 26.)) / texture.size_vec2();
+            ratio.x.min(ratio.y).clamp(0.01, 2.)
+        });
+        let size = texture.size_vec2() * scale;
+        egui::ScrollArea::both()
+            .auto_shrink(false)
+            .id_salt(("canvas", self.screen))
+            .show(ui, |ui| {
+                let (area, _) = ui
+                    .allocate_exact_size(viewport.max(size + vec2(12., 12.)), egui::Sense::hover());
+                let frame = egui::Rect::from_center_size(area.center(), size);
+                ui.painter().rect_filled(
+                    frame.translate(vec2(0., 3.)).expand(3.),
+                    3.,
+                    Color::from_black_alpha(16),
+                );
+                let response = ui.put(
+                    frame,
+                    egui::Image::new(texture)
+                        .fit_to_exact_size(size)
+                        .sense(egui::Sense::click()),
+                );
+                let items = nodes(screen);
+                let bounds = |item: &Value| {
+                    let [x, y, w, h] = ["x", "y", "width", "height"]
+                        .map(|k| number(&item["geometry"][k]).unwrap_or_default() as f32);
+                    egui::Rect::from_min_size(frame.min + vec2(x, y) * scale, vec2(w, h) * scale)
+                };
+                if let Some(pos) = response.hover_pos() {
+                    let hovered = items.iter().rposition(|node| {
+                        bounds(node).contains(pos) && (self.wireframe || node["visible"] == true)
+                    });
+                    if response.clicked() {
+                        self.selected = hovered;
+                    }
+                    if let Some(i) = hovered {
+                        ui.painter().rect_stroke(
+                            bounds(items[i]),
+                            0.,
+                            (1., ACCENT),
+                            egui::StrokeKind::Outside,
+                        );
+                        response.on_hover_text(text(&items[i]["name"]));
+                    }
+                }
+                if let Some(item) = self.selected.and_then(|i| items.get(i)) {
+                    ui.painter().rect_stroke(
+                        bounds(item).expand(2.),
+                        1.,
+                        (2., Color::from_rgb(0, 132, 221)),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+            });
+        Ok(())
+    }
+}
+
+impl eframe::App for Desk {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+
+impl Desk {
+    fn draw(&mut self, ctx: &egui::Context) {
+        if self.edit.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.error = Some("Save or cancel the open edit before closing Deifinu.".into());
+        }
+        if let Some(timer) = self.flash {
+            let phase = (timer.elapsed().as_millis() / 500) % 2 == 1;
+            if phase != self.alternate {
+                self.alternate = phase;
+                self.invalidate();
+            }
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        if self.edit.is_none()
+            && let Some(path) =
+                ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+        {
+            let result = self.open(&path);
+            self.report(result);
+        }
+        let bar = |color| {
+            egui::Frame::new()
+                .fill(color)
+                .inner_margin(egui::Margin::symmetric(16, 0))
+        };
+        egui::TopBottomPanel::top("title")
+            .exact_height(54.)
+            .frame(bar(NAVY))
+            .show(ctx, |ui| self.header(ui));
+        egui::TopBottomPanel::top("toolbar")
+            .exact_height(48.)
+            .frame(bar(Color::WHITE))
+            .show(ctx, |ui| self.toolbar(ui));
+        egui::TopBottomPanel::bottom("status")
+            .exact_height(32.)
+            .frame(bar(PAPER))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.colored_label(ACCENT, &self.status);
+                    ui.separator();
+                    ui.label(format!(
+                        "{} screens    /    {} tags",
+                        self.doc.screens.len(),
+                        self.tags.len()
+                    ));
+                    let count = self.doc.warnings.len();
+                    if ui
+                        .button(format!(
+                            "{} {}",
+                            count,
+                            if count == 1 { "issue" } else { "issues" }
+                        ))
+                        .clicked()
+                    {
+                        self.details = Some(("Issues".into(), self.doc.warnings.join("\n")));
+                    }
+                    if ui.button("Write log").clicked() {
+                        self.details = Some((
+                            "Write log".into(),
+                            self.writes
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                        ));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.small("Project scripts disabled");
+                    });
+                });
+            });
+        let side = egui::Frame::new().fill(Color::WHITE).inner_margin(12);
+        egui::SidePanel::left("navigator")
+            .default_width(223.)
+            .width_range(175.0..=350.)
+            .frame(side)
+            .show(ctx, |ui| self.navigator(ui));
+        egui::SidePanel::right("details")
+            .default_width(268.)
+            .width_range(215.0..=470.)
+            .frame(side)
+            .show(ctx, |ui| self.inspector(ui));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color::from_rgb(232, 239, 244))
+                    .inner_margin(18),
+            )
+            .show(ctx, |ui| {
+                let result = self.canvas(ui);
+                self.report(result);
+            });
+        self.dialogs(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scenario_exports_only_explicit_inputs_and_bounds_the_write_log() {
+        let mut desk = Desk::default();
+        desk.example().unwrap();
+        desk.scenario = Some(1);
+        desk.apply_scenario();
+        assert_eq!(desk.inputs["DemoBit"], false);
+        assert!(desk.tags.contains_key("DemoSpeed") && !desk.inputs.contains_key("DemoSpeed"));
+        desk.scenario = None;
+        desk.apply_scenario();
+        assert!(desk.inputs.is_empty());
+        for v in (0..=2001).rev() {
+            desk.set_tag("DemoSpeed".into(), Value::from(v));
+        }
+        assert_eq!(desk.writes.len(), 2_000);
+        assert!(desk.writes[0].ends_with("1 -> 0"));
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("Zero.json");
+        desk.doc.save_scenario(&file, "Zero", &desk.inputs).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved["values"], serde_json::json!({"DemoSpeed":0}));
+    }
+
+    #[test]
+    fn native_workbench_displays_demo_and_resets_stale_selection() {
+        let ctx = egui::Context::default();
+        theme(&ctx);
+        let mut desk = Desk::default();
+        desk.example().unwrap();
+        for screen in 0..desk.doc.screens.len() {
+            desk.selected = Some(0);
+            desk.switch_screen(screen);
+            assert!(desk.texture.is_none() && desk.selected.is_none());
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1280., 810.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| desk.draw(ctx));
+            assert!(desk.texture.is_some(), "{:?}", desk.error);
+            assert!(!output.shapes.is_empty());
+        }
+    }
+}
