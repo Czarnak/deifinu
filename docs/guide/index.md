@@ -154,3 +154,12 @@ the desktop will flag a conflict. To keep a separate editable copy of an open
 draft, choose **Project → Export project ZIP…**. Extract the ZIP to a new
 `.deifinu` folder before editing. The archive includes the original sources
 and excludes recovery and undo history.
+
+Use **Disk…** in Edit to review external changes, or **Check disk…** when a
+change is detected. You can reload a clean project or review independent draft
+edits to reapply. Confirm explicitly before dropping any overlapping batches.
+Export a separate ZIP first if you need to keep them.
+
+For local CLI collaboration use **Live link** in Edit. The temporary key
+allows staging edits, including scripts. Keep it private and review changes
+before saving. See the [link instructions](https://github.com/Czarnak/deifinu/blob/main/rust/README.md#work-on-an-open-draft-from-the-local-cli).

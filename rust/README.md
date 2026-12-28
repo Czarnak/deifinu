@@ -188,6 +188,48 @@ the project. The ZIP excludes recovery data and undo history. Exporting leaves
 your draft open. To continue editing the snapshot, extract it to a new folder
 ending in `.deifinu` and choose **Open folder**.
 
+### Review changes on disk
+
+Select **Disk…** in Edit for a full revision check. The button changes to
+**Check disk…** when a background metadata check detects possible changes.
+A clean project can reload the reviewed files and restore the active selection.
+With applied edits, review the external changes and affected batches first.
+**Reapply independent edits** keeps disk versions of overlapping packages and
+requires explicit confirmation before dropping any affected local batches from
+the draft and recovery copy. Remaining edits must reproduce the same bytes.
+The review cannot save files into the project sources. It resets the live link
+and rebuilds undo from the retained edits. For total overlap, changed baselines
+or uncertain dependencies, export the draft separately before discarding it.
+
+### Work on an open draft from the local CLI
+
+1. In Edit choose **Live link → Enable live link for 10 minutes** and then
+   **Link on → Copy live key**. Anyone on this computer with the key can
+   stage changes, including scripts. Use a trusted local shell and clear the
+   clipboard after pasting. Keep the key out of command history and project files.
+2. In Bash run the first line below, paste the key at the hidden prompt and
+   press Return. Use your own project and batch paths.
+3. Preview the changes, then omit `--dry-run` to stage the batch as one undo
+   step. Review the draft in the desktop before saving or running any scripts.
+
+```sh
+read -rs DEIFINU_LIVE_LINK && export DEIFINU_LIVE_LINK
+deifinu-cli edit apply Lab.deifinu --ops edits.json --live --dry-run
+deifinu-cli edit apply Lab.deifinu --ops edits.json --live
+unset DEIFINU_LIVE_LINK
+```
+
+To read the draft screen hash use `{"screen":"Main","operations":[]}` and
+include the returned `expectHash` value on your next edit. Frames are limited
+to 1 MiB and batches to 1,024 operations. The authenticated loopback link does
+not encrypt local traffic. It rejects edits while the desktop is busy. A lost
+reply can follow a successful edit. Inspect the draft before retrying. The CLI
+never retries or falls back to writing files in live mode.
+
+Pause, resume or disable the link from **Link on**. Saving, discarding,
+reloading, switching projects or entering Simulate ends the session. A link
+does not authorize running scripts or exporting changes to TIA Portal.
+
 ## Operate controls offline
 
 In a bundle or under **Simulate** in a project, choose **Operate** to use the

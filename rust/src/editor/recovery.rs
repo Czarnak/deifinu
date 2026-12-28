@@ -74,12 +74,27 @@ impl Project {
         self.commit(changes, None)
     }
 
+    /// Capture the current saved revision for an explicit conflict review.
+    /// Refuse a stale recovery state. Leave both copies untouched.
+    pub fn review_snapshot(root: &Path, expected: Option<&[u8]>) -> Result<Project> {
+        let root = absolute(root)?;
+        let _lock = journal::review_lock(&root)?;
+        verify(&root, expected)?;
+        Self::capture(&root)
+    }
+
     /// Before closing, check that the draft and the saved revision it needs
     /// are both still available. No files are created, updated or removed.
     pub fn verify_recovery(&self, expected: &[u8]) -> Result<()> {
+        self.verify_draft(Some(expected))
+    }
+
+    /// Check the exact recovery state (including absence) and disk revision
+    /// under a shared review lock. No recovery or disk edits are performed.
+    pub fn verify_draft(&self, expected: Option<&[u8]>) -> Result<()> {
         let root = absolute(self.root())?;
         let _lock = journal::review_lock(&root)?;
-        verify(&root, Some(expected))?;
+        verify(&root, expected)?;
         self.verify_saved()?;
         Ok(())
     }
