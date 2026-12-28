@@ -33,6 +33,16 @@ jobs:
       - run: cargo +stable fmt --all --check
       - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +stable build --locked --workspace
+      - name: Set up Python for the offline archive
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Resolve host packages for dependency notices
+        run: cargo +stable tree --locked --package deifinu --edges normal,build --prefix none --format "{p}"
+      - name: Smoke test the offline Rust preview archive
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: python scripts/test-rust-package.py --profile debug
       - run: cargo +stable test --locked --workspace
       - run: cargo +stable test --locked --no-default-features
       - name: Check redirected script pipes with the Windows GUI subsystem

@@ -44,6 +44,7 @@ pub struct Picker {
 
 pub struct WorkspaceSelection {
     workspace: vci::Workspace,
+    comparison: readiness::Comparison,
     catalog: Value,
     screens: Vec<String>,
     excluded: Vec<String>,
@@ -102,6 +103,7 @@ impl Desk {
             ui.separator();
             self.usage_menu(ui);
             self.registry_menu(ui);
+            self.live_menu(ui);
             ui.add_enabled_ui(self.editing(), |ui| self.project_actions(ui));
         });
         if ui.button("Example").clicked() {
@@ -281,20 +283,7 @@ impl Desk {
                 self.status = "Scenario saved".into();
             }
             Purpose::Vci => {
-                let workspace = vci::Workspace::read(path)?;
-                let catalog = workspace.catalog();
-                let screens = array(&catalog["screens"])
-                    .iter()
-                    .map(|s| text(&s["path"]).to_owned())
-                    .collect();
-                self.workspace = Some(WorkspaceSelection {
-                    workspace,
-                    catalog,
-                    screens,
-                    dependencies: vec![],
-                    excluded: vec![],
-                    registry: None,
-                });
+                self.select_workspace(vci::Workspace::read(path)?)?;
             }
             Purpose::Registry => {
                 let selection = self.workspace.as_mut().context("Open a workspace")?;
@@ -588,6 +577,28 @@ impl Desk {
         }
     }
 
+    pub(super) fn select_workspace(&mut self, workspace: vci::Workspace) -> Result<()> {
+        ensure!(
+            self.workspace.is_none(),
+            "Close the current workspace before opening another."
+        );
+        let catalog = workspace.catalog();
+        let screens = array(&catalog["screens"])
+            .iter()
+            .map(|s| text(&s["path"]).to_owned())
+            .collect();
+        self.workspace = Some(WorkspaceSelection {
+            workspace,
+            catalog,
+            screens,
+            comparison: Default::default(),
+            excluded: Vec::new(),
+            dependencies: Vec::new(),
+            registry: None,
+        });
+        Ok(())
+    }
+
     fn vci_window(&mut self, ctx: &egui::Context) {
         let Some(mut ws) = self.workspace.take() else {
             return;
@@ -629,6 +640,12 @@ impl Desk {
                         self.choose(Purpose::Bundle);
                     }
                 });
+                if let Some(project) = &self.project
+                    && !opened
+                    && let Err(error) = ws.comparison.show(ui, project, &ws.workspace)
+                {
+                    self.error = Some(format!("{error:#}"));
+                }
             });
         if open && !opened {
             self.workspace = Some(ws);

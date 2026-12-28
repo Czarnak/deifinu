@@ -48,6 +48,14 @@ cargo test --locked --workspace
 cargo test --locked --no-default-features
 ```
 
+For an offline archive smoke test, run `python3 scripts/test-rust-package.py --profile debug`
+immediately after the workspace build. Use Python 3.11 or newer and keep the host
+Cargo cache for dependency notices. The test verifies both binaries, extracted
+checksums and a CLI render of the synthetic example. The package checks the
+embedded files against Git. When adding a demo asset, update the explicit list in
+`rust/src/desktop/examples.rs` and commit the synthetic files before packaging.
+This creates no release.
+
 The desktop builds QuickJS for approved project scripts. Keep the editor, CLI
 and bundle readers independent of execution. Exercise the real child process with
 `cargo test --locked --release --test scripts` when changing the simulator.

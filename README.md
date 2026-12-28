@@ -22,8 +22,10 @@ compare faceplate instances in **Trace**. **Inspect** stops the simulation.
 Choose **Project → Create editable copy…** to try the native editor. Place objects
 from **Toolbox**, check each edit and apply it to a draft. **Simulate** previews
 the draft. **Save project…** reviews all applied edits together.
-The [Rust guide](rust/README.md) covers recovery, CLI commands and simulation limits.
-The preview cannot import into TIA Portal.
+The [Rust guide](rust/README.md) covers project references, recovery, offline
+packages, CLI commands and simulation limits. Compare saved screens with a
+fresh VCI export. The Windows preview also includes a read-only Portal capture
+path that needs live validation. The preview cannot import into TIA Portal.
 The rest of this page describes the existing Windows release and Deifinu Web.
 
 ## Try the example

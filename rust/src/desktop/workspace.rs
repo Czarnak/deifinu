@@ -307,7 +307,17 @@ impl Desk {
         let arrange = std::mem::take(&mut self.arrange);
         let language = self.language.clone();
         let zoom = self.zoom;
+        // Preview changes within the same project must not consume the
+        // detached VCI snapshot a user is comparing against.
+        let workspace = self.workspace.take();
+        let same_project = self
+            .project
+            .as_ref()
+            .is_some_and(|p| p.root() == project.root());
         self.install(doc, Some(project));
+        if same_project {
+            self.workspace = workspace;
+        }
         self.draft = draft;
         self.arrange = arrange;
         if array(&self.doc.manifest["languages"])

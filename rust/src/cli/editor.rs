@@ -36,7 +36,7 @@ pub enum EditorCommand {
     /// Show supported properties and events.
     #[command(subcommand)]
     Describe(DescribeCommand),
-    /// Compare an expected screen with an exported screen offline.
+    /// Compare a project or single screen with exported files offline.
     #[command(subcommand)]
     Tia(TiaCommand),
 }
@@ -90,6 +90,15 @@ pub enum DescribeCommand {
 
 #[derive(Subcommand)]
 pub enum TiaCommand {
+    /// Compare saved screen packages with a fresh VCI export. Advisory only.
+    Readiness {
+        project: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+        /// Device path in the VCI workspace, including PC software where applicable.
+        #[arg(long)]
+        device: String,
+    },
     Verify {
         expected: PathBuf,
         #[arg(long)]
@@ -197,7 +206,8 @@ impl EditorCommand {
             Self::Diff { .. } => "diff",
             Self::Check { .. } => "check",
             Self::Describe(_) => "describe item-type",
-            Self::Tia(_) => "tia verify",
+            Self::Tia(TiaCommand::Readiness { .. }) => "tia readiness",
+            Self::Tia(TiaCommand::Verify { .. }) => "tia verify",
         };
         let report = self.execute().unwrap_or_else(|error| {
             let code = if command == "tia verify" {
@@ -323,6 +333,22 @@ impl EditorCommand {
                         "unknown_item_type",
                         "Choose a VCI object type from the catalogue, such as HmiButton.",
                     ));
+                }
+            }
+            Self::Tia(TiaCommand::Readiness {
+                project,
+                workspace,
+                device,
+            }) => {
+                let current = Project::open(&project)?;
+                let target = deifinu::vci::Workspace::read(&workspace)?;
+                report.data = current.readiness(&target, &device)?;
+                if !array(&report.data["diagnostics"]).is_empty()
+                    || array(&report.data["screens"])
+                        .iter()
+                        .any(|entry| entry["status"] == "blocked")
+                {
+                    report.diagnostics.push(json!({"code":"comparison_blocked","severity":"error","message":"Review the reported differences and blocked screens. No import was performed."}));
                 }
             }
             Self::Tia(TiaCommand::Verify { expected, actual }) => {

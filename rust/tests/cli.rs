@@ -256,3 +256,73 @@ Screens:
     assert_eq!(fs::read(&report).unwrap(), saved);
     assert!(!image.exists());
 }
+
+#[test]
+fn live_capture_requires_an_explicit_pair_and_never_replaces_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("Read.deifinu");
+    fs::write(&destination, b"existing").unwrap();
+    let mut args = vec![
+        "live",
+        "capture",
+        "--pid",
+        "17",
+        "--project",
+        "Demo.ap21_1",
+        "--device",
+        "Device",
+        "--output",
+        "Read.deifinu",
+    ];
+    run(dir.path(), &args, 2);
+    args.extend(["--software", "Panel"]);
+    let rejected = run(dir.path(), &args, 1);
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("new .deifinu ZIP"));
+    assert_eq!(fs::read(destination).unwrap(), b"existing");
+    args[9] = "New.deifinu";
+    let rejected = run(dir.path(), &args, 1);
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("absolute path"));
+    assert!(!dir.path().join("New.deifinu").exists());
+}
+
+#[test]
+fn offline_readiness_reports_target_drift_without_publishing() {
+    let dir = tempfile::tempdir().unwrap();
+    // macOS can expose its temporary directory through the /var symlink.
+    // Use the physical path that the CLI sees as its working directory.
+    let root = &dir.path().canonicalize().unwrap();
+    let file = root.join("export/Device/Screens/Main.screen.hmi.yml");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let source = "#Version: 2.0\n#DirectExport\nScreens:\n  Main:\n    ObjectType: HmiScreen\n    Width: 640\n    Height: 480\n";
+    fs::write(&file, source).unwrap();
+    run(
+        root,
+        &["project", "create", "Check.deifinu", "--from", "export"],
+        0,
+    );
+    let path = root.join("Check.deifinu");
+    let before = deifinu::editor::Project::open(&path).unwrap().revision();
+    let args = [
+        "tia",
+        "readiness",
+        "Check.deifinu",
+        "--workspace",
+        "export",
+        "--device",
+        "Device",
+    ];
+    let result = json_result(run(root, &args, 0));
+    assert_eq!(result["command"], "tia readiness");
+    assert_eq!(result["data"]["advisoryOnly"], true);
+    assert_eq!(result["data"]["screens"][0]["status"], "unchanged");
+    fs::write(&file, source.replace("640", "800")).unwrap();
+    let blocked = json_result(run(root, &args, 1));
+    assert_eq!(blocked["ok"], false);
+    assert_eq!(blocked["data"]["screens"][0]["status"], "blocked");
+    assert_eq!(blocked["changed"], json!([]));
+    assert_eq!(
+        deifinu::editor::Project::open(&path).unwrap().revision(),
+        before
+    );
+    assert!(fs::read_to_string(file).unwrap().contains("800"));
+}

@@ -106,7 +106,7 @@ impl Expected {
     }
 }
 
-fn reject_links(path: &Path) -> Result<()> {
+pub(super) fn reject_links(path: &Path) -> Result<()> {
     for component in path.ancestors() {
         let metadata = match component.symlink_metadata() {
             Ok(value) => value,

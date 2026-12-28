@@ -31,6 +31,23 @@ build and offline executables work without Node.js, npm, WebView2 or .NET. The C
 toolchain builds the Tree-sitter grammars and, for the desktop, QuickJS. The CLI
 never runs project scripts.
 
+### Make an offline preview ZIP
+
+After the release build, use Git and Python 3.11 or newer from the repository root.
+The embedded examples must match the committed synthetic files.
+Keep the Cargo cache and the Rust toolchain used for that build. Choose a new
+archive name. The package script prints its SHA-256 digest.
+
+```sh
+python3 scripts/test-rust-package.py --profile release
+python3 scripts/package-rust.py --output native-preview.zip
+```
+
+On Windows use `python` if needed. The unsigned archive targets the build host.
+It contains both native executables, checksums and notices. It excludes the
+Openness worker, Siemens libraries and any user projects. Extract the whole
+folder before running it.
+
 ## Try it offline
 
 1. Select **Dynamics**, then switch **Scenario** from **All OK** to **Faulted**.
@@ -257,6 +274,58 @@ and 2 for invalid arguments. Run a subcommand with `--help` for the supported fl
 Additional commands cover standalone screen edits, item descriptions, faceplate
 registries, compiled graphics inspection and offline screen comparisons.
 
+## Compare a project with an exported device
+
+Open a saved editable project. Open **VCI workspace** and select a fresh export
+in a separate folder. Under **Compare with open project**, choose the exact
+device path and select **Compare screens**. The report covers the selected
+device regardless of the checkboxes used for preview. It compares retained
+screens with their originals and the exported screen, text library, font
+library and two script modules. Expand a row to inspect changes. A changed
+target, a missing baseline or ambiguous identity can block comparison.
+
+The CLI command is `deifinu-cli tia readiness Check.deifinu --workspace Export --device Device`.
+For a PC station, use the device and software path, such as `Station/Display`.
+Exit code 1 indicates a blocked comparison or failure. A successful comparison
+does not approve an import. Check tags, global scripts, other resources and the
+live target separately. The report cannot change the project or TIA Portal.
+
+## Read from an open TIA Portal project
+
+This preview path needs validation on Windows x64 with TIA Portal V21.1,
+Openness permissions and .NET Framework 4.8. Place the original verified
+`worker/` folder beside the executables. Its files must match
+[worker.lock](../worker.lock). Only this worker loads Siemens Openness.
+Run `deifinu-cli doctor` to check the files without attaching.
+
+1. Open a disposable project in TIA Portal. In the native app choose **Project
+   → Read from TIA Portal… → List running portals**. Verify the process ID and
+   project path before choosing **Inspect devices**. Respond to any Openness
+   access prompt in Portal.
+2. Select the exact device and software. **Read entire HMI** requests all
+   screens, tag tables and global scripts. This can take several minutes.
+   **Cancel read** requests a stop and discards late results. Wait for the
+   worker to close before exiting.
+3. Review any warnings about unsaved changes. Choose **Select screens…** to
+   preview or export a subset with dependencies. If an editable project is
+   already open, compare the captured workspace with it before replacing it.
+   Project scripts still require the separate Run review.
+
+For automation, use `deifinu-cli worker list-portals`, then
+`deifinu-cli live devices --pid PID --json`. Supply the exact returned values
+to `deifinu-cli live capture --pid PID --project PATH --device DEVICE --software SOFTWARE --output Capture.deifinu`.
+Choose a new ZIP path outside the TIA project. Optional `--screen` filters
+the resulting bundle after the full read. Repeat it for multiple roots.
+`--registry` resolves faceplates from an existing local registry. Treat
+captures and diagnostics as private project data.
+
+The reader rejects ambiguous screen names, incomplete exports and mismatched
+manifests. It accepts at most 8,192 files, 32 MiB per file and 64 MiB total.
+It does not pair compiled Saved resources, compile or save the Portal project,
+or send edits back. A successful synthetic test does not verify Openness or
+the resulting display on a panel. Follow the [live verification checklist](VERIFY-TIA.md)
+with a disposable project.
+
 ## Migration boundaries
 
 - The native renderer supports a subset of controls, faceplates, tag bindings,
@@ -273,15 +342,9 @@ registries, compiled graphics inspection and offline screen comparisons.
   during the current turn.
   Use the web editor for full JavaScript language service features. Server operations
   cannot run in the simulator.
-- The Rust CLI can query the pinned Windows x64 .NET Framework 4.8 worker with
-  `worker ping`, `worker list-portals` and `live devices`. The original verified
-  `worker/` directory must be beside the executable and match [worker.lock](../worker.lock).
-  Only that worker loads Siemens Openness. Live queries need the existing Windows
-  prerequisites and permissions.
-- Use the existing Windows app for full Saved resource pairing, live capture,
-  import planning and human-approved TIA imports. The Rust preview cannot write to
-  TIA Portal. Its `tia verify` command compares two exported screens offline.
-- The standalone browser viewer still uses React. Packaging, automatic updates
-  and the Windows release workflow continue to target the existing app.
+- Use the existing Windows app for paired Saved resources, import planning
+  and human-approved TIA imports. The Rust preview is read-only toward Portal.
+- The standalone browser viewer still uses React. Automatic updates and
+  signed Windows release packaging remain with the existing app.
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md#native-rust-preview) for verification.

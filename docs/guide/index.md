@@ -43,6 +43,20 @@ and CLI use the Rust editor. The desktop starts with the example already open. C
 the scenario to **Faulted**. Select an object to inspect its bindings or use **Tags**
 to change a simulated value. **Open folder** and **Open ZIP** load your own bundles.
 
+With a saved project open, select **VCI workspace** and choose a fresh
+export in a separate folder. Choose a device under **Compare with open
+project** and click **Compare screens**. Expand a screen to see edits and
+changes in the export. This comparison alone cannot authorize an import.
+
+The Windows x64 preview also offers **Project → Read from TIA Portal…**.
+It needs the pinned worker, TIA Portal V21.1 and Openness permissions.
+Verify the process and path before choosing **Inspect devices**. Select
+the exact device and software. **Read entire HMI** reads all screens, tags
+and scripts. Use **Cancel read** to stop. After the worker detaches, review
+warnings and choose **Select screens…** for preview, comparison or export.
+This path still needs live validation. See the [native guide](https://github.com/Czarnak/deifinu/blob/main/rust/README.md#read-from-an-open-tia-portal-project)
+for setup and limits.
+
 Choose **Operate** to use switches, unbound sliders and checkbox rows with
 scripts off. Drag a slider by its thumb or use the arrow keys. Click an editable
 I/O field, enter a value in the displayed format and press Enter. Escape cancels.

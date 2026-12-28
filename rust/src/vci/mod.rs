@@ -3,6 +3,7 @@
 mod bundle;
 mod catalog;
 mod publish;
+mod readiness;
 mod resources;
 #[cfg(test)]
 mod tests;
@@ -120,6 +121,27 @@ impl Workspace {
         Ok(ws)
     }
 
+    /// Consume the exact bytes verified against a worker manifest. The live
+    /// project directory remains off limits as a bundle destination.
+    pub(crate) fn from_capture(
+        root: PathBuf,
+        mut files: BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self> {
+        let mut ws = Self {
+            root,
+            ..Self::default()
+        };
+        let names = files
+            .keys()
+            .filter(|p| is_source(&p.to_lowercase()))
+            .cloned()
+            .collect();
+        ws.index(names, |path, _| {
+            files.remove(path).context("Missing verified source")
+        })?;
+        Ok(ws)
+    }
+
     /// Check the exact file set in the editor, including unsaved edits and
     /// deletions. The project supplies its own version-checked byte reader.
     pub(crate) fn project_inventory<'a>(
@@ -143,7 +165,7 @@ impl Workspace {
     fn index(
         &mut self,
         files: Vec<String>,
-        read: impl Fn(&str, usize) -> Result<Vec<u8>>,
+        mut read: impl FnMut(&str, usize) -> Result<Vec<u8>>,
     ) -> Result<()> {
         let mut remaining = 64 * MIB;
         let mut events = 2_000_000;

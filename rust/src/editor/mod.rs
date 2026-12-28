@@ -9,6 +9,7 @@ mod inventory;
 mod journal;
 mod links;
 mod paths;
+mod readiness;
 mod recovery;
 mod references;
 #[cfg(test)]

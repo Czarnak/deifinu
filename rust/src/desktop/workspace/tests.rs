@@ -447,3 +447,20 @@ fn refresh_cannot_overwrite_overlap_a_newer_disk_revision_or_another_draft() -> 
     }
     Ok(())
 }
+
+#[test]
+fn comparison_snapshot_survives_same_project_save_and_discard_only() -> Result<()> {
+    let (_dir, _, mut desk) = blank()?;
+    create(&mut desk)?;
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/script-demo.deifinu/source");
+    desk.select_workspace(deifinu::vci::Workspace::read(&source)?)?;
+    desk.publish(Changes::new(), None)?;
+    assert!(desk.workspace.is_some());
+    add(&mut desk, "Local")?;
+    desk.discard_draft()?;
+    assert!(desk.workspace.is_some());
+    desk.example()?;
+    assert!(desk.workspace.is_none());
+    Ok(())
+}
