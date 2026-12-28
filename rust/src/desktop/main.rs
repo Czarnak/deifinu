@@ -5,6 +5,7 @@ mod examples;
 mod form;
 mod gestures;
 mod inspector;
+mod link;
 mod live;
 mod properties;
 mod readiness;
@@ -679,6 +680,7 @@ impl Desk {
         self.run_scripts(ctx);
         self.sync_identity();
         self.workspace_input(ctx);
+        self.poll_link(ctx);
         if let Some(timer) = self.flash
             && !(self.inspection_mode() && self.view.paused)
         {

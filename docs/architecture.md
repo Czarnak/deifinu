@@ -76,6 +76,18 @@ operations on the reviewed revision only. Every intermediate write must avoid
 external changes and final pending bytes must match the original draft exactly.
 The journal lock protects both the saved revision and recovery copy comparison.
 
+The [disk review](../rust/src/desktop/disk.rs) uses metadata hints to prompt
+for a version check. It requires a reviewed choice to drop conflicting batches.
+Screen companions and all files in one operation batch stay together. Replayed
+writes must match the independent draft changes byte for byte.
+
+The optional [native link](../rust/src/link.rs) binds to IPv4 loopback for one
+project and one desktop session. HMAC-SHA256 covers fresh challenges, the
+project identity, port, direction and message. Requests are authenticated
+before JSON parsing. The desktop validates the saved and recovery versions
+before and after planning, and stages through the normal editor. The listener
+cannot save a project, approve scripts or access the Openness worker.
+
 [Registry reviews](../rust/src/registry/review.rs) keep capture contents and
 variant choices separate from [project embedding](../rust/src/editor/embed.rs).
 A clean project can receive a reviewed graph of definitions and graphics with

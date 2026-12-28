@@ -75,11 +75,15 @@ impl Desk {
             || self.registry_ui.open()
             || self.usages.open()
             || self.live.open()
+            || self.draft.disk.open()
             || self.script_drafts.open()
     }
 
     pub(crate) fn set_simulation(&mut self, simulate: bool) {
         self.stop_scripts();
+        if simulate {
+            self.draft.link = Default::default();
+        }
         self.draft.simulate = simulate;
         self.arrange.clear_selection();
         self.toolbox.cancel();
@@ -106,6 +110,8 @@ impl Desk {
         }
         ui.separator();
         if self.editing() {
+            self.link_menu(ui);
+            self.disk_status(ui);
             if ui.button("New screen…").clicked() {
                 self.new_screen();
             }
@@ -235,6 +241,7 @@ impl Desk {
     }
 
     pub(crate) fn workspace_dialog(&mut self, ctx: &egui::Context) {
+        self.disk_dialog(ctx);
         let Some(dialog) = self.draft.dialog.take() else {
             return;
         };

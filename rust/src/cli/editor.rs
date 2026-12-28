@@ -5,7 +5,7 @@ use deifinu::{
     batch::{self, Plan},
     bundle::array,
     editor::{self, Project},
-    edits,
+    edits, link,
 };
 use serde_json::{Value, json};
 use std::io::Write;
@@ -68,6 +68,9 @@ pub enum EditCommand {
         ops: PathBuf,
         #[arg(long)]
         dry_run: bool,
+        /// Send once to the open editor using DEIFINU_LIVE_LINK. Never save.
+        #[arg(long)]
+        live: bool,
     },
     /// Restore the previous batch if its files have not since changed.
     Undo { project: PathBuf },
@@ -279,7 +282,39 @@ impl EditorCommand {
                 project,
                 ops,
                 dry_run,
+                live,
             }) => {
+                if live {
+                    let metadata = std::fs::symlink_metadata(&ops)?;
+                    if !metadata.is_file() || metadata.len() > link::MAX_BYTES as u64 {
+                        return Ok(Report::failure(
+                            "invalid_batch",
+                            "Supply a regular JSON file up to 1 MiB.",
+                        ));
+                    }
+                    let request = link::Request {
+                        batch: batch_json(&ops)?,
+                        dry_run,
+                    };
+                    if !request.valid() || serde_json::to_vec(&request)?.len() > link::MAX_BYTES {
+                        return Ok(Report::failure(
+                            "invalid_batch",
+                            "Supply up to 1024 operations, an optional 64-digit expectHash and at most 1 MiB of JSON.",
+                        ));
+                    }
+                    return Ok(match link::send(&project, request) {
+                        Ok(reply) => Report {
+                            diagnostics: reply.diagnostics,
+                            data: reply.data,
+                            changed: reply.changed,
+                            hash: reply.hash,
+                        },
+                        Err(_) => Report::failure(
+                            "live_link_unavailable",
+                            "No verified reply. Check the open draft and DEIFINU_LIVE_LINK before retrying. No disk edit was attempted.",
+                        ),
+                    });
+                }
                 let project = Project::open(&project)?;
                 let ops = batch_json(&ops)?;
                 if !valid_batch(&ops) {

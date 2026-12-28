@@ -1,5 +1,7 @@
 //! A project has one saved revision, one current view and a bounded undo
 //! history. Only a reviewed save publishes changes to the engineering files.
+#[path = "disk.rs"]
+mod disk;
 mod recovery;
 mod refresh;
 mod ui;
@@ -17,10 +19,12 @@ const UNDO_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Draft {
+    pub(super) link: super::link::Link,
+    disk: disk::Watch,
     simulate: bool,
     read_only: bool,
     history: History,
-    recovery: Option<Vec<u8>>,
+    pub(super) recovery: Option<Vec<u8>>,
     dialog: Option<Dialog>,
     closing: bool,
 }

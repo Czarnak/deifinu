@@ -3,6 +3,7 @@ pub mod bundle;
 pub mod doctor;
 pub mod editor;
 pub mod edits;
+pub mod link;
 pub mod projection;
 pub mod rdf;
 pub mod registry;

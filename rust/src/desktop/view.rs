@@ -34,6 +34,10 @@ enum Tab {
 }
 
 impl View {
+    pub fn information_open(&self) -> bool {
+        self.info.is_some()
+    }
+
     pub fn reset_document(&mut self) {
         self.info = None;
         self.screen_filter.clear();

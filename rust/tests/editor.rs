@@ -392,3 +392,77 @@ fn unlisted_project_companion_prevents_inspection_and_edits() {
         );
     }
 }
+
+#[test]
+fn live_apply_requires_a_verified_reply_and_never_falls_back_to_disk() -> anyhow::Result<()> {
+    use deifinu::link::{ENV, Reply, Server};
+    use std::time::{Duration, Instant};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let project = root.join("Lab.deifinu");
+    deifinu::editor::create(&project, None)?;
+    let saved = fs::read(project.join("bundle.json"))?;
+    let edit = json!({"operations":[{"op":"setProjectName","name":"From editor"}]});
+    fs::write(root.join("ops.json"), serde_json::to_vec(&edit)?)?;
+    let invoke = |key: &str, preview: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_deifinu-cli"));
+        command
+            .current_dir(&root)
+            .args([
+                "edit",
+                "apply",
+                "Lab.deifinu",
+                "--ops",
+                "ops.json",
+                "--live",
+            ])
+            .env(ENV, key)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if preview {
+            command.arg("--dry-run");
+        }
+        command.spawn()
+    };
+    let failed = invoke("unavailable", false)?.wait_with_output()?;
+    assert!(!failed.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&failed.stdout)?["diagnostics"][0]["code"],
+        "live_link_unavailable"
+    );
+    let mut server = Server::start(&project)?;
+    for preview in [true, false] {
+        let token = server.capability();
+        let mut child = invoke(&token, preview)?;
+        let until = Instant::now() + Duration::from_secs(12);
+        let mut count = 0;
+        while child.try_wait()?.is_none() {
+            if let Some(pending) = server.poll()? {
+                assert_eq!(pending.request.batch, edit);
+                assert_eq!(pending.request.dry_run, preview);
+                count += 1;
+                pending.answer(Reply {
+                    data: json!({"dryRun":preview}),
+                    ..Default::default()
+                });
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("Timed out waiting for the local client");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let result = child.wait_with_output()?;
+        assert!(result.status.success());
+        assert_eq!(count, 1);
+        assert!(result.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stdout).contains(&token));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout)?["data"]["dryRun"],
+            preview
+        );
+    }
+    assert_eq!(fs::read(project.join("bundle.json"))?, saved);
+    Ok(())
+}
