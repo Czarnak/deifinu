@@ -8,6 +8,8 @@ const BAR: f32 = 26.;
 pub(super) struct Parent {
     pub(super) screen: usize,
     popup: Option<(usize, Popup)>,
+    redirect: Option<Transition>,
+    resume_focus: Option<Address>,
     session: Session,
     preview: Option<Value>,
     overlays: Overlays,
@@ -22,33 +24,197 @@ pub(super) struct Parent {
     zoom: Option<f32>,
 }
 
+impl Parent {
+    pub(super) fn target(&self) -> usize {
+        self.redirect
+            .as_ref()
+            .map_or(self.screen, |next| next.target)
+    }
+}
+
+impl Transition {
+    pub(super) fn resume(target: usize, depth: u16) -> Self {
+        Self {
+            resume: true,
+            target,
+            focus: None,
+            window: None,
+            depth,
+        }
+    }
+}
+
+impl Popup {
+    pub(super) fn path(&self) -> String {
+        format!("{}/{}", self.parent, self.name)
+    }
+
+    fn header(&self) -> f32 {
+        if self.title.is_empty() && self.hide_close {
+            0.
+        } else {
+            BAR
+        }
+    }
+}
+
 impl Scripts {
-    pub(super) fn validate_popup(&self, popup: &Popup) -> Result<()> {
+    pub(super) fn branch(&self) -> String {
+        self.popup
+            .as_ref()
+            .map(|(_, p)| p.path())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn caller_branch(&self) -> String {
+        self.parents
+            .last()
+            .and_then(|p| p.popup.as_ref())
+            .map(|(_, p)| p.path())
+            .unwrap_or_default()
+    }
+
+    // The active popup can navigate the main display without taking over
+    // its suspended worker. Unload the old root when its turn resumes.
+    pub(super) fn redirect_root(&mut self, next: Transition) -> Result<()> {
+        let root = self.parents.first_mut().context("No suspended root")?;
+        if root.target() != next.target {
+            root.texture = None;
+            root.redirect = Some(next);
+        } else if let Some(address) = next.focus {
+            if let Some(redirect) = &mut root.redirect {
+                redirect.focus = Some(address);
+            } else {
+                root.resume_focus = Some(address);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Absolute paths include the popup's qualified name. A tilde starts
+/// inside this surface and cannot address one of the suspended sessions.
+pub(super) fn local_path(path: &str, branch: &str) -> Result<String> {
+    let path = path.replace('\\', "/");
+    if path.starts_with('/') && !branch.is_empty() {
+        let tail = path
+            .strip_prefix(branch)
+            .filter(|tail| tail.starts_with('/'))
+            .context("Object path is outside the active popup")?;
+        return Ok(tail.to_string());
+    }
+    Ok(path)
+}
+
+impl Desk {
+    /// Resolve a popup identity using the calling window and active branch.
+    /// Unlike scene item paths this also accepts a path to the window itself.
+    pub(super) fn popup_path(&self, path: &str, window: &Route) -> Result<String> {
+        ensure!(
+            path.len() <= 1024 && !path.chars().any(char::is_control),
+            "Invalid popup path"
+        );
+        let path = path.replace('\\', "/");
+        let mut absolute = if path.starts_with('/') {
+            String::new()
+        } else {
+            self.scripts.branch()
+        };
+        if !path.starts_with('/') && !path.starts_with("~/") {
+            for (i, step) in window.iter().enumerate() {
+                let address = Address {
+                    route: window[..i].to_vec(),
+                    id: step.item_id.clone(),
+                };
+                let hit = self
+                    .scene
+                    .find(&address)
+                    .context("Popup caller is not mounted")?;
+                ensure!(
+                    hit.operable
+                        && hit.kind == "HmiScreenWindow"
+                        && !hit.name.contains(['/', '\\'])
+                        && !matches!(hit.name.as_str(), "" | "." | "..")
+                        && placements::object_path(&self.scene, &address.route, &hit.name)?
+                            == address,
+                    "Invalid popup caller"
+                );
+                absolute.push('/');
+                absolute.push_str(&hit.name);
+            }
+        }
+        for part in path.strip_prefix("~/").unwrap_or(&path).split('/') {
+            match part {
+                "" | "." => (),
+                ".." => absolute.truncate(
+                    absolute
+                        .rfind('/')
+                        .context("Popup path leaves the screen tree")?,
+                ),
+                name => {
+                    absolute.push('/');
+                    absolute.push_str(name);
+                }
+            }
+        }
+        ensure!(absolute.len() <= 1024, "Popup path is too long");
+        Ok(absolute)
+    }
+
+    pub(super) fn validate_popup(&self, popup: &mut Popup, window: &Route) -> Result<()> {
         ensure!(
             !matches!(popup.name.trim(), "" | "." | "..")
                 && !popup.name.contains(['/', '\\'])
                 && !popup.name.chars().any(char::is_control)
                 && popup.name.len() <= 256
                 && popup.title.len() <= 1024
+                && popup.left.fract() == 0.
+                && popup.top.fract() == 0.
                 && popup.left.abs() <= 1_000_000.
                 && popup.top.abs() <= 1_000_000.,
             "Invalid popup name, caption or coordinates"
         );
+        if !popup.parent.is_empty() {
+            let path = self.popup_path(&popup.parent, window)?;
+            popup.parent = path.strip_suffix("/Screen").unwrap_or(&path).to_string();
+        }
+        let path = popup.path();
+        ensure!(path.len() <= 1024, "Popup path is too long");
+        // Reopening the exact same shell only toggles it. Its parent may
+        // now be suspended, so it must not be resolved against this scene.
+        if self.scripts.branch() == path {
+            return Ok(());
+        }
         ensure!(
-            !self.parents.iter().any(|parent| parent
-                .popup
-                .as_ref()
-                .is_some_and(|(_, p)| p.name == popup.name)),
+            !self
+                .scripts
+                .parents
+                .iter()
+                .any(|parent| parent.popup.as_ref().is_some_and(|(_, p)| p.path() == path)),
             "A suspended popup cannot be targeted"
         );
         ensure!(
-            self.parents.len() < MAX_POPUPS
-                || self
-                    .popup
-                    .as_ref()
-                    .is_some_and(|(_, p)| p.name == popup.name),
+            self.scripts.parents.len() < MAX_POPUPS,
             "Maximum popup depth is {MAX_POPUPS}"
         );
+        let branch = self.scripts.branch();
+        if !popup.parent.is_empty() && popup.parent != branch {
+            let parent = local_path(&popup.parent, &branch)?;
+            let address = placements::object_path(&self.scene, &vec![], &parent)?;
+            ensure!(
+                self.scene
+                    .find(&address)
+                    .is_some_and(|hit| hit.kind == "HmiScreenWindow" && hit.operable)
+                    && self
+                        .scene
+                        .screens
+                        .keys()
+                        .any(|route| route.len() == address.route.len() + 1
+                            && route.starts_with(&address.route)
+                            && route.last().is_some_and(|step| step.item_id == address.id)),
+                "Popup parent is not an operable mounted window"
+            );
+        }
         Ok(())
     }
 }
@@ -71,6 +237,8 @@ impl Desk {
         s.interruptions = std::mem::take(&mut caller.interruptions);
         self.scripts.parents.push(Parent {
             screen: self.screen,
+            redirect: None,
+            resume_focus: None,
             popup: self.scripts.popup.replace((self.screen, popup)),
             session: caller,
             preview: self.scripts.preview.take(),
@@ -104,14 +272,14 @@ impl Desk {
         if popup.hide_close {
             return;
         }
-        let next = Transition {
-            resume: true,
-            target: *target,
-            window: None,
-            depth: 1,
-            focus: None,
-        };
+        let next = Transition::resume(*target, 1);
         if let Some(mut s) = self.scripts.active.take() {
+            if s.leaving.is_some() || s.pending.is_some() {
+                // Don't tear down a pending worker or supersede Unloaded.
+                s.dismiss = s.leaving.is_none();
+                self.scripts.active = Some(s);
+                return;
+            }
             match self.leave_screen(&mut s, next) {
                 Ok(()) => self.scripts.active = Some(s),
                 Err(e) => self.script_failure(e),
@@ -154,6 +322,11 @@ impl Desk {
         for i in failed {
             s.disable(self.screen, i);
         }
+        if let Some(mut next) = parent.redirect {
+            next.depth = next.depth.max(depth);
+            self.sync_windows(s)?;
+            return self.leave_screen(s, next);
+        }
         let watched = s
             .watched
             .values()
@@ -171,6 +344,9 @@ impl Desk {
             if changed {
                 s.changed(&name, depth, None)?;
             }
+        }
+        if let Some(address) = parent.resume_focus {
+            self.focus_script_item(s, address, depth)?;
         }
         Ok(())
     }
@@ -196,7 +372,16 @@ impl Desk {
                 .preview
                 .as_ref()
                 .unwrap_or(&self.doc.screens[parent.screen]);
-            let frame = simulation.render_with(screen, &parent.overlays)?;
+            let frame = if let Some(next) = &parent.redirect {
+                let mut overlays = Overlays::default();
+                if let Some(locals) = self.scripts.instance_inputs.get(&next.target) {
+                    overlays.locals.clone_from(locals);
+                }
+                self.simulation()
+                    .render_with(&self.doc.screens[next.target], &overlays)?
+            } else {
+                simulation.render_with(screen, &parent.overlays)?
+            };
             self.scripts.parents[i].texture = Some(Self::upload_preview(
                 ctx,
                 frame.width(),
@@ -210,7 +395,12 @@ impl Desk {
 
 impl Scripts {
     pub(crate) fn popup_header(&self) -> f32 {
-        if self.popup.is_some() { BAR } else { 0. }
+        self.parents
+            .iter()
+            .filter_map(|p| p.popup.as_ref())
+            .chain(self.popup.as_ref())
+            .map(|(_, popup)| popup.header())
+            .fold(0., f32::max)
     }
     pub(crate) fn stack_size(&self, size: egui::Vec2) -> egui::Vec2 {
         self.parents
@@ -240,7 +430,9 @@ impl Scripts {
             } else {
                 egui::Rect::from_center_size(area.center(), extent)
             };
-            origin = frame.min;
+            if parent.popup.is_none() {
+                origin = frame.min;
+            }
             ui.painter().image(
                 texture.id(),
                 frame,
@@ -264,15 +456,19 @@ fn shell(
     active: bool,
 ) -> (egui::Rect, bool) {
     let desired = origin + vec2(popup.left, popup.top) * scale;
+    let height = popup.header();
     let top = desired
         .max(area.min)
-        .min((area.max - size - vec2(0., BAR)).max(area.min));
-    let frame = egui::Rect::from_min_size(top + vec2(0., BAR), size);
-    let mut bar = egui::Rect::from_min_size(top, vec2(size.x, BAR));
+        .min((area.max - size - vec2(0., height)).max(area.min));
+    let frame = egui::Rect::from_min_size(top + vec2(0., height), size);
+    if height == 0. {
+        return (frame, false);
+    }
+    let mut bar = egui::Rect::from_min_size(top, vec2(size.x, height));
     ui.painter().rect_filled(bar, 0., NAVY);
     ui.painter()
         .rect_stroke(frame, 0., (1., NAVY), egui::StrokeKind::Outside);
-    let id = ui.id().with(("popup", &popup.name));
+    let id = ui.id().with(("popup", popup.path()));
     let mut close = false;
     if !popup.hide_close && size.x >= BAR {
         bar.max.x -= BAR;
@@ -294,17 +490,12 @@ fn shell(
             Color::WHITE,
         );
     }
-    let caption = if popup.title.is_empty() {
-        &popup.name
-    } else {
-        &popup.title
-    };
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(bar))
         .text(
             bar.left_center() + vec2(6., 0.),
             egui::Align2::LEFT_CENTER,
-            caption,
+            &popup.title,
             egui::FontId::proportional(14.),
             Color::WHITE,
         );

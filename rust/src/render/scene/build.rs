@@ -6,15 +6,17 @@ const MAX_EMBEDDED: usize = 12_000;
 const MAX_DEPTH: usize = 8;
 
 fn off(value: &Value) -> bool {
-    value == false || value == 0 || value == "0" || text(value).eq_ignore_ascii_case("false")
+    !controls::flag(value, true)
 }
 
 /// Treat unsupported authorization on an item or any part as a restriction.
 pub fn restricted(node: &Value) -> bool {
-    restricted_at(node, 0)
+    // Match the compiled reader's combined part budget over the entire
+    // record. A truncated subtree cannot prove absence of authorization.
+    restricted_at(node, 0, &mut 65_536)
 }
 
-fn restricted_at(node: &Value, depth: usize) -> bool {
+fn restricted_at(node: &Value, depth: usize, remaining: &mut usize) -> bool {
     let auth = &node["properties"]["Authorization"];
     if !auth.is_null() && auth != "None" {
         return true;
@@ -22,11 +24,15 @@ fn restricted_at(node: &Value, depth: usize) -> bool {
     match &node["parts"] {
         Value::Null => false,
         Value::Array(children) => {
+            let Some(left) = remaining.checked_sub(children.len()) else {
+                return true;
+            };
+            *remaining = left;
             !children.is_empty()
                 && (depth >= 8
-                    || children
-                        .iter()
-                        .any(|child| !child.is_object() || restricted_at(child, depth + 1)))
+                    || children.iter().any(|child| {
+                        !child.is_object() || restricted_at(child, depth + 1, remaining)
+                    }))
         }
         _ => true,
     }
@@ -214,7 +220,16 @@ pub(super) fn build(sim: &Simulation<'_>, root: &Value, overlays: &Overlays) -> 
         overlays,
         scene: Scene::default(),
         embedded: 0,
-        tag_types: None,
+        remappings: array(&sim.document.manifest["contents"]["faceplates"])
+            .iter()
+            .filter_map(|entry| {
+                Some((
+                    entry["path"].as_str()?,
+                    plate::lists::Remappings::from_entry(entry)?,
+                ))
+            })
+            .collect(),
+        tag_types: dynamics::tag_types(sim.document, root),
         budget: 128 * 1024 * 1024,
         root_path: text(&root["sourcePath"]),
     };
@@ -255,8 +270,9 @@ struct Builder<'a> {
     overlays: &'a Overlays,
     scene: Scene,
     root_path: &'a str,
+    remappings: BTreeMap<&'a str, Arc<plate::lists::Remappings>>,
     embedded: usize,
-    tag_types: Option<BTreeMap<&'a str, Option<&'a str>>>,
+    tag_types: BTreeMap<String, String>,
     budget: usize,
 }
 
@@ -342,11 +358,13 @@ impl<'a> Builder<'a> {
             placement: Transform::IDENTITY,
             shape: None,
             role: if plate { Role::Plate } else { Role::Screen },
+            subtree_end: 0,
             operable,
         })?;
         if visible || self.sim.wireframe {
             self.children(surface, i, None, Transform::IDENTITY, depth)?;
         }
+        self.scene.items[i].subtree_end = self.scene.items.len();
         Ok(())
     }
 
@@ -408,11 +426,15 @@ impl<'a> Builder<'a> {
             .keys()
             .find_map(|k| k.strip_prefix("ProcessValue AS "));
         let kind = if let Some(values) = &surface.plate {
-            let tag = &node["dynamics"]["ProcessValue"]["tagDynamic"]["tag"];
-            tag["name"]
-                .as_str()
-                .and_then(|n| values.types.get(n))
-                .map(String::as_str)
+            let dynamic = &node["dynamics"]["ProcessValue"];
+            let tag = &dynamic["tagDynamic"];
+            if dynamic["valueConverter"].is_null() && tag["isDirect"] != false {
+                plate::tag_name(surface.source, &tag["tag"])
+                    .and_then(|n| values.types.get(n))
+                    .map(String::as_str)
+            } else {
+                None
+            }
         } else {
             let tag = p["Dynamics"]
                 .as_object()
@@ -432,29 +454,7 @@ impl<'a> Builder<'a> {
                     .then(|| b["Tag"].as_str())
                     .flatten()
                 });
-            tag.and_then(|name| {
-                let libraries = &self.sim.document.libraries;
-                let tags = self.tag_types.get_or_insert_with(|| {
-                    let mut types = BTreeMap::new();
-                    for doc in libraries.values() {
-                        for table in doc["TagTables"]
-                            .as_object()
-                            .into_iter()
-                            .flat_map(|m| m.values())
-                        {
-                            for (name, tag) in table["SimpleTags"].as_object().into_iter().flatten()
-                            {
-                                types
-                                    .entry(name.as_str())
-                                    .and_modify(|v| *v = None)
-                                    .or_insert(tag["DataType"].as_str());
-                            }
-                        }
-                    }
-                    types
-                });
-                tags.get(name).copied().flatten()
-            })
+            tag.and_then(|name| self.tag_types.get(name).map(String::as_str))
         };
         kind.or(typed).filter(|k| k.len() <= 256).map(str::to_owned)
     }
@@ -488,7 +488,8 @@ impl<'a> Builder<'a> {
             (
                 text(&node["id"]),
                 text(&node["objectType"]),
-                self.sim.properties(surface.source, node),
+                self.sim
+                    .properties_with_types(surface.source, node, &self.tag_types),
             )
         };
         let field_type = if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
@@ -602,6 +603,7 @@ impl<'a> Builder<'a> {
             viewport: surface.viewport.clone(),
             placement,
             shape,
+            subtree_end: 0,
             role: if layer || group {
                 Role::Structural
             } else {
@@ -611,7 +613,9 @@ impl<'a> Builder<'a> {
         if matches!(kind, "HmiScreenWindow" | "HmiFaceplateContainer") && !self.sim.wireframe {
             self.embed(surface, node, index, depth + 1)?;
         }
-        self.children(surface, index, Some((node, i)), next, depth + 1)
+        self.children(surface, index, Some((node, i)), next, depth + 1)?;
+        self.scene.items[index].subtree_end = self.scene.items.len();
+        Ok(())
     }
 
     fn embed(
@@ -681,14 +685,14 @@ impl<'a> Builder<'a> {
             }
             let alignment = &screen["root"]["properties"]["VerticalAlignment"];
             let vertical = if matches!(
-                display(&props["Adaption"]).as_str(),
-                "0" | "1" | "None" | "WindowToScreen"
+                style::variant(&props["Adaption"]).as_str(),
+                "0" | "1" | "none" | "windowtoscreen"
             ) {
                 0.5
             } else {
-                match display(alignment).as_str() {
-                    "1" | "3" | "Center" | "Stretch" => 0.5,
-                    "2" | "Bottom" => 1.,
+                match style::variant(alignment).as_str() {
+                    "1" | "3" | "center" | "stretch" => 0.5,
+                    "2" | "bottom" => 1.,
                     _ => 0.,
                 }
             };
@@ -717,7 +721,7 @@ impl<'a> Builder<'a> {
             }
             descend(path)?;
             let previous = surface.plate.as_ref().map(|p| (surface.source, p));
-            let values = plate::scope(
+            let mut values = plate::scope(
                 def,
                 node,
                 self.sim.tags,
@@ -725,6 +729,7 @@ impl<'a> Builder<'a> {
                 previous,
                 false,
             )?;
+            values.remappings = self.remappings.get(path).cloned();
             let p = &def["faceplate"]["properties"];
             (
                 def,

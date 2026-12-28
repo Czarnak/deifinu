@@ -262,6 +262,23 @@ in-memory module loader. The project API has no access to the filesystem,
 network, PLC or TIA. These limits reduce risk but do not make unknown code safe.
 See the [isolation details](../docs/architecture.md#native-rust-migration).
 
+### Navigation and event behavior
+
+A popup can use the path of an operable mounted window in the calling scene.
+Relative paths are resolved at that placement. Within a popup, `ChangeScreen`
+with `~`, `~/` or `.` replaces its content. An empty path or `//` targets the
+underlying root. The new backdrop appears while the popup is open. The root
+handles unloading when it resumes. Only the top popup processes events and
+timers. A close waits for pending effects. Programmatic focus changes dispatch
+activation and deactivation events. Canceling a touch releases the control
+without a tap. Keyboard events use the modifiers held at release.
+
+The renderer applies opacity to complete groups, windows and faceplates.
+Compiled faceplate list references use their own definition. Contested
+graphic aliases stay unresolved. The language selector, simulated language
+tag and script context use Windows language IDs. An unknown culture has ID
+4096. Scripts can switch only to a single available culture with a known ID.
+
 ## CLI examples
 
 These commands assume the Rust CLI is on PATH. Use a fresh output directory for
@@ -357,7 +374,7 @@ with a disposable project.
   before deployment.
 - Script simulation supports a subset of Unified. Up to four modal popups
   can open above the original screen. Only the top screen runs handlers and
-  timers. Named parent windows and cross-popup targeting are unsupported.
+  timers. Arbitrary cross-popup targeting and concurrent non-modal popups remain unsupported.
   Only verified same-device window targets, declared faceplate
   events and supported property writes are available. Promises must settle
   during the current turn.

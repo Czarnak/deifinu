@@ -373,7 +373,11 @@ impl Desk {
                         .show(ui, |ui| {
                             if language {
                                 ui.strong("@CurrentLanguage");
-                                ui.label(&self.language);
+                                ui.label(format!(
+                                    "{} · {}",
+                                    self.language,
+                                    deifinu::render::language_id(&self.language)
+                                ));
                             }
                             if username {
                                 if let Some(login) = self.scripts.scenario_user() {

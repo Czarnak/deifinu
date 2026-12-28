@@ -1,5 +1,38 @@
 use super::*;
 
+/// Preserve the down event through capture. A touch can disappear from
+/// egui's active touch list in the same frame as the pointer release.
+pub(super) struct Press {
+    pub(super) id: Address,
+    start: (f64, f64),
+    modifiers: u8,
+    trigger: i32,
+    context: bool,
+}
+
+impl Press {
+    fn args(&self, (x, y): (f64, f64), modifiers: u8) -> Vec<Value> {
+        vec![
+            json!(x.round()),
+            json!(y.round()),
+            json!(modifiers),
+            json!(self.trigger),
+        ]
+    }
+
+    fn direction(&self, (x, y): (f64, f64)) -> Option<i32> {
+        let dx = x.round() - self.start.0.round();
+        let dy = y.round() - self.start.1.round();
+        if dx.abs().max(dy.abs()) < 8. {
+            None
+        } else if dx.abs() >= dy.abs() {
+            Some(if dx < 0. { 1 } else { 2 })
+        } else {
+            Some(if dy < 0. { 3 } else { 4 })
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Panel {
     Trace,
@@ -298,8 +331,12 @@ impl Desk {
             || response.ctx.memory(|m| m.top_modal_layer().is_some())
         {
             self.end_drag();
-            self.scripts.pressed = None;
-            self.scripts.key_press = None;
+            if let Some(press) = self.scripts.pressed.take() {
+                self.fire_at(&press.id, "Up", press.args(press.start, press.modifiers));
+            }
+            if let Some((id, _, args)) = self.scripts.key_press.take() {
+                self.fire_at(&id, "Up", args);
+            }
             return;
         }
         if response.clicked()
@@ -313,13 +350,20 @@ impl Desk {
         if std::mem::take(&mut self.scripts.request_focus) {
             response.request_focus();
         }
-        let (down, up, pos, modified, touch) = response.ctx.input(|i| {
+        let (down, up, pos, modified, touch, focused, cancelled) = response.ctx.input(|i| {
+            let has_touch = |phase| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Touch {phase: p, ..} if *p == phase))
+            };
             (
                 i.pointer.primary_pressed(),
-                i.pointer.primary_released() || !i.focused,
+                i.pointer.primary_released(),
                 i.pointer.interact_pos(),
                 modifiers(i.modifiers),
-                i.any_touches(),
+                i.any_touches() || has_touch(egui::TouchPhase::Start),
+                i.focused,
+                has_touch(egui::TouchPhase::Cancel),
             )
         });
         let local = |desk: &Desk, id: &Address, pos: egui::Pos2| {
@@ -329,69 +373,96 @@ impl Desk {
                 .map(|h| h.local(p.x as f64, p.y as f64))
                 .unwrap_or_default()
         };
-        let coords = |desk: &Desk, id: &Address, pos: egui::Pos2, trigger: i32| {
-            let (x, y) = local(desk, id, pos);
-            vec![
-                json!(x.round()),
-                json!(y.round()),
-                json!(modified),
-                json!(trigger),
-            ]
-        };
-        if response.secondary_clicked()
+        if down
+            && focused
             && let (Some(id), Some(pos)) = (hovered.as_ref(), pos)
         {
-            self.fire_at(id, "ContextTapped", coords(self, id, pos, 18));
-        }
-        let trigger = if touch { 1 } else { 16 };
-        if down && let (Some(id), Some(pos)) = (hovered.as_ref(), pos) {
+            let press = Press {
+                id: id.clone(),
+                start: local(self, id, pos),
+                modifiers: modified,
+                trigger: if touch { 1 } else { 16 },
+                context: false,
+            };
             response.request_focus();
             self.change_focus(Some(id.clone()));
-            self.scripts.pressed = Some((id.clone(), pos));
             if !self.wireframe {
                 let p = (pos - frame.min) / scale;
                 self.begin_control(id, p.x.into(), p.y.into());
             }
-            self.fire_at(id, "Down", coords(self, id, pos, trigger));
+            self.fire_at(id, "Down", press.args(press.start, modified));
+            self.scripts.pressed = Some(press);
+        }
+        if response.secondary_clicked()
+            && focused
+            && let (Some(id), Some(pos)) = (hovered.as_ref(), pos)
+        {
+            let trigger = if let Some(press) = &mut self.scripts.pressed
+                && &press.id == id
+                && press.trigger == 1
+            {
+                press.context = true;
+                1
+            } else if touch {
+                1
+            } else {
+                18
+            };
+            let (x, y) = local(self, id, pos);
+            self.fire_at(
+                id,
+                "ContextTapped",
+                vec![
+                    json!(x.round()),
+                    json!(y.round()),
+                    json!(modified),
+                    json!(trigger),
+                ],
+            );
         }
         if !self.wireframe
             && !down
-            && response.ctx.input(|i| i.focused)
+            && focused
+            && !cancelled
             && let Some(pos) = pos
         {
             let p = (pos - frame.min) / scale;
             self.drag_control(p.x.into(), p.y.into());
         }
-        if up {
+        if up || !focused || cancelled {
             self.end_drag();
-        }
-        if up && let Some((id, start)) = self.scripts.pressed.take() {
-            let end = pos.unwrap_or(start);
-            self.fire_at(&id, "Up", coords(self, &id, end, trigger));
-            if hovered.as_ref() == Some(&id) && response.ctx.input(|i| i.focused) {
-                let p = (end - frame.min) / scale;
-                self.activate_control(&id, Some((p.x.into(), p.y.into())));
-                let kind = self.scene.find(&id).map(|h| h.kind.as_str());
-                match kind {
-                    Some("HmiTouchArea") => {
-                        let (x0, y0) = local(self, &id, start);
-                        let (x1, y1) = local(self, &id, end);
-                        let d = vec2((x1 - x0) as f32, (y1 - y0) as f32);
-                        if d.x.abs().max(d.y.abs()) >= 8. {
-                            let direction = if d.x.abs() >= d.y.abs() {
-                                if d.x < 0. { 1 } else { 2 }
-                            } else if d.y < 0. {
-                                3
-                            } else {
-                                4
-                            };
-                            self.fire_at(&id, "GestureDetected", vec![json!(direction)]);
+            if let Some(press) = self.scripts.pressed.take() {
+                let id = &press.id;
+                let end = pos
+                    .filter(|_| focused)
+                    .map_or(press.start, |pos| local(self, id, pos));
+                let args = press.args(end, if focused { modified } else { press.modifiers });
+                self.fire_at(id, "Up", args.clone());
+                if !press.context
+                    && !cancelled
+                    && focused
+                    && hovered.as_ref() == Some(id)
+                    && let Some(pos) = pos
+                {
+                    let p = (pos - frame.min) / scale;
+                    self.activate_control(id, Some((p.x.into(), p.y.into())));
+                    match self.scene.find(id).map(|h| h.kind.as_str()) {
+                        Some("HmiTouchArea") => {
+                            if let Some(direction) = press.direction(end) {
+                                self.fire_at(id, "GestureDetected", vec![json!(direction)]);
+                            }
                         }
+                        Some("HmiAlarmIndicator") => self.fire_at(id, "AlarmStateTapped", vec![]),
+                        _ => self.fire_at(id, "Tapped", args),
                     }
-                    Some("HmiAlarmIndicator") => self.fire_at(&id, "AlarmStateTapped", vec![]),
-                    _ => self.fire_at(&id, "Tapped", coords(self, &id, end, trigger)),
                 }
             }
+        }
+        if !focused {
+            if let Some((id, _, args)) = self.scripts.key_press.take() {
+                self.fire_at(&id, "Up", args);
+            }
+            return;
         }
         if response.lost_focus() {
             self.change_focus(None);
@@ -451,13 +522,22 @@ impl Desk {
                     .key_press
                     .as_ref()
                     .is_some_and(|(_, k, _)| *k == key)
-                && let Some((original, _, args)) = self.scripts.key_press.take()
+                && let Some((original, _, mut args)) = self.scripts.key_press.take()
             {
+                args[2] = json!(mods);
                 self.fire_at(&original, "Up", args.clone());
                 if original == id {
                     self.activate_control(&id, None);
                     self.open_field(&id);
-                    self.fire_at(&id, "Tapped", args);
+                    if self
+                        .scene
+                        .find(&id)
+                        .is_some_and(|h| h.kind == "HmiAlarmIndicator")
+                    {
+                        self.fire_at(&id, "AlarmStateTapped", vec![]);
+                    } else {
+                        self.fire_at(&id, "Tapped", args);
+                    }
                 }
             }
         }

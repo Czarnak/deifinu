@@ -5,6 +5,8 @@ mod dynamics;
 mod graphics;
 pub mod io;
 mod labels;
+mod language;
+pub use language::language_id;
 mod plate;
 mod scene;
 mod shapes;
@@ -62,6 +64,24 @@ fn pattern_fits(scale: f64, w: f64, h: f64) -> bool {
     (w * scale).ceil().max(1.) * (h * scale).ceil().max(1.) <= 16_777_216.
 }
 
+// resvg isolates groups with opacity or clips in temporary RGBA buffers.
+// Siblings share the budget, but a parent buffer lives until all its
+// descendants have been composited. Check in transformed pixels.
+fn check_layers(group: &usvg::Group, mut pixels: f64) -> Result<()> {
+    if group.should_isolate() {
+        let bounds = group.abs_layer_bounding_box();
+        pixels -=
+            (f64::from(bounds.width()).ceil() + 4.) * (f64::from(bounds.height()).ceil() + 4.);
+        ensure!(pixels >= 0., "Nested graphics exceed the compositing limit");
+    }
+    for node in group.children() {
+        if let usvg::Node::Group(child) = node {
+            check_layers(child, pixels)?;
+        }
+    }
+    Ok(())
+}
+
 struct Canvas {
     svg: String,
     remaining: usize,
@@ -116,6 +136,7 @@ impl Simulation<'_> {
             graphics::resolve(path, bytes, opts)
         });
         let tree = usvg::Tree::from_str(&canvas.svg, &options)?;
+        check_layers(tree.root(), 67_108_864.)?;
         let mut pixels = Pixmap::new(w, h).context("Cannot allocate the screen preview")?;
         resvg::render(&tree, Default::default(), &mut pixels.as_mut());
         Ok(pixels)
@@ -131,10 +152,6 @@ impl Simulation<'_> {
         let kind = hit.kind.as_str();
         let p = &hit.properties;
         let (w, h) = (geom.width, geom.height);
-        let opacity = number(&p["Opacity"]).filter(|n| (0.0..1.).contains(n) && !self.wireframe);
-        if let Some(opacity) = opacity {
-            write!(canvas.svg, "<g opacity='{opacity}'>")?;
-        }
         shapes::draw(canvas, kind, p, geom, definition.is_empty(), self.wireframe)?;
         let svg = &mut canvas.svg;
         if self.wireframe {
@@ -160,10 +177,15 @@ impl Simulation<'_> {
         } else {
             w
         };
-        let mut label = if alternate && !p["AlternateText"].is_null() {
-            display(&p["AlternateText"])
+        let caption = if alternate && !typed(p, "AlternateText").is_null() {
+            typed(p, "AlternateText")
         } else {
-            display(&p["Text"])
+            typed(p, "Text")
+        };
+        let mut label = if caption.is_object() || caption.is_array() {
+            String::new()
+        } else {
+            display(caption)
         };
         let graphic = if alternate
             && !p["AlternateGraphic"].is_null()
@@ -175,16 +197,7 @@ impl Simulation<'_> {
             &p["Graphic"]
         };
         if graphic.is_object() || !matches!(text(graphic), "" | "(none)") {
-            let path = if let Some(relative) = graphic["graphic"].as_str() {
-                definition
-                    .rsplit_once('/')
-                    .map(|(dir, _)| format!("{dir}/{relative}"))
-            } else {
-                self.document
-                    .graphics
-                    .get(text(graphic).trim_start_matches("GraphicCollection."))
-                    .cloned()
-            };
+            let path = graphics::path(self.document, definition, graphic);
             if let Some((path, bytes)) = path
                 .as_deref()
                 .and_then(|path| self.document.files.get(path).map(|bytes| (path, bytes)))
@@ -203,18 +216,30 @@ impl Simulation<'_> {
             }
         }
         if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
-            if kind == "HmiIOField" || label.is_empty() {
+            if kind == "HmiIOField" || caption.is_null() {
+                let process = typed(p, "ProcessValue");
+                // VCI fields omit an empty initial value. Compiled fields
+                // use the numeric fallback when the property is absent.
+                let zero = Value::from(0);
+                let value = if process.is_null() && !definition.is_empty() {
+                    &zero
+                } else {
+                    process
+                };
                 label = io::format_io_output(
-                    dynamics::typed(p, "ProcessValue"),
-                    text(dynamics::typed(p, "OutputFormat")),
+                    value,
+                    text(typed(p, "OutputFormat")),
                     self.language,
                     hit.field_type.as_deref().unwrap_or_default(),
                 );
             }
-            if let Some(unit) = dynamics::typed(p, "Unit")
-                .as_str()
-                .filter(|u| !u.is_empty())
-            {
+            let unit = typed(p, "Unit");
+            let unit = if unit.is_null() {
+                typed(p, "UnitText")
+            } else {
+                unit
+            };
+            if let Some(unit) = unit.as_str().filter(|u| !u.is_empty()) {
                 label.push(' ');
                 label.push_str(unit);
             }
@@ -231,9 +256,6 @@ impl Simulation<'_> {
         if switch {
             svg.push_str("</svg>");
             controls::switch(svg, p, w, h)?;
-        }
-        if opacity.is_some() {
-            svg.push_str("</g>");
         }
         Ok(())
     }

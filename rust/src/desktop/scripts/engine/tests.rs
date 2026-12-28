@@ -299,3 +299,30 @@ fn raises_snapshot_only_in_a_faceplate_and_limits_fanout() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn malformed_ui_calls_return_invalid_argument_without_reporting_effects() -> Result<()> {
+    let report = Engine::new()?.invoke(call(
+        r#"export function Run() {
+            const ui = UI.SysFct;
+            HMIRuntime.Trace([
+                ui.OpenScreenInPopup("Details","Details",true,"",3.5,0,false),
+                ui.OpenScreenInPopup("Details","Details",true,"",0,-2147483649,false),
+                ui.OpenScreenInPopup("Details","Details",true,"",0,0,"yes"),
+                ui.SetLanguage(4294967296),
+                ui.ChangeScreen("Main", {}),
+                ui.SetFocusOnElement(123)
+            ].join("/"));
+        }"#,
+    ))?;
+    assert_eq!(report.trace, ["2/2/2/2/2/2"]);
+    assert_eq!(report.issues.len(), 6);
+    assert!(
+        report.popup.is_none()
+            && report.language.is_none()
+            && report.navigation.is_none()
+            && report.window.is_none()
+            && report.focus.is_none()
+    );
+    Ok(())
+}

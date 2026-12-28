@@ -5,7 +5,7 @@ use super::{Hit, escaped, number, paint, text};
 use serde_json::Value;
 use std::fmt::{Result, Write};
 
-fn flag(value: &Value, fallback: bool) -> bool {
+pub(super) fn flag(value: &Value, fallback: bool) -> bool {
     let s = text(value).trim();
     if value == true || value == 1 || s == "1" || s.eq_ignore_ascii_case("true") {
         true

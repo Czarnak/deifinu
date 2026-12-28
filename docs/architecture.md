@@ -9,6 +9,12 @@ All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
 ## Native Rust migration
 
+Native rendering records the subtree range of each placement in paint order.
+A translucent container composites its complete subtree before applying opacity.
+The script host checks popup targets against mounted window paths on the same
+device, resolves relative names within the active branch and keeps covered
+workers suspended. Script language changes require one matching bundle culture.
+
 The native simulator and CLI select tag declarations by the screen device.
 The bounded tag inventory indexes dotted structure members and bracketed array
 indices. Duplicate paths are unavailable. The desktop stores explicit inputs

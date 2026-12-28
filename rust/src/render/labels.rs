@@ -171,7 +171,8 @@ pub(super) fn draw(
 ) -> Result<()> {
     ensure!(label.len() <= 256 * 1024, "Label too large to render");
     let field = |k: &str| p.get(k).unwrap_or(&p["Content"][k]);
-    let font = Font::read(&p["Font"]);
+    let mut font = Font::read(super::typed(p, "Font"));
+    font.italic = super::controls::flag(&p["Font.Italic"], font.italic);
     let default = match kind {
         "HmiButton" | "HmiIOField" if !screen => [2., 4., 2., 4.],
         "HmiButton" | "HmiIOField" | "HmiTextBox" if screen => [2.; 4],
@@ -191,7 +192,10 @@ pub(super) fn draw(
         variant(field("TextTrimming")).as_str(),
         "1" | "characterellipsis"
     );
-    let multiline = p.get("MultiLine").unwrap_or_else(|| field("Multiline"));
+    let multiline = p
+        .get("Multiline")
+        .or_else(|| p.get("MultiLine"))
+        .unwrap_or(&p["Content"]["Multiline"]);
     let multiline = match multiline {
         Value::Bool(v) => *v,
         _ => match variant(multiline).as_str() {
@@ -209,10 +213,18 @@ pub(super) fn draw(
     ensure!(lines.len() <= LINE_LIMIT, "Too many lines in label");
     let line_height = font.size * 1.2;
     let space = height - lines.len() as f64 * line_height;
-    let (anchor, x) = match variant(field("HorizontalTextAlignment")).as_str() {
+    let align = field("HorizontalTextAlignment");
+    let (anchor, x) = match variant(align).as_str() {
         "0" | "left" => ("start", left),
         "2" | "right" => ("end", left + width),
-        "" if kind == "HmiSymbolicIOField" => ("start", left),
+        "1" | "center" | "3" | "stretch" => ("middle", left + width * 0.5),
+        _ if kind == "HmiSymbolicIOField"
+            || (!screen
+                && !align.is_null()
+                && matches!(kind, "HmiTextItem" | "HmiTextBox" | "HmiIOField")) =>
+        {
+            ("start", left)
+        }
         _ => ("middle", left + width * 0.5),
     };
     let offset = match variant(field("VerticalTextAlignment")).as_str() {
@@ -286,4 +298,16 @@ fn compiled_content_alignment_padding_and_font_styles_are_applied() {
     assert!(svg.contains("text-anchor='end'") && svg.contains("x='93' y='23.8'"));
     assert_eq!(svg.matches("<text ").count(), 2);
     assert!(svg.contains("A &amp; B") && svg.contains("&lt;C&gt;"));
+}
+
+#[test]
+fn dynamic_italic_can_override_the_localized_font_in_either_direction() {
+    for active in [true, false] {
+        let p = serde_json::json!({"Font":format!("Arial;14;{};0;0;400",u8::from(!active)),
+            "Font.Italic":active,"HorizontalTextAlignment":"Unknown"});
+        let mut svg = String::new();
+        draw(&mut svg, "Value", &p, "HmiTextBox", (100., 40.), false).unwrap();
+        assert_eq!(svg.contains("font-style='italic'"), active);
+        assert!(svg.contains("text-anchor='start'"));
+    }
 }

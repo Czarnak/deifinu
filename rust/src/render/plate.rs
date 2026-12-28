@@ -1,6 +1,8 @@
 //! Faceplate data is per placement. An unmapped local never falls back to
 //! a similarly named device tag. Only an explicit interface can pass values
 //! across a faceplate boundary.
+pub(super) mod lists;
+
 use super::*;
 use crate::bundle::Document;
 use dynamics::{Kind, sample, typed};
@@ -14,6 +16,7 @@ pub struct PlateValues {
     pub tags: Values,
     pub types: BTreeMap<String, String>,
     pub properties: Values,
+    pub(super) remappings: Option<Arc<lists::Remappings>>,
 }
 
 pub fn plate_start(tag: &Value) -> Value {
@@ -100,7 +103,15 @@ pub fn plate_values(
         )?;
         parent = Some((def, values));
     }
-    parent.map(|(_, values)| values)
+    let (_, mut values) = parent?;
+    let path = &route.last()?.target_path;
+    values.remappings = unique(
+        array(&doc.manifest["contents"]["faceplates"])
+            .iter()
+            .filter(|entry| entry["path"] == *path),
+    )
+    .and_then(lists::Remappings::from_entry);
+    Some(values)
 }
 
 fn link<'a>(parent: &Value, part: &Value, key: &str, binding: &'a Value) -> Option<&'a str> {
@@ -312,7 +323,7 @@ fn local_name(definition: &Value, object: u64) -> Option<&str> {
     local["name"].as_str()
 }
 
-fn tag_name<'a>(definition: &'a Value, tag: &'a Value) -> Option<&'a str> {
+pub(super) fn tag_name<'a>(definition: &'a Value, tag: &'a Value) -> Option<&'a str> {
     if let Some(name) = tag["name"].as_str() {
         return Some(name);
     }
@@ -434,11 +445,15 @@ impl Simulation<'_> {
                 }
                 None
             }
-            "ResourceListDynamic" => {
+            "ResourceListDynamic" | "HmiResourceListDynamic" => {
                 let data = &dynamic["resourceListDynamic"];
                 let name = tag_name(definition, &data["tag"])?;
                 let (v, _) = local_sample(scope, name)?;
-                return self.resource(key, &data["resourceList"], &v);
+                let list = scope.list(
+                    &data["resourceList"],
+                    key.to_ascii_lowercase().ends_with("graphic"),
+                );
+                return self.resource(key, list, &v);
             }
             "FlashingDynamic" => {
                 let flashing = &dynamic["flashingDynamic"];
@@ -481,6 +496,9 @@ impl Simulation<'_> {
             }
         }
         if item["type"] == "HmiSymbolicIOField" && process_resolved {
+            if values.remappings.is_some() && result.get("ResourceList").is_some() {
+                result["ResourceList"] = values.list(&result["ResourceList"], false).clone();
+            }
             self.symbolic_text(&mut result);
         }
         result
