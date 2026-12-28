@@ -326,3 +326,117 @@ fn offline_readiness_reports_target_drift_without_publishing() {
     );
     assert!(fs::read_to_string(file).unwrap().contains("800"));
 }
+
+#[test]
+fn confirmed_offline_bundle_reopens_with_compiled_resources() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../tests/fixtures/producer-rdf")
+        .canonicalize()?;
+    let saved = fixture.join("project/IM/HMI/I/1/Saved");
+    let ws = fixture.join("workspace");
+    let mut args = vec![
+        "vci",
+        "bundle",
+        ws.to_str().unwrap(),
+        "test.deifinu",
+        "--zip",
+        "--compiled",
+        saved.to_str().unwrap(),
+        "--json",
+    ];
+    assert_eq!(json_result(run(dir.path(), &args, 1))["status"], "failure");
+    let output = dir.path().join("test.deifinu");
+    assert!(!output.exists());
+    args.push("--confirm-unverified-compiled");
+    let result = json_result(run(dir.path(), &args, 0));
+    assert_eq!(result["graphics"]["written"], 1);
+    assert_eq!(result["graphics"]["lists"]["textLists"], 1);
+    assert_eq!(result["graphics"]["lists"]["graphicLists"], 1);
+    let doc = Document::open(&output)?;
+    assert!(doc.files.contains_key("lists/index.json"));
+    assert!(doc.graphics.contains_key("Marker"));
+    Ok(())
+}
+
+#[test]
+fn saved_review_is_read_only_and_bound_to_inputs_selection_and_destination() -> anyhow::Result<()> {
+    fn copy(src: &Path, dst: &Path) -> anyhow::Result<()> {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let item = entry?;
+            let path = dst.join(item.file_name());
+            if item.file_type()?.is_dir() {
+                copy(&item.path(), &path)?;
+            } else {
+                fs::copy(item.path(), path)?;
+            }
+        }
+        Ok(())
+    }
+    let dir = tempfile::tempdir()?;
+    let cwd = dir.path().canonicalize()?;
+    let saved = "Project/IM/HMI/I/1/Saved";
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/producer-rdf/project/IM/HMI/I/1/Saved"),
+        &cwd.join(saved),
+    )?;
+    let inspect = |dest: &str, status| {
+        run(
+            &cwd,
+            &[
+                "faceplates",
+                "inspect",
+                dest,
+                saved,
+                "--type",
+                "Outer_V_1_0",
+                "--json",
+            ],
+            status,
+        )
+    };
+    inspect("Project/registry", 1);
+    let response = json_result(inspect("registry", 0));
+    let token = response["review"]["token"].as_str().unwrap();
+    assert_eq!(
+        response["review"]["definitions"].as_array().unwrap().len(),
+        2
+    );
+    let register = |dest: &str, selection: &str, status| {
+        run(
+            &cwd,
+            &[
+                "faceplates",
+                "register",
+                dest,
+                saved,
+                "--type",
+                selection,
+                "--review",
+                token,
+                "--json",
+            ],
+            status,
+        )
+    };
+    register("registry", "Inner_V_1_0", 1);
+    register("other", "Outer_V_1_0", 1);
+    let task = cwd.join(saved).join("DownloadTask.xml");
+    let original = fs::read_to_string(&task)?;
+    fs::write(&task, format!("{original}\n"))?;
+    register("registry", "Outer_V_1_0", 1);
+    for dest in ["registry", "other", "Project/registry"] {
+        assert!(!cwd.join(dest).exists());
+    }
+    fs::write(task, original)?;
+    let result = json_result(register("registry", "Outer_V_1_0", 0));
+    assert_eq!(result["added"], 2);
+    assert_ne!(
+        json_result(inspect("registry", 0))["review"]["token"],
+        token
+    );
+    register("registry", "Outer_V_1_0", 1);
+    Ok(())
+}

@@ -145,3 +145,203 @@ fn validates_the_optional_main_catalog_against_the_saved_manifest() -> Result<()
     assert!(probe(&path).is_err());
     Ok(())
 }
+
+#[test]
+fn offline_pair_requires_a_confirmed_device_and_a_stable_compile() -> Result<()> {
+    let (dir, path) = sample()?;
+    let saved = Saved::open(&path)?;
+    let root = dir.path().canonicalize()?.join("workspace/Panel/Screens");
+    fs::create_dir_all(&root)?;
+    fs::copy(
+        "../tests/fixtures/producer-rdf/plain-screen.hmi.yml",
+        root.join("Overview.screen.hmi.yml"),
+    )?;
+    let ws = crate::vci::Workspace::read(&dir.path().canonicalize()?.join("workspace"))?;
+    assert!(saved.pair(&ws, ws.build(&[], &[])?, false).is_err());
+    let (bundle, report) = saved.pair(&ws, ws.build(&[], &[])?, true)?;
+    assert_eq!(report["identity"], "user-confirmed");
+    assert_eq!(report["freshness"], "unverified");
+    assert_eq!(report["written"], 1);
+    assert!(bundle.files.contains_key("graphics/Marker.png"));
+    assert!(bundle.publish(&path.join("bad.deifinu"), true).is_err());
+    let output = dir.path().canonicalize()?.join("created.deifinu");
+    let source = root.join("Overview.screen.hmi.yml");
+    let bytes = fs::read(&source)?;
+    fs::write(&source, [bytes.as_slice(), b"\n# Updated"].concat())?;
+    assert!(bundle.publish(&output, true).is_err());
+    assert!(!output.exists());
+    fs::write(source, bytes)?;
+    fs::write(path.join("general/textListLibrary.rdf"), "changed")?;
+    assert!(bundle.publish(&output, true).is_err());
+    assert!(!output.exists());
+    assert!(saved.pair(&ws, ws.build(&[], &[])?, true).is_err());
+    Ok(())
+}
+
+#[test]
+fn confirmation_never_overrides_an_explicit_device_or_screen_mismatch() -> Result<()> {
+    let saved = Saved::open(Path::new(FIXTURE))?;
+    for (device, name) in [("Wrong", "Overview"), ("Panel", "Other")] {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?.join(device).join("Screens");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join(format!("{name}.screen.hmi.yml")),
+            format!(
+                "#Version: 2.0\nScreens:\n  {name}:\n    ObjectType: HmiScreen\n    Width: 240\n    Height: 120\n"
+            ),
+        )?;
+        let ws = crate::vci::Workspace::read(&dir.path().canonicalize()?)?;
+        assert!(saved.pair(&ws, ws.build(&[], &[])?, true).is_err());
+    }
+    Ok(())
+}
+
+fn sample_with_lists() -> Result<(tempfile::TempDir, PathBuf)> {
+    let sample = sample()?;
+    for relative in [
+        "general/textLibrary_2_1033.rdf",
+        "general/textListLibrary.rdf",
+        "graphics/graphicListLibrary.rdf",
+    ] {
+        fs::copy(Path::new(FIXTURE).join(relative), sample.1.join(relative))?;
+    }
+    Ok(sample)
+}
+
+fn with_graphics() -> Result<crate::vci::Workspace> {
+    crate::vci::Workspace::read(
+        &Path::new("../tests/fixtures/producer-rdf/workspace").canonicalize()?,
+    )
+}
+
+#[test]
+fn an_unreadable_image_library_preserves_only_independent_selections() -> Result<()> {
+    use serde_json::Value;
+    let (dir, path) = sample_with_lists()?;
+    let root = dir.path().canonicalize()?.join("workspace");
+    fs::create_dir_all(root.join("Panel/Screens"))?;
+    fs::copy(
+        "../tests/fixtures/producer-rdf/text-only-screen.hmi.yml",
+        root.join("Panel/Screens/Overview.screen.hmi.yml"),
+    )?;
+    let text = crate::vci::Workspace::read(&root)?;
+    let graphics = with_graphics()?;
+    // A damaged locale makes even a valid neutral image ambiguous.
+    let localized = path.join("graphics/imageLibrary_2057.rdf");
+    fs::copy(path.join(IMAGES), &localized)?;
+    assert!(
+        Saved::open(&path).is_err(),
+        "locale mismatch must remain fatal"
+    );
+    for corrupt in [&localized, &path.join(IMAGES)] {
+        fs::write(corrupt, "unreadable image library")?;
+        assert!(probe(&path).is_err());
+        let saved = Saved::open(&path)?;
+        assert!(saved.images.is_empty());
+        let (bundle, _) = saved.pair(&text, text.build(&[], &[])?, true)?;
+        assert!(!bundle.files.contains_key("graphics/index.json"));
+        let inventory: Value = serde_json::from_slice(&bundle.files["reports/inventory.json"])?;
+        assert!(
+            crate::bundle::array(&inventory["diagnostics"])
+                .iter()
+                .any(|issue| issue["code"] == "graphic-library-unavailable")
+        );
+        let doc = crate::bundle::Document::from_files(bundle.files)?;
+        assert!(doc.lists.contains(&Value::from("Mode"), false));
+        let err = saved
+            .pair(&graphics, graphics.build(&[], &[])?, true)
+            .err()
+            .context("Required graphic list was not rejected")?;
+        assert!(
+            err.downcast_ref::<Incomplete>()
+                .unwrap()
+                .0
+                .iter()
+                .any(|issue| issue["code"] == "required-graphic-list")
+        );
+        fs::remove_file(corrupt)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn images_must_fit_the_renderer_after_expansion() -> Result<()> {
+    let (_dir, path) = sample()?;
+    let file = path.join(IMAGES);
+    let mut image = fs::read(&file)?;
+    let start = image
+        .windows(8)
+        .position(|w| w == b"\x89PNG\r\n\x1a\n")
+        .unwrap();
+    for width in [4096u32, 4097, u32::MAX] {
+        let png = &mut image[start..];
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&4096u32.to_be_bytes());
+        let crc = crc32fast::hash(&png[12..29]);
+        png[29..33].copy_from_slice(&crc.to_be_bytes());
+        fs::write(&file, &image)?;
+        let saved = Saved::open(&path)?;
+        let ok = width == 4096;
+        assert_eq!(saved.report().images, usize::from(ok));
+        assert_eq!(saved.images.contains_key(&7), ok);
+    }
+    let oversized = format!("<svg>{}</svg>", " ".repeat(4 * MIB));
+    let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    gzip.write_all(oversized.as_bytes())?;
+    let mut remaining = 8 * MIB;
+    assert!(!valid_svg(&gzip.finish()?, &mut remaining)?);
+    assert_eq!(remaining, 8 * MIB - oversized.len());
+    Ok(())
+}
+
+#[test]
+fn blank_graphic_name_uses_the_same_generated_key_in_probe_and_bundle() -> Result<()> {
+    let (_dir, path) = sample_with_lists()?;
+    let file = path.join(IDENTIFICATION);
+    let mut data = fs::read(&file)?;
+    let offset = data.windows(6).position(|w| w == b"Marker").unwrap();
+    data[offset..offset + 6].fill(b' ');
+    fs::write(file, data)?;
+    let saved = Saved::open(&path)?;
+    assert_eq!(probe(&path)?.images, 1);
+    assert!(saved.images[&7].name.is_none());
+    let ws = with_graphics()?;
+    let (bundle, report) = saved.pair(&ws, ws.build(&[], &[])?, true)?;
+    assert_eq!(report["written"], 1);
+    let doc = crate::bundle::Document::from_files(bundle.files)?;
+    assert_eq!(doc.graphics["graphic-7"], "graphics/graphic-7.png");
+    Ok(())
+}
+
+#[test]
+fn faceplate_lookup_uses_the_snapshot_case_rules() -> Result<()> {
+    let (_dir, path) = sample()?;
+    let folder = path.join("faceplates");
+    fs::create_dir(&folder)?;
+    for id in [17, 18] {
+        fs::copy(
+            Path::new(FIXTURE).join(format!("faceplates/faceplate_{id}.rdf")),
+            folder.join(format!("FACEPLATE_{id}.RDF")),
+        )?;
+    }
+    let saved = Saved::open(&path)?;
+    assert!(saved.files.contains_key("faceplates/FACEPLATE_17.RDF"));
+    let (files, warnings) = saved.capture(&["Outer_V_1_0".into()])?;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(files.contains_key("Outer/v1.0/Outer.json"));
+    assert!(files.contains_key("Inner/v1.1/Inner.json"));
+    Ok(())
+}
+
+#[test]
+fn bounded_projection_accounts_for_json_escapes_before_writing() -> Result<()> {
+    let value = serde_json::Value::from("\u{0}\u{1}");
+    let expected = serde_json::to_vec(&value)?;
+    assert_eq!(json_bytes(&value)?, expected);
+    let mut bytes = vec![];
+    let cap = expected.len() - 1;
+    assert!(serde_json::to_writer(JsonLimit(cap, &mut bytes), &value).is_err());
+    assert!(bytes.len() <= cap);
+    Ok(())
+}

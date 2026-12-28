@@ -11,11 +11,40 @@ use std::sync::LazyLock;
 pub struct Bundle {
     pub files: BTreeMap<String, Vec<u8>>,
     pub(super) workspace: PathBuf,
+    // Carry the reviewed selection for dependencies that may only appear
+    // inside a compiled faceplate, without copying registry payloads.
+    pub(crate) registry_pins: BTreeMap<String, Option<String>>,
+    pub(crate) compiled: Option<crate::rdf::Stamp>,
+}
+
+impl Bundle {
+    /// Never label data from a different VCI selection as the inspected pair.
+    pub(crate) fn check_workspace(&self, workspace: &Workspace) -> Result<()> {
+        ensure!(
+            workspace.from_folder() && self.workspace == workspace.root,
+            "Choose the original folder workspace."
+        );
+        for (path, bytes) in &self.files {
+            if let Some(name) = path.strip_prefix("source/") {
+                ensure!(
+                    workspace
+                        .sources
+                        .get(name)
+                        .is_some_and(|s| &s.bytes == bytes),
+                    "A retained VCI file changed. Inspect the workspace again."
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 pub trait Registry {
     fn name(&self) -> &str;
     fn resolve(&self, token: &str) -> Result<Resolution>;
+    fn pins(&self) -> BTreeMap<String, Option<String>> {
+        BTreeMap::new()
+    }
     fn versions(&self, _type_name: &str) -> Vec<String> {
         vec![]
     }
@@ -37,6 +66,13 @@ static LANGUAGE: LazyLock<Regex> =
 
 impl Workspace {
     /// An empty CLI selection requests every valid screen.
+    pub(crate) fn device_for_saved(&self, path: &str) -> Result<&str> {
+        self.packages
+            .get(path)
+            .and_then(|p| p.device.as_deref())
+            .context("Ambiguous VCI device for compiled pairing.")
+    }
+
     pub fn build(&self, selected: &[String], excluded: &[String]) -> Result<Bundle> {
         self.build_with_registry(selected, excluded, None)
     }
@@ -63,6 +99,8 @@ impl Workspace {
         let mut bundle = Bundle {
             files: BTreeMap::new(),
             workspace: self.root.clone(),
+            compiled: None,
+            registry_pins: registry.map(Registry::pins).unwrap_or_default(),
         };
         let mut budget = Budget::default();
         let mut devices = HashMap::new();

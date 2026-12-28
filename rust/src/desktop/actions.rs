@@ -50,6 +50,7 @@ pub struct WorkspaceSelection {
     excluded: Vec<String>,
     dependencies: Vec<String>,
     registry: Option<Registry>,
+    compiled: Compiled,
 }
 
 pub struct Edit {
@@ -665,6 +666,7 @@ impl Desk {
             excluded: Vec::new(),
             dependencies: Vec::new(),
             registry: None,
+            compiled: Default::default(),
         });
         Ok(())
     }
@@ -693,8 +695,16 @@ impl Desk {
                     return;
                 }
                 ui.label("Select screens to preview or export with their dependencies.");
+                let previous=ws.screens.clone();
                 if let Err(error) = ws.select_screens(ui) {
                     self.error = Some(error.to_string());
+                }
+                if ws.screens!=previous{ws.compiled.confirmed=false;}
+                if ws.workspace.from_folder(){
+                    ui.collapsing("Include Saved resources",|ui|ws.compiled.show(ui));
+                    if ws.compiled.selected(){
+                        ui.weak("Saved selected. Confirm the pair or clear the selection to build without it.");
+                    }
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -775,6 +785,79 @@ impl Desk {
     }
 }
 
+#[derive(Default)]
+struct Compiled {
+    input: String,
+    saved: Option<deifinu::rdf::Saved>,
+    error: Option<String>,
+    confirmed: bool,
+    requested: bool,
+}
+
+impl Compiled {
+    fn selected(&self) -> bool {
+        self.requested
+    }
+    fn inspect(&mut self) {
+        self.requested = true;
+        self.confirmed = false;
+        self.saved = None;
+        self.error = None;
+        match deifinu::rdf::Saved::open(Path::new(&self.input)) {
+            Ok(data) => self.saved = Some(data),
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        ui.weak("Select I/<id>/Saved for one device. The compile may be stale.");
+        ui.horizontal(|ui| {
+            if ui.text_edit_singleline(&mut self.input).changed() {
+                self.requested = true;
+                self.saved = None;
+                self.confirmed = false;
+                self.error = None;
+            }
+            if ui.button("Browse…").clicked()
+                && let Some(path) = FileDialog::new().pick_folder()
+            {
+                self.input = path.display().to_string();
+                self.inspect();
+            }
+            if ui.button("Inspect folder").clicked() {
+                self.inspect();
+            }
+            if ui.button("Clear").clicked() {
+                *self = Default::default();
+            }
+        });
+        if let Some(e) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+        if let Some(saved) = &self.saved {
+            let report = saved.report();
+            ui.monospace(saved.path().display().to_string());
+            ui.label(format!(
+                "{} · {} · {} graphics · {} skipped",
+                saved.software().unwrap_or(&report.device),
+                report
+                    .compiled_at
+                    .as_deref()
+                    .unwrap_or("Unknown compile date"),
+                report.images,
+                report.skipped
+            ));
+            for warning in report.warnings.iter().take(6) {
+                ui.label(warning);
+            }
+            ui.checkbox(
+                &mut self.confirmed,
+                "I confirm this exact workspace and Saved folder belong together.",
+            );
+        }
+    }
+}
+
 impl WorkspaceSelection {
     fn refresh(&mut self) -> Result<()> {
         let plan = self.workspace.plan(&self.screens, &self.excluded)?;
@@ -845,11 +928,24 @@ impl WorkspaceSelection {
 
     fn build(&self) -> Result<vci::Bundle> {
         ensure!(!self.screens.is_empty(), "Choose at least one screen");
-        self.workspace.build_with_registry(
+        let bundle = self.workspace.build_with_registry(
             &self.screens,
             &self.excluded,
             self.registry.as_ref().map(|r| r as &dyn vci::Registry),
-        )
+        )?;
+        if self.compiled.selected() {
+            let saved = self
+                .compiled
+                .saved
+                .as_ref()
+                .context("Inspect the Saved folder again or clear the selection.")?;
+            ensure!(
+                self.compiled.confirmed,
+                "Confirm this exact compile and device first."
+            );
+            return Ok(saved.pair(&self.workspace, bundle, true)?.0);
+        }
+        Ok(bundle)
     }
 }
 

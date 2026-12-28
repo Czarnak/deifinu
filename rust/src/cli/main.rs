@@ -81,10 +81,11 @@ enum Vci {
         /// Use the VCI files alone, without a Saved compile.
         #[arg(long, conflicts_with = "compiled")]
         vci_only: bool,
-        // Never silently substitute a screen-only export for an explicit Saved selection.
-        #[arg(long, hide = true)]
+        /// Include supported resources from a local I/<id>/Saved compile.
+        #[arg(long)]
         compiled: Option<PathBuf>,
-        #[arg(long, hide = true, requires = "compiled")]
+        /// Confirm this exact offline pair. Freshness remains unverified.
+        #[arg(long, requires = "compiled")]
         confirm_unverified_compiled: bool,
         /// Write one JSON result to stdout. Human diagnostics go to stderr.
         #[arg(long)]
@@ -100,6 +101,26 @@ enum Graphics {
 
 #[derive(Subcommand)]
 enum Faceplates {
+    /// Inspect a Saved capture and get a review token without writing.
+    Inspect {
+        registry: PathBuf,
+        saved: PathBuf,
+        #[arg(long = "type")]
+        types: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add reviewed compiled definitions after rechecking the inputs.
+    Register {
+        registry: PathBuf,
+        saved: PathBuf,
+        #[arg(long = "type")]
+        types: Vec<String>,
+        #[arg(long)]
+        review: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Import the definitions and referenced assets from a decoded capture.
     Add { registry: PathBuf, capture: PathBuf },
     /// Show entries, content hashes and warnings.
@@ -233,39 +254,56 @@ impl Vci {
                 registry,
                 zip,
                 compiled,
+                confirm_unverified_compiled,
                 json,
                 ..
             } => {
-                let publish = || -> Result<PathBuf> {
-                    ensure!(
-                        compiled.is_none(),
-                        "Embedding compiled resources is unavailable in this Rust build. Use the Windows .NET CLI for compiled bundles."
-                    );
+                let publish = || -> Result<(PathBuf, serde_json::Value)> {
                     let workspace = Workspace::read(&workspace)?;
                     let registry = registry.as_deref().map(Registry::open).transpose()?;
                     let registry = registry.as_ref().map(|r| r as &dyn vci::Registry);
                     let bundle = workspace.build_with_registry(&screen, &exclude, registry)?;
-                    bundle.publish(&destination, zip)
+                    let (bundle, report) = if let Some(path) = compiled {
+                        deifinu::rdf::Saved::open(&path)?.pair(
+                            &workspace,
+                            bundle,
+                            confirm_unverified_compiled,
+                        )?
+                    } else {
+                        (bundle, serde_json::Value::Null)
+                    };
+                    Ok((bundle.publish(&destination, zip)?, report))
                 };
                 match publish() {
-                    Ok(path) => {
+                    Ok((path, report)) => {
                         if json {
                             println!(
                                 "{}",
-                                json!({"status":"success","destination":path,"graphics":null,"diagnostics":[]})
+                                json!({"status":"success","destination":path,"graphics":report,"diagnostics":[]})
                             );
                         } else {
                             println!("Bundle written to {}", path.display());
-                            println!("Screen-only bundle. No Saved compile was selected.");
+                            if report.is_null() {
+                                println!("Screen-only bundle. No Saved compile was selected.");
+                            } else {
+                                println!(
+                                    "{} graphics included. User-confirmed pair. Freshness unverified.",
+                                    report["written"]
+                                );
+                            }
                         }
                         Ok(true)
                     }
                     Err(error) => {
                         if json {
-                            println!(
-                                "{}",
+                            let failure = if let Some(gaps) =
+                                error.downcast_ref::<deifinu::rdf::Incomplete>()
+                            {
+                                json!({"status":"failure","code":"compiled-dependencies-incomplete","diagnostics":gaps.0})
+                            } else {
                                 json!({"status":"failure","code":"bundle-failed","diagnostics":[]})
-                            );
+                            };
+                            println!("{failure}");
                         }
                         Err(error.context("Error creating VCI bundle"))
                     }
@@ -278,6 +316,52 @@ impl Vci {
 impl Faceplates {
     fn run(self) -> Result<bool> {
         match self {
+            Self::Inspect {
+                registry,
+                saved,
+                types,
+                json,
+            } => {
+                let store = Registry::open_external(&registry)?;
+                let review = store.review_saved(&saved, &types)?;
+                if json {
+                    let data = json!({"status":"success","review":{"token":review.token(),"definitions":review.candidates(),"diagnostics":review.diagnostics()}});
+                    println!("{data}");
+                } else {
+                    for entry in review.candidates() {
+                        println!(
+                            "{}  {}",
+                            text(&entry["containedType"]),
+                            text(&entry["contentHash"])
+                        );
+                    }
+                    for issue in review.diagnostics() {
+                        eprintln!("{}", text(&issue["message"]));
+                    }
+                    println!("Review token  {}", review.token());
+                }
+                return Ok(!review.candidates().is_empty());
+            }
+            Self::Register {
+                registry,
+                saved,
+                types,
+                review,
+                json,
+            } => {
+                let mut store = Registry::open_external(&registry)?;
+                let current = store.review_saved(&saved, &types)?;
+                ensure!(
+                    review == current.token(),
+                    "Review token does not match the capture, type selection or registry."
+                );
+                let result = store.add_reviewed(&current)?;
+                if json {
+                    println!("{result}");
+                } else {
+                    println!("Added {} definitions.", result["added"]);
+                }
+            }
             Self::Add { registry, capture } => {
                 let mut store = Registry::open(&registry)?;
                 let result = store.add(&capture)?;

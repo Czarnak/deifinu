@@ -207,6 +207,10 @@ fn select<'a>(list: &'a Value, input: &Value, graphic: bool) -> Option<&'a Value
 }
 
 impl ResourceLists {
+    pub(crate) fn contains(&self, reference: &Value, graphic: bool) -> bool {
+        let lists = if graphic { &self.graphic } else { &self.text };
+        lists.find(reference).is_some()
+    }
     pub fn resolve(
         &self,
         reference: &Value,

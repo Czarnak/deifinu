@@ -53,6 +53,13 @@ The checkboxes in **Objects** affect the current preview only. Open **View →
 Problems & info** to review project checks, browse retained files, or read the
 bundle summary. **Export render model** creates a private diagnostic JSON file.
 
+To include compiled resources with a folder export, open **VCI workspace**,
+select screens from one device and expand **Include Saved resources**.
+Choose the matching `I/<id>/Saved` folder. Check the details before confirming
+the pair. The app cannot verify freshness. **Clear** removes the selection.
+To keep compiled faceplates in a local library, review the same folder in
+**Project → Faceplate registry…** before adding definitions.
+
 With a saved project open, select **VCI workspace** and choose a fresh
 export in a separate folder. Choose a device under **Compare with open
 project** and click **Compare screens**. Expand a screen to see edits and

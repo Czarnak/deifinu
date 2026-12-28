@@ -59,13 +59,19 @@ impl Entry {
         guid: Option<String>,
     ) -> Result<Self> {
         ensure!(directory(dir)?, "Faceplate directory is missing.");
+        Self::from_files(|name| budget.read(dir, name), capture, guid)
+    }
+
+    fn from_files(
+        mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>>,
+        capture: Option<(&str, &str)>,
+        guid: Option<String>,
+    ) -> Result<Self> {
         let (definition, xml) = match capture {
             Some((family, _)) => (format!("{family}.json"), format!("{family}.xml")),
             None => ("definition.json".into(), "decoded.xml".into()),
         };
-        let raw = budget
-            .read(dir, &definition)?
-            .context("Required definition is missing.")?;
+        let raw = read(&definition)?.context("Required definition is missing.")?;
         let root = json_file(&raw)?;
         validate_faceplate(&root)?;
         let family = root["type"].as_str().unwrap();
@@ -82,7 +88,7 @@ impl Entry {
             );
         }
         let mut files = BTreeMap::new();
-        let decoded = budget.read(dir, &xml)?;
+        let decoded = read(&xml)?;
         let mut paths = HashSet::new();
         graphics(&root, &mut paths)?;
         let mut paths: Vec<_> = paths.into_iter().collect();
@@ -94,7 +100,7 @@ impl Entry {
                 unique.insert(path.to_lowercase()),
                 "Faceplate graphic paths differ only by case."
             );
-            if let Some(bytes) = budget.read(dir, &path)? {
+            if let Some(bytes) = read(&path)? {
                 files.insert(path, bytes);
             } else {
                 missing.push(path);
@@ -180,4 +186,47 @@ pub(super) fn capture(root: &Path) -> Result<(Vec<Entry>, Vec<Value>)> {
         diagnostics.push(diagnostic(".", "No decoded faceplate versions were found."));
     }
     Ok((entries, diagnostics))
+}
+
+/// Reuse the decoded-directory validation without materializing retained
+/// scripts or project files in a temporary directory.
+pub(super) fn from_saved(
+    saved: &crate::rdf::Saved,
+    types: &[String],
+) -> Result<(Vec<Entry>, Vec<Value>)> {
+    let (mut files, issues) = saved.capture(types)?;
+    let mut entries = Vec::new();
+    let definitions: Vec<_> = files
+        .keys()
+        .filter(|p| p.ends_with(".json"))
+        .cloned()
+        .collect();
+    for path in definitions {
+        let parts = path.split('/').collect::<Vec<_>>();
+        let [family, folder, definition] = parts.as_slice() else {
+            anyhow::bail!("Unexpected compiled definition layout.")
+        };
+        let version = folder
+            .strip_prefix('v')
+            .context("Expected a versioned capture.")?;
+        ensure!(
+            *definition == format!("{family}.json"),
+            "Inconsistent compiled definition name."
+        );
+        let entry = Entry::from_files(
+            |name| Ok(files.remove(&format!("{family}/{folder}/{name}"))),
+            Some((family, version)),
+            None,
+        )?;
+        ensure!(
+            entry.missing.is_empty(),
+            "Missing compiled graphic for {family}."
+        );
+        entries.push(entry);
+    }
+    ensure!(
+        files.is_empty(),
+        "Unreferenced file in captured definitions."
+    );
+    Ok((entries, issues))
 }

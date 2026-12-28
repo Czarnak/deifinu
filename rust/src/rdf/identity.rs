@@ -4,6 +4,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 pub(super) struct Identity {
+    pub screen: HashMap<u32, String>,
+    pub faceplates: HashMap<u32, String>,
+    pub elements: HashMap<u32, HashMap<u32, String>>,
+    pub system: u32,
     pub collection: Option<u32>,
     pub names: HashMap<u32, String>,
 }
@@ -20,6 +24,9 @@ pub(super) fn identify(file: &[u8], start: Instant) -> Result<Identity> {
     objects.read(13)?;
     let mut ids = HashSet::new();
     let mut graphics = None;
+    let mut screen = HashMap::new();
+    let mut faceplates = HashMap::new();
+    let mut groups = HashMap::<u32, HashMap<u32, String>>::new();
     for _ in 0..objects.count(65536, 1)? {
         let mut row = objects.frame()?;
         let id = row.id()?;
@@ -35,6 +42,11 @@ pub(super) fn identify(file: &[u8], start: Instant) -> Result<Identity> {
                 );
             } else {
                 ensure!(!name.is_empty(), "Missing RDF screen or faceplate name.");
+                if kind == 3 {
+                    screen.insert(id, name.to_owned());
+                } else {
+                    faceplates.insert(id, name.to_owned());
+                }
             }
         }
     }
@@ -56,6 +68,10 @@ pub(super) fn identify(file: &[u8], start: Instant) -> Result<Identity> {
             ensure!(seen.insert(element), "Duplicate RDF element ID.");
             collection.read(4)?;
             let name = collection.text()?;
+            groups
+                .entry(id)
+                .or_default()
+                .insert(element, name.to_owned());
             if Some(id) == graphics {
                 names.insert(element, name.to_owned());
             }
@@ -78,12 +94,16 @@ pub(super) fn identify(file: &[u8], start: Instant) -> Result<Identity> {
     }
     elements.end()?;
     Ok(Identity {
+        screen,
+        faceplates,
+        elements: groups,
+        system: 3, // Legacy compile without general/main.rdf.
         collection: graphics,
         names,
     })
 }
 
-pub(super) fn verify_main(file: &[u8], expected: Option<&str>, start: Instant) -> Result<()> {
+pub(super) fn verify_main(file: &[u8], expected: Option<&str>, start: Instant) -> Result<u32> {
     let records = roots(file, true, start)?;
     let catalog = unique(&records, 1, 0x03000010)?;
     ensure!(catalog.instance == 0, "Invalid main catalog instance.");
@@ -100,7 +120,7 @@ pub(super) fn verify_main(file: &[u8], expected: Option<&str>, start: Instant) -
         expected.is_none_or(|name| name == software),
         "The catalog and manifest identify different HMI software."
     );
-    Ok(())
+    Ok(system)
 }
 
 pub(super) fn manifest(bytes: &[u8]) -> Result<Option<String>> {
