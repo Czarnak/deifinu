@@ -98,7 +98,9 @@ fn navigation_roles_and_item_effects() -> Result<()> {
     input.args.push(json!(12));
     input.roles.push("Operator".into());
     let report = Engine::new()?.invoke(input)?;
-    assert_eq!(report.navigation.as_deref(), Some("Next"));
+    assert!(
+        matches!(&report.navigation[..], [super::super::protocol::Navigation::Change{screen,window}] if screen=="Next" && window=="~")
+    );
     assert_eq!(report.focus.as_deref(), Some("./Back"));
     assert_eq!(report.properties[0].value, "Main12");
     assert_eq!(report.properties[1].value, 47);
@@ -321,13 +323,7 @@ fn malformed_ui_calls_return_invalid_argument_without_reporting_effects() -> Res
     ))?;
     assert_eq!(messages(&report), ["2/2/2/2/2/2"]);
     assert_eq!(report.issues.len(), 6);
-    assert!(
-        report.popup.is_none()
-            && report.language.is_none()
-            && report.navigation.is_none()
-            && report.window.is_none()
-            && report.focus.is_none()
-    );
+    assert!(report.language.is_none() && report.navigation.is_empty() && report.focus.is_none());
     Ok(())
 }
 
@@ -407,5 +403,38 @@ fn marker_readback_and_trace_severity_cross_the_bridge_as_typed_values() -> Resu
         let source = format!("export function Run(item) {{ {body} }}");
         assert!(Engine::new()?.invoke(call(&source)).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn ordered_popup_reports_are_bounded_and_cannot_set_their_own_group() -> Result<()> {
+    use super::super::protocol::Navigation;
+    let report = Engine::new()?.invoke(call(
+        r#"
+        export function Run() {
+            UI.SysFct.OpenScreenInPopup("A","Main");
+            UI.SysFct.OpenScreenInPopup("B","Main");
+            UI.SysFct.ClosePopup("/A");
+        }
+    "#,
+    ))?;
+    assert!(
+        matches!(&report.navigation[..],[Navigation::Popup(a),Navigation::Popup(b),Navigation::Close(c)]
+        if a.name=="A" && b.name=="B" && c=="/A" && a.group==0 && b.group==0)
+    );
+    let mut forged = serde_json::to_value(report)?;
+    forged["navigation"][0]["popup"]["group"] = json!(1);
+    assert!(serde_json::from_value::<Report>(forged).is_err());
+    assert!(
+        Engine::new()?
+            .invoke(call(
+                r#"
+        export function Run() {
+            for(let i=0;i<65;i++) UI.SysFct.ClosePopup("/A");
+        }
+    "#
+            ))
+            .is_err()
+    );
     Ok(())
 }

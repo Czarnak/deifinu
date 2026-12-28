@@ -244,7 +244,7 @@ impl Navigation {
                     |t| format!("{} · {}\n{}", r.name, t.detail, t.path),
                 );
         } else if let Some(prefix) = source[..id.start].strip_suffix('.')
-            && let Some(module) = ctx.module(&prefix[identifier(prefix, prefix.len())])
+            && let Some(module) = ctx.module(&prefix[identifier(prefix, prefix.len())], cursor)
         {
             self.peek = format!(
                 "{}\n{}",
@@ -264,7 +264,11 @@ impl Navigation {
         {
             self.peek = format!("{}{}\n{}", entry.path, entry.signature, entry.description);
         } else if !source[..id.start].ends_with('.')
-            && let Some([span]) = ctx.analysis.symbols.get(name).map(Vec::as_slice)
+            && let Some(span) = ctx
+                .analysis
+                .bindings
+                .get(name, cursor)
+                .and_then(|b| b.declaration.as_ref())
         {
             self.tool = Tool::Closed;
             return Some(span.clone());
@@ -400,7 +404,7 @@ impl Navigation {
                                 let location=assist::location(source,finding.range.start);
                                 if ui.link(format!("{} · {location} · {}",finding.rule,finding.message)).clicked(){jump=Some(finding.range.clone());}
                                 if let Some(fix)=&finding.replacement
-                                    && ui.small_button(format!("Replace with {fix}")).clicked(){
+                                    && ui.small_button(if finding.range.is_empty(){format!("Insert {fix}")}else{format!("Replace with {fix}")}).clicked(){
                                     edit=Some(Choice::new(finding.range.clone(),fix,""));
                                 }
                             }

@@ -15,11 +15,12 @@ pub(super) fn drain(desk: &mut Desk) {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         desk.run_scripts(&ctx);
-        if desk
-            .scripts
-            .active
-            .as_ref()
-            .is_none_or(|s| s.queue.is_empty() && s.pending.is_none() && s.leaving.is_none())
+        if desk.scripts.navigation.is_empty()
+            && desk
+                .scripts
+                .active
+                .as_ref()
+                .is_none_or(|s| s.queue.is_empty() && s.pending.is_none() && s.leaving.is_none())
         {
             break;
         }

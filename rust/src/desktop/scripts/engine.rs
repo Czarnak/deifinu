@@ -179,6 +179,7 @@ impl Instance {
                 && report.writes.len() <= 1024
                 && report.properties.len() <= 1024
                 && report.bounded_messages()
+                && report.navigation.len() <= 64
                 && report.timers.len() <= 128
                 && report.raised.len() <= 64
                 && (self.faceplate || report.raised.is_empty()),

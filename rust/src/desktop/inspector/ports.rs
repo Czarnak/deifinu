@@ -1,11 +1,13 @@
 //! Draft a single interface assignment for the regular batch review dialog.
 //! The compiled definition and nested placements are always read-only.
 use super::*;
+use deifinu::editor::StructureTags;
 
 struct Port<'a> {
     name: &'a str,
     data_type: &'a str,
     tag: bool,
+    structured: bool,
     default: &'a Value,
 }
 
@@ -59,8 +61,13 @@ fn ports(def: &Value) -> Vec<Port<'_>> {
             {
                 return None;
             }
+            let structured = m["tagPropertyType"] == "ComplexTag";
             let tag = match text(&m["$type"]) {
-                "VCS20FaceplateTagProperty" if m["tagPropertyType"] == "SimpleTag" => true,
+                "VCS20FaceplateTagProperty"
+                    if m["tagPropertyType"] == "SimpleTag" || structured =>
+                {
+                    true
+                }
                 "VCS20FaceplateProperty" if m["tagPropertyType"].is_null() => false,
                 _ => return None,
             };
@@ -76,7 +83,9 @@ fn ports(def: &Value) -> Vec<Port<'_>> {
                 .next()?
                 .trim()
                 .trim_start_matches("ChromDataType_");
-            let supported = if tag {
+            let supported = if structured {
+                data_type == "Struct"
+            } else if tag {
                 matches!(
                     data_type.to_ascii_uppercase().as_str(),
                     "BOOL"
@@ -107,6 +116,7 @@ fn ports(def: &Value) -> Vec<Port<'_>> {
                 name,
                 data_type,
                 tag,
+                structured,
                 default: &m["defaultValue"],
             })
         })
@@ -189,7 +199,9 @@ impl Port<'_> {
     }
 
     fn op(&self, node: &Value, draft: &Draft) -> Value {
-        let mut assignment = if self.tag {
+        let mut assignment = if self.structured {
+            json!({"kind":"structureTag"})
+        } else if self.tag {
             json!({"kind":"tag"})
         } else {
             json!({"kind":"simple","dataType":self.data_type,"value":draft.value})
@@ -207,6 +219,7 @@ impl Port<'_> {
         doc: &Document,
         screen: &Value,
         node: &Value,
+        structures: Option<&[String]>,
     ) -> Option<Value> {
         let id = ui.id().with((
             "port",
@@ -241,7 +254,16 @@ impl Port<'_> {
             }
         }
         if self.tag || self.data_type != "Color" {
-            let options = compatible(doc, screen, self.data_type);
+            let options = if self.structured {
+                let Some(tags) = structures else {
+                    ui.small("The captured member tree is missing, protected or unsupported.");
+                    return None;
+                };
+                ui.small("Offline assignment only. Structure inputs are unavailable for simulator writes.");
+                tags.iter().map(String::as_str).collect()
+            } else {
+                compatible(doc, screen, self.data_type)
+            };
             let name = &draft.tag;
             let placeholder = if self.tag {
                 "Choose a tag"
@@ -290,11 +312,20 @@ pub(super) fn show(
     ui.collapsing("Edit interface", |ui| {
         let ports = ports(def);
         if ports.is_empty() {
-            ui.small("This interface has no editable scalar members.");
+            ui.small("This interface has no editable members.");
         }
+        let mut structures = None;
         for port in ports {
             ui.collapsing(format!("{} · {}", port.name, port.data_type), |ui| {
-                if let Some(op) = port.form(ui, doc, screen, node) {
+                let options = if port.structured {
+                    let tags = structures.get_or_insert_with(|| {
+                        StructureTags::read(text(&screen["sourcePath"]), &doc.libraries)
+                    });
+                    tags.options(def, port.name)
+                } else {
+                    None
+                };
+                if let Some(op) = port.form(ui, doc, screen, node, options) {
                     edit = Some(op);
                 }
             });
@@ -356,6 +387,22 @@ mod tests {
             json!({"TagTables":{"T":{"SimpleTags":{"ACTUAL":{"DataType":"Word"}}}}}),
         );
         assert!(compatible(&doc, &screen, "Word").is_empty());
+    }
+
+    #[test]
+    fn complex_tag_picker_emits_a_direct_assignment_only() {
+        let def = json!({"interface":[{"name":"Cell","$type":"VCS20FaceplateTagProperty","tagPropertyType":"ComplexTag","tagType":"ChromDataType_Struct"}]});
+        let member = ports(&def).remove(0);
+        let node = json!({"name":"Pump","properties":{".CustomProperties":{".Cell":{"ObjectType":"HmiFaceplateStructureTagProperty","Tag":"Previous"}}}});
+        let mut draft = member.initial(&node);
+        assert!(member.structured);
+        assert_eq!(draft.tag, "Previous");
+        draft.tag = "Next".into();
+        assert_eq!(
+            member.op(&node, &draft),
+            json!({"op":"setFaceplateInterface","item":"Pump","interfaceName":"Cell","assignment":{"kind":"structureTag","tag":"Next"}})
+        );
+        assert!(StructureTags::default().options(&def, "Cell").is_none());
     }
 
     #[test]

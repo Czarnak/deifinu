@@ -1,7 +1,6 @@
 //! Error-tolerant JavaScript analysis. All ranges exposed to the UI are byte
 //! positions in the visible source, never in the generated function wrapper.
 use super::{facts::Kind, *};
-use std::collections::BTreeSet;
 use std::ops::{ControlFlow, Range};
 use tree_sitter::{Node, ParseOptions, Parser, Tree};
 
@@ -25,11 +24,11 @@ pub(super) struct Analysis {
     pub spans: Vec<(Range<usize>, Style)>,
     pub issues: Vec<(Range<usize>, String)>,
     pub references: Vec<Reference>,
-    pub signatures: Vec<(Range<usize>, String)>,
+    pub signatures: Vec<Call>,
+    pub punctuation: Vec<(usize, u8)>,
     pub aliases: BTreeMap<String, String>,
-    pub locals: BTreeSet<String>,
     pub symbols: BTreeMap<String, Vec<Range<usize>>>,
-    pub handles: BTreeMap<String, Handle>,
+    pub bindings: lexical::Index,
     pub review: diagnostics::Review,
     pub limited: bool,
 }
@@ -108,7 +107,9 @@ pub(super) fn aliases(source: &str) -> BTreeMap<String, String> {
 pub(super) fn call(path: &str) -> Option<(&'static str, Option<Kind>)> {
     let name = path.strip_prefix("HMIRuntime.").unwrap_or(path);
     Some(match name {
-        "Tags" | "Tags.Item" => ("Tags(name)", Some(Kind::Tag)),
+        "Tags" | "Tags.Item" | "TagSet.Item" | "TagSet.Add" | "TagSet.Remove" => {
+            ("Tags(name)", Some(Kind::Tag))
+        }
         "Tags.CreateTagSet" => ("Tags.CreateTagSet(names)", Some(Kind::Tag)),
         "Tags.SysFct.SetBitInTag"
         | "Tags.SysFct.ResetBitInTag"
@@ -121,7 +122,9 @@ pub(super) fn call(path: &str) -> Option<(&'static str, Option<Kind>)> {
             "UI.SysFct.OpenScreenInPopup(instance, screen, ...)",
             Some(Kind::Screen),
         ),
-        "Screen.Items" | "Screen.Items.Item" => ("Screen.Items(name)", Some(Kind::Item)),
+        "Screen.Items" | "Screen.Items.Item" | "Screen.FindItem" => {
+            ("Screen.Items(name)", Some(Kind::Item))
+        }
         "Trace" if path == "HMIRuntime.Trace" => ("HMIRuntime.Trace(message)", None),
         _ => return None,
     })
@@ -155,10 +158,11 @@ fn token(kind: &str, raw: &str) -> Option<Style> {
     })
 }
 
-pub(super) struct Handle {
-    pub kind: &'static str,
-    pub tag: Option<String>,
-    pub host: String,
+pub(super) struct Call {
+    pub arguments: Range<usize>,
+    pub path: String,
+    pub api: Option<String>,
+    pub result: Option<lexical::Type>,
 }
 
 impl Analysis {
@@ -195,7 +199,19 @@ impl Analysis {
         let pos = |n: usize| n.saturating_sub(prefix.len()).min(source.len());
         let range = |n: Node<'_>| pos(n.start_byte())..pos(n.end_byte());
         let mut cursor = tree.walk();
-        let mut refs = vec![];
+        let facts = context.map(|(_, facts)| facts);
+        let Some(bindings) = lexical::Index::read(
+            tree.root_node(),
+            &wrapped,
+            prefix.len()..prefix.len() + source.len(),
+            params,
+            facts,
+        ) else {
+            out.limited = true;
+            return out;
+        };
+        out.bindings = bindings;
+        out.symbols = out.bindings.symbols();
         let mut count = 0;
         'nodes: loop {
             count += 1;
@@ -217,74 +233,23 @@ impl Analysis {
             let mut descend = true;
             if !span.is_empty() {
                 let raw = &source[span.clone()];
+                if matches!(kind, "(" | ")" | "[" | "]" | "{" | "}" | "," | ";" | "${") {
+                    out.punctuation
+                        .push((span.start, kind.as_bytes()[kind.len() - 1]));
+                }
                 if !node.has_error()
                     && let Some(style) = token(kind, raw)
                 {
                     out.spans.push((span.clone(), style));
                     descend = false;
                 }
-                let declared = match kind {
-                    "variable_declarator"
-                    | "function_declaration"
-                    | "class_declaration"
-                    | "function_expression" => node.child_by_field_name("name"),
-                    "import_specifier" => node
-                        .child_by_field_name("alias")
-                        .or_else(|| node.child_by_field_name("name")),
-                    "catch_clause" | "arrow_function" => node.child_by_field_name("parameter"),
-                    "identifier"
-                        if node.parent().is_some_and(|p| {
-                            matches!(
-                                p.kind(),
-                                "formal_parameters" | "import_clause" | "namespace_import"
-                            )
-                        }) =>
-                    {
-                        Some(node)
-                    }
-                    _ => None,
-                };
-                if let Some(name) =
-                    declared.filter(|n| n.kind() == "identifier" && !range(*n).is_empty())
-                {
-                    let id = module_name(name, &wrapped);
-                    out.symbols.entry(id.clone()).or_default().push(range(name));
-                    if node.kind() == "variable_declarator"
-                        && node
-                            .parent()
-                            .is_some_and(|p| wrapped[p.byte_range()].starts_with("const "))
-                        && let Some(call) = node
-                            .child_by_field_name("value")
-                            .filter(|v| v.kind() == "call_expression")
-                        && let Some(callee) = call.child_by_field_name("function")
-                        && let Some(kind) = api::handle(&wrapped[callee.byte_range()])
-                    {
-                        let tag = call
-                            .child_by_field_name("arguments")
-                            .and_then(|a| a.named_child(0))
-                            .filter(|a| a.kind() == "string")
-                            .map(|a| module_name(a, &wrapped));
-                        out.handles.insert(
-                            id.clone(),
-                            Handle {
-                                kind,
-                                tag,
-                                host: root(&wrapped[callee.byte_range()]).into(),
-                            },
-                        );
-                    }
-                    out.locals.insert(id);
-                }
-                let mut reference = |n: Node<'_>, kind: Kind, host: &str| {
+                let mut reference = |n: Node<'_>, kind: Kind| {
                     if n.kind() == "string" && !n.has_error() && !range(n).is_empty() {
-                        refs.push((
-                            host.to_owned(),
-                            Reference {
-                                kind,
-                                name: module_name(n, &wrapped),
-                                range: range(n),
-                            },
-                        ));
+                        out.references.push(Reference {
+                            kind,
+                            name: module_name(n, &wrapped),
+                            range: range(n),
+                        });
                     }
                 };
                 if kind == "import_statement" {
@@ -292,29 +257,40 @@ impl Analysis {
                         out.aliases.insert(id, name);
                     }
                     if let Some(spec) = node.child_by_field_name("source") {
-                        reference(spec, Kind::Module, "");
+                        reference(spec, Kind::Module);
                     }
                 } else if kind == "call_expression"
                     && let Some(function) = node.child_by_field_name("function")
                     && let Some(args) = node.child_by_field_name("arguments")
-                    && function.end_byte() - function.start_byte() < 128
+                    && function.end_byte() - function.start_byte() <= 1024
                 {
-                    let path = &wrapped[function.byte_range()];
-                    if let Some((_, Some(kind))) = call(path)
+                    let api = out
+                        .bindings
+                        .infer(function, &wrapped, facts, 0)
+                        .map(|t| t.name);
+                    if let Some(path) = api.as_deref()
+                        && let Some((_, Some(kind))) = call(path)
                         && let Some(arg) = args
                             .named_children(&mut args.walk())
                             .filter(|n| n.kind() != "comment")
                             .nth(usize::from(path.ends_with("OpenScreenInPopup")))
                     {
-                        if path.ends_with("CreateTagSet") && arg.kind() == "array" {
+                        if matches!(path, "Tags.CreateTagSet" | "TagSet.Add" | "TagSet.Remove")
+                            && arg.kind() == "array"
+                        {
                             for n in arg.named_children(&mut arg.walk()) {
-                                reference(n, kind, root(path));
+                                reference(n, kind);
                             }
                         } else {
-                            reference(arg, kind, root(path));
+                            reference(arg, kind);
                         }
                     }
-                    out.signatures.push((range(args), path.into()));
+                    out.signatures.push(Call {
+                        arguments: range(args),
+                        path: wrapped[function.byte_range()].into(),
+                        api,
+                        result: out.bindings.infer(node, &wrapped, facts, 0),
+                    });
                 }
             }
             if descend && cursor.goto_first_child() {
@@ -326,20 +302,6 @@ impl Analysis {
                 }
             }
         }
-        // If a script shadows a host identifier, be conservative throughout
-        // this draft instead of attributing calls to the wrong HMI resource.
-        let shadowed = |name: &str| {
-            out.locals.contains(name)
-                || context.is_some_and(|(_, f)| f.aliases.contains_key(name))
-                || params.is_some_and(|p| p.split(", ").any(|s| s == name && name != "item"))
-        };
-        out.handles
-            .retain(|name, handle| !shadowed(&handle.host) && out.symbols[name].len() == 1);
-        out.references = refs
-            .into_iter()
-            .filter(|(host, _)| host.is_empty() || !shadowed(host))
-            .map(|(_, r)| r)
-            .collect();
         if let Some((scope, facts)) = context
             && !out.limited
         {

@@ -1,6 +1,8 @@
 //! A modal popup suspends its caller. No suspended worker has a pending
 //! request. Run-wide failure and timeout limits follow the active surface.
 use super::*;
+mod batch;
+pub(super) use batch::Batch;
 
 const MAX_POPUPS: usize = 4;
 const BAR: f32 = 26.;
@@ -49,6 +51,10 @@ impl Popup {
         format!("{}/{}", self.parent, self.name)
     }
 
+    fn sibling(&self, other: &Popup) -> bool {
+        self.group != 0 && self.group == other.group && self.parent == other.parent
+    }
+
     fn header(&self) -> f32 {
         if self.title.is_empty() && self.hide_close {
             0.
@@ -62,14 +68,6 @@ impl Scripts {
     pub(super) fn branch(&self) -> String {
         self.popup
             .as_ref()
-            .map(|(_, p)| p.path())
-            .unwrap_or_default()
-    }
-
-    pub(super) fn caller_branch(&self) -> String {
-        self.parents
-            .last()
-            .and_then(|p| p.popup.as_ref())
             .map(|(_, p)| p.path())
             .unwrap_or_default()
     }
@@ -180,23 +178,10 @@ impl Desk {
         }
         let path = popup.path();
         ensure!(path.len() <= 1024, "Popup path is too long");
-        // Reopening the exact same shell only toggles it. Its parent may
-        // now be suspended, so it must not be resolved against this scene.
-        if self.scripts.branch() == path {
-            return Ok(());
-        }
-        ensure!(
-            !self
-                .scripts
-                .parents
-                .iter()
-                .any(|parent| parent.popup.as_ref().is_some_and(|(_, p)| p.path() == path)),
-            "A suspended popup cannot be targeted"
-        );
-        ensure!(
-            self.scripts.parents.len() < MAX_POPUPS,
-            "Maximum popup depth is {MAX_POPUPS}"
-        );
+        Ok(())
+    }
+
+    fn validate_parent(&self, popup: &Popup) -> Result<()> {
         let branch = self.scripts.branch();
         if !popup.parent.is_empty() && popup.parent != branch {
             let parent = local_path(&popup.parent, &branch)?;
@@ -220,26 +205,15 @@ impl Desk {
 }
 
 impl Desk {
-    pub(super) fn open_popup(
-        &mut self,
-        s: &mut Session,
-        popup: Popup,
-        target: usize,
-        depth: u16,
-        focus: Option<Address>,
-    ) -> Result<()> {
-        ensure!(
-            depth <= MAX_DEPTH && s.pending.is_none() && s.leaving.is_none(),
-            "Popup cannot interrupt a transition or exceed the trigger limit"
-        );
+    fn suspend_surface(&mut self, s: &mut Session) -> Parent {
         let mut caller = std::mem::take(s);
         s.failures = std::mem::take(&mut caller.failures);
         s.interruptions = std::mem::take(&mut caller.interruptions);
-        self.scripts.parents.push(Parent {
+        Parent {
             screen: self.screen,
             redirect: None,
             resume_focus: None,
-            popup: self.scripts.popup.replace((self.screen, popup)),
+            popup: self.scripts.popup.take(),
             session: caller,
             preview: self.scripts.preview.take(),
             overlays: std::mem::take(&mut self.scripts.overlays),
@@ -252,7 +226,25 @@ impl Desk {
             inspected: self.inspected.take(),
             focused: self.scripts.focused.take(),
             zoom: self.zoom,
-        });
+        }
+    }
+
+    pub(super) fn open_popup(
+        &mut self,
+        s: &mut Session,
+        popup: Popup,
+        target: usize,
+        depth: u16,
+        focus: Option<Address>,
+    ) -> Result<()> {
+        ensure!(
+            depth <= MAX_DEPTH && s.pending.is_none() && s.leaving.is_none(),
+            "Popup cannot interrupt a transition or exceed the trigger limit"
+        );
+        let parent = self.suspend_surface(s);
+        self.scripts.parents.push(parent);
+        self.scripts.popup_sequence = popup.group;
+        self.scripts.popup = Some((self.screen, popup));
         self.enter_screen(
             s,
             Transition {
@@ -269,7 +261,7 @@ impl Desk {
         let Some((target, popup)) = &self.scripts.popup else {
             return;
         };
-        if popup.hide_close {
+        if popup.hide_close || !self.scripts.navigation.is_empty() {
             return;
         }
         let next = Transition::resume(*target, 1);
@@ -293,7 +285,18 @@ impl Desk {
             .parents
             .pop()
             .context("Popup caller is no longer available")?;
+        self.restore_surface(s, parent, depth)
+    }
+
+    fn restore_surface(&mut self, s: &mut Session, parent: Parent, depth: u16) -> Result<()> {
         self.scripts.popup = parent.popup;
+        // A sibling may have been promoted or retired. The shell directly
+        // below this one is now its return destination.
+        if let Some((from, _)) = &mut self.scripts.popup
+            && let Some(previous) = self.scripts.parents.last()
+        {
+            *from = previous.target();
+        }
         self.switch_screen(parent.screen);
         self.scripts.preview = parent.preview;
         self.scripts.overlays = parent.overlays;

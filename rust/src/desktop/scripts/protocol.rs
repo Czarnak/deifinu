@@ -42,14 +42,12 @@ pub struct Report {
     pub result: Option<Value>,
     pub trace: Vec<Trace>,
     pub issues: Vec<String>,
-    pub navigation: Option<String>,
-    pub window: Option<String>,
+    pub navigation: Vec<Navigation>,
     pub focus: Option<String>,
     pub language: Option<i32>,
     pub login: bool,
     pub logoff: bool,
-    pub popup: Option<Popup>,
-    pub close: Option<String>,
+
     pub timers: Vec<Timer>,
     pub raised: Vec<Raised>,
 }
@@ -110,8 +108,19 @@ impl From<WireTrace> for Trace {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub enum Navigation {
+    Change { screen: String, window: String },
+    Popup(Popup),
+    Close(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Popup {
+    // Assigned by the desktop. A worker cannot select a sibling group.
+    #[serde(skip)]
+    pub group: u64,
     #[serde(default)]
     pub parent: String,
     pub name: String,

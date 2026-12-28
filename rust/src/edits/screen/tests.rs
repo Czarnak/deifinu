@@ -397,3 +397,43 @@ FontDescLibraries:
         "incompatible_clipboard_languages",
     );
 }
+
+#[test]
+fn structured_assignments_keep_other_ports_and_refuse_mixed_binding_layouts() {
+    let source = "#Version: 2.0
+Screens:
+  Pump:
+    ObjectType: HmiScreen
+    Layers:
+      Layer_0:
+        ObjectType: HmiLayerPart
+        Items:
+          A:
+            ObjectType: HmiFaceplateContainer
+            ContainedType: Drive_V_1_0
+            .CustomProperties:
+              ObjectType: HmiFaceplateInterfacePropertyCollection
+              .Color:
+                ObjectType: HmiFaceplateSimpleProperty
+                Value: 0xFFAABBCC # retain captured color
+                DataType: Color
+              .Cell: {ObjectType: HmiFaceplateStructureTagProperty, Tag: Previous}
+";
+    let operation = json!([{"op":"setFaceplateInterface","item":"A","interfaceName":"Cell","assignment":{"kind":"structureTag","tag":"Next"}}]);
+    let v = success(json!({"source":source}), operation.clone());
+    assert_eq!(items(&v)["A"][".CustomProperties"][".Cell"]["Tag"], "Next");
+    assert!(text(&v["source"]).contains("0xFFAABBCC # retain captured color"));
+    assert_eq!(v["faceplateBindings"][0]["bindingKind"], "structureTag");
+    for extra in [
+        ", Dynamics: {}",
+        ", Indirect: True",
+        ", Value: 1",
+        ", Tag AS String: Alternate",
+    ] {
+        blocked(
+            json!({"source":source.replace("Tag: Previous}",&format!("Tag: Previous{extra}}}"))}),
+            operation.clone(),
+            "unsupported_faceplate_interface",
+        );
+    }
+}

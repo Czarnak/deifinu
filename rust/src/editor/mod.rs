@@ -14,6 +14,7 @@ mod paths;
 mod readiness;
 mod recovery;
 mod references;
+mod structures;
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +34,7 @@ pub use history::undo;
 pub use links::validate_links;
 pub use paths::move_new;
 use paths::{absolute, binary, hash, resolve};
+pub use structures::StructureTags;
 
 const MANIFEST: &str = "bundle.json";
 const METADATA: &str = ".editor/project.json";

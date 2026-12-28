@@ -60,6 +60,11 @@ fn structured_local_array_retains_ids_without_becoming_a_scalar() -> Result<()> 
         json!({"name":"[0]","elementId":83,"dataType":"ChromDataType_Int","flags":0})
     );
     assert!(crate::render::plate_scalar_type(tag).is_none());
+    assert!(
+        crate::editor::StructureTags::default()
+            .options(&result, "Data")
+            .is_none()
+    );
     let mut binding = vec![1, 0, 0, 0, 14, 0, 0, 0, 12, 0, 0, 0, 0, 1, 1];
     reference(&mut binding, u32::MAX, 80, 1);
     binding.extend([1, 0, 0, 0]);
