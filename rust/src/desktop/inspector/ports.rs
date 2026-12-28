@@ -361,7 +361,7 @@ mod tests {
     #[test]
     fn assignment_from_a_pinned_placement_round_trips_through_the_batch_editor() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let root = dir.path().join("Test.deifinu");
+        let root = dir.path().canonicalize()?.join("Test.deifinu");
         editor::create(&root, None)?;
         let path = "faceplates/Motor/definition.json";
         fs::create_dir_all(root.join("faceplates/Motor"))?;
