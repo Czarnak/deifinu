@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 
-fn field(ui: &mut egui::Ui, name: &str, value: &mut Value) {
+pub(super) fn field(ui: &mut egui::Ui, name: &str, value: &mut Value) {
     ui.label(name);
     if value.is_string() {
         let mut input = text(value).to_owned();
@@ -65,8 +65,17 @@ pub fn form(
             .iter()
             .find(|s| s["sourcePath"] == original["screen"]);
         script_edit::fields(ui, op, doc, screen);
+    } else if op["op"] == "duplicateSeries" {
+        arrange::series::form(ui, op);
+    } else if op["op"] == "addItem" {
+        toolbox::new_item_fields(ui, doc, &original["screen"], language, op);
+    } else if matches!(
+        text(&op["op"]),
+        "setItemTexts" | "setItemFonts" | "setTypedProperty"
+    ) {
+        properties::fields(ui, doc, &original["screen"], op);
     } else {
-        fields(ui, op, language);
+        fields(ui, op);
     }
     if original != value {
         *input = serde_json::to_string_pretty(&value).unwrap();
@@ -75,12 +84,14 @@ pub fn form(
     false
 }
 
-fn fields(ui: &mut egui::Ui, op: &mut Value, language: &str) {
+fn fields(ui: &mut egui::Ui, op: &mut Value) {
     let operation = text(&op["op"]).to_owned();
     section(
         ui,
         match operation.as_str() {
-            "addItem" => "Add object",
+            "renameItem" => "Rename object",
+            "copyItem" => "Copy object",
+            "groupItems" => "Group objects",
             "deleteItem" => "Delete object",
             "createScreen" => "Create screen",
             "moveItem" => "Move object",
@@ -124,44 +135,15 @@ fn fields(ui: &mut egui::Ui, op: &mut Value, language: &str) {
                 }
                 return;
             }
-            if operation == "addItem" {
-                ui.label("Type");
-                let mut selected = text(&op["type"]).to_owned();
-                egui::ComboBox::from_id_salt("type")
-                    .selected_text(&selected)
-                    .show_ui(ui, |ui| {
-                        for kind in [
-                            "HmiRectangle",
-                            "HmiCircle",
-                            "HmiLine",
-                            "HmiButton",
-                            "HmiTextItem",
-                            "HmiTextBox",
-                            "HmiIOField",
-                            "HmiSymbolicIOField",
-                            "HmiGraphicView",
-                            "HmiScreenWindow",
-                            "HmiToggleSwitch",
-                            "HmiBar",
-                            "HmiSlider",
-                            "HmiClock",
-                        ] {
-                            ui.selectable_value(&mut selected, kind.to_owned(), kind);
-                        }
-                    });
-                if op["type"] != selected {
-                    if matches!(
-                        selected.as_str(),
-                        "HmiButton" | "HmiTextItem" | "HmiTextBox"
-                    ) {
-                        if op["text"].is_null() {
-                            op["text"] = json!({ (language): "Text" });
-                        }
-                    } else if let Some(fields) = op.as_object_mut() {
-                        fields.remove("text");
-                    }
-                    op["type"] = json!(selected);
-                }
+            if operation == "groupItems" {
+                ui.label("Objects");
+                ui.label(
+                    array(&op["items"])
+                        .iter()
+                        .map(text)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
                 ui.end_row();
             }
             for (key, label) in [

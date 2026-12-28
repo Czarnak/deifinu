@@ -134,8 +134,7 @@ impl<'a> Inspection<'a> {
     }
 
     pub fn editable(&self, desk: &Desk) -> bool {
-        desk.project.is_some()
-            && !desk.scripts.running()
+        desk.editing()
             && desk.inspected.is_none()
             && desk.selected.is_some()
             && self.address.route.is_empty()

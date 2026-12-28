@@ -3,7 +3,7 @@
 use super::number;
 use serde_json::Value;
 
-pub(crate) fn argb(color: &Value) -> Option<u32> {
+pub fn argb(color: &Value) -> Option<u32> {
     if let Some(n) = color.as_f64() {
         return (n.fract() == 0. && (i32::MIN as f64..=u32::MAX as f64).contains(&n))
             .then_some(n as i64 as u32);

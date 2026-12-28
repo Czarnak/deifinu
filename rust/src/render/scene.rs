@@ -85,6 +85,22 @@ impl Viewport {
 }
 
 impl Hit {
+    /// Ordered corners in root engineering pixels. The editor uses the same
+    /// transforms as hit testing, including nested groups and fixed pivots.
+    pub fn corners(&self) -> Option<[(f64, f64); 4]> {
+        let g = self.shape.as_ref()?;
+        let transform = self.viewport.world.compose(self.placement);
+        Some(
+            [
+                (g.x, g.y),
+                (g.x + g.width, g.y),
+                (g.x + g.width, g.y + g.height),
+                (g.x, g.y + g.height),
+            ]
+            .map(|(x, y)| transform.map(x, y)),
+        )
+    }
+
     /// Convert a point on the top-level canvas to the owning screen's engineering
     /// pixels. Release events can be outside the original shape or viewport.
     pub fn local(&self, x: f64, y: f64) -> (f64, f64) {

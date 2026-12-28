@@ -422,3 +422,419 @@ fn editable_snapshot_uses_only_validated_references_and_never_replaces_files() -
     assert_eq!(fs::read(path.join(BASELINE).join(file))?, bytes);
     Ok(())
 }
+
+fn plan(project: &Project, operation: Value) -> Result<Changes> {
+    let plan = crate::batch::apply(project, &operation)?;
+    ensure!(plan.success(), "{:?}", plan.diagnostics);
+    Ok(plan.changes)
+}
+
+#[test]
+fn edits_use_staged_screens_and_tags_and_publish_in_one_undo_step() -> Result<()> {
+    let (_dir, path) = new_project();
+    let original = Project::open(&path)?;
+    let created = original.stage(plan(
+        &original,
+        json!({"operations":[{"op":"createScreen","name":"Panel","width":640,"height":360}]}),
+    )?)?;
+    let old = created.screen("Panel")?;
+    let old_source = format!("source/{}", old.source_path);
+    assert!(created.read(&old_source).is_ok());
+    let table = "source/HMI tags/Signals.hmi.yml";
+    let tagged = created.stage(plan(
+        &created,
+        json!({"operations":[
+            {"op":"createTagTable","path":table},
+            {"op":"upsertInternalTags","path":table,"rows":[{"name":"Ready","dataType":"Bool"}]}
+        ]}),
+    )?)?;
+    let bound = tagged.stage(plan(
+        &tagged,
+        json!({"screen":"Panel","operations":[
+            {"op":"addItem","type":"HmiRectangle","name":"Plant"},
+            {"op":"setItemBinding","item":"Plant","property":"Visible","binding":{"kind":"tag","tag":"Ready"}}
+        ]}),
+    )?)?;
+    let renamed = bound.stage(plan(
+        &bound,
+        json!({"operations":[{"op":"renameScreen","screen":"Panel","name":"Overview"}]}),
+    )?)?;
+    assert!(!renamed.pending().contains_key(&old_source));
+    assert_eq!(renamed.screen("Overview")?.view_path, old.view_path);
+    assert!(renamed.read(&old_source).is_err());
+    let screen = renamed.screen("Overview")?;
+    let source = format!("source/{}", screen.source_path);
+    assert!(String::from_utf8(renamed.read(&source)?)?.contains("Ready"));
+    assert_eq!(
+        renamed.inspect(Some("Overview"), Some("objects"))?["objects"][0]["name"],
+        "Plant"
+    );
+    assert_eq!(renamed.diff(Some("Overview"))?[0]["status"], "added");
+    let checks = renamed.check(None)?;
+    assert!(
+        !checks.iter().any(|d| d["severity"] == "error"),
+        "{checks:?}"
+    );
+    let doc = crate::bundle::Document::from_project(&renamed)?;
+    assert_eq!(doc.screens[0]["name"], "Overview");
+    assert_eq!(doc.files[table], renamed.read(table)?);
+    assert!(!doc.files.contains_key(METADATA));
+    assert!(!path.join("source").exists());
+    assert!(!path.join(HISTORY).exists());
+    assert_eq!(original.files(), Project::open(&path)?.files());
+    assert_eq!(original.base_revision(), renamed.base_revision());
+    assert_ne!(renamed.revision(), renamed.base_revision());
+    // Recovery can reconstruct the view from the original plus only net bytes.
+    let restored = original.stage(renamed.pending().clone())?;
+    assert_eq!(renamed.revision(), restored.revision());
+    let saved = restored.save(rename("Saved", &restored))?;
+    assert_eq!(saved.name(), "Saved");
+    assert!(saved.pending().is_empty());
+    assert_eq!(saved.base_revision(), Project::open(&path)?.base_revision());
+    assert_eq!(fs::read(path.join(&source))?, renamed.read(&source)?);
+    assert!(!path.join(&old_source).exists());
+    undo(&path)?;
+    assert_eq!(original.files(), Project::open(&path)?.files());
+    assert_eq!(error_code(&undo(&path).unwrap_err()), "nothing_to_undo");
+    Ok(())
+}
+
+#[test]
+fn staging_back_to_original_bytes_removes_pending_edits_and_rechecks_disk() -> Result<()> {
+    let (_dir, path) = new_project();
+    let disk = Project::open(&path)?;
+    let draft = disk.stage(rename("Draft", &disk))?;
+    let clean = draft.stage(Changes::from([(
+        MANIFEST.to_owned(),
+        Some(disk.read(MANIFEST)?),
+    )]))?;
+    assert!(clean.pending().is_empty());
+    assert_eq!(clean.revision(), disk.base_revision());
+    clean.save(Changes::new())?;
+    assert!(!path.join(HISTORY).exists());
+    assert_eq!(draft.name(), "Draft");
+    for forbidden in [
+        HISTORY,
+        ".editor/native-draft.json",
+        "../outside",
+        ".editor/baseline/source/test.hmi.yml",
+    ] {
+        let changes = Changes::from([(forbidden.to_owned(), Some(b"bad".to_vec()))]);
+        assert!(draft.stage(changes.clone()).is_err());
+        assert!(draft.save(changes).is_err());
+    }
+    let external = disk.save(rename("External", &disk))?;
+    assert_eq!(
+        error_code(&disk.stage(Changes::new()).unwrap_err()),
+        "project_changed"
+    );
+    assert_eq!(
+        error_code(&draft.save(Changes::new()).unwrap_err()),
+        "project_changed"
+    );
+    assert_eq!(external.files(), Project::open(&path)?.files());
+    assert_eq!(draft.name(), "Draft");
+    Ok(())
+}
+
+#[test]
+fn checks_and_diffs_read_the_unsaved_source_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().canonicalize()?.join("Copy.deifinu");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-demo.deifinu");
+    create(&path, Some(&input))?;
+    let disk = Project::open(&path)?;
+    let file = "source/DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml";
+    let original = disk.read(file)?;
+    let broken = disk.stage(Changes::from([(
+        file.into(),
+        Some(b"#Version: 2.0\nScreens: [".to_vec()),
+    )]))?;
+    assert_eq!(broken.diff(Some("Detail"))?[0]["status"], "modified");
+    assert!(
+        broken
+            .check(Some("Detail"))?
+            .iter()
+            .any(|issue| issue["code"] == "invalid-yaml")
+    );
+    assert_eq!(disk.read(file)?, original);
+    assert!(
+        broken
+            .stage(Changes::from([(format!("{BASELINE}{file}"), None)]))
+            .is_err()
+    );
+    let saved = broken.save(Changes::new())?;
+    assert_eq!(broken.revision(), saved.base_revision());
+    let repaired = saved.stage(Changes::from([(file.into(), Some(original))]))?;
+    assert!(repaired.diff(None)?.is_empty());
+    assert!(
+        !repaired
+            .check(Some("Detail"))?
+            .iter()
+            .any(|issue| issue["code"] == "invalid-yaml")
+    );
+    assert_ne!(repaired.base_revision(), disk.base_revision());
+    assert_eq!(repaired.revision(), disk.base_revision());
+    Ok(())
+}
+
+#[test]
+fn recovery_cannot_overwrite_or_clear_newer_edits_or_publish_a_stale_review() -> Result<()> {
+    let (_dir, path) = new_project();
+    let first = Project::open(&path)?;
+    let second = Project::open(&path)?;
+    let draft = first.stage(rename("Draft", &first))?;
+    let one = Some(b"first".as_slice());
+    let two = Some(b"second".as_slice());
+    assert_eq!(first.read_recovery()?, None);
+    draft.update_recovery(None, one)?;
+    assert_eq!(second.read_recovery()?.as_deref(), one);
+    assert_eq!(first.files(), Project::open(&path)?.files());
+    assert!(second.update_recovery(None, two).is_err());
+    assert!(
+        second
+            .save_reviewed(rename("Conflict", &second), None)
+            .is_err()
+    );
+    second.update_recovery(one, two)?;
+    assert_eq!(
+        error_code(&draft.update_recovery(one, None).unwrap_err()),
+        "draft_conflict"
+    );
+    assert!(draft.save_reviewed(Changes::new(), one).is_err());
+    assert!(!path.join(HISTORY).exists());
+    assert_eq!(first.files(), Project::open(&path)?.files());
+    assert_eq!(first.read_recovery()?.as_deref(), two);
+    let lock = journal::lock(&path)?;
+    assert!(draft.update_recovery(two, one).is_err());
+    assert!(draft.read_recovery().is_err());
+    drop(lock);
+    let saved = draft.save_reviewed(Changes::new(), two)?;
+    assert_eq!(saved.name(), "Draft");
+    assert_eq!(saved.read_recovery()?.as_deref(), two);
+    saved.update_recovery(two, None)?;
+    assert_eq!(saved.read_recovery()?, None);
+    assert_eq!(saved.files(), Project::open(&path)?.files());
+    Ok(())
+}
+
+#[test]
+fn recovery_bounds_bytes_and_rejects_non_files() -> Result<()> {
+    let (_dir, path) = new_project();
+    let project = Project::open(&path)?;
+    let recovery = path.join(".editor/native-draft.json");
+    assert!(
+        project
+            .update_recovery(None, Some(&vec![0; MAX_JSON + 1]))
+            .is_err()
+    );
+    assert!(!recovery.exists());
+    fs::File::create_new(&recovery)?.set_len((MAX_JSON + 1) as u64)?;
+    assert!(project.read_recovery().is_err());
+    assert!(project.update_recovery(None, Some(b"small")).is_err());
+    fs::remove_file(&recovery)?;
+    fs::create_dir(&recovery)?;
+    assert!(project.read_recovery().is_err());
+    assert!(project.update_recovery(None, Some(b"draft")).is_err());
+    assert!(recovery.is_dir());
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&recovery)?;
+        let metadata = project.read(METADATA)?;
+        let target = path.join(METADATA);
+        for link in [
+            std::os::unix::fs::symlink::<&PathBuf, &PathBuf>,
+            fs::hard_link::<&PathBuf, &PathBuf>,
+        ] {
+            link(&target, &recovery)?;
+            assert!(project.read_recovery().is_err());
+            assert!(project.update_recovery(Some(&metadata), None).is_err());
+            assert_eq!(fs::read(path.join(METADATA))?, metadata);
+            fs::remove_file(&recovery)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn export_zip_keeps_the_reviewed_edits_and_baseline_without_private_files() -> Result<()> {
+    use crate::bundle::Document;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("Original.deifinu");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-demo.deifinu");
+    create(&path, Some(&input))?;
+    fs::write(path.join("source/unlisted.txt"), b"unrelated")?;
+    fs::write(path.join(".editor/private.txt"), b"unrelated")?;
+    let original = Project::open(&path)?;
+    let saved = original.save(rename("Saved", &original))?;
+    saved.update_recovery(None, Some(b"private draft"))?;
+    let detail = "source/DemoStation/DemoPanel/Screens/Detail.screen.hmi.yml";
+    let moved = saved.stage(plan(
+        &saved,
+        json!({"screen":"Detail","operations":[{"op":"moveItem","item":"Track","left":44,"top":56}]}),
+    )?)?;
+    let staged = moved.stage(plan(
+        &moved,
+        json!({"operations":[{"op":"createScreen","name":"Panel","width":640,"height":360}]}),
+    )?)?;
+    let document = Document::from_project(&staged)?;
+    assert!(document.files.contains_key("source/unlisted.txt"));
+    assert_ne!(saved.read(detail)?, staged.read(detail)?);
+    let other = "source/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml";
+    fs::write(path.join(other), b"changed by another editor")?;
+    assert_eq!(
+        error_code(&staged.save(Changes::new()).unwrap_err()),
+        "project_changed"
+    );
+    let archive = root.join("Exports/Reviewed.zip");
+    staged.export_zip(&document, &archive)?;
+    assert_eq!(fs::read(path.join(detail))?, saved.read(detail)?);
+    assert_eq!(fs::read(path.join(other))?, b"changed by another editor");
+    assert_eq!(saved.read_recovery()?.unwrap(), b"private draft");
+    assert!(path.join(HISTORY).is_file());
+
+    let preview = Document::open(&archive)?;
+    assert_eq!(preview.screens, document.screens);
+    assert_eq!(preview.files[detail], staged.read(detail)?);
+    assert_eq!(preview.files[other], document.files[other]);
+    assert_eq!(
+        preview.files[&format!("{BASELINE}{detail}")],
+        saved.read(detail)?
+    );
+    assert_eq!(preview.files[METADATA], staged.read(METADATA)?);
+    for entry in [
+        "source/unlisted.txt",
+        HISTORY,
+        ".editor/write.lock",
+        ".editor/private.txt",
+        ".editor/native-draft.json",
+    ] {
+        assert!(!preview.files.contains_key(entry), "{entry}");
+    }
+    let copy = root.join("Extracted.deifinu");
+    let mut zip = zip::ZipArchive::new(fs::File::open(&archive)?)?;
+    assert_eq!(
+        zip.by_name(detail)?.compression(),
+        zip::CompressionMethod::Stored
+    );
+    zip.extract(&copy)?;
+    let reopened = Project::open(&copy)?;
+    assert!(reopened.screen("Panel")?.draft);
+    assert_eq!(reopened.diff(None)?, staged.diff(None)?);
+    assert!(reopened.read_recovery()?.is_none());
+    assert_eq!(error_code(&undo(&copy).unwrap_err()), "nothing_to_undo");
+    assert_eq!(
+        reopened.save(rename("Continued", &reopened))?.name(),
+        "Continued"
+    );
+
+    fs::write(path.join(BASELINE).join(detail), b"changed baseline")?;
+    let failed = root.join("Unverified.zip");
+    assert!(staged.export_zip(&document, &failed).is_err());
+    assert!(!failed.exists());
+    Ok(())
+}
+
+#[test]
+fn export_zip_rejects_mismatched_bytes_nested_paths_and_overwrites() -> Result<()> {
+    let (dir, root) = new_project();
+    let destination = dir.path().canonicalize()?.join("Alternate.deifinu");
+    let project = Project::open(&root)?;
+    let mut doc = crate::bundle::Document::from_project(&project)?;
+    let staged = project.stage(rename("Changed", &project))?;
+    assert!(staged.export_zip(&doc, &destination).is_err());
+    assert!(!destination.exists());
+    assert!(
+        project
+            .export_zip(&doc, &root.join("nested/backup.zip"))
+            .is_err()
+    );
+    assert!(!root.join("nested").exists());
+    #[cfg(unix)]
+    {
+        let link = destination.with_extension("alias");
+        std::os::unix::fs::symlink(&root, &link)?;
+        assert!(project.export_zip(&doc, &link.join("backup.zip")).is_err());
+        assert!(!root.join("backup.zip").exists());
+    }
+    project.export_zip(&doc, &destination)?;
+    let original = fs::read(&destination)?;
+    assert!(
+        staged
+            .export_zip(
+                &crate::bundle::Document::from_project(&staged)?,
+                &destination
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read(&destination)?, original);
+    let missing = destination.with_extension("zip");
+    doc.files.remove(MANIFEST);
+    assert!(project.export_zip(&doc, &missing).is_err());
+    assert!(!missing.exists());
+    Ok(())
+}
+
+#[test]
+fn reviewed_undo_refuses_a_newer_save_or_another_windows_draft() -> Result<()> {
+    let (_dir, path) = new_project();
+    let project = Project::open(&path)?;
+    let first = project.save(rename("First", &project))?;
+    let latest = first.save(rename("Other window", &first))?;
+    let history = fs::read(path.join(HISTORY))?;
+    assert_eq!(
+        error_code(&first.undo_reviewed().unwrap_err()),
+        "project_changed"
+    );
+    assert!(
+        latest
+            .stage(rename("Unsaved", &latest))?
+            .undo_reviewed()
+            .is_err()
+    );
+    let recovery = Some(b"unsaved".as_slice());
+    latest.update_recovery(None, recovery)?;
+    assert_eq!(
+        error_code(&latest.undo_reviewed().unwrap_err()),
+        "draft_conflict"
+    );
+    assert_eq!(latest.read_recovery()?.as_deref(), recovery);
+    assert_eq!(Project::open(&path)?.files(), latest.files());
+    assert_eq!(fs::read(path.join(HISTORY))?, history);
+    latest.update_recovery(recovery, None)?;
+    assert_eq!(latest.undo_reviewed()?, vec![MANIFEST]);
+    assert_eq!(Project::open(&path)?.files(), first.files());
+    Ok(())
+}
+
+#[test]
+fn verifying_a_draft_before_closing_checks_both_files_and_never_mutates() -> Result<()> {
+    let (_dir, path) = new_project();
+    let disk = Project::open(&path)?;
+    let draft = disk.stage(rename("Unsaved", &disk))?;
+    let bytes = b"reviewed draft";
+    assert!(draft.verify_recovery(bytes).is_err());
+    draft.update_recovery(None, Some(bytes))?;
+    draft.verify_recovery(bytes)?;
+    assert_eq!(
+        error_code(&draft.verify_recovery(b"another draft").unwrap_err()),
+        "draft_conflict"
+    );
+    let writer = journal::lock(&path)?;
+    assert!(draft.verify_recovery(bytes).is_err());
+    drop(writer);
+    let interrupted = path.join(".editor/transaction");
+    fs::create_dir(&interrupted)?;
+    fs::write(interrupted.join("preparing.json"), b"partial")?;
+    assert!(draft.verify_recovery(bytes).is_err());
+    assert_eq!(fs::read(interrupted.join("preparing.json"))?, b"partial");
+    let latest = disk.save(rename("Another save", &disk))?;
+    assert_eq!(
+        error_code(&draft.verify_recovery(bytes).unwrap_err()),
+        "project_changed"
+    );
+    assert_eq!(draft.read_recovery()?.as_deref(), Some(bytes.as_slice()));
+    assert_eq!(Project::open(&path)?.files(), latest.files());
+    Ok(())
+}

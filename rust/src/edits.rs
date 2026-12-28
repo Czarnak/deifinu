@@ -15,11 +15,15 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 
 /// The same measured item catalogue is checked against the web editor in CI.
-pub fn catalogue(kind: &str) -> Option<&'static Value> {
+pub fn item_catalogue() -> &'static [Value] {
     static CATALOGUE: LazyLock<Vec<Value>> = LazyLock::new(|| {
         serde_json::from_str(include_str!("edits/catalogue.json")).expect("Invalid item catalogue")
     });
-    CATALOGUE.iter().find(|row| row["type"] == kind)
+    &CATALOGUE
+}
+
+pub fn catalogue(kind: &str) -> Option<&'static Value> {
+    item_catalogue().iter().find(|row| row["type"] == kind)
 }
 
 pub fn edit_screen(request: &Value) -> Result<Value> {

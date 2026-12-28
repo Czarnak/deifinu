@@ -48,16 +48,66 @@ never runs project scripts.
    includes files referenced by the bundle and has its own baseline. You can also
    create an empty project or start from a VCI export. **Open folder** reopens
    an existing editable project.
-5. Choose **Project → New screen**, **Check changes**, then **Save changes**.
-   Add an object and drag it to move it. With the canvas focused, use the arrow
-   keys to move or Shift + arrows to resize. Hold Ctrl or Command for ten-pixel
-   steps. Review the draft before saving. Use **Advanced batch (JSON)** for other
-   [edit operations](../docs/guide/screen-editor-cli.md).
-6. Select an object to use **Events**, **Property script** or **Bind tag** where
-   available. Use **Project → Global scripts** for shared modules and **Project →
-   Internal tags** for tag tables. Update affected references separately when
-   renaming or deleting a tag. **View changes**, **Check project** and **Undo last
-   save** are in **Project**. Saving reloads the project and resets the simulation.
+5. In **Edit**, choose **New screen…**, set the name and size, then choose
+   **Check changes → Apply to draft**. Open **Toolbox**, select an object and
+   click the canvas. Check and apply the new object. Both changes now appear
+   in the preview. Use **Save project…** to review them together and save.
+
+## Edit and simulate a draft
+
+**Apply to draft** updates the preview and the local recovery copy. Your saved
+screens, tags and scripts stay unchanged until you confirm **Save project**.
+If you only have one change and no pending draft, **Save changes** still saves
+it directly after the check. Editing any field invalidates the check.
+
+- Search **Toolbox** for shapes, controls, displays, screen windows and captured
+  faceplates in this project. Choose a layer, drag a component onto the screen,
+  enter coordinates and use **Place here**, or use **+** to insert at the center.
+  Escape cancels placement. **Snap** starts at 10 pixels. Hold Alt to bypass it.
+- Select an object on its owning screen. Shift-click more objects on the canvas
+  or in **Objects**. Drag to move the selection, drag a corner to resize or
+  choose **Edit points** for supported lines and polygons. With the canvas
+  focused, arrows move and Shift + arrows resize. Hold Ctrl or Command for grid
+  steps. **Arrange** aligns to the first selection, changes stacking order or
+  groups adjacent basic objects on the same layer. **Layers** creates, shows
+  and hides layers and moves top-level objects between them.
+- Use **Selection** to rename, duplicate, delete or copy. With canvas focus,
+  Ctrl or Command + A, C and V select all, copy and paste. The clipboard stays
+  inside this project and device. **Duplicate series…** previews numbered names,
+  offsets and direct tag substitutions. Some objects with local converters,
+  assets or handlers cannot be copied. Check the diagnostics before applying.
+- Use **Edit properties** for supported values, colors and references. **Text
+  and fonts** edits localized captions and styles. Use **Events**, **Property
+  script** and **Bind tag** for behavior. **Project** contains **Global scripts**
+  and **Internal tags**. Update affected references when renaming or deleting
+  a tag. **Advanced batch (JSON)** accepts other
+  [edit operations](../docs/guide/screen-editor-cli.md).
+- **Simulate** opens the current draft with scripts off. Review scripts again
+  before running. Returning to **Edit** stops the worker. Applying edits, undo,
+  redo and saving reload the preview and reset simulated values. Save any
+  scenario inputs you want to keep first.
+
+### Review, save and recover
+
+Use **Undo** and **Redo** for applied edits. The desktop keeps up to 50 steps
+and limits the previous file contents kept in memory. In Edit, Ctrl or Command
++ Z undoes a step, Shift + Ctrl or Command + Z redoes it, and Ctrl or Command + S
+opens the save review. Text fields keep their own shortcuts. **Check project**
+and **View changes** include the draft. After saving, **Project → Undo last save**
+reverts the whole saved transaction. **Discard draft…** reopens the saved project.
+
+**Close and keep draft** lets you return later. Open the same folder and review
+the edits before selecting **Restore draft**. Only applied edits are recoverable.
+The file `.editor/native-draft.json` can contain private text, scripts and tag
+values. Keep it with the project. Save before exceeding 512 applied edits or a
+16 MiB recovery file. If another tool changed the project, automatic merging is
+unavailable. The desktop offers read-only access and keeps the recovery copy.
+
+**Project → Export project ZIP…** creates a separate snapshot of the current
+preview, including applied edits and original sources. Pick a new file outside
+the project. The ZIP excludes recovery data and undo history. Exporting leaves
+your draft open. To continue editing the snapshot, extract it to a new folder
+ending in `.deifinu` and choose **Open folder**.
 
 ## Inspect nested screens and faceplates
 

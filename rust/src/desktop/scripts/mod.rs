@@ -382,7 +382,10 @@ impl Desk {
 
     fn allow_scripts(&mut self) -> Result<()> {
         ensure!(
-            self.scripts.review && self.edit.is_none(),
+            self.scripts.review
+                && self.edit.is_none()
+                && !self.editing()
+                && !self.workspace_modal(),
             "Review the current scripts before running"
         );
         ensure!(

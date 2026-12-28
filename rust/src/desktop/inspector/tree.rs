@@ -121,6 +121,16 @@ fn rows<'a>(
 
 pub(super) fn show(ui: &mut egui::Ui, desk: &Desk, screen: &Value, query: &str) -> Option<Address> {
     let active = selected_address(desk, screen);
+    let secondary = if desk.editing() && !desk.arrange.additional().is_empty() {
+        let list = nodes(screen);
+        desk.arrange
+            .additional()
+            .iter()
+            .filter_map(|&i| list.get(i).map(|node| root_address(node)))
+            .collect::<std::collections::HashSet<_>>()
+    } else {
+        Default::default()
+    };
     let id = ui.id().with((
         "objects",
         text(&desk.doc.manifest["name"]),
@@ -186,7 +196,8 @@ pub(super) fn show(ui: &mut egui::Ui, desk: &Desk, screen: &Value, query: &str) 
                 } else {
                     ""
                 };
-                let button = egui::Button::selectable(*row.address == active, label).truncate();
+                let selected = *row.address == active || secondary.contains(row.address.as_ref());
+                let button = egui::Button::selectable(selected, label).truncate();
                 let response = ui
                     .add_sized([ui.available_width(), height], button)
                     .on_hover_text(format!("{} · {}{note}", row.name, row.kind));
@@ -196,7 +207,13 @@ pub(super) fn show(ui: &mut egui::Ui, desk: &Desk, screen: &Value, query: &str) 
             });
         }
     });
-    state.last = Some(next.clone().unwrap_or(active));
+    // Extending a selection keeps its first item as the alignment reference.
+    // Don't scroll back to that reference on each Shift-click.
+    state.last = Some(if desk.editing() && ui.input(|i| i.modifiers.shift) {
+        active
+    } else {
+        next.clone().unwrap_or(active)
+    });
     ui.data_mut(|d| d.insert_temp(id, state));
     next
 }

@@ -227,8 +227,27 @@ pub(super) fn verify(root: &Path, path: &str, expected: Option<&Stamp>) -> Resul
 pub fn undo(root: &Path) -> Result<Vec<String>> {
     let root = absolute(root)?;
     let _lock = journal::lock(&root)?;
-    let project = Project::capture(&root)?;
-    let (before, mut document) = load(&project)?;
+    undo_locked(&Project::capture(&root)?)
+}
+
+impl Project {
+    /// Undo a saved step only if this window still represents the disk
+    /// revision and no other window has a draft based on it.
+    pub fn undo_reviewed(&self) -> Result<Vec<String>> {
+        ensure!(
+            self.pending().is_empty(),
+            "Resolve unsaved edits before undoing a save."
+        );
+        let root = absolute(self.root())?;
+        let _lock = journal::lock(&root)?;
+        recovery::verify(&root, None)?;
+        undo_locked(&self.verify_saved()?)
+    }
+}
+
+fn undo_locked(project: &Project) -> Result<Vec<String>> {
+    let root = project.root();
+    let (before, mut document) = load(project)?;
     let step = document.steps.pop().ok_or_else(|| {
         Problem(
             "nothing_to_undo",
@@ -237,7 +256,7 @@ pub fn undo(root: &Path) -> Result<Vec<String>> {
     })?;
     let mut pending = Changes::new();
     for change in step.changes {
-        verify(&root, &change.path, change.after.as_ref())?;
+        verify(root, &change.path, change.after.as_ref())?;
         let original = change
             .before
             .map(|s| STANDARD.decode(s))
@@ -246,7 +265,7 @@ pub fn undo(root: &Path) -> Result<Vec<String>> {
         pending.insert(change.path, original);
     }
     for guard in &step.guards {
-        verify(&root, &guard.path, guard.expected.as_ref())?;
+        verify(root, &guard.path, guard.expected.as_ref())?;
     }
     let paths = pending.keys().cloned().collect();
     let after = (!document.steps.is_empty())

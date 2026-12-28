@@ -29,8 +29,22 @@ and automation output. Both use the following modules.
   over its existing NDJSON protocol. Native live operations are limited to read-only queries
   on Windows x64. Import approval remains in the Windows desktop.
 
+The native [project workspace](../rust/src/desktop/workspace.rs) stages checked
+batches against a versioned snapshot. The editor combines changes by path and
+drops writes that return a file to its saved content. The preview, project checks,
+baseline comparison and script catalog all use this staged view. A reviewed save
+verifies the recovery copy and original file versions under the journal lock.
+It publishes one transaction with one saved undo step. ZIP export checks the
+displayed bytes and includes the declared bundle graph, metadata and originals.
+
+The desktop stores applied requests and the base and target revisions in
+`.editor/native-draft.json`. It compares the previous copy before replacing or
+removing it. Recovery requires user review, revalidates the operations through
+the batch editor and checks the resulting revision before installing the preview.
+Undo data, script permissions and runtime overlays stay out of the recovery file.
+
 Script execution lives only in [desktop/scripts](../rust/src/desktop/scripts/mod.rs).
-The desktop starts in Inspect. It catalogs declared modules and bindings, rejects
+The desktop opens bundles in Inspect and editable projects in Edit, with scripts off in both modes. It catalogs declared modules and bindings, rejects
 ambiguous owners and limits imports to in-memory modules from the same device.
 The review dialog shows the source and a SHA-256 fingerprint. The desktop recomputes
 the fingerprint before starting a run. It stores no standing permission. The digest
