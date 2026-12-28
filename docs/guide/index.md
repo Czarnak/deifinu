@@ -118,6 +118,15 @@ shared modules. While editing JavaScript, choose **Complete** or press Ctrl+Spac
 to see suggestions for the current device. Use the arrows and Enter to insert
 one. Follow a syntax issue or reference to go to its location in the draft.
 
+Choose **Keep for later** in a script editor and **Project → Script drafts**
+to return to the draft. These in-memory scripts stay outside saves and recovery
+until you apply them. Review source conflicts before checking and applying the
+script. F1 opens API help, F12 follows a reference and Ctrl+. opens diagnostics.
+
+Use **Project → Project name…** to edit the display name. To enter several
+internal tags, use **Paste from Excel** in the table editor. Review the
+tab-separated names, types, initial values and comments before applying them.
+
 Choose **Project → Project references…** to search for uses of a tag, screen,
 script or faceplate in a bundle or draft. Jump to the owning object or view
 the source. Dynamic names may remain unresolved.

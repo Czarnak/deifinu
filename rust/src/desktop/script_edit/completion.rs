@@ -16,7 +16,7 @@ pub(super) struct Choice {
 }
 
 impl Choice {
-    fn new(replace: Range<usize>, insert: &str, detail: &str) -> Self {
+    pub fn new(replace: Range<usize>, insert: &str, detail: &str) -> Self {
         Self {
             label: insert.into(),
             detail: detail.into(),
@@ -24,6 +24,10 @@ impl Choice {
             insert: insert.into(),
             select: insert.len()..insert.len(),
         }
+    }
+    pub fn select_all(mut self) -> Self {
+        self.select = 0..self.insert.len();
+        self
     }
     pub fn apply(self, source: &mut String) -> Range<usize> {
         let start = self.replace.start;
@@ -60,7 +64,7 @@ static INCOMPLETE_CALL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|[^\w$.])([\w.]+)\s*\([^()]*\z").unwrap());
 
 impl Context<'_> {
-    fn module(&self, alias: &str) -> Option<&facts::Target> {
+    pub fn module(&self, alias: &str) -> Option<&facts::Target> {
         let name = self
             .analysis
             .aliases
@@ -86,10 +90,23 @@ impl Context<'_> {
         {
             return Some(format!("{path}{params}"));
         }
+        if let Some((id, member)) = path.rsplit_once('.') {
+            let kind = self
+                .analysis
+                .handles
+                .get(id)
+                .map(|h| h.kind)
+                .or_else(|| api::handle(id.strip_suffix(')')?.split_once('(')?.0));
+            if let Some(kind) = kind
+                && let Some(entry) = api::lookup(&format!("{kind}.{member}"))
+            {
+                return Some(format!("{}{}", entry.path, entry.signature));
+            }
+        }
         if self.shadowed(syntax::root(path)) {
             return None;
         }
-        syntax::call(path).map(|(label, _)| label.into())
+        api::lookup(path).map(|e| format!("{path}{}", e.signature))
     }
 
     pub fn signature(&self, source: &str, cursor: usize) -> Option<String> {
@@ -102,8 +119,9 @@ impl Context<'_> {
                 self.analysis.token_at(path.end()),
                 Some(Style::Comment | Style::String)
             )
+            && let Some(sig) = self.signature_for(path.as_str())
         {
-            return self.signature_for(path.as_str());
+            return Some(sig);
         }
         self.analysis
             .signatures
@@ -186,46 +204,38 @@ impl Context<'_> {
                 .rsplit(|c| !word(c) && c != '.')
                 .next()
                 .unwrap_or("");
-            if let Some((_, call)) = self
-                .analysis
-                .signatures
-                .iter()
-                .find(|(args, _)| args.end == receiver.len())
-                && matches!(
-                    call.as_str(),
-                    "Tags" | "Tags.Item" | "HMIRuntime.Tags" | "HMIRuntime.Tags.Item"
-                )
-                && !self.shadowed(syntax::root(call))
-            {
-                choices.insert("Read".into(), "Read()".into());
-                if !self.scope.property() {
-                    choices.insert("Write".into(), "Write(value)".into());
-                }
-            } else if path == "item"
-                && let Some(target) = self
-                    .facts
-                    .find(Kind::Item, self.scope.item)
-                    .filter(|item| !item.ambiguous)
-            {
-                choices.extend(target.members.clone());
-            } else if let Some(module) = self.module(path) {
+            if let Some(module) = self.module(path) {
                 choices.extend(module.members.clone());
-            } else if !self.shadowed(syntax::root(path)) {
-                let members: &[&str] = match path {
-                    "HMIRuntime" => &["Trace", "UI", "Tags"],
-                    "HMIRuntime.UI" | "UI" => &["SysFct"],
-                    "Tags" | "HMIRuntime.Tags" => &["CreateTagSet", "Item", "SysFct"],
-                    "Screen" => &["Items"],
-                    "UI.SysFct" | "HMIRuntime.UI.SysFct" => &["ChangeScreen", "OpenScreenInPopup"],
-                    "Tags.SysFct" | "HMIRuntime.Tags.SysFct" => &["SetTagValue"],
-                    _ => &[],
-                };
-                for member in members {
-                    choices.insert(
-                        (*member).into(),
-                        self.signature_for(&format!("{path}.{member}"))
-                            .unwrap_or_default(),
-                    );
+            } else {
+                let target = self
+                    .analysis
+                    .signatures
+                    .iter()
+                    .find(|(args, _)| args.end == receiver.len())
+                    .filter(|(_, call)| !self.shadowed(syntax::root(call)))
+                    .and_then(|(_, call)| api::handle(call))
+                    .or_else(|| self.analysis.handles.get(path).map(|h| h.kind))
+                    .or_else(|| (path == "item" && self.scope.params.is_some()).then_some("Item"))
+                    .or_else(|| (!self.shadowed(syntax::root(path))).then_some(path));
+                if let Some(target) = target {
+                    for (member, sig) in api::members(target) {
+                        if self.scope.property() && member.starts_with("Write") {
+                            continue;
+                        }
+                        choices.insert(member.into(), sig.into());
+                    }
+                    if target == "HMIRuntime" {
+                        choices.insert("Tags".into(), "".into());
+                        choices.insert("UI".into(), "".into());
+                    }
+                    if path == "item"
+                        && let Some(item) = self
+                            .facts
+                            .find(Kind::Item, self.scope.item)
+                            .filter(|i| !i.ambiguous)
+                    {
+                        choices.extend(item.members.clone());
+                    }
                 }
             }
         } else {

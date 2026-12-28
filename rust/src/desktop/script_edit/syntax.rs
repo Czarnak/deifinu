@@ -28,6 +28,9 @@ pub(super) struct Analysis {
     pub signatures: Vec<(Range<usize>, String)>,
     pub aliases: BTreeMap<String, String>,
     pub locals: BTreeSet<String>,
+    pub symbols: BTreeMap<String, Vec<Range<usize>>>,
+    pub handles: BTreeMap<String, Handle>,
+    pub review: diagnostics::Review,
     pub limited: bool,
 }
 
@@ -107,6 +110,11 @@ pub(super) fn call(path: &str) -> Option<(&'static str, Option<Kind>)> {
     Some(match name {
         "Tags" | "Tags.Item" => ("Tags(name)", Some(Kind::Tag)),
         "Tags.CreateTagSet" => ("Tags.CreateTagSet(names)", Some(Kind::Tag)),
+        "Tags.SysFct.SetBitInTag"
+        | "Tags.SysFct.ResetBitInTag"
+        | "Tags.SysFct.InvertBitInTag"
+        | "Tags.SysFct.IncreaseTag"
+        | "Tags.SysFct.DecreaseTag" => ("Tag operation", Some(Kind::Tag)),
         "Tags.SysFct.SetTagValue" => ("Tags.SysFct.SetTagValue(tag, value)", Some(Kind::Tag)),
         "UI.SysFct.ChangeScreen" => ("UI.SysFct.ChangeScreen(screen, path)", Some(Kind::Screen)),
         "UI.SysFct.OpenScreenInPopup" => (
@@ -147,10 +155,34 @@ fn token(kind: &str, raw: &str) -> Option<Style> {
     })
 }
 
+pub(super) struct Handle {
+    pub kind: &'static str,
+    pub tag: Option<String>,
+    pub host: String,
+}
+
 impl Analysis {
+    #[cfg(test)]
     pub fn read(source: &str, params: Option<&str>) -> Self {
+        Self::inspect(source, params, None)
+    }
+    pub fn check(source: &str, scope: &Scope<'_>, facts: &facts::Facts) -> Self {
+        Self::inspect(source, scope.params, Some((scope, facts)))
+    }
+    fn inspect(
+        source: &str,
+        params: Option<&str>,
+        context: Option<(&Scope<'_>, &facts::Facts)>,
+    ) -> Self {
         let mut out = Self::default();
-        let prefix = params.map_or(String::new(), |p| format!("function __handler({p}) {{\n"));
+        let qualifier = if context.is_some_and(|(scope, _)| !scope.property()) {
+            "async "
+        } else {
+            ""
+        };
+        let prefix = params.map_or(String::new(), |p| {
+            format!("{qualifier}function __handler({p}) {{\n")
+        });
         let wrapped = if params.is_some() {
             format!("{prefix}{source}\n}}")
         } else {
@@ -215,7 +247,33 @@ impl Analysis {
                 if let Some(name) =
                     declared.filter(|n| n.kind() == "identifier" && !range(*n).is_empty())
                 {
-                    out.locals.insert(module_name(name, &wrapped));
+                    let id = module_name(name, &wrapped);
+                    out.symbols.entry(id.clone()).or_default().push(range(name));
+                    if node.kind() == "variable_declarator"
+                        && node
+                            .parent()
+                            .is_some_and(|p| wrapped[p.byte_range()].starts_with("const "))
+                        && let Some(call) = node
+                            .child_by_field_name("value")
+                            .filter(|v| v.kind() == "call_expression")
+                        && let Some(callee) = call.child_by_field_name("function")
+                        && let Some(kind) = api::handle(&wrapped[callee.byte_range()])
+                    {
+                        let tag = call
+                            .child_by_field_name("arguments")
+                            .and_then(|a| a.named_child(0))
+                            .filter(|a| a.kind() == "string")
+                            .map(|a| module_name(a, &wrapped));
+                        out.handles.insert(
+                            id.clone(),
+                            Handle {
+                                kind,
+                                tag,
+                                host: root(&wrapped[callee.byte_range()]).into(),
+                            },
+                        );
+                    }
+                    out.locals.insert(id);
                 }
                 let mut reference = |n: Node<'_>, kind: Kind, host: &str| {
                     if n.kind() == "string" && !n.has_error() && !range(n).is_empty() {
@@ -270,11 +328,30 @@ impl Analysis {
         }
         // If a script shadows a host identifier, be conservative throughout
         // this draft instead of attributing calls to the wrong HMI resource.
+        let shadowed = |name: &str| {
+            out.locals.contains(name)
+                || context.is_some_and(|(_, f)| f.aliases.contains_key(name))
+                || params.is_some_and(|p| p.split(", ").any(|s| s == name && name != "item"))
+        };
+        out.handles
+            .retain(|name, handle| !shadowed(&handle.host) && out.symbols[name].len() == 1);
         out.references = refs
             .into_iter()
-            .filter(|(host, _)| !out.locals.contains(host))
+            .filter(|(host, _)| host.is_empty() || !shadowed(host))
             .map(|(_, r)| r)
             .collect();
+        if let Some((scope, facts)) = context
+            && !out.limited
+        {
+            out.review = diagnostics::review(
+                &out,
+                scope,
+                facts,
+                &wrapped,
+                prefix.len()..prefix.len() + source.len(),
+                tree.root_node(),
+            );
+        }
         out
     }
 
@@ -284,4 +361,32 @@ impl Analysis {
             .find(|(span, _)| span.start < cursor && cursor <= span.end)
             .map(|(_, style)| *style)
     }
+}
+
+/// A read-only peek at the exact exported function and its adjacent JSDoc.
+pub(super) fn preview(source: &str, name: &str) -> Option<String> {
+    let tree = parse(source)?;
+    let root = tree.root_node();
+    let mut matched = None;
+    for export in root.named_children(&mut root.walk()) {
+        if export.kind() == "export_statement"
+            && let Some(decl) = export.child_by_field_name("declaration")
+            && decl.kind() == "function_declaration"
+            && module_name(decl.child_by_field_name("name")?, source) == name
+        {
+            if matched.is_some() {
+                return None;
+            }
+            let start = export
+                .prev_named_sibling()
+                .filter(|n| n.kind() == "comment" && source[n.byte_range()].starts_with("/**"))
+                .map_or(export.start_byte(), |n| n.start_byte());
+            matched = Some(format!(
+                "Line {}\n{}",
+                export.start_position().row + 1,
+                &source[start..export.end_byte()]
+            ));
+        }
+    }
+    matched
 }

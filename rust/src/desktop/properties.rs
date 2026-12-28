@@ -7,6 +7,7 @@ use deifinu::render::{argb, display};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+mod graphics;
 mod localized;
 pub(super) use localized::languages;
 
@@ -89,16 +90,7 @@ fn choices(doc: &Document, screen: &Value, prop: &Value) -> Vec<String> {
                 .into_iter()
                 .collect()
         }
-        "Graphic" | "AlternateGraphic" => doc
-            .graphics
-            .iter()
-            .filter(|(k, path)| {
-                !k.strip_prefix("graphic-")
-                    .is_some_and(|s| s.parse::<u64>().is_ok())
-                    && doc.files.contains_key(*path)
-            })
-            .map(|(k, _)| format!("GraphicCollection.{k}"))
-            .collect(),
+        "Graphic" | "AlternateGraphic" => graphics::choices(doc),
         _ => array(&prop["choices"]["values"])
             .iter()
             .map(|v| text(v).to_owned())
@@ -182,7 +174,8 @@ fn typed_operation(
             json!(
                 items
                     .iter()
-                    .find(|c| c.eq_ignore_ascii_case(name))
+                    .find(|c| c.as_str() == name)
+                    .or_else(|| items.iter().find(|c| c.eq_ignore_ascii_case(name)))
                     .unwrap_or(fallback)
             )
         }
@@ -256,6 +249,38 @@ pub(super) fn show(
     localized::show(ui, doc, screen, node, spec, language).or(op)
 }
 
+pub(super) fn color_field(ui: &mut egui::Ui, value: &mut Value) {
+    let [mut alpha, r, g, b] = argb(value).unwrap_or(0xff000000).to_be_bytes();
+    let mut rgb = [r, g, b];
+    ui.horizontal_wrapped(|ui| {
+        let picked = ui.color_edit_button_srgb(&mut rgb).changed();
+        ui.label("Alpha");
+        if ui
+            .add(egui::DragValue::new(&mut alpha).range(0..=255))
+            .changed()
+            || picked
+        {
+            *value = json!(format!(
+                "#{:08x}",
+                u32::from_be_bytes([rgb[0], rgb[1], rgb[2], alpha])
+            ));
+        }
+        let mut input = display(value);
+        if ui
+            .add(egui::TextEdit::singleline(&mut input).desired_width(140.))
+            .changed()
+        {
+            *value = json!(input);
+        }
+    });
+    if argb(value).is_none() {
+        ui.colored_label(
+            Color::DARK_RED,
+            "Enter a color such as #307fc0ff or 0xff307fc0.",
+        );
+    }
+}
+
 fn scalar(
     ui: &mut egui::Ui,
     value: &mut Value,
@@ -321,37 +346,7 @@ fn scalar(
                 *value = json!(yes);
             }
         }
-        "color" => {
-            let [mut alpha, r, g, b] = argb(value).unwrap_or(0xff000000).to_be_bytes();
-            let mut rgb = [r, g, b];
-            ui.horizontal_wrapped(|ui| {
-                let picked = ui.color_edit_button_srgb(&mut rgb).changed();
-                ui.label("Alpha");
-                if ui
-                    .add(egui::DragValue::new(&mut alpha).range(0..=255))
-                    .changed()
-                    || picked
-                {
-                    *value = json!(format!(
-                        "#{:08x}",
-                        u32::from_be_bytes([rgb[0], rgb[1], rgb[2], alpha])
-                    ));
-                }
-                let mut input = display(value);
-                if ui
-                    .add(egui::TextEdit::singleline(&mut input).desired_width(140.))
-                    .changed()
-                {
-                    *value = json!(input);
-                }
-            });
-            if argb(value).is_none() {
-                ui.colored_label(
-                    Color::DARK_RED,
-                    "Enter a color such as #307fc0ff or 0xff307fc0.",
-                );
-            }
-        }
+        "color" => color_field(ui, value),
         "choice" | "reference" => {
             egui::ComboBox::from_id_salt("property choice")
                 .width(300.)
@@ -461,6 +456,11 @@ pub(super) fn fields(ui: &mut egui::Ui, doc: &Document, path: &Value, op: &mut V
             .join("."),
     );
     if let Some(value) = op.get_mut("value") {
-        scalar(ui, value, prop, &choices(doc, screen, prop), object_type);
+        let options = choices(doc, screen, prop);
+        if matches!(text(&prop["name"]), "Graphic" | "AlternateGraphic") {
+            graphics::field(ui, doc, value, &options);
+        } else {
+            scalar(ui, value, prop, &options, object_type);
+        }
     }
 }

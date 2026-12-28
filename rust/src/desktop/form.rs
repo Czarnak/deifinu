@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::json;
 
+mod paste;
+mod screen;
+mod tags;
+
 pub(super) fn field(ui: &mut egui::Ui, name: &str, value: &mut Value) {
     ui.label(name);
     if value.is_string() {
@@ -37,12 +41,16 @@ pub fn form(
     }
     let original = value.clone();
     let op = &mut value["operations"][0];
-    if op["op"] == "createTagTable" {
-        section(ui, "New HMI tag table");
-        ui.label("The filename sets the table name. Keep the .hmi.yml extension.");
-        if let Some(Value::String(path)) = op.get_mut("path") {
-            ui.add(egui::TextEdit::singleline(path).desired_width(f32::INFINITY));
-        }
+    if matches!(
+        text(&op["op"]),
+        "createScreen"
+            | "copyScreen"
+            | "renameScreen"
+            | "deleteScreen"
+            | "setScreenProperties"
+            | "createTagTable"
+    ) {
+        screen::fields(ui, doc, &original["screen"], op);
     } else if let Some(table) = table
         && op["path"] == table.path
         && matches!(
@@ -89,18 +97,15 @@ fn fields(ui: &mut egui::Ui, op: &mut Value) {
     section(
         ui,
         match operation.as_str() {
+            "setProjectName" => "Project display name",
             "renameItem" => "Rename object",
             "copyItem" => "Copy object",
             "groupItems" => "Group objects",
             "deleteItem" => "Delete object",
-            "createScreen" => "Create screen",
             "moveItem" => "Move object",
             "moveItemBy" => "Move by offset",
             "resizeItem" => "Resize object",
-            "setScreenProperties" => "Screen size",
             "setText" => "Edit text",
-            "copyScreen" => "Copy screen",
-            "renameScreen" => "Rename screen",
             "setFaceplateInterface" => "Review faceplate assignment",
             _ => return,
         },
@@ -108,6 +113,12 @@ fn fields(ui: &mut egui::Ui, op: &mut Value) {
     egui::Grid::new("edit fields")
         .spacing([18., 8.])
         .show(ui, |ui| {
+            if operation == "setProjectName" {
+                field(ui, "Project name", &mut op["name"]);
+                ui.label("The folder and the TIA project keep their names.");
+                ui.end_row();
+                return;
+            }
             if let Some(name) = op["item"].as_str() {
                 ui.label("Object");
                 ui.strong(name);
@@ -218,6 +229,8 @@ pub(super) struct TagTable {
     path: String,
     tags: Vec<Value>,
     selected: Option<usize>,
+    query: String,
+    paste: Option<paste::Paste>,
     pub conflict: bool,
 }
 
@@ -241,68 +254,20 @@ fn tag_op(path: &str, tag: Option<&Value>, action: &str) -> Value {
 
 impl TagTable {
     pub fn load(project: &Project, path: &str) -> Result<Self> {
-        let catalog = project.inspect(None, Some("tags"))?;
-        let source = path
-            .strip_prefix("source/")
-            .context("Expected a project tag table.")?;
-        let tables = array(&catalog["tagTables"])
-            .iter()
-            .filter(|t| t["sourcePath"] == source)
-            .collect::<Vec<_>>();
-        let name = source
-            .rsplit('/')
-            .next()
-            .unwrap_or("")
-            .trim_end_matches(".hmi.yml");
-        let table = if let [only] = &tables[..] {
-            *only
-        } else {
-            tables
-                .into_iter()
-                .find(|t| t["name"] == name)
-                .context("No unique table matches the selected filename.")?
-        };
-        let tags = array(&table["tags"])
-            .iter()
-            .filter(|t| {
-                t["objectType"] == "HmiSimpleTag"
-                    && ["address", "symbolicAddress", "plcTag", "connection"]
-                        .iter()
-                        .all(|k| t[*k].is_null())
-            })
-            .cloned()
-            .collect();
-        Ok(Self {
-            path: path.to_owned(),
-            tags,
-            selected: None,
-            conflict: false,
-        })
+        tags::load(project, path)
     }
 
     fn fields(&mut self, ui: &mut egui::Ui, op: &mut Value) {
         section(ui, "Internal tags");
         ui.monospace(&self.path);
-        let mut selected = self.selected;
-        egui::ComboBox::from_id_salt("internal tags")
-            .selected_text(
-                selected
-                    .map(|i| text(&self.tags[i]["name"]))
-                    .unwrap_or("New tag"),
-            )
-            .width(260.)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selected, None, "New tag");
-                for (i, t) in self.tags.iter().enumerate() {
-                    ui.selectable_value(&mut selected, Some(i), text(&t["name"]));
-                }
-            });
-        let tag = selected.map(|i| &self.tags[i]);
-        if self.selected != selected {
-            self.selected = selected;
-            *op = tag_op(&self.path, tag, "upsertInternalTags");
+        if paste::fields(ui, self, op) {
+            return;
         }
-        if tag.is_some() {
+        tags::choose(ui, self, op);
+        let tag = self.selected.map(|i| &self.tags[i]);
+        if tag.is_some_and(|t| t["captured"] == true) {
+            ui.small("This tag was captured from TIA. Rename or delete it in TIA.");
+        } else if tag.is_some() {
             ui.horizontal(|ui| {
                 for (key, label) in [
                     ("upsertInternalTags", "Edit"),
@@ -363,21 +328,8 @@ impl TagTable {
                     }
                 });
             ui.end_row();
-            ui.label("Initial value");
-            let before = tag.map(|t| text(&t["startValue"])).unwrap_or_default();
-            let mut initial = row
-                .get("initialValue")
-                .map(text)
-                .unwrap_or(before)
-                .to_owned();
-            if ui.text_edit_singleline(&mut initial).changed() {
-                row["initialValue"] = if initial.is_empty() {
-                    Value::Null
-                } else {
-                    json!(initial)
-                };
-            }
-            ui.end_row();
+            tags::scalar(ui, row, tag, "initialValue", "Initial value");
+            tags::scalar(ui, row, tag, "comment", "Comment");
         });
         if let Some(tag) = tag {
             self.conflict = row["name"] != tag["name"];

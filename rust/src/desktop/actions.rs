@@ -53,9 +53,10 @@ pub struct WorkspaceSelection {
 }
 
 pub struct Edit {
-    id: egui::Id,
-    input: String,
-    preview: Option<batch::Plan>,
+    pub(super) id: egui::Id,
+    pub(super) input: String,
+    pub(super) preview: Option<batch::Plan>,
+    pub(super) script: Option<script_drafts::Session>,
     table: Option<form::TagTable>,
 }
 
@@ -101,6 +102,16 @@ impl Desk {
                 ui.close();
             }
             ui.separator();
+            if ui
+                .add_enabled(
+                    !self.script_drafts.is_empty(),
+                    egui::Button::new(format!("Script drafts ({})…", self.script_drafts.count())),
+                )
+                .clicked()
+            {
+                self.show_script_drafts(false);
+                ui.close();
+            }
             self.usage_menu(ui);
             self.registry_menu(ui);
             self.live_menu(ui);
@@ -116,6 +127,12 @@ impl Desk {
     }
 
     fn project_actions(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Project name…").clicked() {
+            self.start_edit(
+                json!({"operations":[{"op":"setProjectName","name":self.doc.manifest["name"]}]}),
+            );
+            ui.close();
+        }
         if ui.button("New screen…").clicked() {
             self.new_screen();
             ui.close();
@@ -349,6 +366,13 @@ impl Desk {
             return;
         }
         self.stop_scripts();
+        let Some(project) = &self.project else { return };
+        if let Some(edit) = self.script_drafts.resume(project, &value) {
+            self.edit = Some(edit);
+            return;
+        }
+        let input = serde_json::to_string_pretty(&value).unwrap();
+        let script = script_drafts::Session::new(project, &value, &input);
         let op = &value["operations"][0];
         let table = if array(&value["operations"]).len() == 1
             && op["op"] == "upsertInternalTags"
@@ -368,7 +392,8 @@ impl Desk {
             // TextEdit remembers undo history by widget ID. Keep each draft
             // separate, even when two projects have identical object names.
             id: egui::Id::new(uuid::Uuid::new_v4()),
-            input: serde_json::to_string_pretty(&value).unwrap(),
+            input,
+            script,
             preview: None,
             table,
         });
@@ -393,12 +418,32 @@ impl Desk {
         Ok(())
     }
 
+    fn checked_request(&self, edit: &Edit) -> Result<Value> {
+        let request = serde_json::from_str(&edit.input)?;
+        if let Some(script) = &edit.script {
+            script.validate(
+                self.project.as_ref().context("Open a project")?,
+                &request,
+                &self.script_drafts,
+            )?;
+        }
+        Ok(request)
+    }
+
+    pub(super) fn check_edit(&self, edit: &Edit) -> Result<batch::Plan> {
+        batch::apply(
+            self.project.as_ref().context("Open a project")?,
+            &self.checked_request(edit)?,
+        )
+    }
+
     fn edit_window(&mut self, ctx: &egui::Context) {
         let Some(mut edit) = self.edit.take() else {
             return;
         };
         let mut open = true;
         let mut saved = false;
+        let mut keep = false;
         egui::Modal::new(edit.id).show(ctx, |ui| {
             ui.set_width(580.);
             ui.heading("Project editor");
@@ -406,6 +451,11 @@ impl Desk {
                 .id_salt("edit details")
                 .max_height((ctx.content_rect().height() - 155.).max(200.))
                 .show(ui, |ui| {
+                    if let Some(script) = &mut edit.script
+                        && let Some(project) = &self.project
+                    {
+                        script.review(ui, &self.doc, project);
+                    }
                     if form::form(
                         ui,
                         &mut edit.input,
@@ -456,22 +506,39 @@ impl Desk {
                         }
                     }
                 });
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(script) = &mut edit.script {
+                    if script.discarding {
+                        ui.label("Discard this script draft?");
+                        if ui.button("Confirm discard").clicked() {
+                            open = false;
+                        }
+                        if ui.button("Return to editing").clicked() {
+                            script.discarding = false;
+                        }
+                        return;
+                    }
+                    if ui.button("Keep for later").clicked() {
+                        keep = true;
+                    }
+                    if script.edited(&edit.input) {
+                        if ui.button("Discard…").clicked() {
+                            script.discarding = true;
+                        }
+                    } else if ui.button("Cancel").clicked() {
+                        open = false;
+                    }
+                } else if ui.button("Cancel").clicked() {
                     open = false;
                 }
-                let ready = edit.table.as_ref().is_none_or(|t| !t.conflict);
+                let ready = edit.table.as_ref().is_none_or(|t| !t.conflict)
+                    && edit.script.as_ref().is_none_or(|s| s.ready());
                 if ui
                     .add_enabled(ready, egui::Button::new("Check changes"))
                     .clicked()
                 {
                     edit.preview = None;
-                    let result = (|| {
-                        batch::apply(
-                            self.project.as_ref().context("Open a project")?,
-                            &serde_json::from_str(&edit.input)?,
-                        )
-                    })();
+                    let result = self.check_edit(&edit);
                     match result {
                         Ok(plan) => edit.preview = Some(plan),
                         Err(e) => self.error = Some(format!("{e:#}")),
@@ -484,14 +551,16 @@ impl Desk {
                     && ready
                 {
                     if primary(ui, "Apply to draft") {
-                        let result = serde_json::from_str(&edit.input)
-                            .map_err(Into::into)
-                            .and_then(|request| {
-                                self.apply_checked(request, edit.preview.take().unwrap())
-                            });
+                        let result = self.checked_request(&edit).and_then(|request| {
+                            self.apply_checked(request, edit.preview.take().unwrap())
+                        });
                         saved = result.is_ok();
                         self.report(result);
-                    } else if !self.dirty() && ui.button("Save changes").clicked() {
+                    } else if edit.script.is_none()
+                        && self.script_drafts.is_empty()
+                        && !self.dirty()
+                        && ui.button("Save changes").clicked()
+                    {
                         let result = self.save(edit.preview.take().unwrap());
                         saved = result.is_ok();
                         self.report(result);
@@ -499,7 +568,10 @@ impl Desk {
                 }
             });
         });
-        if open && !saved {
+        if keep {
+            self.script_drafts.keep(edit);
+            self.status = "Script draft kept in memory".into();
+        } else if open && !saved {
             self.edit = Some(edit);
         }
     }
@@ -525,6 +597,7 @@ impl Desk {
                     ));
                 }
                 if purpose == Purpose::ExportProject {
+                    self.script_drafts.warning(ui);
                     ui.label("The ZIP includes applied edits and original sources. It leaves the open project and its save history unchanged.");
                     ui.label("Choose a new .zip or .deifinu file outside the project folder.");
                 }
@@ -652,6 +725,7 @@ impl Desk {
     pub fn dialogs(&mut self, ctx: &egui::Context) {
         self.vci_window(ctx);
         self.edit_window(ctx);
+        self.script_drafts_dialog(ctx);
         self.picker(ctx);
         self.workspace_dialog(ctx);
         let mut open = true;

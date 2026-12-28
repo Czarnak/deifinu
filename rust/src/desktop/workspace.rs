@@ -287,6 +287,10 @@ impl Desk {
 
     pub(super) fn ensure_can_replace(&self) -> Result<()> {
         ensure!(
+            self.script_drafts.is_empty(),
+            "Apply or discard your script drafts in Project → Script drafts before switching projects."
+        );
+        ensure!(
             !self.dirty(),
             "Save or discard the current draft before opening another project."
         );
@@ -310,6 +314,7 @@ impl Desk {
         // Preview changes within the same project must not consume the
         // detached VCI snapshot a user is comparing against.
         let workspace = self.workspace.take();
+        let script_drafts = std::mem::take(&mut self.script_drafts);
         let same_project = self
             .project
             .as_ref()
@@ -317,6 +322,7 @@ impl Desk {
         self.install(doc, Some(project));
         if same_project {
             self.workspace = workspace;
+            self.script_drafts = script_drafts;
         }
         self.draft = draft;
         self.arrange = arrange;

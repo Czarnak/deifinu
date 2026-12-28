@@ -3,11 +3,14 @@
 use super::*;
 use deifinu::edits::{catalogue, module_name, parse_module};
 use serde_json::json;
+mod api;
 mod assist;
 #[cfg(test)]
 mod assist_tests;
 mod completion;
+mod diagnostics;
 mod facts;
+mod navigation;
 mod syntax;
 
 use assist::code;
@@ -424,6 +427,74 @@ fn binding_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document) {
     }
 }
 
+fn event_params(doc: &Document, screen: Option<&Value>, item_name: &str, event: &str) -> String {
+    let mut params = match event {
+        "Tapped" | "ContextTapped" | "Down" | "Up" => "item, x, y, modifiers, trigger",
+        "KeyDown" | "KeyUp" => "item, keyCode, modifiers",
+        "InputFinished" => "item, value",
+        "StateChanged" => "item, isAlternate",
+        "CommandFired" => "item, commandId, custom",
+        "GestureDetected" => "item, gesture",
+        _ => "item",
+    }
+    .to_owned();
+    if params == "item"
+        && let Some(data) = screen
+            .into_iter()
+            .flat_map(nodes)
+            .find(|item| item["name"] == item_name && item["objectType"] == "HmiFaceplateContainer")
+            .and_then(|item| {
+                interface_events(doc, item)
+                    .iter()
+                    .find(|e| e["name"] == event)
+            })
+    {
+        for param in array(&data["params"]) {
+            params.push_str(", ");
+            params.push_str(text(&param["name"]));
+        }
+    }
+
+    params
+}
+
+// Alternative action bodies live only in this modal. Only the currently
+// visible action goes into the batch or its subsequent review.
+fn switch_action(ui: &egui::Ui, id: egui::Id, current: &Value, kind: &str) -> Value {
+    ui.data_mut(|d| {
+        let drafts = d.get_temp_mut_or_default::<BTreeMap<String, Value>>(id);
+        if let Some(old) = current["kind"].as_str() {
+            drafts.insert(old.to_owned(), current.clone());
+        }
+        drafts.remove(kind).unwrap_or_else(|| match kind {
+            "script" => json!({"kind":kind,"script":""}),
+            "setTag" => json!({"kind":kind,"tag":"","value":true}),
+            "changeScreen" => json!({"kind":kind,"screen":""}),
+            "existing" => json!({"kind":kind,"functionName":""}),
+            _ => Value::Null,
+        })
+    })
+}
+
+fn event_exports(doc: &Document, screen: &Value, params: &str) -> Vec<String> {
+    let stem = text(&screen["sourcePath"]).trim_end_matches(".hmi.yml");
+    let path = format!("source/{stem}.VirtualEventModule.hmi.js");
+    let Some(source) = doc.files.get(&path).and_then(|b| source_text(b)) else {
+        return vec![];
+    };
+    syntax::exports(source)
+        .into_iter()
+        .filter(|(_, args)| {
+            args.trim_start_matches('(')
+                .trim_end_matches(')')
+                .split(',')
+                .map(str::trim)
+                .eq(params.split(", "))
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
 fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Option<&Value>) {
     section(ui, "Event action");
     let event = text(&op["event"]).to_owned();
@@ -459,44 +530,17 @@ fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Optio
             }
         });
     if initial != kind {
-        *action = match kind {
-            "script" => json!({"kind":kind,"script":""}),
-            "setTag" => json!({"kind":kind,"tag":"","value":true}),
-            "changeScreen" => json!({"kind":kind,"screen":""}),
-            "existing" => json!({"kind":kind,"functionName":""}),
-            _ => Value::Null,
-        };
+        let id = ui.make_persistent_id((
+            "action drafts",
+            screen.map(|s| text(&s["sourcePath"])),
+            &item_name,
+            &event,
+        ));
+        *action = switch_action(ui, id, action, kind);
     }
     match text(&action["kind"]) {
         "script" => {
-            let mut params = match event.as_str() {
-                "Tapped" | "ContextTapped" | "Down" | "Up" => "item, x, y, modifiers, trigger",
-                "KeyDown" | "KeyUp" => "item, keyCode, modifiers",
-                "InputFinished" => "item, value",
-                "StateChanged" => "item, isAlternate",
-                "CommandFired" => "item, commandId, custom",
-                "GestureDetected" => "item, gesture",
-                _ => "item",
-            }
-            .to_owned();
-            if params == "item"
-                && let Some(data) = screen
-                    .into_iter()
-                    .flat_map(nodes)
-                    .find(|item| {
-                        item["name"] == item_name && item["objectType"] == "HmiFaceplateContainer"
-                    })
-                    .and_then(|item| {
-                        interface_events(doc, item)
-                            .iter()
-                            .find(|e| e["name"] == event)
-                    })
-            {
-                for param in array(&data["params"]) {
-                    params.push_str(", ");
-                    params.push_str(text(&param["name"]));
-                }
-            }
+            let params = event_params(doc, screen, &item_name, &event);
             let imports = action["imports"].clone();
             code(
                 ui,
@@ -505,6 +549,7 @@ fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Optio
                 &format!("Handler body for {event}({params})"),
                 Scope::handler(screen, &item_name, &params, &imports),
             );
+            let candidates = assist::modules(ui);
             ui.collapsing("Add module imports", |ui| {
                 ui.small(
                     "Existing imports are retained. Enter a global module and its namespace alias.",
@@ -518,6 +563,19 @@ fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Optio
                     {
                         ui.horizontal_wrapped(|ui| {
                             input(ui, &mut entry["module"], "Module");
+                            if !candidates.is_empty() {
+                                egui::ComboBox::from_id_salt(("import", i))
+                                    .selected_text("Choose module")
+                                    .show_ui(ui, |ui| {
+                                        for name in &candidates {
+                                            ui.selectable_value(
+                                                &mut entry["module"],
+                                                json!(name),
+                                                name,
+                                            );
+                                        }
+                                    });
+                            }
                             input(ui, &mut entry["alias"], "Alias");
                             if ui.button("Remove").clicked() {
                                 remove = Some(i);
@@ -544,8 +602,22 @@ fn event_fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: Optio
                     ui,
                     &mut action["functionName"],
                     "VirtualEventModule function",
-                )
+                );
             });
+            if let Some(screen) = screen {
+                let params = event_params(doc, Some(screen), &item_name, &event);
+                egui::ComboBox::from_id_salt("matching handlers")
+                    .selected_text("Choose compatible handler")
+                    .show_ui(ui, |ui| {
+                        let names = event_exports(doc, screen, &params);
+                        if names.is_empty() {
+                            ui.small(format!("No exported handler matches ({params})."));
+                        }
+                        for name in &names {
+                            ui.selectable_value(&mut action["functionName"], json!(name), name);
+                        }
+                    });
+            }
         }
         "changeScreen" => {
             ui.horizontal_wrapped(|ui| {
@@ -588,12 +660,21 @@ pub(super) fn fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: 
         "setPropertyScript" => {
             section(ui, "Property script");
             let item = text(&op["item"]).to_owned();
+            let property = text(&op["property"]).to_owned();
             code(
                 ui,
                 doc,
                 &mut op["script"],
-                "Return a value from the function body using item and triggerDataSet.",
-                Scope::handler(screen, &item, "item, triggerDataSet", &Value::Null),
+                &format!(
+                    "Synchronous body (item, triggerDataSet) · Return {}.",
+                    match property.as_str() {
+                        "Visible" => "a boolean",
+                        "Text" => "a string",
+                        "BackColor" => "a 32-bit color",
+                        _ => "a property value",
+                    }
+                ),
+                Scope::property_script(screen, &item, &property),
             );
         }
         "bindTag" | "setItemBinding" => binding_fields(ui, op, doc),

@@ -99,15 +99,42 @@ it directly after the check. Editing any field invalidates the check.
   and **Internal tags**. Update affected references when renaming or deleting
   a tag. **Advanced batch (JSON)** accepts other
   [edit operations](../docs/guide/screen-editor-cli.md).
-- In a JavaScript editor, choose **Complete** or press Ctrl+Space. Use the
-  arrows and Enter or Tab to insert a suggestion. Escape closes the list.
-  Replace the selected snippet field with your own value. Follow a reference
-  or syntax diagnostic to its location, then use **Check changes**. Suggestions
-  use the open device and project. Dynamic names may not resolve.
+- Use **Project → Project name…** to change the display name. The folder,
+  device and TIA project keep their names. Choose a device folder when creating
+  or copying a screen. Set its size and background, including transparency.
+  Graphic fields let you filter and preview unambiguous captured images.
+- In **Internal tags**, choose a table to search names, edit comments or
+  **Paste from Excel**. Paste tab-separated Name, DataType, InitialValue and
+  Comment columns with an optional header. Blank cells keep existing values.
+  Review the rows and choose **Check changes** to validate the batch.
 - **Simulate** opens the current draft with scripts off. Review scripts again
   before running. Returning to **Edit** stops the worker. Applying edits, undo,
   redo and saving reload the preview and reset simulated values. Save any
   scenario inputs you want to keep first.
+
+### Edit and review JavaScript
+
+Type a dot or press Ctrl+Space to see suggestions for the active project and
+device. Use arrows and Enter or Tab to insert one. Escape closes the list.
+**Problems** (Ctrl+.) opens diagnostics with locations and proposed fixes.
+Review a replacement before applying it. **API help** (F1) searches supported
+Unified entries. F12 goes to a unique local declaration or previews a retained
+same-device function, reference or API member. Alt+Left and Alt+Right follow
+your local jump history.
+
+**Tools** offers symbols (Ctrl+Shift+O), modules (Ctrl+P), go to line (Ctrl+G),
+find and replace (Ctrl+F and Ctrl+H) and line comments (Ctrl+/). Switching
+action kinds keeps alternatives for that dialog. Native diagnostics cover
+simple constant handles, literal writes, known calls and simple property
+returns. They cannot infer arbitrary dynamic names, runtime types or all paths.
+
+Choose **Keep for later** on an event, property script or global module.
+**Project → Script drafts** reopens, reviews or discards unapplied drafts.
+They remain in memory and block closing or replacing the project. They are
+excluded from saves, project ZIPs, undo and recovery. If a source or companion
+changed, review it and merge anything you need into your script. Choose
+**Keep my draft on this version**, then **Check changes → Apply to draft**.
+Only applied edits are written by **Save project**.
 
 ### Trace project references
 

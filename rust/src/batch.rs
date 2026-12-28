@@ -60,6 +60,9 @@ impl Plan {
         !self.diagnostics.iter().any(|d| d["severity"] == "error")
     }
     pub fn paths(&self) -> Vec<&str> {
+        if self.changes.len() == 1 && self.changes.contains_key("bundle.json") {
+            return vec!["bundle.json"];
+        }
         self.changes
             .keys()
             .filter(|p| p.starts_with("source/"))
@@ -542,6 +545,28 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
     let operations = batch["operations"]
         .as_array()
         .context("Expected an operations array")?;
+    if let [command] = &operations[..]
+        && command["op"] == "setProjectName"
+    {
+        ensure!(
+            batch["screen"].is_null() && batch["expectHash"].is_null(),
+            "Edit the project name separately from screen changes."
+        );
+        let name = text(&command["name"]).trim();
+        ensure!(
+            !name.is_empty() && !name.chars().any(char::is_control),
+            "Enter a project name on one line."
+        );
+        let mut plan = Plan::default();
+        if project.name() != name {
+            let mut manifest = project.manifest().clone();
+            manifest["name"] = json!(name);
+            let mut bytes = serde_json::to_vec_pretty(&manifest)?;
+            bytes.push(b'\n');
+            plan.stage(project, "bundle.json", Some(bytes))?;
+        }
+        return Ok(plan);
+    }
     if let [command] = &operations[..]
         && matches!(
             text(&command["op"]),

@@ -9,6 +9,7 @@ mod live;
 mod properties;
 mod readiness;
 mod registry_ui;
+mod script_drafts;
 mod script_edit;
 mod scripts;
 mod tag_panel;
@@ -135,6 +136,7 @@ struct Desk {
     view: view::View,
     project: Option<Project>,
     draft: workspace::Draft,
+    script_drafts: script_drafts::Drafts,
     registry_ui: registry_ui::Manager,
     live: live::Panel,
     usages: usages::Browser,
@@ -202,6 +204,7 @@ impl Desk {
         self.view.reset_document();
         self.bundle_root = None;
         self.draft = workspace::Draft::default();
+        self.script_drafts = script_drafts::Drafts::default();
         self.usages = usages::Browser::default();
         self.live = live::Panel::default();
         self.arrange = arrange::Arrange::default();
