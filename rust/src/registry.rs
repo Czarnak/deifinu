@@ -3,6 +3,8 @@
 //! referenced entry directories are in place.
 mod canonical;
 mod package;
+mod review;
+pub use review::CaptureReview;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -21,13 +23,14 @@ pub struct Registry {
     entries: BTreeMap<String, Entry>,
 }
 
+#[derive(PartialEq)]
 struct Entry {
     metadata: Value,
     files: BTreeMap<String, Vec<u8>>,
     missing: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Index {
     format_version: u32,
@@ -64,6 +67,23 @@ fn unbom(bytes: &[u8]) -> &[u8] {
 
 fn json_file(bytes: &[u8]) -> Result<Value> {
     Ok(serde_json::from_slice(unbom(bytes))?)
+}
+
+/// Shared semantic hash for registry entries and verified project packages.
+/// The caller has already checked that all supplied paths are declared graphics.
+pub(crate) fn content_hash(
+    definition: &[u8],
+    graphics: &BTreeMap<String, Vec<u8>>,
+) -> Result<String> {
+    use sha2::Digest;
+    let mut digest = canonical::definition(unbom(definition))?;
+    let mut files: Vec<_> = graphics.iter().collect();
+    files.sort_unstable_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+    for (path, bytes) in files {
+        canonical::block(&mut digest, path.as_bytes());
+        canonical::block(&mut digest, bytes);
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 /// Verify an embedded definition and its referenced graphics before editing a binding.
@@ -276,38 +296,49 @@ impl Registry {
         let _lock = storage::acquire(&self.root)?;
         let mut current = Self::open(&self.root)?;
         current.recover()?;
-        let hash = hash.to_ascii_lowercase();
-        ensure!(
-            current.matches(token, &hash),
-            "Faceplate selection does not name an entry in the registry."
-        );
-        current.index.choices.insert(token.into(), hash);
-        current.commit(&[], None)?;
+        current.choose(token, hash)?;
         *self = current;
         Ok(())
     }
 
+    fn choose(&mut self, token: &str, hash: &str) -> Result<()> {
+        let hash = hash.to_ascii_lowercase();
+        ensure!(
+            self.matches(token, &hash),
+            "Faceplate selection does not name an entry in the registry."
+        );
+        self.index.choices.insert(token.into(), hash);
+        self.commit(&[], None)
+    }
+
     pub fn add(&mut self, capture: &Path) -> Result<Value> {
         let (entries, diagnostics) = package::capture(capture)?;
+        if entries.is_empty() {
+            return self.import(entries, diagnostics);
+        }
+        let _lock = storage::acquire(&self.root)?;
+        let mut current = Self::open(&self.root)?;
+        current.recover()?;
+        let result = current.import(entries, diagnostics)?;
+        *self = current;
+        Ok(result)
+    }
+
+    // Only a private working copy changes until publication succeeds.
+    fn import(&mut self, entries: Vec<Entry>, diagnostics: Vec<Value>) -> Result<Value> {
         let mut added = Vec::new();
         let total = entries.len();
-        if total > 0 {
-            let _lock = storage::acquire(&self.root)?;
-            let mut current = Self::open(&self.root)?;
-            current.recover()?;
-            let baseline = serde_json::to_vec(&current.index)?;
-            for entry in entries {
-                let hash = entry.metadata["contentHash"].as_str().unwrap().to_owned();
-                current.entries.entry(hash.clone()).or_insert_with(|| {
-                    added.push(hash);
-                    entry
-                });
-            }
-            if !added.is_empty() {
-                current.index.entries = current.entries.keys().cloned().collect();
-                current.commit(&added, Some(baseline))?;
-            }
-            *self = current;
+        let baseline = serde_json::to_vec(&self.index)?;
+        for entry in entries {
+            let hash = entry.metadata["contentHash"].as_str().unwrap().to_owned();
+            self.entries.entry(hash.clone()).or_insert_with(|| {
+                added.push(hash);
+                entry
+            });
+        }
+        if !added.is_empty() {
+            self.index.entries = self.entries.keys().cloned().collect();
+            self.commit(&added, Some(baseline))?;
         }
         let mut counts = BTreeMap::new();
         for entry in self.entries.values() {

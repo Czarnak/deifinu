@@ -201,3 +201,110 @@ fn rejects_linked_graphics_and_registry_paths() -> Result<()> {
     assert!(Registry::open(&path).is_err());
     Ok(())
 }
+
+#[test]
+fn desktop_capture_review_is_read_only_until_confirmed_and_covers_all_imported_bytes() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let source = capture(&root);
+    let path = root.join("registry");
+    let mut store = Registry::open_external(&path)?;
+    let review = store.review_capture(&source)?;
+    assert!(!path.exists());
+    assert_eq!(review.source(), source);
+    assert_eq!(review.candidates().len(), 1);
+    let candidate = &review.candidates()[0];
+    assert_eq!(candidate["contentHash"], HASH);
+    assert_eq!(candidate["decodedXml"], true);
+    assert_eq!(candidate["graphics"], 1);
+    assert!(review.diagnostics().is_empty());
+
+    // Decoded XML and source provenance are excluded from the semantic hash,
+    // but changing either invalidates this exact review.
+    let folder = source.join("DemoValve/v1.0");
+    fs::write(folder.join("DemoValve.xml"), "<Updated/>")?;
+    assert!(store.add_reviewed(&review).is_err());
+    let latest = store.review_capture(&source)?;
+    fs::write(
+        folder.join("DemoValve.json"),
+        DEFINITION.replace("capture-a", "capture-b"),
+    )?;
+    assert!(store.add_reviewed(&latest).is_err());
+    assert!(!path.join("catalog.json").exists());
+    let approved = store.review_capture(&source)?;
+    assert_eq!(store.add_reviewed(&approved)?["added"], 1);
+    assert_eq!(
+        fs::read_to_string(path.join("entries").join(HASH).join("decoded.xml"))?,
+        "<Updated/>"
+    );
+    assert!(store.add_reviewed(&approved).is_err());
+    let existing = store.review_capture(&source)?;
+    assert_eq!(existing.candidates()[0]["existing"], true);
+    assert!(store.add_reviewed(&existing).is_err());
+    Ok(())
+}
+
+#[test]
+fn reviewed_registration_selection_and_embedding_reject_concurrent_changes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let source = capture(&root);
+    let path = root.join("registry");
+    let mut current = Registry::open_external(&path)?;
+    current.add(&source)?;
+    fs::write(source.join("DemoValve/v1.0/graphics/symbol.png"), [3, 2, 1])?;
+    let review = current.review_capture(&source)?;
+    assert_eq!(review.candidates()[0]["conflict"], true);
+    let other = review.candidates()[0]["contentHash"].as_str().unwrap();
+    current.add_reviewed(&review)?;
+    let mut stale = Registry::open_external(&path)?;
+    fs::write(source.join("DemoValve/v1.0/graphics/symbol.png"), [5, 6, 7])?;
+    let pending = stale.review_capture(&source)?;
+    current.select_reviewed(TOKEN, HASH)?;
+    assert!(stale.select_reviewed(TOKEN, other).is_err());
+    assert!(stale.add_reviewed(&pending).is_err());
+    assert!(
+        stale
+            .with_current(|| -> Result<()> { panic!("stale project callback") })
+            .is_err()
+    );
+    let reopened = Registry::open_external(&path)?;
+    assert_eq!(reopened.preference(TOKEN), Some(HASH));
+    assert_eq!(reopened.entries.len(), 2);
+    assert_eq!(reopened.with_current(|| Ok(5))?, 5);
+    Ok(())
+}
+
+#[test]
+fn desktop_uses_a_dedicated_folder_outside_projects_and_captures() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let source = capture(&root);
+    let nested = source.join("registry");
+    let store = Registry::open_external(&nested)?;
+    assert!(store.review_capture(&source).is_err());
+    assert!(!nested.exists());
+    assert!(Registry::open_external(&source).is_err());
+    assert!(Registry::open_external(&root.join("capture/../registry")).is_err());
+    let project = root.join("Panel.deifinu");
+    fs::create_dir(&project)?;
+    fs::write(project.join("bundle.json"), "{}")?;
+    assert!(Registry::open_external(&project.join("lib")).is_err());
+    assert!(!project.join("lib").exists());
+
+    let destination = root.join("target");
+    let mut store = Registry::open_external(&destination)?;
+    let preview = store.review_capture(&source)?;
+    fs::create_dir(&destination)?;
+    fs::write(destination.join("private"), "value")?;
+    assert!(store.add_reviewed(&preview).is_err());
+    assert!(!destination.join(".registry.lock").exists());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&destination, root.join("alias"))?;
+        assert!(Registry::open_external(&root.join("alias/reg")).is_err());
+        assert!(store.review_capture(&root.join("alias/reg")).is_err());
+    }
+    Ok(())
+}

@@ -5,9 +5,11 @@ mod form;
 mod gestures;
 mod inspector;
 mod properties;
+mod registry_ui;
 mod script_edit;
 mod scripts;
 mod toolbox;
+mod usages;
 mod workspace;
 
 use anyhow::{Context, Result};
@@ -101,6 +103,8 @@ struct Desk {
     doc: Document,
     project: Option<Project>,
     draft: workspace::Draft,
+    registry_ui: registry_ui::Manager,
+    usages: usages::Browser,
     arrange: arrange::Arrange,
     toolbox: toolbox::Toolbox,
     bundle_root: Option<PathBuf>,
@@ -178,6 +182,7 @@ impl Desk {
     fn install(&mut self, doc: Document, project: Option<Project>) {
         self.bundle_root = None;
         self.draft = workspace::Draft::default();
+        self.usages = usages::Browser::default();
         self.arrange = arrange::Arrange::default();
         self.toolbox = toolbox::Toolbox::default();
         self.workspace = None;
@@ -770,6 +775,8 @@ impl Desk {
             });
         self.script_dialogs(ctx);
         self.dialogs(ctx);
+        self.registry_dialog(ctx);
+        self.usage_dialog(ctx);
     }
 }
 

@@ -89,11 +89,26 @@ shared modules. While editing JavaScript, choose **Complete** or press Ctrl+Spac
 to see suggestions for the current device. Use the arrows and Enter to insert
 one. Follow a syntax issue or reference to go to its location in the draft.
 
+Choose **Project → Project references…** to search for uses of a tag, screen,
+script or faceplate in a bundle or draft. Jump to the owning object or view
+the source. Dynamic names may remain unresolved.
+
+In **Project → Faceplate registry…**, open a dedicated registry folder. Review
+a decoded capture before adding definitions. For conflicting versions, select
+the desired hash and save a preference. With a saved project in Edit, select
+**Embed in project…**. Review affected containers and graphics before choosing
+**Embed and save**. This saves immediately and supports **Undo last save**.
+
 Choose **Simulate** to inspect the draft. Scripts require a fresh review before
 running. Return to **Edit** for **Undo** and **Redo**. **Save project…** reviews
 the applied changes together. **Project → Undo last save** reverts one saved
 transaction. **Save changes** is also available for a single checked edit when
 there is no pending draft. The native preview cannot import changes into TIA Portal.
+
+If another tool changed a different file while the draft is open, use
+**Save project… → Check external changes…**. Review the files and choose
+**Reapply draft** if available. Inspect the new preview before saving. Overlapping
+edits stay blocked. Reapplying clears redo history.
 
 **Close and keep draft** stores applied edits for review when you next open the
 same folder. Keep `.editor/native-draft.json` private. If saved files changed,

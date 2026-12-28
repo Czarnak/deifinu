@@ -100,6 +100,8 @@ impl Desk {
                 ui.close();
             }
             ui.separator();
+            self.usage_menu(ui);
+            self.registry_menu(ui);
             ui.add_enabled_ui(self.editing(), |ui| self.project_actions(ui));
         });
         if ui.button("Example").clicked() {

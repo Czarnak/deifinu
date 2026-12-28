@@ -26,6 +26,16 @@ pub(super) fn persist<'a>(
         project.update_recovery(expected, None)?;
         return Ok(None);
     }
+    let bytes = encode(project, steps, selection)?;
+    project.update_recovery(expected, Some(&bytes))?;
+    Ok(Some(bytes))
+}
+
+pub(super) fn encode<'a>(
+    project: &Project,
+    steps: impl Iterator<Item = &'a Step>,
+    selection: &Selection,
+) -> Result<Vec<u8>> {
     let record = Record {
         version: VERSION,
         id: uuid::Uuid::new_v4().to_string(),
@@ -38,9 +48,7 @@ pub(super) fn persist<'a>(
         record.requests.len() <= MAX_BATCHES,
         "Save this draft before adding more than {MAX_BATCHES} edits."
     );
-    let bytes = serde_json::to_vec(&record)?;
-    project.update_recovery(expected, Some(&bytes))?;
-    Ok(Some(bytes))
+    Ok(serde_json::to_vec(&record)?)
 }
 
 impl Draft {

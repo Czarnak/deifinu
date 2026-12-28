@@ -2,6 +2,7 @@
 //! The baseline is read-only. Only the declared source files and screen views
 //! can be edited. A project never authorizes a TIA import or script execution.
 mod bundle;
+mod embed;
 mod export;
 mod history;
 mod inventory;
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 use bundle::{Bundle, State};
 pub use bundle::{Screen, create, create_from_document};
+pub use embed::EmbedPlan;
 pub use history::undo;
 pub use links::validate_links;
 pub use paths::move_new;
@@ -163,6 +165,10 @@ impl Project {
     pub fn files(&self) -> &BTreeMap<String, Version> {
         &self.view.files
     }
+    /// File versions at the last successful save, excluding in-memory edits.
+    pub fn saved_files(&self) -> &BTreeMap<String, Version> {
+        &self.saved.files
+    }
     pub fn screens(&self) -> &[Screen] {
         &self.view.bundle.screens
     }
@@ -218,6 +224,12 @@ impl Project {
     /// Apply checked changes in memory. All edits, including edits to previous
     /// drafts, must form one valid transaction against the original project.
     pub fn stage(&self, changes: Changes) -> Result<Self> {
+        self.stage_with_assets(changes, &BTreeSet::new())
+    }
+
+    // Only the reviewed registry plan and its validated inverse can
+    // authorize changes to immutable faceplate packages.
+    fn stage_with_assets(&self, changes: Changes, assets: &BTreeSet<String>) -> Result<Self> {
         let mut pending = self.pending.clone();
         let base = &self.saved;
         for (path, bytes) in changes {
@@ -266,7 +278,10 @@ impl Project {
                 || (path.starts_with("screens/")
                     && next.screens.iter().any(|s| s.view_path == *path));
             ensure!(
-                matches!(path.as_str(), MANIFEST | METADATA) || view || source,
+                matches!(path.as_str(), MANIFEST | METADATA)
+                    || (view && !embed::reserved(path))
+                    || source
+                    || assets.contains(path),
                 "'{path}' is not an editable project file."
             );
             let target = resolve(&self.root, path)?;
@@ -336,9 +351,26 @@ impl Project {
     // Undo is validated exactly like a normal save. The history is never
     // trusted to authorize a write to an unrelated project file.
     fn commit(&self, changes: Changes, undo: Option<history::Update>) -> Result<Self> {
+        let assets = if undo.is_some() && changes.keys().any(|path| embed::reserved(path)) {
+            embed::undo_assets(self, &changes)?
+        } else {
+            BTreeSet::new()
+        };
+        self.commit_with_assets(changes, undo, &assets)
+    }
+
+    fn commit_with_assets(
+        &self,
+        changes: Changes,
+        undo: Option<history::Update>,
+        assets: &BTreeSet<String>,
+    ) -> Result<Self> {
         let root = &self.root;
         let original = self.verify_saved()?;
-        let mut staged = self.stage(changes)?;
+        let mut staged = self.stage_with_assets(changes, assets)?;
+        if !assets.is_empty() {
+            crate::bundle::Document::from_project(&staged)?;
+        }
         let mut changes = Vec::new();
         for (path, after) in std::mem::take(&mut staged.pending) {
             let before = original

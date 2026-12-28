@@ -161,6 +161,21 @@ pub(super) fn compile(source: &str) -> Option<Program> {
     parser.token.is_empty().then_some(Program(parser.ops))
 }
 
+/// Return the literal tag operands, in source order. Keep explicit @ references
+/// intact for callers to resolve against the device and owning placement.
+pub fn expression_tags(source: &str) -> Option<Vec<String>> {
+    Some(
+        compile(source)?
+            .0
+            .into_iter()
+            .filter_map(|op| match op {
+                Op::Tag(name) => Some(name),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
 fn integer(n: i128) -> Option<Value> {
     serde_json::Number::from_i128(n).map(Value::Number)
 }
