@@ -328,6 +328,20 @@ local coordinates and apply to the individual placement.
    **Check changes** and **Save changes**. The editor checks the captured
    definition before saving. Compiled members stay read-only.
 
+### Interactive display behavior
+
+Flashing uses independent 500, 1,000 and 2,000 ms half-cycles for supported
+direct and converter bindings, including mounted windows and faceplates.
+**Pause flashing** in Inspect holds those phases. Operate and approved runs
+show the pressed button's alternate artwork and caption when available.
+
+An approved script can override a supported dynamic property. The override
+lasts until that binding produces a different value. A tag change that produces
+the same converter result leaves the override in place. Each repeated
+placement has separate values. Supported faceplate script properties include
+localized captions and bounded read-only records. Unresolved declared
+properties appear as undefined. These reads grant no new tag write access.
+
 ## Run project scripts offline
 
 1. Choose **Script example**. Opening a document starts in **Inspect**. Use
@@ -353,6 +367,11 @@ local coordinates and apply to the individual placement.
    the example to see a timeout disable the handler for the rest of the run.
    **Inspect** stops pending work and clears temporary item changes. **Reset**
    restores simulated tag inputs to their starting state.
+
+Filter **Trace** and **Problems** by severity or search for a message, placement,
+function or module. Select the handler to review its code. Trace keeps the last
+2,000 messages in order. Problems groups repeated reports from the same source
+and keeps up to 2,000 groups.
 
 Supported scripts can read and write simulated tags, update selected item
 properties, raise declared faceplate events, navigate and schedule callbacks.

@@ -122,7 +122,7 @@ fn bound_toggle_observes_committed_changes_without_running_scripts_in_operate() 
         desk.scripts
             .trace
             .back()
-            .is_some_and(|s| s.ends_with("false")),
+            .is_some_and(|s| s.message.ends_with("false")),
         "{:?}",
         desk.scripts.problems
     );
@@ -131,7 +131,7 @@ fn bound_toggle_observes_committed_changes_without_running_scripts_in_operate() 
     desk.invalidate();
     drain(&mut desk);
     assert_eq!(desk.scripts.trace.len(), 2);
-    assert!(desk.scripts.trace.back().unwrap().ends_with("true"));
+    assert!(desk.scripts.trace.back().unwrap().message.ends_with("true"));
 }
 
 #[test]

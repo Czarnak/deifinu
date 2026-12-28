@@ -18,6 +18,8 @@ use deifinu::render::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod properties;
+
 pub(super) fn element(item: &Value) -> Option<String> {
     match &item["elementId"] {
         Value::String(s) if usable(s) => Some(s.clone()),
@@ -210,12 +212,13 @@ pub(super) fn snapshot(
     let route = b.address(window).route;
     let overlays = &desk.scripts.overlays;
     let def = definition(&desk.doc, b).context("Unresolved or protected faceplate placement")?;
-    let values = plate_values(&desk.doc, screen, &route, tags, overlays)
+    let mut values = plate_values(&desk.doc, screen, &route, tags, overlays)
         .context("Unavailable faceplate inputs")?;
     let sim = Simulation {
         tags,
         ..desk.simulation()
     };
+    let inputs = properties::snapshot(&desk.doc, screen, &fp.route, def, &sim, &mut values)?;
     call.item = fp.name.clone();
     call.screen = def["type"].as_str().unwrap_or(&b.name).to_owned();
     let mut duplicates = BTreeSet::new();
@@ -235,15 +238,15 @@ pub(super) fn snapshot(
         Ok(())
     };
     if fp.root() {
-        add(
-            fp.name.clone(),
-            scope::fields(&def["faceplate"]["properties"]),
-        )?;
+        let mut props = def["faceplate"]["properties"].clone();
+        sim.localize_labels(&Value::Null, &mut props);
+        add(fp.name.clone(), scope::fields(&props))?;
     }
     let mut found = fp.root();
     for (name, id, item) in items(def) {
         found |= id == fp.element && name == fp.name;
-        let mut props = sim.plate_properties(def, item, &values);
+        let mut props = sim.plate_properties_at(def, item, &values, desk.flash_phases());
+        sim.localize_labels(&Value::Null, &mut props);
         let address = Address {
             route: route.clone(),
             id,
@@ -292,10 +295,10 @@ pub(super) fn snapshot(
         }
     }
     call.types.retain(|name, _| call.tags.contains_key(name));
-    for (name, value) in &values.properties {
+    for (name, value) in &inputs {
         charge(name, value)?;
     }
-    call.faceplate_properties = values.properties;
+    call.faceplate_properties = inputs;
     Ok(())
 }
 
@@ -424,7 +427,7 @@ mod tests {
             desk.scripts.problems
         );
         assert_eq!(desk.scripts.trace.len(), 1);
-        assert!(desk.scripts.trace[0].ends_with("Left toggle/5"));
+        assert!(desk.scripts.trace[0].message.ends_with("Left toggle/5"));
         let live = &desk.scripts.overlays;
         assert_eq!(live.locals[&first.route]["Private"], 9);
         assert_eq!(live.locals[&first.route[..1]]["Shared"], 5);
@@ -536,6 +539,93 @@ mod tests {
             assert_eq!(call.items["Start"]["Text"], text);
             assert_eq!(call.faceplate_properties["Count"], count);
         }
+    }
+
+    #[test]
+    fn captions_and_declared_bounded_defaults_are_local_to_each_snapshot() -> Result<()> {
+        let mut desk = Desk {
+            doc: nested(),
+            language: "pl-PL".into(),
+            ..Desk::default()
+        };
+        let nested_record = (0..26).fold(json!(true), |v, _| json!({"next":v}));
+        let wide: Value = (0..300)
+            .map(|i| (format!("field{i}"), json!(true)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        let child = desk.doc.definitions.get_mut(CHILD).unwrap();
+        child["screenItems"][0]["properties"]["Text"] =
+            json!({"text":{"en-US":"Ready","pl-PL":"Gotowy"}});
+        child["screenItems"][0]["properties"]["AlternateText"] =
+            json!({"en-US":"Off","pl-PL":"Wyłączony"});
+        child["interface"].as_array_mut().unwrap().extend([
+            json!({"name":"Caption","defaultValue":{"text":{"en-US":"Title","pl-PL":"Napis"}}}),
+            json!({"name":"Exact.Name","defaultValue":{"child":{"enabled":true}}}),
+            json!({"name":"Missing","defaultValue":{"tag":"Absent"}}),
+            json!({"name":"Empty"}),
+            json!({"name":"Array","defaultValue":{"child":[1,2]}}),
+            json!({"name":"TooDeep","defaultValue":nested_record}),
+            json!({"name":"TooWide","defaultValue":wide}),
+            json!({"name":"Protected","Authorization":"Admin","defaultValue":{"secret":true}}),
+        ]);
+        let outer = desk
+            .doc
+            .definitions
+            .values_mut()
+            .find(|def| def["type"] == "BitToggle")
+            .unwrap();
+        let placement = outer["screenItems"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|item| item["elementId"] == 7)
+            .unwrap();
+        placement["properties"][".CustomProperties"][".Caption"] = json!({"Value":"Second"});
+        placement["properties"][".CustomProperties"][".Undeclared"] = json!({"Value":"private"});
+        let catalog = Catalog::read(&desk.doc);
+        let first = send(&catalog, "toggle-left", "5");
+        let second = send(&catalog, "toggle-left", "7");
+        let read = |desk: &Desk, b: &Binding| -> Result<Call> {
+            let mut call = Call::default();
+            snapshot(
+                desk,
+                b,
+                &vec![],
+                &Values::from([("LeftBits".into(), json!(1))]),
+                &mut call,
+            )?;
+            Ok(call)
+        };
+        let props = read(&desk, first)?;
+        assert_eq!(props.items["Start"]["Text"], "Gotowy");
+        assert_eq!(props.items["Start"]["AlternateText"], "Wyłączony");
+        assert_eq!(
+            props.faceplate_properties["Caption"],
+            json!({"en-US":"Title","pl-PL":"Napis"})
+        );
+        assert_eq!(
+            props.faceplate_properties["Exact.Name"],
+            json!({"child":{"enabled":true}})
+        );
+        for key in ["Empty", "Missing", "Array", "TooWide", "TooDeep"] {
+            assert!(props.faceplate_properties[key].is_null(), "{key}");
+        }
+        assert!(!props.faceplate_properties.contains_key("Protected"));
+        let two = read(&desk, second)?;
+        assert_eq!(two.faceplate_properties["Caption"], "Second");
+        assert!(!two.faceplate_properties.contains_key("Undeclared"));
+        let target = property(&desk.doc, first, &vec![], "Start").unwrap();
+        desk.scripts
+            .overlays
+            .properties
+            .insert(target, json!({"Text":"TextLibrary.literal"}));
+        desk.language = "en-US".into();
+        assert_eq!(
+            read(&desk, first)?.items["Start"]["Text"],
+            "TextLibrary.literal"
+        );
+        assert_eq!(read(&desk, second)?.items["Start"]["Text"], "Ready");
+        Ok(())
     }
 
     #[test]

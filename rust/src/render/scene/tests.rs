@@ -771,5 +771,6 @@ fn compiled_part_budget_is_shared_by_the_whole_item() {
     assert!(restricted(&node));
 }
 
+mod feedback;
 mod fidelity;
 mod visibility;

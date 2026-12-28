@@ -1,6 +1,7 @@
 //! Inspect is the default. Run uses a reviewed, in-memory catalog and a
 //! disposable worker. Only the UI thread can apply a validated report.
 mod catalog;
+mod diagnostics;
 pub(crate) use catalog::device;
 mod engine;
 mod interface;
@@ -22,8 +23,9 @@ use super::*;
 use anyhow::ensure;
 use catalog::{Binding, Catalog, Trigger};
 use deifinu::render::Overlays;
+use diagnostics::Origin;
 use placements::{Mounted, WindowChange};
-use protocol::{Popup, Report, Values};
+use protocol::{Popup, Report, Severity, Values};
 use serde_json::json;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -44,8 +46,10 @@ pub(super) struct Scripts {
     instance_inputs: BTreeMap<usize, BTreeMap<Route, Values>>,
     instance_records: Vec<Value>,
     local_draft: Option<local_inputs::Draft>,
-    trace: VecDeque<String>,
-    problems: VecDeque<String>,
+    trace: VecDeque<diagnostics::Entry>,
+    problems: VecDeque<diagnostics::Entry>,
+    trace_filter: diagnostics::Filter,
+    problems_filter: diagnostics::Filter,
     popup: Option<(usize, Popup)>,
     parents: Vec<popups::Parent>,
     pressed: Option<ui::Press>,
@@ -77,6 +81,7 @@ struct Session {
     windows: BTreeMap<Route, usize>,
     next_instance: usize,
     scene_revision: Option<u64>,
+    manual_inputs: BTreeMap<Address, Values>,
     next_depth: u16,
     ready: BTreeSet<String>,
     disabled: HashSet<usize>,
@@ -309,11 +314,14 @@ impl Session {
             Err(error) => {
                 // Ineligible properties can be queued before an embedded group
                 // is resolved. No worker call has started for this binding.
+                let origin = Origin::from_call(desk, mounted, r.index, r.timer.is_some());
                 self.disable(desk.screen, r.index);
-                desk.scripts.problem(format!(
-                    "{} disabled until the next Run · {error:#}",
-                    b.function
-                ));
+                diagnostics::problem(
+                    &mut desk.scripts.problems,
+                    Some(origin),
+                    Severity::Error,
+                    format!("{} disabled until the next Run · {error:#}", b.function),
+                );
                 return Ok(());
             }
         };
@@ -361,13 +369,6 @@ impl Session {
     }
 }
 
-fn log(entries: &mut VecDeque<String>, message: String) {
-    if entries.len() >= 1000 {
-        entries.pop_front();
-    }
-    entries.push_back(message.chars().take(4096).collect());
-}
-
 impl Scripts {
     pub(super) fn running(&self) -> bool {
         self.active.is_some()
@@ -375,7 +376,10 @@ impl Scripts {
 
     pub(super) fn install(doc: &Document) -> Self {
         let catalog = Catalog::read(doc);
-        let problems = catalog.problems.iter().take(1000).cloned().collect();
+        let mut problems = VecDeque::new();
+        for message in catalog.problems.iter().take(2000) {
+            diagnostics::problem(&mut problems, None, Severity::Error, message.clone());
+        }
         Self {
             catalog,
             problems,
@@ -384,7 +388,7 @@ impl Scripts {
     }
 
     fn problem(&mut self, message: String) {
-        log(&mut self.problems, message);
+        diagnostics::problem(&mut self.problems, None, Severity::Error, message);
     }
 }
 
@@ -577,17 +581,24 @@ impl Desk {
                 session.enqueue(index, 1, vec![], Some(&name))?;
             }
         }
-        for message in report.trace {
-            log(
-                &mut self.scripts.trace,
-                format!("{}  ·  {message}", b.function),
+        if !report.trace.is_empty() || !report.issues.is_empty() {
+            let origin = Origin::from_call(
+                self,
+                &session.instances[&index],
+                index,
+                p.request.timer.is_some(),
             );
-        }
-        for issue in report.issues {
-            log(
-                &mut self.scripts.problems,
-                format!("{}  ·  {issue}", b.function),
-            );
+            for message in report.trace {
+                diagnostics::trace(&mut self.scripts.trace, origin.clone(), message);
+            }
+            for issue in report.issues {
+                diagnostics::problem(
+                    &mut self.scripts.problems,
+                    Some(origin.clone()),
+                    Severity::Warning,
+                    issue,
+                );
+            }
         }
         let owner_screen = b.screen;
         let origin = if p.request.timer.is_some() {
@@ -691,6 +702,7 @@ impl Desk {
         }
         if let Some(pending) = s.pending.as_ref() {
             let index = pending.request.index;
+            let timer = pending.request.timer.is_some();
             let response = s.worker.as_ref().context("Worker stopped")?.poll();
             let result = match response {
                 Ok(None) => {
@@ -719,8 +731,16 @@ impl Desk {
                     .get(&index)
                     .map(|slot| self.scripts.catalog.bindings[slot.index].function.as_str())
                     .unwrap_or("Retired handler");
-                self.scripts
-                    .problem(format!("{name} disabled until the next Run · {e:#}"));
+                let origin = s
+                    .instances
+                    .get(&index)
+                    .map(|slot| Origin::from_call(self, slot, index, timer));
+                diagnostics::problem(
+                    &mut self.scripts.problems,
+                    origin,
+                    Severity::Error,
+                    format!("{name} disabled until the next Run · {e:#}"),
+                );
                 if e.to_string().contains("timed out") {
                     s.interruptions
                         .retain(|t| t.elapsed() < Duration::from_secs(30));

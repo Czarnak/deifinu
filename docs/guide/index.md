@@ -43,6 +43,11 @@ and CLI use the Rust editor. The desktop starts with the example already open. C
 the scenario to **Faulted**. Select an object to inspect its bindings or use **Tags**
 to change a simulated value. **Open folder** and **Open ZIP** load your own bundles.
 
+Hold a button in **Operate** or an approved **Run** to see its alternate
+caption or graphic. A temporary script override ends when the underlying
+binding produces a different value. In **Inspect** use **View → Pause flashing**
+to freeze the active flash rates.
+
 Use **View → Outline hidden objects** in **Inspect** to reveal hidden items.
 The checkboxes in **Objects** affect the current preview only. Open **View →
 Problems & info** to review project checks, browse retained files, or read the
@@ -88,6 +93,11 @@ scripts off. Only choose **Allow scripts** for code you trust. Try **Press and h
 and watch `Pressed` in **Tags**. Open **Trace** for messages or **Problems** for
 unsupported features and timeouts. **Inspect** stops the simulation and clears
 temporary item changes. Approval expires when you stop or open another document.
+
+Filter **Trace** and **Problems** by severity or search for a message, placement,
+function or module. Select the handler to review its code. Trace keeps the last
+2,000 messages in order. Problems groups repeated reports from the same source
+and keeps up to 2,000 groups.
 
 In the script example, choose **Switch display** in the lower left window. The
 window to its right should show **Details ready**. Try the two **Toggle bit**

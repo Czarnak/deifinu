@@ -23,7 +23,7 @@ use anyhow::{Context, Result};
 use deifinu::{
     bundle::{Document, Files, array},
     editor::Project,
-    render::{Address, Route, Scene, Simulation, nodes, number, text},
+    render::{Address, FlashPhases, Route, Scene, Simulation, nodes, number, text},
 };
 use eframe::egui::{self, Color32 as Color, RichText as Text, vec2};
 use serde_json::Value;
@@ -165,7 +165,7 @@ struct Desk {
     path: Option<actions::Picker>,
     workspace: Option<actions::WorkspaceSelection>,
     edit: Option<actions::Edit>,
-    alternate: bool,
+    phases: FlashPhases,
     flash: Option<Instant>,
     failed_frame: bool,
     inputs: BTreeMap<String, Value>,
@@ -294,27 +294,8 @@ impl Desk {
         self.inspected = None;
         self.show_tags = self.doc.screens.is_empty();
         self.zoom = None;
-        self.alternate = false;
-        self.flash = self
-            .doc
-            .screens
-            .get(index)
-            .filter(|s| {
-                fn flashing(v: &Value) -> bool {
-                    match v {
-                        Value::Object(m) => {
-                            m.contains_key("Flashing")
-                                || m.get("ObjectType")
-                                    .is_some_and(|v| v == "HmiFlashingDynamic")
-                                || m.values().any(flashing)
-                        }
-                        Value::Array(a) => a.iter().any(flashing),
-                        _ => false,
-                    }
-                }
-                flashing(s)
-            })
-            .map(|_| Instant::now());
+        self.phases = FlashPhases::default();
+        self.flash = None;
         self.invalidate();
     }
 
@@ -350,12 +331,20 @@ impl Desk {
             .as_ref()
             .or_else(|| self.doc.screens.get(self.screen))
         {
-            self.scene = if preview {
-                self.simulation()
-                    .preview(screen, &self.scripts.overlays, &self.view.options)?
+            self.scene = self.simulation().scene_at(
+                screen,
+                &self.scripts.overlays,
+                preview.then_some(&self.view.options),
+                self.flash_phases(),
+            )?;
+            // A nested screen or faceplate can be the only flashing
+            // object. Schedule by the active scene, not the root YAML.
+            if self.scene.next_flash(Duration::ZERO).is_some() {
+                self.flash.get_or_insert_with(Instant::now);
             } else {
-                self.simulation().scene(screen, &self.scripts.overlays)?
-            };
+                self.flash = None;
+                self.phases = FlashPhases::default();
+            }
             self.view.last_update = started.elapsed();
         }
         if self
@@ -381,12 +370,16 @@ impl Desk {
         }
     }
 
+    fn flash_phases(&self) -> FlashPhases {
+        self.phases
+    }
+
     fn simulation(&self) -> Simulation<'_> {
         Simulation {
             document: &self.doc,
             tags: &self.tags,
             language: &self.language,
-            alternate: self.alternate,
+            alternate: self.phases.fast(),
             wireframe: self.wireframe,
         }
     }
@@ -512,6 +505,7 @@ impl Desk {
     fn canvas(&mut self, ui: &mut egui::Ui) -> Result<()> {
         self.prepare_backdrops(ui.ctx())?;
         self.refresh_scene()?;
+        self.update_button_press();
         self.update_clock(ui.ctx());
         let Some(screen) = self
             .scripts
@@ -664,6 +658,9 @@ impl Desk {
                 self.canvas_gestures(ui, &response, frame, scale);
             }
             self.canvas_events(&response, frame, scale, target);
+            if self.update_button_press() {
+                ui.ctx().request_repaint();
+            }
         }
         Ok(())
     }
@@ -684,12 +681,11 @@ impl Desk {
         if let Some(timer) = self.flash
             && !(self.inspection_mode() && self.view.paused)
         {
-            let phase = (timer.elapsed().as_millis() / 500) % 2 == 1;
-            if phase != self.alternate {
-                self.alternate = phase;
+            let phases = FlashPhases::at(timer.elapsed());
+            if self.scene.flash_changed(self.phases, phases) {
                 self.invalidate();
             }
-            ctx.request_repaint_after(Duration::from_millis(500));
+            self.phases = phases;
         }
         if self.edit.is_none()
             && !self.workspace_modal()
@@ -824,12 +820,50 @@ impl Desk {
         self.registry_dialog(ctx);
         self.usage_dialog(ctx);
         self.live_dialog(ctx);
+        if let Some(timer) = self.flash
+            && !(self.inspection_mode() && self.view.paused)
+            && let Some(delay) = self.scene.next_flash(timer.elapsed())
+        {
+            ctx.request_repaint_after(delay);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_export_and_canvas_agree_on_direct_and_converted_flash_rates() {
+        let mut desk = Desk::default();
+        desk.example().unwrap();
+        let index = desk
+            .doc
+            .screens
+            .iter()
+            .position(|s| s["name"] == "Dynamics")
+            .unwrap();
+        desk.switch_screen(index);
+        desk.set_tag("DemoRange".into(), Value::from(7));
+        desk.refresh_scene().unwrap();
+        assert!(desk.flash.is_some());
+        for (elapsed, lamp, range) in [
+            (500, "0xFFEAB443", "0xFFB6354A"),
+            (1000, "0xFF17324A", "0xFFEAB443"),
+        ] {
+            desk.phases = FlashPhases::at(Duration::from_millis(elapsed));
+            desk.invalidate();
+            desk.refresh_scene().unwrap();
+            let export = desk.displayed_scene(&desk.doc.screens[index]).unwrap();
+            for scene in [&desk.scene, &export] {
+                assert_eq!(scene.hit(40., 170.).unwrap().properties["BackColor"], lamp);
+                assert_eq!(
+                    scene.hit(290., 170.).unwrap().properties["BackColor"],
+                    range
+                );
+            }
+        }
+    }
 
     #[test]
     fn scenario_exports_only_explicit_inputs_and_bounds_the_write_log() {

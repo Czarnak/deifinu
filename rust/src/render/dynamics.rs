@@ -1,4 +1,5 @@
 mod captions;
+use super::{FlashPhases, flash::Frame};
 use crate::bundle::{Document, array, integer_value};
 pub(super) use captions::is_text_reference;
 use serde_json::{Value, json};
@@ -235,7 +236,7 @@ impl Table<'_> {
         condition: &str,
         input: Option<Sample>,
         read: &Read<'_>,
-        alternate: bool,
+        flash: &mut Frame,
     ) -> Option<Value> {
         let condition = condition.to_ascii_lowercase();
         if matches!(condition.as_str(), "" | "none" | "undefined") {
@@ -273,16 +274,13 @@ impl Table<'_> {
                 let value = self.field(row, "Value", "value");
                 let second = self.field(row, "AlternateValue", "alternateValue");
                 if !value.is_null() || condition != "expression" {
-                    winner = Some(
-                        if alternate
-                            && !second.is_null()
-                            && flag(self.field(row, "Flashing", "flashing"))
-                        {
-                            second
-                        } else {
-                            value
-                        },
-                    );
+                    winner = Some(if flag(self.field(row, "Flashing", "flashing")) {
+                        flash
+                            .select(self.field(row, "Rate", "rate"), value, second)
+                            .unwrap_or(value)
+                    } else {
+                        value
+                    });
                 }
             }
         }
@@ -354,6 +352,7 @@ impl Simulation<'_> {
         compiled: bool,
         input: Option<Sample>,
         read: &Read<'_>,
+        flash: &mut Frame,
     ) -> Option<Value> {
         if converter.is_null() {
             return input.map(|v| v.0);
@@ -374,7 +373,7 @@ impl Simulation<'_> {
         };
         let table = Table { raw, compiled };
         let condition = table.field(raw, "ConditionType", "conditionType");
-        table.resolve(text(condition), input, read, self.alternate)
+        table.resolve(text(condition), input, read, flash)
     }
 
     // ExpressionDynamic captures need not repeat ConditionType in their
@@ -384,9 +383,10 @@ impl Simulation<'_> {
         raw: &Value,
         compiled: bool,
         read: &Read<'_>,
+        flash: &mut Frame,
     ) -> Option<Value> {
         raw.as_object()?;
-        Table { raw, compiled }.resolve("expression", None, read, self.alternate)
+        Table { raw, compiled }.resolve("expression", None, read, flash)
     }
 
     fn dynamic(
@@ -395,6 +395,7 @@ impl Simulation<'_> {
         binding: &Value,
         converters: &Value,
         types: &BTreeMap<String, String>,
+        flash: &mut Frame,
     ) -> Option<Value> {
         let reference = typed(binding, "ValueConverter");
         let read = |name: &str| self.tag(name, types);
@@ -404,13 +405,13 @@ impl Simulation<'_> {
                 if binding["FlashingCondition"].is_null()
                     || text(&binding["FlashingCondition"]).eq_ignore_ascii_case("always") =>
             {
-                let key = if self.alternate {
-                    "AlternateValue"
-                } else {
-                    "Value"
-                };
-                let value = typed(binding, key);
-                return (!value.is_null()).then(|| value.clone());
+                return flash
+                    .select(
+                        &binding["FlashingRate"],
+                        typed(binding, "Value"),
+                        typed(binding, "AlternateValue"),
+                    )
+                    .cloned();
             }
             "HmiResourceListDynamic" => {
                 return self.resource(key, &binding["ResourceList"], &tag()?.0);
@@ -430,9 +431,9 @@ impl Simulation<'_> {
         if binding["ObjectType"] == "HmiExpressionDynamic"
             && typed(converter, "Expression").is_null()
         {
-            return self.expression_table(converter, false, &read);
+            return self.expression_table(converter, false, &read, flash);
         }
-        self.converted(converter, false, tag(), &read)
+        self.converted(converter, false, tag(), &read, flash)
     }
 
     pub fn properties(&self, screen: &Value, node: &Value) -> Value {
@@ -450,6 +451,27 @@ impl Simulation<'_> {
         node: &Value,
         types: &BTreeMap<String, String>,
     ) -> Value {
+        self.properties_with_types_at(screen, node, types, FlashPhases::still(self.alternate))
+    }
+
+    pub fn properties_with_types_at(
+        &self,
+        screen: &Value,
+        node: &Value,
+        types: &BTreeMap<String, String>,
+        phases: FlashPhases,
+    ) -> Value {
+        self.properties_in_frame(screen, node, types, &mut Frame::new(phases), |_, _| {})
+    }
+
+    pub(super) fn properties_in_frame(
+        &self,
+        screen: &Value,
+        node: &Value,
+        types: &BTreeMap<String, String>,
+        flash: &mut Frame,
+        mut observe: impl FnMut(&str, Option<&Value>),
+    ) -> Value {
         let mut result = node["properties"].clone();
         let converters = &screen["root"]["properties"]["ValueConverters"];
         let mut process_resolved = true;
@@ -463,7 +485,11 @@ impl Simulation<'_> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(key)
                 .trim_start_matches('.');
-            if let Some(value) = self.dynamic(key, binding, converters, types) {
+            let resolved = self.dynamic(key, binding, converters, types, flash);
+            if binding["ObjectType"] != "HmiScriptDynamic" {
+                observe(key, resolved.as_ref());
+            }
+            if let Some(value) = resolved {
                 result[key] = value;
             } else if key == "ProcessValue" {
                 process_resolved = false;
@@ -630,8 +656,15 @@ mod tests {
             {"from":"4.9","to":"4.9","value":"second","flashing":true,"rate":"Fast","alternateValue":"active"}
         ]}});
         for (table, dialect) in [(&vci, false), (&compiled, true)] {
-            let resolve =
-                |value, kind| sim.converted(table, dialect, Some((value, kind)), &|_| None);
+            let resolve = |value, kind| {
+                sim.converted(
+                    table,
+                    dialect,
+                    Some((value, kind)),
+                    &|_| None,
+                    &mut Frame::new(FlashPhases::still(sim.alternate)),
+                )
+            };
             assert_eq!(resolve(json!("10"), Kind::Text), Some(json!("first")));
             assert_eq!(resolve(json!("10"), Kind::Integer), Some(json!("default")));
             assert_eq!(resolve(json!(4.1), Kind::Real), Some(json!("active")));
@@ -645,7 +678,7 @@ mod tests {
             table["ConditionType"] = json!("Range");
             table["Default"] = json!("ignore");
             assert!(
-                sim.converted(&table, false, one.clone(), &|_| None)
+                sim.converted(&table, false, one.clone(), &|_| None, &mut Frame::default())
                     .is_none()
             );
         }

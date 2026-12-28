@@ -65,12 +65,12 @@ impl Desk {
     }
 
     pub(super) fn displayed_scene(&self, screen: &Value) -> Result<Scene> {
-        if self.using_preview() {
-            self.simulation()
-                .preview(screen, &self.scripts.overlays, &self.view.options)
-        } else {
-            self.simulation().scene(screen, &self.scripts.overlays)
-        }
+        self.simulation().scene_at(
+            screen,
+            &self.scripts.overlays,
+            self.using_preview().then_some(&self.view.options),
+            self.flash_phases(),
+        )
     }
 
     pub(super) fn set_visibility(&mut self, address: Address, visible: bool) {

@@ -306,8 +306,50 @@ impl Session {
         Ok(())
     }
 
+    /// Keep a manual write until its own regular binding produces a
+    /// different, usable value. The first sample sets the baseline, even
+    /// when a script changed the tag and the property in the same report.
+    fn release_changed(&mut self, scene: &Scene, overlays: &mut Overlays) -> bool {
+        let mut changed = false;
+        for (address, inputs) in &scene.binding_inputs {
+            let Some(writes) = overlays
+                .properties
+                .get_mut(address)
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            let prior = self.manual_inputs.entry(address.clone()).or_default();
+            for (key, value) in inputs {
+                if !scope::valid_property(key, value) {
+                    // A missing tag, unsupported converter or invalid value
+                    // cannot displace a valid write. Remember resolution was
+                    // lost so the next valid sample can take over.
+                    prior.insert(key.clone(), Value::Null);
+                } else if prior
+                    .get(key)
+                    .is_some_and(|old| !scope::equivalent(old, value))
+                {
+                    changed |= writes.remove(key).is_some();
+                    prior.remove(key);
+                } else {
+                    prior.entry(key.clone()).or_insert_with(|| value.clone());
+                }
+            }
+            if writes.is_empty() {
+                overlays.properties.remove(address);
+            }
+            if prior.is_empty() {
+                self.manual_inputs.remove(address);
+            }
+        }
+        changed
+    }
+
     fn detach(&mut self, route: &Route) {
         self.windows.remove(route);
+        self.manual_inputs
+            .retain(|a, _| !a.route.starts_with(route));
         self.instances.retain(|_, slot| slot.window != *route);
         self.queue.retain(|r| self.instances.contains_key(&r.index));
         self.deadlines.retain(|i, _| self.instances.contains_key(i));
@@ -335,6 +377,13 @@ impl Desk {
         self.refresh_scene_for(false)?;
         if s.scene_revision == Some(self.scene_revision) {
             return Ok(());
+        }
+        while s.release_changed(&self.scene, &mut self.scripts.overlays) {
+            // Removing a visibility write can reveal more masked bindings
+            // inside a group. Each pass removes at least one write and
+            // cannot add any. Finish before dispatching lifecycle events.
+            self.invalidate();
+            self.refresh_scene_for(false)?;
         }
         s.scene_revision = Some(self.scene_revision);
         let gone = s

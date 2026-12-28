@@ -1,6 +1,10 @@
 use super::*;
 use serde_json::json;
 
+fn messages(report: &Report) -> Vec<&str> {
+    report.trace.iter().map(|t| t.message.as_str()).collect()
+}
+
 fn call(source: &str) -> Call {
     Call {
         source: Some(source.into()),
@@ -38,7 +42,7 @@ fn isolated_modules_retain_state_but_read_the_latest_snapshot() -> Result<()> {
     update.tags.insert("Count".into(), json!(10));
     let report = engine.invoke(first.clone())?;
     assert_eq!(report.writes[0].value, 3);
-    assert_eq!(report.trace, ["Button"]);
+    assert_eq!(messages(&report), ["Button"]);
     assert_eq!(engine.invoke(update)?.writes[0].value, 12);
     first.context = 1;
     assert_eq!(engine.invoke(first)?.writes[0].value, 3);
@@ -118,7 +122,7 @@ fn no_compilation_or_platform_capabilities() -> Result<()> {
     "#,
     );
     let report = Engine::new()?.invoke(input)?;
-    assert_eq!(report.trace, ["continued"]);
+    assert_eq!(messages(&report), ["continued"]);
     assert_eq!(report.issues.len(), 1);
     Ok(())
 }
@@ -170,7 +174,7 @@ fn signed_bits_and_wide_tag_values_are_exact() -> Result<()> {
     assert_eq!(report.writes[1].value, "18446744073709551615");
     assert_eq!(report.writes[2].value, 42);
     assert_eq!(report.writes.len(), 3);
-    assert_eq!(report.trace, ["Conversion not allowed."]);
+    assert_eq!(messages(&report), ["Conversion not allowed."]);
     Ok(())
 }
 
@@ -241,12 +245,12 @@ fn read_only_faceplate_properties_follow_current_instance() -> Result<()> {
     input
         .faceplate_properties
         .insert("motor.RPM".into(), json!(123));
-    assert_eq!(engine.invoke(input.clone())?.trace, ["123"]);
+    assert_eq!(messages(&engine.invoke(input.clone())?), ["123"]);
     input.source = None;
     input
         .faceplate_properties
         .insert("motor.RPM".into(), json!(456));
-    assert_eq!(engine.invoke(input.clone())?.trace, ["456"]);
+    assert_eq!(messages(&engine.invoke(input.clone())?), ["456"]);
     input.function = "Change".into();
     assert!(engine.invoke(input).is_err());
     Ok(())
@@ -315,7 +319,7 @@ fn malformed_ui_calls_return_invalid_argument_without_reporting_effects() -> Res
             ].join("/"));
         }"#,
     ))?;
-    assert_eq!(report.trace, ["2/2/2/2/2/2"]);
+    assert_eq!(messages(&report), ["2/2/2/2/2/2"]);
     assert_eq!(report.issues.len(), 6);
     assert!(
         report.popup.is_none()
@@ -324,5 +328,84 @@ fn malformed_ui_calls_return_invalid_argument_without_reporting_effects() -> Res
             && report.window.is_none()
             && report.focus.is_none()
     );
+    Ok(())
+}
+
+#[test]
+fn faceplate_records_are_read_only_and_declared_unresolved_is_distinct_from_unknown() -> Result<()>
+{
+    let mut engine = Engine::new()?;
+    let mut input = call(
+        r#"
+        const props=Faceplate.Properties;
+        export function Run() {
+            const o=props.Options;
+            HMIRuntime.Trace([props["Exact.Name"], props["Title Text"]["pl-PL"],
+                "Unresolved" in props, props.Unresolved===undefined,
+                "Unknown" in props, Reflect.set(o.child,"enabled",false),o.child.enabled,
+                Object.getPrototypeOf(o)===null, Object.isFrozen(o.child), o["__proto__"].ok
+            ].join("/"));
+        }
+        export function Missing(){ return props.Unknown; }
+    "#,
+    );
+    input.faceplate = true;
+    input.faceplate_properties = BTreeMap::from([
+        ("Exact.Name".into(), json!(4)),
+        (
+            "Title Text".into(),
+            json!({"en-US":"Title","pl-PL":"Napis"}),
+        ),
+        ("Unresolved".into(), json!(null)),
+        (
+            "Options".into(),
+            json!({"child":{"enabled":true},"__proto__":{"ok":true}}),
+        ),
+    ]);
+    assert_eq!(
+        messages(&engine.invoke(input.clone())?),
+        ["4/Napis/true/true/false/false/true/true/true/true"]
+    );
+    input.source = None;
+    input.function = "Missing".into();
+    assert!(engine.invoke(input).is_err());
+    Ok(())
+}
+
+#[test]
+fn marker_readback_and_trace_severity_cross_the_bridge_as_typed_values() -> Result<()> {
+    use super::super::protocol::Severity;
+    let report = Engine::new()?.invoke(call(r#"
+        export function Run(item) {
+            item.StartType = "HmiLineEnd.ReversedArrow";
+            item.EndType = "empty-circle";
+            HMIRuntime.Trace(item.StartType + "/" + item.EndType, HMIRuntime.Enums.hmiSeverity.Warning);
+            HMIRuntime.Trace("no level");
+            HMIRuntime.Trace("detail",1);
+            HMIRuntime.Trace("error",3);
+            HMIRuntime.Trace("fatal",4);
+        }
+    "#))?;
+    assert_eq!(report.properties[0].value, 3);
+    assert_eq!(report.properties[1].value, 5);
+    assert_eq!(report.trace[0].message, "3/5");
+    assert_eq!(
+        report.trace.iter().map(|t| t.severity).collect::<Vec<_>>(),
+        [
+            Severity::Warning,
+            Severity::Info,
+            Severity::Verbose,
+            Severity::Error,
+            Severity::Fatal
+        ]
+    );
+    for body in [
+        "item.EndType = 4;",
+        "item.StartType = 1.5;",
+        "HMIRuntime.Trace('bad', 5);",
+    ] {
+        let source = format!("export function Run(item) {{ {body} }}");
+        assert!(Engine::new()?.invoke(call(&source)).is_err());
+    }
     Ok(())
 }

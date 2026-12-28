@@ -133,13 +133,13 @@ fn unload_runs_before_a_window_is_replaced_and_only_for_that_instance() {
     let b = target(&desk, 330., 406.);
     press(&mut desk, &a);
     assert_eq!(desk.scripts.trace.len(), 1, "{:?}", desk.scripts.problems);
-    assert!(desk.scripts.trace[0].ends_with("closing clicked"));
+    assert!(desk.scripts.trace[0].message.ends_with("closing clicked"));
     assert!(desk.scene.find(&a).is_none());
     assert!(desk.scene.find(&b).is_some());
     desk.choose_screen(1);
     drain(&mut desk);
     assert_eq!(desk.scripts.trace.len(), 2);
-    assert!(desk.scripts.trace[1].ends_with("closing untouched"));
+    assert!(desk.scripts.trace[1].message.ends_with("closing untouched"));
 }
 
 #[test]
@@ -342,12 +342,12 @@ fn egui_press_and_release_use_local_coordinates_even_outside_the_window() {
     }
     assert_eq!(desk.scripts.trace.len(), 2, "{:?}", desk.scripts.problems);
     assert!(
-        desk.scripts.trace[0].ends_with("Down 86 40"),
+        desk.scripts.trace[0].message.ends_with("Down 86 40"),
         "{:?}",
         desk.scripts.trace
     );
     assert!(
-        desk.scripts.trace[1].ends_with("Up 306 40"),
+        desk.scripts.trace[1].message.ends_with("Up 306 40"),
         "{:?}",
         desk.scripts.trace
     );
@@ -411,7 +411,14 @@ fn remount_keeps_a_failed_child_disabled_without_poisoning_a_sibling() {
     press(&mut desk, &left);
     assert!(desk.scripts.trace.is_empty());
     press(&mut desk, &right);
-    assert!(desk.scripts.trace.back().unwrap().ends_with("operated"));
+    assert!(
+        desk.scripts
+            .trace
+            .back()
+            .unwrap()
+            .message
+            .ends_with("operated")
+    );
 }
 
 #[test]
@@ -477,6 +484,7 @@ fn a_scenario_seeds_only_the_named_instance_and_is_rejected_as_a_unit_if_stale()
             .problems
             .back()
             .unwrap()
+            .message
             .contains("content has changed")
     );
 }
@@ -501,4 +509,241 @@ fn a_protected_compiled_dynamic_cannot_run_or_stop_unrelated_controls() {
     assert!(desk.scripts.overlays.properties.is_empty());
     click(&mut desk, "hold");
     assert_eq!(desk.tags["Pressed"], true);
+}
+
+#[test]
+fn manual_writes_release_per_property_even_when_a_binding_hides_the_item() {
+    let mut desk = demo();
+    let dynamics = json!({
+        "visibility": {"Property":".Visible", "ObjectType":"HmiTagDynamic", "Tag":"Pressed"},
+        "BackColor": {"ObjectType":"HmiFlashingDynamic", "FlashingCondition":"Always",
+            "FlashingRate":"Fast", "Value":0xff0000ff_u32, "AlternateValue":0xffff0000_u32}
+    });
+    let hint = desk.doc.screens[0]["root"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["id"] == "hint")
+        .unwrap();
+    hint["properties"]["Dynamics"] = dynamics.clone();
+    handler(
+        &mut desk,
+        r#"
+        const hint = Screen.Items("Hint");
+        hint.Visible = true;
+        hint.BackColor = 0xff00ff00;
+        hint.Top = 30;
+    "#,
+    );
+    desk.set_tag("Pressed".into(), json!(true));
+    run(&mut desk);
+    let id = Address {
+        id: "hint".into(),
+        ..Address::default()
+    };
+    click(&mut desk, "hold");
+    assert_eq!(
+        desk.scene.find(&id).unwrap().properties["BackColor"],
+        0xff00ff00_u32
+    );
+    assert_eq!(value(&desk, "hint", "Dynamics"), &dynamics);
+    desk.set_tag("Pressed".into(), json!(false));
+    drain(&mut desk);
+    assert!(desk.scene.find(&id).is_none());
+    assert_eq!(
+        desk.scripts.overlays.properties[&id],
+        json!({"BackColor":0xff00ff00_u32})
+    );
+    desk.phases = deifinu::render::FlashPhases::at(Duration::from_millis(500));
+    desk.invalidate();
+    drain(&mut desk);
+    assert!(!desk.scripts.overlays.properties.contains_key(&id));
+    desk.set_tag("Pressed".into(), json!(true));
+    drain(&mut desk);
+    let props = &desk.scene.find(&id).unwrap().properties;
+    assert_eq!(props["BackColor"], 0xffff0000_u32);
+    assert_eq!(props["Top"], 30);
+    assert!(
+        desk.scripts.problems.is_empty(),
+        "{:?}",
+        desk.scripts.problems
+    );
+}
+
+#[test]
+fn manual_writes_in_repeated_windows_follow_resolved_values_not_input_changes() {
+    let mut desk = demo();
+    twins(&mut desk);
+    desk.doc.screens[3]["root"]["children"][0]["properties"]["Dynamics"] = json!({
+        "Text": {"ObjectType":"HmiTagDynamic", "Tag":"Setpoint",
+           "ValueConverter":{"ConditionType":"Range", "Default":"high",
+              "Entries":[{"RangeType":"To", "To":20, "Value":"low"}]}}
+    });
+    controls(
+        &mut desk,
+        r#"
+        export function SwitchDisplay_OnDown(item) {
+            item.Text = item.Text === "manual" ? "read back" : "manual";
+            item.Top = 15;
+        }
+    "#,
+    );
+    desk.set_tag("Setpoint".into(), json!(12));
+    run(&mut desk);
+    let a = target(&desk, 110., 406.);
+    let b = target(&desk, 330., 406.);
+    assert_eq!(desk.scene.find(&a).unwrap().properties["Text"], "low");
+    press(&mut desk, &a);
+    desk.set_tag("Setpoint".into(), json!(19));
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&a).unwrap().properties["Text"], "manual");
+    assert_eq!(desk.scene.find(&b).unwrap().properties["Text"], "low");
+    press(&mut desk, &a);
+    assert_eq!(desk.scene.find(&a).unwrap().properties["Text"], "read back");
+    desk.set_tag("Setpoint".into(), json!(24));
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&a).unwrap().properties["Text"], "high");
+    assert_eq!(desk.scene.find(&b).unwrap().properties["Text"], "high");
+    desk.set_tag("Setpoint".into(), json!(12));
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&a).unwrap().properties["Text"], "low");
+    assert_eq!(desk.scene.find(&a).unwrap().properties["Top"], 15);
+    assert_eq!(desk.scene.find(&b).unwrap().properties["Top"], 19);
+    assert!(
+        desk.scripts.problems.is_empty(),
+        "{:?}",
+        desk.scripts.problems
+    );
+}
+
+#[test]
+fn manual_writes_on_faceplates_only_release_in_the_changed_alias_scope() {
+    let mut desk = demo();
+    let def = desk.doc.definitions.values_mut().next().unwrap();
+    def["screenItems"][0]["dynamics"] = json!({
+        "Left": {"dynamicType":"TagDynamic", "tagDynamic":{"tag":{"name":"Bits"}}}
+    });
+    def["scriptModules"][0]["scripts"][0]["code"] =
+        json!(r#"export function Toggle_OnDown(item) { item.Left = 11; item.Text = "held"; }"#);
+    desk.scripts = Scripts::install(&desk.doc);
+    run(&mut desk);
+    let left = target(&desk, 49., 20.);
+    let right = target(&desk, 351., 20.);
+    press(&mut desk, &left);
+    press(&mut desk, &right);
+    assert_eq!(desk.scene.find(&left).unwrap().properties["Left"], 11);
+    desk.set_tag("LeftBits".into(), json!(7));
+    drain(&mut desk);
+    let props = &desk.scene.find(&left).unwrap().properties;
+    assert_eq!(props["Left"], 7);
+    assert_eq!(props["Text"], "held");
+    assert_eq!(desk.scene.find(&right).unwrap().properties["Left"], 11);
+    assert_eq!(
+        desk.scripts.overlays.properties[&left],
+        json!({"Text":"held"})
+    );
+    assert!(
+        desk.scripts.problems.is_empty(),
+        "{:?}",
+        desk.scripts.problems
+    );
+}
+
+#[test]
+fn manual_writes_wait_for_a_valid_result_and_forget_retired_placements() {
+    let mut desk = demo();
+    desk.doc.screens[3]["root"]["children"][0]["properties"]["Dynamics"] = json!({
+        "Text": {"ObjectType":"HmiTagDynamic", "Tag":"Setpoint",
+           "ValueConverter":{"ConditionType":"Range", "Default":"ready",
+              "Entries":[{"RangeType":"To", "To":20, "Value":9}]}}
+    });
+    controls(
+        &mut desk,
+        r#"export function SwitchDisplay_OnDown(item) { item.Text = "manual"; }"#,
+    );
+    handler(
+        &mut desk,
+        r#"UI.SysFct.ChangeScreen("Details","ControlsWindow");"#,
+    );
+    desk.set_tag("Setpoint".into(), json!(12));
+    run(&mut desk);
+    let id = target(&desk, 110., 406.);
+    press(&mut desk, &id);
+    desk.set_tag("Setpoint".into(), json!(19));
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&id).unwrap().properties["Text"], "manual");
+    desk.set_tag("Setpoint".into(), json!(24));
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&id).unwrap().properties["Text"], "ready");
+    press(&mut desk, &id);
+    assert!(
+        desk.scripts
+            .active
+            .as_ref()
+            .unwrap()
+            .manual_inputs
+            .contains_key(&id)
+    );
+    click(&mut desk, "hold");
+    assert!(
+        !desk
+            .scripts
+            .active
+            .as_ref()
+            .unwrap()
+            .manual_inputs
+            .contains_key(&id)
+    );
+    assert!(!desk.scripts.overlays.properties.contains_key(&id));
+}
+
+#[test]
+fn manual_writes_release_on_newly_revealed_children_before_script_dispatch() {
+    let mut desk = demo();
+    let children = desk.doc.screens[0]["root"]["children"]
+        .as_array_mut()
+        .unwrap();
+    let hint = children
+        .iter_mut()
+        .find(|node| node["id"] == "hint")
+        .unwrap();
+    hint["properties"]["Dynamics"] = json!({
+        "Top":{"ObjectType":"HmiTagDynamic", "Tag":"Setpoint"}
+    });
+    *hint = json!({
+        "id":"group", "name":"Panel", "objectType":"HmiGroup", "kind":"group", "geometry":{},
+        "properties":{"Width":440, "Height":280, "Dynamics":{
+            "Visible":{"ObjectType":"HmiTagDynamic", "Tag":"Pressed"}
+        }},
+        "children":[hint]
+    });
+    handler(
+        &mut desk,
+        r#"
+        if (Tags("Pressed").Read()) Screen.Items("Hint").Top = 42;
+        else Screen.Items("Panel").Visible = false;
+    "#,
+    );
+    desk.set_tag("Setpoint".into(), json!(30));
+    desk.set_tag("Pressed".into(), json!(true));
+    run(&mut desk);
+    let id = Address {
+        id: "hint".into(),
+        ..Address::default()
+    };
+    click(&mut desk, "hold");
+    assert_eq!(desk.scene.find(&id).unwrap().properties["Top"], 42);
+    desk.set_tag("Pressed".into(), json!(false));
+    drain(&mut desk);
+    click(&mut desk, "hold");
+    assert!(desk.scene.find(&id).is_none());
+    desk.set_tag("Setpoint".into(), json!(65));
+    desk.set_tag("Pressed".into(), json!(true));
+    drain(&mut desk);
+    assert_eq!(desk.scene.find(&id).unwrap().properties["Top"], 65);
+    assert!(
+        desk.scripts.problems.is_empty(),
+        "{:?}",
+        desk.scripts.problems
+    );
 }

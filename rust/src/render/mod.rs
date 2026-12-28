@@ -2,6 +2,8 @@
 //! engineering pixels. The desktop scales only the finished frame.
 pub mod controls;
 mod dynamics;
+mod flash;
+pub use flash::FlashPhases;
 mod graphics;
 pub mod io;
 mod labels;
@@ -148,6 +150,7 @@ impl Simulation<'_> {
         hit: &Hit,
         geom: &Geometry,
         definition: &str,
+        pressed: bool,
     ) -> Result<()> {
         let kind = hit.kind.as_str();
         let p = &hit.properties;
@@ -164,7 +167,7 @@ impl Simulation<'_> {
             _ => {}
         }
         let switch = kind == "HmiToggleSwitch";
-        let alternate = switch && controls::toggle_on(p);
+        let alternate = pressed || (switch && controls::toggle_on(p));
         let width = if switch {
             let thumb = h.min(w / 2.);
             let offset = if alternate { thumb } else { 0. };
@@ -191,6 +194,7 @@ impl Simulation<'_> {
             && !p["AlternateGraphic"].is_null()
             && p["AlternateGraphic"] != ""
             && p["AlternateGraphic"] != "(none)"
+            && (!pressed || graphics::available(self.document, definition, &p["AlternateGraphic"]))
         {
             &p["AlternateGraphic"]
         } else {

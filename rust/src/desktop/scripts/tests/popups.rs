@@ -24,7 +24,7 @@ fn closing_restores_the_original_controls_and_module_without_another_load() {
     assert_eq!(value(&desk, "readout", "Text"), "21 accepted");
     assert_eq!(value(&desk, "hint", "Visible"), false);
     click(&mut desk, "toggle-left");
-    assert!(desk.scripts.trace.back().unwrap().ends_with('2'));
+    assert!(desk.scripts.trace.back().unwrap().message.ends_with('2'));
     assert!(
         desk.scripts.problems.is_empty(),
         "{:?}",
@@ -80,6 +80,7 @@ fn invalid_popup_rejects_other_effects_and_duplicate_without_toggle_keeps_state(
             .problems
             .back()
             .unwrap()
+            .message
             .contains("Invalid popup")
     );
     let mut desk = demo();

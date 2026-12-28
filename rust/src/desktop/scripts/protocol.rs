@@ -40,7 +40,7 @@ pub struct Report {
     pub writes: Vec<Write>,
     pub properties: Vec<Property>,
     pub result: Option<Value>,
-    pub trace: Vec<String>,
+    pub trace: Vec<Trace>,
     pub issues: Vec<String>,
     pub navigation: Option<String>,
     pub window: Option<String>,
@@ -52,6 +52,61 @@ pub struct Report {
     pub close: Option<String>,
     pub timers: Vec<Timer>,
     pub raised: Vec<Raised>,
+}
+
+impl Report {
+    pub fn bounded_messages(&self) -> bool {
+        self.trace.len() <= 256
+            && self.issues.len() <= 256
+            && self.trace.iter().all(|t| t.message.len() <= 2048)
+            && self.issues.iter().all(|s| s.len() <= 2048)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Severity {
+    Info,
+    Verbose,
+    Warning,
+    Error,
+    Fatal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "WireTrace", into = "WireTrace")]
+pub struct Trace {
+    pub severity: Severity,
+    pub message: String,
+}
+
+// The redirected-pipe protocol represents ordinary trace messages as
+// strings. Only non-default severities need the extended representation.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum WireTrace {
+    Info(String),
+    Classified { severity: Severity, message: String },
+}
+
+impl From<Trace> for WireTrace {
+    fn from(Trace { severity, message }: Trace) -> Self {
+        match severity {
+            Severity::Info => Self::Info(message),
+            _ => Self::Classified { severity, message },
+        }
+    }
+}
+
+impl From<WireTrace> for Trace {
+    fn from(value: WireTrace) -> Self {
+        match value {
+            WireTrace::Info(message) => Self {
+                severity: Severity::Info,
+                message,
+            },
+            WireTrace::Classified { severity, message } => Self { severity, message },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

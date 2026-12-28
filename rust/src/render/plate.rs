@@ -442,6 +442,7 @@ impl Simulation<'_> {
         scope: &PlateValues,
         key: &str,
         dynamic: &Value,
+        flash: &mut flash::Frame,
     ) -> Option<Value> {
         let read = |name: &str| self.plate_sample(definition, scope, name);
         let tag = &dynamic["tagDynamic"];
@@ -457,10 +458,10 @@ impl Simulation<'_> {
             }
             "ExpressionDynamic" => {
                 if !converter["mappingTable"].is_null() {
-                    return self.expression_table(&converter["mappingTable"], true, &read);
+                    return self.expression_table(&converter["mappingTable"], true, &read, flash);
                 }
                 if converter["expression"].is_null() {
-                    return self.converted(&dynamic["expressionDynamic"], true, None, &read);
+                    return self.converted(&dynamic["expressionDynamic"], true, None, &read, flash);
                 }
                 None
             }
@@ -474,25 +475,24 @@ impl Simulation<'_> {
                 );
                 return self.resource(key, list, &v);
             }
-            "FlashingDynamic" => {
-                let flashing = &dynamic["flashingDynamic"];
-                if !flashing["condition"].is_null()
-                    && !text(&flashing["condition"]).eq_ignore_ascii_case("always")
+            "FlashingDynamic" | "HmiFlashingDynamic" => {
+                let pattern = dynamic.get("flashingDynamic").unwrap_or(dynamic);
+                if !pattern["condition"].is_null()
+                    && !text(&pattern["condition"]).eq_ignore_ascii_case("always")
                 {
                     return None;
                 }
-                return flashing
-                    .get(if self.alternate {
-                        "alternateValue"
-                    } else {
-                        "value"
-                    })
-                    .filter(|v| !v.is_null())
+                return flash
+                    .select(
+                        &pattern["rate"],
+                        &pattern["value"],
+                        &pattern["alternateValue"],
+                    )
                     .cloned();
             }
             _ => return None,
         };
-        self.converted(converter, true, input, &read)
+        self.converted(converter, true, input, &read, flash)
     }
 
     pub fn plate_properties(
@@ -501,6 +501,33 @@ impl Simulation<'_> {
         item: &Value,
         values: &PlateValues,
     ) -> Value {
+        self.plate_properties_at(definition, item, values, FlashPhases::still(self.alternate))
+    }
+
+    pub fn plate_properties_at(
+        &self,
+        definition: &Value,
+        item: &Value,
+        values: &PlateValues,
+        phases: FlashPhases,
+    ) -> Value {
+        self.plate_properties_in_frame(
+            definition,
+            item,
+            values,
+            &mut flash::Frame::new(phases),
+            |_, _| {},
+        )
+    }
+
+    pub(super) fn plate_properties_in_frame(
+        &self,
+        definition: &Value,
+        item: &Value,
+        values: &PlateValues,
+        flash: &mut flash::Frame,
+        mut observe: impl FnMut(&str, Option<&Value>),
+    ) -> Value {
         let mut result = item["properties"].clone();
         if !result.is_object() {
             result = json!({});
@@ -508,7 +535,11 @@ impl Simulation<'_> {
         presentation_parts(item, &mut result);
         let mut process_resolved = true;
         for (key, dynamic) in item["dynamics"].as_object().into_iter().flatten() {
-            if let Some(value) = self.plate_dynamic(definition, values, key, dynamic) {
+            let resolved = self.plate_dynamic(definition, values, key, dynamic, flash);
+            if dynamic["dynamicType"] != "ScriptDynamic" {
+                observe(key, resolved.as_ref());
+            }
+            if let Some(value) = resolved {
                 result[key] = value;
             } else if key == "ProcessValue" {
                 process_resolved = false;

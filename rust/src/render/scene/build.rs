@@ -228,12 +228,14 @@ pub(super) fn build(
     root: &Value,
     overlays: &Overlays,
     preview: Option<&PreviewOptions>,
+    phases: FlashPhases,
 ) -> Result<Scene> {
     let mut builder = Builder {
         sim,
         overlays,
         preview,
         scene: Scene::default(),
+        flash: flash::Frame::new(phases),
         embedded: 0,
         remappings: array(&sim.document.manifest["contents"]["faceplates"])
             .iter()
@@ -273,6 +275,7 @@ pub(super) fn build(
     };
     builder.enter(&surface, None, 0)?;
     let mut scene = builder.scene;
+    scene.flash_rates = builder.flash.rates;
     scene.by_address = (0..scene.items.len()).collect();
     scene
         .by_address
@@ -285,6 +288,7 @@ struct Builder<'a> {
     overlays: &'a Overlays,
     preview: Option<&'a PreviewOptions>,
     scene: Scene,
+    flash: flash::Frame,
     root_path: &'a str,
     remappings: BTreeMap<&'a str, Arc<plate::lists::Remappings>>,
     embedded: usize,
@@ -355,6 +359,81 @@ impl<'a> Builder<'a> {
         (own, visible, presentation)
     }
 
+    fn properties(
+        &mut self,
+        surface: &Surface<'_>,
+        node: &Value,
+        address: &Address,
+    ) -> Result<Value> {
+        // Capture the binding itself, before localization, fallback and
+        // masking. A write to Visible can hide the item from the final scene.
+        let updates = self.overlays.properties.get(address);
+        let mut inputs = BTreeMap::new();
+        let observe = |key: &str, sample: Option<&Value>| {
+            if updates.is_some_and(|writes| writes.get(key).is_some()) {
+                let input = inputs.entry(key.to_owned()).or_default();
+                if let Some(value) = sample {
+                    *input = value.clone();
+                }
+            }
+        };
+        let props = if let Some(values) = &surface.plate {
+            self.sim.plate_properties_in_frame(
+                surface.source,
+                node,
+                values,
+                &mut self.flash,
+                observe,
+            )
+        } else {
+            self.sim.properties_in_frame(
+                surface.source,
+                node,
+                &self.tag_types,
+                &mut self.flash,
+                observe,
+            )
+        };
+        if !inputs.is_empty() {
+            let cost = inputs
+                .iter()
+                .map(|(key, value)| key.len() + size_of(value))
+                .sum::<usize>();
+            self.budget = self
+                .budget
+                .checked_sub(cost + 256)
+                .context("Scene exceeds the memory limit")?;
+            self.scene.binding_inputs.insert(address.clone(), inputs);
+        }
+
+        Ok(props)
+    }
+
+    fn apply_writes(kind: &str, props: &mut Value, updates: Option<&Value>) {
+        if let Some(updates) = updates.and_then(Value::as_object)
+            && let Some(map) = props.as_object_mut()
+        {
+            for (key, update) in updates {
+                // A checkbox override only changes its selection. Keep the
+                // current language's caption and all captured bindings.
+                if kind == "HmiCheckBoxGroup" && key == "SelectionItems" {
+                    if let Some(parts) = map.get_mut(key).and_then(Value::as_object_mut) {
+                        for (choice, state) in update.as_object().into_iter().flatten() {
+                            if let Some(part) = parts.get_mut(choice)
+                                && part["ObjectType"] == "HmiSelectionItemPart"
+                                && state["IsSelected"].is_boolean()
+                            {
+                                part["IsSelected"] = state["IsSelected"].clone();
+                            }
+                        }
+                    }
+                } else {
+                    map.insert(key.clone(), update.clone());
+                }
+            }
+        }
+    }
+
     fn enter(&mut self, surface: &Surface<'_>, parent: Option<usize>, depth: usize) -> Result<()> {
         let root = surface.root();
         let plate = surface.plate.is_some();
@@ -370,12 +449,22 @@ impl<'a> Builder<'a> {
         } else {
             text(&surface.source["name"])
         };
-        let props = &root["properties"];
-        let at_rest = !off(&props["Visible"]) && root["visible"] != false;
         let address = Address {
             route: surface.route.clone(),
             id,
         };
+        let mut props =
+            if root["properties"]["Dynamics"].is_object() || root["dynamics"].is_object() {
+                self.properties(surface, root, &address)?
+            } else {
+                root["properties"].clone()
+            };
+        Self::apply_writes(
+            "HmiScreen",
+            &mut props,
+            self.overlays.properties.get(&address),
+        );
+        let at_rest = !off(&props["Visible"]) && root["visible"] != false;
         let (own_visible, visible, presentation) = self.visibility(root, &address, parent, at_rest);
         let operable = parent.is_none_or(|i| self.scene.items[i].operable)
             && at_rest
@@ -403,7 +492,7 @@ impl<'a> Builder<'a> {
             name: name.into(),
             kind: "HmiScreen".into(),
             field_type: None,
-            properties: props.clone(),
+            properties: props,
             bounds: bounds(viewport.world, 0., 0., viewport.width, viewport.height),
             viewport: viewport.clone(),
             placement: Transform::IDENTITY,
@@ -530,30 +619,25 @@ impl<'a> Builder<'a> {
                 return Ok(());
             }
         }
-        let (id, kind, mut props) = if let Some(values) = &surface.plate {
+        let (id, kind) = if surface.plate.is_some() {
             (
                 surface.layout.ids[i].as_str(),
                 node["type"]
                     .as_str()
                     .unwrap_or_else(|| text(&node["$type"])),
-                self.sim.plate_properties(surface.source, node, values),
             )
         } else {
-            (
-                text(&node["id"]),
-                text(&node["objectType"]),
-                self.sim
-                    .properties_with_types(surface.source, node, &self.tag_types),
-            )
-        };
-        let field_type = if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
-            self.field_type(surface, node, &props)
-        } else {
-            None
+            (text(&node["id"]), text(&node["objectType"]))
         };
         let address = Address {
             route: surface.route.clone(),
             id: id.into(),
+        };
+        let mut props = self.properties(surface, node, &address)?;
+        let field_type = if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {
+            self.field_type(surface, node, &props)
+        } else {
+            None
         };
         if surface.plate.is_some() {
             self.sim.localize_labels(surface.source, &mut props);
@@ -586,28 +670,7 @@ impl<'a> Builder<'a> {
             shape.override_bounds(writes);
             Some(shape)
         });
-        if let Some(updates) = updates.and_then(Value::as_object)
-            && let Some(map) = props.as_object_mut()
-        {
-            for (key, update) in updates {
-                // A checkbox override only changes its selection. Keep the
-                // current language's caption and all captured bindings.
-                if kind == "HmiCheckBoxGroup" && key == "SelectionItems" {
-                    if let Some(parts) = map.get_mut(key).and_then(Value::as_object_mut) {
-                        for (choice, state) in update.as_object().into_iter().flatten() {
-                            if let Some(part) = parts.get_mut(choice)
-                                && part["ObjectType"] == "HmiSelectionItemPart"
-                                && state["IsSelected"].is_boolean()
-                            {
-                                part["IsSelected"] = state["IsSelected"].clone();
-                            }
-                        }
-                    }
-                } else {
-                    map.insert(key.clone(), update.clone());
-                }
-            }
-        }
+        Self::apply_writes(kind, &mut props, updates);
         let at_rest = if self.preview.is_some() {
             // The producer projects inherited visibility onto every
             // descendant. Recover its own default when an ancestor was
