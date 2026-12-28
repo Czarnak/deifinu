@@ -109,7 +109,10 @@ pub(super) fn object_path(scene: &Scene, origin: &Route, path: &str) -> Result<A
             .filter(|h| h.address.route == route && h.name == part);
         let hit = matches.next().context("Object path does not resolve")?;
         ensure!(
-            matches.next().is_none() && scene.find(&hit.address).is_some() && hit.operable,
+            matches.next().is_none()
+                && scene.find(&hit.address).is_some()
+                && hit.operable
+                && hit.interaction_target(),
             "Ambiguous or inoperable object"
         );
         if parts.peek().is_none() {
@@ -261,10 +264,15 @@ impl Session {
                     let mut configured = false;
                     for name in tags {
                         if let Some(tag) = scope::tag_name(b, name) {
-                            self.watched.entry(i).or_default().insert(tag.to_owned());
-                            configured |= self.types.contains_key(tag)
-                                && (inputs.contains_key(tag) || self.ready.contains(tag))
-                                || matches!(tag, "@UserName" | "@CurrentLanguage");
+                            let system = matches!(tag, "@UserName" | "@CurrentLanguage");
+                            if system
+                                || self.types.contains_key(tag)
+                                || b.faceplate.is_none() && self.records.contains(tag)
+                            {
+                                self.watched.entry(i).or_default().insert(tag.to_owned());
+                                configured |=
+                                    system || inputs.contains_key(tag) || self.ready.contains(tag);
+                            }
                         } else if let Some(address) = local_address(doc, b, window, name) {
                             configured |= self
                                 .local_inputs
@@ -476,7 +484,11 @@ impl Desk {
         depth: u16,
     ) -> Result<()> {
         self.sync_windows(session)?;
-        if !self.scene.find(&address).is_some_and(|hit| hit.operable) {
+        if !self
+            .scene
+            .find(&address)
+            .is_some_and(|hit| hit.operable && hit.interaction_target())
+        {
             return Ok(());
         }
         if self.scripts.focused.as_ref() != Some(&address) {

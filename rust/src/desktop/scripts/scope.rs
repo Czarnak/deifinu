@@ -35,7 +35,125 @@ pub(super) use deifinu::render::restricted;
 
 const BOX_FIELDS: [&str; 4] = ["Left", "Top", "Width", "Height"];
 
+// A raw key or a similarly named dynamic is not authority to change a
+// property. Derive capabilities from the captured type once, then check
+// both explicit setters and returned property-script values against them.
+fn supports(kind: &str, key: &str) -> bool {
+    if matches!(kind, "HmiScreen" | "HmiFaceplate" | "HmiLayerPart" | "") {
+        return false;
+    }
+    let caption = matches!(
+        kind,
+        "HmiTextItem" | "HmiTextBox" | "HmiButton" | "HmiSymbolicIOField" | "HmiToggleSwitch"
+    );
+    match key {
+        "Visible" | "Enabled" | "Left" | "Top" | "Width" | "Height" | "RotationAngle"
+        | "Opacity" => true,
+        "BackColor" | "AlternateBackColor" => {
+            caption
+                || matches!(
+                    kind,
+                    "HmiIOField"
+                        | "HmiGraphicView"
+                        | "HmiBar"
+                        | "HmiSlider"
+                        | "HmiCheckBoxGroup"
+                        | "HmiClock"
+                        | "HmiRectangle"
+                        | "HmiCircle"
+                        | "HmiEllipse"
+                        | "HmiPolygon"
+                        | "HmiCircleSegment"
+                        | "HmiEllipseSegment"
+                )
+        }
+        "Text" => caption,
+        "ForeColor" | "Font.Italic" => caption || kind == "HmiIOField",
+        "AlternateText" | "AlternateGraphic" => matches!(kind, "HmiButton" | "HmiToggleSwitch"),
+        "Graphic" => matches!(kind, "HmiGraphicView" | "HmiButton" | "HmiToggleSwitch"),
+        "ProcessValue" => matches!(
+            kind,
+            "HmiIOField" | "HmiSymbolicIOField" | "HmiBar" | "HmiSlider"
+        ),
+        "Screen" => kind == "HmiScreenWindow",
+        "LineColor" | "StartType" | "EndType" => matches!(
+            kind,
+            "HmiLine" | "HmiPolyline" | "HmiCircularArc" | "HmiEllipticalArc"
+        ),
+        "FillDirection" => kind == "HmiBar",
+        _ => false,
+    }
+}
+
+pub(super) fn writable_fields(kind: &str) -> Vec<String> {
+    FIELDS
+        .iter()
+        .copied()
+        .chain(["Font.Italic"])
+        .filter(|key| supports(kind, key))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn screen_kind(node: &Value) -> &str {
+    match text(&node["kind"]) {
+        "screen" => "HmiScreen",
+        "group" => "HmiGroup",
+        "layer" => "HmiLayerPart",
+        _ => text(&node["objectType"]),
+    }
+}
+
+/// A group may only provide a coordinate origin, with no projected box.
+/// Keep the snapshot and replay traversals identical and independent of
+/// transient ancestor visibility or enablement. IDs also key overlays, so
+/// duplicates anywhere (even under protected parents) are unsafe.
+fn screen_items(screen: &Value) -> BTreeMap<&str, &Value> {
+    let mut ids = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    let mut stack = vec![&screen["root"]];
+    while let Some(node) = stack.pop() {
+        let id = text(&node["id"]);
+        if !ids.insert(id) {
+            duplicates.insert(id);
+        }
+        stack.extend(array(&node["children"]));
+    }
+    let mut items = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    stack.push(&screen["root"]);
+    while let Some(node) = stack.pop() {
+        let id = text(&node["id"]);
+        if restricted(node) || duplicates.contains(id) {
+            continue;
+        }
+        let name = text(&node["name"]);
+        let kind = screen_kind(node);
+        if !name.is_empty()
+            && !id.is_empty()
+            && kind != "HmiLayerPart"
+            && (node["properties"].is_object() || node["properties"].is_null())
+            && (node["geometry"].is_object() || matches!(kind, "HmiGroup" | "HmiScreen"))
+        {
+            if names.insert(name) {
+                items.insert(name, node);
+            } else {
+                items.remove(name);
+            }
+        }
+        stack.extend(array(&node["children"]));
+    }
+    items
+}
+
 pub(super) fn normalized_fields(kind: &str, props: &mut Value, updates: Option<&Value>) {
+    if kind == "HmiGroup" && props.is_object() {
+        for (key, n) in BOX_FIELDS.into_iter().zip([0, 0, 1, 1]) {
+            if deifinu::render::typed(props, key).is_null() {
+                props[key] = n.into();
+            }
+        }
+    }
     if let Some(bounds) = deifinu::render::script_bounds(kind, props) {
         for (key, n) in BOX_FIELDS.into_iter().zip(bounds) {
             props[key] = updates
@@ -46,11 +164,19 @@ pub(super) fn normalized_fields(kind: &str, props: &mut Value, updates: Option<&
     }
 }
 
-pub(super) fn fields(p: &Value) -> Value {
+pub(super) fn fields(kind: &str, p: &Value) -> Value {
     let mut result = json!({});
     for &key in FIELDS {
+        // Root handlers receive an item too, with read-only dimensions and flags.
+        if !matches!(key, "Visible" | "Enabled" | "Width" | "Height") && !supports(kind, key) {
+            continue;
+        }
         let v = deifinu::render::typed(p, key);
-        if matches!(key, "StartType" | "EndType") {
+        if matches!(key, "Visible" | "Enabled") {
+            // These are the item's own values. A parent can hide or disable
+            // it without changing either property read by the next script.
+            result[key] = coerce("Bool", v).unwrap_or(Value::Bool(true));
+        } else if matches!(key, "StartType" | "EndType") {
             if let Some(code) = line_end(v) {
                 result[key] = code.into();
             }
@@ -185,43 +311,16 @@ pub(super) fn valid_property(key: &str, v: &Value) -> bool {
     }
 }
 
+mod records;
+pub(super) use records::{Records, TagScope};
+
+#[cfg(test)]
 pub(super) fn tag_types(
     doc: &Document,
     screen: &Value,
 ) -> (BTreeMap<String, String>, BTreeSet<String>) {
-    let mut ready = BTreeSet::new();
-    let scope = device(text(&screen["sourcePath"]), "screens");
-    let mut types = BTreeMap::new();
-    let mut seen = BTreeSet::new();
-    for (path, yaml) in &doc.libraries {
-        let local = scope.is_some() && scope == device(path, "hmi tags");
-        for table in yaml["TagTables"]
-            .as_object()
-            .into_iter()
-            .flat_map(|m| m.values())
-        {
-            for (name, tag) in table["SimpleTags"].as_object().into_iter().flatten() {
-                // The native tag store uses flat names. Never let a duplicate
-                // alias another device, even when only one tag is in scope.
-                if !seen.insert(name) {
-                    types.remove(name);
-                    continue;
-                }
-                if local
-                    && !name.starts_with('@')
-                    && (tag["Authorization"].is_null() || tag["Authorization"] == "None")
-                    && tag["ReadOnly"] != true
-                    && !text(&tag["ReadOnly"]).eq_ignore_ascii_case("true")
-                {
-                    if !tag["StartValue"].is_null() || !tag["InitialValue"].is_null() {
-                        ready.insert(name.clone());
-                    }
-                    types.insert(name.clone(), text(&tag["DataType"]).to_owned());
-                }
-            }
-        }
-    }
-    (types, ready)
+    let tags = TagScope::read(doc, screen).unwrap();
+    (tags.types, tags.ready)
 }
 
 pub(super) fn tag_name<'a>(binding: &'a Binding, local: &'a str) -> Option<&'a str> {
@@ -297,63 +396,48 @@ pub(super) fn snapshot_at(
         plate::snapshot(desk, binding, window, &local, &mut call)?;
         return Ok(call);
     }
-    let mut duplicate = BTreeSet::new();
-    let mut add = |name: String, props: &Value| -> Result<()> {
-        charge(&mut budget, &name, &Value::Null)?;
-        let fields = fields(props);
-        for (key, v) in fields.as_object().unwrap() {
+    let items = screen_items(screen);
+    ensure!(
+        items
+            .get(call.item.as_str())
+            .is_some_and(|node| node["id"] == binding.item),
+        "Missing or ambiguous script object {}",
+        call.item
+    );
+    for (name, node) in items {
+        let kind = screen_kind(node);
+        let mut properties = sim.properties_with_types_at(screen, node, types, desk.flash_phases());
+        let host = Address {
+            route: window.clone(),
+            id: text(&node["id"]).to_owned(),
+        };
+        let updates = desk.scripts.overlays.properties.get(&host);
+        normalized_fields(kind, &mut properties, updates);
+        // Render and read script overlays after display localization.
+        // A literal caption can itself start with "TextLibrary.".
+        if let Some(changes) = updates.and_then(Value::as_object)
+            && let Some(map) = properties.as_object_mut()
+        {
+            map.extend(changes.clone());
+        }
+        let values = fields(kind, &properties);
+        let writable = writable_fields(kind);
+        charge(&mut budget, name, &Value::Null)?;
+        for (key, v) in values.as_object().unwrap() {
             charge(&mut budget, key, v)?;
         }
-        if !duplicate.contains(&name) && call.items.insert(name.clone(), fields).is_some() {
-            call.items.remove(&name);
-            duplicate.insert(name);
-        }
-        Ok(())
-    };
-    {
-        let mut stack = vec![&screen["root"]];
-        let mut owner_in_scope = false;
-        while let Some(node) = stack.pop() {
-            if restricted(node) {
-                continue;
-            }
-            if node["geometry"].is_object() || node["kind"] == "screen" {
-                owner_in_scope |= node["id"] == binding.item;
-                let mut properties =
-                    sim.properties_with_types_at(screen, node, types, desk.flash_phases());
-                let host = Address {
-                    route: window.clone(),
-                    id: text(&node["id"]).to_owned(),
-                };
-                let updates = desk.scripts.overlays.properties.get(&host);
-                normalized_fields(text(&node["objectType"]), &mut properties, updates);
-                // Render and read script overlays after display localization.
-                // A literal caption can itself start with "TextLibrary.".
-                if let Some(changes) = updates.and_then(Value::as_object)
-                    && let Some(map) = properties.as_object_mut()
-                {
-                    map.extend(changes.clone());
-                }
-                add(text(&node["name"]).to_owned(), &properties)?;
-            }
-            stack.extend(array(&node["children"]));
-        }
-        ensure!(
-            owner_in_scope,
-            "Script owner is outside the simulator snapshot"
-        );
-        call.tags = local;
+        budget = budget
+            .checked_sub(name.len() + 32 * writable.len())
+            .context("Simulator snapshot exceeds 8 MiB")?;
+        call.items.insert(name.to_owned(), values);
+        call.writable.insert(name.to_owned(), writable);
     }
+    call.tags = local;
     for name in call.tags.keys() {
         if let Some(kind) = tag_name(binding, name).and_then(|n| types.get(n)) {
             call.types.insert(name.clone(), kind.clone());
         }
     }
-    ensure!(
-        call.items.contains_key(&call.item),
-        "Missing or ambiguous script object {}",
-        call.item
-    );
     Ok(call)
 }
 
@@ -418,6 +502,15 @@ pub(super) fn validate_at(
             .tags
             .get(&w.name)
             .context("Tag outside the simulator snapshot")?;
+        ensure!(
+            !original.is_null()
+                && !original.is_object()
+                && !original.is_array()
+                && !w.value.is_null()
+                && !w.value.is_object()
+                && !w.value.is_array(),
+            "Tag writes require a scalar leaf"
+        );
         if let Some((relative, key, kind, initial)) = plate::local(&desk.doc, binding, &w.name) {
             let mut route = window.clone();
             route.extend(relative);
@@ -508,7 +601,11 @@ pub(super) fn validate_at(
     let mut updates = vec![];
     for mut w in std::mem::take(&mut report.properties) {
         ensure!(
-            pending.items.contains(&w.item) && valid_property(&w.property, &w.value),
+            pending
+                .writable
+                .get(&w.item)
+                .is_some_and(|keys| keys.contains(&w.property))
+                && valid_property(&w.property, &w.value),
             "Invalid item write to {}.{}",
             w.item,
             w.property
@@ -565,42 +662,46 @@ pub(super) fn apply_properties(
     window: &Route,
     overlays: &mut BTreeMap<Address, Value>,
 ) {
-    // Name checks alone cannot prove an overlay belongs to a unique
-    // item ID. Count all nodes, including inaccessible subtrees.
-    let mut duplicates = BTreeSet::new();
-    if !writes.is_empty() {
-        let mut ids = BTreeSet::new();
-        let mut pending = vec![&screen["root"]];
-        while let Some(node) = pending.pop() {
-            let id = text(&node["id"]);
-            if !ids.insert(id) {
-                duplicates.insert(id.to_owned());
-            }
-            pending.extend(array(&node["children"]));
-        }
+    if writes.is_empty() {
+        return;
     }
-    let mut by_item: BTreeMap<String, Values> = BTreeMap::new();
+    let items = screen_items(screen);
+    let mut by_id: BTreeMap<String, Values> = BTreeMap::new();
     for w in writes {
-        by_item
-            .entry(w.item)
-            .or_default()
-            .insert(w.property, w.value);
+        if let Some(node) = items.get(w.item.as_str())
+            && supports(screen_kind(node), &w.property)
+            && valid_property(&w.property, &w.value)
+        {
+            by_id
+                .entry(text(&node["id"]).to_owned())
+                .or_default()
+                .insert(w.property, w.value);
+        }
     }
     fn walk(
         node: &mut Value,
         writes: &BTreeMap<String, Values>,
         window: &Route,
         overlays: &mut BTreeMap<Address, Value>,
-        duplicates: &BTreeSet<String>,
+        inherited_hidden: bool,
     ) {
-        // Match the exact traversal used for the snapshot. A protected
-        // subtree or layer may contain the same name as an admitted item.
         if restricted(node) {
             return;
         }
-        if (node["geometry"].is_object() || node["kind"] == "screen")
-            && let Some(props) = writes.get(text(&node["name"]))
-        {
+        // Projection records inherited hidden state on descendants. When
+        // revealing an exported hidden group, keep only a child's own flag.
+        if inherited_hidden && node["visible"] == false {
+            node["visible"] = coerce(
+                "Bool",
+                deifinu::render::typed(&node["properties"], "Visible"),
+            )
+            .unwrap_or(Value::Bool(true));
+        }
+        let mut reveal = inherited_hidden;
+        if let Some(props) = writes.get(text(&node["id"])) {
+            reveal |= screen_kind(node) == "HmiGroup"
+                && node["visible"] == false
+                && props.get("Visible") == Some(&Value::Bool(true));
             let derived = props.keys().any(|k| BOX_FIELDS.contains(&k.as_str()))
                 && deifinu::render::script_bounds(text(&node["objectType"]), &node["properties"])
                     .is_some();
@@ -622,14 +723,12 @@ pub(super) fn apply_properties(
                     // Keep original bindings, points and radii. Apply the
                     // write after evaluating each placement's current inputs.
                     let id = text(&node["id"]);
-                    if !id.is_empty() && !duplicates.contains(id) {
-                        overlays
-                            .entry(Address {
-                                route: window.clone(),
-                                id: id.to_owned(),
-                            })
-                            .or_insert_with(|| json!({}))[key] = value.clone();
-                    }
+                    overlays
+                        .entry(Address {
+                            route: window.clone(),
+                            id: id.to_owned(),
+                        })
+                        .or_insert_with(|| json!({}))[key] = value.clone();
                     continue;
                 }
                 if key == "Visible" {
@@ -647,10 +746,10 @@ pub(super) fn apply_properties(
             }
         }
         for child in node["children"].as_array_mut().into_iter().flatten() {
-            walk(child, writes, window, overlays, duplicates);
+            walk(child, writes, window, overlays, reveal);
         }
     }
-    walk(&mut screen["root"], &by_item, window, overlays, &duplicates);
+    walk(&mut screen["root"], &by_id, window, overlays, false);
     deifinu::projection::refresh_bounds(screen);
 }
 
@@ -763,7 +862,10 @@ fn line_markers_require_a_known_integer_or_named_end() {
             json!(code.to_string()),
         ] {
             assert!(valid_property("StartType", &value));
-            assert_eq!(fields(&json!({"EndType":value}))["EndType"], code);
+            assert_eq!(
+                fields("HmiLine", &json!({"EndType":value}))["EndType"],
+                code
+            );
         }
     }
     for value in [
@@ -776,7 +878,7 @@ fn line_markers_require_a_known_integer_or_named_end() {
     ] {
         assert!(!valid_property("EndType", &value));
         assert!(
-            fields(&json!({"StartType":value}))
+            fields("HmiLine", &json!({"StartType":value}))
                 .get("StartType")
                 .is_none()
         );

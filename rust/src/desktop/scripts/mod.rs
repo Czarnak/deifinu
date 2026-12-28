@@ -52,6 +52,9 @@ pub(super) struct Scripts {
     problems_filter: diagnostics::Filter,
     popup: Option<(usize, Popup)>,
     parents: Vec<popups::Parent>,
+    nonmodal: bool,
+    schedule: popups::Schedule,
+    backdrops: Option<popups::BackdropState>,
     navigation: popups::Batch,
     popup_sequence: u64,
     pressed: Option<ui::Press>,
@@ -96,6 +99,7 @@ struct Session {
     timers: BTreeMap<(usize, u32), Scheduled>,
     prefer_timer: bool,
     types: BTreeMap<String, String>,
+    records: scope::Records,
 }
 
 #[derive(Clone)]
@@ -125,7 +129,7 @@ struct Pending {
     context: usize,
     request: Request,
     tags: Values,
-    items: BTreeSet<String>,
+    writable: protocol::Writable,
     changed: BTreeSet<String>,
 }
 
@@ -187,6 +191,17 @@ impl Session {
     }
 
     fn changed(&mut self, name: &str, depth: u16, except: Option<usize>) -> Result<()> {
+        self.notify_tag(name, depth, except)?;
+        let mut next = self.records.parent(name).map(str::to_owned);
+        while let Some(parent) = next {
+            self.ready.insert(parent.clone());
+            self.notify_tag(&parent, depth, except)?;
+            next = self.records.parent(&parent).map(str::to_owned);
+        }
+        Ok(())
+    }
+
+    fn notify_tag(&mut self, name: &str, depth: u16, except: Option<usize>) -> Result<()> {
         if let Some(pending) = self.pending.as_mut() {
             pending.changed.insert(name.into());
         }
@@ -202,7 +217,7 @@ impl Session {
         Ok(())
     }
 
-    fn timers(&mut self, p: &Pending, timers: Vec<protocol::Timer>) -> Result<()> {
+    fn timers(&mut self, p: &Pending, timers: Vec<protocol::Timer>, reserved: usize) -> Result<()> {
         if timers.is_empty() {
             return Ok(());
         }
@@ -225,7 +240,7 @@ impl Session {
             }
         }
         ensure!(
-            next.len() <= 256
+            reserved + next.len() <= 256
                 && next
                     .keys()
                     .filter(|(context, _)| *context == p.context)
@@ -286,7 +301,19 @@ impl Session {
         let Some(s) = doc.screens.get(screen) else {
             return Ok(());
         };
-        (self.types, self.ready) = scope::tag_types(doc, s);
+        let tags = scope::TagScope::read(doc, s)?;
+        self.types = tags.types;
+        self.ready = tags.ready;
+        self.records = tags.records;
+        // A declared leaf start value does not configure its parent. A
+        // supplied scenario or operator value does.
+        for key in inputs.keys() {
+            let mut cursor = key.as_str();
+            while let Some(parent) = self.records.parent(cursor) {
+                self.ready.insert(parent.to_owned());
+                cursor = parent;
+            }
+        }
         for (route, values) in locals {
             self.local_inputs
                 .insert(route.clone(), values.keys().cloned().collect());
@@ -344,6 +371,7 @@ impl Session {
             slot.insert(self.next_context);
             self.next_context += 1;
         }
+        self.records.expose(&mut call);
         call.context = self.contexts[&key];
         call.timer = r.timer;
         call.args = r.args.clone();
@@ -364,7 +392,7 @@ impl Session {
             context: call.context,
             request: r,
             tags: call.tags.clone(),
-            items: call.items.keys().cloned().collect(),
+            writable: call.writable.clone(),
             changed: BTreeSet::new(),
         });
         self.worker.as_ref().unwrap().start(call)
@@ -399,10 +427,13 @@ impl Desk {
         if self.scripts.active.take().is_some() || self.scripts.operator.manual {
             self.status = "Inspect".into();
         }
-        if let Some(parent) = self.scripts.parents.first() {
+        if let Some(parent) = self.scripts.root_surface() {
             self.switch_screen(parent.target());
-            self.scripts.parents.clear();
         }
+        self.scripts.parents.clear();
+        self.scripts.backdrops = None;
+        self.scripts.nonmodal = false;
+        self.scripts.schedule = Default::default();
         self.scripts.navigation = Default::default();
         self.scripts.operator.manual = false;
         self.scripts.review = false;
@@ -442,6 +473,8 @@ impl Desk {
             current.digest == self.scripts.catalog.digest,
             "Scripts or bindings changed during review"
         );
+        let nonmodal = self.scripts.nonmodal;
+        let background = nonmodal && self.scripts.schedule.enabled;
         self.stop_scripts();
         let mut session = Session::default();
         session.mount(
@@ -454,6 +487,8 @@ impl Desk {
         )?;
         self.sync_windows(&mut session)?;
         self.scripts.active = Some(session);
+        self.scripts.nonmodal = nonmodal;
+        self.scripts.schedule.enabled = background;
         self.status = "Run · Offline simulation".into();
         Ok(())
     }
@@ -484,7 +519,9 @@ impl Desk {
 
     pub(super) fn tag_changed(&mut self, name: &str) {
         if let Some(s) = &mut self.scripts.active
-            && let Err(e) = s.changed(name, 0, None)
+            && let Err(e) = s
+                .changed(name, 0, None)
+                .and_then(|_| self.scripts.notify_background(name, 0))
         {
             self.script_failure(e);
         }
@@ -528,7 +565,22 @@ impl Desk {
         let slot = &session.instances[&index];
         let b = &self.scripts.catalog.bindings[slot.index];
         let window = slot.window.clone();
+        if self.scripts.schedule.servicing {
+            ensure!(
+                report.navigation.is_empty()
+                    && report.focus.is_none()
+                    && report.language.is_none()
+                    && !report.login
+                    && !report.logoff
+                    && !report.properties.iter().any(|p| p.property == "Screen"),
+                "Background scripts cannot navigate, change focus, language or login"
+            );
+        }
         let effects = scope::validate_at(self, &p, b, &session.types, &mut report, &window)?;
+        ensure!(
+            !self.scripts.schedule.servicing || effects.navigation.is_empty(),
+            "Background scripts cannot change screen windows"
+        );
         if session.leaving.is_some() {
             ensure!(
                 effects.navigation.is_empty()
@@ -559,10 +611,14 @@ impl Desk {
             }
         }
         ensure!(
-            session.queue.len() + receivers.len() <= MAX_PENDING,
+            self.scripts.reserved_calls() + session.queue.len() + receivers.len() <= MAX_PENDING,
             "Too many pending faceplate events"
         );
-        session.timers(&p, std::mem::take(&mut report.timers))?;
+        session.timers(
+            &p,
+            std::mem::take(&mut report.timers),
+            self.scripts.reserved_timers(),
+        )?;
         for (receiver, args) in receivers {
             session.enqueue(receiver, depth + 1, args, None)?;
         }
@@ -619,6 +675,7 @@ impl Desk {
                 // Script writes are transient and never become scenario inputs.
                 self.record_tag(name.clone(), value, &source);
                 session.changed(&name, depth, except)?;
+                self.scripts.notify_background(&name, depth)?;
             }
         }
         for (address, value) in effects.locals {
@@ -653,12 +710,14 @@ impl Desk {
             self.language = lang;
             self.invalidate();
             session.changed("@CurrentLanguage", depth, except)?;
+            self.scripts.notify_background("@CurrentLanguage", depth)?;
         }
         if report.logoff {
             self.scripts.explicit_user = true;
             self.scripts.user.clear();
             self.scripts.roles.clear();
             session.changed("@UserName", depth, except)?;
+            self.scripts.notify_background("@UserName", depth)?;
         }
         if report.login {
             self.scripts.login = Some(Default::default());
@@ -673,7 +732,9 @@ impl Desk {
     }
 
     fn step(&mut self, s: &mut Session, ctx: &egui::Context) -> Result<()> {
-        if s.leaving.is_none() {
+        let background = self.scripts.schedule.servicing;
+        let completed = self.scripts.schedule.enabled && s.pending.is_some();
+        if s.leaving.is_none() && !(background && s.pending.is_some()) {
             self.sync_windows(s)?;
         }
         if let Some(pending) = s.pending.as_ref() {
@@ -686,6 +747,20 @@ impl Desk {
                     return Ok(());
                 }
                 Ok(Some(report)) => {
+                    if background {
+                        ensure!(
+                            !pending.changed.contains("@UserName"),
+                            "Simulated user changed before the background script returned"
+                        );
+                        self.sync_windows(s)?;
+                        ensure!(
+                            s.instances
+                                .get(&index)
+                                .is_some_and(|slot| slot.live(&self.scene))
+                                && !s.disabled.contains(&index),
+                            "Retired background script target"
+                        );
+                    }
                     let pending = s.pending.take().unwrap();
                     if s.instances.contains_key(&index) {
                         self.replay(s, pending, report)
@@ -746,6 +821,12 @@ impl Desk {
             return Ok(());
         }
         self.sync_windows(s)?;
+        // After one call, yield the execution slot for the next eligible
+        // surface. Keep navigation and unload handlers serialized.
+        if completed && self.scripts.navigation.is_empty() && !self.scripts.parents.is_empty() {
+            ctx.request_repaint();
+            return Ok(());
+        }
         let navigating = !self.scripts.navigation.is_empty();
         if navigating {
             // Complete startup handlers before opening the next sibling.
@@ -811,7 +892,7 @@ impl Desk {
 
     pub(super) fn run_scripts(&mut self, ctx: &egui::Context) {
         if let Some(mut session) = self.scripts.active.take() {
-            match self.step(&mut session, ctx) {
+            match self.schedule_scripts(&mut session, ctx) {
                 Ok(()) => self.scripts.active = Some(session),
                 Err(e) => self.script_failure(e),
             }
@@ -871,8 +952,14 @@ impl Scripts {
 
 impl Desk {
     pub(super) fn choose_screen(&mut self, index: usize) {
+        if self.scripts.schedule.pending() {
+            self.stop_scripts();
+            self.switch_screen(index);
+            return;
+        }
         self.scripts.popup = None;
         self.scripts.parents.clear();
+        self.scripts.backdrops = None;
         self.scripts.navigation = Default::default();
         if let Some(mut session) = self.scripts.active.take() {
             let next = Transition {

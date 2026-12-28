@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 pub type Values = BTreeMap<String, Value>;
+pub type Writable = BTreeMap<String, Vec<String>>;
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,7 +25,13 @@ pub struct Call {
     pub timer: Option<u32>,
     pub property: bool,
     pub items: Values,
+    /// Per-item property capabilities for this invocation only.
+    #[serde(default)]
+    pub writable: Writable,
     pub tags: Values,
+    /// Names of declared child tags, never copies of mutable parent values.
+    #[serde(default)]
+    pub records: BTreeMap<String, BTreeMap<String, String>>,
     pub types: BTreeMap<String, String>,
     /// Arguments following the item, for events.
     pub args: Vec<Value>,

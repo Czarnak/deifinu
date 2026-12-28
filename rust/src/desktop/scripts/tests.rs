@@ -1,3 +1,4 @@
+mod groups;
 mod input_events;
 mod popups;
 mod windows;
@@ -230,7 +231,7 @@ fn validate_the_whole_report_before_replay_and_drop_only_stale_tags() {
             ("Setpoint".into(), json!(4)),
             ("Pressed".into(), json!(false)),
         ]),
-        items: BTreeSet::from(["Hold".into()]),
+        writable: BTreeMap::from([("Hold".into(), scope::writable_fields("HmiButton"))]),
         changed: BTreeSet::new(),
     };
     let report = Report {

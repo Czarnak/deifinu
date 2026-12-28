@@ -565,6 +565,7 @@ impl Desk {
         let extent = self.scripts.stack_size(texture.size_vec2());
         let header = self.scripts.popup_header();
         let mut close = false;
+        let mut activate = None;
         let scale = self.zoom.unwrap_or_else(|| {
             let ratio = (viewport - vec2(26., 26. + header)) / extent;
             ratio.x.min(ratio.y).clamp(0.01, 2.)
@@ -586,13 +587,13 @@ impl Desk {
         let editing = self.editing();
         egui::ScrollArea::both()
             .auto_shrink(false)
-            .id_salt(("canvas", self.screen))
+            .id_salt(("canvas", self.screen, self.scripts.canvas_owner()))
             .show(ui, |ui| {
                 let (area, _) = ui.allocate_exact_size(
                     viewport.max(extent * scale + vec2(12., 12. + header)),
                     egui::Sense::hover(),
                 );
-                let (frame, dismiss) = self.scripts.draw_popups(ui, area, size, scale);
+                let (frame, dismiss, mut layer) = self.scripts.draw_popups(ui, area, size, scale);
                 close = dismiss;
                 ui.painter().rect_filled(
                     frame.translate(vec2(0., 3.)).expand(3.),
@@ -605,6 +606,17 @@ impl Desk {
                         .fit_to_exact_size(size)
                         .sense(sense),
                 );
+                self.scripts
+                    .overlay_popups(ui, area, frame, scale, &mut layer);
+                if layer.covered {
+                    activate = layer.activate;
+                    // Release an existing drag, but never start a second
+                    // gesture on a control behind an inactive surface.
+                    if self.scripts.has_capture() {
+                        interaction = Some((response, frame, None));
+                    }
+                    return;
+                }
                 let bounds = |[x, y, w, h]: [f64; 4]| {
                     egui::Rect::from_min_size(
                         frame.min + vec2(x as f32, y as f32) * scale,
@@ -638,6 +650,11 @@ impl Desk {
             });
         if close {
             self.close_popup();
+            return Ok(());
+        }
+        if let Some(path) = activate {
+            self.activate_surface(&path);
+            ui.ctx().request_repaint();
             return Ok(());
         }
         if let Some((response, frame, target)) = interaction {

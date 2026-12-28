@@ -59,9 +59,21 @@
     issue("Tag " + name + " is unavailable.");
     return false;
   }
+  // Build detached mutable values from the *current* scalar cache. Never
+  // hand a caller the descriptor or an object held by the simulator.
+  function record(name, depth = 0, budget = { left: 256 }) {
+    if (depth > 12 || --budget.left < 0 || !hasOwn(input.tags, name)) fail("invalid tag record");
+    if (!hasOwn(input.records, name)) return scalar(input.tags[name]);
+    const value = create(null);
+    for (const [member, child] of Object.entries(input.records[name])) {
+      value[member] = record(child, depth + 1, budget);
+    }
+    return value;
+  }
   function read(name, latest = false) {
     if (!available(name)) return undefined;
     append(report.reads, name);
+    if (hasOwn(input.records, name)) return record(name);
     if (latest && hasOwn(pending, name)) return pending[name];
     const raw = input.tags[name];
     return convert(typeOf(name), raw) ?? raw;
@@ -113,6 +125,10 @@
   }
   function write(name, value, wait, system = true) {
     if (!available(name)) return 1;
+    if (hasOwn(input.records, name)) {
+      issue("Write a scalar member of " + name + ".");
+      return 2;
+    }
     const previous = hasOwn(pending, name) ? pending[name] : input.tags[name];
     value = convert(typeOf(name), value);
     if (value === undefined || name.startsWith("@")) {
@@ -253,15 +269,13 @@
   function triggerData() {
     const samples = new Map();
     for (const [Name, sample] of Object.entries(input.samples)) {
-      const { Value, HasChanged } = sample;
+      const { HasChanged } = sample;
+      const Value = hasOwn(input.records, Name) ? record(Name) : sample.Value;
       samples.set(Name, freeze({ Name, Value, HasChanged,
         QualityCode: Value == null ? 0 : 0xc0, TimeStamp: Value == null ? 0 : new Date() }));
     }
     return freeze(collection(samples));
   }
-  const fields = ["Visible", "Enabled", "Text", "ProcessValue", "ForeColor", "BackColor",
-    "AlternateBackColor", "AlternateText", "Left", "Top", "Width", "Height", "RotationAngle",
-    "Opacity", "Graphic", "AlternateGraphic", "Screen", "LineColor", "StartType", "EndType", "FillDirection"];
   // Read-after-write must observe the same numeric code as the next
   // invocation, even if a script assigned a qualified enum name.
   function lineEnd(value) {
@@ -284,12 +298,16 @@
       get(_, key) {
         if (key === "Name") return name();
         const values = hasOwn(input.items, name()) && input.items[name()];
-        if (!values || !fields.includes(key) || !hasOwn(values, key)) fail("Item." + String(key));
+        if (!values || !hasOwn(values, key)) fail("Item." + String(key));
         return values[key];
       },
       set(_, property, value) {
         const item = name();
-        if (!hasOwn(input.items, item) || !fields.includes(property)) fail("Item." + String(property));
+        // Retained item proxies must use the current invocation's permissions.
+        if (property === "Font.Italic" || !hasOwn(input.items, item) ||
+            !hasOwn(input.writable, item) || !input.writable[item].includes(property)) {
+          fail("Item." + String(property));
+        }
         value = scalar(value);
         if (property === "StartType" || property === "EndType") value = lineEnd(value);
         append(report.properties, { item, property, value });

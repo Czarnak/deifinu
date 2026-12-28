@@ -229,18 +229,26 @@ pub(super) fn snapshot(
             .context("Faceplate snapshot exceeds 8 MiB")?;
         Ok(())
     };
-    let mut add = |name: String, fields: Value| -> Result<()> {
+    let mut add = |name: String, kind: &str, props: &Value| -> Result<()> {
+        let fields = scope::fields(kind, props);
         charge(&name, &fields)?;
-        if !duplicates.contains(&name) && call.items.insert(name.clone(), fields).is_some() {
-            call.items.remove(&name);
-            duplicates.insert(name);
+        let writable = scope::writable_fields(kind);
+        charge(&name, &serde_json::to_value(&writable)?)?;
+        if !duplicates.contains(&name) {
+            if call.items.insert(name.clone(), fields).is_some() {
+                call.items.remove(&name);
+                call.writable.remove(&name);
+                duplicates.insert(name);
+            } else {
+                call.writable.insert(name, writable);
+            }
         }
         Ok(())
     };
     if fp.root() {
         let mut props = def["faceplate"]["properties"].clone();
         sim.localize_labels(&Value::Null, &mut props);
-        add(fp.name.clone(), scope::fields(&props))?;
+        add(fp.name.clone(), "HmiFaceplate", &props)?;
     }
     let mut found = fp.root();
     for (name, id, item) in items(def) {
@@ -257,7 +265,7 @@ pub(super) fn snapshot(
         {
             map.extend(updates.clone());
         }
-        add(name, scope::fields(&props))?;
+        add(name, text(&item["type"]), &props)?;
     }
     ensure!(
         found && call.items.contains_key(&fp.name),
@@ -437,6 +445,54 @@ mod tests {
         assert_eq!(live.properties[&sibling]["Width"], 8);
         assert_eq!(live.properties[&other]["Width"], 8);
         assert!(!desk.tags.contains_key("Private"));
+    }
+
+    #[test]
+    fn nested_compiled_group_overrides_are_local_and_use_own_flags() {
+        use super::super::{
+            Scripts, placements,
+            tests::{demo, drain, run},
+        };
+        let mut desk = demo();
+        desk.doc = nested();
+        let child = desk.doc.definitions.get_mut(CHILD).unwrap();
+        child["screenItems"].as_array_mut().unwrap().push(json!({
+            "elementId":99,"type":"HmiGroup","properties":{
+                "Name":"Commands","ContainedItems":{"item":[8]}
+            }
+        }));
+        child["scriptModules"][0]["scripts"][0]["code"] = json!(
+            r#"
+            export function Send() {
+                const group = Screen.Items("Commands");
+                if (!Screen.Items("Stop").Visible) throw "inherited hidden state";
+                group.Enabled = !group.Enabled;
+                group.Visible = !group.Visible;
+            }
+        "#
+        );
+        desk.scripts = Scripts::install(&desk.doc);
+        run(&mut desk);
+        let source = send(&desk.scripts.catalog, "toggle-left", "5").address(&vec![]);
+        let mut stop = source.clone();
+        stop.id = "8".into();
+        let mut sibling = send(&desk.scripts.catalog, "toggle-left", "7").address(&vec![]);
+        sibling.id = "8".into();
+        assert!(placements::object_path(&desk.scene, &source.route, "Commands").is_err());
+        assert!(desk.scene.find(&stop).unwrap().operable);
+        desk.fire_at(&source, "Down", vec![]);
+        drain(&mut desk);
+        assert!(desk.scene.find(&stop).is_none());
+        assert!(desk.scene.find(&sibling).unwrap().operable);
+        desk.fire_at(&source, "Down", vec![]);
+        drain(&mut desk);
+        assert!(
+            desk.scripts.problems.is_empty(),
+            "{:?}",
+            desk.scripts.problems
+        );
+        assert!(desk.scene.find(&stop).unwrap().operable);
+        assert!(desk.scene.find(&sibling).unwrap().operable);
     }
 
     #[test]

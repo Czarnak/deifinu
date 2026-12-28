@@ -26,6 +26,10 @@ pub struct Inventory {
     pub tables: Vec<Table>,
     pub start: Values,
     pub ambiguous: BTreeSet<String>,
+    /// Explicit initial values, distinct from simulator defaults.
+    pub configured: BTreeSet<String>,
+    /// Incomplete or inconsistent declarations must not grant script access.
+    pub unsupported: BTreeSet<String>,
     pub limited: bool,
     budget: usize,
 }
@@ -67,18 +71,57 @@ fn member_path(parent: &str, kind: &str, member: &str) -> String {
     format!("{parent}.{name}")
 }
 
+fn unset(v: &Value) -> bool {
+    v.is_null()
+        || v == false
+        || v == 0
+        || v == "0"
+        || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false"))
+}
+
 fn allowed(row: &Value) -> bool {
     ["Authorization", "authorization"]
         .iter()
         .all(|k| row[*k].is_null() || row[*k] == "None")
-        && ["ReadOnly", "readOnly"].iter().all(|k| {
-            let v = &row[*k];
-            v.is_null()
-                || v == false
-                || v == 0
-                || v == "0"
-                || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false"))
-        })
+        && ["ReadOnly", "readOnly"].iter().all(|k| unset(&row[*k]))
+}
+
+// Browsing a captured tag table is more permissive than granting a script
+// access. Require explicit, compatible scalar or container declarations.
+fn declared(row: &Value, has_children: bool) -> bool {
+    let kind = row["DataType"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let base = kind.strip_prefix("chromdatatype_").unwrap_or(&kind);
+    let shape = if base.ends_with("array") {
+        if !has_children {
+            return false;
+        }
+        "HmiArrayTag"
+    } else {
+        if ["IsArray", "isArray"].iter().any(|key| !unset(&row[*key])) {
+            return false;
+        }
+        if matches!(base, "struct" | "structref" | "structure" | "refstruct")
+            || (row["DataType"].is_null()
+                && (row["ObjectType"] == "HmiStructureTag"
+                    || row["StructureType"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())))
+        {
+            if !has_children {
+                return false;
+            }
+            "HmiStructureTag"
+        } else {
+            if has_children || base.is_empty() {
+                return false;
+            }
+            "HmiSimpleTag"
+        }
+    };
+    row["ObjectType"].is_null() || row["ObjectType"] == shape
 }
 
 impl Inventory {
@@ -105,6 +148,18 @@ impl Inventory {
                         if let Some(tag) =
                             inventory.read_tag(key, key, value, allowed(table), 0, &mut seen)
                         {
+                            let shape = match group {
+                                "StructureTags" => "HmiStructureTag",
+                                "ArrayTags" => "HmiArrayTag",
+                                _ => "HmiSimpleTag",
+                            };
+                            if !value["ObjectType"].is_null() && value["ObjectType"] != shape
+                                || (group == "SimpleTags") != tag.children.is_empty()
+                                || (group == "ArrayTags")
+                                    != tag.kind.to_ascii_lowercase().ends_with("array")
+                            {
+                                inventory.unsupported.insert(key.clone());
+                            }
                             tags.push(tag);
                         }
                     }
@@ -146,7 +201,12 @@ impl Inventory {
         depth: usize,
         seen: &mut BTreeSet<String>,
     ) -> Option<Tag> {
-        let fields = row.as_object()?;
+        let Some(fields) = row.as_object() else {
+            if self.reserve(path.len() + 96) {
+                self.unsupported.insert(path.to_owned());
+            }
+            return None;
+        };
         let kind = row["DataType"]
             .as_str()
             .or_else(|| row["StructureType"].as_str())
@@ -154,11 +214,15 @@ impl Inventory {
         if depth > 40
             || path.len() > 4096
             || kind.len() > 4096
-            || !self.reserve(path.len() + name.len() + kind.len() + 128)
+            || !self.reserve(path.len() * 2 + name.len() + kind.len() + 160)
         {
             self.limited = true;
             return None;
         }
+        if !row["InitialValue"].is_null() || !row["StartValue"].is_null() {
+            self.configured.insert(path.to_owned());
+        }
+        let mut invalid = !row["Members"].is_null() && !row["Members"].is_object();
         let mut members = row["Members"]
             .as_object()
             .into_iter()
@@ -167,7 +231,7 @@ impl Inventory {
             .collect::<BTreeMap<_, _>>();
         for (key, v) in fields {
             if let Some(member) = key.strip_prefix('.').filter(|s| !s.is_empty()) {
-                members.insert(member, v);
+                invalid |= members.insert(member, v).is_some();
             }
         }
         let writable = editable && allowed(row) && !path.starts_with('@') && !path.is_empty();
@@ -192,8 +256,13 @@ impl Inventory {
                 let child = member_path(path, kind, key);
                 if let Some(tag) = self.read_tag(key, &child, v, writable, depth + 1, seen) {
                     children.push(tag)
+                } else {
+                    invalid = true;
                 }
             }
+        }
+        if invalid || !declared(row, !children.is_empty()) {
+            self.unsupported.insert(path.to_owned());
         }
         let base = kind.to_ascii_lowercase();
         let kind = if matches!(
