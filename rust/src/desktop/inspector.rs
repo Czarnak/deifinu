@@ -105,7 +105,7 @@ fn show_properties(ui: &mut egui::Ui, props: &Value) {
             });
         } else {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(MUTED, key);
+                ui.colored_label(muted(ui), key);
                 ui.monospace(display(value));
             });
         }
@@ -115,6 +115,12 @@ fn show_properties(ui: &mut egui::Ui, props: &Value) {
 impl Desk {
     pub fn navigator(&mut self, ui: &mut egui::Ui) {
         section(ui, "Screens");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.view.screen_filter)
+                .desired_width(f32::INFINITY)
+                .hint_text("Filter screens or paths"),
+        );
+        let screen_query = self.view.screen_filter.trim().to_lowercase();
         let mut next = None;
         let mut names = BTreeMap::new();
         for screen in &self.doc.screens {
@@ -127,6 +133,14 @@ impl Desk {
                 ui.spacing_mut().item_spacing.y = 2.;
                 for (i, s) in self.doc.screens.iter().enumerate() {
                     let name = text(&s["name"]);
+                    if !screen_query.is_empty()
+                        && !name.to_lowercase().contains(&screen_query)
+                        && !text(&s["sourcePath"])
+                            .to_lowercase()
+                            .contains(&screen_query)
+                    {
+                        continue;
+                    }
                     let label = if names[name] > 1 {
                         text(&s["sourcePath"])
                     } else {
@@ -159,9 +173,12 @@ impl Desk {
         );
         let query = self.query.to_lowercase();
         if !self.show_tags {
-            if let Some(screen) = self.doc.screens.get(self.screen)
-                && let Some(address) = tree::show(ui, self, screen, &query)
-            {
+            if let Some(screen) = self.doc.screens.get(self.screen) {
+                let (selection, visibility) = tree::show(ui, self, screen, &query);
+                if let Some((address, visible)) = visibility {
+                    self.set_visibility(address, visible);
+                }
+                let Some(address) = selection else { return };
                 if self.editing() {
                     self.arrange_click(Some(address), ui.input(|i| i.modifiers.shift));
                 } else {

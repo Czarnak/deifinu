@@ -89,9 +89,9 @@ impl Desk {
             .selectable_label(
                 s.panel == Some(Panel::Problems),
                 Text::new(format!("Problems  {count}")).color(if count > 0 {
-                    Color::from_rgb(169, 61, 23)
+                    ui.visuals().error_fg_color
                 } else {
-                    NAVY
+                    ui.visuals().text_color()
                 }),
             )
             .clicked()
@@ -257,7 +257,7 @@ impl Desk {
                     .max_height(height)
                     .show(ui, |ui| {
                         for message in &catalog.problems {
-                            ui.colored_label(Color::from_rgb(169, 61, 23), message);
+                            ui.colored_label(ui.visuals().error_fg_color, message);
                         }
                         if catalog.bindings.is_empty() {
                             ui.label("There are no runnable bindings in this project.");

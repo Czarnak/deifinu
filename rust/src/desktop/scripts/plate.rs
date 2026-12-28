@@ -13,7 +13,7 @@ use deifinu::bundle::{Document, array};
 pub(super) use deifinu::render::plate_scalar_type as scalar_type;
 use deifinu::render::{
     Address, Route, Simulation, blocked_plate_items, child_definition, plate_alias,
-    plate_restricted, plate_start, plate_values,
+    plate_restricted, plate_start, plate_values, text,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -248,6 +248,7 @@ pub(super) fn snapshot(
             route: route.clone(),
             id,
         };
+        scope::normalized_fields(text(&item["type"]), &mut props, None);
         if let Some(updates) = overlays.properties.get(&address).and_then(Value::as_object)
             && let Some(map) = props.as_object_mut()
         {

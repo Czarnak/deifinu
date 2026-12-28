@@ -1,6 +1,8 @@
 //! An evaluated scene is one immutable set of draw and interaction coordinates.
 //! Routes distinguish placements, including repeated uses of the same screen.
 mod build;
+mod issues;
+mod preview;
 pub use build::{blocked_plate_items, plate_restricted, restricted};
 #[cfg(test)]
 mod tests;
@@ -32,6 +34,17 @@ pub struct Overlays {
     pub locals: BTreeMap<Route, BTreeMap<String, Value>>,
 }
 
+/// Presentation choices for one root screen. They never write the source,
+/// change a simulator tag or grant access to a hidden item.
+#[derive(Clone, Debug, Default)]
+pub struct PreviewOptions {
+    pub editor: bool,
+    pub visibility: BTreeMap<Address, bool>,
+    pub show_hidden: bool,
+    pub stretch_embeds: bool,
+    pub highlight_fallbacks: bool,
+}
+
 #[derive(Default, Debug)]
 pub struct Scene {
     pub items: Vec<Hit>,
@@ -51,6 +64,11 @@ pub struct Hit {
     pub properties: Value,
     pub bounds: [f64; 4],
     pub operable: bool,
+    /// Visibility after layer, group and embedding gates.
+    pub visible: bool,
+    /// This object's visibility before applying its ancestors.
+    pub own_visible: bool,
+    presentation: preview::Presentation,
     pub field_type: Option<String>,
     viewport: Arc<Viewport>,
     placement: Transform,
@@ -130,11 +148,18 @@ impl Hit {
 
     fn contains(&self, x: f64, y: f64) -> bool {
         let Some(g) = &self.shape else { return false };
-        if !matches!(self.role, Role::Paint | Role::Embed) || !self.viewport.contains(x, y) {
+        if (!self.visible && !self.outlined())
+            || !matches!(self.role, Role::Paint | Role::Embed)
+            || !self.viewport.contains(x, y)
+        {
             return false;
         }
         let (x, y) = self.local(x, y);
         let (x, y) = self.placement.inverse(x, y);
+        if self.outlined() || self.presentation.placeholder.is_some() {
+            return (g.x..g.x + g.width.max(1.)).contains(&x)
+                && (g.y..g.y + g.height.max(1.)).contains(&y);
+        }
         let open = matches!(
             self.kind.as_str(),
             "HmiLine" | "HmiPolyline" | "HmiCircularArc" | "HmiEllipticalArc"
@@ -300,9 +325,37 @@ pub fn child_definition<'a>(doc: &'a Document, parent_path: &str, item: &Value) 
     .then_some(path)
 }
 
+// A point or radius shape's Left, Top, Width and Height are derived
+// values. Keep script access in the same coordinate system as painting.
+fn normalized_shape(kind: &str, properties: &Value) -> Option<Geometry> {
+    match kind {
+        "HmiLine" | "HmiPolyline" | "HmiPolygon" | "HmiCircle" | "HmiEllipse"
+        | "HmiCircularArc" | "HmiEllipticalArc" | "HmiCircleSegment" | "HmiEllipseSegment" => {
+            Transform::IDENTITY.place(properties, kind).1
+        }
+        _ => None,
+    }
+}
+
+/// Return local bounds only for shapes whose coordinates are derived.
+pub fn script_bounds(kind: &str, properties: &Value) -> Option<[f64; 4]> {
+    normalized_shape(kind, properties).map(|g| [g.x, g.y, g.width, g.height])
+}
+
 impl Simulation<'_> {
     pub fn scene(&self, root: &Value, overlays: &Overlays) -> Result<Scene> {
-        build::build(self, root, overlays)
+        build::build(self, root, overlays, None)
+    }
+
+    /// Retain hidden rows for inspection and apply per-placement choices.
+    /// The simulator uses scene() without these viewer-only changes.
+    pub fn preview(
+        &self,
+        root: &Value,
+        overlays: &Overlays,
+        options: &PreviewOptions,
+    ) -> Result<Scene> {
+        build::build(self, root, overlays, Some(options))
     }
     pub fn render_with(&self, root: &Value, overlays: &Overlays) -> Result<Pixmap> {
         self.render_scene(&self.scene(root, overlays)?)
@@ -311,22 +364,36 @@ impl Simulation<'_> {
 
 impl Scene {
     pub(super) fn draw(&self, sim: &Simulation<'_>, canvas: &mut Canvas) -> Result<()> {
-        let mut close: Vec<(usize, &str)> = Vec::new();
+        enum End<'a> {
+            Opacity,
+            Viewport,
+            Decoration(&'a Hit),
+        }
+        let mut close: Vec<(usize, End)> = Vec::new();
         for (index, hit) in self.items.iter().enumerate() {
             canvas.consume()?;
             let frame = &hit.viewport;
-            let [a, b, ..] = frame.world.matrix();
-            canvas.scale = a.hypot(b);
+            let [a, b, c, d, ..] = frame.world.matrix();
+            // Largest singular value bounds pattern allocations under
+            // arbitrary rotations nested in nonuniform stretches.
+            canvas.scale = ((a + d).hypot(b - c) + (a - d).hypot(b + c)) * 0.5;
             let root = matches!(hit.role, Role::Screen | Role::Plate);
+            let opacity = match number(&hit.properties["Opacity"]) {
+                Some(0.) => hit.presentation.opacity.or(Some(0.)),
+                n => n,
+            };
             if !root
+                && hit.visible
                 && !sim.wireframe
-                && let Some(opacity) =
-                    number(&hit.properties["Opacity"]).filter(|n| (0.0..1.).contains(n))
+                && let Some(opacity) = opacity.filter(|n| (0.0..1.).contains(n))
             {
                 // Apply opacity once to the complete surface. Per-child
                 // alpha would make overlapping siblings appear darker.
                 write!(canvas.svg, "<g opacity='{opacity}'>")?;
-                close.push((hit.subtree_end, "</g>"));
+                close.push((hit.subtree_end, End::Opacity));
+            }
+            if !root && (hit.outlined() || hit.presentation.marker) {
+                close.push((hit.subtree_end, End::Decoration(hit)));
             }
             if root {
                 let (w, h) = (frame.width, frame.height);
@@ -336,16 +403,19 @@ impl Scene {
                         canvas.svg,
                         "<g transform='matrix({a} {b} {c} {d} {e} {f})'><svg width='{w}' height='{h}' overflow='hidden'>"
                     )?;
-                    close.push((hit.subtree_end, "</svg></g>"));
+                    close.push((hit.subtree_end, End::Viewport));
                 }
-                let props = &hit.properties;
-                let fill = if hit.role == Role::Screen {
-                    style::background(canvas, props, 0xffc0c0c0, 0xffebebeb)?
-                } else {
-                    style::background(canvas, props, 0, 0xffd1d5db)?
-                };
-                write!(canvas.svg, "<rect width='{w}' height='{h}' {fill}/>")?;
-            } else if hit.role == Role::Paint
+                if hit.visible || index == 0 {
+                    let props = &hit.properties;
+                    let fill = if hit.role == Role::Screen {
+                        style::background(canvas, props, 0xffc0c0c0, 0xffebebeb)?
+                    } else {
+                        style::background(canvas, props, 0, 0xffd1d5db)?
+                    };
+                    write!(canvas.svg, "<rect width='{w}' height='{h}' {fill}/>")?;
+                }
+            } else if hit.visible
+                && hit.role == Role::Paint
                 && let Some(shape) = &hit.shape
             {
                 canvas.begin_shape(hit.placement, shape)?;
@@ -356,11 +426,21 @@ impl Scene {
                     .map(|s| s.target_path.as_str())
                     .filter(|p| sim.document.definitions.contains_key(*p))
                     .unwrap_or_default();
-                sim.shape(canvas, hit, shape, path)?;
+                if let Some(issue) = hit.presentation.placeholder
+                    && !sim.wireframe
+                {
+                    issues::draw(&mut canvas.svg, issue, hit, shape)?;
+                } else {
+                    sim.shape(canvas, hit, shape, path)?;
+                }
                 canvas.svg.push_str("</g>");
             }
             while let Some((_, end)) = close.pop_if(|(end, _)| *end == index + 1) {
-                canvas.svg.push_str(end);
+                match end {
+                    End::Opacity => canvas.svg.push_str("</g>"),
+                    End::Viewport => canvas.svg.push_str("</svg></g>"),
+                    End::Decoration(item) => item.decoration(canvas)?,
+                }
             }
         }
         Ok(())

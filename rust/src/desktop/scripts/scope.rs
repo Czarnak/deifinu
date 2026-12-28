@@ -33,6 +33,19 @@ const FIELDS: &[&str] = &[
 
 pub(super) use deifinu::render::restricted;
 
+const BOX_FIELDS: [&str; 4] = ["Left", "Top", "Width", "Height"];
+
+pub(super) fn normalized_fields(kind: &str, props: &mut Value, updates: Option<&Value>) {
+    if let Some(bounds) = deifinu::render::script_bounds(kind, props) {
+        for (key, n) in BOX_FIELDS.into_iter().zip(bounds) {
+            props[key] = updates
+                .and_then(|m| m.get(key))
+                .cloned()
+                .unwrap_or_else(|| json!(n));
+        }
+    }
+}
+
 pub(super) fn fields(p: &Value) -> Value {
     let mut result = json!({});
     for &key in FIELDS {
@@ -276,20 +289,16 @@ pub(super) fn snapshot_at(
             if node["geometry"].is_object() || node["kind"] == "screen" {
                 owner_in_scope |= node["id"] == binding.item;
                 let mut properties = sim.properties_with_types(screen, node, types);
-                if node["objectType"] == "HmiScreenWindow" {
-                    let host = Address {
-                        route: window.clone(),
-                        id: text(&node["id"]).to_owned(),
-                    };
-                    if let Some(reference) = desk
-                        .scripts
-                        .overlays
-                        .properties
-                        .get(&host)
-                        .and_then(|v| v.get("Screen"))
-                    {
-                        properties["Screen"] = reference.clone();
-                    }
+                let host = Address {
+                    route: window.clone(),
+                    id: text(&node["id"]).to_owned(),
+                };
+                let updates = desk.scripts.overlays.properties.get(&host);
+                normalized_fields(text(&node["objectType"]), &mut properties, updates);
+                if node["objectType"] == "HmiScreenWindow"
+                    && let Some(reference) = updates.and_then(|v| v.get("Screen"))
+                {
+                    properties["Screen"] = reference.clone();
                 }
                 add(text(&node["name"]).to_owned(), &properties)?;
             }
@@ -603,7 +612,29 @@ pub(super) fn validate_at(
     })
 }
 
-pub(super) fn apply_properties(screen: &mut Value, writes: Vec<Property>) {
+pub(super) fn apply_properties(
+    screen: &mut Value,
+    writes: Vec<Property>,
+    window: &Route,
+    overlays: &mut BTreeMap<Address, Value>,
+) {
+    // Name checks alone cannot prove a geometry overlay belongs to a
+    // unique item ID. Count all nodes, including inaccessible subtrees.
+    let mut duplicates = BTreeSet::new();
+    if writes
+        .iter()
+        .any(|w| BOX_FIELDS.contains(&w.property.as_str()))
+    {
+        let mut ids = BTreeSet::new();
+        let mut pending = vec![&screen["root"]];
+        while let Some(node) = pending.pop() {
+            let id = text(&node["id"]);
+            if !ids.insert(id) {
+                duplicates.insert(id.to_owned());
+            }
+            pending.extend(array(&node["children"]));
+        }
+    }
     let mut by_item: BTreeMap<String, Values> = BTreeMap::new();
     for w in writes {
         by_item
@@ -611,7 +642,13 @@ pub(super) fn apply_properties(screen: &mut Value, writes: Vec<Property>) {
             .or_default()
             .insert(w.property, w.value);
     }
-    fn walk(node: &mut Value, writes: &BTreeMap<String, Values>) {
+    fn walk(
+        node: &mut Value,
+        writes: &BTreeMap<String, Values>,
+        window: &Route,
+        overlays: &mut BTreeMap<Address, Value>,
+        duplicates: &BTreeSet<String>,
+    ) {
         // Match the exact traversal used for the snapshot. A protected
         // subtree or layer may contain the same name as an admitted item.
         if restricted(node) {
@@ -620,7 +657,24 @@ pub(super) fn apply_properties(screen: &mut Value, writes: Vec<Property>) {
         if (node["geometry"].is_object() || node["kind"] == "screen")
             && let Some(props) = writes.get(text(&node["name"]))
         {
+            let derived = props.keys().any(|k| BOX_FIELDS.contains(&k.as_str()))
+                && deifinu::render::script_bounds(text(&node["objectType"]), &node["properties"])
+                    .is_some();
             for (key, value) in props {
+                if derived && BOX_FIELDS.contains(&key.as_str()) {
+                    // Preserve authored points and radii on the transient
+                    // screen. Reapply the normalized box after tag evaluation.
+                    let id = text(&node["id"]);
+                    if !id.is_empty() && !duplicates.contains(id) {
+                        overlays
+                            .entry(Address {
+                                route: window.clone(),
+                                id: id.to_owned(),
+                            })
+                            .or_insert_with(|| json!({}))[key] = value.clone();
+                    }
+                    continue;
+                }
                 if key == "Visible" {
                     node["visible"] = value.clone();
                 }
@@ -638,9 +692,58 @@ pub(super) fn apply_properties(screen: &mut Value, writes: Vec<Property>) {
             }
         }
         for child in node["children"].as_array_mut().into_iter().flatten() {
-            walk(child, writes);
+            walk(child, writes, window, overlays, duplicates);
         }
     }
-    walk(&mut screen["root"], &by_item);
+    walk(&mut screen["root"], &by_item, window, overlays, &duplicates);
     deifinu::projection::refresh_bounds(screen);
+}
+
+#[test]
+fn shape_box_writes_stay_on_the_calling_placement_and_keep_original_points() {
+    let source = json!({"root":{"id":"root","children":[
+        {"id":"p","name":"Triangle","objectType":"HmiPolygon","geometry":{},
+         "properties":{"Left":10,"Top":10,"Points":[[10,20],[30,20],[10,40]]}}
+    ]}});
+    let mut screen = source.clone();
+    let route = vec![deifinu::render::Step {
+        item_id: "operator".into(),
+        target_path: "Screen".into(),
+    }];
+    let address = Address {
+        route: route.clone(),
+        id: "p".into(),
+    };
+    let write = |key: &str, n: i32| Property {
+        item: "Triangle".into(),
+        property: key.into(),
+        value: json!(n),
+    };
+    let mut overlays = BTreeMap::new();
+    apply_properties(
+        &mut screen,
+        vec![write("Left", 80), write("Width", 90)],
+        &route,
+        &mut overlays,
+    );
+    let p = &screen["root"]["children"][0]["properties"];
+    assert_eq!(p, &source["root"]["children"][0]["properties"]);
+    assert_eq!(overlays.len(), 1);
+    let mut snapshot = p.clone();
+    normalized_fields("HmiPolygon", &mut snapshot, overlays.get(&address));
+    assert_eq!(snapshot["Left"], 80);
+    assert_eq!(snapshot["Width"], 90);
+    assert_eq!(snapshot["Top"].as_f64(), Some(30.));
+    let mut sibling = p.clone();
+    normalized_fields("HmiPolygon", &mut sibling, None);
+    assert_eq!(sibling["Left"].as_f64(), Some(20.));
+    assert_eq!(sibling["Width"].as_f64(), Some(20.));
+    screen["root"]["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"p","name":"Hidden","properties":{"Authorization":"Protected"}
+        }));
+    apply_properties(&mut screen, vec![write("Left", 11)], &route, &mut overlays);
+    assert_eq!(overlays[&address]["Left"], 80);
 }

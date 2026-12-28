@@ -330,7 +330,9 @@ impl Session {
 
 impl Desk {
     pub(super) fn sync_windows(&mut self, s: &mut Session) -> Result<()> {
-        self.refresh_scene()?;
+        // The script session is taken out of Desk while stepping and
+        // mounting, so operating() alone cannot distinguish this call.
+        self.refresh_scene_for(false)?;
         if s.scene_revision == Some(self.scene_revision) {
             return Ok(());
         }
@@ -414,7 +416,7 @@ impl Desk {
                 .entry(window.clone())
                 .or_insert_with(|| self.doc.screens[screen].clone())
         };
-        scope::apply_properties(view, writes);
+        scope::apply_properties(view, writes, window, &mut self.scripts.overlays.properties);
         self.invalidate();
     }
 

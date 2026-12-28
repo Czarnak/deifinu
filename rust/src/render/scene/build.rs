@@ -49,22 +49,31 @@ fn size_of(v: &Value) -> usize {
 
 fn bounds(map: Transform, x: f64, y: f64, w: f64, h: f64) -> [f64; 4] {
     let (a, b) = map.map(x + w / 2., y + h / 2.);
-    let [cos, sin, ..] = map.matrix();
-    let width = w * cos.abs() + h * sin.abs();
-    let height = h * cos.abs() + w * sin.abs();
+    let [xx, yx, xy, yy, ..] = map.matrix();
+    let width = w * xx.abs() + h * xy.abs();
+    let height = w * yx.abs() + h * yy.abs();
     [a - width / 2., b - height / 2., width, height]
 }
 
 impl Viewport {
-    fn fit(parent: &Hit, width: f64, height: f64, vertical: f64) -> Option<Self> {
+    fn fit(parent: &Hit, width: f64, height: f64, vertical: f64, stretch: bool) -> Option<Self> {
         let shape = parent.shape.as_ref()?;
-        let scale = (shape.width / width).min(shape.height / height);
+        let horizontal_scale = shape.width / width;
+        let vertical_scale = shape.height / height;
+        let scale = horizontal_scale.min(vertical_scale);
         if !(scale > 0. && scale.is_finite() && width > 0. && height > 0.) {
             return None;
         }
-        let x = shape.x + (shape.width - width * scale) / 2.;
-        let y = shape.y + (shape.height - height * scale) * vertical;
-        let local = parent.placement.translate(x, y).scale(scale);
+        let local = if stretch {
+            parent
+                .placement
+                .translate(shape.x, shape.y)
+                .scale(horizontal_scale, vertical_scale)
+        } else {
+            let x = shape.x + (shape.width - width * scale) / 2.;
+            let y = shape.y + (shape.height - height * scale) * vertical;
+            parent.placement.translate(x, y).scale(scale, scale)
+        };
         let world = parent.viewport.world.compose(local);
         world.matrix().iter().all(|n| n.abs() <= 1e6).then(|| Self {
             local,
@@ -214,10 +223,16 @@ impl Surface<'_> {
     }
 }
 
-pub(super) fn build(sim: &Simulation<'_>, root: &Value, overlays: &Overlays) -> Result<Scene> {
+pub(super) fn build(
+    sim: &Simulation<'_>,
+    root: &Value,
+    overlays: &Overlays,
+    preview: Option<&PreviewOptions>,
+) -> Result<Scene> {
     let mut builder = Builder {
         sim,
         overlays,
+        preview,
         scene: Scene::default(),
         embedded: 0,
         remappings: array(&sim.document.manifest["contents"]["faceplates"])
@@ -268,6 +283,7 @@ pub(super) fn build(sim: &Simulation<'_>, root: &Value, overlays: &Overlays) -> 
 struct Builder<'a> {
     sim: &'a Simulation<'a>,
     overlays: &'a Overlays,
+    preview: Option<&'a PreviewOptions>,
     scene: Scene,
     root_path: &'a str,
     remappings: BTreeMap<&'a str, Arc<plate::lists::Remappings>>,
@@ -307,6 +323,38 @@ impl<'a> Builder<'a> {
         Ok(index)
     }
 
+    fn visibility(
+        &self,
+        node: &Value,
+        address: &Address,
+        parent: Option<usize>,
+        at_rest: bool,
+    ) -> (bool, bool, preview::Presentation) {
+        let mut presentation = preview::Presentation {
+            projected_visible: node["visible"] != false,
+            ..Default::default()
+        };
+        let Some(options) = self.preview else {
+            return (at_rest, at_rest || self.sim.wireframe, presentation);
+        };
+        let parent = parent.map(|i| &self.scene.items[i]);
+        let updates = self.overlays.properties.get(address);
+        let scripted = updates.is_some_and(|p| p.get("Visible").is_some());
+        let choice = options.visibility.get(address).copied();
+        let own = choice.unwrap_or(at_rest || (options.editor && !scripted));
+        let visible = own && parent.is_none_or(|p| p.visible);
+        presentation.hidden_by_override =
+            choice == Some(false) || parent.is_some_and(|p| p.presentation.hidden_by_override);
+        presentation.outline =
+            !visible && !presentation.hidden_by_override && options.show_hidden && !options.editor;
+        if options.editor && updates.is_none_or(|p| p.get("Opacity").is_none()) {
+            // Only a binding can turn a nonzero captured opacity into
+            // zero at this point. Preserve authored and script zeroes.
+            presentation.opacity = Some(number(&node["properties"]["Opacity"]).unwrap_or(1.));
+        }
+        (own, visible, presentation)
+    }
+
     fn enter(&mut self, surface: &Surface<'_>, parent: Option<usize>, depth: usize) -> Result<()> {
         let root = surface.root();
         let plate = surface.plate.is_some();
@@ -323,12 +371,18 @@ impl<'a> Builder<'a> {
             text(&surface.source["name"])
         };
         let props = &root["properties"];
-        let visible = !off(&props["Visible"]) && root["visible"] != false;
+        let at_rest = !off(&props["Visible"]) && root["visible"] != false;
+        let address = Address {
+            route: surface.route.clone(),
+            id,
+        };
+        let (own_visible, visible, presentation) = self.visibility(root, &address, parent, at_rest);
         let operable = parent.is_none_or(|i| self.scene.items[i].operable)
+            && at_rest
             && visible
             && !off(&props["Enabled"])
             && !restricted(root)
-            && !surface.layout.duplicates.contains(&id);
+            && !surface.layout.duplicates.contains(&address.id);
         if let Some(i) = parent
             && !operable
         {
@@ -345,10 +399,7 @@ impl<'a> Builder<'a> {
         let viewport = &surface.viewport;
         let i = self.push(Hit {
             parent: parent.map(|i| self.scene.items[i].address.clone()),
-            address: Address {
-                route: surface.route.clone(),
-                id,
-            },
+            address,
             name: name.into(),
             kind: "HmiScreen".into(),
             field_type: None,
@@ -360,8 +411,11 @@ impl<'a> Builder<'a> {
             role: if plate { Role::Plate } else { Role::Screen },
             subtree_end: 0,
             operable,
+            visible,
+            own_visible,
+            presentation,
         })?;
-        if visible || self.sim.wireframe {
+        if visible || self.preview.is_some() {
             self.children(surface, i, None, Transform::IDENTITY, depth)?;
         }
         self.scene.items[i].subtree_end = self.scene.items.len();
@@ -507,11 +561,32 @@ impl<'a> Builder<'a> {
                 props["Dynamics"] = node["dynamics"].clone();
             }
         }
-        if let Some(updates) = self
-            .overlays
-            .properties
-            .get(&address)
-            .and_then(Value::as_object)
+        // A VCI screen omits the PC Runtime default (12 o'clock), while
+        // compiled faceplate arcs start at 3 o'clock. Hit testing uses the
+        // same starting point as the SVG arc and its tangent markers.
+        if surface.plate.is_none()
+            && matches!(
+                kind,
+                "HmiCircularArc" | "HmiEllipticalArc" | "HmiCircleSegment" | "HmiEllipseSegment"
+            )
+            && props.is_object()
+            && number(&props["StartAngle"]).is_none()
+        {
+            props["StartAngle"] = 270.into();
+        }
+        let updates = self.overlays.properties.get(&address);
+        let normalized = updates.and_then(|writes| {
+            if !["Left", "Top", "Width", "Height"]
+                .iter()
+                .any(|key| writes.get(key).is_some())
+            {
+                return None;
+            }
+            let mut shape = normalized_shape(kind, &props)?;
+            shape.override_bounds(writes);
+            Some(shape)
+        });
+        if let Some(updates) = updates.and_then(Value::as_object)
             && let Some(map) = props.as_object_mut()
         {
             for (key, update) in updates {
@@ -533,17 +608,28 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        let visible = !off(&props["Visible"])
-            && (node["visible"] != false
-                || !props["Dynamics"]["Visible"].is_null()
-                || props["Visible"] == true);
-        if !visible && !self.sim.wireframe {
+        let at_rest = if self.preview.is_some() {
+            // The producer projects inherited visibility onto every
+            // descendant. Recover its own default when an ancestor was
+            // hidden, so revealing the ancestor also reveals its contents.
+            let inherited = !self.scene.items[parent].presentation.projected_visible;
+            controls::flag(&props["Visible"], node["visible"] != false || inherited)
+        } else {
+            !off(&props["Visible"])
+                && (node["visible"] != false
+                    || !props["Dynamics"]["Visible"].is_null()
+                    || props["Visible"] == true)
+        };
+        let (own_visible, visible, mut presentation) =
+            self.visibility(node, &address, Some(parent), at_rest);
+        if !visible && self.preview.is_none() {
             return Ok(());
         }
         let layer = node["kind"] == "layer";
         let group = node["kind"] == "group" || kind == "HmiGroup";
         let operable = self.scene.items[parent].operable
             && visible
+            && at_rest
             && !off(&props["Enabled"])
             && !restricted(node)
             && (surface.plate.is_none() || element_id(&node["elementId"]).is_some())
@@ -554,21 +640,10 @@ impl<'a> Builder<'a> {
             .or_else(|| props["Name"].as_str())
             .unwrap_or(id)
             .to_owned();
-        // A VCI screen omits the PC Runtime default (12 o'clock), while
-        // compiled faceplate arcs start at 3 o'clock. Hit testing uses the
-        // same starting point as the SVG arc and its tangent markers.
-        if surface.plate.is_none()
-            && matches!(
-                kind,
-                "HmiCircularArc" | "HmiEllipticalArc" | "HmiCircleSegment" | "HmiEllipseSegment"
-            )
-            && props.is_object()
-            && number(&props["StartAngle"]).is_none()
-        {
-            props["StartAngle"] = 270.into();
-        }
         let (placed, local) = if layer {
             (origin, None)
+        } else if let Some(shape) = normalized {
+            (origin.rotate(&props, &shape), Some(shape))
         } else {
             origin.place(&props, kind)
         };
@@ -577,11 +652,45 @@ impl<'a> Builder<'a> {
         } else {
             placed.child_origin(&props)
         };
+        presentation.marker = self.preview.is_some_and(|o| o.highlight_fallbacks)
+            && (visible || presentation.outline)
+            && !layer
+            && preview::fallback(kind, &props, surface.plate.is_some(), local.is_none());
         let (placement, shape) = if local.is_some() {
             (placed, local)
         } else {
             (Transform::IDENTITY, Geometry::projected(&node["geometry"]))
         };
+        // A path with missing points may still have a captured box.
+        // Use it for a visible warning only, never for script activation.
+        let missing_points = matches!(kind, "HmiPolygon" | "HmiPolyline")
+            && shape
+                .as_ref()
+                .and_then(|g| g.points.as_ref())
+                .is_none_or(|p| p.len() < if kind == "HmiPolygon" { 3 } else { 2 });
+        let (placement, shape) = if missing_points && shape.is_none() && !self.sim.wireframe {
+            origin.place(&props, "HmiRectangle")
+        } else {
+            (placement, shape)
+        };
+        if !layer && !group && !self.sim.wireframe {
+            let definition = if surface.plate.is_some() {
+                surface.path()
+            } else {
+                ""
+            };
+            presentation.placeholder = issues::inspect(
+                self.sim.document,
+                kind,
+                &props,
+                definition,
+                (shape.is_some(), missing_points),
+                |reason| {
+                    let item = format!("{:.128} ({:.128})", name, kind);
+                    self.problem(reason, &item)
+                },
+            );
+        }
         let world = surface.viewport.world.compose(placement);
         let rect = shape
             .as_ref()
@@ -599,7 +708,10 @@ impl<'a> Builder<'a> {
             properties: props,
             field_type,
             bounds: rect,
-            operable,
+            operable: operable && !missing_points,
+            visible,
+            own_visible,
+            presentation,
             viewport: surface.viewport.clone(),
             placement,
             shape,
@@ -640,6 +752,12 @@ impl<'a> Builder<'a> {
         let resolved = self.embedded_surface(surface, node, parent);
         let Some(child) = resolved else {
             let name = parent.name.clone();
+            self.scene.items[index].presentation.placeholder =
+                Some(if parent.kind == "HmiScreenWindow" {
+                    "Screen unavailable"
+                } else {
+                    "Faceplate unavailable"
+                });
             self.problem("Unavailable, ambiguous or recursive embedded target", &name);
             self.scene.items[index].operable = false;
             return Ok(());
@@ -727,7 +845,7 @@ impl<'a> Builder<'a> {
                 self.sim.tags,
                 self.overlays.locals.get(&route),
                 previous,
-                false,
+                Some((self.sim, surface.source)),
             )?;
             values.remappings = self.remappings.get(path).cloned();
             let p = &def["faceplate"]["properties"];
@@ -741,7 +859,8 @@ impl<'a> Builder<'a> {
                 Layout::compiled(def),
             )
         };
-        let viewport = Arc::new(Viewport::fit(parent, width, height, vertical)?);
+        let stretch = self.preview.is_some_and(|options| options.stretch_embeds);
+        let viewport = Arc::new(Viewport::fit(parent, width, height, vertical, stretch)?);
         Some(Surface {
             source,
             index,

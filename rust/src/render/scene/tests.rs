@@ -307,15 +307,15 @@ fn alias_defaults_never_fall_back_to_a_private_or_unrelated_device_value() {
         ("DeviceFlag".into(), json!(false)),
         ("Other".into(), json!(true)),
     ]);
-    let values = plate::scope(&def, &Value::Null, &upstream, None, None, true).unwrap();
+    let values = plate::scope(&def, &Value::Null, &upstream, None, None, None).unwrap();
     assert_eq!(values.properties["Run"], false);
     assert_eq!(values.tags["Alias"], false);
     assert_eq!(values.tags["Private"], "18446744073709551615");
     let explicit = json!({"properties":{"CustomProperties":{"Run":{"Tag":"Other"}}}});
-    let values = plate::scope(&def, &explicit, &upstream, None, None, true).unwrap();
+    let values = plate::scope(&def, &explicit, &upstream, None, None, None).unwrap();
     assert_eq!(values.properties["Run"], true);
     assert_eq!(values.tags["Alias"], true);
-    let absent = plate::scope(&def, &explicit, &BTreeMap::default(), None, None, true).unwrap();
+    let absent = plate::scope(&def, &explicit, &BTreeMap::default(), None, None, None).unwrap();
     assert!(!absent.properties.contains_key("Run"));
     assert!(!absent.tags.contains_key("Alias"));
 }
@@ -770,3 +770,6 @@ fn compiled_part_budget_is_shared_by_the_whole_item() {
         .push(json!({}));
     assert!(restricted(&node));
 }
+
+mod fidelity;
+mod visibility;

@@ -39,7 +39,7 @@ pub(super) fn heading(ui: &mut egui::Ui, desk: &Desk, s: &Inspection<'_>, action
         .hit
         .map_or_else(|| text(&s.node["objectType"]), |h| &h.kind);
     ui.heading(if name.is_empty() { kind } else { name });
-    ui.colored_label(MUTED, format!("{kind} · ID {}", s.address.id));
+    ui.colored_label(muted(ui), format!("{kind} · ID {}", s.address.id));
     if let Some(hit) = s.hit {
         if !hit.operable {
             ui.weak("Interaction disabled");
@@ -117,7 +117,10 @@ pub(super) fn bindings(ui: &mut egui::Ui, desk: &Desk, s: &Inspection<'_>, actio
             } else if !tag.is_empty() {
                 ui.label(format!("{tag} · Not available"));
             }
-            ui.colored_label(ACCENT, format!("Value   {}", display(&s.props[property])));
+            ui.colored_label(
+                accent(ui),
+                format!("Value   {}", display(&s.props[property])),
+            );
             ui.collapsing("Binding details", |ui| {
                 ui.monospace(pretty(binding));
             });
@@ -164,7 +167,7 @@ fn values(ui: &mut egui::Ui, desk: &Desk, route: &Route, actions: &mut Actions) 
             ui.collapsing(format!("{label} ({})", values.len()), |ui| {
                 for (key, value) in values {
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(MUTED, key);
+                        ui.colored_label(muted(ui), key);
                         ui.monospace(display(&value));
                     });
                 }

@@ -201,6 +201,34 @@ fn arc_points(center: Point, rx: f64, ry: f64, start: f64, range: f64) -> Vec<Po
 }
 
 impl Geometry {
+    /// Runtime coordinates describe the displayed bounding box, while
+    /// engineering properties store local points or the ellipse's center.
+    /// Keep a degenerate axis on its original line when resizing.
+    pub fn override_bounds(&mut self, updates: &Value) {
+        let x = number(updates, "Left").unwrap_or(self.x);
+        let y = number(updates, "Top").unwrap_or(self.y);
+        let width = number(updates, "Width")
+            .filter(|n| *n >= 0.)
+            .unwrap_or(self.width);
+        let height = number(updates, "Height")
+            .filter(|n| *n >= 0.)
+            .unwrap_or(self.height);
+        let scale = |offset: f64, old: f64, new: f64| {
+            if old > 0. && old != new {
+                offset / old * new
+            } else {
+                offset
+            }
+        };
+        if let Some(points) = &mut self.points {
+            for p in points {
+                p.x = x + scale(p.x - self.x, self.width, width);
+                p.y = y + scale(p.y - self.y, self.height, height);
+            }
+        }
+        (self.x, self.y, self.width, self.height) = (x, y, width, height);
+    }
+
     /// Older bundles may only store projected geometry. These bounds and
     /// points are already in screen coordinates, including group transforms.
     pub fn projected(data: &Value) -> Option<Self> {
@@ -304,15 +332,21 @@ impl Geometry {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Transform {
-    cos: f64,
-    sin: f64,
+    // Linear columns of the SVG matrix. A stretch followed by a rotated
+    // child is not a uniform rotation, so both axes must be retained.
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
     offset: Point,
 }
 
 impl Transform {
     pub const IDENTITY: Self = Self {
-        cos: 1.0,
-        sin: 0.0,
+        a: 1.,
+        b: 0.,
+        c: 0.,
+        d: 1.,
         offset: Point { x: 0.0, y: 0.0 },
     };
 
@@ -332,24 +366,20 @@ impl Transform {
     }
 
     pub fn matrix(self) -> [f64; 6] {
-        [
-            self.cos,
-            self.sin,
-            -self.sin,
-            self.cos,
-            self.offset.x,
-            self.offset.y,
-        ]
+        [self.a, self.b, self.c, self.d, self.offset.x, self.offset.y]
     }
 
     fn rotated(self) -> bool {
-        self.sin.abs() > 1e-12 || (self.cos - 1.0).abs() > 1e-12
+        self.b.abs() > 1e-12
+            || self.c.abs() > 1e-12
+            || (self.a - 1.).abs() > 1e-12
+            || (self.d - 1.).abs() > 1e-12
     }
 
     fn apply(self, p: Point) -> Point {
         Point {
-            x: self.cos * p.x - self.sin * p.y + self.offset.x,
-            y: self.sin * p.x + self.cos * p.y + self.offset.y,
+            x: self.a * p.x + self.c * p.y + self.offset.x,
+            y: self.b * p.x + self.d * p.y + self.offset.y,
         }
     }
 
@@ -358,28 +388,32 @@ impl Transform {
         (p.x, p.y)
     }
 
-    /// The same uniform fit and rotation used for a nested viewport, in reverse.
+    /// The same viewport fit, stretch and child rotation in reverse.
     pub fn inverse(self, x: f64, y: f64) -> (f64, f64) {
-        let det = self.cos * self.cos + self.sin * self.sin;
+        let det = self.a * self.d - self.b * self.c;
         let (x, y) = (x - self.offset.x, y - self.offset.y);
         (
-            (self.cos * x + self.sin * y) / det,
-            (self.cos * y - self.sin * x) / det,
+            (self.d * x - self.c * y) / det,
+            (self.a * y - self.b * x) / det,
         )
     }
 
-    pub fn scale(self, factor: f64) -> Self {
+    pub fn scale(self, horizontal: f64, vertical: f64) -> Self {
         Self {
-            cos: self.cos * factor,
-            sin: self.sin * factor,
+            a: self.a * horizontal,
+            b: self.b * horizontal,
+            c: self.c * vertical,
+            d: self.d * vertical,
             ..self
         }
     }
 
     pub fn compose(self, local: Self) -> Self {
         Self {
-            cos: self.cos * local.cos - self.sin * local.sin,
-            sin: self.sin * local.cos + self.cos * local.sin,
+            a: self.a * local.a + self.c * local.b,
+            b: self.b * local.a + self.d * local.b,
+            c: self.a * local.c + self.c * local.d,
+            d: self.b * local.c + self.d * local.d,
             offset: self.apply(local.offset),
         }
     }
@@ -411,13 +445,15 @@ impl Transform {
             (center.x + x, center.y + y)
         };
         let (sin, cos) = degrees.to_radians().sin_cos();
-        Self {
-            cos: self.cos * cos - self.sin * sin,
-            sin: self.sin * cos + self.cos * sin,
-            offset: self.apply(Point {
+        self.compose(Self {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            offset: Point {
                 x: (1.0 - cos) * px + sin * py,
                 y: (1.0 - cos) * py - sin * px,
-            }),
-        }
+            },
+        })
     }
 }

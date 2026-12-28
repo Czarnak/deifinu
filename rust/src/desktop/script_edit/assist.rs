@@ -49,12 +49,16 @@ impl State {
         };
         let mut start = 0;
         for (span, style) in &self.analysis.spans {
-            append(&source[start..span.start], NAVY);
+            append(&source[start..span.start], ui.visuals().text_color());
             append(
                 &source[span.clone()],
                 match style {
-                    Style::Comment => MUTED,
-                    Style::String => ACCENT,
+                    Style::Comment => muted(ui),
+                    Style::Keyword if ui.visuals().dark_mode => Color::from_rgb(220, 159, 255),
+                    Style::Number if ui.visuals().dark_mode => Color::from_rgb(255, 195, 120),
+                    Style::Member if ui.visuals().dark_mode => Color::from_rgb(136, 194, 255),
+                    Style::Api if ui.visuals().dark_mode => Color::from_rgb(255, 148, 183),
+                    Style::String => accent(ui),
                     Style::Keyword => Color::from_rgb(125, 52, 157),
                     Style::Number => Color::from_rgb(154, 68, 17),
                     Style::Member => Color::from_rgb(31, 83, 159),
@@ -63,7 +67,7 @@ impl State {
             );
             start = span.end;
         }
-        append(&source[start..], NAVY);
+        append(&source[start..], ui.visuals().text_color());
         ui.fonts_mut(|f| f.layout_job(job))
     }
 }
@@ -140,7 +144,7 @@ pub(super) fn code(
     let Value::String(source) = source else {
         return;
     };
-    ui.colored_label(MUTED, label);
+    ui.colored_label(muted(ui), label);
     // Each modal has a fresh ID. Keep analysis and symbol caches per draft,
     // including edits to the directory or imports in the same modal.
     let id = ui.make_persistent_id("javascript editor");

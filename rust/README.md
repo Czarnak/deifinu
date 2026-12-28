@@ -206,6 +206,36 @@ Filter by text or choose **Show earlier writes** for the next 100. The newest
 stay out of saved inputs. Array and structure members in the panel do not grant
 project scripts or I/O fields permission to write through structured bindings.
 
+## Inspect the display
+
+Use **View** in **Inspect** mode. **At rest** follows simulated visibility.
+Choose **Outline hidden objects** to find hidden layers and items in the
+object tree or on the canvas. Check a row to reveal it. A hidden parent still
+hides its children. **Editor view** reveals objects hidden by dynamics while
+preserving authored opacity. **Reset visibility** removes individual choices.
+Changing the root screen also clears those choices.
+
+**Stretch embedded screens** fits nested content to both axes. **Highlight
+fallbacks** marks objects that rely on known neutral defaults or recovered
+geometry. These markers are hints and do not track the origin of every property.
+Use **Pause flashing** to hold the current phase. Custom rendering disables
+direct field writes in Inspect. Operate, Edit and approved scripts always use
+their ordinary layout and permissions.
+
+The View menu also has a dark theme, panel toggles, screen update time,
+bundle details, scenario descriptions, project checks, messages from the
+current layout and a searchable file list. Text previews stop at 1 MiB.
+**Export render model** writes a new JSON file up to 32 MiB with the active
+scene's instance paths, bounds and evaluated properties. The native diagnostic
+format is `deifinu.native-scene.1`. Treat it as private project data.
+**Export PNG** uses the current display settings.
+
+Unsupported objects, unresolved graphics and missing embedded targets get a
+warning in the current layout. A missing optional image leaves the button
+caption visible. Review the warnings before relying on the display. Changes
+to the bounds of lines, polygons and ellipses made by approved scripts use
+local coordinates and apply to the individual placement.
+
 ## Inspect nested screens and faceplates
 
 1. In **Inspect**, click a control inside a window or expand its branch in

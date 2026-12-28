@@ -676,3 +676,35 @@ fn unsaved_project_events_require_explicit_review_of_the_draft() -> Result<()> {
     assert!(editor::Project::open(&root)?.screens().is_empty());
     Ok(())
 }
+
+#[test]
+fn mounting_and_stepping_use_runtime_visibility_even_when_inspect_has_overrides() -> Result<()> {
+    let mut desk = demo();
+    desk.refresh_scene()?;
+    let field = Address {
+        route: vec![],
+        id: "setpoint".to_owned(),
+    };
+    let original = desk.tags.clone();
+    desk.set_visibility(field.clone(), false);
+    desk.refresh_scene()?;
+    assert!(!desk.scene.find(&field).unwrap().visible);
+    desk.input_at(&field, "Setpoint".into(), Value::from(21));
+    assert_eq!(desk.tags, original);
+    desk.scripts.problems.clear();
+    desk.scripts.operator.manual = true;
+    desk.refresh_scene()?;
+    assert!(desk.scene.find(&field).unwrap().visible);
+    desk.stop_scripts();
+    desk.refresh_scene()?;
+    assert!(!desk.scene.find(&field).unwrap().visible);
+    run(&mut desk);
+    assert!(!desk.view.previewing);
+    assert!(desk.scene.find(&field).unwrap().visible);
+    desk.stop_scripts();
+    desk.refresh_scene()?;
+    assert!(!desk.scene.find(&field).unwrap().visible);
+    desk.switch_screen(1);
+    assert!(desk.view.options.visibility.is_empty());
+    Ok(())
+}
