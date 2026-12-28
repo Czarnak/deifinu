@@ -125,9 +125,10 @@ fn inactive_changes_refresh_rendering_without_consuming_watched_tag_notification
     down(&mut desk, "open-popup");
     let ctx = egui::Context::default();
     let render = |desk: &mut Desk| {
-        let _ = ctx.run(Default::default(), |ctx| {
-            desk.prepare_backdrops(ctx).unwrap()
-        });
+        ctx.run_ui(Default::default(), |ui| {
+            desk.prepare_backdrops(ui.ctx()).unwrap()
+        })
+        .drop_without_applying_deltas();
         desk.scripts
             .root_surface()
             .unwrap()
@@ -207,7 +208,7 @@ fn exposed_click_switches_the_canvas_without_firing_the_covered_controls() {
     desk.zoom = Some(1.);
     let ctx = egui::Context::default();
     let frame = |desk: &mut Desk, events| {
-        ctx.run(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -216,10 +217,12 @@ fn exposed_click_switches_the_canvas_without_firing_the_covered_controls() {
                 events,
                 ..Default::default()
             },
-            |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| desk.canvas(ui).unwrap());
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| desk.canvas(ui).unwrap());
             },
-        )
+        );
+        output.textures_delta.clear();
+        output
     };
     let click = |desk: &mut Desk, point: egui::Vec2| {
         frame(desk, vec![]);
@@ -312,7 +315,7 @@ fn popup_switching_requires_fresh_approval_and_keep_inspect_clears_the_option() 
     let mut desk = demo();
     let ctx = egui::Context::default();
     let frame = |desk: &mut Desk, events| {
-        ctx.run(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -321,8 +324,10 @@ fn popup_switching_requires_fresh_approval_and_keep_inspect_clears_the_option() 
                 events,
                 ..Default::default()
             },
-            |ctx| desk.draw(ctx),
-        )
+            |ui| desk.draw(ui),
+        );
+        output.textures_delta.clear();
+        output
     };
     let click = |desk: &mut Desk, label: &str| {
         frame(desk, vec![]);

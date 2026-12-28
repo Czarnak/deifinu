@@ -369,7 +369,7 @@ impl Desk {
         let Some(mut review) = self.draft.disk.review.take() else {
             return;
         };
-        let dialog = egui::Modal::new("review disk".into()).show(ctx, |ui| {
+        let dialog = egui::Modal::new(egui::Id::unique("review disk")).show(ctx, |ui| {
             let accept = review.show(ui, &self.draft);
             (accept, ui.button("Close").clicked())
         });

@@ -22,7 +22,7 @@ impl Navigation {
     pub fn prepare(
         &mut self,
         ui: &egui::Ui,
-        salt: impl std::hash::Hash + Copy,
+        salt: impl std::hash::Hash + std::fmt::Debug + Copy,
         enabled: bool,
         scale: &mut f32,
         zoom: &mut Option<f32>,
@@ -47,7 +47,7 @@ impl Navigation {
                 input.zoom_delta(),
             )
         });
-        let begin = start && hover && !ui.ctx().wants_keyboard_input();
+        let begin = start && hover && !ui.ctx().egui_wants_keyboard_input();
         let pan = begin || (self.panning && (down || released));
         self.panning = pan && down;
         if !pan
@@ -55,8 +55,10 @@ impl Navigation {
         {
             return (area, false);
         }
-        let id = ui.make_persistent_id(egui::Id::new(salt));
-        let offset = State::load(ui.ctx(), id).unwrap_or_default().offset;
+        let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+        let offset = State::load(ui.ctx(), id)
+            .unwrap_or_default()
+            .clamped_offset();
         let next = if pan {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             if begin {
@@ -111,8 +113,8 @@ mod tests {
                 ..Default::default()
             };
             let mut result = None;
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     let mut scale = zoom.unwrap_or(1.);
                     let (scroll, pan) = navigation.prepare(
                         ui,
@@ -125,9 +127,10 @@ mod tests {
                     let output = scroll.show(ui, |ui| {
                         ui.allocate_space(vec2(720., 400.) * scale);
                     });
-                    result = Some((pan, scale, output.state.offset));
+                    result = Some((pan, scale, output.state.clamped_offset()));
                 });
-            });
+            })
+            .drop_without_applying_deltas();
             result.unwrap()
         };
         let start = pos2(220., 180.);

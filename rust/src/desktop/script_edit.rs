@@ -210,11 +210,12 @@ pub(super) fn object_actions(
                         if ui.button(format!("{key} · Edit…")).clicked() {
                             op = property_op(doc, screen, item, key);
                             if op.is_none() {
-                                ui.data_mut(|data| data.insert_temp(ui.id().with(key), true));
+                                ui.data_mut(|data| data.insert_temp(ui.scope_id().with(key), true));
                             }
                         }
                         if ui.data(|data| {
-                            data.get_temp::<bool>(ui.id().with(key)).unwrap_or_default()
+                            data.get_temp::<bool>(ui.scope_id().with(key))
+                                .unwrap_or_default()
                         }) {
                             ui.label("The current script could not be read.");
                         }
@@ -737,8 +738,8 @@ mod tests {
     fn form_repaints_never_change_a_draft() {
         let ctx = egui::Context::default();
         let doc = Document::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx,|ui|{
+        ctx.run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui,|ui|{
                 for (idx,op) in [
                     new_global(None),
                     json!({"op":"setPropertyScript","item":"Name","script":"return true;","property":"Visible"}),
@@ -753,6 +754,7 @@ mod tests {
                     ui.push_id(idx,|ui|assert!(!form::form(ui,&mut input,"en-US",&doc,None, &Default::default())));
                 }
             });
-        });
+        })
+        .drop_without_applying_deltas();
     }
 }

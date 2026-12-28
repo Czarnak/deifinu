@@ -276,10 +276,11 @@ mod tests {
             json!({"op":"setScreenProperties","background":"#0a1f2b77"}),
         ] {
             let before = op.clone();
-            let _ = ctx.run(Default::default(), |ctx| {
+            ctx.run_ui(Default::default(), |ui| {
                 egui::CentralPanel::default()
-                    .show(ctx, |ui| fields(ui, &doc, &screen["sourcePath"], &mut op));
-            });
+                    .show(ui, |ui| fields(ui, &doc, &screen["sourcePath"], &mut op));
+            })
+            .drop_without_applying_deltas();
             assert_eq!(op, before);
             let plan = batch::apply(
                 &p,

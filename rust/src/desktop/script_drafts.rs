@@ -392,7 +392,7 @@ impl Desk {
         let drafts = &mut self.script_drafts;
         let mut reopen = None;
         let mut close = false;
-        let reply = egui::Modal::new("unapplied scripts".into()).show(ctx, |ui| {
+        let reply = egui::Modal::new(egui::Id::unique("unapplied scripts")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 60.).clamp(340., 630.));
             ui.heading("Script drafts");
             if drafts.closing {
@@ -511,7 +511,7 @@ mod tests {
 
     fn button(ctx: &egui::Context, desk: &mut Desk, label: &str) {
         let mut frame = |events| {
-            ctx.run(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -520,8 +520,10 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| desk.draw(ctx),
-            )
+                |ui| desk.draw(ui),
+            );
+            output.textures_delta.clear();
+            output
         };
         frame(vec![]);
         let pos = frame(vec![])
@@ -584,7 +586,8 @@ mod tests {
             .unwrap()
             .events
             .push(egui::ViewportEvent::Close);
-        let output = ctx.run(input, |ctx| desk.workspace_input(ctx));
+        let mut output = ctx.run_ui(input, |ui| desk.workspace_input(ui.ctx()));
+        output.textures_delta.clear();
         assert!(
             output.viewport_output[&egui::ViewportId::ROOT]
                 .commands

@@ -165,7 +165,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn script_panel(&mut self, ctx: &egui::Context) {
+    pub(crate) fn script_panel(&mut self, ui: &mut egui::Ui) {
         let Some(panel) = self.scripts.panel else {
             return;
         };
@@ -182,10 +182,10 @@ impl Desk {
                 &mut self.scripts.problems_filter,
             )
         };
-        egui::TopBottomPanel::bottom("script logs")
+        egui::Panel::bottom("script logs")
             .resizable(true)
-            .default_height(140.)
-            .show(ctx, |ui| {
+            .default_size(140.)
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.strong(heading);
                     filter.controls(ui, heading);
@@ -215,7 +215,7 @@ impl Desk {
         if let Some((mut name, mut roles)) = self.scripts.login.take() {
             let mut save = false;
             let mut cancel = false;
-            let response = egui::Modal::new("simulated user".into()).show(ctx, |ui| {
+            let response = egui::Modal::new(egui::Id::unique("simulated user")).show(ctx, |ui| {
                 ui.set_width(390.);
                 ui.heading("Simulated user");
                 ui.label("Use a fictional name and comma-separated roles for this simulation.");
@@ -256,7 +256,7 @@ impl Desk {
         let running = s.running();
         let inspect = !s.operating() && self.edit.is_none();
         let mut target = None;
-        let response = egui::Modal::new("script review".into()).show(ctx, |ui| {
+        let response = egui::Modal::new(egui::Id::unique("script review")).show(ctx, |ui| {
             let size = ctx.content_rect().size();
             ui.set_width((size.x - 90.).clamp(320., 820.));
             ui.heading(if running {
@@ -313,7 +313,7 @@ impl Desk {
                     ui,
                     source,
                     height,
-                    ui.id().with((&catalog.digest, &s.review_source)),
+                    ui.scope_id().with((&catalog.digest, &s.review_source)),
                 );
             } else {
                 egui::ScrollArea::vertical()
@@ -714,7 +714,7 @@ impl Scripts {
             {
                 continue;
             }
-            let key = ui.id().with(("command", address));
+            let key = ui.scope_id().with(("command", address));
             let (mut command, mut custom) =
                 ui.data(|d| d.get_temp::<(i32, bool)>(key).unwrap_or_default());
             let args = match e.as_str() {

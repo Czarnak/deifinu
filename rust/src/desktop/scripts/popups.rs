@@ -452,7 +452,7 @@ impl Scripts {
         self.parents
             .iter()
             .filter_map(|p| p.texture.as_ref())
-            .fold(size, |size, tex| size.max(tex.size_vec2()))
+            .fold(size, |size, tex| size.max(tex.resolution_vec2()))
     }
 
     pub(crate) fn draw_popups(
@@ -504,7 +504,7 @@ fn shell(
     ui.painter().rect_filled(bar, 0., NAVY);
     ui.painter()
         .rect_stroke(frame, 0., (1., NAVY), egui::StrokeKind::Outside);
-    let id = ui.id().with(("popup", popup.group, popup.path()));
+    let id = ui.scope_id().with(("popup", popup.group, popup.path()));
     let mut close = false;
     if !popup.hide_close && size.x >= BAR {
         bar.max.x -= BAR;

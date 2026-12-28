@@ -399,7 +399,7 @@ pub(crate) struct Panel {
 impl Panel {
     pub(crate) fn new(doc: &Document, screen: &Value, items: &[Item<'_>], language: &str) -> Self {
         let mut panel = Self {
-            id: egui::Id::new(uuid::Uuid::new_v4()),
+            id: egui::Id::unique(uuid::Uuid::new_v4()),
             fields: vec![],
             localized: vec![],
             points: None,

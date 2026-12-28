@@ -214,7 +214,7 @@ fn desktop_shortcuts_respect_review_and_simulation_and_intercept_unsaved_close()
             ..Default::default()
         };
         if let Some((modifiers, key)) = shortcut {
-            input.modifiers = modifiers;
+            input.events.push(Event::ModifiersChanged(modifiers));
             for pressed in [true, false] {
                 input.events.push(Event::Key {
                     key,
@@ -224,6 +224,13 @@ fn desktop_shortcuts_respect_review_and_simulation_and_intercept_unsaved_close()
                     modifiers,
                 });
             }
+            input
+                .events
+                .push(Event::ModifiersChanged(egui::Modifiers::NONE));
+        } else {
+            input
+                .events
+                .push(Event::ModifiersChanged(egui::Modifiers::NONE));
         }
         if close {
             input
@@ -233,7 +240,8 @@ fn desktop_shortcuts_respect_review_and_simulation_and_intercept_unsaved_close()
                 .events
                 .push(egui::ViewportEvent::Close);
         }
-        let output = ctx.run(input, |ctx| desk.draw(ctx));
+        let mut output = ctx.run_ui(input, |ui| desk.draw(ui));
+        output.textures_delta.clear();
         assert!(desk.error.is_none(), "{:?}", desk.error);
         assert!(
             !ctx.tessellate(output.shapes, output.pixels_per_point)
@@ -301,7 +309,7 @@ fn returning_to_the_saved_bytes_starts_a_fresh_recovery_without_losing_undo() ->
 // focus and button wiring as a pointer, independent of OS or DPI.
 fn press(ctx: &egui::Context, desk: &mut Desk, label: &str) {
     let mut draw = |events| {
-        ctx.run(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -310,8 +318,10 @@ fn press(ctx: &egui::Context, desk: &mut Desk, label: &str) {
                 events,
                 ..Default::default()
             },
-            |ctx| desk.draw(ctx),
-        )
+            |ui| desk.draw(ui),
+        );
+        output.textures_delta.clear();
+        output
     };
     // Allow the new modal to measure itself before locating its controls.
     draw(vec![]);

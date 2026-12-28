@@ -180,7 +180,8 @@ fn staged_edits_are_visible_before_save_and_the_browser_is_read_only() -> Result
     desk.usages.0 = Some(view);
     assert!(desk.workspace_modal());
     let ctx = egui::Context::default();
-    let output = ctx.run(Default::default(), |ctx| desk.usage_dialog(ctx));
+    let mut output = ctx.run_ui(Default::default(), |ui| desk.usage_dialog(ui.ctx()));
+    output.textures_delta.clear();
     assert!(!output.shapes.is_empty());
     assert!(desk.dirty() && !desk.scripts.running());
     assert_eq!(Project::open(&root)?.revision(), revision);

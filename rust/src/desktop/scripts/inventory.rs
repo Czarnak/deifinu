@@ -163,7 +163,7 @@ fn table(ui: &mut egui::Ui, uses: &Counts) {
         ui.weak("No direct API references.");
         return;
     }
-    egui::Grid::new(ui.id().with("counts"))
+    egui::Grid::new(ui.scope_id().with("counts"))
         .striped(true)
         .show(ui, |ui| {
             ui.strong("API");

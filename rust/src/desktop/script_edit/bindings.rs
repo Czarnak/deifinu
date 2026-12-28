@@ -175,7 +175,7 @@ fn select<'a>(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .width(310.)
         .show_ui(ui, |ui| {
-            let id = ui.id().with("tag search");
+            let id = ui.scope_id().with("tag search");
             let mut query = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
             if ui
                 .add(egui::TextEdit::singleline(&mut query).hint_text("Filter tags"))
@@ -406,14 +406,14 @@ pub(super) fn fields(ui: &mut egui::Ui, op: &mut Value, doc: &Document, screen: 
     };
     // Each modal has a fresh ID. Resolve the inventory once for that draft
     // and screen, including resources staged during previous project edits.
-    let id = ui.id().with((
+    let id = ui.scope_id().with((
         "binding choices",
         screen.map(|s| text(&s["sourcePath"])),
         &mode,
     ));
     // Keep at most one project inventory in UI memory, regardless of how
     // many times the user opens a new binding editor.
-    let slot = egui::Id::new("active binding choices");
+    let slot = egui::Id::unique("active binding choices");
     let choices = ui
         .data(|d| d.get_temp::<(egui::Id, Arc<Choices>)>(slot))
         .filter(|(key, _)| *key == id)

@@ -148,7 +148,7 @@ impl Desk {
         };
         let mut save = false;
         let mut cancel = false;
-        let modal = egui::Modal::new("faceplate inputs".into()).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("faceplate inputs")).show(ctx, |ui| {
             ui.set_width(420.);
             ui.heading("Local scenario inputs");
             ui.strong(&draft.placement);
@@ -220,7 +220,8 @@ mod tests {
         let right = desk.scene.hit(330., 20.).unwrap().address.clone();
         desk.edit_local_inputs(left.route.clone())?;
         let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| desk.local_input_dialog(ctx));
+        ctx.run_ui(Default::default(), |ui| desk.local_input_dialog(ui.ctx()))
+            .drop_without_applying_deltas();
         let mut draft = desk.scripts.local_draft.take().unwrap();
         assert_eq!(draft.fields.len(), 2);
         assert!(!draft.fields.contains_key("Bits") && !draft.fields.contains_key("Locked"));

@@ -541,7 +541,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let output = ctx.run(input, |ctx| desk.draw(ctx));
+            let mut output = ctx.run_ui(input, |ui| desk.draw(ui));
+            output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
             assert!(desk.error.is_none());
         }

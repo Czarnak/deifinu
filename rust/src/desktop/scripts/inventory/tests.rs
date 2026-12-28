@@ -265,7 +265,10 @@ fn demo_inventory_links_visible_targets_and_leaves_scripts_off() {
     let ctx = egui::Context::default();
     let until = Instant::now() + Duration::from_secs(8);
     loop {
-        let _ = ctx.run(egui::RawInput::default(), |ctx| desk.script_dialogs(ctx));
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            desk.script_dialogs(ui.ctx())
+        })
+        .drop_without_applying_deltas();
         if desk.scripts.inventory.report.is_some() {
             break;
         }

@@ -311,7 +311,9 @@ fn egui_press_and_release_use_local_coordinates_even_outside_the_window() {
             events,
             ..Default::default()
         };
-        ctx.run(input, |ctx| desk.draw(ctx))
+        let mut output = ctx.run_ui(input, |ui| desk.draw(ui));
+        output.textures_delta.clear();
+        output
     };
     frame(&mut desk, vec![]);
     let output = frame(&mut desk, vec![]);

@@ -74,20 +74,21 @@ fn embedded_faceplates_use_verified_tokens_and_actual_dimensions() -> Result<()>
 fn frame(ctx: &egui::Context, desk: &mut Desk, events: Vec<Event>) -> (Rect, bool) {
     let mut bounds = Rect::NOTHING;
     let mut consumed = false;
-    let _ = ctx.run(
+    ctx.run_ui(
         egui::RawInput {
             events,
             ..Default::default()
         },
-        |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(640., 400.), egui::Sense::click_and_drag());
                 bounds = rect;
                 consumed = desk.place_on_canvas(ui, &response, rect, 2.);
             });
         },
-    );
+    )
+    .drop_without_applying_deltas();
     (bounds, consumed)
 }
 

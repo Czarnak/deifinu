@@ -73,7 +73,7 @@ impl Desk {
             return;
         }
         let mut manager = std::mem::take(&mut self.registry_ui);
-        let modal = egui::Modal::new("local registry".into()).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("local registry")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.).clamp(360., 720.));
             manager.view(ui, self)
         });

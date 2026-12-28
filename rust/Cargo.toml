@@ -2,7 +2,7 @@
 name = "deifinu"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "MIT"
 publish = false
 default-run = "deifinu"
@@ -23,34 +23,34 @@ path = "src/cli/main.rs"
 [dependencies]
 ttf-parser = "0.25"
 anyhow = "1"
-base64 = "0.22"
+base64 = "0.23"
 chrono = "0.4"
 crc32fast = "1"
 flate2 = "1"
 clap = { version = "4.5", features = ["derive"] }
-eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"], optional = true }
-jsonschema = { version = "0.67", default-features = false }
+jsonschema = { version = "0.68", default-features = false }
 icu_decimal = { version = "2", features = ["alloc"] }
 icu_locale_core = "2"
-num-bigint = "0.4"
+num-bigint = "0.5"
 regex = "1"
 rquickjs = { version = "0.15", features = ["loader"], optional = true }
 resvg = "0.51"
-rfd = { version = "0.17", optional = true }
+rfd = { version = "0.18", optional = true }
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha2 = "0.11"
 hmac = "0.13"
 tempfile = "3"
-tree-sitter = "0.26"
+tree-sitter = "0.27"
 tree-sitter-javascript = "0.25"
 tree-sitter-yaml = "0.7"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4"] }
 yaml-rust2 = { version = "0.13", default-features = false }
-zip = { version = "4.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.10", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }

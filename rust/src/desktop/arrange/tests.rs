@@ -227,12 +227,13 @@ Screens:
         "tags":[{"item":"Motor03","from":"Ready01","to":"Ready03"}]})
     );
     let ctx = egui::Context::default();
-    let _ = ctx.run(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    ctx.run_ui(Default::default(), |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
             assert!(!series::form(ui, &mut op));
             series::preview(ui, rows);
         });
-    });
+    })
+    .drop_without_applying_deltas();
     let before = Project::open(project.root())?.revision();
     desk.apply_checked(batch, plan)?;
     let items = nodes(&desk.doc.screens[desk.screen]);
