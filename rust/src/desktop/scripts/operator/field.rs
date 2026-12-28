@@ -58,7 +58,7 @@ impl Source {
         if self.private {
             desk.set_private_input(address, &target.name, v.clone())?;
         } else {
-            desk.set_tag(target.name.clone(), v.clone());
+            desk.set_tag_from(target.name.clone(), v.clone(), "I/O field");
         }
         desk.fire_at(address, "InputFinished", vec![v]);
         Ok(())

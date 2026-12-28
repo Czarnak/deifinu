@@ -9,6 +9,12 @@ All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
 ## Native Rust migration
 
+The native simulator and CLI select tag declarations by the screen device.
+The bounded tag inventory indexes dotted structure members and bracketed array
+indices. Duplicate paths are unavailable. The desktop stores explicit inputs
+separately from transient script output for each device. Operator edits use
+the declared type. Worker reports and bound I/O retain independent checks.
+
 The [Rust workspace](../rust/README.md) adds two entry points to the same library.
 `rust/src/desktop` owns the native egui interface and `rust/src/cli` owns command parsing
 and automation output. Both use the following modules.

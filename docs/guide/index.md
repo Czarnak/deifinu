@@ -63,6 +63,13 @@ I/O field, enter a value in the displayed format and press Enter. Escape cancels
 **Inspect** clears local control state. **Reset** restores initial tag values.
 In a project, use **Simulate** first to see these controls.
 
+Open **Tags** and filter by table, tag path or type. Expand structures and arrays
+to edit individual members. Enter commits a value, Escape cancels, and moving
+focus commits valid text. **Reset** next to a tag removes its explicit input.
+**Reset group** does this for the writable members of that group. **Where used**
+opens references on that device and stops any running scripts. Use **Write log**
+to filter changes by source, tag or value and **Show earlier writes** to page back.
+
 Choose **Script example → Run…** to see which handlers are bound. Follow a function
 link to review its code or select a module to read it. Choose **Keep Inspect** to leave
 scripts off. Only choose **Allow scripts** for code you trust. Try **Press and hold**

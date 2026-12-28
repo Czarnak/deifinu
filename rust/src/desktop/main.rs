@@ -11,6 +11,7 @@ mod readiness;
 mod registry_ui;
 mod script_edit;
 mod scripts;
+mod tag_panel;
 mod toolbox;
 mod usages;
 mod workspace;
@@ -119,6 +120,7 @@ struct Desk {
     scene_revision: u64,
     query: String,
     show_tags: bool,
+    tag_panel: tag_panel::Panel,
     scenario: Option<usize>,
     language: String,
     tags: BTreeMap<String, Value>,
@@ -194,6 +196,8 @@ impl Desk {
         self.error = None;
         self.edit = None;
         self.details = None;
+        self.tag_panel = tag_panel::Panel::default();
+        self.tags.clear();
         self.writes.clear();
         self.apply_scenario();
         self.switch_screen(0);
@@ -210,20 +214,18 @@ impl Desk {
             self.scenario = None;
             self.status = "Scenario skipped · See Problems".into();
         }
-        self.inputs.clear();
         self.scripts
             .scenario(self.scenario.and_then(|i| self.doc.scenarios.get(i)));
-        if let Some(index) = self.scenario
-            && let Some(values) = self.doc.scenarios[index]["values"].as_object()
-        {
-            self.inputs.extend(values.clone());
-        }
-        self.tags = self.doc.scenario(self.scenario);
+        self.load_device(true);
         self.mount_scripts(1);
         self.invalidate();
     }
 
     fn set_tag(&mut self, name: String, value: Value) {
+        self.set_tag_from(name, value, "You");
+    }
+
+    fn set_tag_from(&mut self, name: String, value: Value, source: &str) {
         if !self.tags.contains_key(&name) {
             return;
         }
@@ -232,28 +234,15 @@ impl Desk {
         self.inputs.insert(name.clone(), value.clone());
         if self.tags.get(&name) != Some(&value) {
             self.tag_changed(&name);
-            self.record_tag(name, value);
+            self.record_tag(name, value, source);
         }
     }
 
-    fn record_tag(&mut self, name: String, value: Value) {
+    fn record_tag(&mut self, name: String, value: Value, source: &str) {
         if let Some(old) = self.tags.get(&name)
             && old != &value
         {
-            if self.writes.len() == 2_000 {
-                self.writes.pop_back();
-            }
-            let short = |v: &Value| match v.as_str() {
-                Some(s) if s.len() > 1024 => {
-                    format!("{}…", s.chars().take(1024).collect::<String>())
-                }
-                _ => deifinu::render::display(v),
-            };
-            self.writes.push_front(format!(
-                "{name:.256}    {} -> {}",
-                short(old),
-                short(&value)
-            ));
+            tag_panel::log(&mut self.writes, &name, old, &value, source);
             self.tags.insert(name, value);
             self.invalidate();
         }
@@ -263,6 +252,7 @@ impl Desk {
         self.arrange.clear_selection();
         self.toolbox.cancel();
         self.screen = index;
+        self.load_device(false);
         self.mount_scripts(1);
         self.query.clear();
         self.selected = None;
@@ -637,6 +627,7 @@ impl eframe::App for Desk {
 impl Desk {
     fn draw(&mut self, ctx: &egui::Context) {
         self.run_scripts(ctx);
+        self.sync_identity();
         self.workspace_input(ctx);
         if let Some(timer) = self.flash {
             let phase = (timer.elapsed().as_millis() / 500) % 2 == 1;
@@ -690,15 +681,11 @@ impl Desk {
                     {
                         self.details = Some(("Issues".into(), self.doc.warnings.join("\n")));
                     }
-                    if ui.button("Write log").clicked() {
-                        self.details = Some((
-                            "Write log".into(),
-                            self.writes
-                                .iter()
-                                .map(String::as_str)
-                                .collect::<Vec<_>>()
-                                .join("\n"),
-                        ));
+                    if ui
+                        .button(format!("Write log ({})", self.writes.len()))
+                        .clicked()
+                    {
+                        self.tag_panel.log_open = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.small(if self.editing() {
@@ -762,6 +749,7 @@ impl Desk {
                 let result = self.canvas(ui);
                 self.report(result);
             });
+        self.write_log(ctx);
         self.script_dialogs(ctx);
         self.dialogs(ctx);
         self.registry_dialog(ctx);

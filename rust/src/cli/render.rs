@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use deifinu::{
-    bundle::{Document, array, write_new},
+    bundle::{Document, array, tags, write_new},
     render::{Simulation, number, text},
 };
 use serde_json::{Value, json};
@@ -68,9 +68,11 @@ impl RenderCommand {
         let language = language
             .as_deref()
             .unwrap_or_else(|| text(&doc.manifest["languages"][0]));
+        let scope = tags::device(text(&screen["sourcePath"]), "screens");
+        let values = tags::Inventory::read(&doc, scope.as_deref()).values(&doc, index);
         let sim = Simulation {
             document: &doc,
-            tags: &doc.scenario(index),
+            tags: &values,
             language,
             wireframe: false,
             alternate: false,

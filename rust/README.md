@@ -185,6 +185,27 @@ control changes. Only the simulator receives input.
   device and supported private faceplate inputs. Clock hands advance in Operate
   and Run. CLI images use the bundle capture time for repeatable output.
 
+### Find and change simulated tags
+
+Open **Tags**. Filter by table name, data type or full path, including a member
+such as `Drive.Running` or `State[2]`. A device keeps its own inputs while you
+visit screens on other devices. Duplicate paths within a device are unavailable.
+**Where used** ends the script run and opens the device's reference list.
+
+Enter a value and press Enter or leave the field. Escape cancels. Invalid input
+leaves the previous value in use. Try `16#FF` for a byte, `T#1s250ms` for Time,
+`LT#30ns` for LTime or `2024-02-29T12:00:00` for DTL. Exact 64-bit integers
+are retained. **Reset** beside a tag restores its start value and removes the
+input from future scenarios. **Reset group** covers writable descendants.
+**System tags** shows the selected language and simulated name. Use **Simulated
+user** to change an explicit identity. These inputs affect only the simulator.
+
+**Write log** shows time, source, tag and before/after values for device writes.
+Filter by text or choose **Show earlier writes** for the next 100. The newest
+2,000 changes remain available until you open a new document. Script writes
+stay out of saved inputs. Array and structure members in the panel do not grant
+project scripts or I/O fields permission to write through structured bindings.
+
 ## Inspect nested screens and faceplates
 
 1. In **Inspect**, click a control inside a window or expand its branch in

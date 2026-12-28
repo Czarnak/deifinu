@@ -180,7 +180,7 @@ impl Desk {
                     if let Some(target) = self.writable(id)
                         && let Some(value) = target.coerce(&next)
                     {
-                        self.set_tag(target.name, value);
+                        self.set_tag_from(target.name, value, "Switch");
                     }
                 } else {
                     self.local_value(id, "IsAlternateState", next);
