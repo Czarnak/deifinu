@@ -723,7 +723,6 @@ mod tests {
     #[test]
     fn nested_replay_accepts_a_private_tag_and_refuses_a_parent_alias() {
         use super::super::scenario::inputs;
-        use sha2::{Digest, Sha256};
         let mut doc = nested();
         let catalog = Catalog::read(&doc);
         let route = send(&catalog, "toggle-left", "5").address(&vec![]).route;
@@ -734,12 +733,8 @@ mod tests {
             doc.files
                 .insert(path.clone(), serde_json::to_vec(def).unwrap());
         }
-        let hashes = [screen, &route[0].target_path, CHILD].map(|path| {
-            (
-                path.to_owned(),
-                format!("{:x}", Sha256::digest(&doc.files[path])),
-            )
-        });
+        let hashes = [screen, &route[0].target_path, CHILD]
+            .map(|path| (path.to_owned(), deifinu::hash::sha256_hex(&doc.files[path])));
         let mut scenario = json!({"schemaVersion":"0.5","instances":[{
             "rootScreen":doc.screens[0]["sourcePath"],"route":route,
             "contentHashes":BTreeMap::from(hashes),"values":{"Private":29}

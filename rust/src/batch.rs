@@ -108,7 +108,7 @@ fn fingerprint(files: &Files, stem: &str) -> Result<String> {
             hash.update(Sha256::digest(data));
         }
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hash::hex_lower(&hash.finalize()))
 }
 
 // Resolve names once with Windows case semantics and retain the original

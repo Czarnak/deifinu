@@ -34,11 +34,13 @@ fn saved_fixture_produces_schema_valid_named_lists() -> Result<()> {
     let common: Value =
         serde_json::from_str(include_str!("../../../../schema/common.schema.json"))?;
     let schema: Value = serde_json::from_str(include_str!("../../../../schema/lists.schema.json"))?;
+    let common_id = common["$id"].as_str().unwrap().to_owned();
+    let registry = jsonschema::Registry::new()
+        .add(common_id, jsonschema::Resource::from_contents(common))?
+        .prepare()?;
     let validator = jsonschema::options()
-        .with_resource(
-            common["$id"].as_str().unwrap().to_owned(),
-            jsonschema::Resource::from_contents(common),
-        )
+        .offline()
+        .with_registry(&registry)
         .build(&schema)
         .unwrap();
     assert!(validator.is_valid(&value));

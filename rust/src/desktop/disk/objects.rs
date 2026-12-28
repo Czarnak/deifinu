@@ -2,7 +2,6 @@
 //! original TIA baseline was the user's last save. Keep requests indivisible.
 use super::*;
 use deifinu::projection;
-use sha2::{Digest, Sha256};
 
 type Key = (String, String);
 type Items = BTreeMap<Key, Value>;
@@ -119,7 +118,7 @@ impl Merge {
                 .get(&source)
                 .context("Unknown source")?
                 .version
-                == format!("{:X}", Sha256::digest(before)),
+                == deifinu::hash::sha256_hex_upper(before),
             "Invalid base"
         );
         let base = split(before, &old.name)?;

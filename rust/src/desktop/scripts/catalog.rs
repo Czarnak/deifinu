@@ -322,7 +322,7 @@ impl Catalog {
             frame(string(&screen["name"]).as_bytes());
         }
         frame(&serde_json::to_vec(&self.bindings).unwrap());
-        format!("{:x}", hash.finalize())
+        deifinu::hash::hex_lower(&hash.finalize())
     }
 }
 

@@ -37,7 +37,7 @@ fn simulate(mut edit: impl FnMut(&str, &mut Value, &Path)) -> Result<Capture> {
                 json!({"deviceName":"Panel","softwareName":"Unified","devicePath":"Panel/Unified",
                     "availableScreens":[{"name":"Main","group":"Area"}],"exportedScreens":[{"name":"Main","path":FILE}],
                     "notFound":[],"isModified":true,"warnings":["Unsaved","Check language"],
-                    "manifest":{"files":[{"path":FILE,"bytes":SOURCE.len(),"sha256":format!("{:x}",Sha256::digest(SOURCE.as_bytes()))}]}})
+                    "manifest":{"files":[{"path":FILE,"bytes":SOURCE.len(),"sha256":crate::hash::sha256_hex(SOURCE.as_bytes())}]}})
             }
             "session.detach" => {
                 assert_eq!(params, json!({"workerAttachmentId":id}));
@@ -124,7 +124,7 @@ fn rejects_partial_ambiguous_misreported_or_modified_captures() {
                     let extra = "Panel/Unified/Screens/Invalid.screen.hmi.yml";
                     fs::write(work.join(extra), b"bad").unwrap();
                     v["manifest"]["files"].as_array_mut().unwrap().push(json!({
-                        "path":extra,"bytes":3,"sha256":format!("{:x}",Sha256::digest(b"bad"))
+                        "path":extra,"bytes":3,"sha256":crate::hash::sha256_hex(b"bad")
                     }));
                 }
                 _ => unreachable!(),

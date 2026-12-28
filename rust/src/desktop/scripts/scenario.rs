@@ -7,7 +7,6 @@ use deifinu::render::{
     Route, Step, child_definition, plate_restricted, plate_start, resolve_screen,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Instances = BTreeMap<usize, BTreeMap<Route, Values>>;
@@ -156,7 +155,7 @@ fn resolve(
             .context("Missing original scenario content")?;
         let hash = cache
             .entry(path.to_owned())
-            .or_insert_with(|| format!("{:x}", Sha256::digest(bytes)));
+            .or_insert_with(|| deifinu::hash::sha256_hex(bytes));
         hashes.insert(path.to_owned(), hash.clone());
     }
     Ok(Resolved {
@@ -305,12 +304,7 @@ mod tests {
         );
         let hashes = [PLATE, "screens/Main.json", "screens/Next.json"]
             .into_iter()
-            .map(|path| {
-                (
-                    path.to_owned(),
-                    format!("{:x}", Sha256::digest(&doc.files[path])),
-                )
-            })
+            .map(|path| (path.to_owned(), deifinu::hash::sha256_hex(&doc.files[path])))
             .collect::<BTreeMap<_, _>>();
         let instances = ["toggle-left", "toggle-right"].map(|id| {
             json!({
@@ -339,7 +333,7 @@ mod tests {
             }));
         let bytes = serde_json::to_vec_pretty(outer).unwrap();
         let mut expected = scenario["instances"][0]["contentHashes"].clone();
-        expected[details] = json!(format!("{:x}", Sha256::digest(&bytes)));
+        expected[details] = json!(deifinu::hash::sha256_hex(&bytes));
         doc.files.insert(details.into(), bytes);
         let mut route = read_route(&scenario["instances"][0]["route"]).unwrap();
         route.insert(
@@ -431,7 +425,7 @@ mod tests {
         assert!(interface::capture(&doc, node).is_none());
         let path = "screens/Main.json";
         let bytes = serde_json::to_vec(&doc.screens[0]).unwrap();
-        let hash = format!("{:x}", Sha256::digest(&bytes));
+        let hash = deifinu::hash::sha256_hex(&bytes);
         doc.files.insert(path.into(), bytes);
         assert!(inputs(&doc, &scenario).is_err());
         for instance in scenario["instances"].as_array_mut().unwrap() {

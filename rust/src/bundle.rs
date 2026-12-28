@@ -8,7 +8,6 @@ use anyhow::{Context, Result, ensure};
 pub use lists::ResourceLists;
 pub(crate) use lists::integer_value;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -155,12 +154,16 @@ macro_rules! schema {
                 ".schema.json"
             )))
             .unwrap();
+            let common_id = common["$id"].as_str().unwrap().to_owned();
+            let registry = jsonschema::Registry::new()
+                .add(common_id, jsonschema::Resource::from_contents(common))
+                .expect("Invalid embedded common schema")
+                .prepare()
+                .expect("Invalid embedded schema registry");
             jsonschema::options()
+                .offline()
                 .should_validate_formats(true)
-                .with_resource(
-                    common["$id"].as_str().unwrap().to_owned(),
-                    jsonschema::Resource::from_contents(common),
-                )
+                .with_registry(&registry)
                 .build(&root)
                 .expect("Invalid embedded schema")
         });
@@ -398,8 +401,9 @@ impl Document {
                 let asset = get(key)?;
                 ensure!(
                     item["bytes"] == asset.len()
-                        && item["sha256"].as_str().is_some_and(|hash| hash
-                            .eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(asset)))),
+                        && item["sha256"].as_str().is_some_and(
+                            |hash| hash.eq_ignore_ascii_case(&crate::hash::sha256_hex(asset))
+                        ),
                     "Graphic integrity check failed for {key}"
                 );
                 let name = item["name"]

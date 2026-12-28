@@ -423,7 +423,6 @@ fn remount_keeps_a_failed_child_disabled_without_poisoning_a_sibling() {
 
 #[test]
 fn a_scenario_seeds_only_the_named_instance_and_is_rejected_as_a_unit_if_stale() {
-    use sha2::{Digest, Sha256};
     let mut desk = demo();
     let mut doc = std::mem::take(&mut desk.doc);
     let plate = "faceplates/BitToggle/1.0/definition.json";
@@ -441,7 +440,7 @@ fn a_scenario_seeds_only_the_named_instance_and_is_rejected_as_a_unit_if_stale()
     doc.files
         .insert(plate.into(), serde_json::to_vec(def).unwrap());
     let hashes =
-        [plate, "screens/Main.json"].map(|p| (p, format!("{:x}", Sha256::digest(&doc.files[p]))));
+        [plate, "screens/Main.json"].map(|p| (p, deifinu::hash::sha256_hex(&doc.files[p])));
     let hashes = BTreeMap::from(hashes);
     let left = vec![deifinu::render::Step {
         item_id: "toggle-left".into(),
