@@ -406,11 +406,9 @@ fn preflight(requests: &mut Vec<Value>, issues: &mut Vec<Value>) -> Result<()> {
     if requests.is_empty() {
         return Ok(());
     }
-    let result = crate::edits::invoke("checkImportJson", &serde_json::to_string(requests)?)?;
-    ensure!(
-        array(&result).len() == requests.len(),
-        "Invalid preflight result."
-    );
+    let count = requests.len();
+    let result = crate::edits::check_import(&Value::Array(std::mem::take(requests)))?;
+    ensure!(array(&result).len() == count, "Invalid preflight result.");
     for checks in array(&result) {
         issues.extend(
             checks
@@ -420,7 +418,6 @@ fn preflight(requests: &mut Vec<Value>, issues: &mut Vec<Value>) -> Result<()> {
                 .cloned(),
         );
     }
-    requests.clear();
     Ok(())
 }
 

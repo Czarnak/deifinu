@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 pub use scripts::script_targets;
 pub use yaml::parse;
+pub(crate) use yaml::parse_with;
 
 #[cfg(test)]
 mod tests;

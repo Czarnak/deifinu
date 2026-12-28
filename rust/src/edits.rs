@@ -1,27 +1,114 @@
-//! Run only the trusted, bundled editor. No filesystem, network or host
-//! functions are installed in the JavaScript context.
-use anyhow::{Result, anyhow};
-use rquickjs::{Context, Function, Object, Runtime};
-use serde_json::Value;
-use std::time::{Duration, Instant};
+//! Native editors for retained engineering sources. The host owns the
+//! transaction and paths. These operations only transform data in memory.
+mod check;
+mod content;
+mod geometry;
+mod js;
+mod lifecycle;
+mod screen;
+mod verify;
+mod yaml;
 
-pub fn invoke(method: &str, input: &str) -> Result<Value> {
-    let runtime = Runtime::new()?;
-    runtime.set_memory_limit(256 * 1024 * 1024);
-    runtime.set_max_stack_size(1024 * 1024);
+use anyhow::Result;
+use serde_json::{Value, json};
+use std::sync::LazyLock;
+
+/// The same measured item catalogue is checked against the web editor in CI.
+pub fn catalogue(kind: &str) -> Option<&'static Value> {
+    static CATALOGUE: LazyLock<Vec<Value>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("edits/catalogue.json")).expect("Invalid item catalogue")
+    });
+    CATALOGUE.iter().find(|row| row["type"] == kind)
+}
+
+pub fn edit_screen(request: &Value) -> Result<Value> {
+    screen::edit(request)
+}
+
+pub fn edit_content(request: &Value) -> Result<Value> {
+    content::edit(request)
+}
+
+pub fn change_screen(request: &Value) -> Result<Value> {
+    lifecycle::change(request)
+}
+
+pub fn check_import(requests: &Value) -> Result<Value> {
+    check::check(requests)
+}
+
+pub fn verify_screen(request: &Value) -> Result<Value> {
+    verify::verify(request)
+}
+
+#[derive(Debug)]
+struct Issue(Value);
+
+impl std::fmt::Display for Issue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0["message"].as_str().unwrap_or_default())
+    }
+}
+impl std::error::Error for Issue {}
+
+fn issue(code: &str, message: impl Into<String>, property: Option<&str>) -> anyhow::Error {
+    let mut value = json!({"severity":"error", "code":code, "message":message.into()});
+    if let Some(key) = property {
+        value["property"] = json!(key);
+    }
+    Issue(value).into()
+}
+
+fn diagnostic(error: &anyhow::Error) -> Value {
+    match error.downcast_ref::<Issue>() {
+        Some(issue) => issue.0.clone(),
+        None => json!({"code":"editor_failed","message":format!("{error:#}"),"severity":"error"}),
+    }
+}
+
+fn syntax(source: &str, language: tree_sitter::Language) -> Result<tree_sitter::Tree> {
+    use std::{
+        ops::ControlFlow,
+        time::{Duration, Instant},
+    };
+    use tree_sitter::{ParseOptions, Parser};
+    anyhow::ensure!(
+        source.len() <= 32 * 1024 * 1024 && !source.contains('\0'),
+        "Invalid or oversized source file"
+    );
+    let mut parser = Parser::new();
+    parser.set_language(&language)?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > deadline)));
-    let context = Context::full(&runtime)?;
-    let output: String = context.with(|ctx| -> Result<_> {
-        let call = || -> rquickjs::Result<String> {
-            ctx.eval::<(), _>(include_str!(concat!(env!("OUT_DIR"), "/editor-cli.js")))?;
-            let bridge: Object = ctx.globals().get("DeifinuEditor")?;
-            let entry: Function = bridge.get(method)?;
-            entry.call((input,))
-        };
-        call().map_err(|error| anyhow!("Editor {method} failed: {error} {:?}", ctx.catch()))
-    })?;
-    Ok(serde_json::from_str(&output)?)
+    let mut check = |_: &tree_sitter::ParseState| {
+        if Instant::now() < deadline {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    };
+    let tree = parser
+        .parse_with_options(
+            &mut |offset, _| source.as_bytes().get(offset..).unwrap_or_default(),
+            None,
+            Some(ParseOptions::new().progress_callback(&mut check)),
+        )
+        .ok_or_else(|| anyhow::anyhow!("Parsing the engineering source timed out"))?;
+    anyhow::ensure!(!tree.root_node().has_error(), "Invalid source syntax");
+    Ok(tree)
+}
+
+/// Preserve the public string interface for clients built against the first
+/// native preview. The desktop and CLI call the Rust functions directly.
+pub fn invoke(method: &str, input: &str) -> Result<Value> {
+    match method {
+        "describeItemTypeJson" => Ok(catalogue(input).cloned().unwrap_or_default()),
+        "editScreenJson" => edit_screen(&serde_json::from_str(input).unwrap_or_default()),
+        "editProjectContentJson" => edit_content(&serde_json::from_str(input)?),
+        "projectScreenLifecycleJson" => change_screen(&serde_json::from_str(input)?),
+        "checkImportJson" => check_import(&serde_json::from_str(input)?),
+        "verifyScreenJson" => verify_screen(&serde_json::from_str(input)?),
+        _ => anyhow::bail!("Unknown editor method"),
+    }
 }
 
 #[test]

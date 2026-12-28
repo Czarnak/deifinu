@@ -4,8 +4,7 @@ use serde_json::{Value, json};
 /// Local checks only. The optional Openness probe never starts a worker.
 pub fn doctor() -> Value {
     let platform = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
-    let editor = edits::invoke("describeItemTypeJson", "HmiButton")
-        .is_ok_and(|result| result["type"] == "HmiButton");
+    let editor = edits::catalogue("HmiButton").is_some();
     let worker = worker::available();
     json!({"checks":[
         {
@@ -15,7 +14,7 @@ pub fn doctor() -> Value {
             "id":"editor","title":"Offline editor",
             "status":if editor {"pass"} else {"fail"},
             "detail":if editor {"Built-in item catalogue loaded."} else {"Cannot read the built-in item catalogue."},
-            "fix":(!editor).then_some("Rebuild the CLI with the web dependencies installed.")
+            "fix":(!editor).then_some("Rebuild the CLI with the item catalogue.")
         },
         {
             "id":"worker","title":"Optional TIA Portal worker",

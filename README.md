@@ -7,11 +7,10 @@ _Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 ## Native Rust preview
 
 This branch includes a native Rust desktop UI and CLI for offline viewing, tag simulation,
-VCI export and project editing. With stable Rust, a C compiler and Node.js 24 installed,
-run these commands from the repository root to open the built-in example.
+VCI export and project editing. Both use a native Rust editor. With stable Rust and
+a C toolchain installed, run this command from the repository root to open the built-in example.
 
 ```sh
-npm --prefix web ci
 cargo run --locked --release --bin deifinu
 ```
 

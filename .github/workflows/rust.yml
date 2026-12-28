@@ -29,7 +29,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node 24 for the shared editing engine
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: cargo +stable fmt --all --check
+      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo +stable build --locked --workspace
+      - run: cargo +stable test --locked --workspace
+      - run: cargo +stable test --locked --no-default-features
+
+      - name: Setup Node 24 for compatibility tests
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
@@ -37,12 +44,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - run: npm --prefix web ci
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: cargo +stable fmt --all --check
-      - run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo +stable build --locked --workspace
-      - run: cargo +stable test --locked --workspace
-      - name: Verify the Rust producer with the web reader
+      - name: Compare the Rust editor and producer with the web app
         env:
           DEIFINU_RUST_CLI: ${{ github.workspace }}/target/debug/deifinu-cli${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: npm --prefix web test -- test/producerBundle.contract.test.ts
+        run: npm --prefix web test -- test/producerBundle.contract.test.ts test/nativeEditor.contract.test.ts

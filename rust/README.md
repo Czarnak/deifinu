@@ -7,8 +7,8 @@ The current Windows release and Deifinu Web remain available during the migratio
 
 ## Build and launch
 
-Install current stable Rust with Cargo (edition 2024), a C compiler and linker, and
-Node.js 24 with npm. On Windows use the MSVC Rust toolchain and Visual Studio C++
+Install current stable Rust with Cargo (edition 2024), a C compiler and a linker.
+On Windows use the MSVC Rust toolchain and Visual Studio C++
 build tools. On macOS use the Xcode command line tools. On Linux the desktop needs
 OpenGL, X11 or Wayland, and installed fonts. The Browse button uses the desktop
 file dialog. On Linux you can enter paths directly if the XDG portal is unavailable.
@@ -16,7 +16,6 @@ file dialog. On Linux you can enter paths directly if the XDG portal is unavaila
 Run from the repository root.
 
 ```sh
-npm --prefix web ci
 cargo build --locked --release
 cargo run --locked --release --bin deifinu
 ```
@@ -25,10 +24,12 @@ The two executables are in `target/release/`. Pass a folder or archive as the
 desktop's first argument to open it at startup. For a CLI-only build use
 `cargo build --locked --release --no-default-features --bin deifinu-cli`.
 
-The build bundles the [shared editor](../web/src/editor/cliBridge.ts) with Node.
-The Rust host runs those text transformations inside an embedded QuickJS context
-with no filesystem or network bindings. The desktop UI is Rust. Running the offline
-executables requires neither Node, WebView2 nor a .NET installation.
+The [native editor](src/edits.rs) handles screen operations, localized text and
+fonts, internal tags, global scripts and import checks. It patches retained YAML
+and reads JavaScript syntax trees for script edits and reference checks. Project
+scripts remain disabled in the preview. The native build and offline executables
+work without Node.js, npm, WebView2 or .NET. The C toolchain builds the Tree-sitter
+grammars.
 
 ## Try it offline
 

@@ -38,12 +38,14 @@ repeat, correct the scripts before running them again.
 
 ## Native Rust preview
 
-The native preview starts with the example already open. Choose **Dynamics** and switch
+The [native preview](../../rust/README.md) builds with Rust and a C toolchain. Both the desktop
+and CLI use the Rust editor. The desktop starts with the example already open. Choose **Dynamics** and switch
 the scenario to **Faulted**. Select an object to inspect its bindings or use **Tags**
 to change a simulated value. **Open folder** and **Open ZIP** load your own bundles.
 
 For editing, choose **Project → Create empty project** or **Create from VCI or bundle**
 and give the copy a new folder name ending in `.deifinu`. Choose **New screen** or
-**Add object**, review **Check changes**, then select **Save changes**. Use **Project →
+**Add object**, review **Check changes**, then select **Save changes**. When **Move** shows
+offsets, enter the horizontal and vertical displacement in pixels. Use **Project →
 Undo last save** to restore the previous version. The native preview keeps project scripts
 disabled and cannot import changes into TIA Portal.

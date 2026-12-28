@@ -11,6 +11,7 @@ use resvg::{tiny_skia::Pixmap, usvg};
 use serde_json::Value;
 use std::fmt::Write;
 use std::sync::{Arc, LazyLock};
+pub(crate) use style::argb;
 use style::paint;
 
 pub fn nodes(screen: &Value) -> Vec<&Value> {

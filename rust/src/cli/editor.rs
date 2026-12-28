@@ -5,7 +5,7 @@ use deifinu::{
     batch::{self, Plan},
     bundle::array,
     editor::{self, Project},
-    edits::invoke,
+    edits,
 };
 use serde_json::{Value, json};
 use std::io::Write;
@@ -317,7 +317,7 @@ impl EditorCommand {
                 );
             }
             Self::Describe(DescribeCommand::ItemType { item_type }) => {
-                report.data = invoke("describeItemTypeJson", &item_type)?;
+                report.data = edits::catalogue(&item_type).cloned().unwrap_or_default();
                 if report.data.is_null() {
                     return Ok(Report::failure(
                         "unknown_item_type",
@@ -345,7 +345,7 @@ fn check_screen(path: &Path, screen: Option<&str>) -> Result<Vec<Value>> {
     let bytes = batch::read(&path)?;
     let source = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
     let request = json!([{"kind":"screen","files":{"source":source},"options":{"screen":screen,"retainedFiles":retained}}]);
-    let response = invoke("checkImportJson", &request.to_string())?;
+    let response = edits::check_import(&request)?;
     Ok(response[0]
         .as_array()
         .context("Invalid import diagnostics.")?
@@ -377,7 +377,7 @@ fn verify(expected: &Path, actual: &Path) -> Result<Report> {
         Ok(files)
     };
     let request = json!({"expected":package(expected,true)?,"actual":package(actual,false)?});
-    let result = invoke("verifyScreenJson", &request.to_string())?;
+    let result = edits::verify_screen(&request)?;
     let source = expected.file_name().and_then(|s| s.to_str());
     let name = &result["screen"];
     let mut diagnostics = array(&result["differences"]).to_vec();

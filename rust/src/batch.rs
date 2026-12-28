@@ -3,8 +3,7 @@
 use crate::{
     bundle::{Files, array},
     editor::{Changes, Problem, Project, Screen, move_new},
-    edits::invoke,
-    projection,
+    edits, projection,
     render::text,
 };
 use anyhow::{Context, Result, ensure};
@@ -224,7 +223,7 @@ fn edit(
             request[key] = json!(decode(bytes)?);
         }
     }
-    let result = invoke("editScreenJson", &request.to_string())?;
+    let result = edits::edit_screen(&request)?;
     plan.series_preview = result
         .get("seriesPreview")
         .filter(|v| !array(v).is_empty())
@@ -438,7 +437,7 @@ fn lifecycle(project: &Project, command: &Value, expected: &Value) -> Result<Pla
         "baseline": array(&metadata["baseline"]).iter().map(|b|&b["path"]).collect::<Vec<_>>()
     });
     let run = |request: &Value, plan: &mut Plan| -> Result<Option<Value>> {
-        let result = invoke("projectScreenLifecycleJson", &request.to_string())?;
+        let result = edits::change_screen(request)?;
         if let Some(error) = result.get("error") {
             plan.diagnostics
                 .push(json!({"severity":"error","code":error["code"],"message":error["message"]}));
@@ -717,7 +716,7 @@ fn edit_content(
             "files"
         }][key] = json!(decode(&data)?);
     }
-    let result = invoke("editProjectContentJson", &req.to_string())?;
+    let result = edits::edit_content(&req)?;
     plan.diagnostics
         .extend_from_slice(array(&result["diagnostics"]));
     if !plan.success() {

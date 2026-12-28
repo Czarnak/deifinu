@@ -45,10 +45,11 @@ fn object_actions(ui: &mut egui::Ui, item: &Value, props: &Value, language: &str
     let dimension = |key: &str| number(&props[key]).unwrap_or_default() as i32;
     ui.horizontal_wrapped(|ui| {
         if ui.button("Move…").clicked() {
-            edit = Some(json!({
-                "op": "moveItem", "item": name,
-                "left": dimension("Left"), "top": dimension("Top")
-            }));
+            edit = Some(if ["Left", "Top"].iter().all(|key| item["properties"].get(*key).is_some()) {
+                json!({"op":"moveItem","item":name,"left":dimension("Left"),"top":dimension("Top")})
+            } else {
+                json!({"op":"moveItemBy","item":name,"dx":0,"dy":0})
+            });
         }
         if ui.button("Resize…").clicked() {
             edit = Some(json!({

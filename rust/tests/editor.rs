@@ -1,4 +1,4 @@
-//! Exercise the real CLI and embedded TypeScript editor using only synthetic inputs.
+//! Exercise the real CLI and native Rust editor using only synthetic inputs.
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;

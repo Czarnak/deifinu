@@ -8,6 +8,16 @@ use yaml_rust2::{
 /// Parse one SIMATIC SD mapping after the caller has checked file size and header.
 /// All sources in a workspace share the same event budget.
 pub fn parse(yaml: &str, remaining_events: &mut usize) -> Result<Value> {
+    parse_with(yaml, remaining_events, scalar)
+}
+
+type ScalarReader = fn(&str, String, TScalarStyle) -> Value;
+
+pub(crate) fn parse_with(
+    yaml: &str,
+    remaining_events: &mut usize,
+    read_scalar: ScalarReader,
+) -> Result<Value> {
     if let Some(offset) = yaml.find('\0') {
         bail!(
             "Invalid SIMATIC SD YAML at line {}.",
@@ -18,6 +28,7 @@ pub fn parse(yaml: &str, remaining_events: &mut usize) -> Result<Value> {
         parser: Parser::new_from_str(yaml.trim_start_matches('\u{feff}')),
         remaining: remaining_events,
         line: 1,
+        read_scalar,
     };
     const EXPECTED: &str = "Expected one YAML mapping document.";
     ensure!(
@@ -38,6 +49,7 @@ struct Reader<'a> {
     parser: Parser<std::str::Chars<'a>>,
     remaining: &'a mut usize,
     line: usize,
+    read_scalar: ScalarReader,
 }
 
 impl Reader<'_> {
@@ -57,7 +69,7 @@ impl Reader<'_> {
 
     fn value(&mut self, event: Event, key: &str, depth: usize) -> Result<Value> {
         match event {
-            Event::Scalar(text, style, ..) => Ok(scalar(key, text, style)),
+            Event::Scalar(text, style, ..) => Ok((self.read_scalar)(key, text, style)),
             Event::MappingStart(..) if depth < 100 => {
                 let mut map = Map::new();
                 loop {
@@ -82,7 +94,7 @@ impl Reader<'_> {
                     items.push(self.value(event, "", depth + 1)?);
                 }
             }
-            // Includes aliases, which must never be expanded, and excess nesting.
+            Event::Alias(_) => bail!("YAML aliases are unsupported."),
             _ => bail!("Invalid SIMATIC SD YAML at line {}.", self.line),
         }
     }

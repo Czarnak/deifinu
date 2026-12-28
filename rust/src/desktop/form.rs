@@ -36,6 +36,7 @@ pub fn form(ui: &mut egui::Ui, input: &mut String, language: &str) -> bool {
             "deleteItem" => "Delete object",
             "createScreen" => "Create screen",
             "moveItem" => "Move object",
+            "moveItemBy" => "Move by offset",
             "resizeItem" => "Resize object",
             "setScreenProperties" => "Screen size",
             "setText" => "Edit text",
@@ -98,6 +99,8 @@ pub fn form(ui: &mut egui::Ui, input: &mut String, language: &str) -> bool {
                 ("height", "Height"),
                 ("left", "Left"),
                 ("top", "Top"),
+                ("dx", "Horizontal offset"),
+                ("dy", "Vertical offset"),
                 ("language", "Language"),
                 ("text", "Text"),
             ] {
