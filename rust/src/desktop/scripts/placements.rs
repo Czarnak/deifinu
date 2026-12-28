@@ -369,7 +369,7 @@ impl Desk {
                 .scripts
                 .pressed
                 .as_ref()
-                .is_some_and(|(a, _)| a.route.starts_with(&route))
+                .is_some_and(|p| p.id.route.starts_with(&route))
             {
                 self.scripts.pressed = None;
             }
@@ -418,10 +418,33 @@ impl Desk {
         self.invalidate();
     }
 
-    pub(super) fn focus_script_item(&mut self, address: Address) {
+    pub(super) fn focus_script_item(
+        &mut self,
+        session: &mut Session,
+        address: Address,
+        depth: u16,
+    ) -> Result<()> {
+        self.sync_windows(session)?;
+        if !self.scene.find(&address).is_some_and(|hit| hit.operable) {
+            return Ok(());
+        }
+        if self.scripts.focused.as_ref() != Some(&address) {
+            if let Some((id, _, args)) = self.scripts.key_press.take()
+                && self.scene.find(&id).is_some_and(|hit| hit.operable)
+            {
+                session.dispatch(&self.scripts.catalog, &id, "Up", args, depth)?;
+            }
+            if let Some(old) = &self.scripts.focused
+                && self.scene.find(old).is_some_and(|hit| hit.operable)
+            {
+                session.dispatch(&self.scripts.catalog, old, "Deactivated", vec![], depth)?;
+            }
+            session.dispatch(&self.scripts.catalog, &address, "Activated", vec![], depth)?;
+        }
         self.select_address(address.clone());
         self.scripts.focused = Some(address);
         self.scripts.request_focus = true;
+        Ok(())
     }
 
     pub(super) fn enter_screen(&mut self, s: &mut Session, next: Transition) -> Result<()> {
@@ -431,6 +454,9 @@ impl Desk {
         );
         if next.resume {
             self.resume_parent(s, next.depth)?;
+            if s.leaving.is_some() {
+                return Ok(());
+            }
         } else if let Some(change) = next.window {
             let item = self
                 .scene
@@ -462,7 +488,7 @@ impl Desk {
         if let Some(address) = next.focus
             && self.scene.find(&address).is_some_and(|h| h.operable)
         {
-            self.focus_script_item(address);
+            self.focus_script_item(s, address, next.depth)?;
         }
         Ok(())
     }
@@ -481,7 +507,7 @@ impl Desk {
             })
         {
             if let Some(address) = next.focus {
-                self.focus_script_item(address);
+                self.focus_script_item(s, address, next.depth)?;
             }
             return Ok(());
         }

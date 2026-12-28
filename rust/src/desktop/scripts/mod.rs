@@ -48,7 +48,7 @@ pub(super) struct Scripts {
     problems: VecDeque<String>,
     popup: Option<(usize, Popup)>,
     parents: Vec<popups::Parent>,
-    pressed: Option<(Address, egui::Pos2)>,
+    pressed: Option<ui::Press>,
     focused: Option<Address>,
     request_focus: bool,
     key_press: Option<(Address, egui::Key, Vec<Value>)>,
@@ -65,6 +65,7 @@ struct Session {
     queue: VecDeque<Request>,
     pending: Option<Pending>,
     leaving: Option<Transition>,
+    dismiss: bool,
     unloading: VecDeque<usize>,
     local_inputs: BTreeMap<Route, BTreeSet<String>>,
     local_reads: BTreeMap<usize, BTreeMap<Address, String>>,
@@ -122,6 +123,28 @@ struct Pending {
 }
 
 impl Session {
+    fn dispatch(
+        &mut self,
+        catalog: &Catalog,
+        address: &Address,
+        event: &str,
+        args: Vec<Value>,
+        depth: u16,
+    ) -> Result<()> {
+        let mut matches = self.instances.iter().filter(|(_, slot)| {
+            let b = &catalog.bindings[slot.index];
+            slot.address == *address
+                && !b.interface_event()
+                && matches!(&b.trigger,Trigger::Event(name) if name==event)
+        });
+        if let Some((&index, _)) = matches.next()
+            && matches.next().is_none()
+        {
+            self.enqueue(index, depth, args, None)?;
+        }
+        Ok(())
+    }
+
     fn enqueue(
         &mut self,
         index: usize,
@@ -371,7 +394,7 @@ impl Desk {
             self.status = "Inspect".into();
         }
         if let Some(parent) = self.scripts.parents.first() {
-            self.switch_screen(parent.screen);
+            self.switch_screen(parent.target());
             self.scripts.parents.clear();
         }
         self.scripts.operator.manual = false;
@@ -464,16 +487,7 @@ impl Desk {
         let Some(session) = &mut self.scripts.active else {
             return;
         };
-        let mut matches = session.instances.iter().filter(|(_, slot)| {
-            let b = &self.scripts.catalog.bindings[slot.index];
-            slot.address == *address
-                && !b.interface_event()
-                && matches!(&b.trigger,Trigger::Event(name) if name==event)
-        });
-        if let Some((&index, _)) = matches.next()
-            && matches.next().is_none()
-            && let Err(e) = session.enqueue(index, 1, args, None)
-        {
+        if let Err(e) = session.dispatch(&self.scripts.catalog, address, event, args, 1) {
             self.script_failure(e);
         }
     }
@@ -634,7 +648,19 @@ impl Desk {
         if self.scene_dirty {
             session.next_depth = depth + 1;
         }
-        if let Some(popup) = report.popup {
+        if effects.redirect_root {
+            self.scripts.redirect_root(Transition {
+                resume: false,
+                target: effects.destination.context("Missing root screen")?,
+                window: None,
+                focus: effects.focus,
+                depth: depth + 1,
+            })?;
+            if report.close.is_some() {
+                let (from, _) = self.scripts.popup.as_ref().context("No active popup")?;
+                self.leave_screen(session, Transition::resume(*from, depth + 1))?;
+            }
+        } else if let Some(popup) = report.popup {
             self.open_popup(
                 session,
                 popup,
@@ -654,7 +680,7 @@ impl Desk {
                 },
             )?;
         } else if let Some(address) = effects.focus {
-            self.focus_script_item(address);
+            self.focus_script_item(session, address, depth + 1)?;
         }
         Ok(())
     }
@@ -705,6 +731,12 @@ impl Desk {
                     );
                 }
             }
+        }
+        if std::mem::take(&mut s.dismiss)
+            && s.leaving.is_none()
+            && let Some((from, _)) = &self.scripts.popup
+        {
+            self.leave_screen(s, Transition::resume(*from, 1))?;
         }
         if s.leaving.is_some() && s.pending.is_none() {
             self.advance_transition(s)?;

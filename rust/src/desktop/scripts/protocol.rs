@@ -57,6 +57,8 @@ pub struct Report {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Popup {
+    #[serde(default)]
+    pub parent: String,
     pub name: String,
     pub screen: String,
     pub title: String,

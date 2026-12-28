@@ -295,46 +295,41 @@ impl Table<'_> {
     }
 }
 
+// A name has a type only when the device inventory resolves a unique
+// leaf. Move the strings into one index for the scene, including arrays
+// and structure members, instead of scanning the tables per binding.
+pub(super) fn tag_types(doc: &Document, screen: &Value) -> BTreeMap<String, String> {
+    use crate::bundle::tags::{Inventory, device};
+    let scope = device(text(&screen["sourcePath"]), "screens");
+    let inventory = Inventory::read(doc, scope.as_deref());
+    let mut types = BTreeMap::new();
+    if inventory.limited {
+        return types;
+    }
+    for table in inventory.tables {
+        let mut pending = table.tags;
+        while let Some(tag) = pending.pop() {
+            if tag.children.is_empty() && inventory.start.contains_key(&tag.path) {
+                types.insert(tag.path, tag.kind);
+            } else {
+                pending.extend(tag.children);
+            }
+        }
+    }
+    types
+}
+
 impl Simulation<'_> {
     pub(super) fn language_sample(&self) -> Option<Sample> {
-        let id = match self.language {
-            "en-US" => 1033,
-            "pl-PL" => 1045,
-            "de-DE" => 1031,
-            "fr-FR" => 1036,
-            "es-ES" => 3082,
-            "it-IT" => 1040,
-            _ => return None,
-        };
-        Some((json!(id), Kind::Integer))
+        Some((json!(super::language_id(self.language)), Kind::Integer))
     }
 
-    fn tag(&self, name: &str) -> Option<Sample> {
+    fn tag(&self, name: &str, types: &BTreeMap<String, String>) -> Option<Sample> {
         if name == "@CurrentLanguage" {
             return self.language_sample();
         }
         let value = self.tags.get(name)?;
-        // A decimal string can represent either an exact integer or a
-        // literal WString. Only trust an unambiguous declaration.
-        let kind = if value.is_string() || value.is_f64() {
-            let mut types = self
-                .document
-                .libraries
-                .values()
-                .flat_map(|doc| {
-                    doc["TagTables"]
-                        .as_object()
-                        .into_iter()
-                        .flat_map(|m| m.values())
-                })
-                .filter_map(|table| table["SimpleTags"][name]["DataType"].as_str());
-            match (types.next(), types.next()) {
-                (Some(data_type), None) => Kind::of(data_type),
-                _ => Kind::Other,
-            }
-        } else {
-            Kind::Other
-        };
+        let kind = types.get(name).map_or(Kind::Other, |s| Kind::of(s));
         sample(value, kind)
     }
 
@@ -392,10 +387,16 @@ impl Simulation<'_> {
         Table { raw, compiled }.resolve("expression", None, read, self.alternate)
     }
 
-    fn dynamic(&self, key: &str, binding: &Value, converters: &Value) -> Option<Value> {
+    fn dynamic(
+        &self,
+        key: &str,
+        binding: &Value,
+        converters: &Value,
+        types: &BTreeMap<String, String>,
+    ) -> Option<Value> {
         let reference = typed(binding, "ValueConverter");
-        let read = |name: &str| self.tag(name);
-        let tag = || self.tag(text(&binding["Tag"]));
+        let read = |name: &str| self.tag(name, types);
+        let tag = || read(text(&binding["Tag"]));
         match text(&binding["ObjectType"]) {
             "HmiFlashingDynamic"
                 if binding["FlashingCondition"].is_null()
@@ -433,6 +434,20 @@ impl Simulation<'_> {
     }
 
     pub fn properties(&self, screen: &Value, node: &Value) -> Value {
+        let types = if node["properties"]["Dynamics"].is_object() {
+            tag_types(self.document, screen)
+        } else {
+            BTreeMap::new()
+        };
+        self.properties_with_types(screen, node, &types)
+    }
+
+    pub fn properties_with_types(
+        &self,
+        screen: &Value,
+        node: &Value,
+        types: &BTreeMap<String, String>,
+    ) -> Value {
         let mut result = node["properties"].clone();
         let converters = &screen["root"]["properties"]["ValueConverters"];
         let mut process_resolved = true;
@@ -446,7 +461,7 @@ impl Simulation<'_> {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(key)
                 .trim_start_matches('.');
-            if let Some(value) = self.dynamic(key, binding, converters) {
+            if let Some(value) = self.dynamic(key, binding, converters, types) {
                 result[key] = value;
             } else if key == "ProcessValue" {
                 process_resolved = false;
@@ -471,6 +486,12 @@ impl Simulation<'_> {
                 .eq_ignore_ascii_case(self.language.split('-').next().unwrap_or(""))
         };
         let resolve = |raw: &Value, font: bool| -> Option<Value> {
+            // Compiled captions and font descriptions may wrap either a
+            // string or a language map in a "text" object.
+            if let Some(value) = raw.get("text").filter(|v| v.is_string()) {
+                return Some(value.clone());
+            }
+            let raw = raw.get("text").unwrap_or(raw);
             if let Some(locales) = raw.as_object() {
                 let value = locales
                     .get(self.language)
@@ -490,6 +511,7 @@ impl Simulation<'_> {
             };
             let (library, entry) = raw.as_str()?.split_once('.')?;
             let source = text(&screen["sourcePath"]);
+            let source = source.strip_prefix("source/").unwrap_or(source);
             let stem = source
                 .strip_suffix(".screen.hmi.yml")
                 .or_else(|| source.strip_suffix(".screen.hmi.yaml"))?;
@@ -513,11 +535,22 @@ impl Simulation<'_> {
         let Some(properties) = result.as_object_mut() else {
             return;
         };
+        // Resolving a translated Description flattens Font to its string.
+        // Retain a separate override so a direct binding or script can
+        // explicitly turn italic on or off for every translated family.
+        if !properties.contains_key("Font.Italic")
+            && let Some(italic) = properties
+                .get("Font")
+                .and_then(|f| f.get("Italic"))
+                .cloned()
+        {
+            properties.insert("Font.Italic".into(), italic);
+        }
         for (key, v) in properties.iter_mut() {
             let key = key
                 .split_once(" AS ")
                 .map_or(key.as_str(), |(name, _)| name);
-            if !matches!(key, "Text" | "AlternateText" | "Unit" | "Font") {
+            if !matches!(key, "Text" | "AlternateText" | "Unit" | "UnitText" | "Font") {
                 continue;
             }
             let raw = if key == "Font" {
@@ -571,7 +604,7 @@ impl Simulation<'_> {
             if !name.is_empty() {
                 let input = &container[".CustomProperties"][format!(".{name}")];
                 let value = self
-                    .tag(text(&input["Dynamics"][name]["Tag"]))
+                    .tag(text(&input["Dynamics"][name]["Tag"]), &BTreeMap::new())
                     .map_or_else(|| typed(input, "Value").clone(), |sample| sample.0);
                 scope.properties.insert(name.to_owned(), value);
             }

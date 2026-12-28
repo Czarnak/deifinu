@@ -363,6 +363,10 @@
   function action(key, value) {
     if (input.faceplate && key !== "focus") fail("UI." + key + " from a faceplate");
     if (++actions > 64) fail("too many UI requests");
+    if (value === undefined) {
+      issue("Invalid arguments for UI." + key);
+      return 2;
+    }
     report[key] = value;
     return 0;
   }
@@ -371,24 +375,26 @@
     UserManagement: freeze({ SysFct: freeze({ ShowLoginDialog: () => action("login", true) }) }),
     SysFct: freeze({
       ChangeScreen(screen, window = "") {
+        if (typeof screen !== "string" || typeof window !== "string") return action("navigation");
         action("window", bounded(window, 1024));
         return action("navigation", bounded(screen, 1024));
       },
       ChangeScreenNext: gap("ChangeScreenNext"),
       ChangeScreenPrevious: gap("ChangeScreenPrevious"),
-      SetFocusOnElement: path => action("focus", bounded(path, 1024)),
-      SetLanguage: code => action("language", integer(code, 0x7fffffff)),
-      OpenScreenInPopup(name, screen, toggle, title = "", left, top, hideClose, parent = "") {
-        if (parent !== "" && parent !== "/" && parent !== "/Screen") fail("OpenScreenInPopup targeting a parent window");
-        left = left ?? 0;
-        top = top ?? 0;
-        if (!Number.isFinite(left) || !Number.isFinite(top)) fail("invalid popup position");
+      SetFocusOnElement: path => action("focus", typeof path === "string" ? bounded(path, 1024) : undefined),
+      SetLanguage: code => action("language", Number.isInteger(code) && code >= 0 && code <= 0x7fffffff ? code : undefined),
+      OpenScreenInPopup(name, screen, toggle = false, title = "", left = 0, top = 0, hideClose = false, parent = "") {
+        if (typeof name !== "string" || typeof screen !== "string" || typeof toggle !== "boolean" ||
+            typeof title !== "string" || typeof hideClose !== "boolean" || typeof parent !== "string" ||
+            !Number.isInteger(left) || !Number.isInteger(top) || Math.abs(left) > 1000000 || Math.abs(top) > 1000000) {
+          return action("popup");
+        }
         return action("popup", {
           name: bounded(name, 256), screen: bounded(screen, 1024), title: bounded(title, 1024),
-          toggle: !!toggle, left, top, hide_close: !!hideClose,
+          toggle, left, top, hide_close: hideClose, parent: bounded(parent, 1024),
         });
       },
-      ClosePopup: path => action("close", bounded(path, 1024)),
+      ClosePopup: path => action("close", typeof path === "string" ? bounded(path, 1024) : undefined),
       LogOff() {
         const code = action("logoff", true);
         input.roles = [];

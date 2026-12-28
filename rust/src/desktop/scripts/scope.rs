@@ -3,7 +3,7 @@
 use super::catalog::{Binding, Trigger, device};
 use super::protocol::{Call, Property, Report, Values};
 use super::*;
-use anyhow::{bail, ensure};
+use anyhow::ensure;
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -226,9 +226,10 @@ pub(super) fn snapshot_at(
         desk.tags.get("@UserName").cloned().unwrap_or(json!(""))
     };
     local.insert("@UserName".into(), user);
-    if let Some((id, _)) = LANGUAGES.iter().find(|(_, s)| *s == desk.language) {
-        local.insert("@CurrentLanguage".into(), json!(id));
-    }
+    local.insert(
+        "@CurrentLanguage".into(),
+        json!(deifinu::render::language_id(&desk.language)),
+    );
     let sim = Simulation {
         tags: &local,
         ..desk.simulation()
@@ -274,7 +275,7 @@ pub(super) fn snapshot_at(
             }
             if node["geometry"].is_object() || node["kind"] == "screen" {
                 owner_in_scope |= node["id"] == binding.item;
-                let mut properties = sim.properties(screen, node);
+                let mut properties = sim.properties_with_types(screen, node, types);
                 if node["objectType"] == "HmiScreenWindow" {
                     let host = Address {
                         route: window.clone(),
@@ -313,14 +314,25 @@ pub(super) fn snapshot_at(
     Ok(call)
 }
 
-const LANGUAGES: &[(i32, &str)] = &[
-    (1033, "en-US"),
-    (1045, "pl-PL"),
-    (1031, "de-DE"),
-    (1036, "fr-FR"),
-    (3082, "es-ES"),
-    (1040, "it-IT"),
-];
+fn select_language(languages: &Value, id: i32) -> Result<String> {
+    ensure!(id != 4096, "Custom language IDs are ambiguous");
+    let mut candidates = array(languages)
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|lang| deifinu::render::language_id(lang) == id);
+    let lang = candidates.next().context("Unavailable language")?;
+    ensure!(candidates.next().is_none(), "Ambiguous language");
+    Ok(lang.to_owned())
+}
+
+#[test]
+fn language_changes_require_one_available_culture() {
+    let langs = json!(["ja-JP", "de-DE", "fr-FR"]);
+    assert_eq!(select_language(&langs, 1041).unwrap(), "ja-JP");
+    assert!(select_language(&langs, 1033).is_err());
+    assert!(select_language(&json!(["ja-JP", "ja-jp"]), 1041).is_err());
+    assert!(select_language(&json!(["invalid-culture"]), 4096).is_err());
+}
 
 fn target(doc: &Document, current: usize, name: &str) -> Result<usize> {
     deifinu::render::resolve_screen(doc, current, name)
@@ -330,6 +342,7 @@ fn target(doc: &Document, current: usize, name: &str) -> Result<usize> {
 pub(super) struct Effects {
     pub writes: Vec<(String, Value)>,
     pub destination: Option<usize>,
+    pub redirect_root: bool,
     pub window: Option<WindowChange>,
     pub focus: Option<Address>,
     pub compiled: Vec<(Address, String, Value)>,
@@ -481,82 +494,110 @@ pub(super) fn validate_at(
     }
     report.properties = updates;
     let mut destination = None;
+    // A popup can set the root destination and dismiss itself in the
+    // same report. These target separate surfaces and are validated together.
+    let root_change = report.navigation.is_some()
+        && desk.scripts.popup.is_some()
+        && matches!(
+            report
+                .window
+                .as_deref()
+                .unwrap_or("")
+                .replace('\\', "/")
+                .as_str(),
+            "" | "//"
+        );
     ensure!(
         usize::from(report.popup.is_some())
             + usize::from(report.navigation.is_some())
-            + usize::from(report.close.is_some())
+            + usize::from(report.close.is_some() && !root_change)
             + usize::from(change.is_some())
             <= 1
             && (report.window.is_none() || report.navigation.is_some()),
         "Conflicting navigation requests"
     );
+    let mut branch = desk.scripts.branch();
+    if let Some(name) = &report.close {
+        let (_, popup) = desk.scripts.popup.as_ref().context("No active popup")?;
+        ensure!(
+            !name.is_empty() && (name == &popup.name || desk.popup_path(name, window)? == branch),
+            "Popup name mismatch"
+        );
+    }
     if let Some(name) = &report.navigation {
         let index = target(&desk.doc, binding.screen, name)?;
         let path = report.window.as_deref().unwrap_or("").replace('\\', "/");
-        if matches!(path.as_str(), "" | "//" | "~" | "~/") || (path == "." && window.is_empty()) {
+        let root = matches!(path.as_str(), "" | "//");
+        if root_change {
+            ensure!(!desk.scripts.parents.is_empty(), "Missing popup caller");
+            branch.clear();
             destination = Some(index);
+        } else if root || matches!(path.as_str(), "~" | "~/") || (path == "." && window.is_empty())
+        {
+            // Changing the active surface to itself preserves module state,
+            // timers, controls and pending input, just like a window change.
+            if index != desk.screen {
+                destination = Some(index);
+            }
         } else {
+            let path = popups::local_path(&path, &branch)?;
             change = Some(placements::window_change(desk, window, &path, index)?);
         }
-    } else if let Some(popup) = report.popup.take() {
-        desk.scripts.validate_popup(&popup)?;
-        if let Some((from, current)) = &desk.scripts.popup
-            && current.name == popup.name
+    } else if let Some(mut popup) = report.popup.take() {
+        desk.validate_popup(&mut popup, window)?;
+        if let Some((from, _)) = &desk.scripts.popup
+            && branch == popup.path()
         {
             if popup.toggle {
                 destination = Some(*from);
-                report.close = Some(popup.name);
+                report.close = Some(branch);
+                branch = desk.scripts.caller_branch();
             }
         } else {
             destination = Some(target(&desk.doc, binding.screen, &popup.screen)?);
+            branch = popup.path();
             report.popup = Some(popup);
         }
-    } else if let Some(name) = &report.close {
-        let (from, popup) = desk.scripts.popup.as_ref().context("No active popup")?;
-        ensure!(
-            name.trim_start_matches('/') == popup.name,
-            "Popup name mismatch"
-        );
-        destination = Some(*from);
+    } else if report.close.is_some() {
+        destination = Some(desk.scripts.popup.as_ref().context("No active popup")?.0);
+        branch = desk.scripts.caller_branch();
     }
     let focus = if let Some(name) = &report.focus {
+        let name = popups::local_path(name, &branch)?;
         if let Some(next) = destination {
+            let mut overlays = Overlays::default();
+            if branch.is_empty()
+                && let Some(locals) = desk.scripts.instance_inputs.get(&next)
+            {
+                overlays.locals.clone_from(locals);
+            }
             let scene = desk
                 .simulation()
-                .scene(&desk.doc.screens[next], &Overlays::default())?;
-            Some(placements::object_path(&scene, &vec![], name)?)
+                .scene(&desk.doc.screens[next], &overlays)?;
+            Some(placements::object_path(&scene, &vec![], &name)?)
         } else if let Some(change) = &change {
-            Some(change.focus(desk, window, name)?)
+            Some(change.focus(desk, window, &name)?)
         } else {
             Some(placements::object_path(
                 &desk.scene,
                 &binding.address(window).route,
-                name,
+                &name,
             )?)
         }
     } else {
         None
     };
-    let language = if let Some(id) = report.language {
-        let Some((_, lang)) = LANGUAGES.iter().find(|(code, _)| *code == id) else {
-            bail!("Unsupported language")
-        };
-        ensure!(
-            array(&desk.doc.manifest["languages"])
-                .iter()
-                .any(|v| v == lang),
-            "Unavailable language"
-        );
-        Some(lang.to_string())
-    } else {
-        None
-    };
+    let language = report
+        .language
+        .map(|id| select_language(&desk.doc.manifest["languages"], id))
+        .transpose()?;
     Ok(Effects {
         writes,
         locals: local_writes.into_iter().collect(),
         compiled,
         window: change,
         destination,
+        redirect_root: root_change,
         focus,
         language,
     })

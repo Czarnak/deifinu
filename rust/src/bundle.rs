@@ -390,6 +390,9 @@ impl Document {
         }
         if let Some(path) = contents["graphics"].as_str() {
             let graphics = read(path, schema!("graphics"))?;
+            // A generated alias belongs only to an unnamed image. Resolve
+            // collisions before exposing any paths to the renderer or editor.
+            let mut candidates = BTreeMap::new();
             for item in array(&graphics["graphics"]) {
                 let key = item["file"].as_str().unwrap();
                 let asset = get(key)?;
@@ -399,15 +402,50 @@ impl Document {
                             .eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(asset)))),
                     "Graphic integrity check failed for {key}"
                 );
-                doc.graphics
-                    .insert(format!("graphic-{}", item["id"]), key.into());
-                if let Some(name) = item["name"].as_str() {
-                    doc.graphics.insert(name.into(), key.into());
-                }
+                let name = item["name"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("graphic-{}", item["id"]));
+                candidates
+                    .entry(name)
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(item));
             }
             for issue in array(&graphics["diagnostics"]) {
                 doc.warnings
                     .push(issue["message"].as_str().unwrap_or("Graphic issue").into());
+                let Some(name) = issue["name"].as_str() else {
+                    continue;
+                };
+                let Some(Some(item)) = candidates.get(name) else {
+                    continue;
+                };
+                let id = &issue["id"];
+                let blocked = match issue["code"].as_str() {
+                    Some("graphic-name-conflict") => {
+                        item["name"].is_null() || id.is_null() || id == &item["id"]
+                    }
+                    Some(
+                        "invalid-graphic"
+                        | "unsupported-graphic"
+                        | "unsupported-image-locale"
+                        | "graphic-reference-unreadable",
+                    ) => !id.is_null(),
+                    _ => false,
+                };
+                if blocked {
+                    candidates.remove(name);
+                }
+            }
+            for (name, entry) in candidates {
+                if let Some(item) = entry {
+                    doc.graphics
+                        .insert(name, item["file"].as_str().unwrap().into());
+                } else {
+                    doc.warnings.push(format!(
+                        "GraphicCollection.{name} identifies more than one graphic in this bundle."
+                    ));
+                }
             }
         }
         for fp in array(&contents["faceplates"]) {

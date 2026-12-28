@@ -56,6 +56,9 @@ pub struct Hit {
     placement: Transform,
     shape: Option<Geometry>,
     role: Role,
+    // The paint order is a pre-order traversal. Compositing and clipping
+    // enclose exactly this item's descendants, even with repeated IDs.
+    subtree_end: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -308,27 +311,32 @@ impl Simulation<'_> {
 
 impl Scene {
     pub(super) fn draw(&self, sim: &Simulation<'_>, canvas: &mut Canvas) -> Result<()> {
-        let mut depth = 0;
-        for hit in &self.items {
+        let mut close: Vec<(usize, &str)> = Vec::new();
+        for (index, hit) in self.items.iter().enumerate() {
             canvas.consume()?;
             let frame = &hit.viewport;
             let [a, b, ..] = frame.world.matrix();
             canvas.scale = a.hypot(b);
             let root = matches!(hit.role, Role::Screen | Role::Plate);
-            let level = hit.address.route.len();
-            while depth > level || (root && depth == level && level > 0) {
-                canvas.svg.push_str("</svg></g>");
-                depth -= 1;
+            if !root
+                && !sim.wireframe
+                && let Some(opacity) =
+                    number(&hit.properties["Opacity"]).filter(|n| (0.0..1.).contains(n))
+            {
+                // Apply opacity once to the complete surface. Per-child
+                // alpha would make overlapping siblings appear darker.
+                write!(canvas.svg, "<g opacity='{opacity}'>")?;
+                close.push((hit.subtree_end, "</g>"));
             }
             if root {
                 let (w, h) = (frame.width, frame.height);
-                if level > 0 {
+                if !hit.address.route.is_empty() {
                     let [a, b, c, d, e, f] = frame.local.matrix();
                     write!(
                         canvas.svg,
                         "<g transform='matrix({a} {b} {c} {d} {e} {f})'><svg width='{w}' height='{h}' overflow='hidden'>"
                     )?;
-                    depth += 1;
+                    close.push((hit.subtree_end, "</svg></g>"));
                 }
                 let props = &hit.properties;
                 let fill = if hit.role == Role::Screen {
@@ -351,9 +359,9 @@ impl Scene {
                 sim.shape(canvas, hit, shape, path)?;
                 canvas.svg.push_str("</g>");
             }
-        }
-        for _ in 0..depth {
-            canvas.svg.push_str("</svg></g>");
+            while let Some((_, end)) = close.pop_if(|(end, _)| *end == index + 1) {
+                canvas.svg.push_str(end);
+            }
         }
         Ok(())
     }

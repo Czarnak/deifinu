@@ -7,6 +7,30 @@ use serde_json::Value;
 use std::fmt::Write;
 use std::sync::Arc;
 
+/// Project references have one exact prefix. Bare faceplate references
+/// are relative to the owning definition, never another placement.
+pub(super) fn path(
+    doc: &crate::bundle::Document,
+    definition: &str,
+    graphic: &Value,
+) -> Option<String> {
+    let name = graphic.as_str().or_else(|| graphic["graphic"].as_str())?;
+    if let Some(key) = name.strip_prefix("GraphicCollection.") {
+        return doc.graphics.get(key).cloned();
+    }
+    if name.contains(['\\', ':', '\0']) || name.split('/').any(|p| matches!(p, "" | "." | "..")) {
+        return None;
+    }
+    if definition.is_empty() && !name.contains('/') {
+        return doc.graphics.get(name).cloned();
+    }
+    let path = match definition.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{name}"),
+        None => name.to_owned(),
+    };
+    doc.files.contains_key(&path).then_some(path)
+}
+
 fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
     let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
@@ -106,4 +130,61 @@ fn image_dimensions_and_scaled_patterns_are_bounded() {
     assert!(resolve("a.svg", &[0x1f, 0x8b], &Default::default()).is_none());
     assert!(!super::pattern_fits(1e6, 6., 6.));
     assert!(super::pattern_fits(1., 4096., 4096.));
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::bundle::Document;
+    use serde_json::{Value, json};
+    use std::path::Path;
+
+    #[test]
+    fn ambiguous_and_excluded_graphics_never_substitute_unnamed_images() {
+        let demo = Document::open(Path::new("../examples/render-demo.deifinu")).unwrap();
+        let path = "graphics/index.json";
+        let index: Value = serde_json::from_slice(&demo.files[path]).unwrap();
+        let mut unnamed = index["graphics"][0].clone();
+        unnamed["name"] = Value::Null;
+        let mut named = index["graphics"][1].clone();
+        let alias = "graphic-100";
+        named["name"] = alias.into();
+        let load = |entries: Value, diagnostics: Value| {
+            let mut files = demo.files.clone();
+            let mut index = index.clone();
+            index["graphics"] = entries;
+            index["diagnostics"] = diagnostics;
+            files.insert(path.into(), serde_json::to_vec(&index).unwrap());
+            Document::from_files(files).unwrap()
+        };
+        for entries in [json!([unnamed, named]), json!([named, unnamed])] {
+            let doc = load(entries, json!([]));
+            assert!(!doc.graphics.contains_key(alias));
+            assert!(doc.warnings.iter().any(|issue| issue.contains(alias)));
+        }
+        let stale = json!({"code":"graphic-name-conflict","name":alias,"id":999,"message":"Old association"});
+        let doc = load(json!([named]), json!([stale]));
+        assert_eq!(doc.graphics[alias], named["file"]);
+        assert!(!doc.graphics.contains_key("graphic-101"));
+        assert!(
+            !load(json!([unnamed]), json!([stale]))
+                .graphics
+                .contains_key(alias)
+        );
+        let warning =
+            json!({"code":"graphic-reference-unjoined","name":alias,"message":"No screen"});
+        assert_eq!(
+            load(json!([unnamed]), json!([warning])).graphics[alias],
+            unnamed["file"]
+        );
+        for code in [
+            "invalid-graphic",
+            "unsupported-graphic",
+            "unsupported-image-locale",
+            "graphic-reference-unreadable",
+        ] {
+            let exclusion = json!({"code":code,"id":101,"name":alias,"message":"Unavailable"});
+            let doc = load(json!([unnamed]), json!([warning, exclusion]));
+            assert!(!doc.graphics.contains_key(alias));
+        }
+    }
 }

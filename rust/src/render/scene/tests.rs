@@ -576,3 +576,197 @@ fn io_rendering_preserves_numeric_looking_text_and_localizes_units() {
     literal["properties"]["BorderWidth"] = json!(1);
     assert!(formatted.data() == sim.render(&main).unwrap().data());
 }
+
+#[test]
+fn opacity_composites_whole_groups_and_each_embedded_window_before_siblings() {
+    let host = screen(
+        "Host",
+        130,
+        50,
+        json!([
+            {"id":"group","objectType":"HmiGroup","properties":{"Width":100,"Height":50,
+                "Dynamics":{"Opacity":{"ObjectType":"HmiTagDynamic","Tag":"Fade"}}},
+              "children":[
+                {"id":"r1","objectType":"HmiRectangle","properties":{"Width":30,"Height":50,"BackColor":"Red"}},
+                {"id":"r2","objectType":"HmiRectangle","properties":{"Left":10,"Width":30,"Height":50,"BackColor":"Red"}},
+                {"id":"w1","objectType":"HmiScreenWindow","properties":{"Left":40,"Width":30,"Height":50,"Screen":"Child","Opacity":0.5}},
+                {"id":"w2","objectType":"HmiScreenWindow","properties":{"Left":70,"Width":30,"Height":50,"Screen":"Child"}}
+              ]},
+            {"id":"sibling","objectType":"HmiRectangle","properties":{"Left":100,"Width":30,"Height":50,"BackColor":"Blue"}}
+        ]),
+    );
+    let child = screen(
+        "Child",
+        30,
+        50,
+        json!([
+            {"id":"b","objectType":"HmiRectangle","properties":{"Width":30,"Height":50,"BackColor":"Blue"}}
+        ]),
+    );
+    let doc = Document {
+        screens: vec![host, child],
+        start: BTreeMap::from([("Fade".into(), json!(0.5))]),
+        ..Default::default()
+    };
+    let sim = simulation(&doc, &doc.start);
+    let image = sim.render(&doc.screens[0]).unwrap();
+    assert!(matches!(pixel(&image, 5, 25), [255, 127 | 128, 127 | 128]));
+    assert_eq!(pixel(&image, 5, 25), pixel(&image, 20, 25));
+    assert!(matches!(pixel(&image, 55, 25), [191 | 192, 191 | 192, 255]));
+    assert!(matches!(pixel(&image, 85, 25), [127 | 128, 127 | 128, 255]));
+    assert_eq!(pixel(&image, 115, 25), [0, 0, 255]);
+    let tags = BTreeMap::from([("Fade".into(), json!(0))]);
+    let hidden = simulation(&doc, &tags).render(&doc.screens[0]).unwrap();
+    assert_eq!(pixel(&hidden, 55, 25), [255; 3]);
+    assert_eq!(pixel(&hidden, 115, 25), [0, 0, 255]);
+}
+
+#[test]
+fn faceplate_list_remappings_are_exact_and_scoped_to_the_definition_for_display_and_scripts() {
+    let path = "plates/a/definition.json";
+    let other = "plates/b/definition.json";
+    let host = screen(
+        "Host",
+        200,
+        100,
+        json!([
+            {"id":"a","objectType":"HmiFaceplateContainer","properties":{"Width":100,"Height":100},
+             "faceplate":{"status":"resolved","path":path}},
+            {"id":"b","objectType":"HmiFaceplateContainer","properties":{"Left":100,"Width":100,"Height":100},
+             "faceplate":{"status":"resolved","path":other}}
+        ]),
+    );
+    let def = json!({"faceplate":{"properties":{"Width":100,"Height":100}},
+    "localTags":[{"name":"Level","dataType":"Int","startValue":1}],
+    "screenItems":[
+        {"type":"HmiSymbolicIOField","elementId":1,
+         "properties":{"ResourceList":{"objectId":9,"elementId":4},"Width":100,"Height":25,"ProcessValue":1}},
+        {"type":"HmiButton","elementId":2,"properties":{"Top":25,"Width":100,"Height":25},
+         "dynamics":{
+            "Text":{"dynamicType":"ResourceListDynamic","resourceListDynamic":{"resourceList":"4","tag":{"name":"Level"}}},
+            "AlternateGraphic":{"dynamicType":"HmiResourceListDynamic","resourceListDynamic":{"resourceList":"4","tag":{"name":"Level"}}}
+         }},
+        {"type":"HmiSymbolicIOField","elementId":3,"properties":{"Top":50,"Width":100,"Height":25,
+            "ResourceList":4,"ProcessValue":1,"Text":"Fallback"}}
+    ]});
+    let doc=Document{
+        definitions:BTreeMap::from([(path.into(),def.clone()),(other.into(),def)]),
+        manifest:json!({"contents":{"faceplates":[
+            {"path":path,"listRemappings":[
+                {"kind":"text","source":{"objectId":9,"elementId":4},"target":{"name":"Mapped"}},
+                {"kind":"text","source":{"name":"4"},"target":{"objectId":2,"elementId":8}},
+                {"kind":"graphic","source":{"name":"4"},"target":{"elementId":8}}
+            ]},
+            {"path":other}
+        ]}}),
+        lists:json!({
+            "textLists":{
+                "Original":{"id":4,"objectId":9,"mode":"value","entries":[{"value":1,"text":{"en-US":"Original"}}]},
+                "Mapped":{"id":8,"objectId":2,"mode":"value","entries":[{"value":1,"text":{"en-US":"Remapped","de-DE":"Ziel"}}]}
+            },
+            "graphicLists":{"Images":{"id":8,"mode":"value","entries":[{"value":1,"graphic":"Valve"}]}}
+        }).into(),
+        ..Default::default()
+    };
+    let mut sim = simulation(&doc, &doc.start);
+    sim.language = "de-DE";
+    let overlays = Overlays::default();
+    let scene = sim.scene(&host, &overlays).unwrap();
+    let symbolic = scene.hit(5., 5.).unwrap();
+    assert_eq!(symbolic.properties["Text"], "Ziel");
+    let button = scene.hit(5., 35.).unwrap();
+    assert_eq!(button.properties["Text"], "Ziel");
+    assert_eq!(
+        button.properties["AlternateGraphic"],
+        "GraphicCollection.Valve"
+    );
+    assert_eq!(scene.hit(5., 55.).unwrap().properties["Text"], "Original");
+    assert_eq!(scene.hit(105., 5.).unwrap().properties["Text"], "Original");
+    let values = plate_values(&doc, &host, &symbolic.address.route, &doc.start, &overlays).unwrap();
+    let def = &doc.definitions[path];
+    assert_eq!(
+        sim.plate_properties(def, &def["screenItems"][0], &values)["Text"],
+        "Ziel"
+    );
+    assert_eq!(
+        def["screenItems"][0]["properties"]["ResourceList"]["elementId"],
+        4
+    );
+}
+
+#[test]
+fn structured_io_types_and_localized_aliases_use_the_host_device() {
+    let host = screen(
+        "Host",
+        200,
+        80,
+        json!([
+            {"id":"field","objectType":"HmiIOField","properties":{"Width":200,"Height":40,
+              "OutputFormat":"{I}", "UnitText":{"text":{"fr-CA":"pièces","en-US":"items"}},
+              "Dynamics":{
+                "ProcessValue":{"ObjectType":"HmiTagDynamic","Tag":"Batch.Serial"},
+                "Enabled":{"ObjectType":"HmiExpressionDynamic","Expression":"'Batch.Serial' != 42 AND '@CurrentLanguage' == 3084"}
+              }}},
+            {"id":"caption","objectType":"HmiTextItem","properties":{"Width":200,"Top":40,"Height":40,
+              "Text":{"text":{"en-US":"Ready","fr-FR":"Prêt","fr-CA":"Terminé"}},
+              "Font":{"Description":{"text":{"fr-CA":"Arial;14;0;0;0;700"}},"Italic":true}}}
+        ]),
+    );
+    let mut doc = Document::default();
+    for (device, kind) in [("Other", "Int"), ("Device", "WString")] {
+        doc.libraries.insert(
+            format!("source/{device}/HMI tags/Production.hmi.yml"),
+            json!({
+                "TagTables":{"Signals":{"StructureTags":{"Batch":{"StructureType":"State",
+                  ".Serial":{"DataType":kind,"InitialValue":"00042"}}}}}
+            }),
+        );
+    }
+    let tags = BTreeMap::from([("Batch.Serial".into(), json!("00042"))]);
+    let mut sim = simulation(&doc, &tags);
+    sim.language = "fr-CA";
+    let scene = sim.scene(&host, &Overlays::default()).unwrap();
+    let io = scene.hit(10., 10.).unwrap();
+    assert_eq!(io.field_type.as_deref(), Some("WString"));
+    assert_eq!(io.properties["UnitText"], "pièces");
+    assert_eq!(io.properties["Enabled"], true);
+    let caption = &scene.hit(10., 60.).unwrap().properties;
+    assert_eq!(caption["Text"], "Terminé");
+    assert_eq!(caption["Font"], "Arial;14;0;0;0;700");
+    assert_eq!(caption["Font.Italic"], true);
+    let mut explicit = host.clone();
+    explicit["root"]["children"][0]["properties"]["Unit"] = "pièces".into();
+    assert!(sim.render_scene(&scene).unwrap().data() == sim.render(&explicit).unwrap().data());
+}
+
+#[test]
+fn compositing_budget_rejects_oversized_isolated_groups_before_rasterizing() {
+    let host = screen(
+        "Host",
+        64,
+        64,
+        json!([
+            {"id":"group","objectType":"HmiGroup","properties":{"Opacity":0.5},
+                "children":[{"id":"child","objectType":"HmiRectangle","properties":{"Width":100000,"Height":100000}}]}
+        ]),
+    );
+    let doc = Document::default();
+    let result = simulation(&doc, &doc.start).render(&host);
+    assert!(
+        result
+            .err()
+            .is_some_and(|e| e.to_string().contains("compositing limit"))
+    );
+}
+
+#[test]
+fn compiled_part_budget_is_shared_by_the_whole_item() {
+    let child = json!({"parts":vec![json!({});32_767]});
+    let mut node = json!({"parts":[child,child]});
+    assert!(!restricted(&node));
+    node["parts"][1]["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({}));
+    assert!(restricted(&node));
+}
