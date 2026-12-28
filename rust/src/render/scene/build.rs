@@ -553,6 +553,19 @@ impl<'a> Builder<'a> {
             .or_else(|| props["Name"].as_str())
             .unwrap_or(id)
             .to_owned();
+        // A VCI screen omits the PC Runtime default (12 o'clock), while
+        // compiled faceplate arcs start at 3 o'clock. Hit testing uses the
+        // same starting point as the SVG arc and its tangent markers.
+        if surface.plate.is_none()
+            && matches!(
+                kind,
+                "HmiCircularArc" | "HmiEllipticalArc" | "HmiCircleSegment" | "HmiEllipseSegment"
+            )
+            && props.is_object()
+            && number(&props["StartAngle"]).is_none()
+        {
+            props["StartAngle"] = 270.into();
+        }
         let (placed, local) = if layer {
             (origin, None)
         } else {

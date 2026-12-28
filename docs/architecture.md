@@ -43,6 +43,13 @@ removing it. Recovery requires user review, revalidates the operations through
 the batch editor and checks the resulting revision before installing the preview.
 Undo data, script permissions and runtime overlays stay out of the recovery file.
 
+The [script editor](../rust/src/desktop/script_edit.rs) uses Tree-sitter for
+local syntax feedback and project data for device-scoped suggestions. It
+does not run scripts. The batch editor still validates submitted operations.
+The renderer evaluates [expressions](../rust/src/render/expression.rs) with a
+bounded grammar and typed operands, independently of the JavaScript worker.
+Unsupported references leave the static property in place.
+
 The [operator controls](../rust/src/desktop/scripts/operator.rs) share the scene's
 hit testing and inverse transforms. Operate creates no script worker. Switches,
 checkboxes and sliders without bindings update per-placement overlays. Direct
@@ -82,6 +89,13 @@ one placement boundary per validated handler. Private tag inputs in scenarios
 include SHA-256 hashes of the original screen projections and definitions.
 The desktop validates all placements before applying any login or tag inputs.
 It saves the explicit inputs separately from temporary script changes.
+
+[Modal popups](../rust/src/desktop/scripts/popups.rs) retain up to four paused
+callers. Opening suspends the original session only after a reply passes
+validation. Closing unloads the active popup and resumes its caller without
+another Loaded event. The desktop rechecks watched values and keeps failure
+and interruption limits for the whole run. Inspect drops all suspended workers.
+Each active or paused surface can retain its own worker and texture.
 
 Each call has a two-second parent watchdog in addition to the interpreter interrupt.
 Each runtime has a 32 MiB heap limit and a 256 KiB stack limit. The worker budgets

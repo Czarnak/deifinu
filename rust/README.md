@@ -82,6 +82,11 @@ it directly after the check. Editing any field invalidates the check.
   and **Internal tags**. Update affected references when renaming or deleting
   a tag. **Advanced batch (JSON)** accepts other
   [edit operations](../docs/guide/screen-editor-cli.md).
+- In a JavaScript editor, choose **Complete** or press Ctrl+Space. Use the
+  arrows and Enter or Tab to insert a suggestion. Escape closes the list.
+  Replace the selected snippet field with your own value. Follow a reference
+  or syntax diagnostic to its location, then use **Check changes**. Suggestions
+  use the open device and project. Dynamic names may not resolve.
 - **Simulate** opens the current draft with scripts off. Review scripts again
   before running. Returning to **Edit** stops the worker. Applying edits, undo,
   redo and saving reload the preview and reset simulated values. Save any
@@ -173,7 +178,11 @@ control changes. Only the simulator receives input.
    changes to **Details ready** while the main screen stays open. Click **Toggle
    bit** twice on the left and once on the right. **Trace** shows independent
    counts of 1, 2 and 1. **Tags** shows the two separate device tag values.
-5. **Problems** lists unsupported bindings and failures. Try **Endless loop** in
+5. Choose **Open details**. Drag the title bar to reposition the popup.
+   Close it using the screen's button to write `PopupWrites`, or use the
+   title bar × to dismiss it. The caller resumes with its local state intact.
+   A script can hide the close button. **Inspect** always exits the entire run.
+6. **Problems** lists unsupported bindings and failures. Try **Endless loop** in
    the example to see a timeout disable the handler for the rest of the run.
    **Inspect** stops pending work and clears temporary item changes. **Reset**
    restores simulated tag inputs to their starting state.
@@ -226,11 +235,13 @@ registries, compiled graphics inspection and offline screen comparisons.
   faceplate input is limited to supported direct private fields. Structured faceplate tag assignments requiring additional type checks
   are blocked. Fonts depend on the machine. Check results in the target Runtime
   before deployment.
-- Script simulation supports a subset of Unified. Popups temporarily replace the
-  active screen. Only verified same-device window targets, declared faceplate
+- Script simulation supports a subset of Unified. Up to four modal popups
+  can open above the original screen. Only the top screen runs handlers and
+  timers. Named parent windows and cross-popup targeting are unsupported.
+  Only verified same-device window targets, declared faceplate
   events and supported property writes are available. Promises must settle
   during the current turn.
-  Use the web editor for its JavaScript language service. Server operations
+  Use the web editor for full JavaScript language service features. Server operations
   cannot run in the simulator.
 - The Rust CLI can query the pinned Windows x64 .NET Framework 4.8 worker with
   `worker ping`, `worker list-portals` and `live devices`. The original verified

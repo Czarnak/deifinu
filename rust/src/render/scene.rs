@@ -312,6 +312,8 @@ impl Scene {
         for hit in &self.items {
             canvas.consume()?;
             let frame = &hit.viewport;
+            let [a, b, ..] = frame.world.matrix();
+            canvas.scale = a.hypot(b);
             let root = matches!(hit.role, Role::Screen | Role::Plate);
             let level = hit.address.route.len();
             while depth > level || (root && depth == level && level > 0) {
@@ -329,21 +331,12 @@ impl Scene {
                     depth += 1;
                 }
                 let props = &hit.properties;
-                if !matches!(
-                    display(&props["BackFillPattern"]).as_str(),
-                    "65536" | "Transparent"
-                ) {
-                    let fill = paint(
-                        "fill",
-                        &props["BackColor"],
-                        if hit.role == Role::Screen {
-                            0xffc0c0c0
-                        } else {
-                            0
-                        },
-                    );
-                    write!(canvas.svg, "<rect width='{w}' height='{h}' {fill}/>")?;
-                }
+                let fill = if hit.role == Role::Screen {
+                    style::background(canvas, props, 0xffc0c0c0, 0xffebebeb)?
+                } else {
+                    style::background(canvas, props, 0, 0xffd1d5db)?
+                };
+                write!(canvas.svg, "<rect width='{w}' height='{h}' {fill}/>")?;
             } else if hit.role == Role::Paint
                 && let Some(shape) = &hit.shape
             {

@@ -75,11 +75,10 @@ impl Desk {
         {
             s.login = Some((s.user.clone(), s.roles.join(", ")));
         }
-        if let Some((from, popup)) = &s.popup {
+        if let Some((_, popup)) = &s.popup {
             ui.label(format!("Popup · {}", popup.title));
-            if ui.button("Close popup").clicked() {
-                let from = *from;
-                self.choose_screen(from);
+            if !popup.hide_close && ui.button("Close popup").clicked() {
+                self.close_popup();
             }
         }
     }

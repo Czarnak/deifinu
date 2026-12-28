@@ -1,12 +1,14 @@
 //! Inspect is the default. Run uses a reviewed, in-memory catalog and a
 //! disposable worker. Only the UI thread can apply a validated report.
 mod catalog;
+pub(crate) use catalog::device;
 mod engine;
 mod interface;
 mod local_inputs;
 mod operator;
 mod placements;
 mod plate;
+mod popups;
 mod process;
 mod protocol;
 mod scenario;
@@ -45,6 +47,7 @@ pub(super) struct Scripts {
     trace: VecDeque<String>,
     problems: VecDeque<String>,
     popup: Option<(usize, Popup)>,
+    parents: Vec<popups::Parent>,
     pressed: Option<(Address, egui::Pos2)>,
     focused: Option<Address>,
     request_focus: bool,
@@ -95,6 +98,7 @@ struct Scheduled {
 }
 
 struct Transition {
+    resume: bool,
     target: usize,
     focus: Option<Address>,
     window: Option<WindowChange>,
@@ -366,6 +370,10 @@ impl Desk {
         if self.scripts.active.take().is_some() || self.scripts.operator.manual {
             self.status = "Inspect".into();
         }
+        if let Some(parent) = self.scripts.parents.first() {
+            self.switch_screen(parent.screen);
+            self.scripts.parents.clear();
+        }
         self.scripts.operator.manual = false;
         self.scripts.review = false;
         self.scripts.pressed = None;
@@ -620,13 +628,19 @@ impl Desk {
         if self.scene_dirty {
             session.next_depth = depth + 1;
         }
-        if effects.destination.is_some() || effects.window.is_some() {
-            if effects.window.is_none() {
-                self.scripts.popup = report.popup.map(|popup| (self.screen, popup));
-            }
+        if let Some(popup) = report.popup {
+            self.open_popup(
+                session,
+                popup,
+                effects.destination.context("Missing popup screen")?,
+                depth + 1,
+                effects.focus,
+            )?;
+        } else if effects.destination.is_some() || effects.window.is_some() {
             self.leave_screen(
                 session,
                 Transition {
+                    resume: report.close.is_some(),
                     target: effects.destination.unwrap_or(self.screen),
                     window: effects.window,
                     focus: effects.focus,
@@ -807,8 +821,10 @@ impl Scripts {
 impl Desk {
     pub(super) fn choose_screen(&mut self, index: usize) {
         self.scripts.popup = None;
+        self.scripts.parents.clear();
         if let Some(mut session) = self.scripts.active.take() {
             let next = Transition {
+                resume: false,
                 target: index,
                 window: None,
                 depth: 1,

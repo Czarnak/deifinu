@@ -58,7 +58,10 @@ temporary item changes. Approval expires when you stop or open another document.
 
 In the script example, choose **Switch display** in the lower left window. The
 window to its right should show **Details ready**. Try the two **Toggle bit**
-buttons and compare their independent counts in **Trace**.
+buttons and compare their independent counts in **Trace**. Choose **Open details**
+and drag the title bar. The screen underneath pauses. Close the popup to resume
+where you left off. If a script hides the close button, **Inspect** still stops
+all scripts and returns to the underlying screen.
 
 In **Inspect**, click a nested control or expand its window in **Objects**.
 Follow the links in the inspector to select a parent. **Open owning screen**
@@ -82,7 +85,9 @@ numbered copies and tag changes. Select an object to use **Edit properties**,
 For a faceplate input, select its container on the owning screen, expand
 **Edit interface**, choose a supported member and select **Review assignment…**.
 The compiled definition stays read-only. Use **Project → Global scripts** for
-shared modules.
+shared modules. While editing JavaScript, choose **Complete** or press Ctrl+Space
+to see suggestions for the current device. Use the arrows and Enter to insert
+one. Follow a syntax issue or reference to go to its location in the draft.
 
 Choose **Simulate** to inspect the draft. Scripts require a fresh review before
 running. Return to **Edit** for **Undo** and **Redo**. **Save project…** reviews

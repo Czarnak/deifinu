@@ -458,7 +458,24 @@ impl Desk {
         });
     }
 
+    fn upload_preview(
+        ctx: &egui::Context,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<egui::TextureHandle> {
+        let limit = ctx.input(|i| i.max_texture_side);
+        anyhow::ensure!(
+            width as usize <= limit && height as usize <= limit,
+            "This screen exceeds the GPU texture limit of {limit} pixels. Use the CLI to render it to PNG."
+        );
+        let image =
+            egui::ColorImage::from_rgba_premultiplied([width as usize, height as usize], rgba);
+        Ok(ctx.load_texture("preview", image, Default::default()))
+    }
+
     fn canvas(&mut self, ui: &mut egui::Ui) -> Result<()> {
+        self.prepare_backdrops(ui.ctx())?;
         self.refresh_scene()?;
         self.update_clock(ui.ctx());
         let Some(screen) = self
@@ -500,16 +517,12 @@ impl Desk {
             let frame = self
                 .simulation()
                 .render_scene_at(&self.scene, self.scripts.clock())?;
-            let limit = ui.ctx().input(|i| i.max_texture_side);
-            anyhow::ensure!(
-                frame.width() as usize <= limit && frame.height() as usize <= limit,
-                "This screen exceeds the GPU texture limit of {limit} pixels. Use the CLI to render it to PNG."
-            );
-            let image = egui::ColorImage::from_rgba_premultiplied(
-                [frame.width() as usize, frame.height() as usize],
+            self.texture = Some(Self::upload_preview(
+                ui.ctx(),
+                frame.width(),
+                frame.height(),
                 frame.data(),
-            );
-            self.texture = Some(ui.ctx().load_texture("preview", image, Default::default()));
+            )?);
             self.failed_frame = false;
         }
         let texture = self
@@ -517,20 +530,38 @@ impl Desk {
             .as_ref()
             .context("Screen preview unavailable")?;
         let viewport = ui.available_size();
+        let extent = self.scripts.stack_size(texture.size_vec2());
+        let header = self.scripts.popup_header();
+        let mut close = false;
         let scale = self.zoom.unwrap_or_else(|| {
-            let ratio = (viewport - vec2(26., 26.)) / texture.size_vec2();
+            let ratio = (viewport - vec2(26., 26. + header)) / extent;
             ratio.x.min(ratio.y).clamp(0.01, 2.)
         });
         let size = texture.size_vec2() * scale;
         let mut interaction = None;
+        let selected = self
+            .inspected
+            .as_ref()
+            .and_then(|a| self.scene.find(a))
+            .or_else(|| {
+                let item = self.selected.and_then(|i| nodes(screen).get(i).copied())?;
+                self.scene.find(&Address {
+                    route: vec![],
+                    id: text(&item["id"]).to_owned(),
+                })
+            });
         let sense = self.canvas_sense();
+        let editing = self.editing();
         egui::ScrollArea::both()
             .auto_shrink(false)
             .id_salt(("canvas", self.screen))
             .show(ui, |ui| {
-                let (area, _) = ui
-                    .allocate_exact_size(viewport.max(size + vec2(12., 12.)), egui::Sense::hover());
-                let frame = egui::Rect::from_center_size(area.center(), size);
+                let (area, _) = ui.allocate_exact_size(
+                    viewport.max(extent * scale + vec2(12., 12. + header)),
+                    egui::Sense::hover(),
+                );
+                let (frame, dismiss) = self.scripts.draw_popups(ui, area, size, scale);
+                close = dismiss;
                 ui.painter().rect_filled(
                     frame.translate(vec2(0., 3.)).expand(3.),
                     3.,
@@ -561,19 +592,8 @@ impl Desk {
                     );
                     response.clone().on_hover_text(&hit.name);
                 }
-                let selected = self
-                    .inspected
-                    .as_ref()
-                    .and_then(|a| self.scene.find(a))
-                    .or_else(|| {
-                        let item = self.selected.and_then(|i| nodes(screen).get(i).copied())?;
-                        self.scene.find(&Address {
-                            route: vec![],
-                            id: text(&item["id"]).to_owned(),
-                        })
-                    });
                 if let Some(hit) = selected
-                    && (!self.editing() || self.inspected.is_some())
+                    && (!editing || self.inspected.is_some())
                 {
                     ui.painter().rect_stroke(
                         bounds(hit.bounds).expand(2.),
@@ -584,6 +604,10 @@ impl Desk {
                 }
                 interaction = Some((response, frame, hovered.map(|hit| hit.address.clone())));
             });
+        if close {
+            self.close_popup();
+            return Ok(());
+        }
         if let Some((response, frame, target)) = interaction {
             if self.editing() {
                 self.paint_grid(ui, frame, scale);

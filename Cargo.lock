@@ -819,6 +819,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-javascript",
  "tree-sitter-yaml",
+ "ttf-parser",
  "unicode-normalization",
  "uuid",
  "yaml-rust2",
