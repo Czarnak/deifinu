@@ -125,8 +125,11 @@ your local jump history.
 **Tools** offers symbols (Ctrl+Shift+O), modules (Ctrl+P), go to line (Ctrl+G),
 find and replace (Ctrl+F and Ctrl+H) and line comments (Ctrl+/). Switching
 action kinds keeps alternatives for that dialog. Native diagnostics cover
-simple constant handles, literal writes, known calls and simple property
-returns. They cannot infer arbitrary dynamic names, runtime types or all paths.
+stable aliases, literal writes, known calls and simple property returns.
+The editor tracks local scopes and shadowed names, suggests members for
+known scalar tag reads and shows the active argument in a call. Review
+suggested return fixes in the draft. It cannot infer arbitrary dynamic
+names, runtime types or all paths.
 
 Choose **Keep for later** on an event, property script or global module.
 **Project → Script drafts** reopens, reviews or discards unapplied drafts.
@@ -337,6 +340,11 @@ local coordinates and apply to the individual placement.
    scalar tag from the same device where offered. Choose **Review assignment…**,
    **Check changes** and **Save changes**. The editor checks the captured
    definition before saving. Compiled members stay read-only.
+5. For a structured assignment, select an existing instance with a pinned
+   definition. The inspector offers internal tags on the same device with
+   matching ordered, public Bool and numeric members. Arrays, cycles, ambiguous
+   declarations, protected fields and external PLC addresses stay blocked.
+   This changes the source assignment. It grants no runtime write access.
 
 ### Interactive display behavior
 
@@ -400,6 +408,13 @@ handles unloading when it resumes. Only the top popup processes events and
 timers. A close waits for pending effects. Programmatic focus changes dispatch
 activation and deactivation events. Canceling a touch releases the control
 without a tap. Keyboard events use the modifiers held at release.
+
+A handler can request several compatible popup operations. The simulator
+checks up to 64 requests in order and permits at most four open popups.
+Use the **Popup** list to switch between siblings opened together by that
+handler at the same parent. A path can close or toggle a sibling. Each
+placement keeps its own state. The covered sessions remain suspended.
+Mixed requests that would change the caller partway through may be refused.
 
 The renderer applies opacity to complete groups, windows and faceplates.
 Compiled faceplate list references use their own definition. Contested
@@ -555,8 +570,8 @@ with a disposable project.
 - The native renderer supports a subset of controls, faceplates, tag bindings,
   converters and expressions. The viewer follows up to eight levels of nested
   windows and faceplates. Device input requires an unambiguous supported direct binding. Compiled
-  faceplate input is limited to supported direct private fields. Structured faceplate tag assignments requiring additional type checks
-  are blocked. Fonts depend on the machine. Check results in the target Runtime
+  faceplate input is limited to supported direct private fields. Structured
+  assignments are available only for verified member trees in the editor. Fonts depend on the machine. Check results in the target Runtime
   before deployment.
 - Script simulation supports a subset of Unified. Up to four modal popups
   can open above the original screen. Only the top screen runs handlers and

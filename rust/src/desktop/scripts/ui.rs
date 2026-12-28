@@ -109,9 +109,47 @@ impl Desk {
             s.login = Some((s.user.clone(), s.roles.join(", ")));
         }
         if let Some((_, popup)) = &s.popup {
-            ui.label(format!("Popup · {}", popup.title));
-            if !popup.hide_close && ui.button("Close popup").clicked() {
+            let ready = s.navigation.is_empty();
+            let title = if popup.title.is_empty() {
+                &popup.name
+            } else {
+                &popup.title
+            };
+            let mut selected = None;
+            if s.siblings().next().is_some() {
+                let idle = ready
+                    && s.active.as_ref().is_some_and(|session| {
+                        session.pending.is_none()
+                            && session.leaving.is_none()
+                            && session.queue.is_empty()
+                    });
+                ui.add_enabled_ui(idle, |ui| {
+                    egui::ComboBox::from_id_salt("popup sibling")
+                        .selected_text(format!("Popup · {title}"))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_label(true, popup.path()).on_hover_text(title);
+                            for (_, sibling) in s.siblings() {
+                                if ui
+                                    .selectable_label(false, sibling.path())
+                                    .on_hover_text(&sibling.title)
+                                    .clicked()
+                                {
+                                    selected = Some(sibling.path());
+                                }
+                            }
+                        });
+                });
+            } else {
+                ui.label(format!("Popup · {title}"));
+            }
+            if !popup.hide_close
+                && ui
+                    .add_enabled(ready, egui::Button::new("Close popup"))
+                    .clicked()
+            {
                 self.close_popup();
+            } else if let Some(path) = selected {
+                self.select_popup(&path);
             }
         }
     }
@@ -343,6 +381,7 @@ impl Desk {
         hovered: Option<Address>,
     ) {
         if self.editing()
+            || !self.scripts.navigation.is_empty()
             || self.scripts.review
             || self.scripts.login.is_some()
             || self.scripts.operator.field.is_some()

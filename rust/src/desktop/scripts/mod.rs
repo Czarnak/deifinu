@@ -52,6 +52,8 @@ pub(super) struct Scripts {
     problems_filter: diagnostics::Filter,
     popup: Option<(usize, Popup)>,
     parents: Vec<popups::Parent>,
+    navigation: popups::Batch,
+    popup_sequence: u64,
     pressed: Option<ui::Press>,
     focused: Option<Address>,
     request_focus: bool,
@@ -401,6 +403,7 @@ impl Desk {
             self.switch_screen(parent.target());
             self.scripts.parents.clear();
         }
+        self.scripts.navigation = Default::default();
         self.scripts.operator.manual = false;
         self.scripts.review = false;
         self.scripts.pressed = None;
@@ -462,6 +465,9 @@ impl Desk {
         self.scripts.focused = None;
         self.scripts.request_focus = false;
         self.scripts.key_press = None;
+        if self.scripts.active.is_some() {
+            self.scripts.navigation = Default::default();
+        }
         if let Some(session) = &mut self.scripts.active
             && let Err(e) = session.mount(
                 &self.doc,
@@ -485,7 +491,10 @@ impl Desk {
     }
 
     pub(super) fn fire_at(&mut self, address: &Address, event: &str, args: Vec<Value>) {
-        if !self.scripts.running() || !self.scene.find(address).is_some_and(|hit| hit.operable) {
+        if !self.scripts.running()
+            || !self.scripts.navigation.is_empty()
+            || !self.scene.find(address).is_some_and(|hit| hit.operable)
+        {
             return;
         }
         let Some(session) = &mut self.scripts.active else {
@@ -522,9 +531,7 @@ impl Desk {
         let effects = scope::validate_at(self, &p, b, &session.types, &mut report, &window)?;
         if session.leaving.is_some() {
             ensure!(
-                effects.destination.is_none()
-                    && effects.window.is_none()
-                    && effects.focus.is_none()
+                effects.navigation.is_empty()
                     && report.timers.is_empty()
                     && !report.login
                     && !report.logoff,
@@ -659,39 +666,8 @@ impl Desk {
         if self.scene_dirty {
             session.next_depth = depth + 1;
         }
-        if effects.redirect_root {
-            self.scripts.redirect_root(Transition {
-                resume: false,
-                target: effects.destination.context("Missing root screen")?,
-                window: None,
-                focus: effects.focus,
-                depth: depth + 1,
-            })?;
-            if report.close.is_some() {
-                let (from, _) = self.scripts.popup.as_ref().context("No active popup")?;
-                self.leave_screen(session, Transition::resume(*from, depth + 1))?;
-            }
-        } else if let Some(popup) = report.popup {
-            self.open_popup(
-                session,
-                popup,
-                effects.destination.context("Missing popup screen")?,
-                depth + 1,
-                effects.focus,
-            )?;
-        } else if effects.destination.is_some() || effects.window.is_some() {
-            self.leave_screen(
-                session,
-                Transition {
-                    resume: report.close.is_some(),
-                    target: effects.destination.unwrap_or(self.screen),
-                    window: effects.window,
-                    focus: effects.focus,
-                    depth: depth + 1,
-                },
-            )?;
-        } else if let Some(address) = effects.focus {
-            self.focus_script_item(session, address, depth + 1)?;
+        if !effects.navigation.is_empty() {
+            self.scripts.navigation = effects.navigation;
         }
         Ok(())
     }
@@ -752,7 +728,8 @@ impl Desk {
                 }
             }
         }
-        if std::mem::take(&mut s.dismiss)
+        if self.scripts.navigation.is_empty()
+            && std::mem::take(&mut s.dismiss)
             && s.leaving.is_none()
             && let Some((from, _)) = &self.scripts.popup
         {
@@ -761,14 +738,26 @@ impl Desk {
         if s.leaving.is_some() && s.pending.is_none() {
             self.advance_transition(s)?;
         }
+        if s.pending.is_none() && s.leaving.is_none() {
+            self.advance_navigation(s)?;
+        }
         if s.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(10));
             return Ok(());
         }
         self.sync_windows(s)?;
+        let navigating = !self.scripts.navigation.is_empty();
+        if navigating {
+            // Complete startup handlers before opening the next sibling.
+            // No timer callbacks can interleave the ordered transitions.
+            ctx.request_repaint();
+        }
         let now = Instant::now();
         let mut due = vec![];
         for (&index, deadline) in &mut s.deadlines {
+            if navigating {
+                break;
+            }
             if s.disabled.contains(&index) {
                 continue;
             }
@@ -790,7 +779,11 @@ impl Desk {
         for i in due {
             s.enqueue(i, 1, vec![], None)?;
         }
-        while let Some(r) = s.next_request(now, ctx) {
+        while let Some(r) = if navigating {
+            s.queue.pop_front()
+        } else {
+            s.next_request(now, ctx)
+        } {
             let slot = &s.instances[&r.index];
             let b = &self.scripts.catalog.bindings[slot.index];
             ensure!(
@@ -880,6 +873,7 @@ impl Desk {
     pub(super) fn choose_screen(&mut self, index: usize) {
         self.scripts.popup = None;
         self.scripts.parents.clear();
+        self.scripts.navigation = Default::default();
         if let Some(mut session) = self.scripts.active.take() {
             let next = Transition {
                 resume: false,

@@ -52,6 +52,56 @@ fn matches_prefix(name: &str, query: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case(query))
 }
 
+// Keep exact names ahead of prefixes, segment starts, abbreviations, and
+// subsequences. Never choose a spelling on the user's behalf.
+fn rank(name: &str, query: &str) -> Option<u8> {
+    if name.eq_ignore_ascii_case(query) {
+        return Some(0);
+    }
+    if matches_prefix(name, query) {
+        return Some(1);
+    }
+    if name
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|part| matches_prefix(part, query))
+    {
+        return Some(2);
+    }
+    if query.len() < 2 || query.len() > 64 || !query.is_ascii() {
+        return None;
+    }
+    let subsequence = |initials: bool| {
+        let mut needle = query.bytes();
+        let mut expected = needle.next();
+        let mut boundary = true;
+        for c in name.bytes() {
+            if (!initials || boundary || c.is_ascii_uppercase())
+                && expected.is_some_and(|want| want.eq_ignore_ascii_case(&c))
+            {
+                expected = needle.next();
+                if expected.is_none() {
+                    return true;
+                }
+            }
+            boundary = !c.is_ascii_alphanumeric();
+        }
+        false
+    };
+    if subsequence(true) {
+        Some(3)
+    } else {
+        subsequence(false).then_some(4)
+    }
+}
+
+fn quoted(name: &str, original: &str) -> String {
+    let quoted = serde_json::to_string(name).unwrap();
+    if original.starts_with('\'') {
+        return format!("'{}'", quoted[1..quoted.len() - 1].replace('\'', "\\'"));
+    }
+    quoted
+}
+
 // Tree-sitter can recover a call with a missing closing paren, but not
 // always a call with an unterminated string. Match the latter at the caret.
 static OPEN: LazyLock<Regex> = LazyLock::new(|| {
@@ -60,90 +110,153 @@ static OPEN: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-static INCOMPLETE_CALL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|[^\w$.])([\w.]+)\s*\([^()]*\z").unwrap());
-
 impl Context<'_> {
-    pub fn module(&self, alias: &str) -> Option<&facts::Target> {
-        let name = self
-            .analysis
-            .aliases
-            .get(alias)
-            .or_else(|| self.facts.aliases.get(alias))?;
+    pub fn module(&self, alias: &str, pos: usize) -> Option<&facts::Target> {
+        let name = if let Some(binding) = self.analysis.bindings.get(alias, pos) {
+            if !binding.namespace {
+                return None;
+            }
+            self.analysis.aliases.get(alias)?
+        } else {
+            self.facts.aliases.get(alias)?
+        };
         self.facts.find(Kind::Module, name).filter(|m| !m.ambiguous)
     }
 
-    fn shadowed(&self, name: &str) -> bool {
-        self.analysis.locals.contains(name)
-            || self.facts.aliases.contains_key(name)
-            || self
-                .scope
-                .params
-                .is_some_and(|p| p.split(',').any(|s| s.trim() == name))
+    fn shadowed(&self, name: &str, pos: usize) -> bool {
+        self.analysis.bindings.get(name, pos).is_some() || self.facts.aliases.contains_key(name)
     }
 
-    fn signature_for(&self, path: &str) -> Option<String> {
+    fn target(&self, path: &str, pos: usize) -> Option<String> {
+        let id = syntax::root(path);
+        let ty = self.analysis.bindings.value(id, pos, Some(self.facts))?;
+        let full = format!("{}{}", ty.name, &path[id.len()..]);
+        Some(api::canonical(&full).into())
+    }
+
+    fn signature_for(&self, path: &str, api_path: Option<&str>, pos: usize) -> Option<String> {
         if let Some((alias, member)) = path.split_once('.')
             && let Some(params) = self
-                .module(alias)
+                .module(alias, pos)
                 .and_then(|module| module.members.get(member))
         {
             return Some(format!("{path}{params}"));
         }
-        if let Some((id, member)) = path.rsplit_once('.') {
-            let kind = self
-                .analysis
-                .handles
-                .get(id)
-                .map(|h| h.kind)
-                .or_else(|| api::handle(id.strip_suffix(')')?.split_once('(')?.0));
-            if let Some(kind) = kind
-                && let Some(entry) = api::lookup(&format!("{kind}.{member}"))
-            {
-                return Some(format!("{}{}", entry.path, entry.signature));
-            }
+        if let Some(binding) = self.analysis.bindings.get(path, pos)
+            && !binding.changed
+            && let Some(params) = &binding.signature
+        {
+            return Some(format!("{path}{params}"));
         }
-        if self.shadowed(syntax::root(path)) {
-            return None;
+        let target = api_path
+            .map(str::to_owned)
+            .or_else(|| self.target(path, pos))?;
+        if let Some(entry) = api::lookup(&target) {
+            return Some(format!("{}{}", entry.path, entry.signature));
         }
-        api::lookup(path).map(|e| format!("{path}{}", e.signature))
+        let (ty, member) = target.split_once('.')?;
+        let (_, params) = api::js_members(ty)
+            .iter()
+            .find(|(name, _)| *name == member)?;
+        Some(format!("{path}{params}"))
     }
 
+    // Structural punctuation is collected outside comments, strings and
+    // regular expressions. Partial calls need help even before a closing ')'.
+    fn argument_position(&self, cursor: usize) -> Option<(usize, usize, usize)> {
+        let tokens = &self.analysis.punctuation;
+        let mut depth = 0usize;
+        let mut index = 1;
+        let mut last = None;
+        for &(at, token) in tokens[..tokens.partition_point(|(at, _)| *at < cursor)]
+            .iter()
+            .rev()
+        {
+            match token {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' if depth == 0 => return Some((at, index, last.unwrap_or(at + 1))),
+                b'(' | b'[' | b'{' => depth = depth.checked_sub(1)?,
+                b';' if depth == 0 => return None,
+                b',' if depth == 0 => {
+                    index += 1;
+                    last.get_or_insert(at + 1);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn callee<'a>(&self, source: &'a str, at: usize) -> &'a str {
+        source[..at]
+            .trim_end()
+            .rsplit(|c| !word(c) && c != '.')
+            .next()
+            .unwrap_or("")
+    }
+    pub fn argument(&self, cursor: usize) -> Option<usize> {
+        Some(self.argument_position(cursor)?.1)
+    }
     pub fn signature(&self, source: &str, cursor: usize) -> Option<String> {
         if self.analysis.limited || self.analysis.token_at(cursor) == Some(Style::Comment) {
             return None;
         }
-        if let Some(cap) = INCOMPLETE_CALL.captures(&source[..cursor])
-            && let Some(path) = cap.get(1)
-            && !matches!(
-                self.analysis.token_at(path.end()),
-                Some(Style::Comment | Style::String)
-            )
-            && let Some(sig) = self.signature_for(path.as_str())
-        {
-            return Some(sig);
-        }
-        self.analysis
+        let (at, _, _) = self.argument_position(cursor)?;
+        if let Some(call) = self
+            .analysis
             .signatures
             .iter()
             .rev()
-            .find(|(args, _)| {
-                args.start < cursor
-                    && (args.contains(&cursor)
-                        || args.end == cursor && !source[..cursor].ends_with(')'))
-            })
-            .and_then(|(_, path)| self.signature_for(path))
+            .find(|call| call.arguments.start == at)
+        {
+            return self.signature_for(&call.path, call.api.as_deref(), at);
+        }
+        if self.analysis.issues.is_empty() {
+            return None;
+        }
+        let path = self.callee(source, at);
+        self.signature_for(path, None, at)
     }
 
-    fn resources(&self, kind: Kind, range: Range<usize>, prefix: &str) -> Vec<Choice> {
-        self.facts
-            .entries(kind)
-            .filter(|(name, target)| !target.ambiguous && matches_prefix(name, prefix))
-            .take(100)
-            .map(|(name, target)| {
+    fn resources(
+        &self,
+        source: &str,
+        kind: Kind,
+        range: Range<usize>,
+        prefix: &str,
+    ) -> Vec<Choice> {
+        if prefix.len() > 1024 {
+            return vec![];
+        }
+        // Keep only the best 50 matches, even in a large tag table.
+        let mut matches = BTreeMap::new();
+        let mut scan = 2 * 1024 * 1024usize;
+        for (name, target) in self.facts.entries(kind) {
+            if target.ambiguous {
+                continue;
+            }
+            scan = scan.saturating_sub(name.len());
+            let score = if scan == 0 {
+                matches_prefix(name, prefix).then_some(u8::from(!name.eq_ignore_ascii_case(prefix)))
+            } else {
+                rank(name, prefix)
+            };
+            if let Some(score) = score {
+                matches.insert((score, name), target);
+                if matches.len() > 50 {
+                    matches.pop_last();
+                }
+                if prefix.is_empty() && matches.len() == 50 {
+                    break;
+                }
+            }
+        }
+        matches
+            .into_iter()
+            .map(|((_, name), target)| {
                 let mut choice = Choice::new(
                     range.clone(),
-                    &serde_json::to_string(name).unwrap(),
+                    &quoted(name, &source[range.clone()]),
                     &target.detail,
                 );
                 choice.label = name.clone();
@@ -168,15 +281,34 @@ impl Context<'_> {
         {
             let prefix =
                 &source[reference.range.start + 1..selection.start.max(reference.range.start + 1)];
-            return self.resources(reference.kind, reference.range.clone(), prefix);
+            return self.resources(source, reference.kind, reference.range.clone(), prefix);
+        }
+        if let Some((at, 2, start)) = self.argument_position(cursor)
+            && self.target(self.callee(source, at), at).as_deref()
+                == Some("UI.SysFct.OpenScreenInPopup")
+        {
+            let raw = before[start..].trim_start();
+            if raw.is_empty()
+                || (raw.starts_with(['\'', '"']) && !raw[1..].contains(['\'', '"', '\n']))
+            {
+                let close = usize::from(!raw.is_empty() && after.starts_with(&raw[..1]));
+                return self.resources(
+                    source,
+                    Kind::Screen,
+                    cursor - raw.len()..cursor + close,
+                    raw.get(1..).unwrap_or(""),
+                );
+            }
         }
         if let Some(caps) = OPEN.captures(before) {
             let kind = if let Some(path) = caps.get(1) {
-                let path = path.as_str();
-                if self.shadowed(syntax::root(path)) || path.ends_with("OpenScreenInPopup") {
+                let Some(path) = self.target(path.as_str(), path.start()) else {
+                    return vec![];
+                };
+                if path.ends_with("OpenScreenInPopup") {
                     return vec![];
                 }
-                syntax::call(path).and_then(|(_, kind)| kind)
+                syntax::call(&path).and_then(|(_, kind)| kind)
             } else {
                 Some(Kind::Module)
             };
@@ -189,7 +321,7 @@ impl Context<'_> {
                 }
                 let prefix = raw.get(1..).unwrap_or("");
                 let close = usize::from(!raw.is_empty() && after.starts_with(&raw[..1]));
-                return self.resources(kind, start..cursor + close, prefix);
+                return self.resources(source, kind, start..cursor + close, prefix);
             }
         }
         if token == Some(Style::String) {
@@ -204,20 +336,20 @@ impl Context<'_> {
                 .rsplit(|c| !word(c) && c != '.')
                 .next()
                 .unwrap_or("");
-            if let Some(module) = self.module(path) {
+            if let Some(module) = self.module(path, cursor) {
                 choices.extend(module.members.clone());
             } else {
                 let target = self
                     .analysis
                     .signatures
                     .iter()
-                    .find(|(args, _)| args.end == receiver.len())
-                    .filter(|(_, call)| !self.shadowed(syntax::root(call)))
-                    .and_then(|(_, call)| api::handle(call))
-                    .or_else(|| self.analysis.handles.get(path).map(|h| h.kind))
-                    .or_else(|| (path == "item" && self.scope.params.is_some()).then_some("Item"))
-                    .or_else(|| (!self.shadowed(syntax::root(path))).then_some(path));
-                if let Some(target) = target {
+                    .find(|call| call.arguments.end == receiver.len())
+                    .and_then(|call| call.result.as_ref().map(|value| value.name.clone()))
+                    .or_else(|| self.target(path, cursor));
+                if let Some(target) = target.as_deref() {
+                    for &(member, detail) in api::js_members(target) {
+                        choices.insert(member.into(), detail.into());
+                    }
                     for (member, sig) in api::members(target) {
                         if self.scope.property() && member.starts_with("Write") {
                             continue;
@@ -229,6 +361,7 @@ impl Context<'_> {
                         choices.insert("UI".into(), "".into());
                     }
                     if path == "item"
+                        && target == "Item"
                         && let Some(item) = self
                             .facts
                             .find(Kind::Item, self.scope.item)
@@ -240,18 +373,20 @@ impl Context<'_> {
             }
         } else {
             for name in ["Tags", "HMIRuntime", "UI", "Screen"] {
-                if !self.shadowed(name) {
+                if !self.shadowed(name, cursor) {
                     choices.insert(name.into(), "Unified".into());
                 }
             }
-            for name in self.analysis.locals.iter() {
-                choices.insert(name.clone(), "Local".into());
+            for name in self.analysis.bindings.visible(cursor) {
+                choices.insert(name.into(), "Local".into());
             }
             for name in self.scope.params.into_iter().flat_map(|p| p.split(", ")) {
                 choices.insert(name.into(), "Parameter".into());
             }
             for (name, module) in self.facts.aliases.iter().chain(&self.analysis.aliases) {
-                choices.insert(name.clone(), module.clone());
+                if self.module(name, cursor).is_some() {
+                    choices.insert(name.clone(), module.clone());
+                }
             }
         }
         choices
@@ -274,7 +409,7 @@ impl Context<'_> {
             choice.select = before.len()..before.len() + field.len();
             out.push(choice);
         };
-        if !self.shadowed("Tags") {
+        if !self.shadowed("Tags", range.start) {
             add("Read tag", r#"Tags("|tag|").Read()"#);
             if !self.scope.property() {
                 add("Write tag", r#"Tags("|tag|").Write(value);"#);
@@ -284,7 +419,7 @@ impl Context<'_> {
                 );
             }
         }
-        if !self.shadowed("HMIRuntime") {
+        if !self.shadowed("HMIRuntime", range.start) {
             add("Trace", r#"HMIRuntime.Trace("|message|");"#);
             if !self.scope.property() {
                 add(
@@ -293,7 +428,7 @@ impl Context<'_> {
                 );
             }
         }
-        if self.scope.screen.is_some() && !self.shadowed("Screen") {
+        if self.scope.screen.is_some() && !self.shadowed("Screen", range.start) {
             add("Screen item", r#"Screen.Items("|item|")"#);
         }
         if self.scope.property() {

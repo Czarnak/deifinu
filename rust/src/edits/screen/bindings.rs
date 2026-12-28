@@ -300,6 +300,16 @@ pub(super) fn faceplate(item: &mut Value, layer: &str, op: &Value) -> Result<Val
     if let Some(tag) = assignment.get("tag") {
         report["tag"] = tag.clone();
     }
+    if kind == "structureTag"
+        && (item.get("CustomProperties").is_some()
+            || assignment.as_object().is_none_or(|a| a.len() != 2))
+    {
+        return property_error(
+            UNSUPPORTED,
+            "Use one direct structured tag assignment.",
+            field,
+        );
+    }
     let collection = ensure_map(item, COLLECTION, UNSUPPORTED)?;
     if collection
         .keys()
@@ -315,6 +325,23 @@ pub(super) fn faceplate(item: &mut Value, layer: &str, op: &Value) -> Result<Val
         collection.insert("ObjectType".into(), json!(COLLECTION_TYPE));
     }
     let present = collection.contains_key(&key);
+    if kind == "structureTag"
+        && (collection
+            .get("ObjectType")
+            .is_none_or(|ty| ty != COLLECTION_TYPE)
+            || collection
+                .keys()
+                .any(|k| k != &key && normalized(k.trim_start_matches('.')) == normalized(field))
+            || present
+                && (collection[&key].as_object().is_none_or(|m| m.len() != 2)
+                    || !name(&collection[&key]["Tag"])))
+    {
+        return property_error(
+            UNSUPPORTED,
+            "The existing structured assignment is ambiguous or has additional bindings.",
+            field,
+        );
+    }
     if collection
         .get("ObjectType")
         .is_some_and(|t| t != COLLECTION_TYPE)

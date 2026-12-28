@@ -92,15 +92,6 @@ fn first(node: Node<'_>) -> Option<Node<'_>> {
     node.named_children(&mut node.walk())
         .find(|n| n.kind() != "comment")
 }
-fn kind(node: Node<'_>) -> Option<&'static str> {
-    match node.kind() {
-        "true" | "false" => Some("boolean"),
-        "string" | "template_string" => Some("string"),
-        "number" => Some("number"),
-        _ => None,
-    }
-}
-
 // A complete exit is proven for direct returns, throws and if/else pairs.
 // Leave complex loop, switch and exception flow to the final validator.
 fn falls_through(node: Node<'_>, depth: usize) -> Option<bool> {
@@ -194,31 +185,58 @@ impl Checker<'_> {
         }
     }
 
-    fn host(&self, receiver: Node<'_>) -> Option<&str> {
-        let raw = &self.wrapped[receiver.byte_range()];
-        if receiver.kind() == "call_expression" {
-            let path = &self.wrapped[receiver.child_by_field_name("function")?.byte_range()];
-            return (!self.shadowed(path)).then(|| api::handle(path)).flatten();
+    fn inferred(&self, value: Node<'_>) -> Option<lexical::Type> {
+        self.analysis
+            .bindings
+            .infer(value, self.wrapped, Some(self.facts), 0)
+    }
+
+    fn actual(&self, value: Node<'_>) -> Option<&'static str> {
+        self.inferred(value)?.primitive()
+    }
+
+    fn expected(&self) -> Option<&'static str> {
+        match self.scope.expected {
+            Some(
+                "Visible" | "Enabled" | "Font.Italic" | "Font.Bold" | "Font.Underline"
+                | "Font.Strikeout",
+            ) => Some("boolean"),
+            Some("BackColor" | "ForeColor" | "Left" | "Top" | "Width" | "Height" | "Font.Size") => {
+                Some("number")
+            }
+            Some("Text" | "AlternateText") => Some("string"),
+            _ => None,
         }
-        if let Some(handle) = self.analysis.handles.get(raw) {
-            return Some(handle.kind);
-        }
-        if raw == "item" && self.scope.params.is_some() && !self.analysis.locals.contains(raw) {
-            return Some("Item");
-        }
-        if self.shadowed(raw) {
+    }
+
+    // Only offer the insertion when the final expression is itself a
+    // compatible value. Never move a comment, directive or preceding line.
+    fn return_fix(&self, body: Node<'_>) -> Option<usize> {
+        let statement = body
+            .named_children(&mut body.walk())
+            .filter(|n| n.kind() != "comment")
+            .last()?;
+        if statement.kind() != "expression_statement" {
             return None;
         }
-        Some(api::canonical(raw))
-    }
-    fn shadowed(&self, path: &str) -> bool {
-        let id = syntax::root(path);
-        self.analysis.locals.contains(id)
-            || self.facts.aliases.contains_key(id)
-            || self
-                .scope
-                .params
-                .is_some_and(|p| p.split(", ").any(|s| s == id))
+        let value = first(statement)?;
+        if matches!(
+            value.kind(),
+            "string" | "assignment_expression" | "sequence_expression"
+        ) || self.actual(value)? != self.expected()?
+        {
+            return None;
+        }
+        if value.kind() == "call_expression" {
+            let callee = self.inferred(value.child_by_field_name("function")?)?;
+            if !matches!(
+                callee.name.as_str(),
+                "Tag.Read" | "Number" | "String" | "Boolean"
+            ) {
+                return None;
+            }
+        }
+        Some(self.span(value).start)
     }
 
     fn member(&mut self, node: Node<'_>) {
@@ -230,12 +248,13 @@ impl Checker<'_> {
         };
         let raw = &self.wrapped[object.byte_range()];
         let name = module_name(member, self.wrapped);
-        if let Some(module) = self
-            .analysis
-            .aliases
-            .get(raw)
-            .or_else(|| self.facts.aliases.get(raw))
-        {
+        let at = self.span(object).start;
+        let module = match self.analysis.bindings.get(raw, at) {
+            Some(binding) if binding.namespace => self.analysis.aliases.get(raw),
+            Some(_) => None,
+            None => self.facts.aliases.get(raw),
+        };
+        if let Some(module) = module {
             if let Some(target) = self
                 .facts
                 .find(Kind::Module, module)
@@ -251,10 +270,25 @@ impl Checker<'_> {
             }
             return;
         }
-        let Some(receiver) = self.host(object) else {
+        let Some(ty) = self.inferred(object) else {
             return;
         };
+        let receiver = ty.name.as_str();
         let full = format!("{receiver}.{name}");
+        if receiver == "string"
+            && name.starts_with("get")
+            && api::js_members("date")
+                .iter()
+                .any(|(getter, _)| *getter == name)
+        {
+            self.out.add(
+                "js.member",
+                self.span(member),
+                "This expression is text. Date getters require a Date object.",
+                None,
+            );
+            return;
+        }
         let Some(entry) = api::lookup(&full) else {
             if !api::members(&full).any(|_| true)
                 && let Some(suggested) = spelling(&name, api::members(receiver).map(|(n, _)| n))
@@ -317,15 +351,7 @@ impl Checker<'_> {
             if entry.path == "Tag.Write"
                 && let Some(value) = parent.child_by_field_name("arguments").and_then(first)
             {
-                let tag = if object.kind() == "call_expression" {
-                    object
-                        .child_by_field_name("arguments")
-                        .and_then(first)
-                        .filter(|n| n.kind() == "string")
-                        .map(|n| module_name(n, self.wrapped))
-                } else {
-                    self.analysis.handles.get(raw).and_then(|h| h.tag.clone())
-                };
+                let tag = ty.target;
                 if let Some(target) = tag
                     .as_deref()
                     .and_then(|name| self.facts.find(Kind::Tag, name))
@@ -380,14 +406,10 @@ impl Checker<'_> {
             "ULInt" | "LWord" => (0, u64::MAX as i128),
             _ => (0, 0),
         };
-        let expected = match data {
-            "Bool" => "boolean",
-            "String" | "WString" => "string",
-            "Real" | "LReal" => "number",
-            _ if bounds.0 != bounds.1 => "number",
-            _ => return,
+        let Some(expected) = lexical::primitive(data) else {
+            return;
         };
-        if let Some(actual) = kind(value)
+        if let Some(actual) = self.actual(value)
             && actual != expected
         {
             self.out.add(
@@ -439,13 +461,10 @@ impl Checker<'_> {
                 None,
             );
         }
-        let expected = match self.scope.expected {
-            Some("Visible") => "boolean",
-            Some("BackColor") => "number",
-            Some("Text") => "string",
-            _ => return,
+        let Some(expected) = self.expected() else {
+            return;
         };
-        if let Some(actual) = kind(value)
+        if let Some(actual) = self.actual(value)
             && actual != expected
         {
             self.out.add(
@@ -483,7 +502,9 @@ impl Checker<'_> {
                 if node
                     .child_by_field_name("function")
                     .is_some_and(|n| self.wrapped[n.byte_range()] == *"Tags")
-                    && !self.shadowed("Tags") =>
+                    && self
+                        .inferred(node.child_by_field_name("function").unwrap())
+                        .is_some_and(|ty| ty.name == "Tags") =>
             {
                 let entry = api::lookup("Tags").unwrap();
                 self.arguments(node, entry);
@@ -552,12 +573,13 @@ pub(super) fn review(
                 .and_then(|n| n.child_by_field_name("body"))
             && falls_through(body, 0) == Some(true)
         {
-            let end = check.visible.len();
+            let fix = check.return_fix(body);
+            let end = fix.unwrap_or(check.visible.len());
             check.out.add(
                 "property.return",
                 end..end,
                 "A path through this property body ends without a result.",
-                None,
+                fix.map(|_| "return ".into()),
             );
         }
     }

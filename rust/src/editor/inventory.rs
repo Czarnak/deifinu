@@ -108,6 +108,7 @@ impl Project {
         &self,
         screen: Option<&Screen>,
         pending: &Changes,
+        mut structures: Option<&mut BTreeMap<String, Value>>,
     ) -> Result<(Vec<Value>, Vec<Value>)> {
         let selected = screen.and_then(|s| device(&s.source_path, "Screens"));
         let include = |path: Option<&str>| {
@@ -169,6 +170,12 @@ impl Project {
                     scripts.push(json!({"name":name,"sourcePath":source,"devicePath":scope,"modulePath":module,"scriptFile":item["ScriptFile"]}));
                 }
             }
+            if let Some(resources) = structures.as_deref_mut() {
+                ensure!(
+                    resources.insert(path.to_owned(), doc).is_none(),
+                    "Duplicate resource path."
+                );
+            }
         }
         Ok((tables, scripts))
     }
@@ -224,7 +231,7 @@ impl Project {
             }
         };
         if matches!(kind, None | Some("tags" | "scripts")) {
-            let (tables, scripts) = self.resource_inventory(selected, &Changes::new())?;
+            let (tables, scripts) = self.resource_inventory(selected, &Changes::new(), None)?;
             if kind != Some("scripts") {
                 collect("tagTables", &tables);
             }

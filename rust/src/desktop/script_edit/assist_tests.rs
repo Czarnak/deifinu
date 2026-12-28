@@ -456,3 +456,226 @@ fn keyboard_definition_back_and_comment_work_with_a_multibyte_prefix() {
     frame(Some((Modifiers::COMMAND, Key::Slash)));
     assert_eq!(draft, "// 世界\nconst motor = 1;\n// motor");
 }
+
+#[test]
+fn lexical_shadows_are_limited_to_their_block_or_function() {
+    let source = r#"
+Tags("Run").Read();
+function nested(Tags, item) {
+    Tags("Missing").Read;
+    item.Name = "unrelated";
+}
+{const {Tags} = other; Tags("NotUnified").Read;}
+function hoist(){Tags("Local").Read; if(ok){var Tags;}}
+try { work(); } catch (Tags) { Tags("Caught"); }
+Tags("Speed").Write("wrong");
+item.Name = "blocked";
+"#;
+    let a = reviewed(source, None);
+    assert_eq!(
+        a.references.iter().map(|r| &*r.name).collect::<Vec<_>>(),
+        ["Run", "Speed"]
+    );
+    assert_eq!(
+        a.review.findings.iter().map(|f| f.rule).collect::<Vec<_>>(),
+        ["api.call", "api.readonly"]
+    );
+    let outer = source.find("Tags(").unwrap();
+    let inner = source.find("Tags(\"Missing").unwrap();
+    assert!(a.bindings.get("Tags", outer).is_none());
+    let local = a
+        .bindings
+        .get("Tags", inner)
+        .unwrap()
+        .declaration
+        .clone()
+        .unwrap();
+    assert_eq!(&source[local], "Tags");
+}
+
+#[test]
+fn inferred_reads_and_immutable_aliases_feed_type_checks_and_return_fix() {
+    let source = "const lookup=HMIRuntime.Tags; let sensor=lookup('Run'); const active=sensor.Read(); active;";
+    let a = reviewed(source, Some("Visible"));
+    assert_eq!(a.references.len(), 1);
+    let issue = &a.review.findings[0];
+    assert_eq!(issue.rule, "property.return");
+    assert_eq!(issue.replacement.as_deref(), Some("return "));
+    let mut fixed = source.to_owned();
+    fixed.replace_range(issue.range.clone(), issue.replacement.as_ref().unwrap());
+    assert!(fixed.ends_with("return active;"));
+    assert!(reviewed(&fixed, Some("Visible")).review.findings.is_empty());
+    assert!(
+        reviewed(&fixed, Some("Text"))
+            .review
+            .findings
+            .iter()
+            .any(|f| f.rule == "property.type")
+    );
+    for body in [
+        "Tags('Run').Write(true);",
+        "Tags('Speed').Read();",
+        "const x=true;",
+        "const x=Tags('Run'); x.Read;",
+    ] {
+        assert!(
+            reviewed(body, Some("Visible"))
+                .review
+                .findings
+                .iter()
+                .filter(|f| f.rule == "property.return")
+                .all(|f| f.replacement.is_none()),
+            "{body}"
+        );
+    }
+    let a = reviewed("const r=Tags('Run').Read(); Tags('Speed').Write(r);", None);
+    assert!(a.review.findings.iter().any(|f| f.rule == "api.call"));
+    let a = reviewed(
+        "let handle=Tags('Run'); handle=other; handle.Write('yes');",
+        None,
+    );
+    assert!(a.review.findings.is_empty());
+    let a = reviewed(
+        "const label='now:'+new Date(); label.getFullYear(); new Date().getFullYear();",
+        None,
+    );
+    assert_eq!(
+        a.review
+            .findings
+            .iter()
+            .filter(|f| f.rule == "js.member")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn parameter_help_counts_outer_separators_and_respects_nested_import_shadows() {
+    let doc = fixture();
+    let scope = Scope::module("source/Line/Scripts/Test.hmi.yml");
+    let facts = Facts::read(&doc, &scope);
+    let source = format!(
+        "import * as h from 'Shared'; function outer(a,b,c){{}} outer('{}', Math.max(1,2), h.calc(1, 2)); function local(h){{h.clac(3);}}",
+        "x".repeat(1500)
+    );
+    let analysis = Analysis::check(&source, &scope, &facts);
+    let ctx = Context {
+        facts: &facts,
+        analysis: &analysis,
+        scope: &scope,
+    };
+    let after = source.find("h.calc").unwrap();
+    assert_eq!(
+        ctx.signature(&source, after).as_deref(),
+        Some("outer(a,b,c)")
+    );
+    assert_eq!(ctx.argument(after), Some(3));
+    let inner = after + "h.calc(1, ".len();
+    assert_eq!(
+        ctx.signature(&source, inner).as_deref(),
+        Some("h.calc(count, value)")
+    );
+    assert_eq!(ctx.argument(inner), Some(2));
+    assert!(analysis.review.findings.is_empty());
+    assert!(ctx.signature(&source, source.len()).is_none());
+    let hidden = source.find("clac").unwrap();
+    assert!(ctx.choices(&source, hidden..hidden).is_empty());
+}
+
+#[test]
+fn local_alias_members_are_contextual_and_reassignment_disables_inference() {
+    let mut doc = fixture();
+    doc.libraries.insert("source/Line/HMI tags/Test2.hmi.yml".into(),json!({"TagTables":{"Table":{"SimpleTags":{"Run":{"DataType":"Bool"},"Speed":{"DataType":"Int"}}}}}));
+    let scope = Scope::handler(Some(&doc.screens[0]), "Box", "item", &Value::Null);
+    let facts = Facts::read(&doc, &scope);
+    for (source, expected) in [
+        ("let t=Tags('Run'); t.Re", Some("Read")),
+        ("let t=Tags('Run'); t=other; t.Re", None),
+        (
+            "const speed=Tags('Speed').Read(); speed.toF",
+            Some("toFixed"),
+        ),
+        (
+            "const enabled=Tags('Run').Value; enabled.va",
+            Some("valueOf"),
+        ),
+        ("const set=Tags.CreateTagSet(); set.Add(\"S", Some("Speed")),
+        ("function local(Tags){} Tags(\"S", Some("Speed")),
+        (
+            "const t=Tags('Run'); { const t=42; t.toF }",
+            Some("toFixed"),
+        ),
+        ("{ const onlyInside=42; } onlyIn", None),
+    ] {
+        let analysis = Analysis::check(source, &scope, &facts);
+        let ctx = Context {
+            facts: &facts,
+            analysis: &analysis,
+            scope: &scope,
+        };
+        let pos = source.trim_end_matches(" }").len();
+        let options = ctx.choices(source, pos..pos);
+        assert_eq!(
+            options.first().map(|c| c.label.as_str()),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn resource_ranking_preserves_project_spelling_and_the_current_quote() {
+    let mut doc = fixture();
+    doc.libraries.insert("source/Line/HMI tags/Test2.hmi.yml".into(),json!({"TagTables":{"Table":{"SimpleTags":{"alarm":{},"AuxRelay":{},"line_ar":{},"Armed":{},"AR":{},"Pump's run":{}}}}}));
+    let scope = Scope::handler(Some(&doc.screens[0]), "Box", "item", &Value::Null);
+    let facts = Facts::read(&doc, &scope);
+    let options = |source: &str, pos: usize| {
+        let analysis = Analysis::check(source, &scope, &facts);
+        Context {
+            facts: &facts,
+            scope: &scope,
+            analysis: &analysis,
+        }
+        .choices(source, pos..pos)
+    };
+    let source = "Tags('aR');";
+    let items = options(source, source.find("R").unwrap() + 1);
+    assert_eq!(
+        items.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+        ["AR", "Armed", "line_ar", "AuxRelay", "alarm"]
+    );
+    let mut source = "/* 🚥 */ Tags('pumpbad').Read();".to_owned();
+    let at = source.find("bad").unwrap();
+    let choice = options(&source, at).remove(0);
+    choice.apply(&mut source);
+    assert_eq!(source, r#"/* 🚥 */ Tags('Pump\'s run').Read();"#);
+    let analysis = Analysis::check(&source, &scope, &facts);
+    assert!(analysis.review.findings.is_empty());
+}
+
+#[test]
+fn incomplete_nested_call_signature_and_popup_screen_position() {
+    let doc = fixture();
+    let scope = Scope::handler(Some(&doc.screens[0]), "Box", "item", &Value::Null);
+    let facts = Facts::read(&doc, &scope);
+    for source in [
+        "UI.SysFct.OpenScreenInPopup('a, b', 'Ho",
+        "HMIRuntime.UI.SysFct.OpenScreenInPopup(get(1,2), ",
+    ] {
+        let analysis = Analysis::check(source, &scope, &facts);
+        let ctx = Context {
+            facts: &facts,
+            scope: &scope,
+            analysis: &analysis,
+        };
+        let pos = source.len();
+        assert_eq!(ctx.argument(pos), Some(2), "{source}");
+        assert!(
+            ctx.signature(source, pos)
+                .unwrap()
+                .contains("OpenScreenInPopup"),
+            "{source}"
+        );
+        assert_eq!(ctx.choices(source, pos..pos).first().unwrap().label, "Home");
+    }
+}

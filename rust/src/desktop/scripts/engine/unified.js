@@ -403,7 +403,11 @@
       issue("Invalid arguments for UI." + key);
       return 2;
     }
-    report[key] = value;
+    if (key === "change" || key === "popup" || key === "close") {
+      append(report.navigation, { [key]: value }, 64);
+    } else {
+      report[key] = value;
+    }
     return 0;
   }
   const UI = freeze({
@@ -411,9 +415,8 @@
     UserManagement: freeze({ SysFct: freeze({ ShowLoginDialog: () => action("login", true) }) }),
     SysFct: freeze({
       ChangeScreen(screen, window = "") {
-        if (typeof screen !== "string" || typeof window !== "string") return action("navigation");
-        action("window", bounded(window, 1024));
-        return action("navigation", bounded(screen, 1024));
+        if (typeof screen !== "string" || typeof window !== "string") return action("change");
+        return action("change", { screen: bounded(screen, 1024), window: bounded(window, 1024) });
       },
       ChangeScreenNext: gap("ChangeScreenNext"),
       ChangeScreenPrevious: gap("ChangeScreenPrevious"),
@@ -498,7 +501,7 @@
       if (input.faceplate) input.faceplate_properties = readonlyProperties(input.faceplate_properties);
       pending = create(null);
       actions = 0;
-      report = { reads: [], writes: [], properties: [], trace: [], issues: [], timers: [], raised: [] };
+      report = { reads: [], writes: [], properties: [], trace: [], issues: [], navigation: [], timers: [], raised: [] };
     },
     async run(handler) {
       if (input.timer !== null) {

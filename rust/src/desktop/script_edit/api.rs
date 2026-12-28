@@ -407,3 +407,43 @@ pub(super) fn handle(callee: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// A conservative subset of standard ECMAScript members. These are editing
+/// hints for known value types, not additional simulator capabilities.
+pub(super) fn js_members(ty: &str) -> &'static [(&'static str, &'static str)] {
+    match ty {
+        "boolean" => &[("valueOf", "() → boolean"), ("toString", "() → string")],
+        "number" => &[
+            ("valueOf", "() → number"),
+            ("toFixed", "(digits?) → string"),
+            ("toString", "(radix?) → string"),
+            ("toPrecision", "(precision?) → string"),
+            ("toExponential", "(digits?) → string"),
+        ],
+        "string" => &[
+            ("valueOf", "() → string"),
+            ("length", ": number"),
+            ("toString", "() → string"),
+            ("includes", "(text, position?) → boolean"),
+            ("startsWith", "(text, position?) → boolean"),
+            ("endsWith", "(text, end?) → boolean"),
+            ("toLowerCase", "() → string"),
+            ("toUpperCase", "() → string"),
+            ("slice", "(start, end?) → string"),
+            ("trim", "() → string"),
+            ("split", "(separator?, limit?) → string[]"),
+            ("replace", "(search, replacement) → string"),
+        ],
+        "date" => &[
+            ("getTime", "() → number"),
+            ("getFullYear", "() → number"),
+            ("getMonth", "() → number"),
+            ("getDate", "() → number"),
+            ("getHours", "() → number"),
+            ("getMinutes", "() → number"),
+            ("getSeconds", "() → number"),
+            ("toISOString", "() → string"),
+        ],
+        _ => &[],
+    }
+}

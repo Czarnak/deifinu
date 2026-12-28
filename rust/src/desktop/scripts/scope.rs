@@ -377,17 +377,14 @@ fn language_changes_require_one_available_culture() {
     assert!(select_language(&json!(["invalid-culture"]), 4096).is_err());
 }
 
-fn target(doc: &Document, current: usize, name: &str) -> Result<usize> {
+pub(super) fn target(doc: &Document, current: usize, name: &str) -> Result<usize> {
     deifinu::render::resolve_screen(doc, current, name)
         .context("Unknown or ambiguous screen on this device")
 }
 
 pub(super) struct Effects {
     pub writes: Vec<(String, Value)>,
-    pub destination: Option<usize>,
-    pub redirect_root: bool,
-    pub window: Option<WindowChange>,
-    pub focus: Option<Address>,
+    pub navigation: popups::Batch,
     pub compiled: Vec<(Address, String, Value)>,
     pub locals: Vec<(Address, Value)>,
     pub language: Option<String>,
@@ -499,9 +496,7 @@ pub(super) fn validate_at(
     }
     if binding.faceplate.is_some() {
         ensure!(
-            report.navigation.is_none()
-                && report.popup.is_none()
-                && report.close.is_none()
+            report.navigation.is_empty()
                 && report.language.is_none()
                 && !report.login
                 && !report.logoff,
@@ -542,100 +537,15 @@ pub(super) fn validate_at(
         }
     }
     report.properties = updates;
-    let mut destination = None;
-    // A popup can set the root destination and dismiss itself in the
-    // same report. These target separate surfaces and are validated together.
-    let root_change = report.navigation.is_some()
-        && desk.scripts.popup.is_some()
-        && matches!(
-            report
-                .window
-                .as_deref()
-                .unwrap_or("")
-                .replace('\\', "/")
-                .as_str(),
-            "" | "//"
-        );
-    ensure!(
-        usize::from(report.popup.is_some())
-            + usize::from(report.navigation.is_some())
-            + usize::from(report.close.is_some() && !root_change)
-            + usize::from(change.is_some())
-            <= 1
-            && (report.window.is_none() || report.navigation.is_some()),
-        "Conflicting navigation requests"
-    );
-    let mut branch = desk.scripts.branch();
-    if let Some(name) = &report.close {
-        let (_, popup) = desk.scripts.popup.as_ref().context("No active popup")?;
-        ensure!(
-            !name.is_empty() && (name == &popup.name || desk.popup_path(name, window)? == branch),
-            "Popup name mismatch"
-        );
-    }
-    if let Some(name) = &report.navigation {
-        let index = target(&desk.doc, binding.screen, name)?;
-        let path = report.window.as_deref().unwrap_or("").replace('\\', "/");
-        let root = matches!(path.as_str(), "" | "//");
-        if root_change {
-            ensure!(!desk.scripts.parents.is_empty(), "Missing popup caller");
-            branch.clear();
-            destination = Some(index);
-        } else if root || matches!(path.as_str(), "~" | "~/") || (path == "." && window.is_empty())
-        {
-            // Changing the active surface to itself preserves module state,
-            // timers, controls and pending input, just like a window change.
-            if index != desk.screen {
-                destination = Some(index);
-            }
-        } else {
-            let path = popups::local_path(&path, &branch)?;
-            change = Some(placements::window_change(desk, window, &path, index)?);
-        }
-    } else if let Some(mut popup) = report.popup.take() {
-        desk.validate_popup(&mut popup, window)?;
-        if let Some((from, _)) = &desk.scripts.popup
-            && branch == popup.path()
-        {
-            if popup.toggle {
-                destination = Some(*from);
-                report.close = Some(branch);
-                branch = desk.scripts.caller_branch();
-            }
-        } else {
-            destination = Some(target(&desk.doc, binding.screen, &popup.screen)?);
-            branch = popup.path();
-            report.popup = Some(popup);
-        }
-    } else if report.close.is_some() {
-        destination = Some(desk.scripts.popup.as_ref().context("No active popup")?.0);
-        branch = desk.scripts.caller_branch();
-    }
-    let focus = if let Some(name) = &report.focus {
-        let name = popups::local_path(name, &branch)?;
-        if let Some(next) = destination {
-            let mut overlays = Overlays::default();
-            if branch.is_empty()
-                && let Some(locals) = desk.scripts.instance_inputs.get(&next)
-            {
-                overlays.locals.clone_from(locals);
-            }
-            let scene = desk
-                .simulation()
-                .scene(&desk.doc.screens[next], &overlays)?;
-            Some(placements::object_path(&scene, &vec![], &name)?)
-        } else if let Some(change) = &change {
-            Some(change.focus(desk, window, &name)?)
-        } else {
-            Some(placements::object_path(
-                &desk.scene,
-                &binding.address(window).route,
-                &name,
-            )?)
-        }
-    } else {
-        None
-    };
+    let navigation = popups::Batch::prepare(
+        desk,
+        binding,
+        window,
+        change,
+        std::mem::take(&mut report.navigation),
+        report.focus.as_deref(),
+        pending.request.depth + 1,
+    )?;
     let language = report
         .language
         .map(|id| select_language(&desk.doc.manifest["languages"], id))
@@ -644,10 +554,7 @@ pub(super) fn validate_at(
         writes,
         locals: local_writes.into_iter().collect(),
         compiled,
-        window: change,
-        destination,
-        redirect_root: root_change,
-        focus,
+        navigation,
         language,
     })
 }

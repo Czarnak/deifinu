@@ -334,3 +334,275 @@ fn popup_can_change_the_root_and_close_itself_but_not_another_branch() {
         }
     }
 }
+
+const TWO_POPUPS: &str = r#"
+    UI.SysFct.OpenScreenInPopup("Left","Details",false,"First",5,15);
+    UI.SysFct.OpenScreenInPopup("Right","Details",false,"Second",95,145);
+"#;
+
+fn siblings(action: &str) -> Desk {
+    let mut desk = demo();
+    handler(&mut desk, TWO_POPUPS);
+    desk.doc.screens[2]["root"]["properties"]["EventHandlers"]["Unloaded"] =
+        json!({"ObjectType":"HmiScriptEventHandler","Script":"VirtualEventModule.Exit"});
+    *desk
+        .doc
+        .files
+        .get_mut("source/Simulator/Screens/Details.screen.VirtualEventModule.hmi.js")
+        .unwrap() = format!(
+        r#"
+            let counter=0;
+            export function Details_OnLoaded() {{
+                HMIRuntime.Trace("Loaded");
+                HMIRuntime.Timers.SetTimeout(()=>HMIRuntime.Trace("timer"),60000);
+            }}
+            export function CloseDetails_OnDown() {{
+                Screen.Items("DetailsStatus").Text = "Clicks " + (++counter);
+                {action}
+            }}
+            export function Exit() {{
+                HMIRuntime.Trace("Exit " + counter);
+                Tags.SysFct.IncreaseTag("PopupWrites",1);
+            }}
+        "#
+    )
+    .into_bytes();
+    desk.scripts = Scripts::install(&desk.doc);
+    run(&mut desk);
+    click(&mut desk, "hold");
+    assert_eq!(desk.scripts.parents.len(), 2, "{:?}", desk.scripts.problems);
+    assert_eq!(desk.scripts.branch(), "/Right");
+    assert_eq!(desk.scripts.trace.len(), 2);
+    desk
+}
+
+#[test]
+fn sibling_sessions_can_be_promoted_without_reloading_or_sharing_module_state() {
+    let mut desk = siblings("");
+    click(&mut desk, "close-details");
+    assert_eq!(value(&desk, "details-status", "Text"), "Clicks 1");
+    desk.select_popup("/Left");
+    drain(&mut desk);
+    assert_eq!(desk.scripts.branch(), "/Left");
+    assert_ne!(value(&desk, "details-status", "Text"), "Clicks 1");
+    click(&mut desk, "close-details");
+    click(&mut desk, "close-details");
+    assert_eq!(value(&desk, "details-status", "Text"), "Clicks 2");
+    desk.select_popup("/Right");
+    drain(&mut desk);
+    assert_eq!(desk.scripts.trace.len(), 2);
+    assert_eq!(value(&desk, "details-status", "Text"), "Clicks 1");
+    assert_eq!(desk.scripts.active.as_ref().unwrap().timers.len(), 1);
+    desk.close_popup();
+    drain(&mut desk);
+    assert_eq!(desk.scripts.branch(), "/Left");
+    assert_eq!(desk.scripts.trace.back().unwrap().message, "Exit 1");
+    assert_eq!(desk.scripts.active.as_ref().unwrap().timers.len(), 1);
+    desk.close_popup();
+    drain(&mut desk);
+    assert_eq!(desk.scripts.trace.back().unwrap().message, "Exit 2");
+    assert_eq!(desk.tags["PopupWrites"], 2);
+    assert_eq!(desk.screen, 0);
+    assert!(desk.scripts.parents.is_empty() && desk.scripts.problems.is_empty());
+}
+
+#[test]
+fn closing_or_toggling_an_inactive_sibling_unloads_only_that_session() {
+    for action in [
+        r#"UI.SysFct.ClosePopup("/Left");"#,
+        r#"UI.SysFct.OpenScreenInPopup("Left", "Details", true);"#,
+    ] {
+        let mut desk = siblings(action);
+        click(&mut desk, "close-details");
+        assert!(
+            desk.scripts.problems.is_empty(),
+            "{:?}",
+            desk.scripts.problems
+        );
+        assert_eq!(desk.scripts.branch(), "/Right");
+        assert_eq!(desk.scripts.parents.len(), 1);
+        assert_eq!(desk.scripts.trace.back().unwrap().message, "Exit 0");
+        assert_eq!(desk.tags["PopupWrites"], 1);
+        assert_eq!(value(&desk, "details-status", "Text"), "Clicks 1");
+        assert_eq!(desk.scripts.active.as_ref().unwrap().timers.len(), 1);
+        desk.close_popup();
+        drain(&mut desk);
+        assert_eq!(desk.scripts.trace.back().unwrap().message, "Exit 1");
+        assert_eq!(desk.tags["PopupWrites"], 2);
+        assert_eq!(desk.screen, 0);
+    }
+}
+
+#[test]
+fn unpublished_shells_are_retired_in_order_without_starting_scripts() {
+    let mut desk = demo();
+    handler(
+        &mut desk,
+        &format!(
+            r#"{TWO_POPUPS}
+        UI.SysFct.ClosePopup("/Left");
+        UI.SysFct.OpenScreenInPopup("Right","Main",false,"Replacement");
+        UI.SysFct.OpenScreenInPopup("Third","Details",false);
+        UI.SysFct.OpenScreenInPopup("Third","Details",true);
+    "#
+        ),
+    );
+    run(&mut desk);
+    click(&mut desk, "hold");
+    assert!(
+        desk.scripts.problems.is_empty(),
+        "{:?}",
+        desk.scripts.problems
+    );
+    assert_eq!(desk.scripts.parents.len(), 1);
+    assert_eq!(desk.scripts.branch(), "/Right");
+    assert_eq!(desk.scripts.popup.as_ref().unwrap().1.title, "Second");
+    assert_eq!(desk.screen, 2);
+    assert_eq!(value(&desk, "details-status", "Text"), "Details ready");
+}
+
+#[test]
+fn failed_ordered_preflight_admits_no_earlier_writes_or_shells() {
+    for additional in [
+        r#"UI.SysFct.ClosePopup("/Missing");"#,
+        r#"UI.SysFct.OpenScreenInPopup("Bad","OtherDevice");"#,
+        r#"UI.SysFct.ChangeScreen("Next","~");"#,
+        r#"UI.SysFct.OpenScreenInPopup("Bad","Details",false,"",0,0,false,"/NotMounted");"#,
+        r#"for (let i=0;i<3;i++) UI.SysFct.OpenScreenInPopup("Extra"+i,"Details");"#,
+    ] {
+        let mut desk = demo();
+        desk.doc.screens.push(json!({"name":"OtherDevice","sourcePath":"Remote/Screens/OtherDevice.screen.hmi.yml",
+            "root":{"id":"root","kind":"screen","properties":{},"children":[]},"width":200,"height":120}));
+        handler(
+            &mut desk,
+            &format!(
+                r#"Tags("Pressed").Write(true); item.Text="partial"; {TWO_POPUPS} {additional}"#
+            ),
+        );
+        run(&mut desk);
+        click(&mut desk, "hold");
+        assert_eq!(desk.screen, 0, "{additional}");
+        assert_eq!(desk.tags["Pressed"], false);
+        assert_ne!(value(&desk, "hold", "Text"), "partial");
+        assert!(!desk.scripts.problems.is_empty());
+        assert!(desk.scripts.parents.is_empty() && desk.scripts.navigation.is_empty());
+    }
+}
+
+#[test]
+fn different_invocations_cannot_target_each_others_suspended_ancestors() {
+    let mut desk = demo();
+    handler(&mut desk, r#"UI.SysFct.OpenScreenInPopup("Outer","Main");"#);
+    details(
+        &mut desk,
+        r#"Tags("PopupWrites").Write(42); UI.SysFct.ClosePopup("/Outer");"#,
+    );
+    run(&mut desk);
+    click(&mut desk, "hold");
+    click(&mut desk, "open-popup");
+    assert!(desk.scripts.siblings().next().is_none());
+    desk.select_popup("/Outer");
+    click(&mut desk, "close-details");
+    assert_eq!(desk.tags["PopupWrites"], 0);
+    assert_eq!(desk.scripts.branch(), "/DetailsPopup");
+    assert!(!desk.scripts.problems.is_empty());
+    desk.stop_scripts();
+    assert!(desk.scripts.navigation.is_empty() && desk.scripts.parents.is_empty());
+}
+
+#[test]
+fn changing_popup_away_then_back_in_one_report_replaces_the_old_context() {
+    let mut desk = siblings(
+        r#"
+        UI.SysFct.ChangeScreen("Next","~");
+        UI.SysFct.ChangeScreen("Details","~/");
+    "#,
+    );
+    click(&mut desk, "close-details");
+    assert_eq!(desk.scripts.branch(), "/Right");
+    assert_eq!(desk.scripts.popup.as_ref().unwrap().1.title, "Second");
+    assert_eq!(desk.tags["PopupWrites"], 1);
+    assert_eq!(desk.scripts.trace[2].message, "Exit 1");
+    assert_eq!(desk.scripts.trace[3].message, "Loaded");
+    assert_eq!(desk.scripts.active.as_ref().unwrap().timers.len(), 1);
+    assert_ne!(value(&desk, "details-status", "Text"), "Clicks 1");
+    assert!(
+        desk.scripts.problems.is_empty(),
+        "{:?}",
+        desk.scripts.problems
+    );
+}
+
+#[test]
+fn same_leaf_name_in_distinct_parent_windows_does_not_authorize_sibling_access() {
+    let mut desk = demo();
+    handler(
+        &mut desk,
+        r#"
+        UI.SysFct.OpenScreenInPopup("Picker","Details",false,"First",5,15,false,"/ControlsWindow");
+        UI.SysFct.OpenScreenInPopup("Picker","Details",false,"Second",95,145,false,"/DisplayWindow");
+    "#,
+    );
+    details(
+        &mut desk,
+        r#"Tags("PopupWrites").Write(42); UI.SysFct.ClosePopup("/ControlsWindow/Picker");"#,
+    );
+    run(&mut desk);
+    click(&mut desk, "hold");
+    assert_eq!(desk.scripts.branch(), "/DisplayWindow/Picker");
+    assert!(desk.scripts.siblings().next().is_none());
+    click(&mut desk, "close-details");
+    assert_eq!(desk.tags["PopupWrites"], 0);
+    assert_eq!(desk.scripts.parents.len(), 2);
+    desk.close_popup();
+    drain(&mut desk);
+    assert_eq!(desk.scripts.branch(), "/ControlsWindow/Picker");
+}
+
+#[test]
+fn inspect_cancels_the_rest_of_a_batch_and_discards_all_suspended_workers() {
+    let mut desk = demo();
+    handler(&mut desk, TWO_POPUPS);
+    run(&mut desk);
+    desk.fire("hold", "Down", vec![]);
+    let ctx = egui::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while desk.scripts.branch() != "/Left" {
+        desk.run_scripts(&ctx);
+        assert!(Instant::now() < deadline, "{:?}", desk.scripts.problems);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!desk.scripts.navigation.is_empty());
+    desk.stop_scripts();
+    drain(&mut desk);
+    assert_eq!(desk.screen, 0);
+    assert!(desk.scripts.parents.is_empty() && desk.scripts.popup.is_none());
+    assert!(desk.scripts.navigation.is_empty() && !desk.scripts.running());
+}
+
+#[test]
+fn restricted_popup_targets_reject_all_sibling_and_tag_effects() {
+    let mut desk = demo();
+    desk.doc.screens[1]["root"]["properties"]["Enabled"] = json!(false);
+    handler(
+        &mut desk,
+        r#"
+        Tags("Pressed").Write(true);
+        UI.SysFct.OpenScreenInPopup("Left","Details");
+        UI.SysFct.OpenScreenInPopup("Right","Next");
+    "#,
+    );
+    run(&mut desk);
+    click(&mut desk, "hold");
+    assert_eq!(desk.screen, 0);
+    assert_eq!(desk.tags["Pressed"], false);
+    assert!(desk.scripts.parents.is_empty());
+    assert!(
+        desk.scripts
+            .problems
+            .back()
+            .unwrap()
+            .message
+            .contains("restricted")
+    );
+}

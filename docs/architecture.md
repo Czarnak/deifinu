@@ -13,7 +13,10 @@ Native rendering records the subtree range of each placement in paint order.
 A translucent container composites its complete subtree before applying opacity.
 The script host checks popup targets against mounted window paths on the same
 device, resolves relative names within the active branch and keeps covered
-workers suspended. Script language changes require one matching bundle culture.
+workers suspended. An ordered navigation batch is checked on a provisional
+stack before the desktop runs lifecycle handlers. Sibling selection requires
+a shared opening invocation and parent. Closing a sibling retires its session
+and callbacks. Script language changes require one matching bundle culture.
 
 The desktop and CLI share a bounded diagnostic [scene model](../rust/src/render/model.rs).
 The [web comparison](../web/test/nativeScene.ts) exercises the built-in screens
@@ -22,6 +25,11 @@ operability, selected bindings and localized resources. It does not evaluate
 font rasterization or start project scripts. The native settings file holds a
 theme preference. Support diagnostics contain only the version and local
 platform, editor and optional worker checks.
+
+The [structured assignment check](../rust/src/editor/structures.rs) compares
+a pinned declaration with a unique, same-device internal structure. It rejects
+incomplete or unsupported members. The operation changes a retained source
+assignment and confers no runtime write capabilities.
 
 The native simulator and CLI select tag declarations by the screen device.
 The bounded tag inventory indexes dotted structure members and bracketed array

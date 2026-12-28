@@ -118,7 +118,9 @@ and drag the title bar. The screen underneath pauses. Close the popup to resume
 where you left off. If a script hides the close button, **Inspect** still stops
 all scripts and returns to the underlying screen. Within a popup, a script can
 use `~` to change the popup screen or `//` to change the underlying root.
-Only the top popup runs handlers. A close waits for pending changes.
+If a handler opened several popups at the same parent, use **Popup** to
+switch between them. Only the foreground popup runs handlers and timers.
+A close waits for pending changes.
 **Tags → System tags** shows the language and its Windows ID.
 
 In **Inspect**, click a nested control or expand its window in **Objects**.
@@ -142,10 +144,14 @@ numbered copies and tag changes. Select an object to use **Edit properties**,
 **Text and fonts**, **Events** or **Bind tag** where supported.
 For a faceplate input, select its container on the owning screen, expand
 **Edit interface**, choose a supported member and select **Review assignment…**.
-The compiled definition stays read-only. Use **Project → Global scripts** for
+With a pinned structured interface, choose an internal tag with matching
+members on that device. The compiled definition stays read-only. This
+assignment does not enable structure writes in simulation.
+Use **Project → Global scripts** for
 shared modules. While editing JavaScript, choose **Complete** or press Ctrl+Space
 to see suggestions for the current device. Use the arrows and Enter to insert
-one. Follow a syntax issue or reference to go to its location in the draft.
+one. The editor highlights the current argument in a call and accounts for
+names declared in a nested scope. Follow a syntax issue or reference to go to its location in the draft.
 
 Choose **Keep for later** in a script editor and **Project → Script drafts**
 to return to the draft. These in-memory scripts stay outside saves and recovery

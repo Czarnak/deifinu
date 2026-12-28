@@ -277,6 +277,9 @@ pub(super) fn code(
         ui.small(location(source, selection.end));
         if let Some(sig) = ctx.signature(source, selection.end) {
             ui.monospace(sig);
+            if let Some(index) = ctx.argument(selection.end) {
+                ui.small(format!("Argument {index}"));
+            }
         }
     });
     if out.response.changed()

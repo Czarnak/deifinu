@@ -10,6 +10,7 @@ mod assist_tests;
 mod completion;
 mod diagnostics;
 mod facts;
+mod lexical;
 mod navigation;
 mod syntax;
 
