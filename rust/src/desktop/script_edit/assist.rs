@@ -172,6 +172,7 @@ pub(super) fn code(
         scope.params,
         scope.expected,
         scope.imports.to_string(),
+        &scope.drafts,
     ));
     if state.context != Some(context) {
         state = State {
@@ -251,6 +252,7 @@ pub(super) fn code(
         analysis: &state.analysis,
         scope: &scope,
     };
+    let mut prefs = profiles::Settings::session(ui);
     let mut insert: Option<Choice> = None;
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -270,9 +272,10 @@ pub(super) fn code(
                 }
             }
         });
+        prefs.menu(ui);
         state.navigation.toolbar(
             ui,
-            ctx.analysis.issues.len() + ctx.analysis.review.findings.len(),
+            ctx.analysis.issues.len() + prefs.visible(&ctx.analysis.review).len(),
         );
         ui.small(location(source, selection.end));
         if let Some(sig) = ctx.signature(source, selection.end) {
@@ -333,7 +336,7 @@ pub(super) fn code(
             entry.path, entry.signature, entry.description
         ));
     }
-    if let Some(finding) = ctx.analysis.review.findings.first() {
+    if let Some(finding) = prefs.visible(&ctx.analysis.review).first() {
         let line = location(source, finding.range.start);
         if ui.link(format!("{line} · {}", finding.message)).clicked() {
             state.navigation.problems();

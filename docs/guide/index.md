@@ -116,6 +116,11 @@ and watch `Pressed` in **Tags**. Open **Trace** for messages or **Problems** for
 unsupported features and timeouts. **Inspect** stops the simulation and clears
 temporary item changes. Approval expires when you stop or open another document.
 
+Open **Scripts → API inventory** to review API usage without running code.
+Check counts and simulation coverage by function. In Inspect, follow an
+available target link to its object. Choose **Export API inventory…** to save
+a local JSON summary. Static checks can miss computed calls.
+
 Filter **Trace** and **Problems** by severity or search for a message, placement,
 function or module. Select the handler to review its code. Trace keeps the last
 2,000 messages in order. Problems groups repeated reports from the same source
@@ -179,6 +184,11 @@ shared modules. While editing JavaScript, choose **Complete** or press Ctrl+Spac
 to see suggestions for the current device. Use the arrows and Enter to insert
 one. The editor highlights the current argument in a call and accounts for
 names declared in a nested scope. Follow a syntax issue or reference to go to its location in the draft.
+
+Open **Checks** to select a profile and filter script advice. Expand a rule
+to see an example and a correction. Choose **Save settings** to remember
+your choices locally. Syntax errors and **Check changes** remain active.
+Draft dependency warnings refer to the applied code that would run.
 
 Choose **Keep for later** in a script editor and **Project → Script drafts**
 to return to the draft. These in-memory scripts stay outside saves and recovery

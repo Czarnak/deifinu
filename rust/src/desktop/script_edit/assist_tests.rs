@@ -679,3 +679,182 @@ fn incomplete_nested_call_signature_and_popup_screen_position() {
         assert_eq!(ctx.choices(source, pos..pos).first().unwrap().label, "Home");
     }
 }
+#[test]
+fn advisory_profiles_distinguish_concrete_calls_from_unknown_names() {
+    for (body, rule) in [
+        ("const n = 5; n();", "js.call"),
+        ("const n = 5; n.toFixd();", "js.member"),
+        (
+            "const t = Tags('Run'); t.Write(true); t.Read();",
+            "tags.timing",
+        ),
+        ("Tags('Run').Read(); Tags('Run').Read();", "tags.repeated"),
+        ("Tags(item.Name).Read();", "project.dynamic"),
+        ("window.alert(123);", "compatibility.host"),
+        ("return; item.Visible = false;", "quality.unreachable"),
+        ("Promise.resolve(false);", "quality.promise"),
+        ("HMIRuntime.UnknownService();", "api.unknown"),
+    ] {
+        let analysis = reviewed(body, None);
+        assert!(
+            analysis.review.advisories.iter().any(|f| f.rule == rule),
+            "{rule} for {body}"
+        );
+    }
+    for body in [
+        "const Tags = alias; Tags(item.Name).Read();",
+        "function local(window){return window.test}",
+        "Tags('Run').Write(true,1); Tags('Run').Read();",
+        "Tags('Run').Write(true); Tags('Speed').Read();",
+        "Tags('Run').Read(); reset(); Tags('Run').Read();",
+        "Tags('Missing').Read(); Tags('Missing').Read();",
+        "void Promise.resolve(1);",
+        "const Promise = local; Promise.resolve(1);",
+        "const warning = 'fetch(url)'; // Tags(item.Name)",
+    ] {
+        let analysis = reviewed(body, None);
+        for f in &analysis.review.advisories {
+            assert!(
+                !matches!(
+                    f.rule,
+                    "tags.timing"
+                        | "tags.repeated"
+                        | "project.dynamic"
+                        | "compatibility.host"
+                        | "quality.promise"
+                ),
+                "{body} {}",
+                f.rule
+            );
+        }
+    }
+}
+
+#[test]
+fn screen_context_is_advisory_in_global_modules_only() {
+    let source = "export function show() { return Screen.Name; }";
+    let scope = Scope::module("source/Line/Scripts/F.hmi.yml");
+    let analysis = Analysis::check(source, &scope, &Facts::read(&fixture(), &scope));
+    assert!(
+        analysis
+            .review
+            .advisories
+            .iter()
+            .any(|a| a.rule == "api.context")
+    );
+    assert!(
+        !reviewed("return Screen.Name;", None)
+            .review
+            .advisories
+            .iter()
+            .any(|a| a.rule == "api.context")
+    );
+}
+
+#[test]
+fn pending_dependencies_are_transitive_and_cannot_supply_draft_symbols() {
+    let mut doc = fixture();
+    let path = "source/Line/Scripts/Util.hmi.yml";
+    doc.libraries.insert(
+        path.into(),
+        json!({"ScriptModules":{"Util":{"ScriptFile":"Util.hmi.js"}}}),
+    );
+    doc.manifest["contents"]["resources"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(path));
+    doc.files.insert(
+        "source/Line/Scripts/Util.hmi.js".into(),
+        b"import * as other from 'Shared'; export function calc(){ return other.calc(1,2); }"
+            .to_vec(),
+    );
+    let imports = json!([{"module":"Util","alias":"helpers"}]);
+    let scope = Scope::handler(Some(&doc.screens[0]), "Box", "item", &imports)
+        .with_drafts(["source/Line/Scripts/F.hmi.yml"].into_iter());
+    let facts = Facts::read(&doc, &scope);
+    assert!(facts.find(Kind::Module, "Util").unwrap().pending);
+    let code = Analysis::check("helpers.onlyInDraft();", &scope, &facts);
+    assert!(
+        code.review
+            .advisories
+            .iter()
+            .any(|a| a.rule == "project.draft")
+    );
+    assert!(
+        code.review
+            .findings
+            .iter()
+            .any(|a| a.rule == "project.export")
+    );
+    let pending = Scope::module("source/Line/Scripts/Third.hmi.yml")
+        .with_drafts(["source/Line/Scripts/F.hmi.yml"].into_iter());
+    let code = Analysis::check(
+        "import * as helper from 'Util';",
+        &pending,
+        &Facts::read(&doc, &pending),
+    );
+    assert!(
+        code.review
+            .advisories
+            .iter()
+            .any(|a| a.rule == "project.draft")
+    );
+    let code = Analysis::check("function test(helpers) {helpers.calc();}", &scope, &facts);
+    assert!(
+        !code
+            .review
+            .advisories
+            .iter()
+            .any(|a| a.rule == "project.draft")
+    );
+    let scope = Scope::module("source/Line/Scripts/Third.hmi.yml")
+        .with_drafts(["source/Other/Scripts/F.hmi.yml"].into_iter());
+    let code = Analysis::check(
+        "import * as helper from 'Util';",
+        &scope,
+        &Facts::read(&doc, &scope),
+    );
+    assert!(
+        !code
+            .review
+            .advisories
+            .iter()
+            .any(|a| a.rule == "project.draft")
+    );
+}
+
+#[test]
+fn trigger_feedback_requires_two_operations_on_one_captured_trigger() {
+    let mut doc = fixture();
+    doc.libraries.insert("source/Line/HMI tags/Test2.hmi.yml".into(),json!({"TagTables":{"Table":{"SimpleTags":{"Run":{"DataType":"Bool"},"Other":{"DataType":"Bool"}}}}}));
+    for (binding, expected) in [
+        (json!({"TagTriggerMode":"Automatic"}), true),
+        (json!({"Triggers":[{"Tag":"Run"}]}), true),
+        (json!({"Triggers":[{"TagName":"Other"}]}), false),
+        (json!({"Triggers":[{"Cycle":"T1s"}]}), false),
+    ] {
+        doc.screens[0]["root"]["children"][0]["properties"]["Dynamics"]["Visible"] = binding;
+        let scope = Scope::property_script(Some(&doc.screens[0]), "Box", "Visible");
+        let facts = Facts::read(&doc, &scope);
+        let feedback = |body| {
+            Analysis::check(body, &scope, &facts)
+                .review
+                .advisories
+                .iter()
+                .any(|a| a.rule == "tags.feedback")
+        };
+        assert_eq!(
+            feedback("const t=Tags('Run'); t.Write(!t.Read()); return true;"),
+            expected
+        );
+        assert!(!feedback(
+            "Tags('Other').Write(!Tags('Run').Read()); return true;"
+        ));
+        assert!(!feedback(
+            "function nested(){Tags('Run').Write(false);} return Tags('Run').Read();"
+        ));
+        assert!(!feedback(
+            "const t = Tags('Dual'); t.Write(!t.Read()); return false;"
+        ));
+    }
+}
