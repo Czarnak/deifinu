@@ -1,4 +1,6 @@
+mod captions;
 use crate::bundle::{Document, array, integer_value};
+pub(super) use captions::is_text_reference;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -472,112 +474,6 @@ impl Simulation<'_> {
             self.symbolic_text(&mut result);
         }
         result
-    }
-
-    /// Text can come directly from a compiled localized map or through a
-    /// screen companion. Resolve only the display fields, keeping Dynamics
-    /// and selection item IDs intact for the interaction layer.
-    pub(super) fn localize_labels(&self, screen: &Value, result: &mut Value) {
-        let same_language = |locale: &str| {
-            locale
-                .split('-')
-                .next()
-                .unwrap_or("")
-                .eq_ignore_ascii_case(self.language.split('-').next().unwrap_or(""))
-        };
-        let resolve = |raw: &Value, font: bool| -> Option<Value> {
-            // Compiled captions and font descriptions may wrap either a
-            // string or a language map in a "text" object.
-            if let Some(value) = raw.get("text").filter(|v| v.is_string()) {
-                return Some(value.clone());
-            }
-            let raw = raw.get("text").unwrap_or(raw);
-            if let Some(locales) = raw.as_object() {
-                let value = locales
-                    .get(self.language)
-                    .or_else(|| {
-                        locales
-                            .iter()
-                            .find(|(k, _)| same_language(k))
-                            .map(|(_, v)| v)
-                    })
-                    .or_else(|| locales.values().next())?;
-                return value.is_string().then(|| value.clone());
-            }
-            let (kind, section, field) = if font {
-                ("FontLibrary", "FontDescLibraries", "FontDescription")
-            } else {
-                ("TextLibrary", "TextLibraries", "Text")
-            };
-            let (library, entry) = raw.as_str()?.split_once('.')?;
-            let source = text(&screen["sourcePath"]);
-            let source = source.strip_prefix("source/").unwrap_or(source);
-            let stem = source
-                .strip_suffix(".screen.hmi.yml")
-                .or_else(|| source.strip_suffix(".screen.hmi.yaml"))?;
-            let path = format!("source/{stem}.screen.{kind}.hmi.yml");
-            let lib = &self.document.libraries.get(&path)?[section][library];
-            let lang = array(&lib["Languages"]);
-            let idx = lang
-                .iter()
-                .position(|v| v == self.language)
-                .or_else(|| lang.iter().position(|v| same_language(text(v))))
-                .or_else(|| lang.iter().position(|v| v == &lib["DefaultLanguage"]))
-                .unwrap_or(0);
-            let translated = &lib["Entries"][entry][field];
-            let value = if translated.is_string() {
-                translated
-            } else {
-                translated.get(idx)?
-            };
-            value.is_string().then(|| value.clone())
-        };
-        let Some(properties) = result.as_object_mut() else {
-            return;
-        };
-        // Resolving a translated Description flattens Font to its string.
-        // Retain a separate override so a direct binding or script can
-        // explicitly turn italic on or off for every translated family.
-        if !properties.contains_key("Font.Italic")
-            && let Some(italic) = properties
-                .get("Font")
-                .and_then(|f| f.get("Italic"))
-                .cloned()
-        {
-            properties.insert("Font.Italic".into(), italic);
-        }
-        for (key, v) in properties.iter_mut() {
-            let key = key
-                .split_once(" AS ")
-                .map_or(key.as_str(), |(name, _)| name);
-            if !matches!(key, "Text" | "AlternateText" | "Unit" | "UnitText" | "Font") {
-                continue;
-            }
-            let raw = if key == "Font" {
-                v.get("Description").unwrap_or(v)
-            } else {
-                &*v
-            };
-            if let Some(localized) = resolve(raw, key == "Font") {
-                *v = localized;
-            } else if key == "Font" && raw.is_string() && raw != v {
-                *v = raw.clone();
-            }
-        }
-        if let Some(choices) = properties
-            .get_mut("SelectionItems")
-            .and_then(Value::as_object_mut)
-        {
-            for part in choices.values_mut() {
-                if part["ObjectType"] == "HmiSelectionItemPart" {
-                    if let Some(label) = resolve(&part["Text"], false) {
-                        part["Text"] = label;
-                    } else if text(&part["Text"]).starts_with("TextLibrary.") {
-                        part["Text"] = Value::Null;
-                    }
-                }
-            }
-        }
     }
 
     pub(super) fn symbolic_text(&self, props: &mut Value) {

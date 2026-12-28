@@ -14,6 +14,7 @@ mod scripts;
 mod tag_panel;
 mod toolbox;
 mod usages;
+mod view;
 mod workspace;
 
 use anyhow::{Context, Result};
@@ -66,16 +67,43 @@ fn main() -> eframe::Result {
 }
 
 fn theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::light();
-    visuals.panel_fill = Color::WHITE;
-    visuals.extreme_bg_color = Color::from_rgb(240, 245, 249);
-    visuals.override_text_color = Some(NAVY);
-    visuals.widgets.inactive.weak_bg_fill = Color::from_rgb(233, 240, 245);
-    visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(209, 227, 234);
-    visuals.selection.bg_fill = PALE;
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1_f32, LINE);
-    ctx.set_visuals(visuals);
+    apply_theme(ctx, false);
+}
+
+fn muted(ui: &egui::Ui) -> Color {
+    if ui.visuals().dark_mode {
+        Color::from_rgb(170, 189, 208)
+    } else {
+        MUTED
+    }
+}
+
+fn accent(ui: &egui::Ui) -> Color {
+    if ui.visuals().dark_mode {
+        Color::from_rgb(109, 223, 201)
+    } else {
+        ACCENT
+    }
+}
+
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    if dark {
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = Color::from_rgb(28, 44, 58);
+        visuals.selection.bg_fill = Color::from_rgb(0, 93, 91);
+        ctx.set_visuals(visuals);
+    } else {
+        let mut visuals = egui::Visuals::light();
+        visuals.panel_fill = Color::WHITE;
+        visuals.extreme_bg_color = Color::from_rgb(240, 245, 249);
+        visuals.override_text_color = Some(NAVY);
+        visuals.widgets.inactive.weak_bg_fill = Color::from_rgb(233, 240, 245);
+        visuals.widgets.hovered.weak_bg_fill = Color::from_rgb(209, 227, 234);
+        visuals.selection.bg_fill = PALE;
+        visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1_f32, LINE);
+        ctx.set_visuals(visuals);
+    }
     ctx.style_mut(|s| {
         s.spacing.item_spacing = vec2(8., 7.);
         s.spacing.button_padding = vec2(10., 6.);
@@ -91,7 +119,7 @@ fn section(ui: &mut egui::Ui, label: &str) {
     ui.label(
         Text::new(label.to_uppercase())
             .extra_letter_spacing(1.)
-            .color(MUTED)
+            .color(muted(ui))
             .size(11.)
             .strong(),
     );
@@ -104,6 +132,7 @@ fn primary(ui: &mut egui::Ui, label: &str) -> bool {
 #[derive(Default)]
 struct Desk {
     doc: Document,
+    view: view::View,
     project: Option<Project>,
     draft: workspace::Draft,
     registry_ui: registry_ui::Manager,
@@ -170,6 +199,7 @@ impl Desk {
     }
 
     fn install(&mut self, doc: Document, project: Option<Project>) {
+        self.view.reset_document();
         self.bundle_root = None;
         self.draft = workspace::Draft::default();
         self.usages = usages::Browser::default();
@@ -251,6 +281,7 @@ impl Desk {
     fn switch_screen(&mut self, index: usize) {
         self.arrange.clear_selection();
         self.toolbox.cancel();
+        self.view.options.visibility.clear();
         self.screen = index;
         self.load_device(false);
         self.mount_scripts(1);
@@ -294,9 +325,18 @@ impl Desk {
     }
 
     fn refresh_scene(&mut self) -> Result<()> {
+        self.refresh_scene_for(self.using_preview())
+    }
+
+    fn refresh_scene_for(&mut self, preview: bool) -> Result<()> {
+        if self.view.previewing != preview {
+            self.view.previewing = preview;
+            self.invalidate();
+        }
         if !self.scene_dirty {
             return Ok(());
         }
+        let started = Instant::now();
         self.scene_dirty = false;
         self.scene_revision += 1;
         self.scene = Scene::default();
@@ -306,7 +346,13 @@ impl Desk {
             .as_ref()
             .or_else(|| self.doc.screens.get(self.screen))
         {
-            self.scene = self.simulation().scene(screen, &self.scripts.overlays)?;
+            self.scene = if preview {
+                self.simulation()
+                    .preview(screen, &self.scripts.overlays, &self.view.options)?
+            } else {
+                self.simulation().scene(screen, &self.scripts.overlays)?
+            };
+            self.view.last_update = started.elapsed();
         }
         if self
             .inspected
@@ -359,6 +405,7 @@ impl Desk {
             ui.label(Text::new("Deifinu").size(21.).strong().color(Color::WHITE));
             ui.add_space(15.);
             self.file_actions(ui);
+            self.view_menu(ui);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     Text::new("OFFLINE")
@@ -487,7 +534,7 @@ impl Desk {
                     number(&screen["width"]).unwrap_or_default(),
                     number(&screen["height"]).unwrap_or_default()
                 ))
-                .color(MUTED),
+                .color(muted(ui)),
             );
             if let Some(zoom) = self.zoom {
                 ui.label(format!("{:.0}%", 100. * zoom));
@@ -629,7 +676,9 @@ impl Desk {
         self.run_scripts(ctx);
         self.sync_identity();
         self.workspace_input(ctx);
-        if let Some(timer) = self.flash {
+        if let Some(timer) = self.flash
+            && !(self.inspection_mode() && self.view.paused)
+        {
             let phase = (timer.elapsed().as_millis() / 500) % 2 == 1;
             if phase != self.alternate {
                 self.alternate = phase;
@@ -645,6 +694,8 @@ impl Desk {
             let result = self.open(&path);
             self.report(result);
         }
+        let panel = ctx.style().visuals.panel_fill;
+        let dark = self.view.dark;
         let bar = |color| {
             egui::Frame::new()
                 .fill(color)
@@ -656,21 +707,21 @@ impl Desk {
             .show(ctx, |ui| self.header(ui));
         egui::TopBottomPanel::top("toolbar")
             .exact_height(48.)
-            .frame(bar(Color::WHITE))
+            .frame(bar(panel))
             .show(ctx, |ui| self.toolbar(ui));
         egui::TopBottomPanel::bottom("status")
             .exact_height(32.)
-            .frame(bar(PAPER))
+            .frame(bar(if dark { NAVY } else { PAPER }))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.colored_label(ACCENT, &self.status);
+                    ui.colored_label(accent(ui), &self.status);
                     ui.separator();
                     ui.label(format!(
                         "{} screens    /    {} tags",
                         self.doc.screens.len(),
                         self.tags.len()
                     ));
-                    let count = self.doc.warnings.len();
+                    let count = self.doc.warnings.len() + self.scene.problems.len();
                     if ui
                         .button(format!(
                             "{} {}",
@@ -679,7 +730,7 @@ impl Desk {
                         ))
                         .clicked()
                     {
-                        self.details = Some(("Issues".into(), self.doc.warnings.join("\n")));
+                        self.open_issues();
                     }
                     if ui
                         .button(format!("Write log ({})", self.writes.len()))
@@ -702,13 +753,17 @@ impl Desk {
             });
         if self.project.is_some() {
             egui::TopBottomPanel::top("project toolbar")
-                .frame(bar(PALE))
+                .frame(bar(if dark {
+                    Color::from_rgb(20, 65, 68)
+                } else {
+                    PALE
+                }))
                 .show(ctx, |ui| {
                     ui.horizontal_wrapped(|ui| self.project_toolbar(ui))
                 });
         }
         egui::TopBottomPanel::top("script toolbar")
-            .frame(bar(Color::WHITE))
+            .frame(bar(panel))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if self.editing() {
@@ -728,27 +783,36 @@ impl Desk {
         if let Err(e) = self.refresh_scene() {
             self.report(Err(e));
         }
-        let side = egui::Frame::new().fill(Color::WHITE).inner_margin(12);
-        egui::SidePanel::left("navigator")
-            .default_width(223.)
-            .width_range(175.0..=350.)
-            .frame(side)
-            .show(ctx, |ui| self.navigator(ui));
-        egui::SidePanel::right("details")
-            .default_width(268.)
-            .width_range(215.0..=470.)
-            .frame(side)
-            .show(ctx, |ui| self.inspector(ui));
+        let side = egui::Frame::new().fill(panel).inner_margin(12);
+        if !self.view.compact && !self.view.hide_navigator {
+            egui::SidePanel::left("navigator")
+                .default_width(223.)
+                .width_range(175.0..=350.)
+                .frame(side)
+                .show(ctx, |ui| self.navigator(ui));
+        }
+        if !self.view.compact && !self.view.hide_inspector {
+            egui::SidePanel::right("details")
+                .default_width(268.)
+                .width_range(215.0..=470.)
+                .frame(side)
+                .show(ctx, |ui| self.inspector(ui));
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(Color::from_rgb(232, 239, 244))
+                    .fill(if dark {
+                        Color::from_rgb(16, 28, 40)
+                    } else {
+                        Color::from_rgb(232, 239, 244)
+                    })
                     .inner_margin(18),
             )
             .show(ctx, |ui| {
                 let result = self.canvas(ui);
                 self.report(result);
             });
+        self.view_info(ctx);
         self.write_log(ctx);
         self.script_dialogs(ctx);
         self.dialogs(ctx);

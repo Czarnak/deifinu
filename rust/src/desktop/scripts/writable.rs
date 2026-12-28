@@ -162,7 +162,9 @@ fn tag_declaration<'a>(doc: &'a Document, device: &str, name: &str) -> Option<&'
 
 impl Desk {
     fn input_hit(&self, address: &Address) -> Option<&Hit> {
-        if self.scene_dirty
+        if self.using_preview()
+            || self.view.previewing
+            || self.scene_dirty
             || self.scene.screens.get(&[][..]) != Some(&self.screen)
             || self
                 .scripts

@@ -99,7 +99,7 @@ pub fn plate_values(
             tags,
             overlays.locals.get(&route[..=index]),
             previous,
-            true,
+            None,
         )?;
         parent = Some((def, values));
     }
@@ -199,13 +199,15 @@ pub fn plate_alias<'a>(container: &'a Value, property: &'a Value) -> Option<Opti
     .then_some(Some(name))
 }
 
+/// Display resolution can use the owning screen's language companion.
+/// Script snapshots deliberately retain the scalar-only input contract.
 pub(super) fn scope(
     def: &Value,
     item: &Value,
     device: &Values,
     locals: Option<&Values>,
     parent: Option<(&Value, &PlateValues)>,
-    snapshot: bool,
+    display: Option<(&Simulation<'_>, &Value)>,
 ) -> Option<PlateValues> {
     let upstream = parent.map_or(device, |(_, v)| &v.tags);
     let mut values = PlateValues::default();
@@ -249,12 +251,29 @@ pub(super) fn scope(
             }
             upstream.get(tag).cloned()
         } else {
-            let literal = typed(input, "Value");
-            let literal = if literal.is_null() {
-                &prop["defaultValue"]
+            let explicit = typed(input, "Value");
+            let default = &prop["defaultValue"];
+            let literal = if explicit.is_null() {
+                default
             } else {
-                literal
+                explicit
             };
+            if let Some((sim, owner)) = display
+                && (dynamics::is_text_reference(literal) || literal.is_object())
+            {
+                // A missing screen resource acts like an unset input, so
+                // the captured default remains available to a child link.
+                if let Some(label) = sim.localized(owner, literal, false).or_else(|| {
+                    if !dynamics::is_text_reference(explicit) {
+                        return None;
+                    }
+                    sim.localized(&Value::Null, default, false)
+                        .or_else(|| default.as_str().map(|s| Value::String(s.into())))
+                }) {
+                    values.properties.insert(name.into(), label);
+                }
+                continue;
+            }
             let kind = prop["dataType"]
                 .as_str()
                 .unwrap_or_else(|| text(&prop["typeSpecifier"]));
@@ -274,7 +293,7 @@ pub(super) fn scope(
         let (Some(name), Some(kind)) = (tag["name"].as_str(), tag["dataType"].as_str()) else {
             continue;
         };
-        if snapshot && plate_scalar_type(tag).is_none() {
+        if display.is_none() && plate_scalar_type(tag).is_none() {
             continue;
         }
         if name.is_empty() || values.types.insert(name.into(), kind.into()).is_some() {
@@ -521,7 +540,15 @@ mod tests {
         assert_eq!(plate_alias(&container, &binding), None);
         let def = json!({"interface":[binding]});
         let parent_values = PlateValues::default();
-        for snapshot in [false, true] {
+        let doc = Document::default();
+        let sim = Simulation {
+            document: &doc,
+            language: "en-US",
+            tags: &doc.start,
+            alternate: false,
+            wireframe: false,
+        };
+        for display in [None, Some((&sim, &Value::Null))] {
             assert!(
                 scope(
                     &def,
@@ -529,7 +556,7 @@ mod tests {
                     &Values::new(),
                     None,
                     Some((&parent, &parent_values)),
-                    snapshot
+                    display
                 )
                 .is_none()
             );
@@ -581,8 +608,24 @@ mod tests {
                 "NoMember":{"dynamicType":"ExpressionDynamic","valueConverter":{"expression":"@t<4294967295::12.2>@"}}
             }
         });
-        let first = scope(&def, &Value::Null, &tags, None, None, false).unwrap();
-        let mut second = scope(&def, &Value::Null, &tags, None, None, false).unwrap();
+        let first = scope(
+            &def,
+            &Value::Null,
+            &tags,
+            None,
+            None,
+            Some((&sim, &Value::Null)),
+        )
+        .unwrap();
+        let mut second = scope(
+            &def,
+            &Value::Null,
+            &tags,
+            None,
+            None,
+            Some((&sim, &Value::Null)),
+        )
+        .unwrap();
         second.properties.insert("Caption".into(), json!("Second"));
         second.tags.insert("Count".into(), json!(2));
         let p = sim.plate_properties(&def, &item, &first);

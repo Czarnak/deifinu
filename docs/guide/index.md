@@ -43,6 +43,11 @@ and CLI use the Rust editor. The desktop starts with the example already open. C
 the scenario to **Faulted**. Select an object to inspect its bindings or use **Tags**
 to change a simulated value. **Open folder** and **Open ZIP** load your own bundles.
 
+Use **View → Outline hidden objects** in **Inspect** to reveal hidden items.
+The checkboxes in **Objects** affect the current preview only. Open **View →
+Problems & info** to review project checks, browse retained files, or read the
+bundle summary. **Export render model** creates a private diagnostic JSON file.
+
 With a saved project open, select **VCI workspace** and choose a fresh
 export in a separate folder. Choose a device under **Compare with open
 project** and click **Compare screens**. Expand a screen to see edits and

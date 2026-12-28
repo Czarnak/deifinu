@@ -260,10 +260,7 @@ impl Desk {
                     path,
                     &self
                         .simulation()
-                        .render_scene_at(
-                            &self.simulation().scene(screen, &self.scripts.overlays)?,
-                            self.scripts.clock(),
-                        )?
+                        .render_scene_at(&self.displayed_scene(screen)?, self.scripts.clock())?
                         .encode_png()?,
                 )?;
                 self.status = "PNG exported".into();

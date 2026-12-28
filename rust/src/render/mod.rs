@@ -19,8 +19,8 @@ pub use dynamics::{Simulation, display, identity_converter, number, text, typed}
 pub use plate::{PlateValues, plate_alias, plate_scalar_type, plate_start, plate_values};
 use resvg::{tiny_skia::Pixmap, usvg};
 pub use scene::{
-    Address, Hit, Overlays, Route, Scene, Step, blocked_plate_items, child_definition,
-    plate_restricted, resolve_screen, restricted,
+    Address, Hit, Overlays, PreviewOptions, Route, Scene, Step, blocked_plate_items,
+    child_definition, plate_restricted, resolve_screen, restricted, script_bounds,
 };
 use serde_json::Value;
 use std::fmt::Write;
@@ -211,8 +211,6 @@ impl Simulation<'_> {
                     (width, h),
                     (path, bytes),
                 )?;
-            } else {
-                label = "Missing graphic".into();
             }
         }
         if matches!(kind, "HmiIOField" | "HmiSymbolicIOField") {

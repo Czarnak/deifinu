@@ -31,6 +31,27 @@ pub(super) fn path(
     doc.files.contains_key(&path).then_some(path)
 }
 
+pub(super) fn available(doc: &crate::bundle::Document, definition: &str, graphic: &Value) -> bool {
+    let Some(path) = path(doc, definition, graphic) else {
+        return false;
+    };
+    let Some(bytes) = doc.files.get(&path) else {
+        return false;
+    };
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        png_dimensions(bytes).is_some()
+    } else {
+        supported_svg(path.as_str(), bytes)
+    }
+}
+
+fn supported_svg(path: &str, bytes: &[u8]) -> bool {
+    path.to_ascii_lowercase().ends_with(".svg")
+        && !bytes.is_empty()
+        && bytes.len() <= 4 * 1024 * 1024
+        && !bytes.starts_with(&[0x1f, 0x8b])
+}
+
 fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     let width = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
     let height = u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?);
@@ -48,10 +69,7 @@ pub(super) fn resolve(
     }
     // usvg disables nested references in sub-SVGs. Restrict inputs to plain
     // SVG so compressed data cannot exceed the source-size bound on expansion.
-    if path.to_lowercase().ends_with(".svg")
-        && bytes.len() <= 4 * 1024 * 1024
-        && !bytes.starts_with(&[0x1f, 0x8b])
-    {
+    if supported_svg(path, bytes) {
         let resolver = usvg::ImageHrefResolver::default_data_resolver();
         return resolver("image/svg+xml", Arc::new(bytes.to_vec()), opts);
     }

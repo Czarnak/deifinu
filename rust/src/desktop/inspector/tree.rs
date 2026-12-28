@@ -119,7 +119,12 @@ fn rows<'a>(
     result
 }
 
-pub(super) fn show(ui: &mut egui::Ui, desk: &Desk, screen: &Value, query: &str) -> Option<Address> {
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    desk: &Desk,
+    screen: &Value,
+    query: &str,
+) -> (Option<Address>, Option<(Address, bool)>) {
     let active = selected_address(desk, screen);
     let secondary = if desk.editing() && !desk.arrange.additional().is_empty() {
         let list = nodes(screen);
@@ -149,6 +154,7 @@ pub(super) fn show(ui: &mut egui::Ui, desk: &Desk, screen: &Value, query: &str) 
     );
     let mut scroll = egui::ScrollArea::vertical().id_salt(id);
     let mut next = None;
+    let mut visibility = None;
     let height = 26.;
     ui.spacing_mut().item_spacing = vec2(2., 2.);
     ui.spacing_mut().button_padding = vec2(4., 2.);
@@ -187,10 +193,25 @@ pub(super) fn show(ui: &mut egui::Ui, desk: &Desk, screen: &Value, query: &str) 
                     row.name
                 });
                 if row.source_only || row.ambiguous {
-                    label = label.color(MUTED);
+                    label = label.color(muted(ui));
+                } else if desk.inspection_mode()
+                    && let Some(hit) = desk.scene.find(&row.address)
+                    && hit.parent.is_some()
+                {
+                    let mut shown = hit.own_visible;
+                    if ui
+                        .checkbox(&mut shown, "")
+                        .on_hover_text("Show in Inspect. A hidden parent still hides its children.")
+                        .changed()
+                    {
+                        visibility = Some((hit.address.clone(), shown));
+                    }
+                    if !hit.visible {
+                        label = label.color(muted(ui));
+                    }
                 }
                 let note = if row.source_only {
-                    " · Source only"
+                    " · Source only. Try View → Outline hidden objects"
                 } else if row.ambiguous {
                     " · Duplicate ID"
                 } else {
@@ -215,7 +236,7 @@ pub(super) fn show(ui: &mut egui::Ui, desk: &Desk, screen: &Value, query: &str) 
         next.clone().unwrap_or(active)
     });
     ui.data_mut(|d| d.insert_temp(id, state));
-    next
+    (next, visibility)
 }
 
 #[cfg(test)]
