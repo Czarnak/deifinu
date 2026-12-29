@@ -3,6 +3,20 @@ import { fullAncestor } from "acorn-walk";
 
 type ResolveImport = (specifier: string) => string | undefined;
 
+const unsafeCodeCharMap: Readonly<Record<string, string>> = {
+  "<": "\\u003C",
+  ">": "\\u003E",
+  "/": "\\u002F",
+  "\u2028": "\\u2028",
+  "\u2029": "\\u2029",
+};
+
+const unsafeCodeChars = /[<>/\u2028\u2029]/g;
+
+function escapeUnsafeChars(text: string): string {
+  return text.replace(unsafeCodeChars, (char) => unsafeCodeCharMap[char] ?? char);
+}
+
 interface ScriptCompileOptions {
   instrumentAwait?: boolean;
 }
@@ -264,7 +278,7 @@ export function compileScriptModule(
         throw new SyntaxError("Script import() requires a literal bundle module name without options.");
       }
       const id = dependency(node.source.value, true);
-      edits.push({ start: node.start, end: node.end, text: `(async () => ${imports}(${JSON.stringify(id)}))()` });
+      edits.push({ start: node.start, end: node.end, text: `(async () => ${imports}(${escapeUnsafeChars(JSON.stringify(id))}))()` });
     } else if (node.type === "AwaitExpression") {
       if (!path.some(isFunction)) throw new SyntaxError("Use await inside a script function, not in module initialization.");
       if (awaitBridge) {
