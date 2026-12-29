@@ -30,7 +30,9 @@ Keep Openness approval prompts enabled. A person reviews them in Portal.
 Record the build revision, Windows and Portal versions, device family,
 screen count and initial modified state locally. Use a project with a screen
 group, a screen window, a global script and an internal tag table. Check a
-panel and a PC station separately when available.
+panel and a PC station separately when available. Start with a compiled and
+saved device. Include a screen with two placements of one nested faceplate,
+a project image and a localized list. Record the expected faceplate versions.
 
 | Exercise | Expected result |
 | --- | --- |
@@ -40,6 +42,10 @@ panel and a PC station separately when available.
 | Change the open project in a disposable Portal session between inspection and read | The old request fails. It never falls back to another process or project. |
 | Select **Read entire HMI** and then **Cancel read** while export is in progress | The UI remains responsive. No late result opens. The worker exits and temporary files are removed. Check any cleanup warning. |
 | Complete a fresh read of a saved project | Detach succeeds. Screen names, groups, tag tables, scripts and companion files agree with the exported device. The initial project modified state is unchanged. |
+| Leave **Include matching Saved resources** checked | **Matched Saved** identifies the correct device. Check the compile time if present, both instances and the nested version, image and translated list against the same saved compile. |
+| Repeat with **Include matching Saved resources** cleared | The result says **VCI only**. The screen sources match the previous read. No Saved resources are included. |
+| Read a device without a compile, or with an ambiguous software name | The VCI-only warning explains why the reader skipped matching. It never uses another station's resources. |
+| In the disposable project, change and save a faceplate and recompile after the read, before preview | The old selection cannot publish with changed inputs. Save the compile and read again to refresh it. |
 | Read a project with a pre-existing unsaved edit | The preview warns that it read unsaved content. It does not save, compile or close the project. |
 | Choose **Select screens…**, preview a root with a nested window, then repeat and export a ZIP | The dependency is present. Reopen the ZIP with Portal closed. The preview starts with scripts off. Only approved synthetic code should be run. |
 

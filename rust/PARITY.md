@@ -9,7 +9,7 @@ project scripts. It can run without Node.js, a webview or a Siemens installation
 
 | Workflow | Native behavior and evidence |
 | --- | --- |
-| Open and export | Folder and ZIP bundles, VCI selections, dependencies, reviewed registry captures and explicit offline Saved pairing. The [producer contract](../web/test/producerBundle.contract.test.ts) reopens native output in the web loader. It checks localized lists, image identities, missing resources and exact nested versions. |
+| Open and export | Folder and ZIP bundles, VCI selections, dependencies, reviewed registry captures, explicit offline Saved pairing and [automatic live matching](src/rdf/live.rs). The [producer contract](../web/test/producerBundle.contract.test.ts) reopens native output in the web loader. It checks localized lists, image identities, missing resources and exact nested versions. |
 | Inspect a screen | Screen and object search, wireframe, hidden outlines, view overrides, localized properties, issue lists, references, local screenshot overlay, PNG and scene export. The [scene comparison](../web/test/nativeScene.ts) checks both demo scenarios across five screens. It compares paint order, visibility, operability, untransformed root bounds, group offsets and selected binding results. |
 | Simulate input | Device-specific tag trees, arrays, structure leaves, start values and explicit inputs, simulated users, scenarios, write history and local faceplate inputs. See [tag tests](src/bundle/tags.rs) and [input tests](src/desktop/scripts/tests/input_events.rs). |
 | Run scripts | Explicit approval per run, bounded calls, callbacks, traces, event lists, properties, tag triggers, mounted window navigation and popup lifecycle. The [API inventory](src/desktop/scripts/inventory.rs) inspects retained modules without running code. The [executable test](tests/scripts.rs) exercises the actual child-process pipe, including unavailable host APIs. |
@@ -58,8 +58,10 @@ then verify readback, compile results and behavior in Unified Runtime or on
 a panel. Keep private captures out of source control.
 
 Native live capture is read-only. A draft, a successful comparison and a
-manual handoff cannot authorize a Portal write. Live Saved matching, direct
-import and verification on real hardware remain outside the offline checks.
+manual handoff cannot authorize a Portal write. [Synthetic captures](src/worker/capture/tests.rs)
+exercise Saved discovery, identity checks and input changes. Verify matching
+with real project layouts, Windows file sharing and representative faceplates
+on the target machine. Direct import remains in the Windows host.
 
 ## Reproduce the offline checks
 

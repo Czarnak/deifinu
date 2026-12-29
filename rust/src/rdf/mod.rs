@@ -8,6 +8,7 @@ pub(crate) use compiled::Stamp;
 pub use dependencies::Incomplete;
 mod identity;
 mod lists;
+mod live;
 mod plates;
 #[cfg(test)]
 mod tests;
@@ -73,11 +74,10 @@ fn check(start: Instant) -> Result<()> {
 }
 
 pub fn probe(saved: &Path) -> Result<Probe> {
-    Ok(read(saved, false)?.report)
+    Ok(read(saved, false, Instant::now())?.report)
 }
 
-fn read(saved: &Path, full: bool) -> Result<Saved> {
-    let start = Instant::now();
+fn read(saved: &Path, full: bool, start: Instant) -> Result<Saved> {
     let saved = std::path::absolute(saved)?;
     let parent = saved.parent().context("Expected I/<device>/Saved.")?;
     let number = parent
@@ -103,7 +103,7 @@ fn read(saved: &Path, full: bool) -> Result<Saved> {
         .get(MANIFEST)
         .map(|data| identity::manifest(data))
         .transpose()?
-        .flatten();
+        .and_then(|manifest| manifest.software);
     if let Some(main) = files.get(MAIN) {
         identity.system = identity::verify_main(main, software.as_deref(), start)?;
     }
@@ -226,35 +226,59 @@ fn snapshot(saved: &Path, start: Instant, full: bool) -> Result<BTreeMap<String,
             STAMP => 128,
             _ => 32 * MIB,
         };
-        ensure!(path.metadata()?.is_file(), "Expected a regular RDF file.");
-        let mut options = fs::File::options();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(1);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-        }
-        let mut file = options.open(path)?;
-        let size = file.metadata()?.len();
-        ensure!(
-            size <= limit.min(remaining) as u64,
-            "RDF input exceeds the file or cumulative size limit."
-        );
-        remaining -= size as usize;
-        let mut bytes = vec![0; size as usize];
-        for chunk in bytes.chunks_mut(64 * 1024) {
-            check(start)?;
-            file.read_exact(chunk)?;
-        }
-        ensure!(file.read(&mut [0])? == 0, "RDF file changed while reading.");
+        let bytes = read_input(&path, limit.min(remaining), start)?;
+        remaining -= bytes.len();
         files.insert(key, bytes);
     }
     Ok(files)
+}
+
+fn open_input(path: &Path, _project: bool) -> Result<fs::File> {
+    ensure!(path.metadata()?.is_file(), "Expected a regular RDF file.");
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options
+            .share_mode(if _project { 3 } else { 1 })
+            .custom_flags(0x0020_0000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(
+            (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32,
+        );
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "Expected a regular file.");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            metadata.file_attributes() & 0x400 == 0,
+            "Unexpected reparse point."
+        );
+    }
+    Ok(file)
+}
+
+fn read_input(path: &Path, limit: usize, start: Instant) -> Result<Vec<u8>> {
+    let mut file = open_input(path, false)?;
+    let size = file.metadata()?.len();
+    ensure!(
+        size <= limit as u64,
+        "RDF input exceeds the file or cumulative size limit."
+    );
+    let mut bytes = vec![0; size as usize];
+    for chunk in bytes.chunks_mut(64 * 1024) {
+        check(start)?;
+        file.read_exact(chunk)?;
+    }
+    ensure!(file.read(&mut [0])? == 0, "RDF file changed while reading.");
+    Ok(bytes)
 }
 
 fn image_catalog(data: &[u8], start: Instant) -> Result<(u32, catalog::Record<'_>)> {

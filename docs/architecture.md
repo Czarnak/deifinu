@@ -79,7 +79,8 @@ and automation output. Both use the following modules.
   respect excluded graphics. Nested faceplates use exact versioned names and
   registry pins. Decoded packages pass through the same review and registry
   lock as directory captures. A review binds the inputs, selection, destination
-  and registry revision. Native live captures remain VCI-only.
+  and registry revision. For a live capture, the [native matcher](../rust/src/rdf/live.rs)
+  checks the attached project and HMI software against one Saved device.
 - `bundle` validates the portable files against the repository schemas. `render` evaluates
   supported bindings and draws both the desktop preview and CLI PNGs.
 - `editor` and `batch` manage source versions, diagnostics, baseline comparisons, recoverable
@@ -101,6 +102,16 @@ the protocol cancellation message and cannot install a late capture. The
 desktop checks every temporary file against the worker manifest and builds
 the VCI snapshot from those same bytes. It checks screen names, groups and
 source paths against the inventory and drops the worker before cleanup.
+
+By default the native reader fingerprints the engineering file, candidate
+catalogs and manifests, and selected Saved inputs before exporting. A unique
+software name in the worker inventory and compile manifests, an exact project
+name and an overlapping screen name are required. The panel VCI path can
+contain just the station name. Software identity comes from the worker.
+A missing or ambiguous match leaves a VCI-only capture with a diagnostic.
+A matched compile has verified identity and unverified freshness. Changes
+detected after export, during bundle construction or at publication stop the
+operation. The reader never scans the engineering project as a VCI workspace.
 
 An [offline comparison](../rust/src/editor/readiness.rs) checks the saved
 project under its review lock, then compares each screen and four companions

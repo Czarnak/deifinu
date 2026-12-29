@@ -126,14 +126,28 @@ enum Stage {
     #[default]
     Start,
     Portals(Vec<Portal>),
-    Devices(Inspection, Option<usize>),
+    Devices {
+        inspection: Inspection,
+        selected: Option<usize>,
+        include_saved: bool,
+    },
     Ready(Target, Box<worker::Capture>),
+}
+
+impl Stage {
+    fn devices(inspection: Inspection) -> Self {
+        Self::Devices {
+            inspection,
+            selected: None,
+            include_saved: true,
+        }
+    }
 }
 
 enum Request {
     List,
     Inspect(Portal),
-    Read(Target),
+    Read { target: Target, include_saved: bool },
 }
 
 impl Request {
@@ -147,10 +161,19 @@ impl Request {
             }
             Request::Inspect(portal) => {
                 let result = control.devices(portal.process_id, Some(portal.project()?))?;
-                Ok(Stage::Devices(Inspection::checked(&portal, result)?, None))
+                Ok(Stage::devices(Inspection::checked(&portal, result)?))
             }
-            Request::Read(target) => {
-                let capture = control.capture(
+            Request::Read {
+                target,
+                include_saved,
+            } => {
+                let read = if include_saved {
+                    worker::ReadControl::capture
+                } else {
+                    worker::ReadControl::capture_vci_only
+                };
+                let capture = read(
+                    &control,
                     target.portal.process_id,
                     target.portal.project()?,
                     &target.device.device_name,
@@ -184,7 +207,7 @@ impl Panel {
         self.status = match &request {
             Request::List => "Listing TIA Portal processes…",
             Request::Inspect(_) => "Inspecting devices in the selected project…",
-            Request::Read(_) => "Reading and verifying the entire HMI device…",
+            Request::Read { .. } => "Reading and verifying the entire HMI device…",
         };
         self.control = worker::ReadControl::default();
         let control = self.control.clone();
@@ -312,7 +335,11 @@ impl Panel {
                     ui.separator();
                 }
             }
-            Stage::Devices(inspection, selected) => {
+            Stage::Devices {
+                inspection,
+                selected,
+                include_saved,
+            } => {
                 inspection.portal.show(ui);
                 warnings(
                     ui,
@@ -351,8 +378,13 @@ impl Panel {
                         target.device.device_name, target.device.software_name
                     ));
                     ui.label(format!("This reads all {} screens, tags and scripts in this HMI into a temporary workspace. You can choose screens for preview or export after the read.",target.device.screen_count));
+                    ui.checkbox(include_saved, "Include matching Saved resources");
+                    ui.small("Look for compiled faceplates and images for this device. They may be older than the open project. Clear this option to read VCI files only.");
                     if primary(ui, "Read entire HMI") {
-                        action = Some(Action::Run(Request::Read(target)));
+                        action = Some(Action::Run(Request::Read {
+                            target,
+                            include_saved: *include_saved,
+                        }));
                     }
                 }
             }
@@ -365,12 +397,15 @@ impl Panel {
                     target.device.screen_count
                 ));
                 let report = &capture.report;
+                if let Some(summary) = worker::compiled_summary(report) {
+                    ui.label(summary);
+                }
                 warnings(
                     ui,
                     report["isModified"] == true,
                     array(&report["warnings"]).iter().filter_map(Value::as_str),
                 );
-                ui.label("The worker detached. Choose screens from the verified offline capture.");
+                ui.label("The worker detached. Choose screens from the offline capture.");
                 if primary(ui, "Select screens…") {
                     action = Some(Action::Select);
                 }
@@ -533,14 +568,25 @@ mod tests {
         };
         draw(&mut panel);
         assert!(panel.pending.is_none());
-        panel.stage = Stage::Devices(Inspection::checked(&portal, inspected)?, None);
+        panel.stage = Stage::devices(Inspection::checked(&portal, inspected)?);
         let text = draw(&mut panel);
         assert!(text.iter().any(|label| label == "Example warning"));
         assert!(!text.iter().any(|label| label == "Read entire HMI"));
-        if let Stage::Devices(_, selection) = &mut panel.stage {
-            *selection = Some(0);
-        }
+        let Stage::Devices {
+            selected,
+            include_saved,
+            ..
+        } = &mut panel.stage
+        else {
+            panic!("Expected device selection");
+        };
+        assert!(*include_saved);
+        *selected = Some(0);
         let text = draw(&mut panel);
+        assert!(
+            text.iter()
+                .any(|label| label == "Include matching Saved resources")
+        );
         assert!(text.iter().any(|label| label == "Read entire HMI"));
         assert!(
             text.iter()
@@ -555,7 +601,11 @@ mod tests {
         let (portal, inspected) = sample();
         let mut panel = Panel {
             visible: true,
-            stage: Stage::Devices(Inspection::checked(&portal, inspected)?, Some(0)),
+            stage: Stage::Devices {
+                inspection: Inspection::checked(&portal, inspected)?,
+                selected: Some(0),
+                include_saved: false,
+            },
             ..Default::default()
         };
         let ctx = egui::Context::default();
@@ -592,6 +642,29 @@ mod tests {
         assert!(matches!(panel.stage, Stage::Start));
         assert!(panel.pending.is_none());
         assert!(panel.error.as_ref().unwrap().contains("cancelled"));
+    }
+
+    #[test]
+    fn completed_capture_shows_the_matched_saved_resources_before_selection() -> Result<()> {
+        let (portal, inspected) = sample();
+        let target = Inspection::checked(&portal, inspected)?.target(0)?;
+        let report = json!({
+            "deviceName":"PC", "softwareName":"Line 1", "screens":5, "warnings":[], "isModified":false,
+            "compiled":{"identity":"verified","freshness":"unverified","device":"I/1",
+                "compiledAt":null,"faceplateTypes":2,"images":3}
+        });
+        let summary = worker::compiled_summary(&report).expect("matched Saved resources");
+        let mut panel = Panel {
+            stage: target.checked(worker::Capture {
+                workspace: Workspace::default(),
+                report,
+            })?,
+            ..Default::default()
+        };
+        let text = draw(&mut panel);
+        assert!(text.contains(&summary));
+        assert!(text.iter().any(|s| s == "Select screens…"));
+        Ok(())
     }
 
     #[test]

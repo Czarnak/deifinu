@@ -88,6 +88,80 @@ fn pairs_versioned_graphs_with_shared_child_and_scoped_event_code() -> Result<()
 }
 
 #[test]
+fn live_capture_matches_saved_and_reuses_nested_definitions_per_placement() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let project = root.join("Project.ap21");
+    fs::write(&project, "synthetic project")?;
+    let saved = root.join("IM/HMI/I/1/Saved");
+    for folder in ["general", "graphics", "faceplates"] {
+        fs::create_dir_all(saved.join(folder))?;
+        for entry in fs::read_dir(Path::new(SAVED).join(folder))? {
+            let entry = entry?;
+            fs::copy(entry.path(), saved.join(folder).join(entry.file_name()))?;
+        }
+    }
+    let manifest = fs::read_to_string(Path::new(SAVED).join(MANIFEST))?;
+    fs::write(
+        saved.join(MANIFEST),
+        manifest.replace("ESProjectName=\"Fixture\"", "ESProjectName=\"Project\""),
+    )?;
+
+    // The exported screens exist only in memory, separate from the compile.
+    let fixture = Path::new("../tests/fixtures/producer-rdf");
+    let source = fs::read(fixture.join("faceplate-screen.hmi.yml"))?;
+    let module = "Overview.screen.VirtualEventModule.hmi.js";
+    let files = Files::from([
+        (
+            "Demo/Panel/Screens/Overview.screen.hmi.yml".into(),
+            source.clone(),
+        ),
+        (
+            format!("Demo/Panel/Screens/{module}"),
+            fs::read(fixture.join(module))?,
+        ),
+    ]);
+    let mut workspace = Workspace::from_capture(root, files)?;
+    workspace.match_live_saved(
+        crate::rdf::Saved::for_live(&project, "Panel")?,
+        "Demo",
+        "Panel",
+    )?;
+    assert!(!workspace.from_folder());
+    let bundle = workspace.build(&[], &[])?;
+    assert!(bundle.compiled.is_some());
+    let doc = Document::from_files(bundle.files)?;
+    assert_eq!(
+        doc.files["source/Demo/Panel/Screens/Overview.screen.hmi.yml"],
+        source
+    );
+    assert_eq!(doc.definitions.len(), 2);
+
+    let scene = Simulation {
+        document: &doc,
+        tags: &doc.start,
+        language: "en-US",
+        alternate: false,
+        wireframe: false,
+    }
+    .scene(&doc.screens[0], &Overlays::default())?;
+    let valve = scene.hit(120., 60.).context("Missing Valve trigger")?;
+    let pump = scene.hit(384., 60.).context("Missing Pump trigger")?;
+    for hit in [valve, pump] {
+        assert_eq!(hit.name, "Trigger");
+        assert_eq!(hit.address.route.len(), 2);
+        for (step, token) in hit.address.route.iter().zip(["Outer_V_1_0", "Inner_V_1_1"]) {
+            assert_eq!(doc.definitions[&step.target_path]["compiledName"], token);
+        }
+    }
+    assert_ne!(
+        valve.address.route[0].item_id,
+        pump.address.route[0].item_id
+    );
+    Ok(())
+}
+
+#[test]
 fn corrupt_identity_flags_handler_and_cycles_leave_only_that_capture_unresolved() -> Result<()> {
     let (_dir, workspace) = workspace()?;
     let mut saved = Saved::open(&Path::new(SAVED).canonicalize()?)?;

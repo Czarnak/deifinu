@@ -1,7 +1,7 @@
 //! Read-only Openness queries. Only the existing net48 worker loads the Siemens API.
 mod cache;
 mod capture;
-pub use capture::{Capture, capture};
+pub use capture::{Capture, capture, compiled_summary};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};

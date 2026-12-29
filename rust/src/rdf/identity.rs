@@ -123,7 +123,12 @@ pub(super) fn verify_main(file: &[u8], expected: Option<&str>, start: Instant) -
     Ok(system)
 }
 
-pub(super) fn manifest(bytes: &[u8]) -> Result<Option<String>> {
+pub(super) struct Manifest {
+    pub project: Option<String>,
+    pub software: Option<String>,
+}
+
+pub(super) fn manifest(bytes: &[u8]) -> Result<Manifest> {
     let text = std::str::from_utf8(bytes)?;
     let document = roxmltree::Document::parse_with_options(
         text,
@@ -142,13 +147,19 @@ pub(super) fn manifest(bytes: &[u8]) -> Result<Option<String>> {
             && n.tag_name().name() == "ProjectInfo"
             && n.tag_name().namespace() == root.tag_name().namespace()
     });
-    let software = entries
-        .next()
-        .and_then(|n| n.attribute("ESDeviceName"))
-        .filter(|v| !v.is_empty());
+    let entry = entries.next();
+    let field = |key: &str| {
+        entry
+            .and_then(|n| n.attribute(key))
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
     ensure!(
         entries.next().is_none(),
         "Ambiguous Saved project metadata."
     );
-    Ok(software.map(str::to_owned))
+    Ok(Manifest {
+        project: field("ESProjectName"),
+        software: field("ESDeviceName"),
+    })
 }

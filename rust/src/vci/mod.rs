@@ -92,6 +92,7 @@ struct Inventory {
 #[derive(Default)]
 pub struct Workspace {
     from_folder: bool,
+    live_saved: Option<Box<crate::rdf::Saved>>,
     root: PathBuf,
     sources: BTreeMap<String, Source>,
     // Retain original case for display and export, matching Windows paths on every OS.
@@ -148,6 +149,44 @@ impl Workspace {
             files.remove(path).context("Missing verified source")
         })?;
         Ok(ws)
+    }
+
+    pub(crate) fn match_live_saved(
+        &mut self,
+        saved: crate::rdf::Saved,
+        station: &str,
+        software: &str,
+    ) -> Result<Value> {
+        ensure!(
+            !self.from_folder
+                && self.live_saved.is_none()
+                && !station.trim().is_empty()
+                && !software.trim().is_empty(),
+            "Expected a fresh live device capture."
+        );
+        let pc = format!("{station}/{software}");
+        let mut names = HashSet::new();
+        for path in self.screens.keys() {
+            let device = self.device_for_saved(path)?;
+            ensure!(
+                device == station || device == pc,
+                "The captured HMI device changed."
+            );
+            names.insert(
+                screen_root(&self.sources[path].document)
+                    .context("Invalid screen.")?
+                    .0,
+            );
+        }
+        saved.corroborate(&self.root, software, &names)?;
+        let report = saved.live_report();
+        self.live_saved = Some(Box::new(saved));
+        Ok(report)
+    }
+
+    pub(crate) fn mark_vci_only(&mut self) {
+        self.diagnostics.push(Diagnostic::new("live-compiled-device-unconfirmed", "reports/inventory.json",
+            "This live capture has no Saved resources. Compiled faceplates, images and lists may be missing."));
     }
 
     /// Check the exact file set in the editor, including unsaved edits and

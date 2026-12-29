@@ -125,7 +125,8 @@ impl Workspace {
             .diagnostics
             .iter()
             .filter(|d| {
-                resources.paths.contains(d.path.as_str())
+                d.code == "live-compiled-device-unconfirmed"
+                    || resources.paths.contains(d.path.as_str())
                     || (!self.screens.contains_key(&d.path)
                         && self
                             .packages
@@ -234,6 +235,9 @@ impl Workspace {
         );
         bundle.files.insert("bundle.json".into(), bytes);
         bundle.check_entries()?;
+        if let Some(saved) = &self.live_saved {
+            return Ok(saved.enrich(self, bundle)?.0);
+        }
         Ok(bundle)
     }
 }
