@@ -34,7 +34,7 @@ fn bound(hit: &Hit, key: &str) -> bool {
         .any(|(k, b)| targets(k) || targets(text(&b["Property"])) || targets(text(&b["property"])))
 }
 
-fn local_control(hit: &Hit) -> bool {
+pub(super) fn local_control(hit: &Hit) -> bool {
     hit.operable
         && !bound(hit, "ProcessValue")
         && (hit.kind != "HmiCheckBoxGroup" || !bound(hit, "SelectionItems"))
@@ -138,10 +138,17 @@ impl Desk {
         let Some(hit) = self.scene.find(id).filter(|h| local_control(h)) else {
             return;
         };
-        if hit.kind == "HmiSlider"
-            && let Some(n) = controls::slider_key(hit, key.name())
-        {
-            self.local_value(id, "ProcessValue", json!(n));
+        if hit.kind == "HmiSlider" {
+            let current = self
+                .scripts
+                .overlays
+                .properties
+                .get(id)
+                .and_then(|p| p.get("ProcessValue"))
+                .unwrap_or(&hit.properties["ProcessValue"]);
+            if let Some(n) = controls::slider_key_from(hit, key.name(), current) {
+                self.local_value(id, "ProcessValue", json!(n));
+            }
         } else if hit.kind == "HmiCheckBoxGroup" {
             let keys = controls::checkbox_keys(hit);
             if keys.is_empty() {

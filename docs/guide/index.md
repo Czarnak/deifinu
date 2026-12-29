@@ -97,7 +97,8 @@ This path still needs live validation. See the [native guide](https://github.com
 for setup and limits.
 
 Choose **Operate** to use switches, unbound sliders and checkbox rows with
-scripts off. Drag a slider by its thumb or use the arrow keys. Click an editable
+scripts off. Drag a slider by its thumb or hold an arrow key to step through
+values. Clicking the thumb alone preserves fractional values. Click an editable
 I/O field, enter a value in the displayed format and press Enter. Escape cancels.
 **Inspect** clears local control state. **Reset** restores initial tag values.
 In a project, use **Simulate** first to see these controls.

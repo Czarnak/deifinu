@@ -460,10 +460,15 @@ pub fn slider_drag(hit: &Hit, x: f64, y: f64, offset: f64) -> Option<f64> {
 }
 
 pub fn slider_key(hit: &Hit, key: &str) -> Option<f64> {
+    slider_key_from(hit, key, &hit.properties["ProcessValue"])
+}
+
+/// Successive key events can arrive before the next scene evaluation.
+pub fn slider_key_from(hit: &Hit, key: &str, current: &Value) -> Option<f64> {
     let s = slider(hit)?;
     let (low, high) = (s.begin.min(s.end), s.begin.max(s.end));
     let step = ((high - low) / f64::from(s.divisions)).min(1.);
-    let value = number(&hit.properties["ProcessValue"]).unwrap_or(s.begin);
+    let value = number(current).unwrap_or(s.begin);
     Some(match key {
         "Home" => low,
         "End" => high,

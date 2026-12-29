@@ -72,3 +72,62 @@ fn scenarios_change_the_native_and_browser_pixels_together() -> anyhow::Result<(
     compare("Dynamics", Some(0), "dynamics-all-ok.png")?;
     compare("Dynamics", Some(1), "dynamics-faulted.png")
 }
+
+#[test]
+fn straight_arrow_shafts_and_heads_match_browser_coverage() -> anyhow::Result<()> {
+    // Same four straight lines as web/visual/fidelity/line-ends.fidelity.mjs.
+    // These strokes are too thin for the flat-region comparison above.
+    let doc = Document::default();
+    let widths = [1, 2, 3, 5];
+    let lines = widths
+        .iter()
+        .enumerate()
+        .map(|(i, width)| {
+            serde_json::json!({
+                "id":format!("width-{width}"), "objectType":"HmiLine",
+                "properties":{"Left":30,"Top":32+i*36,"X1":0,"Y1":0,"X2":126,"Y2":0,
+                    "LineWidth":width,"LineColor":"0xFF264D73","EndType":"Arrow"}
+            })
+        })
+        .collect::<Vec<_>>();
+    let screen = serde_json::json!({
+        "name":"Line ends", "sourcePath":"Demo/Screens/Line ends.screen.hmi.yml",
+        "width":384, "height":238, "root":{"id":"root","visible":true,
+            "properties":{"BackColor":"0xFFF4F7FA"}, "children":lines}
+    });
+    let native = Simulation {
+        document: &doc,
+        tags: &doc.start,
+        language: "en-US",
+        wireframe: false,
+        alternate: false,
+    }
+    .render(&screen)?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let browser = Pixmap::load_png(root.join("web/visual/snapshots/line-ends.png"))?;
+    assert_eq!(native.width(), browser.width());
+    assert_eq!(native.height(), browser.height());
+    for (i, width) in widths.iter().enumerate() {
+        let y = 32 + i * 36;
+        // Integrate red-channel coverage to allow for different edge smoothing.
+        for region in [30..146, 146..166] {
+            let coverage = |image: &Pixmap| -> f64 {
+                let mut ink = 0;
+                for row in y - 9..y + 9 {
+                    for x in region.clone() {
+                        let red = image.data()[4 * (row * image.width() as usize + x)];
+                        ink += 244_u8.saturating_sub(red) as usize;
+                    }
+                }
+                ink as f64 / (244. - 38.)
+            };
+            let actual = coverage(&native);
+            let expected = coverage(&browser);
+            assert!(
+                expected > 0. && (actual - expected).abs() <= 1. + expected * 0.05,
+                "width {width}, {region:?}: {actual:.2} vs {expected:.2}"
+            );
+        }
+    }
+    Ok(())
+}

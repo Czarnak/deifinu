@@ -22,7 +22,9 @@ project scripts. It can run without Node.js, a webview or a Siemens installation
 ## Differences to keep in mind
 
 - Scene tests compare the evaluated model. [Raster tests](tests/browser_snapshots.rs)
-  compare flat areas in four browser snapshots. Desktop and browser fonts, line
+  compare flat areas in four browser snapshots and straight arrow strokes in
+  a fifth. Slider tests cover held keys, stationary clicks and separate values
+  for repeated placements. Desktop and browser fonts, line
   breaking, device scaling, animations and anti-aliasing can differ. The browser
   screenshot jobs exercise the web renderer. Check native rendering on the
   actual operating systems and target displays.
