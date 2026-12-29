@@ -70,20 +70,33 @@ folder before running it.
    an existing editable project.
 5. In **Edit**, choose **New screen…**, set the name and size, then choose
    **Check changes → Apply to draft**. Open **Toolbox**, select an object and
-   click the canvas. Check and apply the new object. Both changes now appear
-   in the preview. Use **Save project…** to review them together and save.
+   click the canvas. The new object appears immediately. Drag it into place.
+   Each gesture adds one undo step. Use **Save project…** to review them together and save.
 
 ## Edit and simulate a draft
 
-**Apply to draft** updates the preview and the local recovery copy. Your saved
-screens, tags and scripts stay unchanged until you confirm **Save project**.
-If you only have one change and no pending draft, **Save changes** still saves
-it directly after the check. Editing any field invalidates the check.
+In **Edit**, placing, dragging, resizing, editing points, pasting, aligning and
+reordering objects update the draft directly. Release the pointer or arrow keys
+to finish one undoable edit. Use **Undo** or Ctrl/Command + Z to step back.
+Layer changes and ungrouping also go straight to the draft.
+
+For ordinary object fields, choose **Apply to draft** once. The editor checks
+the change and shows any diagnostics before applying it. You can still use
+**Check changes** to preview it first. Scripts, deletions, faceplate assignments
+and batch operations such as **Duplicate series…** keep the separate check.
+
+Draft edits update the preview and the local recovery copy. Your saved sources
+stay unchanged until you confirm **Save project**. If the draft is empty,
+**Save changes** can still save a checked form directly. Editing a field
+invalidates its check.
 
 - Search **Toolbox** for shapes, controls, displays, screen windows and captured
   faceplates in this project. Choose a layer, drag a component onto the screen,
   enter coordinates and use **Place here**, or use **+** to insert at the center.
   Escape cancels placement. **Snap** starts at 10 pixels. Hold Alt to bypass it.
+- In **Edit**, each placed faceplate and screen window has one row in
+  **Objects**. Drag anywhere inside it to move that instance. To inspect its
+  internal controls, choose **Simulate → Inspect**.
 - Select an object on its owning screen. Shift-click more objects on the canvas
   or in **Objects**. Drag to move the selection, drag a corner to resize or
   choose **Edit points** for supported lines and polygons. With the canvas
@@ -103,7 +116,7 @@ it directly after the check. Editing any field invalidates the check.
   a tag. **Advanced batch (JSON)** accepts other
   [edit operations](../docs/guide/screen-editor-cli.md).
 - Shift-click several items and open **Shared properties** in the inspector.
-  Review a single batch for the common property, color, translation or font.
+  Use **Apply to draft** for the common property, color, translation or font.
   Unchanged fields keep their individual values. For a line, polygon or
   polyline, edit point coordinates in the inspector. Lines keep two endpoints.
 - Use **Tag and list bindings** to choose a same-device tag, a single bit,

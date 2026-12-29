@@ -119,6 +119,6 @@ impl Desk {
             self.error = Some("Create a layer before pasting.".into());
             return;
         };
-        self.edit_screen(clip.operation(layer));
+        self.draft_operations(vec![clip.operation(layer)]);
     }
 }

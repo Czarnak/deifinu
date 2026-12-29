@@ -377,7 +377,7 @@ impl Field {
                 );
             }
             if ui
-                .add_enabled(valid, egui::Button::new("Review changes…"))
+                .add_enabled(valid, egui::Button::new("Apply to draft"))
                 .clicked()
             {
                 edits = self.operations(items);

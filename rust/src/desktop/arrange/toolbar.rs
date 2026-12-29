@@ -2,6 +2,7 @@ use super::*;
 
 enum Action {
     Edit(Vec<Value>),
+    Apply(Vec<Value>),
     Copy,
     Paste(Option<String>),
     Delete,
@@ -79,7 +80,7 @@ fn arrange_menu(ui: &mut Ui, scene: &Scene, screen: &Value, items: &[Item<'_>]) 
             ("Bottom", true, 1.),
         ] {
             if button(ui, name, true) {
-                action = Some(Action::Edit(alignment(scene, items, vertical, fraction)));
+                action = Some(Action::Apply(alignment(scene, items, vertical, fraction)));
             }
         }
     } else {
@@ -97,11 +98,11 @@ fn arrange_menu(ui: &mut Ui, scene: &Scene, screen: &Value, items: &[Item<'_>]) 
             if button(ui, label, index != item.position) {
                 let mut op = item.operation("orderItem");
                 op["index"] = json!(index);
-                action = Some(Action::Edit(vec![op]));
+                action = Some(Action::Apply(vec![op]));
             }
         }
         if item.group() && button(ui, "Ungroup", item.top_level()) {
-            action = Some(Action::Edit(vec![item.operation("ungroupItem")]));
+            action = Some(Action::Apply(vec![item.operation("ungroupItem")]));
         }
     } else if items.len() > 1 {
         let can_group = groupable(items);
@@ -126,7 +127,7 @@ fn layers_menu(ui: &mut Ui, screen: &Value, items: &[Item<'_>], paste: bool) -> 
             let visible = &layer["properties"]["Visible"];
             let show = visible == false || text(visible).eq_ignore_ascii_case("false");
             if button(ui, if show { "Show layer" } else { "Hide layer" }, true) {
-                action = Some(Action::Edit(vec![
+                action = Some(Action::Apply(vec![
                     json!({"op":"setLayerVisibility","layer":name,"visible":show}),
                 ]));
             }
@@ -135,7 +136,7 @@ fn layers_menu(ui: &mut Ui, screen: &Value, items: &[Item<'_>], paste: bool) -> 
                 "Move selection here",
                 items.iter().all(Item::top_level) && items.iter().any(|i| i.layer["name"] != name),
             ) {
-                action = Some(Action::Edit(
+                action = Some(Action::Apply(
                     items
                         .iter()
                         .filter(|i| i.layer["name"] != name)
@@ -167,7 +168,7 @@ fn layers_menu(ui: &mut Ui, screen: &Value, items: &[Item<'_>], paste: bool) -> 
                 .show(ui, |ui| {
                     for index in free {
                         if button(ui, &format!("Layer_{index}"), true) {
-                            action = Some(Action::Edit(vec![
+                            action = Some(Action::Apply(vec![
                                 json!({"op":"createLayer","index":index}),
                             ]));
                         }
@@ -224,6 +225,7 @@ impl Desk {
         }
         match action {
             Some(Action::Edit(ops)) if !ops.is_empty() => self.edit_operations(ops),
+            Some(Action::Apply(ops)) => self.draft_operations(ops),
             Some(Action::Copy) => {
                 let result = self.arrange_copy();
                 self.report(result);

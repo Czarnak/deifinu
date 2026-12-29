@@ -313,6 +313,9 @@ impl Desk {
     ) {
         let draft = std::mem::take(&mut self.draft);
         let arrange = std::mem::take(&mut self.arrange);
+        let toolbox = std::mem::take(&mut self.toolbox);
+        let screen_filter = std::mem::take(&mut self.view.screen_filter);
+        let query = std::mem::take(&mut self.query);
         let language = self.language.clone();
         let zoom = self.zoom;
         // Preview changes within the same project must not consume the
@@ -337,6 +340,12 @@ impl Desk {
             self.language = language;
         }
         selection.restore(self);
+        if same_project {
+            self.toolbox = toolbox;
+            self.toolbox.cancel();
+            self.view.screen_filter = screen_filter;
+            self.query = query;
+        }
         self.zoom = zoom;
         self.status = status.into();
     }

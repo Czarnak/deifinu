@@ -117,7 +117,7 @@ impl Points {
                 if ui
                     .add_enabled(
                         self.source != self.draft,
-                        egui::Button::new("Review points…"),
+                        egui::Button::new("Apply to draft"),
                     )
                     .clicked()
                 {

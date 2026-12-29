@@ -293,7 +293,7 @@ impl Desk {
         }
         if let Some(op) = insert {
             state.cancel();
-            self.edit_screen(op);
+            self.draft_operations(vec![op]);
         }
     }
 
@@ -358,7 +358,7 @@ impl Desk {
         if let Some(point) = place {
             let op = tool.operation(screen, &self.toolbox.layer, point);
             self.toolbox.cancel();
-            self.edit_screen(op);
+            self.draft_operations(vec![op]);
         } else if self.toolbox.dragging && up {
             self.toolbox.cancel();
         }

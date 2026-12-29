@@ -668,7 +668,11 @@ impl Desk {
             };
             let hovered = response.hover_pos().and_then(|pos| {
                 let p = (pos - frame.min) / scale;
-                self.scene.hit(p.x as f64, p.y as f64)
+                if editing {
+                    self.scene.edit_hit(p.x as f64, p.y as f64)
+                } else {
+                    self.scene.hit(p.x as f64, p.y as f64)
+                }
             });
             if let Some(hit) = hovered {
                 ui.painter().rect_stroke(

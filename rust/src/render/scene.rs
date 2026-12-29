@@ -280,6 +280,18 @@ impl Scene {
         self.items.iter().rev().find(|h| h.contains(x, y))
     }
 
+    /// Edit only the current screen. Embedded windows and faceplates are
+    /// single placements even when a nested control fills the entire surface.
+    pub fn edit_hit(&self, x: f64, y: f64) -> Option<&Hit> {
+        let hit = self
+            .items
+            .iter()
+            .rev()
+            .find(|h| h.address.route.is_empty() && h.contains(x, y))?;
+        // Never pick a duplicate ID or fall through it to a lower object.
+        self.find(&hit.address)
+    }
+
     pub fn find(&self, address: &Address) -> Option<&Hit> {
         self.index(address).map(|i| &self.items[i])
     }
