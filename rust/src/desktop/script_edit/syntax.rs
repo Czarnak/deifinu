@@ -27,6 +27,7 @@ pub(super) struct Analysis {
     pub signatures: Vec<Call>,
     pub punctuation: Vec<(usize, u8)>,
     pub aliases: BTreeMap<String, String>,
+    pub receivers: BTreeMap<usize, String>,
     pub symbols: BTreeMap<String, Vec<Range<usize>>>,
     pub bindings: lexical::Index,
     pub review: diagnostics::Review,
@@ -290,7 +291,15 @@ impl Analysis {
                         });
                     }
                 };
-                if kind == "import_statement" {
+                if kind == "member_expression"
+                    && let Some(object) = node.child_by_field_name("object")
+                    && object.kind() == "identifier"
+                    && let Some(property) = node.child_by_field_name("property")
+                    && property.kind() == "property_identifier"
+                {
+                    out.receivers
+                        .insert(range(property).start, module_name(object, &wrapped));
+                } else if kind == "import_statement" {
                     if let Some((id, name)) = alias(node, &wrapped) {
                         out.aliases.insert(id, name);
                     }
@@ -367,9 +376,15 @@ impl Analysis {
 pub(super) fn preview(source: &str, name: &str) -> Option<String> {
     let tree = parse(source)?;
     let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
     let mut matched = None;
     for export in root.named_children(&mut root.walk()) {
         if export.kind() == "export_statement"
+            && !export
+                .children(&mut export.walk())
+                .any(|n| n.kind() == "default")
             && let Some(decl) = export.child_by_field_name("declaration")
             && decl.kind() == "function_declaration"
             && module_name(decl.child_by_field_name("name")?, source) == name

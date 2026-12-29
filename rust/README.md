@@ -147,12 +147,18 @@ device. Use arrows and Enter or Tab to insert one. Escape closes the list.
 Review a replacement before applying it. **API help** (F1) searches supported
 Unified entries. F12 goes to a unique local declaration or previews a retained
 same-device function, reference or API member. Alt+Left and Alt+Right follow
-your local jump history.
+your local jump history. For a direct imported function, F12 or **Tools →
+Modules** shows the applied export alongside a read-only preview of a kept
+edit to the same module. The source and its companion must still match.
+Completion and validation continue to use applied code.
 
 **Tools** offers symbols (Ctrl+Shift+O), modules (Ctrl+P), go to line (Ctrl+G),
 find and replace (Ctrl+F and Ctrl+H) and line comments (Ctrl+/). Switching
 action kinds keeps alternatives for that dialog. Native diagnostics cover
-stable aliases, literal writes, known calls and simple property returns.
+stable aliases, literal writes, known calls and property returns. The editor
+checks reachable branches of conditional returns separately. It can infer
+matching scalar types across alternatives and follow common methods such
+as `toFixed` and `trim`.
 The editor tracks local scopes and shadowed names, suggests members for
 known scalar tag reads and shows the active argument in a call. Review
 suggested return fixes in the draft. It cannot infer arbitrary dynamic

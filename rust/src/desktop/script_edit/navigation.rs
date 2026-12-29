@@ -1,5 +1,5 @@
 //! Draft-local editor commands. External definitions are always read-only
-//! previews of retained modules on the same device, never arbitrary paths.
+//! previews of same-device modules and their matching kept edits.
 use super::{
     completion::{Choice, Context},
     facts::Kind,
@@ -178,6 +178,29 @@ pub(super) fn line(source: &str, number: usize) -> Option<Span> {
     Some(pos..pos)
 }
 
+fn module_preview(scope: &Scope<'_>, module: &facts::Target, member: &str) -> String {
+    let preview = |js: &str| syntax::preview(js, member);
+    let applied = module.source.as_deref().and_then(preview);
+    let mut text = format!(
+        "{}\nApplied source\n{}",
+        module.path,
+        applied
+            .as_deref()
+            .unwrap_or("Exported function unavailable.")
+    );
+    if let Some((doc, drafts)) = scope.kept
+        && let Some(source) = drafts.module_source(doc, &module.path)
+    {
+        text.push_str("\n\nUnapplied draft · read only\n");
+        text.push_str(
+            preview(&source)
+                .as_deref()
+                .unwrap_or("Exported function unavailable."),
+        );
+    }
+    text
+}
+
 impl Navigation {
     pub fn problems(&mut self) {
         self.tool = Tool::Problems;
@@ -243,18 +266,10 @@ impl Navigation {
                     || "No unique target in this capture.".into(),
                     |t| format!("{} · {}\n{}", r.name, t.detail, t.path),
                 );
-        } else if let Some(prefix) = source[..id.start].strip_suffix('.')
-            && let Some(module) = ctx.module(&prefix[identifier(prefix, prefix.len())], cursor)
+        } else if let Some(receiver) = ctx.analysis.receivers.get(&id.start)
+            && let Some(module) = ctx.module(receiver, id.start)
         {
-            self.peek = format!(
-                "{}\n{}",
-                module.path,
-                module
-                    .source
-                    .as_deref()
-                    .and_then(|js| syntax::preview(js, name))
-                    .unwrap_or_else(|| "Exported function unavailable.".into())
-            );
+            self.peek = module_preview(ctx.scope, module, name);
         } else if let Some((_, entry)) = ctx
             .analysis
             .review
@@ -416,11 +431,11 @@ impl Navigation {
                                 if ui.link(format!("{name} · {}",assist::location(source,span.start))).clicked(){jump=Some(span.clone());}
                             }
                         }
-                        Tool::Modules=>for (name,module) in ctx.facts.entries(Kind::Module).filter(|(name,_)|name.to_lowercase().contains(&query)).take(100){
+                        Tool::Modules=>for (name,module) in ctx.facts.entries(Kind::Module).filter(|(name,m)|!m.ambiguous && name.to_lowercase().contains(&query)).take(100){
                             ui.label(format!("{name} · {}",module.path));
                             for (member,signature) in module.members.iter().take(50){
                                 if ui.link(format!("{member}{signature}")).clicked(){
-                                    self.peek=module.source.as_deref().and_then(|src|syntax::preview(src,member)).unwrap_or_default();
+                                    self.peek=module_preview(ctx.scope, module, member);
                                     self.tool=Tool::Peek;
                                 }
                             }

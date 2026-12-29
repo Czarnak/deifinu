@@ -472,8 +472,7 @@ fn event_fields(
                 doc,
                 &mut action["script"],
                 &format!("Handler body for {event}({params})"),
-                Scope::handler(screen, &item_name, &params, &imports)
-                    .with_drafts(drafts.module_paths()),
+                Scope::handler(screen, &item_name, &params, &imports).with_kept(doc, drafts),
             );
             let candidates = assist::modules(ui);
             ui.collapsing("Add module imports", |ui| {
@@ -606,7 +605,7 @@ pub(super) fn fields(
                         _ => "a property value",
                     }
                 ),
-                Scope::property_script(screen, &item, &property).with_drafts(drafts.module_paths()),
+                Scope::property_script(screen, &item, &property).with_kept(doc, drafts),
             );
         }
         "bindTag" | "setItemBinding" => bindings::fields(ui, op, doc, screen),
@@ -629,7 +628,7 @@ pub(super) fn fields(
                 doc,
                 &mut op["source"],
                 "JavaScript module source",
-                Scope::module(&path).with_drafts(drafts.module_paths()),
+                Scope::module(&path).with_kept(doc, drafts),
             );
         }
         _ => {}

@@ -8,6 +8,7 @@ use deifinu::editor::Version;
 #[derive(Default)]
 pub(super) struct Drafts {
     entries: Vec<Edit>,
+    generation: u64,
     visible: bool,
     closing: bool,
     discard: Option<Discard>,
@@ -295,6 +296,45 @@ impl Drafts {
             })
     }
 
+    // A resumed caller can refer to the same module path after its kept
+    // source was edited again. Invalidate cached previews in that case.
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    // Only a kept edit of this exact module and its current source can be
+    // compared. Do not follow a path supplied in the advanced JSON editor.
+    pub(super) fn module_source(&self, doc: &Document, path: &str) -> Option<String> {
+        let mut matches = self.entries.iter().filter_map(|edit| {
+            let session = edit.script.as_ref()?;
+            match &session.target {
+                Target::Module(p) if p == path => Some((edit, session)),
+                _ => None,
+            }
+        });
+        let (edit, session) = matches.next()?;
+        if matches.next().is_some() || edit.input.len() > 512 * 1024 || session.versions.len() != 2
+        {
+            return None;
+        }
+        for (file, version) in &session.versions {
+            let bytes = doc.files.get(file)?;
+            if bytes.len() as u64 != version.size
+                || deifinu::hash::sha256_hex_upper(bytes) != version.version
+            {
+                return None;
+            }
+        }
+        let mut request: Value = serde_json::from_str(&edit.input).ok()?;
+        if Target::read(&request)? != session.target {
+            return None;
+        }
+        let Value::String(source) = request["operations"][0]["source"].take() else {
+            return None;
+        };
+        Some(source)
+    }
+
     pub(super) fn guard_module_actions(&self, request: &Value) -> Result<()> {
         ensure!(
             self.is_empty()
@@ -329,6 +369,7 @@ impl Drafts {
         session.discarding = false;
         edit.preview = None;
         self.entries.push(edit);
+        self.generation += 1;
     }
 
     fn take(&mut self, index: usize, project: &Project) -> Edit {
@@ -645,6 +686,85 @@ mod tests {
         edit.input = edit.input.replace("Tapped", "Pressed");
         let error = desk.check_edit(&edit).err().unwrap().to_string();
         assert!(error.contains("one script"));
+        Ok(())
+    }
+
+    #[test]
+    fn definition_shows_kept_and_applied_exports_without_running_or_applying_them() -> Result<()> {
+        let (_dir, root, mut desk) = setup()?;
+        let project = desk.project.as_ref().unwrap();
+        let create = json!({"op":"createGlobalScript","name":"Tools","directory":"source/Scripts","source":"export function f() { return 'applied'; }"});
+        let plan = batch::apply(project, &json!({"operations":[create]}))?;
+        ensure!(plan.success(), "{:?}", plan.diagnostics);
+        project.save(plan.changes)?;
+        desk.open(&root)?;
+        let revision = desk.project.as_ref().unwrap().revision();
+        desk.edit_screen(json!({"op":"setGlobalScript","path":"source/Scripts/Tools.hmi.yml","source":"export function f() { return 'kept'; }"}));
+        desk.script_drafts.keep(desk.edit.take().unwrap());
+        let definition = |source: &str, desk: &Desk| {
+            let ctx = egui::Context::default();
+            let mut action = tap(source);
+            action["action"]["imports"] = json!([{"module":"Tools","alias":"helpers"}]);
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::F12,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let id = ui.make_persistent_id("javascript editor");
+                    ui.memory_mut(|m| m.request_focus(id));
+                    script_edit::fields(
+                        ui,
+                        &mut action,
+                        &desk.doc,
+                        desk.doc.screens.first(),
+                        &desk.script_drafts,
+                    );
+                });
+            });
+            output.textures_delta.clear();
+            assert_eq!(action["action"]["script"], source);
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = definition("helpers.f", &desk);
+        assert!(
+            text.contains("'applied'")
+                && text.contains("'kept'")
+                && text.contains("Unapplied draft"),
+            "{text}"
+        );
+        assert!(!definition("const helpers = other; helpers.f", &desk).contains("'kept'"));
+        assert!(!definition("other.helpers.f", &desk).contains("'kept'"));
+        // Same length, different contents. Neither the metadata nor the
+        // companion can change under a kept script.
+        for path in [
+            "source/Scripts/Tools.hmi.yml",
+            "source/Scripts/Tools.hmi.js",
+        ] {
+            desk.doc.files.get_mut(path).unwrap()[0] ^= 1;
+            assert!(!definition("helpers.f", &desk).contains("'kept'"));
+            desk.doc.files.get_mut(path).unwrap()[0] ^= 1;
+        }
+        let edit = &mut desk.script_drafts.entries[0];
+        edit.input = edit.input.replace("Tools.hmi.yml", "Other.hmi.yml");
+        assert!(!definition("helpers.f", &desk).contains("'kept'"));
+        assert_eq!(desk.script_drafts.count(), 1);
+        assert!(!desk.dirty() && !desk.scripts.running());
+        assert_eq!(Project::open(&root)?.revision(), revision);
         Ok(())
     }
 

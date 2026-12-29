@@ -173,6 +173,7 @@ pub(super) fn code(
         scope.expected,
         scope.imports.to_string(),
         &scope.drafts,
+        scope.kept.map(|(_, drafts)| drafts.generation()),
     ));
     if state.context != Some(context) {
         state = State {

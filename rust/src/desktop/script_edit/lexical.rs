@@ -41,6 +41,43 @@ pub(super) fn primitive(tag: &str) -> Option<&'static str> {
     }
 }
 
+pub(super) fn ungroup(mut node: Node<'_>) -> Node<'_> {
+    while node.kind() == "parenthesized_expression" {
+        let Some(value) = node
+            .named_children(&mut node.walk())
+            .find(|n| n.kind() != "comment")
+        else {
+            break;
+        };
+        node = value;
+    }
+    node
+}
+
+// Ignore a branch only when the condition is a literal boolean. Never
+// evaluate project code or guess a tag's current value from its initial value.
+pub(super) fn branches(node: Node<'_>) -> Option<impl Iterator<Item = Node<'_>>> {
+    let test = ungroup(node.child_by_field_name("condition")?).kind();
+    let yes = node.child_by_field_name("consequence")?;
+    let no = node.child_by_field_name("alternative")?;
+    Some(
+        [
+            (test != "false").then_some(yes),
+            (test != "true").then_some(no),
+        ]
+        .into_iter()
+        .flatten(),
+    )
+}
+
+fn js_member(path: &str) -> Option<&'static str> {
+    let (receiver, member) = path.split_once('.')?;
+    api::js_members(receiver)
+        .iter()
+        .find(|(name, _)| *name == member)
+        .map(|(_, signature)| *signature)
+}
+
 #[derive(Default)]
 pub(super) struct Binding {
     pub declaration: Option<Span>,
@@ -422,9 +459,19 @@ impl Index {
         match node.kind() {
             "identifier" => self.value(&module_name(node, src), self.span(node).start, facts),
             "true" | "false" => Some(Type::named("boolean")),
-            "number" => Some(Type::named("number")),
+            "number" if !src[node.byte_range()].ends_with('n') => Some(Type::named("number")),
             "string" | "template_string" => Some(Type::named("string")),
-            "parenthesized_expression" => recurse(node.named_child(0)?),
+            "parenthesized_expression" => recurse(ungroup(node)),
+            "ternary_expression" => {
+                let mut arms = branches(node)?;
+                let first = recurse(arms.next()?)?.primitive()?;
+                for arm in arms {
+                    if recurse(arm)?.primitive()? != first {
+                        return None;
+                    }
+                }
+                Some(Type::named(first))
+            }
             "unary_expression" => Some(Type::named(
                 match &src[node.child_by_field_name("operator")?.byte_range()] {
                     "!" => "boolean",
@@ -447,6 +494,9 @@ impl Index {
                     left.as_ref().and_then(Type::primitive),
                     right.as_ref().and_then(Type::primitive),
                 );
+                if matches!(op, "&&" | "||" | "??") {
+                    return l.filter(|kind| Some(*kind) == r).map(Type::named);
+                }
                 if op == "+" && (l == Some("string") || r == Some("string")) {
                     return Some(Type::named("string"));
                 }
@@ -478,6 +528,9 @@ impl Index {
                 {
                     return Some(Type::named(entry.signature.strip_prefix(": ")?));
                 }
+                if let Some(field) = js_member(path).and_then(|s| s.strip_prefix(": ")) {
+                    return Some(Type::named(field));
+                }
                 ty.name = path.into();
                 Some(ty)
             }
@@ -508,7 +561,13 @@ impl Index {
                     "String" => "string",
                     "Number" => "number",
                     "Date" if node.kind() == "new_expression" => "date",
-                    path => api::lookup(path)?.signature.split_once(" → ")?.1,
+                    path => {
+                        api::lookup(path)
+                            .map(|entry| entry.signature)
+                            .or_else(|| js_member(path))?
+                            .split_once(" → ")?
+                            .1
+                    }
                 };
                 Some(Type::named(kind))
             }

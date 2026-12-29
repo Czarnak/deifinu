@@ -68,6 +68,15 @@ fn hints_are_scoped_to_the_owner_and_ambiguous_names_are_never_completed() {
         ctx.signature(source, source.len()).as_deref(),
         Some("helpers.calc(count, value)")
     );
+    let conflict =
+        json!([{"module":"Unknown","alias":"helpers"},{"module":"Shared","alias":"helpers"}]);
+    let scope = Scope::handler(Some(&doc.screens[0]), "Box", "item", &conflict);
+    let ctx = Context {
+        facts: &Facts::read(&doc, &scope),
+        scope: &scope,
+        analysis: &Analysis::read(source, scope.params),
+    };
+    assert!(ctx.module("helpers", 0).is_none());
 }
 
 #[test]
@@ -371,6 +380,13 @@ fn handles_offer_scoped_members_and_help_and_namespace_calls_can_be_checked() {
         "/** Explanation */\nexport function motor() {return true;}\nexport function next() {}";
     let preview = syntax::preview(src, "motor").unwrap();
     assert!(preview.contains("Explanation") && !preview.contains("next"));
+    for source in [
+        "export default function motor() {}",
+        "export function motor() {",
+        "export function motor() {} export function motor() {}",
+    ] {
+        assert!(syntax::preview(source, "motor").is_none());
+    }
 }
 
 #[test]
@@ -874,5 +890,90 @@ fn trigger_feedback_requires_two_operations_on_one_captured_trigger() {
         assert!(!feedback(
             "const t = Tags('Dual'); t.Write(!t.Read()); return false;"
         ));
+    }
+}
+
+#[test]
+fn conditional_scalar_results_flow_through_members_without_guessing_mixed_types() {
+    for (body, expected) in [
+        (
+            "const n = item.Visible ? Tags('Speed').Read() : 0; return n.toFixed(1);",
+            "string",
+        ),
+        (
+            "const name = item.Name || 'none'; return name.trim().length;",
+            "number",
+        ),
+        (
+            "const ok = Tags('Run').Read() && item.Visible; return ok;",
+            "boolean",
+        ),
+        ("return 'ready'.toUpperCase().startsWith('R');", "boolean"),
+        ("return (false) ? 'old' : Tags('Speed').Read();", "number"),
+    ] {
+        for (property, kind) in [
+            ("Text", "string"),
+            ("Visible", "boolean"),
+            ("Width", "number"),
+        ] {
+            let analysis = reviewed(body, Some(property));
+            assert_eq!(
+                analysis
+                    .review
+                    .findings
+                    .iter()
+                    .any(|f| f.rule == "property.type"),
+                kind != expected,
+                "{body} as {property}"
+            );
+        }
+    }
+    for body in [
+        "const mixed = item.Visible ? 0 : '0'; return mixed;",
+        "let n = 2; n = hidden; return n.toFixed(1);",
+        "const n = unknown ? external : 2; return n.toFixed(1);",
+        "const s = external.trim(); return s.length;",
+        "return { toFixed: () => 'ok' }.toFixed();",
+        "return 1n.toFixed();",
+        "return (item.Visible ? Tags('Speed') : Tags('Run')).Read();",
+    ] {
+        assert!(
+            !reviewed(body, Some("Visible"))
+                .review
+                .findings
+                .iter()
+                .any(|f| f.rule == "property.type"),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn conditional_property_checks_point_to_each_reachable_mismatched_arm() {
+    let source =
+        "// 🚦\nreturn (item.Visible ? true : (item.Enabled ? '押' : Promise.resolve(false)));";
+    let analysis = reviewed(source, Some("Visible"));
+    assert_eq!(
+        analysis
+            .review
+            .findings
+            .iter()
+            .map(|f| (f.rule, &source[f.range.clone()]))
+            .collect::<Vec<_>>(),
+        [
+            ("property.type", "'押'"),
+            ("property.async", "Promise.resolve(false)")
+        ]
+    );
+    for body in [
+        "return true ? true : 'bad';",
+        "const Promise = local; return item.Enabled ? Promise.resolve(true) : false;",
+        "return (false) ? Promise.resolve(true) : false;",
+        "function local() { return item.Visible ? false : 'bad'; } return true;",
+    ] {
+        assert!(
+            reviewed(body, Some("Visible")).review.findings.is_empty(),
+            "{body}"
+        );
     }
 }

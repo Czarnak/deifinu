@@ -282,7 +282,7 @@ impl Checker<'_> {
                     .find(Kind::Module, module)
                     .is_some_and(|t| t.pending && !t.ambiguous)
             {
-                self.advise("project.draft",self.span(object),"This module or a dependency has an unapplied draft. Only applied code is available.");
+                self.advise("project.draft",self.span(object),"This module or a dependency has an unapplied draft. This check uses the applied source.");
             }
             if let Some(target) = self
                 .facts
@@ -478,10 +478,27 @@ impl Checker<'_> {
             );
             return;
         };
+        let mut pending = vec![value];
+        while let Some(expr) = pending.pop() {
+            if self.out.limited {
+                break;
+            }
+            let expr = lexical::ungroup(expr);
+            if expr.kind() == "ternary_expression" {
+                if let Some(arms) = lexical::branches(expr) {
+                    pending.extend(arms);
+                }
+            } else {
+                self.result_value(expr);
+            }
+        }
+    }
+
+    fn result_value(&mut self, value: Node<'_>) {
         let raw = &self.wrapped[value.byte_range()];
-        if raw.starts_with("Promise.")
-            || raw.starts_with("new Promise(")
-            || value.kind() == "await_expression"
+        if value.kind() == "await_expression"
+            || (raw.starts_with("Promise.") || raw.starts_with("new Promise("))
+                && self.unbound(value, "Promise")
         {
             self.out.add(
                 "property.async",

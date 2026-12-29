@@ -27,7 +27,11 @@ and an explicitly saved script advice profile. The [rule catalogue](../rust/src/
 is checked against the web reference. Filtering never suppresses syntax
 errors or mandatory project validation. The editor follows supported
 same-device imports to identify unapplied dependencies. Only applied module
-sources contribute to completion and signature lookup. Support diagnostics contain only the version and local
+sources contribute to completion and signature lookup. A definition preview can
+also show a kept draft after checking the exact module path and both retained
+file versions. The preview cannot apply or run that code. Conditional property
+diagnostics inspect possible return branches without evaluating the condition.
+Support diagnostics contain only the version and local
 platform, editor and optional worker checks.
 
 The [reference overlay](../rust/src/desktop/reference.rs) uses a separate
