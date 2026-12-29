@@ -421,7 +421,7 @@
     {
       "id": "npm/@vitejs/plugin-react",
       "name": "@vitejs/plugin-react",
-      "version": "6.3.0",
+      "version": "6.4.0",
       "origin": "https://github.com/vitejs/vite-plugin-react",
       "spdx": "MIT",
       "ships": [],
