@@ -1,6 +1,6 @@
 # Deifinu
 
-_Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
+_Pronounced "day-ih-FEE-noo"._
 
 **Inspect, simulate and edit WinCC Unified screens offline.** Open a portable bundle on the Windows desktop or in Deifinu Web. Try tag changes, inspect bindings and test supported scripts without installing Siemens software.
 
