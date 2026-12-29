@@ -38,11 +38,11 @@
         "properties": { "type": "object", "additionalProperties": true },
         "dynamics": {
           "type": "object",
-          "additionalProperties": { "type": "object" }
+          "additionalProperties": { "type": "object", "additionalProperties": true }
         },
         "parts": {
           "type": "array",
-          "items": { "type": "object" }
+          "items": { "type": "object", "additionalProperties": true }
         },
         "events": {
           "anyOf": [
