@@ -318,8 +318,9 @@ control changes. Only the simulator receives input.
   binding updates the simulated tag. An unbound switch keeps its own state.
   In Run, a committed transition can fire `StateChanged` even when another
   control or script changed the tag.
-- Drag an unbound slider by its thumb. Arrow keys step through values and
-  Home and End select the minimum and maximum. Click individual checkbox rows
+- Clicking a slider thumb leaves its value unchanged. Drag an unbound slider
+  by its thumb or hold an arrow key to step through values. Home and End
+  select the minimum and maximum. Click individual checkbox rows
   or use arrows and Space. Bound sliders and checkbox groups are read-only.
   Local control changes belong to that placement and reset on navigation.
 - Click a writable I/O field. Enter a value using the project's language and

@@ -332,3 +332,47 @@ fn undecodable_graphics_report_problems_and_never_hide_a_pressed_button() {
     assert!(scene.set_pressed_button(Some(&button)));
     assert!(initial.data() == sim.render_scene(&scene).unwrap().data());
 }
+
+#[test]
+fn moving_one_embedded_slider_keeps_the_thumb_hit_and_fill_together() {
+    let host = screen(
+        "Host",
+        320,
+        64,
+        json!([
+            {"id":"left","objectType":"HmiScreenWindow","properties":{"Width":160,"Height":64,"Screen":"Settings"}},
+            {"id":"right","objectType":"HmiScreenWindow","properties":{"Left":160,"Width":160,"Height":64,"Screen":"Settings"}}
+        ]),
+    );
+    let settings = screen(
+        "Settings",
+        160,
+        64,
+        json!([
+            {"id":"speed","objectType":"HmiSlider","properties":{"Width":160,"Height":64,"ProcessValue":0,
+                "StraightScale":{"BeginValue":0,"EndValue":5,"Orientation":"Horizontal","ScaleMode":"None"}}}
+        ]),
+    );
+    let doc = Document {
+        screens: vec![host, settings],
+        ..Default::default()
+    };
+    let sim = simulation(&doc, &doc.start);
+    let mut overlays = Overlays::default();
+    let scene = sim.scene(&doc.screens[0], &overlays).unwrap();
+    let left = scene.hit(24., 26.).unwrap();
+    assert_eq!(controls::slider_grab(left, 24., 26.), Some(0.));
+    let next = controls::slider_key_from(left, "ArrowUp", &json!(4)).unwrap();
+    overlays
+        .properties
+        .insert(left.address.clone(), json!({"ProcessValue":next}));
+    let scene = sim.scene(&doc.screens[0], &overlays).unwrap();
+    let moved = scene.find(&left.address).unwrap();
+    assert_eq!(controls::slider_grab(moved, 24., 26.), None);
+    assert_eq!(controls::slider_grab(moved, 134.4, 26.), Some(0.));
+    let right = scene.hit(184., 26.).unwrap();
+    assert_eq!(controls::slider_grab(right, 184., 26.), Some(0.));
+    let pixels = sim.render_scene(&scene).unwrap();
+    assert_eq!(pixel(&pixels, 72, 16), [135, 190, 50]);
+    assert_eq!(pixel(&pixels, 232, 16), [230, 230, 235]);
+}

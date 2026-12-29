@@ -39,7 +39,8 @@ texture clipped to the inspected screen. It is never a scene item, script
 target or export input. Scroll position accounts for the centered canvas
 when zooming past the viewport size. [Raster comparisons](../rust/tests/browser_snapshots.rs)
 sample flat neighborhoods in four existing Playwright snapshots to check
-native fills independently of glyph shapes and edge antialiasing.
+native fills independently of glyph shapes and edge antialiasing. A fifth
+snapshot compares stroke coverage on straight shafts and arrowheads.
 
 The [editable archive reader](../rust/src/editor/bundle/archive.rs) stages
 a validated snapshot under the destination parent. It checks retained

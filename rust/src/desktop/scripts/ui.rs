@@ -539,6 +539,8 @@ impl Desk {
             && !down
             && focused
             && !cancelled
+            // A stationary press or repaint must not round a fractional value.
+            && response.ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO)
             && let Some(pos) = pos
         {
             let p = (pos - frame.min) / scale;
@@ -588,6 +590,21 @@ impl Desk {
         let Some(id) = self.scripts.focused.clone() else {
             return;
         };
+        let slider = !self.wireframe
+            && self
+                .scene
+                .find(&id)
+                .is_some_and(|hit| hit.kind == "HmiSlider" && operator::local_control(hit));
+        response.ctx.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                response.id,
+                egui::EventFilter {
+                    horizontal_arrows: slider,
+                    vertical_arrows: slider,
+                    ..Default::default()
+                },
+            )
+        });
         let keys = response.ctx.input(|i| {
             i.events
                 .iter()
@@ -596,18 +613,22 @@ impl Desk {
                         key,
                         modifiers,
                         pressed,
-                        repeat: false,
+                        repeat,
                         ..
-                    } if *key != egui::Key::Tab => Some((*key, *modifiers, *pressed)),
+                    } if *key != egui::Key::Tab => Some((*key, *modifiers, *pressed, *repeat)),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
         });
-        for (key, mods, pressed) in keys {
-            let mods = modifiers(mods);
-            if pressed && !self.wireframe {
+        for (key, mods, pressed, repeat) in keys {
+            if pressed && !self.wireframe && (!repeat || slider) {
                 self.control_key(&id, key);
             }
+            // Only step a local slider on repeat. Do not retrigger actions or scripts.
+            if repeat {
+                continue;
+            }
+            let mods = modifiers(mods);
             if pressed
                 && matches!(key, egui::Key::Space | egui::Key::Enter)
                 && self.scripts.key_press.is_none()

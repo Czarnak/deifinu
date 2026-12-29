@@ -165,36 +165,108 @@ fn disabled_and_protected_switches_ignore_local_input() {
     }
 }
 
+fn canvas_frame(ctx: &egui::Context, desk: &mut Desk, events: Vec<egui::Event>) {
+    desk.refresh_scene().unwrap();
+    ctx.run_ui(
+        egui::RawInput {
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let (frame, response) =
+                    ui.allocate_exact_size(vec2(800., 480.), desk.canvas_sense());
+                let target = response.hover_pos().and_then(|pos| {
+                    let p = pos - frame.min;
+                    desk.scene
+                        .hit(p.x.into(), p.y.into())
+                        .map(|hit| hit.address.clone())
+                });
+                desk.canvas_events(&response, frame, 1., target);
+            });
+        },
+    )
+    .drop_without_applying_deltas();
+    desk.refresh_scene().unwrap();
+}
+
+#[test]
+fn a_stationary_slider_press_does_not_quantize_a_fractional_value() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut desk = fixture(
+        "HmiSlider",
+        json!({"ProcessValue":12.5,
+        "StraightScale":{"BeginValue":0,"EndValue":100,"Orientation":"Horizontal"}}),
+    );
+    desk.scripts.operator.manual = true;
+    let ctx = egui::Context::default();
+    let pos = egui::pos2(75., 71.);
+    let pointer = |pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    canvas_frame(&ctx, &mut desk, vec![]);
+    canvas_frame(
+        &ctx,
+        &mut desk,
+        vec![Event::PointerMoved(pos), pointer(true)],
+    );
+    assert!(desk.scripts.operator.drag.is_some());
+    canvas_frame(&ctx, &mut desk, vec![]);
+    canvas_frame(&ctx, &mut desk, vec![pointer(false)]);
+    assert!(desk.scripts.overlays.properties.is_empty());
+
+    canvas_frame(&ctx, &mut desk, vec![pointer(true)]);
+    canvas_frame(
+        &ctx,
+        &mut desk,
+        vec![Event::PointerMoved(egui::pos2(130., 71.))],
+    );
+    let output = &desk.scene.find(&id("hold")).unwrap().properties["ProcessValue"];
+    assert_eq!(number(output), Some(56.));
+    assert!(desk.writes.is_empty() && desk.scripts.active.is_none());
+}
+
+#[test]
+fn held_slider_arrows_apply_all_steps_even_in_one_frame() {
+    use egui::{Event, Key, Modifiers};
+    let mut desk = fixture(
+        "HmiSlider",
+        json!({"ProcessValue":1,
+        "StraightScale":{"BeginValue":0,"EndValue":5}}),
+    );
+    desk.scripts.operator.manual = true;
+    let item = id("hold");
+    desk.scripts.focused = Some(item.clone());
+    desk.scripts.request_focus = true;
+    let ctx = egui::Context::default();
+    let step = Event::Key {
+        key: Key::ArrowUp,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let value = |d: &Desk| number(&d.scene.find(&item).unwrap().properties["ProcessValue"]);
+    canvas_frame(&ctx, &mut desk, vec![]);
+    canvas_frame(&ctx, &mut desk, vec![step.clone()]);
+    assert_eq!(value(&desk), Some(2.));
+    canvas_frame(&ctx, &mut desk, vec![step.clone(), step.clone()]);
+    assert_eq!(value(&desk), Some(4.));
+    canvas_frame(&ctx, &mut desk, vec![step.clone(), step]);
+    assert_eq!(value(&desk), Some(5.));
+    assert!(desk.writes.is_empty() && desk.scripts.active.is_none());
+}
+
 #[test]
 fn canvas_pointer_and_space_work_without_an_approved_script_session() {
     use egui::{Event, Key, Modifiers, PointerButton};
     let mut desk = fixture("HmiToggleSwitch", json!({"IsAlternateState":false}));
     desk.scripts.operator.manual = true;
     let ctx = egui::Context::default();
-    let draw = |desk: &mut Desk, events| {
-        desk.refresh_scene().unwrap();
-        ctx.run_ui(
-            egui::RawInput {
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let (frame, response) =
-                        ui.allocate_exact_size(vec2(800., 480.), desk.canvas_sense());
-                    let target = response.hover_pos().and_then(|pos| {
-                        let p = pos - frame.min;
-                        desk.scene
-                            .hit(p.x.into(), p.y.into())
-                            .map(|hit| hit.address.clone())
-                    });
-                    desk.canvas_events(&response, frame, 1., target);
-                });
-            },
-        )
-        .drop_without_applying_deltas();
-        desk.refresh_scene().unwrap();
-    };
+    let draw = |desk: &mut Desk, events| canvas_frame(&ctx, desk, events);
     let pos = egui::pos2(92., 65.);
     let pointer = |pressed| Event::PointerButton {
         pos,
